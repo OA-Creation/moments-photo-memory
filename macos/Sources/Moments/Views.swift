@@ -15,7 +15,6 @@ struct ContentView: View {
     /// The shared library lists; fetched once for every page instead of once
     /// per page, and refreshed when something the sidebar groups by changes.
     @Environment(LibraryStore.self) private var store
-    @AppStorage(LibraryLaunchState.appStorageKey) private var firstLaunchCompleted = false
     /// What Moments hid on its own as screenshots; Recently Deleted lists them.
     @State private var screenImages = ScreenImageRecordStore.record()
     /// The photo flying between a grid cell and the large viewer.
@@ -120,7 +119,7 @@ struct ContentView: View {
             } page: {
                 switch selection ?? .library {
                 case .library:
-                    LibraryView(state: libraryState, firstLaunchCompleted: $firstLaunchCompleted)
+                    LibraryView(state: libraryState)
                 case .trips:
                     TripsScreen()
                 case .recentlyDeleted:
@@ -287,7 +286,7 @@ struct ContentView: View {
         }
         .onAppear {
             screenImages = ScreenImageRecordStore.record()
-            if !items.isEmpty { firstLaunchCompleted = true }
+            if !items.isEmpty { LibraryLaunchDefaultsState.shared.firstLaunchCompleted = true }
             // Photos whose 30 days in Recently Deleted are up go for good.
             RecentlyDeleted.purgeExpired(context: modelContext)
             DeleteShortcutMonitor.install()

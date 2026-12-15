@@ -1,5 +1,6 @@
 import AppKit
 import MomentsCore
+import Observation
 import QuartzCore
 import SwiftUI
 
@@ -7,20 +8,17 @@ extension View {
     /// Pinching the Library grid on a trackpad, like Photos (maple
     /// 2026-12-12, 12-13): spreading the fingers shows fewer, larger photos
     /// per row, pinching shows more. It sets the same photos per row as the
-    /// toolbar's slider and − and +. The photos are as wide as the fingers
-    /// ask all the time: the grid is laid out in the denser of the two steps
-    /// around that width and drawn larger about the pointer, so it never
-    /// shows an empty edge. When the fingers cross a step the grid is laid
-    /// out in the new step at once, drawn at the same size, while what it
-    /// showed until then fades out over it, as in Photos (`PinchCrossfade`;
-    /// should there be no layer to fade, the new step simply replaces the
-    /// old). The photo under the pointer stays under it. When the fingers
-    /// lift, the grid settles on the nearest step. The rules are
-    /// `LibraryPinchZoom`'s.
+    /// toolbar's slider and − and +.
     ///
-    /// On the grid's scroll view, with SwiftUI's own `MagnifyGesture` beside
-    /// the photos' clicks, drags and two-finger scrolling. Not while the
-    /// large viewer is open: its pinch zooms the photo.
+    /// While the fingers are down, a pure-CALayer texture canvas covers the
+    /// scroll view (showing the visible photos plus ~1 screen above and below)
+    /// and scales on the GPU about the photo under the pointer, crossfading
+    /// between tiers over `MotionStep.move` (~0.30 s) without ever reflowing
+    /// SwiftUI's `LazyVGrid`. Once a step is crossed, hidden old cells begin
+    /// dehydrating quietly behind the canvas; on release the visible viewport
+    /// hydrates first inside the settle glide, reveals immediately, and any
+    /// click/scroll/key interrupts the glide synchronously so the grid is
+    /// interactive within < 100 ms.
     func libraryPinchZoom(state: LibraryViewState, proxy: ScrollViewProxy, scrollID: @escaping (String) -> String) -> some View {
         modifier(LibraryPinch(state: state, proxy: proxy, scrollID: scrollID))
     }
@@ -29,65 +27,14 @@ extension View {
 private struct LibraryPinch: ViewModifier {
     @Environment(SelectionModel.self) private var selection
     @Environment(LibraryStore.self) private var store
+    @Environment(PhotoNoteService.self) private var noteService
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @AppStorage(LibraryThumbnailSize.storageKey) private var chosen = LibraryThumbnailSize.defaultColumns
     let state: LibraryViewState
     let proxy: ScrollViewProxy
     let scrollID: (String) -> String
 
-    // The helpers below are objects made once for the page (`StateObject`
-    // makes them only when the page first appears, not each time SwiftUI
-    // rebuilds this modifier) and never redraw anything themselves.
-    /// The scroll view's size and where it is scrolled, kept without
-    /// redrawing anything while it scrolls.
     @StateObject private var geometry = ScrollReading()
-    @State private var session: Session?
-    /// How wide the photos are drawn (as the fingers ask) and how wide the
-    /// layout has them, in points. The grid is drawn `drawn / laidOut`
-    /// times its size (`PinchScale`); the layout's changes at once with the
-    /// step, the fingers' animates back when they lift.
-    @State private var drawn: Double = 1
-    @State private var laidOut: Double = 1
-    /// The width both are measured against (the step's at the start of the
-    /// pinch), so each effect's own scale stays near 1.
-    @State private var reference: Double = 1
-    @State private var anchor: UnitPoint = .center
-    /// The sparser step the grid takes once it has grown to that step's
-    /// size, after the fingers lifted nearer it than the step it is laid
-    /// out in.
-    @State private var settling: Settling?
-    /// Fades what the grid showed into the next step.
-    @StateObject private var crossfade = PinchCrossfade()
-    /// Low-priority pre-warm of 560×420 print thumbnails around the pointer
-    /// while spreading out of the compact grid, cancelled if the pinch turns
-    /// back or the page disappears.
-    @State private var printPrewarmTask: Task<Void, Never>?
-    /// Separates a final settling `step(to:)` frame from restoring interactive
-    /// print-cell controls so both never pile into one frame.
-    @State private var settleRestoreTask: Task<Void, Never>?
-    #if DEBUG
-    @StateObject private var frameClock = PinchFrameClock()
-    /// The last pinch, for tests: cross-fades so far, its longest frame,
-    /// the main thread's longest stall, the smallest the grid was drawn
-    /// after the fingers lifted, and 1 if the fade had only the whole
-    /// window to fade.
-    @State private var report = "0 0.0 0.0 nan 0"
-    #endif
-
-    private struct Session {
-        var startColumns: Int
-        /// The photo under the pointer, and how far down it the pointer is.
-        var photoID: String?
-        var fractionInPhoto: Double
-        /// The pointer in the scroll view, from the top of what it shows.
-        var pointerY: Double
-    }
-
-    private struct Settling {
-        let id = UUID()
-        var columns: Int
-        var session: Session
-    }
+    @StateObject private var driver = LibraryPinchDriver()
 
     final class ScrollReading: ObservableObject {
         var offset: CGPoint = .zero
@@ -108,120 +55,1852 @@ private struct LibraryPinch: ViewModifier {
             .onScrollGeometryChange(for: Geometry.self) { scroll in
                 Geometry(offset: scroll.contentOffset, size: scroll.containerSize,
                          top: scroll.contentInsets.top, bottom: scroll.contentInsets.bottom)
-            } action: { [geometry] _, now in
+            } action: { [geometry, driver] _, now in
                 geometry.offset = now.offset
                 geometry.size = now.size
                 geometry.insets = EdgeInsets(top: now.top, leading: 0, bottom: now.bottom, trailing: 0)
+                driver.ensureGestureRecognizerIfNeeded()
             }
-            .onScrollPhaseChange { [geometry] _, phase in
+            .onScrollPhaseChange { [geometry, driver] _, phase in
                 geometry.phase = phase
+                if phase == .interacting || phase == .decelerating {
+                    driver.handleUserScrollDuringBackgroundHydration()
+                }
             }
-            // Two effects: the correction for the layout's width, which
-            // changes at once with the step, and the fingers' width, which
-            // animates back when they lift. Scales about one point multiply.
-            .modifier(PinchScale(width: laidOut, reference: reference, inverted: true, anchor: anchor))
-            .modifier(PinchScale(width: drawn, reference: reference, inverted: false, anchor: anchor))
-            .clipped()
-            // Beside the grid, outside its scale: where the cross-fade
-            // finds the page to fade.
-            .background { PinchCrossfadeAnchor(crossfade: crossfade) }
-            .simultaneousGesture(
-                MagnifyGesture(minimumScaleDelta: 0)
-                    .onChanged { value in changed(value) }
-                    .onEnded { _ in ended() },
-                including: selection.viewerRequest == nil ? .all : .subviews
-            )
+            .overlay {
+                LibraryPinchCanvasHost(driver: driver, environment: makeEnvironment())
+            }
+            .onChange(of: selection.viewerRequest) { _, request in
+                if request != nil {
+                    driver.teardown(state: state, detachRecognizer: false)
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+                driver.handleGestureCancelledIfNeeded(environment: makeEnvironment())
+            }
+            .onAppear {
+                let currentDriver = driver
+                currentDriver.updateEnvironment(makeEnvironment())
+                state.onCancelPinchForInteraction = { [weak currentDriver] in
+                    currentDriver?.interruptForExternalInteraction()
+                }
+                state.marquee.onContentWidthChanged = { [weak currentDriver] _ in
+                    currentDriver?.ensureGestureRecognizerIfNeeded()
+                    currentDriver?.handleContentWidthChanged()
+                }
+            }
             .onDisappear {
-                printPrewarmTask?.cancel()
-                printPrewarmTask = nil
-                settleRestoreTask?.cancel()
-                settleRestoreTask = nil
-                state.pinchFrozenCompactThumbnails = nil
-                if state.isPinching { state.isPinching = false }
+                state.onCancelPinchForInteraction = nil
+                state.marquee.onContentWidthChanged = nil
+                driver.teardown(state: state, detachRecognizer: true)
             }
             #if DEBUG
             .background(alignment: .topLeading) {
-                // Tests read the scale here; people see the grid.
-                let scale = drawn / max(laidOut, 1e-6)
-                Text(verbatim: String(format: "%.3f", scale))
-                    .font(.system(size: 1)) // design-allow: font-size 给测试读的隐形文字
-                    .foregroundStyle(.clear)
-                    .allowsHitTesting(false)
-                    .accessibilityValue(String(format: "%.3f", scale))
-                    .accessibilityIdentifier("debug.libraryPinchScale")
-            }
-            .background(alignment: .topLeading) {
-                // How many step changes cross-faded, and the longest frame
-                // and the main thread's longest stall (ms) of the last pinch,
-                // from the fingers down to settled.
-                Text(verbatim: report)
-                    .font(.system(size: 1)) // design-allow: font-size 给测试读的隐形文字
-                    .foregroundStyle(.clear)
-                    .allowsHitTesting(false)
-                    .accessibilityValue(report)
-                    .accessibilityIdentifier("debug.libraryPinchFrames")
+                PinchDebugOverlay(debug: driver.debug)
             }
             #endif
     }
 
-    private var steps: [Int] { LibraryThumbnailSize.steps(windowWidth: state.windowWidth) }
-
-    private var shownColumns: Int {
-        LibraryThumbnailSize.shown(chosen: chosen, windowWidth: state.windowWidth).columns
-    }
-
-    /// The grid's width: the scroll view less the page's side insets.
-    private var gridWidth: Double {
-        Double(geometry.size.width - 2 * PaperMetrics.screenInset)
-    }
-
-    private var motion: Animation? {
-        Motion.animation(Motion.move, reduceMotion: reduceMotion)
-    }
-
-    private func changed(_ value: MagnifyGesture.Value) {
-        guard selection.viewerRequest == nil, !state.marquee.isDragging, gridWidth > 0 else { return }
-        if session == nil { begin(at: value.startLocation) }
-        guard let session else { return }
-        let width = LibraryPinchZoom.fingerWidth(
-            startColumns: session.startColumns, magnification: value.magnification,
-            steps: steps, gridWidth: gridWidth
+    private func makeEnvironment() -> LibraryPinchDriver.Environment {
+        LibraryPinchDriver.Environment(
+            state: state,
+            selection: selection,
+            store: store,
+            noteService: noteService,
+            geometry: geometry,
+            proxy: proxy,
+            scrollID: scrollID,
+            reduceMotion: reduceMotion,
+            chosenColumns: {
+                if let live = state.chosenGridColumns, live > 0 { return live }
+                let stored = UserDefaults.standard.integer(forKey: LibraryThumbnailSize.storageKey)
+                if stored > 0 { return stored }
+                return LibraryThumbnailSize.defaultColumns
+            },
+            setChosenColumns: { next in
+                state.chosenGridColumns = next
+            },
+            persistChosenColumns: { next in
+                if state.chosenGridColumns != next {
+                    state.chosenGridColumns = next
+                }
+                if UserDefaults.standard.integer(forKey: LibraryThumbnailSize.storageKey) != next {
+                    UserDefaults.standard.set(next, forKey: LibraryThumbnailSize.storageKey)
+                }
+            }
         )
-        let current = shownColumns
-        if current > 5 {
-            if width > reference {
-                prewarmPrintThumbnailsIfNeeded(around: session.photoID)
-            } else if printPrewarmTask != nil {
-                printPrewarmTask?.cancel()
-                printPrewarmTask = nil
+    }
+}
+
+/// Always-mounted non-interactive AppKit host overlaid strictly on the Library
+/// `ScrollView` (never the whole window), holding the hidden/shown
+/// `LibraryPinchCanvasView` and anchoring `CADisplayLink` cleanly.
+private struct LibraryPinchCanvasHost: NSViewRepresentable {
+    let driver: LibraryPinchDriver
+    let environment: LibraryPinchDriver.Environment
+
+    func makeNSView(context: Context) -> HostView {
+        let host = HostView()
+        driver.attach(host: host, environment: environment)
+        return host
+    }
+
+    func updateNSView(_ host: HostView, context: Context) {
+        driver.attach(host: host, environment: environment)
+    }
+
+    final class HostView: NSView {
+        let canvas = LibraryPinchCanvasView()
+        var onBoundsSizeChanged: ((CGSize) -> Void)?
+        var onLayoutOrWindow: (() -> Void)?
+        private var lastReportedSize: CGSize = .zero
+
+        override init(frame frameRect: NSRect) {
+            super.init(frame: frameRect)
+            wantsLayer = true
+            layer?.backgroundColor = nil
+            layer?.masksToBounds = true
+            canvas.autoresizingMask = [.width, .height]
+            canvas.frame = bounds
+            addSubview(canvas)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) has not been implemented")
+        }
+
+        override var isFlipped: Bool { true }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func layout() {
+            super.layout()
+            canvas.frame = bounds
+            onLayoutOrWindow?()
+            if abs(bounds.width - lastReportedSize.width) > 0.5
+                || abs(bounds.height - lastReportedSize.height) > 0.5 {
+                lastReportedSize = bounds.size
+                onBoundsSizeChanged?(bounds.size)
             }
         }
-        let next = LibraryPinchZoom.layoutStep(forWidth: width, current: current, steps: steps, gridWidth: gridWidth)
-        if next != current {
-            step(to: next, session: session)
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            onLayoutOrWindow?()
+            if let scale = window?.backingScaleFactor {
+                canvas.renderer.warmUp(scale: scale)
+            }
         }
-        // The fingers' size, at once.
-        drawn = width
+    }
+}
+
+/// Zero-threshold AppKit magnification recognizer attached directly to the
+/// Library `NSScrollView` so trackpad pinches work reliably regardless of
+/// SwiftUI focus state (`isFocused` after clicking a photo) or responder
+/// transitions, while staying strictly scoped to the grid's scroll view.
+private final class LibraryPinchGestureRecognizer: NSGestureRecognizer {
+    var shouldBeginHandler: (() -> Bool)?
+    var onChanged: ((_ magnification: Double, _ locationInWindow: CGPoint) -> Void)?
+    var onEnded: (() -> Void)?
+
+    private var cumulativeDelta: Double = 0
+    private var startLocationInWindow: CGPoint = .zero
+    private var isActive = false
+
+    override func reset() {
+        super.reset()
+        cumulativeDelta = 0
+        isActive = false
     }
 
-    /// Pre-decodes up to 16 print-size (560×420) thumbnails around the anchor
-    /// photo at `.utility` priority while spreading out of the compact grid,
-    /// so crossing 6→5 hits RAM immediately without a synchronous decode storm.
-    private func prewarmPrintThumbnailsIfNeeded(around anchorID: String?) {
-        guard printPrewarmTask == nil else { return }
-        let ordered = state.orderedItemIDs
+    func cancelIfActive() {
+        guard isActive else { return }
+        isActive = false
+        cumulativeDelta = 0
+        if state == .began || state == .changed {
+            state = .cancelled
+        }
+    }
+
+    override func magnify(with event: NSEvent) {
+        if event.phase.contains(.mayBegin) && !isActive {
+            return
+        }
+        if event.phase.contains(.cancelled) {
+            if isActive {
+                isActive = false
+                state = .cancelled
+                onEnded?()
+            } else {
+                state = .failed
+            }
+            return
+        }
+        if event.phase.contains(.ended) {
+            if isActive {
+                isActive = false
+                state = .ended
+                onEnded?()
+            } else {
+                state = .failed
+            }
+            return
+        }
+        if event.phase.contains(.began) || !isActive {
+            guard shouldBeginHandler?() ?? true else {
+                state = .failed
+                return
+            }
+            isActive = true
+            startLocationInWindow = event.locationInWindow
+            cumulativeDelta = Double(event.magnification)
+            state = .began
+            onChanged?(max(0.01, 1.0 + cumulativeDelta), startLocationInWindow)
+            return
+        }
+        cumulativeDelta += Double(event.magnification)
+        state = .changed
+        onChanged?(max(0.01, 1.0 + cumulativeDelta), startLocationInWindow)
+    }
+}
+
+/// Filters trackpad `.scrollWheel` noise (`.mayBegin`, `.cancelled`, `.ended`
+/// without active momentum, or sub-pixel zero-delta resting events) so lifting
+/// fingers from a trackpad pinch never prematurely aborts the 0.30 s glide.
+enum LibraryPinchScrollFilter {
+    nonisolated static func shouldInterruptSettle(
+        phase: NSEvent.Phase,
+        momentumPhase: NSEvent.Phase,
+        deltaX: CGFloat,
+        deltaY: CGFloat
+    ) -> Bool {
+        let hasActiveMomentum = momentumPhase.contains(.began) || momentumPhase.contains(.changed)
+        if !hasActiveMomentum {
+            if phase.contains(.mayBegin) || phase.contains(.cancelled) || phase.contains(.ended) {
+                return false
+            }
+        }
+        return abs(deltaX) > 0.5 || abs(deltaY) > 0.5
+    }
+}
+
+/// Drives a trackpad pinch entirely outside SwiftUI `@State`: updates the pure
+/// `CALayer` canvas at 60/120 Hz during active pinch and crossfade, pre-dehydrates
+/// hidden cells once a step boundary is crossed, then commits the real `LazyVGrid`
+/// visible-viewport-first inside the settle glide before revealing immediately
+/// and finishing any offscreen prefetch rows in the background.
+@MainActor
+private final class LibraryPinchDriver: ObservableObject {
+    struct Environment {
+        let state: LibraryViewState
+        let selection: SelectionModel
+        let store: LibraryStore
+        let noteService: PhotoNoteService
+        let geometry: LibraryPinch.ScrollReading
+        let proxy: ScrollViewProxy
+        let scrollID: (String) -> String
+        let reduceMotion: Bool
+        let chosenColumns: () -> Int
+        let setChosenColumns: (Int) -> Void
+        let persistChosenColumns: (Int) -> Void
+    }
+
+    private struct LayoutCacheKey: Hashable {
+        let columns: Int
+        let widthBucket: Int
+    }
+
+    private struct Session {
+        var startColumns: Int
+        var startWidth: Double
+        var anchor: LibraryPinchAnchor
+        var photoID: String
+        var pointer: CGPoint
+        var context: LibraryPinchCanvasContext
+        var layoutsByKey: [LayoutCacheKey: LibraryPinchWindowLayout] = [:]
+        var didPreparePreDehydration = false
+    }
+
+    private struct OutgoingFade {
+        var photoWidth: Double
+        var startedAt: CFTimeInterval
+        var duration: Double
+    }
+
+    private enum CommitPhase {
+        case dehydrating(ticks: Int)
+        case dehydrateOffscreen
+        case recolumn
+        case initialScroll
+        case persistColumns
+        case hydratingVisible(ticks: Int)
+        case lockScroll
+        case calibrateAnchor
+        case drawCalibrated
+        case writeDefaults
+        case readyToReveal
+        case done
+    }
+
+    private struct Settle {
+        var sourceColumns: Int
+        var targetColumns: Int
+        var targetLayout: LibraryPinchWindowLayout
+        var fromDrawn: Double
+        var toDrawn: Double
+        var fromPointer: CGPoint
+        var toPointer: CGPoint
+        var startedAt: CFTimeInterval
+        var duration: Double
+        /// Set when lifting nearer a sparser step than the active denser sheet:
+        /// stays on the denser sheet while gliding up to `toDrawn` (scale >= 1),
+        /// then crossfades to `targetLayout` at scale = 1.000.
+        var pendingSparserCrossfade: Bool
+        var didPerformSparserCrossfade = false
+        /// Set once the final resting frame (`rawT == 1`, `outgoingFade == nil`)
+        /// has been committed to Core Animation so subsequent hydration ticks
+        /// skip redundant `CATransaction.commit` work on the static canvas.
+        var didDrawRestingFrame = false
+        /// Visible-first incremental commit state machine.
+        var commitPhase: CommitPhase
+        var visibleIDs: [String]
+        var visibleIDSet: Set<String>
+        var targetPlaceholderHeights: [String: CGFloat]
+        var targetDefaultPlaceholderHeight: CGFloat
+    }
+
+    private struct BackgroundHydration {
+        var targetColumns: Int
+        var ticks: Int = 0
+        var accelerated = false
+    }
+
+    private weak var hostView: LibraryPinchCanvasHost.HostView?
+    private weak var hiddenDocumentView: NSView?
+    private weak var recognizedScrollView: NSScrollView?
+    private var pinchRecognizer: LibraryPinchGestureRecognizer?
+    private var recognizerDelegate: RecognizerDelegate?
+    private var environment: Environment?
+
+    private var session: Session?
+    private var settle: Settle?
+    private var outgoingFade: OutgoingFade?
+    private var backgroundHydration: BackgroundHydration?
+
+    private var activeColumns: Int = LibraryThumbnailSize.defaultColumns
+    private var laidOutWidth: Double = 1
+    private var drawnWidth: Double = 1
+    private var lastCrossfadeAt: CFTimeInterval = 0
+
+    private nonisolated(unsafe) var displayLink: CADisplayLink?
+    private var linkTarget: LinkTarget?
+    private var prewarmTask: Task<Void, Never>?
+    private var prewarmTargetCompact: Bool?
+    private nonisolated(unsafe) var settleEventMonitor: Any?
+    /// One-shot monitor consuming the matching `.leftMouseDragged`/`.leftMouseUp`
+    /// of a click whose `.leftMouseDown` was already handled directly during
+    /// settle interrupt, so SwiftUI's `DragGesture(minimumDistance: 0)` never
+    /// receives an orphan `leftMouseUp` and clears the new selection.
+    private nonisolated(unsafe) var consumedClickMonitor: Any?
+
+    deinit {
+        if let monitor = settleEventMonitor {
+            NSEvent.removeMonitor(monitor)
+        }
+        if let monitor = consumedClickMonitor {
+            NSEvent.removeMonitor(monitor)
+        }
+        displayLink?.invalidate()
+    }
+
+    #if DEBUG
+    let debug = PinchDebugState()
+    private let frameClock = PinchFrameClock()
+    private var lastLiftAt: CFTimeInterval = 0
+    #endif
+
+    func updateEnvironment(_ env: Environment) {
+        environment = env
+        ensureGestureRecognizerIfNeeded()
+    }
+
+    func attach(host: LibraryPinchCanvasHost.HostView, environment env: Environment) {
+        hostView = host
+        environment = env
+        host.onBoundsSizeChanged = { [weak self] newSize in
+            self?.handleHostSizeChanged(newSize)
+        }
+        host.onLayoutOrWindow = { [weak self] in
+            self?.ensureGestureRecognizerIfNeeded()
+        }
+        ensureGestureRecognizerIfNeeded()
+    }
+
+    func ensureGestureRecognizerIfNeeded() {
+        guard let scrollView = environment?.state.marquee.anchorView?.enclosingScrollView else { return }
+        if recognizedScrollView === scrollView, pinchRecognizer != nil { return }
+        detachGestureRecognizer()
+        let recognizer = LibraryPinchGestureRecognizer()
+        let delegate = RecognizerDelegate(driver: self)
+        recognizer.delegate = delegate
+        recognizer.shouldBeginHandler = { [weak self] in
+            self?.canBeginPinchGesture() ?? false
+        }
+        recognizer.onChanged = { [weak self] magnification, windowPoint in
+            self?.handleMagnifyChanged(magnification: magnification, windowPoint: windowPoint)
+        }
+        recognizer.onEnded = { [weak self] in
+            self?.handleMagnifyEnded()
+        }
+        scrollView.addGestureRecognizer(recognizer)
+        recognizedScrollView = scrollView
+        pinchRecognizer = recognizer
+        recognizerDelegate = delegate
+    }
+
+    private func detachGestureRecognizer() {
+        if let recognizer = pinchRecognizer, let scrollView = recognizedScrollView {
+            scrollView.removeGestureRecognizer(recognizer)
+        }
+        pinchRecognizer = nil
+        recognizerDelegate = nil
+        recognizedScrollView = nil
+    }
+
+    fileprivate func canBeginPinchGesture() -> Bool {
+        guard let env = environment else { return false }
+        return env.selection.viewerRequest == nil && !env.state.marquee.isDragging
+    }
+
+    private func handleMagnifyChanged(magnification: Double, windowPoint: CGPoint) {
+        guard let hostView, let env = environment else { return }
+        let localPoint = hostView.convert(windowPoint, from: nil)
+        changed(magnification: magnification, startLocation: localPoint, environment: env)
+    }
+
+    private func handleMagnifyEnded() {
+        guard let env = environment else { return }
+        ended(environment: env)
+    }
+
+    func teardown(state: LibraryViewState, detachRecognizer: Bool = true) {
+        pinchRecognizer?.cancelIfActive()
+        if detachRecognizer {
+            detachGestureRecognizer()
+        }
+        removeSettleEventMonitor()
+        removeConsumedClickMonitor()
+        stopDisplayLink()
+        cancelPrewarm()
+        backgroundHydration = nil
+        if let activeSettle = settle, state.chosenGridColumns == activeSettle.targetColumns {
+            environment?.persistChosenColumns(activeSettle.targetColumns)
+        }
+        state.endPinchHydration()
+        state.pinchPreviewColumns = nil
+        state.isCanvasPinching = false
+        restoreHiddenDocumentView()
+        hostView?.canvas.end()
+        session = nil
+        settle = nil
+        outgoingFade = nil
+        if detachRecognizer {
+            environment = nil
+        }
+        #if DEBUG
+        _ = frameClock.stop()
+        _ = PinchScaleWatch.stop()
+        debug.canvasActive = "0"
+        debug.setScale(1.0, force: true)
+        #endif
+    }
+
+    func handleGestureCancelledIfNeeded(environment env: Environment) {
+        pinchRecognizer?.cancelIfActive()
+        guard session != nil, settle == nil else { return }
+        ended(environment: env)
+    }
+
+    func interruptForExternalInteraction() {
+        guard let hostView, let env = environment else { return }
+        if settle != nil {
+            _ = interruptSettleForImmediateInteraction(in: hostView, environment: env)
+        } else if session != nil {
+            // Active pinch interrupted by toolbar/keyboard: snap cleanly to
+            // the current visual step and immediately restore interactivity.
+            ended(environment: env)
+            if settle != nil {
+                _ = interruptSettleForImmediateInteraction(in: hostView, environment: env)
+            }
+        } else if backgroundHydration != nil {
+            finishBackgroundHydrationImmediately(environment: env)
+        }
+    }
+
+    func handleUserScrollDuringBackgroundHydration() {
+        guard backgroundHydration != nil else { return }
+        backgroundHydration?.accelerated = true
+    }
+
+    func handleContentWidthChanged() {
+        guard let hostView else { return }
+        handleHostSizeChanged(hostView.bounds.size)
+    }
+
+    private func handleHostSizeChanged(_ newSize: CGSize) {
+        guard let hostView, let env = environment, newSize.width > 1 else { return }
+        let newGridWidth = Self.gridWidth(for: env.geometry, environment: env, hostView: hostView)
+        guard newGridWidth > 0 else { return }
+
+        // During post-lift settle, flush immediately so the real SwiftUI grid
+        // adapts to the resized window / toggled sidebar without clipping.
+        if let currentSettle = settle,
+           abs(newGridWidth - currentSettle.targetLayout.gridWidth) > 0.5 {
+            _ = interruptSettleForImmediateInteraction(in: hostView, environment: env)
+            return
+        }
+
+        // During active pinch, rebuild the active canvas sheet at the new width
+        // while preserving the current visual scale ratio and pointer anchor.
+        guard var currentSession = session, settle == nil,
+              abs(newGridWidth - currentSession.context.gridWidth) > 0.5 else { return }
+
+        let oldStartStepWidth = LibraryPinchZoom.photoWidth(
+            columns: currentSession.startColumns,
+            gridWidth: currentSession.context.gridWidth
+        )
+        let startScaleRatio = currentSession.startWidth / max(oldStartStepWidth, 1e-6)
+        let currentScaleRatio = drawnWidth / max(laidOutWidth, 1e-6)
+
+        currentSession.context = currentSession.context.withGridWidth(newGridWidth, renderer: hostView.canvas.renderer)
+        currentSession.layoutsByKey.removeAll(keepingCapacity: false)
+        currentSession.pointer = CGPoint(
+            x: min(max(currentSession.pointer.x, 0), newSize.width),
+            y: min(max(currentSession.pointer.y, 0), newSize.height)
+        )
+        let newStartStepWidth = LibraryPinchZoom.photoWidth(columns: currentSession.startColumns, gridWidth: newGridWidth)
+        currentSession.startWidth = newStartStepWidth * startScaleRatio
+
+        let rebuiltLayout = layout(for: activeColumns, session: &currentSession, in: hostView, environment: env, gridWidth: newGridWidth)
+        // When the library is scrolled to the top (or the live SwiftUI grid has
+        // already re-laid out at the new width for the same tier), keep the top
+        // of the canvas locked to `contentOrigin.y` so collapsing/opening the
+        // sidebar mid-pinch does not push the first section off-screen and jump
+        // on release.
+        let originNow = Self.contentOrigin(in: hostView, environment: env)
+        if activeColumns == env.state.gridColumns,
+           let liveFrame = env.state.marquee.liveFrame(of: currentSession.photoID),
+           abs(Double(liveFrame.width) - rebuiltLayout.photoWidth) < 4.0 {
+            let liveY = Double(originNow.y + liveFrame.minY) + Double(currentSession.anchor.fraction.y) * Double(liveFrame.height)
+            currentSession.pointer.y = CGFloat(liveY)
+        } else if rebuiltLayout.reachedTop,
+                  let topY = rebuiltLayout.contentTopY,
+                  abs(Double(env.geometry.offset.y + env.geometry.insets.top)) < 2.0 {
+            let topAlignedY = Double(originNow.y) + currentScaleRatio * (Double(rebuiltLayout.anchorPoint.y) - topY)
+            currentSession.pointer.y = CGFloat(topAlignedY)
+        }
+        laidOutWidth = rebuiltLayout.photoWidth
+        drawnWidth = laidOutWidth * currentScaleRatio
+        outgoingFade = nil
+        session = currentSession
+
+        hostView.canvas.begin(
+            layout: rebuiltLayout,
+            scale: currentScaleRatio,
+            pointer: currentSession.pointer,
+            context: currentSession.context
+        )
+    }
+
+    // MARK: Gesture entry points
+
+    func changed(magnification: Double, startLocation: CGPoint, environment env: Environment) {
+        self.environment = env
+        guard env.selection.viewerRequest == nil,
+              !env.state.marquee.isDragging,
+              let hostView else { return }
+        let gridWidth = Self.gridWidth(for: env.geometry, environment: env, hostView: hostView)
+        guard gridWidth > 0 else { return }
+
+        if session == nil {
+            guard begin(at: startLocation, in: hostView, environment: env, gridWidth: gridWidth) else { return }
+        }
+        guard var session else { return }
+
+        if abs(gridWidth - session.context.gridWidth) > 0.5 {
+            handleHostSizeChanged(hostView.bounds.size)
+            guard let refreshed = self.session else { return }
+            session = refreshed
+        }
+
+        let steps = LibraryThumbnailSize.steps(windowWidth: env.state.windowWidth)
+        let width = LibraryPinchZoom.fingerWidth(
+            startWidth: session.startWidth,
+            magnification: magnification,
+            steps: steps,
+            gridWidth: gridWidth
+        )
+        drawnWidth = width
+
+        // Prewarm the destination thumbnail size outward from the anchor once
+        // the pinch moves past a ±2% deadband, staying active across 5↔6 tier
+        // transitions and deeper compact zoom-out (`6→8→12`) without polluting
+        // stationary 1.000x sheets.
+        if let targetCompact = LibraryPinchZoom.prewarmTargetCompact(
+            activeColumns: activeColumns,
+            width: width,
+            startWidth: session.startWidth
+        ) {
+            prewarmThumbnailsIfNeeded(around: session.photoID, compact: targetCompact, environment: env, hostView: hostView)
+        } else if prewarmTask != nil {
+            cancelPrewarm()
+        }
+
+        #if DEBUG
+        frameClock.markPhase("changed")
+        #endif
+        let next = LibraryPinchZoom.layoutStep(
+            forWidth: width,
+            current: activeColumns,
+            steps: steps,
+            gridWidth: gridWidth
+        )
+        if next != activeColumns {
+            #if DEBUG
+            frameClock.markPhase("crossfade-\(activeColumns)-to-\(next)")
+            #endif
+            crossfade(to: next, session: &session, in: hostView, environment: env, gridWidth: gridWidth)
+            // Once the user genuinely crosses a step boundary, begin quietly
+            // dehydrating hidden old cells while fingers are still down so lift
+            // needs almost zero teardown work.
+            if next != env.state.gridColumns, !session.didPreparePreDehydration {
+                preparePreDehydration(session: &session, in: hostView, environment: env, gridWidth: gridWidth)
+            }
+            self.session = session
+        } else {
+            redrawCanvas(in: hostView, session: session, now: CACurrentMediaTime(), renderDeferredFooters: false)
+            if hostView.canvas.hasPendingVisibleFooters {
+                ensureDisplayLink(on: hostView)
+            }
+        }
+
+        #if DEBUG
+        let scale = drawnWidth / max(laidOutWidth, 1e-6)
+        debug.setScale(scale, force: next != activeColumns)
+        #endif
+    }
+
+    func ended(environment env: Environment) {
+        self.environment = env
+        guard let session, let hostView else { return }
+        let gridWidth = Self.gridWidth(for: env.geometry, environment: env, hostView: hostView)
+        guard gridWidth > 0 else {
+            finishSettle(in: hostView, environment: env, startBackgroundTail: false)
+            return
+        }
+
+        let steps = LibraryThumbnailSize.steps(windowWidth: env.state.windowWidth)
+        let resting = LibraryPinchZoom.restingStep(forWidth: drawnWidth, steps: steps, gridWidth: gridWidth) ?? activeColumns
+        let restingWidth = LibraryPinchZoom.photoWidth(columns: resting, gridWidth: gridWidth)
+
+        #if DEBUG
+        lastLiftAt = CACurrentMediaTime()
+        PinchScaleWatch.watch()
+        PinchScaleWatch.drew(scale: drawnWidth / max(laidOutWidth, 1e-6))
+        #endif
+
+        var mutableSession = session
+        let restingLayout = layout(for: resting, session: &mutableSession, in: hostView, environment: env, gridWidth: gridWidth)
+        self.session = mutableSession
+
+        let viewportHeight = max(Double(hostView.bounds.height), Double(env.geometry.size.height), 400)
+        let visibleTopInset = Self.visibleTopInset(in: hostView, environment: env)
+        let clampedY = restingLayout.clampedRestingPointerY(
+            wantedY: mutableSession.pointer.y,
+            viewportHeight: viewportHeight,
+            insetTop: visibleTopInset,
+            insetBottom: Double(env.geometry.insets.bottom)
+        )
+        let toPointer = CGPoint(x: mutableSession.pointer.x, y: clampedY)
+
+        let pendingSparser = resting < activeColumns && !env.reduceMotion
+        if !pendingSparser, resting != activeColumns {
+            crossfade(to: resting, session: &mutableSession, in: hostView, environment: env, gridWidth: gridWidth)
+            self.session = mutableSession
+            #if DEBUG
+            PinchScaleWatch.drew(scale: drawnWidth / max(laidOutWidth, 1e-6))
+            #endif
+        }
+
+        let realColumns = env.state.gridColumns
+        let needsRealCommit = resting != realColumns
+        let needsGateRestore = !needsRealCommit && env.state.hasDehydratedPinchGates
+        let needsGlide = !env.reduceMotion && (
+            abs(drawnWidth - restingWidth) >= 0.5
+            || abs(Double(mutableSession.pointer.y) - Double(toPointer.y)) >= 0.5
+            || pendingSparser
+        )
+
+        var targetPlaceholderHeights: [String: CGFloat] = [:]
+        var targetDefaultPlaceholderHeight: CGFloat = 140
+        var visibleIDs: [String] = []
+        let initialCommitPhase: CommitPhase
+
+        if needsRealCommit {
+            if !mutableSession.didPreparePreDehydration {
+                preparePreDehydration(session: &mutableSession, in: hostView, environment: env, gridWidth: gridWidth)
+                self.session = mutableSession
+            }
+            let targetMetrics = Self.placeholderMetrics(
+                for: restingLayout,
+                snapshot: mutableSession.context.snapshot,
+                columns: resting
+            )
+            targetPlaceholderHeights = targetMetrics.heights
+            targetDefaultPlaceholderHeight = targetMetrics.defaultHeight
+            // Hydrate ONLY the actual visible viewport before reveal; offscreen
+            // prefetch rows finish in the background once the user can interact.
+            visibleIDs = Self.viewportItemIDs(
+                in: restingLayout,
+                snapshot: mutableSession.context.snapshot,
+                pointerY: Double(toPointer.y),
+                viewportHeight: viewportHeight,
+                margin: 8
+            )
+            initialCommitPhase = env.state.hasHydratedMountedCells
+                ? .dehydrating(ticks: 0)
+                : .dehydrateOffscreen
+        } else if needsGateRestore {
+            env.state.pinchPreviewColumns = nil
+            visibleIDs = Self.viewportItemIDs(
+                in: restingLayout,
+                snapshot: mutableSession.context.snapshot,
+                pointerY: Double(toPointer.y),
+                viewportHeight: viewportHeight,
+                margin: 8
+            )
+            initialCommitPhase = .hydratingVisible(ticks: 0)
+        } else {
+            env.state.pinchPreviewColumns = nil
+            // Calibrate against the real grid's live anchor frame during a
+            // same-tier glide so any tiny scroll offset drift aligns cleanly
+            // before canvas withdrawal.
+            initialCommitPhase = needsGlide ? .calibrateAnchor : .done
+        }
+
+        let glideDuration: Double = needsGlide ? LibraryPinchCrossfadeCurve.duration : 0
+        settle = Settle(
+            sourceColumns: realColumns,
+            targetColumns: resting,
+            targetLayout: restingLayout,
+            fromDrawn: drawnWidth,
+            toDrawn: restingWidth,
+            fromPointer: mutableSession.pointer,
+            toPointer: toPointer,
+            startedAt: CACurrentMediaTime(),
+            duration: glideDuration,
+            pendingSparserCrossfade: pendingSparser,
+            commitPhase: initialCommitPhase,
+            visibleIDs: visibleIDs,
+            visibleIDSet: Set(visibleIDs),
+            targetPlaceholderHeights: targetPlaceholderHeights,
+            targetDefaultPlaceholderHeight: targetDefaultPlaceholderHeight
+        )
+
+        if !needsGlide, case .done = initialCommitPhase, outgoingFade == nil {
+            drawnWidth = restingWidth
+            #if DEBUG
+            PinchScaleWatch.drew(scale: 1.0)
+            #endif
+            finishSettle(in: hostView, environment: env, startBackgroundTail: false)
+            return
+        }
+
+        installSettleEventMonitor()
+        ensureDisplayLink(on: hostView)
+    }
+
+    // MARK: Begin & layout building
+
+    private func begin(
+        at location: CGPoint,
+        in hostView: LibraryPinchCanvasHost.HostView,
+        environment env: Environment,
+        gridWidth: Double
+    ) -> Bool {
+        brakeScrollInertiaIfNeeded(environment: env)
+        guard let snapshot = env.state.pinchSnapshot, !snapshot.sections.isEmpty else { return false }
+
+        // Start timing at the very entry of `begin()` so context setup, anchor
+        // resolution, and initial sheet configuration are honestly measured.
+        #if DEBUG
+        frameClock.start(on: hostView)
+        frameClock.markPhase("begin")
+        #endif
+
+        // Pause any leftover background offscreen hydration cleanly; a new pinch
+        // will either commit a fresh column count or restore remaining gates.
+        backgroundHydration = nil
+        lastCrossfadeAt = 0
+
+        // Interrupting an active settle glide anchors directly on what the user
+        // currently sees on the canvas and preserves the current visual scale
+        // (`drawnWidth`) without jumping back to 1.000.
+        if let activeSettle = settle, let existing = session {
+            removeSettleEventMonitor()
+            stopDisplayLink()
+            settle = nil
+            outgoingFade = nil
+
+            let viewportWidth = Self.contentViewportWidth(for: env.geometry, environment: env, hostView: hostView)
+            let currentScale = drawnWidth / max(laidOutWidth, 1e-6)
+            let preservedDrawn = drawnWidth
+            let activeLayout = hostView.canvas.activeLayout ?? activeSettle.targetLayout
+            let visualAnchor = activeLayout.visualAnchor(
+                atViewportPoint: location,
+                scale: currentScale,
+                pointer: existing.pointer,
+                viewportWidth: viewportWidth
+            ) ?? existing.anchor
+            let photoID = Self.photoID(for: visualAnchor, in: snapshot) ?? existing.photoID
+            let startColumns = activeColumns
+
+            let context = abs(existing.context.gridWidth - gridWidth) > 0.5
+                ? existing.context.withGridWidth(gridWidth, renderer: hostView.canvas.renderer)
+                : existing.context
+
+            var resumed = Session(
+                startColumns: startColumns,
+                startWidth: preservedDrawn,
+                anchor: visualAnchor,
+                photoID: photoID,
+                pointer: location,
+                context: context,
+                didPreparePreDehydration: existing.didPreparePreDehydration
+            )
+            let resumedLayout = layout(for: startColumns, session: &resumed, in: hostView, environment: env, gridWidth: gridWidth)
+            let preservedScale = preservedDrawn / max(resumedLayout.photoWidth, 1e-6)
+            session = resumed
+            laidOutWidth = resumedLayout.photoWidth
+            drawnWidth = preservedDrawn
+            env.state.isCanvasPinching = true
+            env.state.pinchPreviewColumns = startColumns
+            hideDocumentViewIfPossible(environment: env)
+            hostView.canvas.begin(layout: resumedLayout, scale: preservedScale, pointer: location, context: resumed.context)
+            #if DEBUG
+            frameClock.markPhase("begin-resume-\(startColumns)")
+            debug.canvasActive = "1"
+            debug.setScale(preservedScale, force: true)
+            #endif
+            return true
+        }
+
+        let startColumns = LibraryThumbnailSize.shown(
+            chosen: env.chosenColumns(),
+            windowWidth: env.state.windowWidth
+        ).columns
+        let contentOrigin = Self.contentOrigin(in: hostView, environment: env)
+        let contentPoint = CGPoint(
+            x: location.x - contentOrigin.x,
+            y: location.y - contentOrigin.y
+        )
+
+        let resolvedAnchor: LibraryPinchAnchor
+        let anchorPhotoID: String
+        let calibratedPointer: CGPoint
+
+        if let photo = env.state.marquee.photo(near: contentPoint),
+           let indices = env.state.pinchSectionLookup[photo.id] {
+            let visibleRect = CGRect(
+                x: photo.frame.minX + contentOrigin.x,
+                y: photo.frame.minY + contentOrigin.y,
+                width: photo.frame.width,
+                height: photo.frame.height
+            )
+            let fx = min(max(Double((location.x - visibleRect.minX) / max(visibleRect.width, 1)), 0), 1)
+            let fy = min(max(Double((location.y - visibleRect.minY) / max(visibleRect.height, 1)), 0), 1)
+            resolvedAnchor = LibraryPinchAnchor(section: indices.section, item: indices.item, fraction: CGPoint(x: fx, y: fy))
+            anchorPhotoID = photo.id
+            calibratedPointer = CGPoint(
+                x: visibleRect.minX + CGFloat(fx) * visibleRect.width,
+                y: visibleRect.minY + CGFloat(fy) * visibleRect.height
+            )
+        } else if let firstSection = snapshot.sections.firstIndex(where: { !$0.itemIDs.isEmpty }) {
+            resolvedAnchor = LibraryPinchAnchor(section: firstSection, item: 0, fraction: CGPoint(x: 0.5, y: 0.5))
+            anchorPhotoID = snapshot.sections[firstSection].itemIDs[0]
+            calibratedPointer = location
+        } else {
+            return false
+        }
+
+        let aiFixIDs: Set<String> = env.noteService.placeFixes.isEmpty
+            ? []
+            : Set(env.noteService.placeFixes.keys)
+        let reminders: [String: LibraryPinchAIReminder]
+        let aiEnabled = AISettings.store.object(forKey: AISettings.enabledKey) as? Bool ?? true
+        if aiEnabled && !env.noteService.reminders.isEmpty {
+            var map: [String: LibraryPinchAIReminder] = [:]
+            map.reserveCapacity(env.noteService.reminders.count)
+            for entry in env.noteService.reminders.values {
+                if map[entry.mediaID] == nil {
+                    map[entry.mediaID] = LibraryPinchAIReminder(
+                        fixesItself: entry.failure.fixesItself,
+                        shortReason: entry.failure.shortReason
+                    )
+                }
+            }
+            reminders = map
+        } else {
+            reminders = [:]
+        }
+
+        let backingScale = hostView.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+        let context = LibraryPinchCanvasContext(
+            snapshot: snapshot,
+            placeNotesByKey: env.state.placeNotesByKey,
+            commentCounts: env.state.commentCounts?.countsByMemoryID ?? [:],
+            memoryDrafts: env.state.memoryDrafts,
+            selectedIDs: env.selection.selectedItemIDs,
+            aiPlaceFixIDs: aiFixIDs,
+            notOrganizedReminders: reminders,
+            floatingMemoryItemID: env.state.floatingMemoryItemID,
+            floatingMemoryLayoutText: env.state.floatingMemoryLayoutText,
+            peopleEntries: env.state.peopleEntries,
+            topContentHeight: Double(env.state.peopleStripTopHeight),
+            backingScale: backingScale,
+            gridWidth: gridWidth,
+            renderer: hostView.canvas.renderer
+        )
+
+        let startWidth = LibraryPinchZoom.photoWidth(columns: startColumns, gridWidth: gridWidth)
+        var newSession = Session(
+            startColumns: startColumns,
+            startWidth: startWidth,
+            anchor: resolvedAnchor,
+            photoID: anchorPhotoID,
+            pointer: calibratedPointer,
+            context: context
+        )
+        let startLayout = layout(for: startColumns, session: &newSession, in: hostView, environment: env, gridWidth: gridWidth)
+
+        session = newSession
+        activeColumns = startColumns
+        laidOutWidth = startLayout.photoWidth
+        drawnWidth = startWidth
+        outgoingFade = nil
+
+        env.state.isCanvasPinching = true
+        env.state.pinchPreviewColumns = startColumns
+
+        #if DEBUG
+        frameClock.markPhase("begin-\(startColumns)")
+        if ProcessInfo.processInfo.arguments.contains("-MomentsUITestPinchSamples") {
+            let clip = env.state.marquee.anchorView?.enclosingScrollView?.contentView
+            let clipW = clip?.bounds.width ?? -1
+            let clipInsetL = clip?.contentInsets.left ?? -1
+            let clipInsetR = clip?.contentInsets.right ?? -1
+            let originDbg = startLayout.layerOrigin(scale: 1.0, pointer: calibratedPointer, viewportWidth: startLayout.viewportWidth)
+            debug.geomLog = String(
+                format: "begin cols=%d gridW=%.1f vpW=%.1f marqW=%.1f hostW=%.1f clipW=%.1f(L=%.1f,R=%.1f) org=(%.1f,%.1f) loc=(%.1f,%.1f) ptr=(%.1f,%.1f) anc=(%d,%d) ancPt=(%.1f,%.1f) layerOrg=(%.1f,%.1f) topH=%.1f",
+                startColumns, gridWidth, startLayout.viewportWidth,
+                Double(env.state.marquee.contentWidth), Double(hostView.bounds.width),
+                Double(clipW), Double(clipInsetL), Double(clipInsetR),
+                Double(contentOrigin.x), Double(contentOrigin.y),
+                Double(location.x), Double(location.y),
+                Double(calibratedPointer.x), Double(calibratedPointer.y),
+                resolvedAnchor.section, resolvedAnchor.item,
+                Double(startLayout.anchorPoint.x), Double(startLayout.anchorPoint.y),
+                Double(originDbg.x), Double(originDbg.y),
+                Double(env.state.peopleStripTopHeight)
+            )
+        }
+        #endif
+
+        hostView.canvas.begin(layout: startLayout, scale: 1.0, pointer: calibratedPointer, context: context)
+        hideDocumentViewIfPossible(environment: env)
+
+        #if DEBUG
+        debug.canvasActive = "1"
+        debug.setScale(1.0, force: true)
+        #endif
+        return true
+    }
+
+    private func preparePreDehydration(
+        session: inout Session,
+        in hostView: LibraryPinchCanvasHost.HostView,
+        environment env: Environment,
+        gridWidth: Double
+    ) {
+        let realColumns = env.state.gridColumns
+        let oldLayout = layout(for: realColumns, session: &session, in: hostView, environment: env, gridWidth: gridWidth)
+        let oldMetrics = Self.placeholderMetrics(
+            for: oldLayout,
+            snapshot: session.context.snapshot,
+            columns: realColumns
+        )
+        env.state.setPinchPlaceholderHeights(oldMetrics.heights, defaultHeight: oldMetrics.defaultHeight)
+        session.didPreparePreDehydration = true
+        ensureDisplayLink(on: hostView)
+    }
+
+    private func layout(
+        for columns: Int,
+        session: inout Session,
+        in hostView: LibraryPinchCanvasHost.HostView,
+        environment env: Environment,
+        gridWidth: Double
+    ) -> LibraryPinchWindowLayout {
+        let key = LayoutCacheKey(columns: columns, widthBucket: Int((gridWidth * 2).rounded()))
+        if let cached = session.layoutsByKey[key] {
+            return cached
+        }
+        let viewportHeight = max(Double(env.geometry.size.height), Double(hostView.bounds.height), 400)
+        // Visible region plus 1 screen above and below (bounded tile budget so
+        // memory and build time stay O(visible) regardless of library size).
+        let bufferDistance = max(viewportHeight, 600)
+        let context = session.context
+        let renderer = hostView.canvas.renderer
+        let tileWidth = LibraryPinchZoom.photoWidth(columns: columns, gridWidth: gridWidth)
+        let built = LibraryPinchWindowLayout.build(
+            sections: context.sectionSpecs,
+            anchor: session.anchor,
+            columns: columns,
+            gridWidth: gridWidth,
+            horizontalInset: Double(PaperMetrics.screenInset),
+            topContentHeight: context.topContentHeight,
+            sectionSpacing: LibraryPinchWindowLayout.defaultSectionSpacing,
+            maxUpDistance: bufferDistance,
+            maxDownDistance: bufferDistance,
+            maxTiles: 520,
+            headerHeight: { sec in
+                context.headerHeight(for: sec, renderer: renderer)
+            },
+            footerHeight: { sec, itemIdx in
+                guard columns <= 5, let item = context.item(section: sec, index: itemIdx) else { return 0 }
+                return renderer.measureFooterHeight(item: item, width: tileWidth, context: context)
+            }
+        )
+        session.layoutsByKey[key] = built
+        return built
+    }
+
+    private func crossfade(
+        to nextColumns: Int,
+        session: inout Session,
+        in hostView: LibraryPinchCanvasHost.HostView,
+        environment env: Environment,
+        gridWidth: Double
+    ) {
+        let oldPhotoWidth = laidOutWidth
+        let nextLayout = layout(for: nextColumns, session: &session, in: hostView, environment: env, gridWidth: gridWidth)
+        let nextScale = drawnWidth / max(nextLayout.photoWidth, 1e-6)
+        let oldScale = drawnWidth / max(oldPhotoWidth, 1e-6)
+
+        hostView.canvas.crossfade(
+            to: nextLayout,
+            activeScale: nextScale,
+            outgoingScale: oldScale,
+            pointer: session.pointer,
+            context: session.context
+        )
+
+        activeColumns = nextColumns
+        laidOutWidth = nextLayout.photoWidth
+        let now = CACurrentMediaTime()
+        lastCrossfadeAt = now
+        outgoingFade = OutgoingFade(
+            photoWidth: oldPhotoWidth,
+            startedAt: now,
+            duration: LibraryPinchCrossfadeCurve.duration
+        )
+        env.state.pinchPreviewColumns = nextColumns
+        #if DEBUG
+        PinchCrossfade.count += 1
+        #endif
+        ensureDisplayLink(on: hostView)
+    }
+
+    @discardableResult
+    private func redrawCanvas(
+        in hostView: LibraryPinchCanvasHost.HostView,
+        session: Session,
+        now: CFTimeInterval,
+        renderDeferredFooters: Bool = true
+    ) -> Bool {
+        let activeScale = drawnWidth / max(laidOutWidth, 1e-6)
+        var outScale: Double? = nil
+        var outOpacity: Float = 0
+        if let fade = outgoingFade {
+            let elapsed = now - fade.startedAt
+            if LibraryPinchCrossfadeCurve.isDone(elapsed: elapsed, duration: fade.duration) {
+                outgoingFade = nil
+            } else {
+                outScale = drawnWidth / max(fade.photoWidth, 1e-6)
+                outOpacity = Float(LibraryPinchCrossfadeCurve.outgoingOpacity(elapsed: elapsed, duration: fade.duration))
+            }
+        }
+        return hostView.canvas.update(
+            activeScale: activeScale,
+            outgoingScale: outScale,
+            pointer: session.pointer,
+            outgoingOpacity: outOpacity,
+            context: session.context,
+            renderDeferredFooters: renderDeferredFooters
+        )
+    }
+
+    // MARK: Immediate post-lift interaction (< 100 ms)
+
+    private func installSettleEventMonitor() {
+        guard settleEventMonitor == nil else { return }
+        settleEventMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel, .keyDown]
+        ) { [weak self] event in
+            // Local monitors run on the main thread; return Bool across
+            // `MainActor.assumeIsolated` to avoid Swift 6 NSEvent Sendable warnings.
+            let consumed = MainActor.assumeIsolated {
+                self?.handleSettleInteractionEvent(event) ?? false
+            }
+            return consumed ? nil : event
+        }
+    }
+
+    private func removeSettleEventMonitor() {
+        if let monitor = settleEventMonitor {
+            NSEvent.removeMonitor(monitor)
+            settleEventMonitor = nil
+        }
+    }
+
+    private func installConsumedClickMonitor(eventNumber: Int) {
+        removeConsumedClickMonitor()
+        let installedAt = CACurrentMediaTime()
+        consumedClickMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.leftMouseDragged, .leftMouseUp, .leftMouseDown]
+        ) { [weak self] event in
+            let type = event.type
+            let number = event.eventNumber
+            let consumed = MainActor.assumeIsolated { () -> Bool in
+                guard let self else { return false }
+                if type == .leftMouseDown || (CACurrentMediaTime() - installedAt) > 1.0 {
+                    self.removeConsumedClickMonitor()
+                    return false
+                }
+                if type == .leftMouseUp {
+                    self.removeConsumedClickMonitor()
+                    return true
+                }
+                return type == .leftMouseDragged && number == eventNumber
+            }
+            return consumed ? nil : event
+        }
+    }
+
+    private func removeConsumedClickMonitor() {
+        if let monitor = consumedClickMonitor {
+            NSEvent.removeMonitor(monitor)
+            consumedClickMonitor = nil
+        }
+    }
+
+    /// Returns `true` when the event was handled directly and should be
+    /// consumed, `false` to pass the event through unchanged.
+    private func handleSettleInteractionEvent(_ event: NSEvent) -> Bool {
+        guard let currentSettle = settle, let currentSession = session,
+              let hostView, let env = environment else { return false }
+        guard let window = hostView.window, event.window === window else { return false }
+
+        if event.type == .scrollWheel {
+            guard LibraryPinchScrollFilter.shouldInterruptSettle(
+                phase: event.phase,
+                momentumPhase: event.momentumPhase,
+                deltaX: event.scrollingDeltaX,
+                deltaY: event.scrollingDeltaY
+            ) else { return false }
+        }
+
+        var hitPhotoID: String? = nil
+        if event.type != .keyDown {
+            let localPoint = hostView.convert(event.locationInWindow, from: nil)
+            guard hostView.bounds.contains(localPoint) else { return false }
+            if event.type == .leftMouseDown {
+                let activeLayout = hostView.canvas.activeLayout ?? currentSettle.targetLayout
+                let currentScale = drawnWidth / max(laidOutWidth, 1e-6)
+                if let hitTile = activeLayout.tile(
+                    atViewportPoint: localPoint,
+                    scale: currentScale,
+                    pointer: currentSession.pointer,
+                    viewportWidth: activeLayout.viewportWidth
+                ) {
+                    hitPhotoID = Self.photoID(for: LibraryPinchAnchor(section: hitTile.section, item: hitTile.item, fraction: .zero), in: currentSession.context.snapshot)
+                }
+            }
+        }
+
+        let tInterruptStart = CACurrentMediaTime()
+        let willHandleClickDirectly = event.type == .leftMouseDown && hitPhotoID != nil
+        let didMutateGrid = interruptSettleForImmediateInteraction(
+            in: hostView,
+            environment: env,
+            skipFinalWindowLayout: willHandleClickDirectly
+        )
+
+        // When interrupting an active settle glide on `leftMouseDown`, apply the
+        // click directly to the visually hit photo and consume this mouseDown so
+        // SwiftUI's deferred display-cycle swap / unhidden document view never
+        // swallows the tap or clears selection via the background marquee view.
+        if event.type == .leftMouseDown, let photoID = hitPhotoID {
+            if NSApp.keyWindow?.firstResponder is NSTextView {
+                NSApp.keyWindow?.makeFirstResponder(nil)
+            }
+            if event.clickCount >= 2 {
+                env.selection.select(photoID)
+                env.selection.anchorItemID = photoID
+                env.selection.openViewer(photoID, in: env.state.viewerItemIDs)
+            } else {
+                let flags = event.modifierFlags
+                env.selection.click(
+                    photoID,
+                    command: flags.contains(.command),
+                    shift: flags.contains(.shift),
+                    order: env.state.orderedItemIDs
+                )
+            }
+            #if DEBUG
+            let now = CACurrentMediaTime()
+            let elapsedMs = (now - tInterruptStart) * 1000
+            let fromLiftMs = lastLiftAt > 0 ? (now - lastLiftAt) * 1000 : -1
+            let payload = String(format: "hit=%@ mutated=%d elapsed=%.1f fromLift=%.1f sel=%d", photoID, didMutateGrid ? 1 : 0, elapsedMs, fromLiftMs, env.selection.selectedItemIDs.count)
+            debug.geomLog = "interact " + payload
+            if ProcessInfo.processInfo.arguments.contains("-MomentsUITestGestures") {
+                DistributedNotificationCenter.default().postNotificationName(
+                    Notification.Name("moments.uitest.click.done"),
+                    object: payload,
+                    userInfo: nil,
+                    deliverImmediately: true
+                )
+            }
+            #endif
+            installConsumedClickMonitor(eventNumber: event.eventNumber)
+            return true
+        }
+        #if DEBUG
+        let now = CACurrentMediaTime()
+        let elapsedMs = (now - tInterruptStart) * 1000
+        let fromLiftMs = lastLiftAt > 0 ? (now - lastLiftAt) * 1000 : -1
+        let payload = String(format: "hit=nil type=%d mutated=%d elapsed=%.1f fromLift=%.1f sel=%d", event.type.rawValue, didMutateGrid ? 1 : 0, elapsedMs, fromLiftMs, env.selection.selectedItemIDs.count)
+        debug.geomLog = "interact " + payload
+        if event.type == .leftMouseDown, ProcessInfo.processInfo.arguments.contains("-MomentsUITestGestures") {
+            DistributedNotificationCenter.default().postNotificationName(
+                Notification.Name("moments.uitest.click.done"),
+                object: payload,
+                userInfo: nil,
+                deliverImmediately: true
+            )
+        }
+        #endif
+        return false
+    }
+
+    /// Synchronously finishes the visible viewport commit, reveals the real
+    /// `LazyVGrid`, withdraws the canvas, and flushes AppKit layout BEFORE the
+    /// incoming mouse/scroll/key event is hit-tested, ensuring immediate
+    /// interactivity within < 100 ms of lifting fingers. Returns true if the
+    /// grid needed synchronous column or placeholder hydration mutations.
+    @discardableResult
+    private func interruptSettleForImmediateInteraction(
+        in hostView: LibraryPinchCanvasHost.HostView,
+        environment env: Environment,
+        skipFinalWindowLayout: Bool = false
+    ) -> Bool {
+        removeSettleEventMonitor()
+        guard let currentSettle = settle, let currentSession = session else { return false }
+        let gridWidth = Self.gridWidth(for: env.geometry, environment: env, hostView: hostView)
+        var mutated = false
+
+        var instant = Transaction()
+        instant.disablesAnimations = true
+
+        let commitChosen: () -> Void = {
+            if skipFinalWindowLayout {
+                env.setChosenColumns(currentSettle.targetColumns)
+                let persist = env.persistChosenColumns
+                let state = env.state
+                let cols = currentSettle.targetColumns
+                DispatchQueue.main.async {
+                    if state.chosenGridColumns == cols {
+                        persist(cols)
+                    }
+                }
+            } else {
+                env.persistChosenColumns(currentSettle.targetColumns)
+            }
+        }
+
+        switch currentSettle.commitPhase {
+        case .dehydrating, .dehydrateOffscreen:
+            mutated = true
+            env.state.setAllPinchGates(hydrated: false)
+            env.state.setPinchPlaceholderHeights(
+                currentSettle.targetPlaceholderHeights,
+                defaultHeight: currentSettle.targetDefaultPlaceholderHeight
+            )
+            withTransaction(instant) {
+                env.state.gridColumns = currentSettle.targetColumns
+                commitChosen()
+                env.state.pinchPreviewColumns = nil
+            }
+            env.state.marquee.layoutChanged()
+        case .recolumn:
+            mutated = true
+            env.state.setPinchPlaceholderHeights(
+                currentSettle.targetPlaceholderHeights,
+                defaultHeight: currentSettle.targetDefaultPlaceholderHeight
+            )
+            withTransaction(instant) {
+                env.state.gridColumns = currentSettle.targetColumns
+                commitChosen()
+                env.state.pinchPreviewColumns = nil
+            }
+            env.state.marquee.layoutChanged()
+        case .initialScroll, .persistColumns:
+            mutated = true
+            withTransaction(instant) {
+                commitChosen()
+                env.state.pinchPreviewColumns = nil
+            }
+        case .hydratingVisible:
+            mutated = true
+            commitChosen()
+        case .lockScroll, .calibrateAnchor, .drawCalibrated, .writeDefaults:
+            commitChosen()
+        case .readyToReveal, .done:
+            break
+        }
+
+        // Hydrate visible viewport cells immediately (and flush any remaining
+        // offscreen gates into the background tail so this click stays < 100 ms).
+        if !skipFinalWindowLayout {
+            let scrollView = env.state.marquee.anchorView?.enclosingScrollView
+            scrollView?.layoutSubtreeIfNeeded()
+        }
+        if env.state.hydrateMountedPlaceholders(matching: currentSettle.visibleIDSet) > 0 {
+            mutated = true
+        }
+        if !env.state.pinchMountedPlaceholders.isEmpty, env.state.pinchMountedPlaceholders.count <= 24 {
+            env.state.setAllPinchGates(hydrated: true)
+            mutated = true
+        }
+        if gridWidth > 0 {
+            withTransaction(instant) {
+                scrollToAnchor(
+                    columns: currentSettle.targetColumns,
+                    photoID: currentSession.photoID,
+                    anchor: currentSession.anchor,
+                    fractionY: Double(currentSession.anchor.fraction.y),
+                    pointerY: Double(currentSettle.toPointer.y),
+                    in: hostView,
+                    environment: env,
+                    gridWidth: gridWidth
+                )
+            }
+        }
+
+        drawnWidth = currentSettle.toDrawn
+        let targetCols = currentSettle.targetColumns
+        finishSettle(in: hostView, environment: env, startBackgroundTail: true, backgroundColumns: targetCols)
+        if !skipFinalWindowLayout {
+            hostView.window?.layoutIfNeeded()
+        }
+        return mutated
+    }
+
+    // MARK: Display link tick (crossfade + pre-dehydrate + settle + background tail)
+
+    private func ensureDisplayLink(on view: NSView) {
+        guard displayLink == nil else { return }
+        let target = LinkTarget(driver: self)
+        let link = view.displayLink(target: target, selector: #selector(LinkTarget.tick(_:)))
+        link.add(to: .main, forMode: .common)
+        linkTarget = target
+        displayLink = link
+    }
+
+    private func stopDisplayLink() {
+        displayLink?.invalidate()
+        displayLink = nil
+        linkTarget = nil
+    }
+
+    fileprivate func tick(_ link: CADisplayLink) {
+        guard let hostView, let env = environment else {
+            stopDisplayLink()
+            return
+        }
+        let now = CACurrentMediaTime()
+
+        // Mode A: Post-reveal background hydration of offscreen prefetch cells
+        // (canvas is already gone and the real grid is 100% interactive).
+        if session == nil && settle == nil {
+            tickBackgroundHydration(environment: env)
+            return
+        }
+
+        // Mode B: Active pinch (fingers still down): advance outgoing crossfade,
+        // finish deferred print footers, and quietly pre-dehydrate 1 hidden old
+        // cell per cool non-crossfade tick once a step boundary is crossed.
+        if settle == nil {
+            guard let session else {
+                stopDisplayLink()
+                return
+            }
+            let hadFade = outgoingFade != nil
+            var didRenderFooter = false
+            if hadFade || hostView.canvas.hasPendingVisibleFooters {
+                didRenderFooter = redrawCanvas(in: hostView, session: session, now: now, renderDeferredFooters: true)
+            }
+            var didPreDehydrate = false
+            if session.didPreparePreDehydration
+                && outgoingFade == nil
+                && !hostView.canvas.hasPendingVisibleFooters
+                && !didRenderFooter
+                && (now - lastCrossfadeAt) > 0.035 {
+                if env.state.dehydrateNextMountedCells(maxCells: 1) > 0 {
+                    #if DEBUG
+                    frameClock.markPhase("pre-dehydrate")
+                    #endif
+                    didPreDehydrate = true
+                }
+            }
+            if outgoingFade == nil && !hostView.canvas.hasPendingVisibleFooters && !didPreDehydrate {
+                stopDisplayLink()
+            }
+            return
+        }
+
+        // Mode C: Settling after finger lift: advance visible-first commit + glide.
+        guard var currentSettle = settle, var currentSession = session else {
+            finishSettle(in: hostView, environment: env, startBackgroundTail: false)
+            return
+        }
+
+        // 1. Compute glide progress first so the single tick that fires a
+        //    pending sparser crossfade never ALSO runs a SwiftUI commit step
+        //    in the same vSync frame.
+        let elapsed = max(0, now - currentSettle.startedAt)
+        let rawT = currentSettle.duration > 0 ? min(elapsed / currentSettle.duration, 1) : 1
+        let glideDone = rawT >= 1 - 1e-6
+        let runSparserCrossfadeThisTick = glideDone
+            && currentSettle.pendingSparserCrossfade
+            && !currentSettle.didPerformSparserCrossfade
+
+        // 2. Advance ONE lightweight commit step behind the opaque canvas.
+        if !runSparserCrossfadeThisTick {
+            switch currentSettle.commitPhase {
+            case .dehydrating(let ticks):
+                let batch = currentSettle.sourceColumns > 5 ? 3 : 1
+                let flipped = ticks < LibraryViewState.maxPinchHydrationTicks
+                    ? env.state.dehydrateNextMountedCells(maxCells: batch)
+                    : 0
+                if flipped > 0 {
+                    #if DEBUG
+                    frameClock.markPhase("dehydrate-\(ticks)")
+                    #endif
+                    currentSettle.commitPhase = .dehydrating(ticks: ticks + 1)
+                } else {
+                    currentSettle.commitPhase = .dehydrateOffscreen
+                }
+            case .dehydrateOffscreen:
+                #if DEBUG
+                frameClock.markPhase("dehydrate-rest-\(currentSettle.sourceColumns)")
+                #endif
+                env.state.setAllPinchGates(hydrated: false)
+                currentSettle.commitPhase = .recolumn
+            case .recolumn:
+                #if DEBUG
+                frameClock.markPhase("recolumn-\(currentSettle.targetColumns)")
+                #endif
+                env.state.setPinchPlaceholderHeights(
+                    currentSettle.targetPlaceholderHeights,
+                    defaultHeight: currentSettle.targetDefaultPlaceholderHeight
+                )
+                var instant = Transaction()
+                instant.disablesAnimations = true
+                withTransaction(instant) {
+                    env.state.gridColumns = currentSettle.targetColumns
+                }
+                env.state.marquee.layoutChanged()
+                currentSettle.commitPhase = .initialScroll
+            case .initialScroll:
+                #if DEBUG
+                frameClock.markPhase("init-scroll-\(currentSettle.targetColumns)")
+                #endif
+                let gridWidth = Self.gridWidth(for: env.geometry, environment: env, hostView: hostView)
+                if gridWidth > 0 {
+                    var instant = Transaction()
+                    instant.disablesAnimations = true
+                    withTransaction(instant) {
+                        scrollToAnchor(
+                            columns: currentSettle.targetColumns,
+                            photoID: currentSession.photoID,
+                            anchor: currentSession.anchor,
+                            fractionY: Double(currentSession.anchor.fraction.y),
+                            pointerY: Double(currentSettle.toPointer.y),
+                            in: hostView,
+                            environment: env,
+                            gridWidth: gridWidth
+                        )
+                    }
+                }
+                currentSettle.commitPhase = .persistColumns
+            case .persistColumns:
+                #if DEBUG
+                frameClock.markPhase("persist-\(currentSettle.targetColumns)")
+                #endif
+                var instant = Transaction()
+                instant.disablesAnimations = true
+                withTransaction(instant) {
+                    env.setChosenColumns(currentSettle.targetColumns)
+                    env.state.pinchPreviewColumns = nil
+                }
+                currentSettle.commitPhase = .hydratingVisible(ticks: 0)
+            case .hydratingVisible(let ticks):
+                // Hydrate ONLY mounted placeholders intersecting the visible
+                // viewport with per-item collision-free gates: keep the first
+                // two ticks after `init-scroll` at 1 cell while the settle
+                // glide is launching, then step 2 compact cells (or 1 print
+                // cell) per tick inside the 16.7 / 33 ms budget.
+                let batch = (currentSettle.targetColumns > 5 && ticks >= 2) ? 2 : 1
+                let flipped = ticks < LibraryViewState.maxPinchHydrationTicks
+                    ? env.state.hydrateNextMountedPlaceholders(
+                        maxCells: batch,
+                        allowedIDs: currentSettle.visibleIDSet,
+                        priorityOrder: currentSettle.visibleIDs
+                    )
+                    : 0
+                if flipped > 0 {
+                    #if DEBUG
+                    frameClock.markPhase("hydrate-vis-\(currentSettle.targetColumns)-\(ticks)")
+                    #endif
+                    currentSettle.commitPhase = .hydratingVisible(ticks: ticks + 1)
+                } else {
+                    currentSettle.commitPhase = .lockScroll
+                }
+            case .lockScroll:
+                #if DEBUG
+                frameClock.markPhase("lock-scroll-\(currentSettle.targetColumns)")
+                #endif
+                let gridWidth = Self.gridWidth(for: env.geometry, environment: env, hostView: hostView)
+                if gridWidth > 0 {
+                    var instant = Transaction()
+                    instant.disablesAnimations = true
+                    withTransaction(instant) {
+                        scrollToAnchor(
+                            columns: currentSettle.targetColumns,
+                            photoID: currentSession.photoID,
+                            anchor: currentSession.anchor,
+                            fractionY: Double(currentSession.anchor.fraction.y),
+                            pointerY: Double(currentSettle.toPointer.y),
+                            in: hostView,
+                            environment: env,
+                            gridWidth: gridWidth
+                        )
+                    }
+                }
+                currentSettle.commitPhase = .calibrateAnchor
+            case .calibrateAnchor:
+                #if DEBUG
+                frameClock.markPhase("calibrate-\(currentSettle.targetColumns)")
+                #endif
+                let liveID = resolveLivePhotoID(preferred: currentSession.photoID, anchor: currentSession.anchor, environment: env)
+                if let liveID, let liveFrame = env.state.marquee.liveFrame(of: liveID) {
+                    let origin = Self.contentOrigin(in: hostView, environment: env)
+                    let realViewportY = Double(liveFrame.minY + origin.y)
+                        + Double(currentSession.anchor.fraction.y) * Double(liveFrame.height)
+                    if realViewportY.isFinite, abs(realViewportY - Double(currentSettle.toPointer.y)) > 0.5 {
+                        currentSettle.toPointer.y = CGFloat(realViewportY)
+                        currentSettle.didDrawRestingFrame = false
+                        currentSettle.commitPhase = .drawCalibrated
+                    } else {
+                        currentSettle.commitPhase = .writeDefaults
+                    }
+                } else {
+                    currentSettle.commitPhase = .writeDefaults
+                }
+            case .drawCalibrated:
+                // Allow one display tick for the calibrated canvas position to
+                // present before writing UserDefaults and withdrawing the canvas.
+                currentSettle.commitPhase = .writeDefaults
+            case .writeDefaults:
+                // Wait for the settle glide and crossfade to finish before
+                // broadcasting `UserDefaults.didChangeNotification`, then
+                // separate canvas withdrawal onto the next vSync frame so
+                // notification observers never stack with `canvas.end()`.
+                if glideDone && outgoingFade == nil && !hostView.canvas.hasPendingVisibleFooters {
+                    #if DEBUG
+                    frameClock.markPhase("write-defaults-\(currentSettle.targetColumns)")
+                    #endif
+                    env.persistChosenColumns(currentSettle.targetColumns)
+                    currentSettle.commitPhase = .readyToReveal
+                }
+            case .readyToReveal:
+                currentSettle.commitPhase = .done
+            case .done:
+                break
+            }
+        }
+
+        // 3. Advance the settle glide & crossfade smoothly; once the canvas
+        //    has reached its resting frame with no active crossfade or pending
+        //    visible footers, skip redundant Core Animation commits.
+        let eased = 1 - (1 - rawT) * (1 - rawT)
+        drawnWidth = currentSettle.fromDrawn + (currentSettle.toDrawn - currentSettle.fromDrawn) * eased
+        currentSession.pointer = CGPoint(
+            x: currentSettle.fromPointer.x + (currentSettle.toPointer.x - currentSettle.fromPointer.x) * eased,
+            y: currentSettle.fromPointer.y + (currentSettle.toPointer.y - currentSettle.fromPointer.y) * eased
+        )
+
+        if runSparserCrossfadeThisTick {
+            currentSettle.didPerformSparserCrossfade = true
+            currentSettle.didDrawRestingFrame = false
+            drawnWidth = currentSettle.toDrawn
+            let gridWidth = Self.gridWidth(for: env.geometry, environment: env, hostView: hostView)
+            #if DEBUG
+            frameClock.markPhase("sparser-crossfade-\(currentSettle.targetColumns)")
+            #endif
+            crossfade(to: currentSettle.targetColumns, session: &currentSession, in: hostView, environment: env, gridWidth: gridWidth)
+            #if DEBUG
+            PinchScaleWatch.drew(scale: 1.0)
+            #endif
+        } else if !glideDone || outgoingFade != nil || hostView.canvas.hasPendingVisibleFooters || !currentSettle.didDrawRestingFrame {
+            #if DEBUG
+            PinchScaleWatch.drew(scale: drawnWidth / max(laidOutWidth, 1e-6))
+            #endif
+            redrawCanvas(in: hostView, session: currentSession, now: now)
+            if glideDone && outgoingFade == nil && !hostView.canvas.hasPendingVisibleFooters {
+                currentSettle.didDrawRestingFrame = true
+            }
+        }
+
+        session = currentSession
+        settle = currentSettle
+
+        let commitReady: Bool
+        if case .done = currentSettle.commitPhase {
+            commitReady = true
+        } else {
+            commitReady = false
+        }
+        let fadeReady = outgoingFade == nil && !hostView.canvas.hasPendingVisibleFooters
+
+        if glideDone && commitReady && fadeReady {
+            finishSettle(
+                in: hostView,
+                environment: env,
+                startBackgroundTail: true,
+                backgroundColumns: currentSettle.targetColumns
+            )
+        }
+    }
+
+    private func tickBackgroundHydration(environment env: Environment) {
+        guard var bg = backgroundHydration else {
+            stopDisplayLink()
+            return
+        }
+        let batch = bg.accelerated
+            ? (bg.targetColumns > 5 ? 4 : 1)
+            : (bg.targetColumns > 5 ? 2 : 1)
+        let flipped = bg.ticks < LibraryViewState.maxPinchHydrationTicks
+            ? env.state.hydrateNextMountedPlaceholders(maxCells: batch, allowedIDs: nil, priorityOrder: [])
+            : 0
+        if flipped > 0 {
+            #if DEBUG
+            frameClock.markPhase("bg-hydrate-\(bg.targetColumns)-\(bg.ticks)")
+            #endif
+            bg.ticks += 1
+            backgroundHydration = bg
+        } else {
+            finishBackgroundHydrationImmediately(environment: env)
+        }
+    }
+
+    private func finishBackgroundHydrationImmediately(environment env: Environment) {
+        env.state.setAllPinchGates(hydrated: true)
+        env.state.clearPinchPlaceholderHeights()
+        backgroundHydration = nil
+        if session == nil && settle == nil {
+            stopDisplayLink()
+        }
+    }
+
+    private func finishSettle(
+        in hostView: LibraryPinchCanvasHost.HostView,
+        environment env: Environment,
+        startBackgroundTail: Bool,
+        backgroundColumns: Int = LibraryThumbnailSize.defaultColumns
+    ) {
+        removeSettleEventMonitor()
+        cancelPrewarm()
+
+        #if DEBUG
+        frameClock.markPhase("reveal")
+        #endif
+
+        env.state.pinchPreviewColumns = nil
+        env.state.isCanvasPinching = false
+
+        restoreHiddenDocumentView()
+        hostView.canvas.end()
+
+        session = nil
+        settle = nil
+        outgoingFade = nil
+        drawnWidth = laidOutWidth
+
+        if startBackgroundTail && env.state.hasDehydratedPinchGates {
+            backgroundHydration = BackgroundHydration(targetColumns: backgroundColumns)
+            ensureDisplayLink(on: hostView)
+        } else {
+            env.state.setAllPinchGates(hydrated: true)
+            env.state.clearPinchPlaceholderHeights()
+            backgroundHydration = nil
+            stopDisplayLink()
+        }
+
+        #if DEBUG
+        debug.canvasActive = "0"
+        debug.setScale(1.0, force: true)
+        frameClock.stop(after: MotionTiming.settle) { [weak self] frame, busy, worstFramePhase, worstBusyPhase in
+            guard let self else { return }
+            self.debug.report = String(
+                format: "%d %.1f %.1f %.3f %d %@ %@",
+                PinchCrossfade.count,
+                frame,
+                busy,
+                PinchScaleWatch.stop(),
+                0,
+                worstFramePhase,
+                worstBusyPhase
+            )
+        }
+        #endif
+    }
+
+    // MARK: Placeholder height metrics
+
+    private static func placeholderMetrics(
+        for layout: LibraryPinchWindowLayout,
+        snapshot: LibraryPinchSnapshot,
+        columns: Int
+    ) -> (heights: [String: CGFloat], defaultHeight: CGFloat) {
+        var heights: [String: CGFloat] = [:]
+        heights.reserveCapacity(layout.tiles.count)
+        for tile in layout.tiles {
+            guard snapshot.sections.indices.contains(tile.section) else { continue }
+            let ids = snapshot.sections[tile.section].itemIDs
+            guard ids.indices.contains(tile.item) else { continue }
+            heights[ids[tile.item]] = CGFloat(max(tile.rowHeight, layout.thumbnailHeight))
+        }
+        let defaultHeight = CGFloat(columns <= 5 ? (layout.thumbnailHeight + 56) : layout.thumbnailHeight)
+        return (heights, defaultHeight)
+    }
+
+    /// Item IDs whose tiles intersect the viewport (`[-margin, viewportHeight + margin]`),
+    /// ordered closest-to-anchor first so visible rows hydrate cleanly before any edge buffer.
+    private static func viewportItemIDs(
+        in layout: LibraryPinchWindowLayout,
+        snapshot: LibraryPinchSnapshot,
+        pointerY: Double,
+        viewportHeight: Double,
+        margin: Double
+    ) -> [String] {
+        let shiftY = pointerY - Double(layout.anchorPoint.y)
+        let minY = -margin
+        let maxY = viewportHeight + margin
+        var entries: [(dist: Double, id: String)] = []
+        entries.reserveCapacity(layout.tiles.count)
+        for tile in layout.tiles {
+            let top = Double(tile.thumbnailFrame.minY) + shiftY
+            let bottom = Double(tile.thumbnailFrame.minY) + max(Double(tile.thumbnailFrame.height), tile.rowHeight) + shiftY
+            guard bottom >= minY && top <= maxY else { continue }
+            guard snapshot.sections.indices.contains(tile.section) else { continue }
+            let ids = snapshot.sections[tile.section].itemIDs
+            guard ids.indices.contains(tile.item) else { continue }
+            let dist = abs(Double(tile.thumbnailFrame.midY) - Double(layout.anchorPoint.y))
+            entries.append((dist, ids[tile.item]))
+        }
+        entries.sort { $0.dist < $1.dist }
+        return entries.map(\.id)
+    }
+
+    // MARK: Scroll & prewarm helpers
+
+    private func resolveLivePhotoID(
+        preferred: String,
+        anchor: LibraryPinchAnchor,
+        environment env: Environment
+    ) -> String? {
+        if env.state.pinchSectionLookup[preferred] != nil {
+            return preferred
+        }
+        let sections = env.state.gridSections
+        if sections.indices.contains(anchor.section) {
+            let ids = sections[anchor.section]
+            if !ids.isEmpty {
+                return ids[min(max(anchor.item, 0), ids.count - 1)]
+            }
+        }
+        return env.state.orderedItemIDs.first
+    }
+
+    private func scrollToAnchor(
+        columns: Int,
+        photoID: String,
+        anchor: LibraryPinchAnchor,
+        fractionY: Double,
+        pointerY: Double,
+        in hostView: NSView,
+        environment env: Environment,
+        gridWidth: Double
+    ) {
+        let topInset = Self.visibleTopInset(in: hostView, environment: env)
+        let hostHeight = hostView.bounds.height > 1 ? Double(hostView.bounds.height) : Double(env.geometry.size.height)
+        let viewport = hostHeight - topInset - Double(env.geometry.insets.bottom)
+        guard viewport > 0, gridWidth > 0,
+              let targetID = resolveLivePhotoID(preferred: photoID, anchor: anchor, environment: env) else { return }
+        let height = LibraryPinchZoom.thumbnailHeight(columns: columns, gridWidth: gridWidth)
+        let y = LibraryPinchZoom.scrollAnchorY(
+            pointerY: pointerY - topInset,
+            viewportHeight: viewport,
+            photoHeight: height,
+            fractionInPhoto: fractionY
+        )
+        env.proxy.scrollTo(env.scrollID(targetID), anchor: UnitPoint(x: 0.5, y: y))
+    }
+
+    private func prewarmThumbnailsIfNeeded(
+        around anchorID: String,
+        compact: Bool,
+        environment env: Environment,
+        hostView: LibraryPinchCanvasHost.HostView
+    ) {
+        if prewarmTask != nil, prewarmTargetCompact == compact { return }
+        cancelPrewarm()
+        let ordered = env.state.orderedItemIDs
         guard !ordered.isEmpty else { return }
-        let center = anchorID.flatMap { ordered.firstIndex(of: $0) } ?? 0
-        let start = max(0, center - 8)
-        let end = min(ordered.count, start + 16)
+        let center = ordered.firstIndex(of: anchorID) ?? 0
+        let count = compact ? 24 : 12
+        let start = max(0, center - count / 2)
+        let end = min(ordered.count, start + count)
         var sources: [ThumbnailSource] = []
         sources.reserveCapacity(end - start)
-        // Center outward so the photo directly under the fingers warms first.
         var offset = 0
         var seen = Set<Int>()
         while sources.count < (end - start) {
             for candidate in [center + offset, center - offset] where candidate >= start && candidate < end {
-                if seen.insert(candidate).inserted, let item = store.itemsByID[ordered[candidate]] {
+                if seen.insert(candidate).inserted, let item = env.store.itemsByID[ordered[candidate]] {
                     sources.append(ThumbnailSource(item: item))
                 }
             }
@@ -229,14 +1908,23 @@ private struct LibraryPinch: ViewModifier {
             if center - offset < start && center + offset >= end { break }
         }
         guard !sources.isEmpty else { return }
-        printPrewarmTask = ThumbnailCache.shared.prewarm(sources, width: 560, height: 420)
+        prewarmTargetCompact = compact
+        let w = compact ? 280 : 560
+        let h = compact ? 280 : 420
+        prewarmTask = ThumbnailCache.shared.prewarm(sources, width: w, height: h) { [weak hostView] id, image in
+            hostView?.canvas.refreshThumbnail(itemID: id, image: image, isCompactImage: compact)
+        }
     }
 
-    /// Brakes an ongoing momentum or animated scroll before anchoring a pinch
-    /// so the grid does not keep drifting under the fingers while zooming.
-    private func brakeScrollInertiaIfNeeded() {
-        guard geometry.phase == .decelerating || geometry.phase == .animating,
-              let scrollView = state.marquee.anchorView?.enclosingScrollView else { return }
+    private func cancelPrewarm() {
+        prewarmTask?.cancel()
+        prewarmTask = nil
+        prewarmTargetCompact = nil
+    }
+
+    private func brakeScrollInertiaIfNeeded(environment env: Environment) {
+        guard env.geometry.phase == .decelerating || env.geometry.phase == .animating,
+              let scrollView = env.state.marquee.anchorView?.enclosingScrollView else { return }
         let clip = scrollView.contentView
         let insets = scrollView.contentInsets
         let documentHeight = scrollView.documentView?.frame.height ?? 0
@@ -247,279 +1935,191 @@ private struct LibraryPinch: ViewModifier {
         scrollView.reflectScrolledClipView(clip)
     }
 
-    private func begin(at location: CGPoint) {
-        brakeScrollInertiaIfNeeded()
-        // The fingers came down again while the grid was still growing to
-        // a sparser step: it takes that step now, and the new pinch starts
-        // from it at the fingers' next move, once the scroll view has
-        // caught up.
-        settleRestoreTask?.cancel()
-        settleRestoreTask = nil
-        if let settling {
-            self.settling = nil
-            step(to: settling.columns, session: settling.session)
-            return
+    private func hideDocumentViewIfPossible(environment env: Environment) {
+        guard hiddenDocumentView == nil,
+              let doc = env.state.marquee.anchorView?.enclosingScrollView?.documentView else { return }
+        doc.isHidden = true
+        hiddenDocumentView = doc
+    }
+
+    private func restoreHiddenDocumentView() {
+        hiddenDocumentView?.isHidden = false
+        hiddenDocumentView = nil
+    }
+
+    /// Exact inner scroll viewport width (excluding sidebar safe-area underlap
+    /// on macOS 26/27 `NavigationSplitView` and excluding any classic vertical
+    /// scroller) matching `LazyVGrid`'s horizontal layout width to 0 px.
+    private static func contentViewportWidth(
+        for geometry: LibraryPinch.ScrollReading,
+        environment env: Environment,
+        hostView: NSView
+    ) -> Double {
+        let hostW = Double(hostView.bounds.width)
+        let marqueeW = Double(env.state.marquee.contentWidth)
+        if marqueeW > 1, (hostW <= 1 || abs(marqueeW - hostW) <= 28) {
+            return marqueeW
         }
-        if !state.isPinching {
-            state.pinchFrozenCompactThumbnails = shownColumns > 5
-            state.isPinching = true
+        if let clip = env.state.marquee.anchorView?.enclosingScrollView?.contentView {
+            let visibleClipW = Double(clip.bounds.width - clip.contentInsets.left - clip.contentInsets.right)
+            if visibleClipW > 1, (hostW <= 1 || abs(visibleClipW - hostW) <= 28) {
+                return visibleClipW
+            }
         }
-        let size = geometry.size
-        let top = geometry.insets.top
-        let content = CGPoint(x: location.x + geometry.offset.x, y: location.y + geometry.offset.y)
-        let photo = state.marquee.photo(near: content)
-        let fraction = photo.map { (content.y - $0.frame.minY) / max($0.frame.height, 1) } ?? 0.5
-        let start = shownColumns
-        session = Session(
-            startColumns: start,
-            photoID: photo?.id,
-            fractionInPhoto: min(max(Double(fraction), 0), 1),
-            pointerY: Double(location.y - top)
+        if geometry.size.width > 1, (hostW <= 1 || abs(Double(geometry.size.width) - hostW) <= 28) {
+            return Double(geometry.size.width)
+        }
+        return hostW > 1 ? hostW : max(marqueeW, Double(geometry.size.width))
+    }
+
+    private static func gridWidth(
+        for geometry: LibraryPinch.ScrollReading,
+        environment env: Environment,
+        hostView: NSView
+    ) -> Double {
+        contentViewportWidth(for: geometry, environment: env, hostView: hostView) - 2 * Double(PaperMetrics.screenInset)
+    }
+
+    /// Top-leading origin of `LibraryMarquee.space` (scroll content) expressed
+    /// in `hostView`'s flipped coordinate space, automatically accounting for
+    /// scroll offset, toolbar safe-area insets, and sidebar splits.
+    private static func contentOrigin(in hostView: NSView, environment env: Environment) -> CGPoint {
+        if let anchorView = env.state.marquee.anchorView, anchorView.window === hostView.window {
+            let topLeftInAnchor = anchorView.isFlipped
+                ? CGPoint.zero
+                : CGPoint(x: 0, y: anchorView.bounds.height)
+            return hostView.convert(topLeftInAnchor, from: anchorView)
+        }
+        return CGPoint(
+            x: -env.geometry.offset.x,
+            y: -(env.geometry.offset.y + env.geometry.insets.top)
         )
-        if size.width > 0, size.height > 0 {
-            anchor = UnitPoint(x: location.x / size.width, y: location.y / size.height)
+    }
+
+    /// Distance from `hostView`'s top edge (`y = 0`) to the top of the scroll
+    /// view's visible content area (`0` when `hostView` already starts below
+    /// the toolbar safe area, or `insets.top` if it extends underneath it).
+    private static func visibleTopInset(in hostView: NSView, environment env: Environment) -> Double {
+        if let clip = env.state.marquee.anchorView?.enclosingScrollView?.contentView,
+           clip.window === hostView.window {
+            let clipVisibleTop = clip.isFlipped
+                ? CGPoint(x: 0, y: clip.bounds.minY + clip.contentInsets.top)
+                : CGPoint(x: 0, y: clip.bounds.maxY - clip.contentInsets.top)
+            let inHost = hostView.convert(clipVisibleTop, from: clip)
+            return max(0, Double(inHost.y))
         }
-        // Unscaled, as before: both widths are the step's own.
-        let width = LibraryPinchZoom.photoWidth(columns: start, gridWidth: gridWidth)
-        reference = width
-        laidOut = width
-        drawn = width
-        #if DEBUG
-        frameClock.start(on: crossfade.anchor)
-        #endif
+        return 0
     }
 
-    /// Photos' change of step: the grid is laid out in `columns` at once,
-    /// drawn at the fingers' size with the photo under the pointer still
-    /// under it, while what it showed until now fades out over it. Never an
-    /// animated layout: animating the grid's frames while the scroll view
-    /// kept the photo under the pointer sent AppKit's constraint passes
-    /// round and round until the app was stopped (Tart, 3 runs in 3).
-    private func step(to columns: Int, session: Session) {
-        crossfade.fade()
-        var instant = Transaction()
-        instant.disablesAnimations = true
-        withTransaction(instant) { lay(out: columns, session: session) }
+    private static func photoID(for anchor: LibraryPinchAnchor, in snapshot: LibraryPinchSnapshot) -> String? {
+        guard snapshot.sections.indices.contains(anchor.section) else { return nil }
+        let ids = snapshot.sections[anchor.section].itemIDs
+        guard ids.indices.contains(anchor.item) else { return nil }
+        return ids[anchor.item]
     }
 
-    /// Lays the grid out in `columns` per row and scrolls so the photo
-    /// under the pointer stays under it.
-    private func lay(out columns: Int, session: Session) {
-        // The grid and the slider read these.
-        chosen = columns
-        state.gridColumns = columns
-        laidOut = LibraryPinchZoom.photoWidth(columns: columns, gridWidth: gridWidth)
-        keepAnchor(columns: columns, session: session)
-    }
+    private final class RecognizerDelegate: NSObject, NSGestureRecognizerDelegate {
+        weak var driver: LibraryPinchDriver?
 
-    /// Scrolls so the photo under the pointer stays under it at the new
-    /// count of photos per row.
-    private func keepAnchor(columns: Int, session: Session) {
-        guard let id = session.photoID else { return }
-        let viewport = Double(geometry.size.height - geometry.insets.top - geometry.insets.bottom)
-        guard viewport > 0, gridWidth > 0 else { return }
-        let height = LibraryPinchZoom.thumbnailHeight(columns: columns, gridWidth: gridWidth)
-        let y = LibraryPinchZoom.scrollAnchorY(
-            pointerY: session.pointerY, viewportHeight: viewport,
-            photoHeight: height, fractionInPhoto: session.fractionInPhoto
-        )
-        proxy.scrollTo(scrollID(id), anchor: UnitPoint(x: 0.5, y: y))
-    }
-
-    /// The grid settles on the nearest step, never drawn smaller than its
-    /// layout on the way (which would show an empty edge round it). The
-    /// layout is the denser of the two steps about the fingers, so the
-    /// nearest is that step, or the sparser one when the fingers lifted
-    /// nearer it. The layout's own step: drawn back at its size. The
-    /// sparser: drawn on in the layout it has, larger, until it is that
-    /// step's size, and only then laid out in it, cross-faded as when the
-    /// fingers cross a step. Laying it out first would draw it smaller than
-    /// the window until it had grown back (0.85 to 0.96 of its size).
-    private func ended() {
-        guard let session else { return }
-        self.session = nil
-        let resting = LibraryPinchZoom.restingStep(forWidth: drawn, steps: steps, gridWidth: gridWidth) ?? shownColumns
-        let width = LibraryPinchZoom.photoWidth(columns: resting, gridWidth: gridWidth)
-        #if DEBUG
-        PinchScaleWatch.watch()
-        #endif
-        let settle = Settling(columns: resting, session: session)
-        if resting < shownColumns, motion != nil {
-            settling = settle
-        } else {
-            settling = nil
-            // A denser step is laid out at once, drawn no smaller than
-            // before; without motion the size changes at once with it.
-            if resting != shownColumns { step(to: resting, session: session) }
+        init(driver: LibraryPinchDriver) {
+            self.driver = driver
         }
-        withAnimation(motion, completionCriteria: .logicallyComplete) {
-            drawn = width
-        } completion: {
-            // A pinch may have begun again meanwhile; it took the step then.
-            guard self.session == nil else { return }
-            let steppedOnSettle: Bool
-            if let settling = self.settling, settling.id == settle.id {
-                self.settling = nil
-                step(to: settling.columns, session: settling.session)
-                steppedOnSettle = true
-            } else {
-                steppedOnSettle = false
-            }
-            printPrewarmTask?.cancel()
-            printPrewarmTask = nil
-            if steppedOnSettle {
-                settleRestoreTask?.cancel()
-                settleRestoreTask = Task {
-                    try? await Task.sleep(for: .milliseconds(40))
-                    guard !Task.isCancelled, self.session == nil, self.settling == nil else { return }
-                    state.pinchFrozenCompactThumbnails = nil
-                    if state.isPinching { state.isPinching = false }
-                }
-            } else if state.isPinching {
-                state.pinchFrozenCompactThumbnails = nil
-                state.isPinching = false
-            }
-            #if DEBUG
-            // Measured on until the last change has been drawn and faded.
-            frameClock.stop(after: MotionTiming.settle) { frame, busy in
-                report = String(format: "%d %.1f %.1f %.3f %d", PinchCrossfade.count, frame, busy,
-                                PinchScaleWatch.stop(), PinchCrossfade.fadedTheWholeWindow ? 1 : 0)
-            }
-            #endif
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: NSGestureRecognizer) -> Bool {
+            MainActor.assumeIsolated { driver?.canBeginPinchGesture() ?? false }
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: NSGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: NSGestureRecognizer
+        ) -> Bool {
+            true
         }
     }
-}
 
-/// Draws the grid `width / reference` (or, `inverted`, `reference / width`)
-/// times its size about `anchor`, the width animating in points.
-private struct PinchScale: GeometryEffect {
-    var width: Double
-    let reference: Double
-    let inverted: Bool
-    let anchor: UnitPoint
+    private final class LinkTarget: NSObject {
+        weak var driver: LibraryPinchDriver?
 
-    var animatableData: Double {
-        get { width }
-        set { width = newValue }
-    }
-
-    func effectValue(size: CGSize) -> ProjectionTransform {
-        #if DEBUG
-        PinchScaleWatch.drew(width, layout: inverted)
-        #endif
-        let ratio = max(width, 1e-6) / max(reference, 1e-6)
-        let scale = CGFloat(inverted ? 1 / ratio : ratio)
-        let x = anchor.x * size.width
-        let y = anchor.y * size.height
-        let transform = CGAffineTransform(translationX: x, y: y)
-            .scaledBy(x: scale, y: scale)
-            .translatedBy(x: -x, y: -y)
-        return ProjectionTransform(transform)
-    }
-}
-
-/// Photos' change of step, cross-faded by Core Animation itself
-/// (`CATransition`): added to the page's layer just before the grid is laid
-/// out in the new step, it keeps the frame the page showed and blends it
-/// into the new one as the window server draws, so nothing is drawn again
-/// for it on the main thread (a picture of the grid drawn by the app took
-/// 75 to 358 ms in a VM). The old frame keeps the size it was shown at
-/// while the new layout follows the fingers, and fades out in `settle`.
-/// With Reduce Motion it still fades: a fade moves nothing.
-@MainActor
-final class PinchCrossfade: ObservableObject {
-    /// An empty view beside the grid, outside its scale
-    /// (`PinchCrossfadeAnchor`).
-    weak var anchor: NSView?
-
-    #if DEBUG
-    /// Step changes cross-faded since launch, for tests.
-    static var count = 0
-    /// Whether the last fade found no page of its own and faded the whole
-    /// window, sidebar and all, for tests.
-    static var fadedTheWholeWindow = false
-    #endif
-
-    /// Starts the fade; the grid's next change is what it fades into. False
-    /// when there is no page layer to fade.
-    @discardableResult
-    func fade() -> Bool {
-        guard let layer = page()?.layer else { return false }
-        let fade = CATransition()
-        fade.type = .fade
-        fade.duration = MotionTiming.settle
-        fade.timingFunction = CAMediaTimingFunction(name: CAMediaTimingFunctionName.easeOut)
-        // A step crossed while the last fade runs starts from what it
-        // shows now.
-        layer.add(fade, forKey: "moments.libraryPinch.step")
-        #if DEBUG
-        Self.count += 1
-        #endif
-        return true
-    }
-
-    /// The page the grid is on: the nearest hosting view holding the
-    /// anchor, so the fade sits above the grid's scale and keeps the old
-    /// frame at the size it was shown. Not the whole window when the page
-    /// has its own: the sidebar's material is drawn by the window server
-    /// and need not be faded. Found by the hosting views' type name, which
-    /// SwiftUI does not promise, so a debug build checks that the page is
-    /// not the window's outermost one and logs it once when it is.
-    private func page() -> NSView? {
-        var view = anchor?.superview
-        while let current = view {
-            if String(describing: type(of: current)).contains("HostingView") {
-                #if DEBUG
-                checkPage(current)
-                #endif
-                return current
-            }
-            view = current.superview
+        init(driver: LibraryPinchDriver) {
+            self.driver = driver
         }
-        return nil
-    }
 
-    #if DEBUG
-    private static var loggedTheWholeWindow = false
-
-    private func checkPage(_ page: NSView) {
-        var above = page.superview
-        while let current = above, !String(describing: type(of: current)).contains("HostingView") {
-            above = current.superview
+        @objc func tick(_ link: CADisplayLink) {
+            MainActor.assumeIsolated { driver?.tick(link) }
         }
-        Self.fadedTheWholeWindow = above == nil
-        if Self.fadedTheWholeWindow, !Self.loggedTheWholeWindow {
-            Self.loggedTheWholeWindow = true
-            MomentsLog.notice(.app, "library-pinch-fades-whole-window")
-        }
-    }
-    #endif
-}
-
-/// An empty view as big as the grid's scroll view that gives
-/// `PinchCrossfade` its place in the window.
-private struct PinchCrossfadeAnchor: NSViewRepresentable {
-    let crossfade: PinchCrossfade
-
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        crossfade.anchor = view
-        return view
-    }
-
-    func updateNSView(_ view: NSView, context: Context) {
-        crossfade.anchor = view
     }
 }
 
 #if DEBUG
+/// Isolated observable state read only by `PinchDebugOverlay` so updating the
+/// live scale or final frame report never invalidates `LibraryPinch` or the
+/// `ScrollView`.
+@MainActor
+@Observable
+final class PinchDebugState {
+    var scaleText: String = "1.000"
+    var report: String = "0 0.0 0.0 nan 0"
+    var geomLog: String = ""
+    var canvasActive: String = "0"
+    @ObservationIgnored private var lastPublishedScale: Double = 1.0
+
+    func setScale(_ scale: Double, force: Bool = false) {
+        guard force || abs(scale - lastPublishedScale) >= 0.005 else { return }
+        lastPublishedScale = scale
+        let formatted = String(format: "%.3f", scale)
+        if scaleText != formatted {
+            scaleText = formatted
+        }
+    }
+}
+
+private struct PinchDebugOverlay: View {
+    let debug: PinchDebugState
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            Text(verbatim: debug.scaleText)
+                .font(.system(size: 1)) // design-allow: font-size 给测试读的隐形文字
+                .foregroundStyle(.clear)
+                .allowsHitTesting(false)
+                .accessibilityValue(debug.scaleText)
+                .accessibilityIdentifier("debug.libraryPinchScale")
+            Text(verbatim: debug.report)
+                .font(.system(size: 1)) // design-allow: font-size 给测试读的隐形文字
+                .foregroundStyle(.clear)
+                .allowsHitTesting(false)
+                .accessibilityValue(debug.report)
+                .accessibilityIdentifier("debug.libraryPinchFrames")
+            Text(verbatim: debug.geomLog)
+                .font(.system(size: 1)) // design-allow: font-size 给测试读的隐形文字
+                .foregroundStyle(.clear)
+                .allowsHitTesting(false)
+                .accessibilityValue(debug.geomLog)
+                .accessibilityIdentifier("debug.libraryPinchGeom")
+            Text(verbatim: debug.canvasActive)
+                .font(.system(size: 1)) // design-allow: font-size 给测试读的隐形文字
+                .foregroundStyle(.clear)
+                .allowsHitTesting(false)
+                .accessibilityValue(debug.canvasActive)
+                .accessibilityIdentifier("debug.libraryPinchActive")
+        }
+    }
+}
+#endif
+
+/// Tracks step crossfades for debug instrumentation and tests.
+@MainActor
+enum PinchCrossfade {
+    #if DEBUG
+    static var count = 0
+    #endif
+}
+
+#if DEBUG
 /// While a pinch runs, from the fingers down until the grid has settled:
-/// the longest frame (the gap between two display frames, which a busy
-/// main thread or a slow window server makes) and the main thread's
-/// longest stall, one piece of work between two steps of its run loop
-/// (an event, SwiftUI's update, Core Animation's commit), not counting the
-/// time it sleeps (the Mac's limit for a stall is 100 ms,
-/// `docs/design/motion.md` 10).
+/// the longest frame (the gap between two display frames) and the main thread's
+/// longest stall, one piece of work between two steps of its run loop, not
+/// counting the time it sleeps.
 @MainActor
 final class PinchFrameClock: ObservableObject {
     private var link: CADisplayLink?
@@ -530,28 +2130,34 @@ final class PinchFrameClock: ObservableObject {
     private var lastStep: CFTimeInterval = 0
     private var lastActivity: CFRunLoopActivity = .entry
     private var longestBusy: CFTimeInterval = 0
-    /// When to stop, and who to tell (`stop(after:then:)`).
+    private var currentPhase: String = "idle"
+    private var worstFramePhase: String = "none"
+    private var worstBusyPhase: String = "none"
     private var deadline: CFTimeInterval?
-    private var finished: ((Double, Double) -> Void)?
+    private var finished: ((Double, Double, String, String) -> Void)?
+
+    func markPhase(_ phase: String) {
+        currentPhase = phase
+    }
 
     func start(on view: NSView?) {
-        // A pinch begun while the last one settled: measured as one.
         deadline = nil
         finished = nil
         guard link == nil, let view else { return }
-        last = 0
+        let startTime = CACurrentMediaTime()
+        last = startTime
         longest = 0
-        lastStep = CACurrentMediaTime()
+        lastStep = startTime
         lastActivity = .entry
         longestBusy = 0
+        currentPhase = "start"
+        worstFramePhase = "none"
+        worstBusyPhase = "none"
         let target = Target(clock: self)
         let link = view.displayLink(target: target, selector: #selector(Target.tick(_:)))
         link.add(to: .main, forMode: .common)
         self.target = target
         self.link = link
-        // Every step of the main run loop; last of the observers, so the
-        // step before sleeping includes Core Animation's commit (which draws
-        // SwiftUI's changes).
         let observer = CFRunLoopObserverCreateWithHandler(
             nil, CFRunLoopActivity.allActivities.rawValue, true, CFIndex.max
         ) { [weak self] _, activity in
@@ -561,23 +2167,19 @@ final class PinchFrameClock: ObservableObject {
         self.observer = observer
     }
 
-    /// Stops and gives the longest frame and the main thread's longest
-    /// stall, in ms.
-    func stop() -> (frame: Double, busy: Double) {
+    func stop() -> (frame: Double, busy: Double, worstFramePhase: String, worstBusyPhase: String) {
         link?.invalidate()
         link = nil
         target = nil
         if let observer { CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes) }
         observer = nil
-        return (longest * 1000, longestBusy * 1000)
+        return (longest * 1000, longestBusy * 1000, worstFramePhase, worstBusyPhase)
     }
 
-    /// Stops `seconds` from now, at a display frame, and gives `done` the
-    /// longest frame and the main thread's longest stall, in ms.
-    func stop(after seconds: CFTimeInterval, then done: @escaping (_ frame: Double, _ busy: Double) -> Void) {
+    func stop(after seconds: CFTimeInterval, then done: @escaping (_ frame: Double, _ busy: Double, _ worstFramePhase: String, _ worstBusyPhase: String) -> Void) {
         guard link != nil else {
             let longest = stop()
-            done(longest.frame, longest.busy)
+            done(longest.frame, longest.busy, longest.worstFramePhase, longest.worstBusyPhase)
             return
         }
         deadline = CACurrentMediaTime() + seconds
@@ -586,22 +2188,31 @@ final class PinchFrameClock: ObservableObject {
 
     private func observe(_ activity: CFRunLoopActivity) {
         let now = CACurrentMediaTime()
-        // From going to sleep to waking is not work.
         if lastActivity != .beforeWaiting {
-            longestBusy = max(longestBusy, now - lastStep)
+            let delta = now - lastStep
+            if delta > longestBusy {
+                longestBusy = delta
+                worstBusyPhase = "\(currentPhase)@a\(lastActivity.rawValue)"
+            }
         }
         lastStep = now
         lastActivity = activity
     }
 
     fileprivate func tick(_ link: CADisplayLink) {
-        if last > 0 { longest = max(longest, link.timestamp - last) }
+        if last > 0 {
+            let delta = link.timestamp - last
+            if delta > longest {
+                longest = delta
+                worstFramePhase = currentPhase
+            }
+        }
         last = link.timestamp
         if let deadline, link.timestamp >= deadline, let finished {
             self.deadline = nil
             self.finished = nil
             let longest = stop()
-            finished(longest.frame, longest.busy)
+            finished(longest.frame, longest.busy, longest.worstFramePhase, longest.worstBusyPhase)
         }
     }
 
@@ -617,24 +2228,17 @@ final class PinchFrameClock: ObservableObject {
         }
     }
 }
-#endif
 
-#if DEBUG
-/// For tests: the scale the grid is drawn at, frame by frame, from the two
-/// `PinchScale`s as they draw, and the smallest from the fingers lifting
-/// until the grid has settled (fingers that came down again before it
-/// settled count with it). Not a number when nothing was drawn meanwhile.
+/// For tests: tracks the smallest scale the active canvas tier was drawn at
+/// from the fingers lifting until the grid has settled.
 enum PinchScaleWatch {
-    nonisolated(unsafe) private static var drawn = 1.0
-    nonisolated(unsafe) private static var laidOut = 1.0
     nonisolated(unsafe) private static var smallest: Double?
 
-    static func drew(_ width: Double, layout: Bool) {
-        if layout { laidOut = width } else { drawn = width }
-        if let low = smallest { smallest = min(low, drawn / max(laidOut, 1e-6)) }
+    static func drew(scale: Double) {
+        guard scale.isFinite else { return }
+        if let low = smallest { smallest = min(low, scale) }
     }
 
-    /// From the fingers lifting, unless already watching.
     static func watch() {
         if smallest == nil { smallest = .infinity }
     }

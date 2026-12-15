@@ -75,6 +75,11 @@ final class LibraryMarquee {
     /// counted for the last time.
     private var settling: Task<Void, Never>?
     weak var anchorView: NSView?
+    /// Exact width of `LibraryMarquee.space` (the scroll view's laid-out
+    /// content including horizontal padding, excluding sidebar safe-area
+    /// insets and any classic vertical scrollbar).
+    private(set) var contentWidth: CGFloat = 0
+    var onContentWidthChanged: ((CGFloat) -> Void)?
     private weak var scrollView: NSScrollView?
     private var displayLink: CADisplayLink?
     private var linkTarget: LinkTarget?
@@ -110,6 +115,15 @@ final class LibraryMarquee {
         live[id] = count > 0 ? count : nil
     }
 
+    func reportContentWidth(_ width: CGFloat) {
+        let changed = abs(contentWidth - width) > 0.5
+        contentWidth = width
+        layoutChanged()
+        if changed {
+            onContentWidthChanged?(width)
+        }
+    }
+
     /// The grid was regrouped, filtered, zoomed or resized: photos it does
     /// not show may now be somewhere else, so their frames stop counting
     /// until they report again. Shown ones report if they moved.
@@ -135,6 +149,19 @@ final class LibraryMarquee {
             best = (id, frame.rect, distance)
         }
         return best.map { ($0.id, $0.frame) }
+    }
+
+    /// The current content-space frame of `id` if its cell is on screen in the
+    /// latest layout; used by the pinch canvas to align its handoff pixel-exact
+    /// with the settled SwiftUI grid before withdrawing.
+    func liveFrame(of id: String) -> CGRect? {
+        guard live[id] != nil, let frame = frames[id], frame.layout == layout else { return nil }
+        return frame.rect
+    }
+
+    /// Snapshot of every photo ID whose cell is currently mounted in the grid.
+    var liveItemIDs: [String] {
+        Array(live.keys)
     }
 
     // MARK: Drag
@@ -496,8 +523,8 @@ extension View {
     }
 
     /// A photo the rubber band can select.
-    func libraryMarqueeTarget(_ id: String, marquee: LibraryMarquee) -> some View {
-        modifier(LibraryMarqueeTarget(id: id, marquee: marquee))
+    func libraryMarqueeTarget(_ id: String, marquee: LibraryMarquee, revealState: LibraryViewState? = nil) -> some View {
+        modifier(LibraryMarqueeTarget(id: id, marquee: marquee, revealState: revealState))
     }
 }
 
@@ -513,7 +540,9 @@ private struct LibraryMarqueeSelection: ViewModifier {
             // invalidates the marquee from `LibraryGridColumnsObserver` so this
             // modifier never holds `@AppStorage` over the scroll content.
             .onChange(of: state.orderedItemIDs) { marquee.layoutChanged() }
-            .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { _ in marquee.layoutChanged() }
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width in
+                marquee.reportContentWidth(width)
+            }
             .background(alignment: .topLeading) {
                 Color.clear
                     .contentShape(Rectangle())
@@ -538,6 +567,7 @@ private struct LibraryMarqueeSelection: ViewModifier {
 private struct LibraryMarqueeTarget: ViewModifier {
     let id: String
     let marquee: LibraryMarquee
+    let revealState: LibraryViewState?
 
     func body(content: Content) -> some View {
         content
@@ -546,7 +576,12 @@ private struct LibraryMarqueeTarget: ViewModifier {
             .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named(LibraryMarquee.space)) }) { frame in
                 marquee.report(id, frame: frame)
             }
-            .onAppear { marquee.appeared(id) }
+            .onAppear {
+                marquee.appeared(id)
+                if let revealState, revealState.pendingRevealItemID == id {
+                    revealState.appearedRevealItemID = id
+                }
+            }
             .onDisappear { marquee.disappeared(id) }
     }
 }

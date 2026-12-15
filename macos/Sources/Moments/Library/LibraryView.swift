@@ -438,18 +438,30 @@ struct LibraryView: View {
     private var collectionMemories: [CollectionMemory] { sectionMemoryRows.rows }
 
     let state: LibraryViewState
-    @Binding var firstLaunchCompleted: Bool
+    private let launchState = LibraryLaunchDefaultsState.shared
 
-    /// The search field, and the filters behind the toolbar's Filter
-    /// button. People and places can also be clicked where they show.
-    @AppStorage(LibraryFilterKeys.query) private var query = ""
-    @AppStorage(LibraryFilterKeys.type) private var typeRaw = LibraryMediaTypeFilter.all.rawValue
-    @AppStorage(LibraryFilterKeys.fromDate) private var fromDateInterval = 0.0
-    @AppStorage(LibraryFilterKeys.toDate) private var toDateInterval = 0.0
-    @AppStorage(LibraryFilterKeys.place) private var placeFilterID = ""
-    @AppStorage(LibraryFilterKeys.trip) private var tripFilterKey = ""
-    @AppStorage(LibraryFilterKeys.memory) private var memoryFilterRaw = LibraryMemoryFilter.all.rawValue
-    @AppStorage(LibraryFilterKeys.person) private var personFilterID = ""
+    /// The search field, and the filters behind the toolbar's Filter button,
+    /// read through `state.filters` (`LibraryFilterState.shared`, key-filtered)
+    /// so unrelated `UserDefaults` writes never invalidate `LibraryView.body`.
+    private var query: String { state.filters.query }
+    private var typeRaw: String { state.filters.typeRaw }
+    private var fromDateInterval: Double { state.filters.fromDateInterval }
+    private var toDateInterval: Double { state.filters.toDateInterval }
+    private var placeFilterID: String { state.filters.placeFilterID }
+    private var tripFilterKey: String { state.filters.tripFilterKey }
+    private var memoryFilterRaw: String { state.filters.memoryFilterRaw }
+    private var personFilterID: String { state.filters.personFilterID }
+
+    private var queryBinding: Binding<String> {
+        Binding(
+            get: { state.filters.query },
+            set: { setQuery($0) }
+        )
+    }
+
+    private func setQuery(_ next: String) {
+        if state.filters.query != next { state.filters.query = next }
+    }
 
     /// Active sort mode while a search query is typed (`Relevance` surfaces
     /// title/place/person hits first; `Time` restores chronological chapters).
@@ -535,9 +547,8 @@ struct LibraryView: View {
         }
     }
 
-    init(state: LibraryViewState, firstLaunchCompleted: Binding<Bool> = .constant(true)) {
+    init(state: LibraryViewState) {
         self.state = state
-        self._firstLaunchCompleted = firstLaunchCompleted
         if let saved = state.lastDisplayedRegroup {
             _cachedSections = State(initialValue: saved.sections)
             _cachedUnfoldedSectionItems = State(initialValue: saved.unfoldedSectionItems)
@@ -555,6 +566,30 @@ struct LibraryView: View {
                 key: saved.key,
                 memoriesKey: saved.memoriesKey
             ))
+            let preseedShowsPeople = !state.peopleEntries.isEmpty
+                && !LibraryFilterKeys.criteria(
+                    query: state.filters.query,
+                    typeRaw: state.filters.typeRaw,
+                    fromDateInterval: state.filters.fromDateInterval,
+                    toDateInterval: state.filters.toDateInterval,
+                    placeFilterID: state.filters.placeFilterID,
+                    tripFilterKey: state.filters.tripFilterKey,
+                    memoryFilterRaw: state.filters.memoryFilterRaw,
+                    personFilterID: state.filters.personFilterID
+                ).isFiltered
+            state.pinchSnapshot = LibraryPinchSnapshot(
+                sections: saved.sections,
+                itemByID: saved.itemByID,
+                stackCounts: saved.stackCounts,
+                sectionDayKeys: saved.sectionDayKeys,
+                sectionMemories: saved.sectionMemories,
+                showsPeopleStrip: preseedShowsPeople,
+                visiblePeopleEntries: state.peopleEntries,
+                showsPeopleRelationFilter: PersonRelationFilter.shouldShow(
+                    namedPeopleCount: state.peopleEntries.filter { $0.personID != nil }.count
+                ),
+                peopleRelationFilter: .all
+            )
         }
     }
 
@@ -775,7 +810,7 @@ struct LibraryView: View {
         let _ = LibraryRegroupProbe.noteBody()
         #endif
         Group {
-            if !store.isInitialLoadInProgress && LibraryLaunchState.shouldShowImportFlow(hasCompletedFirstLaunch: firstLaunchCompleted, itemCount: store.items.count) {
+            if !store.isInitialLoadInProgress && LibraryLaunchState.shouldShowImportFlow(hasCompletedFirstLaunch: launchState.firstLaunchCompleted, itemCount: store.items.count) {
                 FirstLaunchImportView {
                     importController.chooseFolder()
                 }
@@ -791,7 +826,7 @@ struct LibraryView: View {
         #endif
         .endsTextEditingOnOutsideClick()
         .onChange(of: store.items.count, initial: true) { _, count in
-            if count > 0 { firstLaunchCompleted = true }
+            if count > 0 { launchState.firstLaunchCompleted = true }
         }
         #if DEBUG
         .onAppear {
@@ -953,10 +988,17 @@ struct LibraryView: View {
         }
         #endif
         .background { LibraryPeopleIndexer(state: state) }
+        .onChange(of: state.peopleEntries.map(\.id)) { _, _ in
+            refreshPinchSnapshot()
+        }
+        .onChange(of: peopleRelationFilter) { _, _ in
+            refreshPinchSnapshot()
+        }
+        .reportsLibraryGridColumns(to: state)
         .toolbar {
             ToolbarItem(placement: .primaryAction) { LibraryZoomControl(state: state) }
         }
-        .modifier(LibrarySearchField(query: $query))
+        .modifier(LibrarySearchField(query: queryBinding))
         .navigationTitle(String(localized: "page.moments", defaultValue: "Moments"))
         .modifier(LibrarySelectionSubtitle(idle: String(localized: "\(cachedVisibleCount) photos")))
     }
@@ -972,14 +1014,22 @@ struct LibraryView: View {
                     // nor on the brief frame after leaving a scope before the
                     // unscoped sections have replaced the scoped ones.
                     if selection.libraryScope == nil && !cachedHasScope && !criteria.isFiltered {
-                        peopleSectionHeader
-                        LibraryPeopleStrip(entries: visiblePeopleEntries)
-                            .id("library.people.top")
+                        VStack(alignment: .leading, spacing: 0) {
+                            peopleSectionHeader
+                            LibraryPeopleStrip(entries: visiblePeopleEntries)
+                                .id("library.people.top")
+                        }
+                        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
+                            if height > 0 {
+                                state.peopleStripTopHeight = height
+                            }
+                        }
                     }
                     ForEach(cachedSections) { section in
                         LibrarySectionView(
                             section: section,
                             items: cachedSectionItems[section.id] ?? section.itemIDs.compactMap { cachedItemByID[$0] },
+                            itemByID: cachedItemByID,
                             state: state,
                             stackCounts: cachedStackCounts,
                             memories: cachedSectionMemories[section.id] ?? [],
@@ -1001,7 +1051,6 @@ struct LibraryView: View {
                 }
                 // One shared date-editor popover for whichever time button was clicked.
                 .libraryDateEditorPopover(state: state, itemByID: cachedItemByID)
-                .reportsLibraryGridColumns(to: state)
                 .scrollTargetLayout()
                 .padding(.horizontal, PaperMetrics.screenInset)
                 .padding(.vertical, 24)
@@ -1020,7 +1069,7 @@ struct LibraryView: View {
                 // nil (a section's photos at the top), which did the same;
                 // the last heading is where the Library opens again.
                 id: Binding(get: { state.topSectionScrollID }, set: { id in
-                    guard let id, !state.marquee.isDragging, !state.isPinching, state.topSectionScrollID != id else { return }
+                    guard let id, !state.marquee.isDragging, !state.isCanvasPinching, state.topSectionScrollID != id else { return }
                     state.topSectionScrollID = id
                     // Where all photos were left, for the way back from a
                     // person's or a place's photos. Ignore the stale frame
@@ -1322,6 +1371,23 @@ struct LibraryView: View {
             sectionItems: cachedSectionItems,
             sectionDayKeys: cachedSectionDayKeys,
             sectionMemories: cachedSectionMemories
+        )
+        refreshPinchSnapshot()
+    }
+
+    private func refreshPinchSnapshot() {
+        let showsPeople = selection.libraryScope == nil && !cachedHasScope && !criteria.isFiltered && !state.peopleEntries.isEmpty
+        if !showsPeople { state.peopleStripTopHeight = 0 }
+        state.pinchSnapshot = LibraryPinchSnapshot(
+            sections: cachedSections,
+            itemByID: cachedItemByID,
+            stackCounts: cachedStackCounts,
+            sectionDayKeys: cachedSectionDayKeys,
+            sectionMemories: cachedSectionMemories,
+            showsPeopleStrip: showsPeople,
+            visiblePeopleEntries: visiblePeopleEntries,
+            showsPeopleRelationFilter: showsPeopleRelationFilter,
+            peopleRelationFilter: peopleRelationFilter
         )
     }
 
@@ -2090,7 +2156,7 @@ struct LibraryView: View {
                     HStack(spacing: 6) {
                         ForEach(suggestions) { suggestion in
                             Button {
-                                query = suggestion.queryText
+                                setQuery(suggestion.queryText)
                             } label: {
                                 HStack(spacing: 5) {
                                     Image(systemName: Self.suggestionSymbol(for: suggestion.kind))
@@ -2598,6 +2664,7 @@ private struct JoiningShareRow: View {
 private struct LibrarySectionView: View {
     let section: LibrarySection
     let items: [MediaItem]
+    let itemByID: [String: MediaItem]
     let state: LibraryViewState
     var stackCounts: [String: Int] = [:]
     /// The section's memories and the place notes its photos show, matched and
@@ -2689,7 +2756,8 @@ private struct LibrarySectionView: View {
         .id(LibraryScrollTarget.section(section.id))
 
         LibrarySectionGrid(
-            items: items,
+            itemIDs: section.itemIDs,
+            itemByID: itemByID,
             state: state,
             stackCounts: stackCounts,
             placeNotesByKey: placeNotesByKey
@@ -2715,13 +2783,73 @@ private struct LibrarySectionView: View {
     }
 }
 
+/// Shared environment references hoisted once by `LibrarySectionGrid` so
+/// individual `LibraryPhotoCellContent`s avoid 9+ per-cell `@Environment`
+/// subscriptions across dense grids.
+struct LibraryPhotoMenuContext {
+    let selection: SelectionModel
+    let flight: ViewerFlight?
+    let stacks: PhotoStackModel
+    let modelContext: ModelContext
+    let undoManager: UndoManager?
+    let deletionScope: ([String]) -> [String]
+    let reduceMotion: Bool
+}
+
+/// Section-shared reference bag passed into each `LibraryPinchHydratedCell`
+/// so SwiftUI's AttributeGraph stores and diffs one pointer instead of 15
+/// copied fields (dictionaries, closures, flags) per grid cell.
+private final class LibraryGridCellContext {
+    let itemByID: [String: MediaItem]
+    let noteService: PhotoNoteService
+    let placeNotesByKey: [String: [PlaceNote]]
+    let isCompact: Bool
+    let hasActiveOrganizing: Bool
+    let hasActiveReminders: Bool
+    let hasPlaceFixes: Bool
+    let onPlaceClick: (String) -> Void
+    let menuContext: LibraryPhotoMenuContext
+    let probeToken: UInt64?
+
+    init(
+        itemByID: [String: MediaItem],
+        noteService: PhotoNoteService,
+        placeNotesByKey: [String: [PlaceNote]],
+        isCompact: Bool,
+        hasActiveOrganizing: Bool,
+        hasActiveReminders: Bool,
+        hasPlaceFixes: Bool,
+        onPlaceClick: @escaping (String) -> Void,
+        menuContext: LibraryPhotoMenuContext,
+        probeToken: UInt64?
+    ) {
+        self.itemByID = itemByID
+        self.noteService = noteService
+        self.placeNotesByKey = placeNotesByKey
+        self.isCompact = isCompact
+        self.hasActiveOrganizing = hasActiveOrganizing
+        self.hasActiveReminders = hasActiveReminders
+        self.hasPlaceFixes = hasPlaceFixes
+        self.onPlaceClick = onPlaceClick
+        self.menuContext = menuContext
+        self.probeToken = probeToken
+    }
+}
+
 /// Owns the `state.gridColumns` dependency for a section's grid so pinch and
 /// slider zoom changes update only the grid without re-evaluating headers.
 private struct LibrarySectionGrid: View {
     @Environment(SelectionModel.self) private var selection
+    @Environment(ViewerFlight.self) private var flight: ViewerFlight?
     @Environment(LibraryStore.self) private var store
     @Environment(PhotoNoteService.self) private var noteService
-    let items: [MediaItem]
+    @Environment(PhotoStackModel.self) private var stacks
+    @Environment(\.modelContext) private var modelContext
+    @Environment(\.undoManager) private var undoManager
+    @Environment(\.photoDeletionScope) private var deletionScope
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let itemIDs: [String]
+    let itemByID: [String: MediaItem]
     let state: LibraryViewState
     let stackCounts: [String: Int]
     let placeNotesByKey: [String: [PlaceNote]]
@@ -2734,26 +2862,39 @@ private struct LibrarySectionGrid: View {
     }
 
     var body: some View {
-        let isPinching = state.isPinching
-        let thumbnailCompact = size.isCompact || (isPinching && state.pinchFrozenCompactThumbnails == true)
-        let hasActiveOrganizing = !noteService.runningNoteIDs.isEmpty
-        let hasActiveReminders = !noteService.reminders.isEmpty
-        let hasPlaceFixes = !noteService.placeFixes.isEmpty
+        let menuContext = LibraryPhotoMenuContext(
+            selection: selection,
+            flight: flight,
+            stacks: stacks,
+            modelContext: modelContext,
+            undoManager: undoManager,
+            deletionScope: deletionScope,
+            reduceMotion: reduceMotion
+        )
+        let cellContext = LibraryGridCellContext(
+            itemByID: itemByID,
+            noteService: noteService,
+            placeNotesByKey: placeNotesByKey,
+            isCompact: size.isCompact,
+            hasActiveOrganizing: !noteService.runningNoteIDs.isEmpty,
+            hasActiveReminders: !noteService.reminders.isEmpty,
+            hasPlaceFixes: !noteService.placeFixes.isEmpty,
+            onPlaceClick: { name in
+                PlaceClue.showPhotos(at: name, store: store, selection: selection)
+            },
+            menuContext: menuContext,
+            probeToken: pageProbePhaseToken
+        )
         LazyVGrid(columns: gridColumns, alignment: .leading, spacing: size.rowSpacing) {
-            ForEach(items, id: \.id) { item in
-                LibraryPhotoCell(
-                    item: item,
+            // Iterate plain `String` IDs instead of `@Model MediaItem` so
+            // SwiftUI's `ForEach` never fires SwiftData's `@Model` keypath
+            // getter across hundreds of items on every grid update.
+            ForEach(itemIDs, id: \.self) { itemID in
+                LibraryPinchHydratedCell(
+                    itemID: itemID,
+                    stackCount: stackCounts[itemID] ?? 1,
                     state: state,
-                    placeNotesByKey: placeNotesByKey,
-                    isCompact: size.isCompact,
-                    thumbnailCompact: thumbnailCompact,
-                    isPinching: isPinching,
-                    isOrganizing: hasActiveOrganizing && noteService.isOrganizing(item),
-                    hasNotOrganizedReminder: hasActiveReminders && noteService.reminder(for: item) != nil,
-                    hasAIPlaceFix: hasPlaceFixes && noteService.placeFix(for: item) != nil,
-                    onPlaceClick: { name in PlaceClue.showPhotos(at: name, store: store, selection: selection) },
-                    stackCount: stackCounts[item.id] ?? 1,
-                    probeToken: pageProbePhaseToken
+                    context: cellContext
                 )
                 // Plays only inside the slide after a delete.
                 .transition(LibraryRemoval.cellTransition)
@@ -2767,115 +2908,210 @@ private struct LibrarySectionGrid: View {
     }
 }
 
+/// Single-cell gate wrapper used behind the opaque pinch canvas so each
+/// settle dehydrate/hydrate tick touches only 1 mounted cell. When
+/// dehydrated, `.onAppear`/`.onDisappear` on the placeholder records the exact
+/// set of materialized items in `LazyVGrid` (including prefetched rows) with
+/// zero modifier overhead on normal hydrated cells.
+private struct LibraryPinchHydratedCell: View {
+    let itemID: String
+    let stackCount: Int
+    let state: LibraryViewState
+    let context: LibraryGridCellContext
+
+    var body: some View {
+        let gate = state.pinchGate(for: itemID)
+        if gate.isHydrated, let item = context.itemByID[itemID] {
+            if context.isCompact {
+                CompactLibraryPhotoCell(
+                    item: item,
+                    itemID: itemID,
+                    stackCount: stackCount,
+                    state: state,
+                    context: context
+                )
+            } else {
+                LibraryPhotoCellContent(
+                    selection: context.menuContext.selection,
+                    flight: context.menuContext.flight,
+                    reduceMotion: context.menuContext.reduceMotion,
+                    item: item,
+                    state: state,
+                    placeNotesByKey: context.placeNotesByKey,
+                    isCompact: false,
+                    isOrganizing: context.hasActiveOrganizing && context.noteService.isOrganizing(item),
+                    hasNotOrganizedReminder: context.hasActiveReminders && context.noteService.reminder(for: item) != nil,
+                    hasAIPlaceFix: context.hasPlaceFixes && context.noteService.placeFix(for: item) != nil,
+                    onPlaceClick: context.onPlaceClick,
+                    stackCount: stackCount,
+                    menuContext: context.menuContext,
+                    probeToken: context.probeToken
+                )
+            }
+        } else {
+            Color.clear
+                .frame(height: state.pinchPlaceholderHeight(for: itemID))
+                .id(LibraryScrollTarget.item(itemID))
+                .onAppear { state.pinchMountedPlaceholders.insert(itemID) }
+                .onDisappear { state.pinchMountedPlaceholders.remove(itemID) }
+        }
+    }
+}
+
+/// Lean 5-property compact cell used for dense grids (`columns > 5`) so
+/// SwiftUI's AttributeGraph never unpacks print-only dictionaries/closures or
+/// mounts print mat / background zoom-source wrappers across 100+ cells.
+private struct CompactLibraryPhotoCell: View {
+    let item: MediaItem
+    let itemID: String
+    let stackCount: Int
+    let state: LibraryViewState
+    let context: LibraryGridCellContext
+
+    var body: some View {
+        #if DEBUG
+        let _ = PageProbe.tally("body: photo cell")
+        #endif
+        let menu = context.menuContext
+        Button {
+            click(selection: menu.selection)
+        } label: {
+            ThumbnailView(
+                item: item,
+                width: 280,
+                height: 280,
+                probeToken: context.probeToken,
+                preferBestCached: false
+            )
+                .aspectRatio(1, contentMode: .fit)
+                .modifier(ConditionalStackedPaper(stackCount: stackCount, isCompact: true))
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("library.photo.\(itemID)")
+        .modifier(LibraryPhotoSelectionAccessibility(itemID: itemID, selection: menu.selection))
+        .id(LibraryScrollTarget.item(itemID))
+        .libraryMarqueeTarget(itemID, marquee: state.marquee, revealState: state)
+        .overlay(alignment: .topLeading) {
+            LibraryPhotoSelectionOverlay(
+                selection: menu.selection,
+                flight: menu.flight,
+                reduceMotion: menu.reduceMotion,
+                itemID: itemID,
+                isCompact: true
+            )
+        }
+        .modifier(LibraryPhotoCornerBadges(item: item, stackCount: stackCount, isCompact: true))
+        .contextMenu {
+            LibraryPhotoMenuContent(
+                item: item,
+                state: state,
+                stackCount: stackCount,
+                selection: menu.selection,
+                stacks: menu.stacks,
+                modelContext: menu.modelContext,
+                undoManager: menu.undoManager,
+                deletionScope: menu.deletionScope,
+                open: { open(selection: menu.selection) }
+            )
+        }
+    }
+
+    private func click(selection: SelectionModel) {
+        let event = NSApp.currentEvent
+        let isMouse = event?.type == .leftMouseUp || event?.type == .leftMouseDown
+        if isMouse, (event?.clickCount ?? 1) >= 2 {
+            open(selection: selection)
+            return
+        }
+        if NSApp.keyWindow?.firstResponder is NSTextView {
+            NSApp.keyWindow?.makeFirstResponder(nil)
+        }
+        let flags = event?.modifierFlags ?? []
+        selection.click(itemID, command: flags.contains(.command), shift: flags.contains(.shift), order: state.orderedItemIDs)
+    }
+
+    private func open(selection: SelectionModel) {
+        selection.select(itemID)
+        selection.anchorItemID = itemID
+        selection.openViewer(itemID, in: state.viewerItemIDs)
+    }
+}
+
 /// One photo in the grid. Its body never reads the selection: the parts
 /// that show it (frame, marks, menu, accessibility) are small views and
 /// modifiers of their own, so a rubber-band drag that selects a row redraws
 /// those, not every photo on screen.
 struct LibraryPhotoCell: View {
     @Environment(SelectionModel.self) private var selection
+    @Environment(ViewerFlight.self) private var flight: ViewerFlight?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let item: MediaItem
     let state: LibraryViewState
     var placeNotesByKey: [String: [PlaceNote]] = [:]
     /// The smallest zoom levels: a dense grid of photos only; place, memory
     /// and note are read and written in the large viewer.
     var isCompact = false
-    /// Thumbnail request tier (280×280 vs 560×420), frozen during active pinch
-    /// so crossing 6↔5 never cancels/restarts dozens of `.task`s in one frame.
-    var thumbnailCompact = false
-    /// True while a trackpad pinch is actively resizing or settling the grid.
-    var isPinching = false
     var isOrganizing = false
     var hasNotOrganizedReminder = false
     var hasAIPlaceFix = false
     var onPlaceClick: (String) -> Void = { _ in }
     /// More than one: the cell is a burst, shown as a stack with its cover.
     var stackCount = 1
+    /// Hoisted menu dependencies supplied by `LibrarySectionGrid` to avoid
+    /// per-cell `@Environment` subscriptions on every grid item.
+    var menuContext: LibraryPhotoMenuContext? = nil
     /// The page probe phase this cell was built in (DEBUG only).
     var probeToken: UInt64? = nil
+
+    var body: some View {
+        LibraryPhotoCellContent(
+            selection: menuContext?.selection ?? selection,
+            flight: menuContext?.flight ?? flight,
+            reduceMotion: menuContext?.reduceMotion ?? reduceMotion,
+            item: item,
+            state: state,
+            placeNotesByKey: placeNotesByKey,
+            isCompact: isCompact,
+            isOrganizing: isOrganizing,
+            hasNotOrganizedReminder: hasNotOrganizedReminder,
+            hasAIPlaceFix: hasAIPlaceFix,
+            onPlaceClick: onPlaceClick,
+            stackCount: stackCount,
+            menuContext: menuContext,
+            probeToken: probeToken
+        )
+    }
+}
+
+/// Environment-free cell body used directly by `LibrarySectionGrid` so dense
+/// grids pay zero per-cell `@Environment` subscription overhead.
+private struct LibraryPhotoCellContent: View {
+    let selection: SelectionModel
+    let flight: ViewerFlight?
+    let reduceMotion: Bool
+    let item: MediaItem
+    let state: LibraryViewState
+    let placeNotesByKey: [String: [PlaceNote]]
+    let isCompact: Bool
+    let isOrganizing: Bool
+    let hasNotOrganizedReminder: Bool
+    let hasAIPlaceFix: Bool
+    let onPlaceClick: (String) -> Void
+    let stackCount: Int
+    let menuContext: LibraryPhotoMenuContext?
+    let probeToken: UInt64?
 
     var body: some View {
         #if DEBUG
         // How often SwiftUI asks for it, per probe phase.
         let _ = PageProbe.tally("body: photo cell")
         #endif
-        VStack(alignment: .leading, spacing: 10) {
-            ZStack(alignment: .topLeading) {
-                Button {
-                    click()
-                } label: {
-                    // One thumbnail in the dense grid and as a print, so when
-                    // a pinch crosses from one to the other the picture stays
-                    // and only its frame and mat change.
-                    ThumbnailView(
-                        item: item,
-                        width: thumbnailCompact ? 280 : 560,
-                        height: thumbnailCompact ? 280 : 420,
-                        probeToken: probeToken,
-                        preferBestCached: !isCompact && thumbnailCompact
-                    )
-                        .aspectRatio(isCompact ? 1 : 1.33, contentMode: .fit)
-                        .viewerZoomSource(item.id)
-                        .padding(isCompact ? 0 : 5)
-                        // A print's white mat, lifted by a warm two-layer shadow.
-                        // The mat casts it, not the photo: a shadow over the
-                        // whole cell is redrawn offscreen while the grid scrolls.
-                        .background {
-                            if !isCompact {
-                                Rectangle().fill(
-                                    Paper.printPaper
-                                        .shadow(.drop(color: Paper.shadow.opacity(0.08), radius: 1, y: 1))
-                                        .shadow(.drop(color: Paper.shadow.opacity(0.10), radius: 8, y: 5))
-                                )
-                            }
-                        }
-                        .stackedPaper(stackCount, isCompact: isCompact, cornerRadius: isCompact ? PaperRadius.photo : 0)
-                        // Selected photos get an accent frame, like Photos.
-                        // design-allow: corner-radius 冲印的白边是直角
-                        .overlay { LibraryPhotoSelectionFrame(itemID: item.id, cornerRadius: isCompact ? PaperRadius.photo : 0) }
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("library.photo.\(item.id)")
-                .modifier(LibraryPhotoSelectionAccessibility(itemID: item.id))
-                .id(LibraryScrollTarget.item(item.id))
-                .libraryMarqueeTarget(item.id, marquee: state.marquee)
-                .onAppear {
-                    if state.pendingRevealItemID == item.id { state.appearedRevealItemID = item.id }
-                }
-                // Outside the button, so the count is its own element for
-                // VoiceOver and tests; clicks pass through to the photo.
-                .overlay(alignment: .bottomTrailing) {
-                    stackBadge
-                        .padding(isCompact ? 0 : 5)
-                        .allowsHitTesting(false)
-                }
-                // A video or a Live Photo says so on its thumbnail, so nobody
-                // needs a switch to tell them apart.
-                .overlay(alignment: .bottomLeading) {
-                    if item.kind != .photo {
-                        Image(systemName: item.kind == .video ? "video.fill" : "livephoto")
-                            .font(.caption)
-                            .foregroundStyle(.white)
-                            .shadow(color: Paper.shadow.opacity(0.4), radius: 2)
-                            .padding(isCompact ? 7 : 12)
-                            .allowsHitTesting(false)
-                            .accessibilityLabel(item.kind == .video ? String(localized: "Videos") : String(localized: "Live Photos"))
-                            .accessibilityIdentifier("library.kind.\(item.kind.rawValue).\(item.id)")
-                    }
-                }
-
-                LibraryPhotoMarks(itemID: item.id, isCompact: isCompact, isPinching: isPinching)
-            }
-
-            if !isCompact {
-                if isPinching {
-                    PinchPrintFooter(
-                        item: item,
-                        state: state,
-                        placeNotesByKey: placeNotesByKey,
-                        hasAIPlaceFix: hasAIPlaceFix,
-                        hasNotOrganizedReminder: hasNotOrganizedReminder
-                    )
-                } else {
+        Group {
+            if isCompact {
+                photoTile
+            } else {
+                VStack(alignment: .leading, spacing: 10) {
+                    photoTile
                     PhotoPlaceLine(item: item, state: state, placeNotesByKey: placeNotesByKey, onPlaceClick: onPlaceClick)
                     // The other person's memories, then the one ruled line where
                     // your own is written and changed.
@@ -2891,15 +3127,47 @@ struct LibraryPhotoCell: View {
         // No hover handler here. With one on every lazily built photo, a
         // trip heading scrolling in under a held rubber band sent SwiftUI's
         // layout round and round and the app stopped answering.
-        .modifier(LibraryPhotoMenu(item: item, state: state, stackCount: stackCount, open: open))
+        .modifier(LibraryPhotoMenuHost(item: item, state: state, stackCount: stackCount, menuContext: menuContext, open: open))
     }
 
-    @ViewBuilder
-    private var stackBadge: some View {
-        if stackCount > 1 {
-            StackCountBadge(count: stackCount, isCompact: isCompact)
-                .accessibilityIdentifier("library.stack.\(item.id)")
+    private var photoTile: some View {
+        Button {
+            click()
+        } label: {
+            // One thumbnail in the dense grid and as a print, so when
+            // a pinch crosses from one to the other the picture stays
+            // and only its frame and mat change.
+            ThumbnailView(
+                item: item,
+                width: isCompact ? 280 : 560,
+                height: isCompact ? 280 : 420,
+                probeToken: probeToken
+            )
+                .aspectRatio(isCompact ? 1 : 1.33, contentMode: .fit)
+                .viewerZoomSource(item.id, selection: selection, flight: flight)
+                .modifier(PrintMatModifier(isCompact: isCompact))
+                .modifier(ConditionalStackedPaper(stackCount: stackCount, isCompact: isCompact))
         }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("library.photo.\(item.id)")
+        .modifier(LibraryPhotoSelectionAccessibility(itemID: item.id, selection: selection))
+        .id(LibraryScrollTarget.item(item.id))
+        .libraryMarqueeTarget(item.id, marquee: state.marquee, revealState: state)
+        // Selected accent frame + top-leading select circle share a single
+        // overlay and single SelectionModel subscription (EmptyView when unselected
+        // in compact grids).
+        .overlay(alignment: .topLeading) {
+            LibraryPhotoSelectionOverlay(
+                selection: selection,
+                flight: nil,
+                reduceMotion: reduceMotion,
+                itemID: item.id,
+                isCompact: isCompact
+            )
+        }
+        // Outside the button, so the count and media kind are their own
+        // elements for VoiceOver and tests; clicks pass through.
+        .modifier(LibraryPhotoCornerBadges(item: item, stackCount: stackCount, isCompact: isCompact))
     }
 
     /// One click selects, a second click on the only selected photo
@@ -2929,284 +3197,186 @@ struct LibraryPhotoCell: View {
     }
 }
 
-/// Visually identical, non-interactive print-cell footer used only while a
-/// trackpad pinch is actively crossing zoom tiers (`state.isPinching == true`).
-/// Avoids constructing dozens of `Button`, `.help` tooltip/tracking-area, and
-/// accessibility subgraphs across all materialized 6-column cells on the 6→5
-/// crossfade frame, while preserving identical content, line count, and height
-/// (including partner memories, correction badges, place notes, revisions, and
-/// reply counts) so settling back to interactive controls never shifts layout.
-private struct PinchPrintFooter: View {
-    let item: MediaItem
-    let state: LibraryViewState
-    var placeNotesByKey: [String: [PlaceNote]] = [:]
-    var hasAIPlaceFix = false
-    var hasNotOrganizedReminder = false
-
-    var body: some View {
-        let name = item.namedPlace
-        let captureDate = item.effectiveCaptureDate
-        if name != nil || captureDate != nil {
-            let overrideName = item.placeOverrideName?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let originalPlace: String? = if let overrideName, !overrideName.isEmpty,
-                let original = item.place.flatMap(PlaceDisplayName.resolvedName(of:)),
-                original != overrideName {
-                original
-            } else {
-                nil
-            }
-            let hasPlaceDescription = name.map {
-                !placeNotesByKey.isEmpty && !(placeNotesByKey[PlaceNote.key(for: $0)] ?? []).isEmpty
-            } ?? false
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                if let name {
-                    Text(name)
-                        .foregroundStyle(LibraryPalette.ink)
-                        .lineLimit(1)
-                }
-                if let captureDate {
-                    Text(PhotoDateEditor.timeText(captureDate, in: item.captureTimeZone))
-                        .foregroundStyle(LibraryPalette.muted)
-                }
-                if let originalPlace {
-                    if hasAIPlaceFix {
-                        HStack(spacing: 4) {
-                            Image(systemName: "sparkles")
-                            Text(String(localized: "AI · was \(originalPlace)"))
-                                .lineLimit(1)
-                            Text(String(localized: "Undo"))
-                                .underline()
-                        }
-                        .font(.caption)
-                        .foregroundStyle(LibraryPalette.muted)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1)
-                        .background(Capsule().fill(LibraryPalette.well))
-                    } else {
-                        Text(String(localized: "Corrected, was \(originalPlace)"))
-                            .foregroundStyle(LibraryPalette.muted)
-                            .lineLimit(1)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1)
-                            .background(Capsule().fill(LibraryPalette.well))
-                    }
-                }
-                if hasPlaceDescription {
-                    Image(systemName: "text.quote")
-                        .foregroundStyle(LibraryPalette.accent)
-                }
-            }
-            .font(.caption)
-        }
-
-        let allMemories = item.memories
-        let own: Memory? = if allMemories.isEmpty {
-            nil
-        } else if allMemories.count == 1, allMemories[0].isOwn {
-            allMemories[0]
-        } else {
-            allMemories.filter(\.isOwn).max { $0.updatedAt < $1.updatedAt }
-        }
-        let ownID = own?.id
-        let others: [Memory] = if allMemories.isEmpty || (allMemories.count == 1 && allMemories[0].isOwn) {
-            []
-        } else {
-            allMemories
-                .filter { $0.id != ownID && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-                .sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
-        }
-
-        if others.isEmpty {
-            let hasByline = own.map { !$0.revisions.isEmpty } ?? false
-            let commentCount = own.flatMap { state.commentCounts?.countsByMemoryID[$0.id] } ?? 0
-            if !hasByline && !hasNotOrganizedReminder && commentCount == 0 {
-                ownMemoryLine(own: own)
-            } else {
-                VStack(alignment: .leading, spacing: 2) {
-                    if let own, hasByline {
-                        staticByline(hasRevisions: true, showsName: false, name: "")
-                    }
-                    ownMemoryLine(own: own)
-                    if hasNotOrganizedReminder {
-                        AINotOrganizedLine(item: item)
-                    }
-                    if commentCount > 0 {
-                        staticReplyCount(commentCount)
-                    }
-                }
-            }
-        } else {
-            let showsNames = others.contains { !$0.isOwn }
-            let myName = showsNames ? (UserDefaults.standard.string(forKey: AuthorNames.myNameKey) ?? "") : ""
-            let partnerName = showsNames ? (UserDefaults.standard.string(forKey: AuthorNames.partnerNameKey) ?? "") : ""
-            VStack(alignment: .leading, spacing: 8) {
-                ForEach(others, id: \.id) { memory in
-                    VStack(alignment: .leading, spacing: 2) {
-                        let authorLabel = showsNames ? AuthorNames.label(isOwn: memory.isOwn, myName: myName, partnerName: partnerName) : ""
-                        staticByline(hasRevisions: !memory.revisions.isEmpty, showsName: showsNames, name: authorLabel)
-                        Text(memory.text)
-                            .font(.system(.body, design: .serif))
-                            .foregroundStyle(LibraryPalette.ink)
-                            .lineLimit(MemoryEditor.gridLines)
-                            .truncationMode(.tail)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        if let count = state.commentCounts?.countsByMemoryID[memory.id], count > 0 {
-                            staticReplyCount(count)
-                        }
-                    }
-                }
-                VStack(alignment: .leading, spacing: 2) {
-                    let myLabel = showsNames ? AuthorNames.label(isOwn: true, myName: myName, partnerName: partnerName) : ""
-                    if let own {
-                        staticByline(hasRevisions: !own.revisions.isEmpty, showsName: showsNames, name: myLabel)
-                    } else if showsNames {
-                        Text(myLabel)
-                            .font(.caption)
-                            .foregroundStyle(LibraryPalette.accent)
-                            .lineLimit(1)
-                    }
-                    ownMemoryLine(own: own)
-                    if hasNotOrganizedReminder {
-                        AINotOrganizedLine(item: item)
-                    }
-                    if let own, let count = state.commentCounts?.countsByMemoryID[own.id], count > 0 {
-                        staticReplyCount(count)
-                    }
-                }
-            }
-        }
-    }
+/// Applies the 5 pt print white mat and warm two-layer drop shadow only in
+/// print mode, leaving compact cells free of extra padding/background nodes.
+private struct PrintMatModifier: ViewModifier {
+    let isCompact: Bool
 
     @ViewBuilder
-    private func ownMemoryLine(own: Memory?) -> some View {
-        let draft = GridMemoryLine.displayedText(itemID: item.id, storedText: own?.text, drafts: state.memoryDrafts)
-        let isFloatingHere = state.floatingMemoryItemID == item.id
-        let sized = isFloatingHere ? (state.floatingMemoryLayoutText ?? draft) : draft
-        Group {
-            if isFloatingHere {
-                Text(verbatim: sized.isEmpty ? " " : sized)
-                    .lineLimit(MemoryEditor.gridLines)
-                    .opacity(0)
-            } else if draft.isEmpty {
-                Text(String(localized: "Write a memory…"))
-                    .foregroundStyle(LibraryPalette.muted.opacity(0.65))
-                    .lineLimit(1)
-            } else {
-                Text(verbatim: draft)
-                    .foregroundStyle(LibraryPalette.ink)
-                    .lineLimit(MemoryEditor.gridLines)
-            }
-        }
-        .font(.system(.body, design: .serif))
-        .truncationMode(.tail)
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-        .padding(.vertical, 4)
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(LibraryPalette.rule)
-                .frame(height: 1)
-                .opacity(isFloatingHere ? 0 : 1)
-        }
-    }
-
-    @ViewBuilder
-    private func staticByline(hasRevisions: Bool, showsName: Bool, name: String) -> some View {
-        if showsName || hasRevisions {
-            HStack(spacing: 8) {
-                if showsName {
-                    Text(name)
-                        .font(.caption)
-                        .foregroundStyle(LibraryPalette.accent)
-                        .lineLimit(1)
+    func body(content: Content) -> some View {
+        if isCompact {
+            content
+        } else {
+            content
+                .padding(5)
+                // A print's white mat, lifted by a warm two-layer shadow.
+                // The mat casts it, not the photo: a shadow over the
+                // whole cell is redrawn offscreen while the grid scrolls.
+                .background {
+                    Rectangle().fill(
+                        Paper.printPaper
+                            .shadow(.drop(color: Paper.shadow.opacity(0.08), radius: 1, y: 1))
+                            .shadow(.drop(color: Paper.shadow.opacity(0.10), radius: 8, y: 5))
+                    )
                 }
-                if hasRevisions {
-                    Text(String(localized: "Earlier versions"))
-                        .foregroundStyle(Paper.accent)
-                        .font(.caption)
-                }
-            }
         }
-    }
-
-    private func staticReplyCount(_ count: Int) -> some View {
-        Text(String(localized: "\(count) replies"))
-            .foregroundStyle(Paper.accent)
-            .font(.caption)
     }
 }
 
-/// The select circle over a photo.
-private struct LibraryPhotoMarks: View {
-    @Environment(SelectionModel.self) private var selection
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+/// Combined accent selection border, top-leading select circle, and (in
+/// compact cells) focused viewer zoom-source tracker sharing one
+/// `SelectionModel` observation per cell (`EmptyView` when unselected &
+/// unfocused in compact grids).
+private struct LibraryPhotoSelectionOverlay: View {
+    let selection: SelectionModel
+    let flight: ViewerFlight?
+    let reduceMotion: Bool
     let itemID: String
     let isCompact: Bool
-    var isPinching = false
 
     var body: some View {
         #if DEBUG
-        // How often SwiftUI asks for it, per probe phase.
         let _ = PageProbe.tally("body: photo marks")
         #endif
         let isSelected = selection.isSelected(itemID)
-        // The dense grid is photos only: the circle shows on selected ones.
-        // Command-click and the rubber band select there, as in the Finder.
-        if !isCompact || isSelected {
-            if isPinching && !isSelected {
-                Image(systemName: "circle")
-                    .font(isCompact ? .body : .title3)
-                    .symbolRenderingMode(.palette)
-                    .foregroundStyle(.white, Paper.shadow.opacity(0.45))
-                    .shadow(color: Paper.shadow.opacity(0.35), radius: 2)
-                    .padding(isCompact ? 6 : 11)
-                    .allowsHitTesting(false)
-            } else {
-                Button {
-                    selection.click(itemID, command: true)
-                } label: {
-                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                        .font(isCompact ? .body : .title3)
-                        .symbolRenderingMode(.palette)
-                        .foregroundStyle(.white, Paper.shadow.opacity(0.45))
-                        .shadow(color: Paper.shadow.opacity(0.35), radius: 2)
-                        .animation(Motion.animation(Motion.quick, reduceMotion: reduceMotion), value: isSelected)
+        let tracksFlight = flight != nil && selection.focusedItemID == itemID
+        // The dense grid is photos only: the circle and accent frame show only
+        // on selected ones. Command-click and the rubber band select there.
+        if isSelected || tracksFlight {
+            ZStack(alignment: .topLeading) {
+                if tracksFlight, let flight {
+                    Color.clear
+                        .allowsHitTesting(false)
+                        .onGeometryChange(for: CGRect.self) { proxy in
+                            proxy.frame(in: .global)
+                        } action: { frame in
+                            flight.setCell(itemID, frame: frame)
+                        }
+                        .onDisappear { flight.setCell(itemID, frame: nil) }
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(String(localized: "Select"))
-                .padding(isCompact ? 6 : 11)
+                if isSelected {
+                    // design-allow: corner-radius 冲印的白边是直角
+                    RoundedRectangle(cornerRadius: isCompact ? PaperRadius.photo : 0, style: .continuous)
+                        .strokeBorder(LibraryPalette.accent, lineWidth: 3)
+                        .allowsHitTesting(false)
+                    selectCircle(isSelected: true)
+                } else if !isCompact {
+                    selectCircle(isSelected: false)
+                }
             }
+        } else if !isCompact {
+            selectCircle(isSelected: false)
         }
     }
-}
 
-/// The accent frame around a selected photo, like Photos.
-private struct LibraryPhotoSelectionFrame: View {
-    @Environment(SelectionModel.self) private var selection
-    let itemID: String
-    let cornerRadius: CGFloat
-
-    var body: some View {
-        #if DEBUG
-        // How often SwiftUI asks for it, per probe phase.
-        let _ = PageProbe.tally("body: photo selection frame")
-        #endif
-        if selection.isSelected(itemID) {
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .strokeBorder(LibraryPalette.accent, lineWidth: 3)
+    private func selectCircle(isSelected: Bool) -> some View {
+        Button {
+            selection.click(itemID, command: true)
+        } label: {
+            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                .font(isCompact ? .body : .title3)
+                .symbolRenderingMode(.palette)
+                .foregroundStyle(.white, Paper.shadow.opacity(0.45))
+                .shadow(color: Paper.shadow.opacity(0.35), radius: 2)
+                .animation(Motion.animation(Motion.quick, reduceMotion: reduceMotion), value: isSelected)
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel(String(localized: "Select"))
+        .padding(isCompact ? 6 : 11)
     }
 }
 
 private struct LibraryPhotoSelectionAccessibility: ViewModifier {
-    @Environment(SelectionModel.self) private var selection
     let itemID: String
+    let selection: SelectionModel
 
     func body(content: Content) -> some View {
         let isSelected = selection.isSelected(itemID)
         content
             .accessibilityValue(isSelected ? String(localized: "Selected") : String(localized: "Not selected"))
             .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+/// Skips `.stackedPaper`'s background ZStack for ordinary non-stacked photos.
+private struct ConditionalStackedPaper: ViewModifier {
+    let stackCount: Int
+    let isCompact: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if stackCount > 1 {
+            content.stackedPaper(stackCount, isCompact: isCompact, cornerRadius: isCompact ? PaperRadius.photo : 0)
+        } else {
+            content
+        }
+    }
+}
+
+/// Mounts bottom-corner stack/video/Live Photo overlays only when present.
+private struct LibraryPhotoCornerBadges: ViewModifier {
+    let item: MediaItem
+    let stackCount: Int
+    let isCompact: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if stackCount <= 1 && item.kind == .photo {
+            content
+        } else {
+            content
+                .overlay(alignment: .bottomTrailing) {
+                    if stackCount > 1 {
+                        StackCountBadge(count: stackCount, isCompact: isCompact)
+                            .accessibilityIdentifier("library.stack.\(item.id)")
+                            .padding(isCompact ? 0 : 5)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .overlay(alignment: .bottomLeading) {
+                    if item.kind != .photo {
+                        Image(systemName: item.kind == .video ? "video.fill" : "livephoto")
+                            .font(.caption)
+                            .foregroundStyle(.white)
+                            .shadow(color: Paper.shadow.opacity(0.4), radius: 2)
+                            .padding(isCompact ? 7 : 12)
+                            .allowsHitTesting(false)
+                            .accessibilityLabel(item.kind == .video ? String(localized: "Videos") : String(localized: "Live Photos"))
+                            .accessibilityIdentifier("library.kind.\(item.kind.rawValue).\(item.id)")
+                    }
+                }
+        }
+    }
+}
+
+/// Uses the grid's hoisted menu context when available, falling back to
+/// reading `@Environment` for standalone `LibraryPhotoCell` hosts (tests).
+private struct LibraryPhotoMenuHost: ViewModifier {
+    let item: MediaItem
+    let state: LibraryViewState
+    let stackCount: Int
+    let menuContext: LibraryPhotoMenuContext?
+    let open: () -> Void
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if let ctx = menuContext {
+            content.contextMenu {
+                LibraryPhotoMenuContent(
+                    item: item,
+                    state: state,
+                    stackCount: stackCount,
+                    selection: ctx.selection,
+                    stacks: ctx.stacks,
+                    modelContext: ctx.modelContext,
+                    undoManager: ctx.undoManager,
+                    deletionScope: ctx.deletionScope,
+                    open: open
+                )
+            }
+        } else {
+            content.modifier(LibraryPhotoMenu(item: item, state: state, stackCount: stackCount, open: open))
+        }
     }
 }
 
@@ -3225,35 +3395,61 @@ private struct LibraryPhotoMenu: ViewModifier {
     func body(content: Content) -> some View {
         content
             .contextMenu {
-                Button(String(localized: "Open")) { open() }
-                if stackCount > 1, let stack = stacks.stack(containing: item.id) {
-                    Button(String(localized: "Unstack")) {
-                        stacks.unstack(stack, context: modelContext, undoManager: undoManager)
-                    }
-                }
-                Button(selection.isSelected(item.id) && selection.selectedItemIDs.count > 1
-                       ? String(localized: "Adjust Date and Time of \(selection.selectedItemIDs.count) Photos…")
-                       : String(localized: "Adjust Date and Time…")) {
-                    selection.adjustDateAndTime(for: item.id)
-                }
-                Button(selection.isSelected(item.id) && selection.selectedItemIDs.count > 1
-                       ? String(localized: "Set Location of \(selection.selectedItemIDs.count) Photos…")
-                       : String(localized: "Set Location…")) {
-                    selection.setLocation(for: item.id)
-                }
-                if let tripID = item.tripID {
-                    Button(String(localized: "Open Chapter")) { selection.showTrip(tripID) }
-                }
-                Divider()
-                Button(String(localized: "Delete from Moments"), role: .destructive) {
-                    // The whole selection when this photo is in it, else just this one.
-                    let shown = selection.isSelected(item.id)
-                        ? state.orderedItemIDs.filter(selection.selectedItemIDs.contains)
-                        : [item.id]
-                    PhotoDeletion.request(deletionScope(shown.isEmpty ? [item.id] : shown), confirm: true, selection: selection, context: modelContext, undoManager: undoManager)
-                }
-                .disabled(!RecentlyDeleted.canDelete(item))
+                LibraryPhotoMenuContent(
+                    item: item,
+                    state: state,
+                    stackCount: stackCount,
+                    selection: selection,
+                    stacks: stacks,
+                    modelContext: modelContext,
+                    undoManager: undoManager,
+                    deletionScope: deletionScope,
+                    open: open
+                )
             }
+    }
+}
+
+private struct LibraryPhotoMenuContent: View {
+    let item: MediaItem
+    let state: LibraryViewState
+    let stackCount: Int
+    let selection: SelectionModel
+    let stacks: PhotoStackModel
+    let modelContext: ModelContext
+    let undoManager: UndoManager?
+    let deletionScope: ([String]) -> [String]
+    let open: () -> Void
+
+    var body: some View {
+        Button(String(localized: "Open")) { open() }
+        if stackCount > 1, let stack = stacks.stack(containing: item.id) {
+            Button(String(localized: "Unstack")) {
+                stacks.unstack(stack, context: modelContext, undoManager: undoManager)
+            }
+        }
+        Button(selection.isSelected(item.id) && selection.selectedItemIDs.count > 1
+               ? String(localized: "Adjust Date and Time of \(selection.selectedItemIDs.count) Photos…")
+               : String(localized: "Adjust Date and Time…")) {
+            selection.adjustDateAndTime(for: item.id)
+        }
+        Button(selection.isSelected(item.id) && selection.selectedItemIDs.count > 1
+               ? String(localized: "Set Location of \(selection.selectedItemIDs.count) Photos…")
+               : String(localized: "Set Location…")) {
+            selection.setLocation(for: item.id)
+        }
+        if let tripID = item.tripID {
+            Button(String(localized: "Open Chapter")) { selection.showTrip(tripID) }
+        }
+        Divider()
+        Button(String(localized: "Delete from Moments"), role: .destructive) {
+            // The whole selection when this photo is in it, else just this one.
+            let shown = selection.isSelected(item.id)
+                ? state.orderedItemIDs.filter(selection.selectedItemIDs.contains)
+                : [item.id]
+            PhotoDeletion.request(deletionScope(shown.isEmpty ? [item.id] : shown), confirm: true, selection: selection, context: modelContext, undoManager: undoManager)
+        }
+        .disabled(!RecentlyDeleted.canDelete(item))
     }
 }
 

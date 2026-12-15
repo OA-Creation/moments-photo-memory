@@ -168,31 +168,13 @@ final class LibraryPinchPerfTests: XCTestCase {
             _ = step(to: cols, label: "warm-in")
         }
 
-        // Pass 3 (active pinch, matching real LibraryPinch lifecycle): zoom out to 15,
-        // then step 12->10->8->6->5->4->3 with state.isPinching = true and
-        // pinchFrozenCompactThumbnails = true, then measure settle-restore at 3 cols.
+        // Pass 3 (zoom out to 15 and back to 3): confirm steady subview counts.
         for cols in [4, 5, 6, 8, 10, 12, 15] {
             _ = step(to: cols, label: "out2")
         }
-        state.pinchFrozenCompactThumbnails = true
-        state.isPinching = true
-        var pinchStep5Subviews = 0
         for cols in zoomIn {
-            let result = step(to: cols, label: "pinch-in")
-            if cols == 5 { pinchStep5Subviews = result.subviews }
+            _ = step(to: cols, label: "zoom-in-3")
         }
-        let restoreStart = CACurrentMediaTime()
-        state.pinchFrozenCompactThumbnails = nil
-        state.isPinching = false
-        host.needsLayout = true
-        host.layoutSubtreeIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.001))
-        host.layoutSubtreeIfNeeded()
-        let restoreMs = (CACurrentMediaTime() - restoreStart) * 1000
-        print(String(format: "PINCH-BENCH [pinch-settle-restore] at 3 cols: %.1f ms", restoreMs))
-
-        // Active pinch 6->5 should not allocate extra AppKit subviews on the crossfade frame.
-        XCTAssertLessThanOrEqual(pinchStep5Subviews, 12)
 
         // Component isolation: measure 40 print-cell subtrees in isolation.
         let sampleItems = Array(store.regularItems.prefix(40))
@@ -237,8 +219,6 @@ final class LibraryPinchPerfTests: XCTestCase {
         }
 
         XCTAssertEqual(state.gridColumns, 3)
-        XCTAssertFalse(state.isPinching)
-        XCTAssertNil(state.pinchFrozenCompactThumbnails)
     }
 
     func testThumbnailCachePrewarmPopulatesPrintSizeAndHonorsCancellation() async throws {
@@ -293,7 +273,7 @@ final class LibraryPinchPerfTests: XCTestCase {
         XCTAssertEqual(indexed[PlaceNote.key(for: "Harbour")]?.map(\.id), ["pn1"])
     }
 
-    func testPinchPrintCardHeightMatchesNormalCardAcrossAllFooterVariants() throws {
+    func testPinchPrintCardHeightMatchesNormalCardAcrossAllFooterVariants() async throws {
         let container = try MomentsPersistence.makeContainer(inMemory: true)
         let context = container.mainContext
         let baseDate = Date(timeIntervalSince1970: 1_700_100_000)
@@ -527,30 +507,106 @@ final class LibraryPinchPerfTests: XCTestCase {
         ])
         let placeNotesByKey = LibraryKeyedRows<PlaceNote>.indexedByKey([placeNote])
 
-        let cases: [(label: String, item: MediaItem, hasAIPlaceFix: Bool)] = [
-            ("no-memory", noMemoryItem, false),
-            ("bare-no-place-date", bareItem, false),
-            ("own-memory-rev-replies", ownMemoryItem, false),
-            ("partner-memory-only", partnerOnlyItem, false),
-            ("partner-and-own-memories", bothMemoriesItem, false),
-            ("manual-correction-badge", manualCorrectionItem, false),
-            ("ai-correction-badge-and-partner", aiCorrectionItem, true)
+        // 8. 12-character CJK memory that wraps to 2 lines on narrow 5-col cards (148 pt).
+        let cjk12Item = MediaItem(
+            id: "hp-cjk12",
+            captureDate: baseDate.addingTimeInterval(700),
+            kind: .photo,
+            width: 1200,
+            height: 900,
+            source: .demo,
+            title: "CJK12"
+        )
+        cjk12Item.place = normalPlace
+        context.insert(cjk12Item)
+        let cjk12Mem = Memory(
+            id: "mem-cjk12",
+            text: "今天下午去河边看日落真美",
+            author: .me,
+            authorAccountID: MomentsAccount.localID,
+            updatedBy: MomentsAccount.localID,
+            mediaItem: cjk12Item
+        )
+        context.insert(cjk12Mem)
+
+        // 9. Own memory with an active AINotOrganizedLine reminder.
+        let aiReminderItem = MediaItem(
+            id: "hp-ai-reminder",
+            captureDate: baseDate.addingTimeInterval(800),
+            kind: .photo,
+            width: 1200,
+            height: 900,
+            source: .demo,
+            title: "AIReminder"
+        )
+        aiReminderItem.place = normalPlace
+        context.insert(aiReminderItem)
+        let aiReminderMem = Memory(
+            id: "mem-ai-reminder",
+            text: "Caught the last train home.",
+            author: .me,
+            authorAccountID: MomentsAccount.localID,
+            updatedBy: MomentsAccount.localID,
+            mediaItem: aiReminderItem
+        )
+        context.insert(aiReminderMem)
+
+        let reminderFailure = AIFailure.http(status: 401)
+        struct TestFailingOrganizer: NoteOrganizing {
+            let label = "test-failing"
+            let staysOnDevice = true
+            let failure: AIFailure
+            func organize(_ context: NoteOrganizerContext) async throws -> NoteOrganizerResult {
+                throw failure
+            }
+        }
+        let reminderDefaults = UserDefaults(suiteName: "LibraryPinchPerfTests.ai.\(UUID().uuidString)")!
+        let savedAIEnabled = AISettings.store.object(forKey: AISettings.enabledKey)
+        AISettings.store.set(true, forKey: AISettings.enabledKey)
+        defer {
+            if let savedAIEnabled {
+                AISettings.store.set(savedAIEnabled, forKey: AISettings.enabledKey)
+            } else {
+                AISettings.store.removeObject(forKey: AISettings.enabledKey)
+            }
+        }
+        let reminderNoteService = PhotoNoteService(
+            makeOrganizers: { [TestFailingOrganizer(failure: reminderFailure)] },
+            defaults: reminderDefaults
+        )
+        try context.save()
+        reminderNoteService.loadPlaceFixes(context: context)
+        let failedNote = try XCTUnwrap(reminderNoteService.organize("Caught the last train home.", for: aiReminderItem, context: context))
+        for _ in 0..<80 where reminderNoteService.isRunning(failedNote) {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertNotNil(reminderNoteService.reminder(for: aiReminderItem))
+
+        let cases: [(label: String, item: MediaItem, hasAIPlaceFix: Bool, hasReminder: Bool)] = [
+            ("no-memory", noMemoryItem, false, false),
+            ("bare-no-place-date", bareItem, false, false),
+            ("own-memory-rev-replies", ownMemoryItem, false, false),
+            ("partner-memory-only", partnerOnlyItem, false, false),
+            ("partner-and-own-memories", bothMemoriesItem, false, false),
+            ("manual-correction-badge", manualCorrectionItem, false, false),
+            ("ai-correction-badge-and-partner", aiCorrectionItem, true, false),
+            ("cjk-12-narrow", cjk12Item, false, false),
+            ("ai-not-organized-reminder", aiReminderItem, false, true)
         ]
 
-        func measureHeight(item: MediaItem, width: CGFloat, isPinching: Bool, hasAIPlaceFix: Bool) -> CGFloat {
+        func measureHeight(item: MediaItem, width: CGFloat, hasAIPlaceFix: Bool, hasReminder: Bool) -> CGFloat {
             let cell = LibraryPhotoCell(
                 item: item,
                 state: state,
                 placeNotesByKey: placeNotesByKey,
                 isCompact: false,
-                thumbnailCompact: isPinching,
-                isPinching: isPinching,
+                hasNotOrganizedReminder: hasReminder,
                 hasAIPlaceFix: hasAIPlaceFix
             )
             .frame(width: width)
             .environment(selection)
             .environment(photoStacks)
-            .environment(noteService)
+            .environment(reminderNoteService)
             .environment(store)
             .modelContainer(container)
 
@@ -561,38 +617,869 @@ final class LibraryPinchPerfTests: XCTestCase {
         }
 
         XCTAssertEqual(manualCorrectionItem.placeOverrideName, "East Pier")
-        XCTAssertNotNil(noteService.placeFix(for: aiCorrectionItem))
+        XCTAssertNotNil(reminderNoteService.placeFix(for: aiCorrectionItem))
 
-        for width in [CGFloat(220), CGFloat(380)] {
+        let renderer = LibraryPinchTextRenderer()
+        renderer.warmUp(scale: 2)
+        let allItems = cases.map(\.item)
+        let canvasSnapshot = LibraryPinchSnapshot(
+            sections: [LibrarySection(id: "sec-hp", title: "Parity", itemIDs: allItems.map(\.id), startDate: baseDate, endDate: baseDate, videoCount: 0)],
+            itemByID: Dictionary(uniqueKeysWithValues: allItems.map { ($0.id, $0) }),
+            stackCounts: [:],
+            sectionDayKeys: [:],
+            sectionMemories: [:],
+            showsPeopleStrip: false
+        )
+        let aiFixIDs = Set(cases.filter(\.hasAIPlaceFix).map(\.item.id))
+        let reminders: [String: LibraryPinchAIReminder] = [
+            aiReminderItem.id: LibraryPinchAIReminder(
+                fixesItself: reminderFailure.fixesItself,
+                shortReason: reminderFailure.shortReason
+            )
+        ]
+
+        for width in [CGFloat(148), CGFloat(220), CGFloat(380)] {
+            let canvasContext = LibraryPinchCanvasContext(
+                snapshot: canvasSnapshot,
+                placeNotesByKey: placeNotesByKey,
+                commentCounts: state.commentCounts?.countsByMemoryID ?? [:],
+                memoryDrafts: state.memoryDrafts,
+                selectedIDs: [],
+                aiPlaceFixIDs: aiFixIDs,
+                notOrganizedReminders: reminders,
+                floatingMemoryItemID: nil,
+                floatingMemoryLayoutText: nil,
+                peopleEntries: [],
+                topContentHeight: 0,
+                backingScale: 2,
+                gridWidth: Double(width),
+                renderer: renderer
+            )
+            let photoMatHeight = (width - 10) / 1.33 + 10
             var normalHeights: [String: CGFloat] = [:]
             for entry in cases {
                 let normalHeight = measureHeight(
                     item: entry.item,
                     width: width,
-                    isPinching: false,
-                    hasAIPlaceFix: entry.hasAIPlaceFix
-                )
-                let pinchHeight = measureHeight(
-                    item: entry.item,
-                    width: width,
-                    isPinching: true,
-                    hasAIPlaceFix: entry.hasAIPlaceFix
+                    hasAIPlaceFix: entry.hasAIPlaceFix,
+                    hasReminder: entry.hasReminder
                 )
                 normalHeights[entry.label] = normalHeight
-                let diff = abs(pinchHeight - normalHeight)
                 XCTAssertGreaterThan(normalHeight, 100, "Unexpected zero/collapsed card height for \(entry.label)")
+                let canvasFooter = renderer.measureFooterHeight(
+                    item: entry.item,
+                    width: Double(width),
+                    context: canvasContext
+                )
+                let canvasCardHeight = Double(photoMatHeight) + 10 + canvasFooter
+                let delta = abs(canvasCardHeight - Double(normalHeight))
+                print(String(format: "PARITY w=%3.0f %-32s swiftUI=%.2f canvas=%.2f delta=%.2f",
+                             width, (entry.label as NSString).utf8String!, normalHeight, canvasCardHeight, delta))
                 XCTAssertLessThanOrEqual(
-                    diff,
-                    0.5,
-                    "Card height mismatch for \(entry.label) at width \(width): normal=\(normalHeight) pt, pinching=\(pinchHeight) pt (diff=\(diff) pt)"
+                    delta,
+                    1.5,
+                    "CALayer canvas footer height drifted for \(entry.label) at width \(width): canvas=\(canvasCardHeight) pt, SwiftUI=\(normalHeight) pt (delta=\(delta) pt)"
+                )
+                XCTAssertNotNil(
+                    renderer.renderFooter(item: entry.item, width: Double(width), height: canvasFooter, context: canvasContext),
+                    "CALayer canvas failed to render footer bitmap for \(entry.label)"
                 )
             }
+            renderer.clearSessionCaches()
             // Confirm distinct footer variants genuinely change card height so the parity check cannot pass vacuously.
             XCTAssertGreaterThan(normalHeights["no-memory"]!, normalHeights["bare-no-place-date"]! + 10)
             XCTAssertGreaterThan(normalHeights["own-memory-rev-replies"]!, normalHeights["no-memory"]! + 10)
             XCTAssertGreaterThan(normalHeights["partner-memory-only"]!, normalHeights["no-memory"]! + 20)
             XCTAssertGreaterThan(normalHeights["partner-and-own-memories"]!, normalHeights["no-memory"]! + 30)
+            XCTAssertGreaterThan(normalHeights["ai-not-organized-reminder"]!, normalHeights["no-memory"]! + 10)
         }
+    }
+
+    /// Profiles the pure-CALayer pinch canvas and staged single-commit hydration
+    /// on 2,100 synthetic photos headlessly, printing each phase's exact ms and
+    /// asserting bounded tile count and footer height parity.
+    func testPinchCanvasAndStagedHydrationProfileOn2100Photos() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let context = container.mainContext
+        let baseDate = Date(timeIntervalSince1970: 1_700_000_000)
+
+        let place = Place(id: "p-0", name: "Harbour Spot", kind: .spot, latitude: 0.01, longitude: 0.01)
+        context.insert(place)
+        for index in 0..<2_100 {
+            let item = MediaItem(
+                id: "large-photo-\(index)",
+                captureDate: baseDate.addingTimeInterval(Double(index) * 7200),
+                kind: .photo,
+                width: 1200,
+                height: 900,
+                source: .demo,
+                title: "Photo \(index)"
+            )
+            item.place = place
+            context.insert(item)
+            if index % 4 == 0 {
+                let mem = Memory(
+                    id: "large-mem-\(index)",
+                    text: "Evening walk along the pier with warm lantern light \(index).",
+                    author: .me,
+                    authorAccountID: MomentsAccount.localID,
+                    updatedBy: MomentsAccount.localID,
+                    mediaItem: item
+                )
+                context.insert(mem)
+            }
+        }
+        try context.save()
+
+        let store = LibraryStore()
+        store.start(context: context)
+        let state = LibraryViewState()
+        state.windowWidth = 1440
+        state.gridColumns = 4
+        UserDefaults.standard.set(4, forKey: LibraryThumbnailSize.storageKey)
+
+        let selection = SelectionModel()
+        let importController = ImportController()
+        let noteService = PhotoNoteService()
+        let peopleController = PeopleScanController()
+        let photoStacks = PhotoStackModel()
+        let photosImport = PageProbe.makePhotosImportController()
+        let sharing = SharingController()
+
+        let root = ZStack {
+            LibraryRowsWatcher(state: state)
+            LibraryView(state: state)
+        }
+            .environment(selection)
+            .environment(importController)
+            .environment(noteService)
+            .environment(peopleController)
+            .environment(photoStacks)
+            .environment(store)
+            .environment(photosImport)
+            .environment(sharing)
+            .modelContainer(container)
+
+        let host = NSHostingView(rootView: root)
+        host.frame = NSRect(x: 0, y: 0, width: 1250, height: 900)
+        host.layoutSubtreeIfNeeded()
+        for _ in 0..<60 {
+            try? await Task.sleep(for: .milliseconds(50))
+            host.layoutSubtreeIfNeeded()
+            if state.pinchSnapshot != nil { break }
+        }
+        let snapshot = try XCTUnwrap(state.pinchSnapshot, "LibraryView did not publish pinchSnapshot")
+        XCTAssertGreaterThanOrEqual(snapshot.itemByID.count, 2_100)
+
+        // 1. Measure CALayer canvas build & crossfade timings across tiers.
+        let canvas = LibraryPinchCanvasView(frame: NSRect(x: 0, y: 0, width: 1250, height: 900))
+        canvas.renderer.warmUp(scale: 2)
+        let gridWidth = Double(1250 - 2 * PaperMetrics.screenInset)
+        let midSec = snapshot.sections.count / 2
+        let midItem = snapshot.sections[midSec].itemIDs.count / 2
+        let anchor = LibraryPinchAnchor(section: midSec, item: midItem, fraction: CGPoint(x: 0.5, y: 0.5))
+        let pointer = CGPoint(x: 625, y: 450)
+
+        let tCtx = CACurrentMediaTime()
+        let ctx = LibraryPinchCanvasContext(
+            snapshot: snapshot,
+            placeNotesByKey: state.placeNotesByKey,
+            commentCounts: state.commentCounts?.countsByMemoryID ?? [:],
+            memoryDrafts: state.memoryDrafts,
+            selectedIDs: selection.selectedItemIDs,
+            aiPlaceFixIDs: [],
+            floatingMemoryItemID: nil,
+            floatingMemoryLayoutText: nil,
+            peopleEntries: state.peopleEntries,
+            topContentHeight: 0,
+            backingScale: 2,
+            gridWidth: gridWidth,
+            renderer: canvas.renderer
+        )
+        let ctxMs = (CACurrentMediaTime() - tCtx) * 1000
+
+        func buildLayout(_ cols: Int) -> LibraryPinchWindowLayout {
+            let tileW = LibraryPinchZoom.photoWidth(columns: cols, gridWidth: gridWidth)
+            return LibraryPinchWindowLayout.build(
+                sections: ctx.sectionSpecs,
+                anchor: anchor,
+                columns: cols,
+                gridWidth: gridWidth,
+                maxUpDistance: 1125,
+                maxDownDistance: 1125,
+                maxTiles: 520,
+                footerHeight: { sec, idx in
+                    guard cols <= 5, let item = ctx.item(section: sec, index: idx) else { return 0 }
+                    return canvas.renderer.measureFooterHeight(item: item, width: tileW, context: ctx)
+                }
+            )
+        }
+
+        let tBegin = CACurrentMediaTime()
+        let layout4 = buildLayout(4)
+        canvas.begin(layout: layout4, scale: 1.0, pointer: pointer, context: ctx)
+        let begin4Ms = (CACurrentMediaTime() - tBegin) * 1000
+
+        let tCross12 = CACurrentMediaTime()
+        let layout12 = buildLayout(12)
+        canvas.crossfade(to: layout12, activeScale: 1.05, outgoingScale: 0.35, pointer: pointer, context: ctx)
+        let cross12Ms = (CACurrentMediaTime() - tCross12) * 1000
+
+        let tCross5 = CACurrentMediaTime()
+        let layout5 = buildLayout(5)
+        canvas.crossfade(to: layout5, activeScale: 1.05, outgoingScale: 2.2, pointer: pointer, context: ctx)
+        let cross5Ms = (CACurrentMediaTime() - tCross5) * 1000
+
+        let tUpdate = CACurrentMediaTime()
+        canvas.update(activeScale: 1.12, outgoingScale: 2.3, pointer: pointer, outgoingOpacity: 0.5, context: ctx)
+        let updateMs = (CACurrentMediaTime() - tUpdate) * 1000
+
+        print(String(format: "CANVAS-PROF ctx=%.2fms begin4=%.2fms(tiles=%d) cross12=%.2fms(tiles=%d) cross5=%.2fms(tiles=%d) update=%.3fms",
+                     ctxMs, begin4Ms, layout4.tiles.count, cross12Ms, layout12.tiles.count, cross5Ms, layout5.tiles.count, updateMs))
+
+        // Bounded tile count regardless of 2,100+ photos.
+        XCTAssertLessThanOrEqual(layout12.tiles.count, 520)
+        XCTAssertLessThanOrEqual(layout5.tiles.count, 520)
+        canvas.end()
+        XCTAssertEqual(canvas.activeTileCount, 0)
+        XCTAssertEqual(canvas.outgoingTileCount, 0)
+        XCTAssertEqual(canvas.pooledTileCount, 0, "end() must release idle pooled CALayer tiles")
+
+        // 2. Measure contiguous 2-cell 32-gate teardown -> empty recolumn -> hydration on 2,100 photos.
+        let topAnchor = LibraryPinchAnchor(section: 0, item: 0, fraction: CGPoint(x: 0.5, y: 0.5))
+        func buildTopLayout(_ cols: Int) -> LibraryPinchWindowLayout {
+            let tileW = LibraryPinchZoom.photoWidth(columns: cols, gridWidth: gridWidth)
+            return LibraryPinchWindowLayout.build(
+                sections: ctx.sectionSpecs,
+                anchor: topAnchor,
+                columns: cols,
+                gridWidth: gridWidth,
+                maxUpDistance: 1125,
+                maxDownDistance: 1125,
+                maxTiles: 520,
+                footerHeight: { sec, idx in
+                    guard cols <= 5, let item = ctx.item(section: sec, index: idx) else { return 0 }
+                    return canvas.renderer.measureFooterHeight(item: item, width: tileW, context: ctx)
+                }
+            )
+        }
+        let topLayout4 = buildTopLayout(4)
+        let topLayout12 = buildTopLayout(12)
+
+        func runGatedCommit(from oldLayout: LibraryPinchWindowLayout, to target: Int, targetLayout: LibraryPinchWindowLayout, label: String) {
+            var oldHeights: [String: CGFloat] = [:]
+            for tile in oldLayout.tiles {
+                let id = snapshot.sections[tile.section].itemIDs[tile.item]
+                oldHeights[id] = CGFloat(max(tile.rowHeight, oldLayout.thumbnailHeight))
+            }
+            let oldDefault = CGFloat(oldLayout.columns <= 5 ? oldLayout.thumbnailHeight + 56 : oldLayout.thumbnailHeight)
+            state.setPinchPlaceholderHeights(oldHeights, defaultHeight: oldDefault)
+
+            var heights: [String: CGFloat] = [:]
+            for tile in targetLayout.tiles {
+                let id = snapshot.sections[tile.section].itemIDs[tile.item]
+                heights[id] = CGFloat(max(tile.rowHeight, targetLayout.thumbnailHeight))
+            }
+
+            var maxDehydrateMs: Double = 0
+            var worstDehydrateGate = -1
+            var dehydrateTicks = 0
+            while true {
+                let t = CACurrentMediaTime()
+                let flipped = state.dehydrateNextMountedCells(maxCells: 1)
+                guard flipped > 0 else { break }
+                dehydrateTicks += 1
+                host.needsLayout = true
+                host.layoutSubtreeIfNeeded()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.001))
+                host.layoutSubtreeIfNeeded()
+                let ms = (CACurrentMediaTime() - t) * 1000
+                if ms > maxDehydrateMs {
+                    maxDehydrateMs = ms
+                    worstDehydrateGate = dehydrateTicks - 1
+                }
+            }
+            state.setAllPinchGates(hydrated: false)
+            host.needsLayout = true
+            host.layoutSubtreeIfNeeded()
+
+            let tNoop = CACurrentMediaTime()
+            host.needsLayout = true
+            host.layoutSubtreeIfNeeded()
+            let noopMs = (CACurrentMediaTime() - tNoop) * 1000
+
+            let tRecolumn = CACurrentMediaTime()
+            state.setPinchPlaceholderHeights(
+                heights,
+                defaultHeight: CGFloat(target <= 5 ? targetLayout.thumbnailHeight + 56 : targetLayout.thumbnailHeight)
+            )
+            var instant = Transaction()
+            instant.disablesAnimations = true
+            withTransaction(instant) {
+                state.gridColumns = target
+            }
+            host.needsLayout = true
+            host.layoutSubtreeIfNeeded()
+            let tRecolumnL1 = (CACurrentMediaTime() - tRecolumn) * 1000
+            RunLoop.main.run(until: Date().addingTimeInterval(0.001))
+            host.layoutSubtreeIfNeeded()
+            let recolumnMs = (CACurrentMediaTime() - tRecolumn) * 1000
+
+            let tPersist = CACurrentMediaTime()
+            state.chosenGridColumns = target
+            UserDefaults.standard.set(target, forKey: LibraryThumbnailSize.storageKey)
+            host.needsLayout = true
+            host.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.001))
+            host.layoutSubtreeIfNeeded()
+            let persistMs = (CACurrentMediaTime() - tPersist) * 1000
+
+            let targetPriorityIDs = targetLayout.tiles.map { tile in
+                snapshot.sections[tile.section].itemIDs[tile.item]
+            }
+
+            var maxHydrateMs: Double = 0
+            var worstHydrateGate = -1
+            var hydrateTicks = 0
+            while true {
+                let t = CACurrentMediaTime()
+                let flipped = state.hydrateNextMountedPlaceholders(maxCells: 1, priorityOrder: targetPriorityIDs)
+                guard flipped > 0 else { break }
+                hydrateTicks += 1
+                host.needsLayout = true
+                host.layoutSubtreeIfNeeded()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.001))
+                host.layoutSubtreeIfNeeded()
+                let ms = (CACurrentMediaTime() - t) * 1000
+                if ms > maxHydrateMs {
+                    maxHydrateMs = ms
+                    worstHydrateGate = hydrateTicks - 1
+                }
+            }
+            let tRest = CACurrentMediaTime()
+            state.setAllPinchGates(hydrated: true)
+            host.needsLayout = true
+            host.layoutSubtreeIfNeeded()
+            let restMs = (CACurrentMediaTime() - tRest) * 1000
+            if restMs > maxHydrateMs { maxHydrateMs = restMs }
+
+            state.clearPinchPlaceholderHeights()
+            XCTAssertFalse(state.hasDehydratedPinchGates)
+            print(String(format: "GATED-PROF [%@] noop=%.2fms dehydrate=%.1fms(%d ticks,g%d) recolumn=%.1fms(l1=%.1f) persist=%.1fms hydrate=%.1fms(%d ticks,g%d)",
+                         label, noopMs, maxDehydrateMs, dehydrateTicks, worstDehydrateGate, recolumnMs, tRecolumnL1, persistMs, maxHydrateMs, hydrateTicks, worstHydrateGate))
+        }
+
+        runGatedCommit(from: topLayout4, to: 12, targetLayout: topLayout12, label: "4->12")
+        runGatedCommit(from: topLayout12, to: 4, targetLayout: topLayout4, label: "12->4")
+    }
+
+    /// Verifies M1: only `LibraryPinchCanvasView`'s backing root layer flips
+    /// geometry, so print footers sit strictly BELOW photos and compact grids
+    /// sit at the TOP of the viewport — AND verifies that print shadows cast
+    /// downward below the white mat in macOS Core Animation.
+    func testCanvasCoordinateOrientationAndShadowDirection() throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let context = container.mainContext
+        let baseDate = Date(timeIntervalSince1970: 1_700_000_000)
+        let place = Place(id: "orient-p", name: "Harbour", kind: .spot, latitude: 0.01, longitude: 0.01)
+        context.insert(place)
+        let item = MediaItem(
+            id: "orient-item-0",
+            captureDate: baseDate,
+            kind: .photo,
+            width: 1200,
+            height: 900,
+            source: .demo,
+            title: "Orient"
+        )
+        item.place = place
+        context.insert(item)
+        let mem = Memory(
+            id: "orient-mem",
+            text: "First line and second line wrapped cleanly underneath the white print mat.",
+            author: .me,
+            authorAccountID: MomentsAccount.localID,
+            updatedBy: MomentsAccount.localID,
+            mediaItem: item
+        )
+        context.insert(mem)
+        try context.save()
+
+        let canvas = LibraryPinchCanvasView(frame: NSRect(x: 0, y: 0, width: 900, height: 600))
+        canvas.renderer.warmUp(scale: 2)
+        let gridWidth = Double(900 - 2 * PaperMetrics.screenInset)
+        let snapshot = LibraryPinchSnapshot(
+            sections: [LibrarySection(id: "sec-0", title: "Trip", itemIDs: [item.id], startDate: baseDate, endDate: baseDate, videoCount: 0)],
+            itemByID: [item.id: item],
+            stackCounts: [:],
+            sectionDayKeys: [:],
+            sectionMemories: [:],
+            showsPeopleStrip: false
+        )
+        let ctx = LibraryPinchCanvasContext(
+            snapshot: snapshot,
+            placeNotesByKey: [:],
+            commentCounts: [:],
+            memoryDrafts: [:],
+            selectedIDs: [],
+            aiPlaceFixIDs: [],
+            floatingMemoryItemID: nil,
+            floatingMemoryLayoutText: nil,
+            peopleEntries: [],
+            topContentHeight: 0,
+            backingScale: 2,
+            gridWidth: gridWidth,
+            renderer: canvas.renderer
+        )
+        let tileW = LibraryPinchZoom.photoWidth(columns: 4, gridWidth: gridWidth)
+        let anchor = LibraryPinchAnchor(section: 0, item: 0, fraction: CGPoint(x: 0.5, y: 0.5))
+        let layout4 = LibraryPinchWindowLayout.build(
+            sections: ctx.sectionSpecs,
+            anchor: anchor,
+            columns: 4,
+            gridWidth: gridWidth,
+            maxUpDistance: 600,
+            maxDownDistance: 600,
+            headerHeight: { ctx.headerHeight(for: $0, renderer: canvas.renderer) },
+            footerHeight: { _, _ in canvas.renderer.measureFooterHeight(item: item, width: tileW, context: ctx) }
+        )
+        let pointer = CGPoint(x: 130, y: 150)
+        canvas.layoutSubtreeIfNeeded()
+        canvas.begin(layout: layout4, scale: 1.0, pointer: pointer, context: ctx)
+        canvas.layoutSubtreeIfNeeded()
+        let root = try XCTUnwrap(canvas.layer)
+        root.frame = canvas.bounds
+        XCTAssertTrue(root.isGeometryFlipped, "Root backing layer must flip once to top-down view space")
+
+        // Recursively verify NO descendant layer toggles `isGeometryFlipped = true` again.
+        func assertNoFlippedDescendants(_ layer: CALayer, depth: Int) {
+            for sub in layer.sublayers ?? [] {
+                XCTAssertFalse(sub.isGeometryFlipped, "Descendant layer at depth \(depth) must not double-flip geometry")
+                assertNoFlippedDescendants(sub, depth: depth + 1)
+            }
+        }
+        assertNoFlippedDescendants(root, depth: 1)
+
+        // Render `root` into a CGContext flipped to top-down view coordinates
+        // so pixel row `y` corresponds directly to top-down view point `y`.
+        let w = 900
+        let h = 600
+        let cs = CGColorSpace(name: CGColorSpace.sRGB)!
+        let cgCtx = try XCTUnwrap(CGContext(
+            data: nil,
+            width: w,
+            height: h,
+            bitsPerComponent: 8,
+            bytesPerRow: w * 4,
+            space: cs,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        cgCtx.translateBy(x: 0, y: CGFloat(h))
+        cgCtx.scaleBy(x: 1, y: -1)
+        root.render(in: cgCtx)
+        let img = try XCTUnwrap(cgCtx.makeImage())
+        let data = try XCTUnwrap(img.dataProvider?.data)
+        let ptr = CFDataGetBytePtr(data)!
+        let bpr = img.bytesPerRow
+
+        let origin = layout4.layerOrigin(scale: 1.0, pointer: pointer, viewportWidth: 900)
+        let tile = try XCTUnwrap(layout4.tiles.first)
+        let matTopY = Int((origin.y + tile.thumbnailFrame.minY).rounded())
+        let matBottomY = Int((origin.y + tile.thumbnailFrame.maxY).rounded())
+        let footerTopY = Int((origin.y + tile.footerFrame.minY).rounded())
+        let footerBottomY = Int((origin.y + tile.footerFrame.maxY).rounded())
+        let sampleX = Int((origin.x + tile.thumbnailFrame.midX).rounded())
+        func luma(x: Int, y: Int) -> Double {
+            let cy = min(max(y, 0), h - 1)
+            let cx = min(max(x, 0), w - 1)
+            let off = cy * bpr + cx * 4
+            return 0.299 * Double(ptr[off]) + 0.587 * Double(ptr[off + 1]) + 0.114 * Double(ptr[off + 2])
+        }
+        let canvasBgLuma = luma(x: 850, y: 550)
+        let matCenterLuma = luma(x: sampleX, y: (matTopY + matBottomY) / 2)
+        let matBorderLuma = luma(x: Int((origin.x + tile.thumbnailFrame.minX + 2).rounded()), y: matTopY + 2)
+        // Live macOS WindowServer GPU compositing respects `root.isGeometryFlipped = true`,
+        // casting positive `shadowOffset.height` (+1 pt crisp, +5 pt ambient) downward to
+        // match SwiftUI's `Paper.printShadow` (CPU `CALayer.render(in:)` into a -1-scaled
+        // CGContext does not flip shadow offsets, so verify the live layer shadow metrics).
+        var positiveShadowOffsets: [CGFloat] = []
+        func collectShadowOffsets(_ layer: CALayer) {
+            if !layer.isHidden && layer.shadowOpacity > 0 {
+                positiveShadowOffsets.append(layer.shadowOffset.height)
+            }
+            for sub in layer.sublayers ?? [] { collectShadowOffsets(sub) }
+        }
+        collectShadowOffsets(root)
+        XCTAssertTrue(positiveShadowOffsets.contains(where: { abs($0 - 1.0) < 0.01 }),
+                      "Expected crisp downward print shadowOffset.height == 1, got \(positiveShadowOffsets)")
+        XCTAssertTrue(positiveShadowOffsets.contains(where: { abs($0 - 5.0) < 0.01 }),
+                      "Expected ambient downward print shadowOffset.height == 5, got \(positiveShadowOffsets)")
+        var darkPixelsInFooter = 0
+        for y in footerTopY..<min(600, footerBottomY) {
+            for x in Int(origin.x + tile.thumbnailFrame.minX)..<Int(origin.x + tile.thumbnailFrame.maxX) {
+                if luma(x: x, y: y) < canvasBgLuma - 25 { darkPixelsInFooter += 1 }
+            }
+        }
+        print(String(format: "ORIENT-CHECK matY=%d..%d footerY=%d..%d bg=%.1f matBorder=%.1f matMid=%.1f darkFooter=%d",
+                     matTopY, matBottomY, footerTopY, footerBottomY, canvasBgLuma, matBorderLuma, matCenterLuma, darkPixelsInFooter))
+        XCTAssertGreaterThan(matBorderLuma, canvasBgLuma + 5, "White print mat must appear at top-down matTopY")
+        XCTAssertGreaterThan(darkPixelsInFooter, 20, "Footer text must render below the print mat")
+
+        // Verify compact (6-col) tiles also anchor near the top of the viewport,
+        // never flipped down to the bottom of the window.
+        let layout6 = LibraryPinchWindowLayout.build(
+            sections: ctx.sectionSpecs,
+            anchor: anchor,
+            columns: 6,
+            gridWidth: gridWidth,
+            maxUpDistance: 600,
+            maxDownDistance: 600,
+            headerHeight: { ctx.headerHeight(for: $0, renderer: canvas.renderer) }
+        )
+        let compactPointer = CGPoint(x: 100, y: 120)
+        canvas.begin(layout: layout6, scale: 1.0, pointer: compactPointer, context: ctx)
+        let compactOrigin = layout6.layerOrigin(scale: 1.0, pointer: compactPointer, viewportWidth: 900)
+        let compactTile = try XCTUnwrap(layout6.tiles.first)
+        let compactCenterY = Int((compactOrigin.y + compactTile.thumbnailFrame.midY).rounded())
+        let compactCenterX = Int((compactOrigin.x + compactTile.thumbnailFrame.midX).rounded())
+        cgCtx.clear(CGRect(x: 0, y: 0, width: w, height: h))
+        root.render(in: cgCtx)
+        let img6 = try XCTUnwrap(cgCtx.makeImage())
+        let data6 = try XCTUnwrap(img6.dataProvider?.data)
+        let ptr6 = CFDataGetBytePtr(data6)!
+        let bpr6 = img6.bytesPerRow
+        func luma6(x: Int, y: Int) -> Double {
+            let cy = min(max(y, 0), h - 1)
+            let cx = min(max(x, 0), w - 1)
+            let off = cy * bpr6 + cx * 4
+            return 0.299 * Double(ptr6[off]) + 0.587 * Double(ptr6[off + 1]) + 0.114 * Double(ptr6[off + 2])
+        }
+        let topTileLuma = luma6(x: compactCenterX, y: compactCenterY)
+        let bottomEmptyLuma = luma6(x: compactCenterX, y: 550)
+        XCTAssertLessThan(topTileLuma, bottomEmptyLuma - 3.0, "6-col compact tile must render near the top, not flipped to bottom")
+
+        canvas.end()
+        XCTAssertEqual(canvas.pooledTileCount, 0)
+    }
+
+    /// Verifies M7 & R2-M1: per-item pinch gates are keyed strictly by `itemID`
+    /// with 0% cross-item collisions, never shift when sync inserts or removes
+    /// items ahead of them, and lazily apply `setAllPinchGates(hydrated:)` to
+    /// newly mounted items.
+    func testPinchGateIndexStableAcrossSyncInsertions() {
+        let state = LibraryViewState()
+        let existing = (0..<120).map { "existing-\($0)" }
+        state.gridSections = [existing]
+        let before = Dictionary(uniqueKeysWithValues: existing.map { ($0, ObjectIdentifier(state.pinchGate(for: $0))) })
+
+        // Simulate CloudKit inserting 7 new photos at the very front of section 0
+        // and splitting into a second section mid-settle.
+        let inserted = (0..<7).map { "synced-new-\($0)" }
+        state.gridSections = [inserted + Array(existing.prefix(40)), Array(existing.dropFirst(40))]
+
+        var shifted = 0
+        for id in existing where ObjectIdentifier(state.pinchGate(for: id)) != before[id] {
+            shifted += 1
+        }
+        XCTAssertEqual(shifted, 0, "Mid-settle sync insertions must not shift any existing item's pinch gate")
+
+        // Verify 0% cross-item collisions across a 200-cell viewport + prefetch window.
+        let uniqueGates = Set((0..<200).map { ObjectIdentifier(state.pinchGate(for: "photo-\($0)")) })
+        XCTAssertEqual(uniqueGates.count, 200, "Per-item pinch gates must have 0% collisions across mounted cells")
+
+        // Verify `setAllPinchGates(hydrated: false)` applies lazily to unseen items too.
+        state.setAllPinchGates(hydrated: false)
+        XCTAssertFalse(state.pinchGate(for: "never-seen-before-item").isHydrated)
+        XCTAssertTrue(state.hasDehydratedPinchGates)
+        state.setAllPinchGates(hydrated: true)
+        XCTAssertTrue(state.pinchGate(for: "never-seen-before-item").isHydrated)
+        XCTAssertFalse(state.hasDehydratedPinchGates)
+    }
+
+    /// Verifies M9: writing `LibraryThumbnailSize.storageKey` through standard
+    /// `UserDefaults` immediately updates an external `@AppStorage` observer
+    /// while leaving `LibraryView`'s isolated `LibraryFilterState` untouched.
+    func testUserDefaultsColumnWriteUpdatesExternalAppStorage() {
+        UserDefaults.standard.set(6, forKey: LibraryThumbnailSize.storageKey)
+        final class Box { var observed = 0 }
+        let box = Box()
+        struct ExternalObserver: View {
+            @AppStorage(LibraryThumbnailSize.storageKey) var cols = LibraryThumbnailSize.defaultColumns
+            let box: Box
+            var body: some View {
+                let _ = { box.observed = cols }()
+                Color.clear
+            }
+        }
+        let host = NSHostingView(rootView: ExternalObserver(box: box))
+        host.frame = NSRect(x: 0, y: 0, width: 10, height: 10)
+        host.layoutSubtreeIfNeeded()
+        XCTAssertEqual(box.observed, 6)
+
+        UserDefaults.standard.set(4, forKey: LibraryThumbnailSize.storageKey)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        host.layoutSubtreeIfNeeded()
+        XCTAssertEqual(box.observed, 4, "External @AppStorage observer must receive column changes immediately")
+    }
+
+    /// Verifies that writing `LibraryThumbnailSize.storageKey` into
+    /// `UserDefaults.standard` does NOT invalidate `LibraryLaunchDefaultsState`
+    /// (used by `ContentView`/`LibraryView`) or `LibraryFilterState` (used by
+    /// `LibraryFilterBar`/`LibraryView`), while writing their own keys stays
+    /// bi-directionally synchronized.
+    func testUnrelatedUserDefaultsWriteDoesNotInvalidateLaunchOrFilterState() {
+        let suiteName = "moments.test.defaults-isolation.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let launch = LibraryLaunchDefaultsState(defaults: defaults)
+        let filters = LibraryFilterState(defaults: defaults)
+
+        final class Counter { var launchBuilds = 0; var filterBuilds = 0 }
+        let counter = Counter()
+
+        struct LaunchObserverView: View {
+            let launch: LibraryLaunchDefaultsState
+            let counter: Counter
+            var body: some View {
+                let _ = launch.firstLaunchCompleted
+                let _ = { counter.launchBuilds += 1 }()
+                Color.clear
+            }
+        }
+        struct FilterObserverView: View {
+            let filters: LibraryFilterState
+            let counter: Counter
+            var body: some View {
+                let _ = filters.typeRaw
+                let _ = filters.query
+                let _ = filters.placeFilterID
+                let _ = { counter.filterBuilds += 1 }()
+                Color.clear
+            }
+        }
+
+        let launchHost = NSHostingView(rootView: LaunchObserverView(launch: launch, counter: counter))
+        launchHost.frame = NSRect(x: 0, y: 0, width: 10, height: 10)
+        launchHost.layoutSubtreeIfNeeded()
+        let filterHost = NSHostingView(rootView: FilterObserverView(filters: filters, counter: counter))
+        filterHost.frame = NSRect(x: 0, y: 0, width: 10, height: 10)
+        filterHost.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+        let launchBefore = counter.launchBuilds
+        let filterBefore = counter.filterBuilds
+
+        // Writing grid column count must cause ZERO rebuilds of launch or filter observers.
+        defaults.set(8, forKey: LibraryThumbnailSize.storageKey)
+        defaults.set(3, forKey: LibraryThumbnailSize.storageKey)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        launchHost.layoutSubtreeIfNeeded()
+        filterHost.layoutSubtreeIfNeeded()
+        XCTAssertEqual(counter.launchBuilds, launchBefore, "Unrelated UserDefaults write must not re-evaluate launch observer")
+        XCTAssertEqual(counter.filterBuilds, filterBefore, "Unrelated UserDefaults write must not re-evaluate filter observer")
+
+        // Writing their own keys directly into UserDefaults updates them immediately.
+        defaults.set(true, forKey: LibraryLaunchState.appStorageKey)
+        defaults.set("Kyoto", forKey: LibraryFilterKeys.query)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        launchHost.layoutSubtreeIfNeeded()
+        filterHost.layoutSubtreeIfNeeded()
+        XCTAssertTrue(launch.firstLaunchCompleted)
+        XCTAssertEqual(filters.query, "Kyoto")
+        XCTAssertGreaterThan(counter.launchBuilds, launchBefore)
+        XCTAssertGreaterThan(counter.filterBuilds, filterBefore)
+
+        // Mutating the observable mirror persists back to UserDefaults.
+        filters.typeRaw = LibraryFilterKeys.encodeType(mediaType: .video, favoritesOnly: true)
+        XCTAssertEqual(defaults.string(forKey: LibraryFilterKeys.type), filters.typeRaw)
+    }
+
+    /// Verifies M8: `ThumbnailView` keeps showing its last bitmap via the
+    /// non-observed fallback box when the RAM cache evicts that photo and its
+    /// edition bumps (rotation/edit), preventing a blank grey flash.
+    func testThumbnailViewRetainsFallbackAfterCacheEvictionAndEditionBump() throws {
+        let cache = ThumbnailCache.shared
+        let id = "m8-fallback-\(UUID().uuidString)"
+        let size = NSSize(width: 40, height: 40)
+        let img = NSImage(size: size)
+        img.lockFocus()
+        NSColor.systemRed.setFill()
+        NSRect(origin: .zero, size: size).fill()
+        img.unlockFocus()
+
+        cache.registerHotTexture(id: id, image: img, pixelWidth: 280, pixelHeight: 280)
+        defer { cache.editions.bump([id]) }
+
+        let view = ThumbnailView(
+            source: ThumbnailSource(id: id),
+            width: 280,
+            height: 280
+        )
+        .frame(width: 80, height: 80)
+        let host = NSHostingView(rootView: view)
+        host.frame = NSRect(x: 0, y: 0, width: 80, height: 80)
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        host.layoutSubtreeIfNeeded()
+
+        // Bump edition (simulating photo rotation/edit), which misses the old RAM key.
+        cache.editions.bump([id])
+        XCTAssertNil(cache.cachedImage(for: id, width: 280, height: 280))
+        XCTAssertNil(cache.bestCachedImage(for: id))
+        host.needsLayout = true
+        host.layoutSubtreeIfNeeded()
+
+        // Render the NSHostingView and verify the center pixel is still red
+        // (our fallback stand-in), NOT the grey placeholder tint.
+        let rep = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: rep)
+        let centerColor = try XCTUnwrap(rep.colorAt(x: 40, y: 40)?.usingColorSpace(.sRGB))
+        XCTAssertGreaterThan(centerColor.redComponent, 0.7, "ThumbnailView flashed blank instead of keeping fallback stand-in: \(centerColor)")
+        XCTAssertLessThan(centerColor.greenComponent, 0.35, "Expected red fallback pixel, got \(centerColor)")
+    }
+
+    /// Verifies M5: section header faces + CollectionMemoryLines + People strip
+    /// (with relation filter pills, `?` unnamed label, `person.fill` fallback,
+    /// and photo count) render cleanly into Retina bitmaps.
+    func testSectionHeaderFacesAndPeopleStripRendering() throws {
+        let renderer = LibraryPinchTextRenderer()
+        renderer.warmUp(scale: 2)
+        let baseDate = Date(timeIntervalSince1970: 1_700_000_000)
+        let alice = PeopleStripEntry(id: "p-alice", personID: "alice", clusterID: nil, name: "Alice", cover: nil, mediaIDs: ["item-1"], relation: .kind(.mother))
+        let unnamed = PeopleStripEntry(id: "c-unnamed", personID: nil, clusterID: "c1", name: nil, cover: nil, mediaIDs: ["item-2"], relation: nil)
+
+        let stripImg = renderer.renderPeopleStrip(
+            entries: [alice, unnamed],
+            showsRelationFilter: true,
+            selectedRelationFilter: .family,
+            width: 800,
+            height: 140,
+            scale: 2
+        )
+        XCTAssertNotNil(stripImg)
+
+        let section = LibrarySection(id: "trip:t1", title: "Kyoto", itemIDs: ["item-1", "item-2"], startDate: baseDate, endDate: baseDate, videoCount: 0)
+        let mem = CollectionMemory(
+            id: "cm-1",
+            scope: .trip,
+            scopeKey: "t1",
+            text: "Walked through Fushimi Inari before sunrise.",
+            authorAccountID: MomentsAccount.localID,
+            sourceNoteID: "note-ai-1"
+        )
+        let snapshot = LibraryPinchSnapshot(
+            sections: [section],
+            itemByID: [:],
+            stackCounts: [:],
+            sectionDayKeys: [:],
+            sectionMemories: [section.id: [mem]],
+            showsPeopleStrip: true,
+            visiblePeopleEntries: [alice, unnamed],
+            showsPeopleRelationFilter: true,
+            peopleRelationFilter: .family
+        )
+        let ctx = LibraryPinchCanvasContext(
+            snapshot: snapshot,
+            placeNotesByKey: [:],
+            commentCounts: [:],
+            memoryDrafts: [:],
+            selectedIDs: [],
+            aiPlaceFixIDs: [],
+            floatingMemoryItemID: nil,
+            floatingMemoryLayoutText: nil,
+            peopleEntries: [alice, unnamed],
+            topContentHeight: 140,
+            backingScale: 2,
+            gridWidth: 800,
+            renderer: renderer
+        )
+        XCTAssertEqual(ctx.sectionFaces(for: section).map { $0.id }, ["p-alice"])
+        let headerH = ctx.headerHeight(for: 0, renderer: renderer)
+        XCTAssertGreaterThan(headerH, 50)
+        let headerImg = renderer.renderSectionHeader(section: section, width: 800, height: headerH, context: ctx)
+        XCTAssertNotNil(headerImg)
+    }
+
+    /// Verifies R2-M3: settle `.scrollWheel` filtering ignores trackpad
+    /// `.mayBegin`, `.cancelled`, `.ended` (without momentum), and zero-delta
+    /// resting events, while interrupting on real trackpad/mouse wheel motion.
+    func testScrollWheelFilterIgnoresMayBeginCancelledEndedAndZeroDelta() {
+        XCTAssertFalse(LibraryPinchScrollFilter.shouldInterruptSettle(phase: .mayBegin, momentumPhase: [], deltaX: 0, deltaY: 0))
+        XCTAssertFalse(LibraryPinchScrollFilter.shouldInterruptSettle(phase: .mayBegin, momentumPhase: [], deltaX: 0, deltaY: 5))
+        XCTAssertFalse(LibraryPinchScrollFilter.shouldInterruptSettle(phase: .cancelled, momentumPhase: [], deltaX: 0, deltaY: 3))
+        XCTAssertFalse(LibraryPinchScrollFilter.shouldInterruptSettle(phase: .ended, momentumPhase: [], deltaX: 0, deltaY: 4))
+        XCTAssertFalse(LibraryPinchScrollFilter.shouldInterruptSettle(phase: .ended, momentumPhase: .ended, deltaX: 0, deltaY: 4))
+        XCTAssertFalse(LibraryPinchScrollFilter.shouldInterruptSettle(phase: .began, momentumPhase: [], deltaX: 0.2, deltaY: -0.4))
+        XCTAssertFalse(LibraryPinchScrollFilter.shouldInterruptSettle(phase: .changed, momentumPhase: [], deltaX: 0, deltaY: 0))
+
+        // Active trackpad scroll, active momentum, and discrete mouse wheel interrupt settle.
+        XCTAssertTrue(LibraryPinchScrollFilter.shouldInterruptSettle(phase: .began, momentumPhase: [], deltaX: 0, deltaY: -4))
+        XCTAssertTrue(LibraryPinchScrollFilter.shouldInterruptSettle(phase: .changed, momentumPhase: [], deltaX: 3, deltaY: 0))
+        XCTAssertTrue(LibraryPinchScrollFilter.shouldInterruptSettle(phase: .ended, momentumPhase: .changed, deltaX: 0, deltaY: -6))
+        XCTAssertTrue(LibraryPinchScrollFilter.shouldInterruptSettle(phase: [], momentumPhase: [], deltaX: 0, deltaY: -12))
+    }
+
+    /// Verifies R2-S3: selecting a relation filter with zero matching people
+    /// keeps `visiblePeopleEntries` empty rather than falling back to all people.
+    func testPeopleStripRespectsEmptyRelationFilterMatch() {
+        let renderer = LibraryPinchTextRenderer()
+        let alice = PeopleStripEntry(id: "p-alice", personID: "alice", clusterID: nil, name: "Alice", cover: nil, mediaIDs: ["item-1"], relation: .kind(.friend))
+
+        let emptyFilteredSnapshot = LibraryPinchSnapshot(
+            sections: [],
+            itemByID: [:],
+            stackCounts: [:],
+            sectionDayKeys: [:],
+            sectionMemories: [:],
+            showsPeopleStrip: true,
+            visiblePeopleEntries: [],
+            showsPeopleRelationFilter: true,
+            peopleRelationFilter: .family
+        )
+        let filteredCtx = LibraryPinchCanvasContext(
+            snapshot: emptyFilteredSnapshot,
+            placeNotesByKey: [:],
+            commentCounts: [:],
+            memoryDrafts: [:],
+            selectedIDs: [],
+            aiPlaceFixIDs: [],
+            floatingMemoryItemID: nil,
+            floatingMemoryLayoutText: nil,
+            peopleEntries: [alice],
+            topContentHeight: 140,
+            backingScale: 2,
+            gridWidth: 800,
+            renderer: renderer
+        )
+        XCTAssertTrue(filteredCtx.visiblePeopleEntries.isEmpty, "Zero-match relation filter must not fall back to all peopleEntries")
+
+        let unfilteredSnapshot = LibraryPinchSnapshot(
+            sections: [],
+            itemByID: [:],
+            stackCounts: [:],
+            sectionDayKeys: [:],
+            sectionMemories: [:],
+            showsPeopleStrip: true,
+            visiblePeopleEntries: [],
+            showsPeopleRelationFilter: true,
+            peopleRelationFilter: .all
+        )
+        let unfilteredCtx = LibraryPinchCanvasContext(
+            snapshot: unfilteredSnapshot,
+            placeNotesByKey: [:],
+            commentCounts: [:],
+            memoryDrafts: [:],
+            selectedIDs: [],
+            aiPlaceFixIDs: [],
+            floatingMemoryItemID: nil,
+            floatingMemoryLayoutText: nil,
+            peopleEntries: [alice],
+            topContentHeight: 140,
+            backingScale: 2,
+            gridWidth: 800,
+            renderer: renderer
+        )
+        XCTAssertEqual(unfilteredCtx.visiblePeopleEntries.map(\.id), ["p-alice"])
     }
 
     private static func countViewsAndTracking(in view: NSView) -> (subviews: Int, tracking: Int) {

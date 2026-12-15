@@ -40,6 +40,16 @@ enum UITestGestures {
                 await scroll(at: CGPoint(x: numbers[0], y: numbers[1]), steps: Int(numbers[2]),
                              dx: numbers[3], dy: numbers[4], momentum: numbers[5] == 1)
             }
+        case "click" where numbers.count == 2:
+            Task { await click(at: CGPoint(x: numbers[0], y: numbers[1])) }
+        case "pinch-click" where numbers.count == 7:
+            Task {
+                await pinch(total: numbers[0], steps: Int(numbers[1]), at: CGPoint(x: numbers[2], y: numbers[3]))
+                try? await Task.sleep(for: .milliseconds(Int(numbers[4])))
+                await click(at: CGPoint(x: numbers[5], y: numbers[6]))
+            }
+        case "toggle-sidebar":
+            NSApp.sendAction(#selector(NSSplitViewController.toggleSidebar(_:)), to: nil, from: nil)
         default:
             break
         }
@@ -80,6 +90,27 @@ enum UITestGestures {
         }
         send(8, 0, 4)
         send(62, 0, 0)
+        DistributedNotificationCenter.default().postNotificationName(
+            Notification.Name("moments.uitest.gesture.ended"),
+            object: "pinch",
+            userInfo: nil,
+            deliverImmediately: true
+        )
+    }
+
+    /// Posts a real mouseDown + mouseUp pair through `NSApp.sendEvent` so local
+    /// event monitors (such as the post-pinch settle interrupt) receive it at
+    /// the exact requested moment without XCUITest's animation-quiescence wait.
+    private static func click(at point: CGPoint) async {
+        guard let window = NSApp.keyWindow ?? NSApp.mainWindow else { return }
+        func post(_ type: CGEventType) {
+            guard let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: .left) else { return }
+            place(event, at: point, in: window)
+            if let nsEvent = NSEvent(cgEvent: event) { NSApp.sendEvent(nsEvent) }
+        }
+        post(.leftMouseDown)
+        try? await Task.sleep(for: .milliseconds(16))
+        post(.leftMouseUp)
     }
 
     /// Through NSApp.sendEvent, so the viewer's local event monitor sees them.

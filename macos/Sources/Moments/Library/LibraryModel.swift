@@ -700,6 +700,15 @@ enum LibraryFilterEngine {
 }
 
 #if os(macOS)
+/// Per-batch hydration gate observed only by the small slice of grid cells
+/// belonging to that batch during a pinch settle commit, so flipping it
+/// hydrates only those cells without re-evaluating `LibrarySectionGrid.body`.
+@MainActor
+@Observable
+final class LibraryPinchHydrationBatch {
+    var isHydrated = false
+}
+
 /// State owned above the sidebar's detail switch so drafts, editing focus, and
 /// the last scroll anchor survive while the user visits Places, Timeline, or
 /// Footprints.
@@ -778,6 +787,7 @@ final class LibraryViewState {
             orderedItemIDs = gridSections.flatMap { $0 }
             // Screens without stacks (a group's page) page through what they show.
             viewerItemIDs = orderedItemIDs
+            rebuildPinchSectionLookup(from: gridSections)
         }
     }
     @ObservationIgnored private var suppressingGridSectionsDidSet = false
@@ -785,6 +795,9 @@ final class LibraryViewState {
     /// Every photo the grid shows, each stack's shots in place of its cell,
     /// for the viewer, which folds them itself.
     @ObservationIgnored var viewerItemIDs: [String] = []
+    /// O(1) lookup from photo ID to `(section, item)` indices in `gridSections`,
+    /// so starting a pinch anchors in constant time even on 50,000 photos.
+    @ObservationIgnored var pinchSectionLookup: [String: (section: Int, item: Int)] = [:]
 
     /// Sets `gridSections`, `orderedItemIDs` and `viewerItemIDs` together when
     /// the flattened order was already computed off the main thread.
@@ -794,17 +807,195 @@ final class LibraryViewState {
         suppressingGridSectionsDidSet = false
         self.orderedItemIDs = orderedItemIDs
         self.viewerItemIDs = viewerItemIDs
+        rebuildPinchSectionLookup(from: sections)
     }
+
+    private func rebuildPinchSectionLookup(from sections: [[String]]) {
+        var lookup: [String: (section: Int, item: Int)] = [:]
+        lookup.reserveCapacity(orderedItemIDs.count)
+        for (sectionIndex, ids) in sections.enumerated() {
+            for (itemIndex, id) in ids.enumerated() where lookup[id] == nil {
+                lookup[id] = (sectionIndex, itemIndex)
+            }
+        }
+        pinchSectionLookup = lookup
+    }
+
+    /// Shared key-filtered observable mirror of the Library search/filter
+    /// `UserDefaults` keys so unrelated `UserDefaults` writes (such as grid
+    /// column changes) never invalidate `LibraryView` or `LibraryFilterBar`.
+    let filters: LibraryFilterState = .shared
     /// Columns in the Library grid: its rows and the up and down arrows.
     var gridColumns = LibraryThumbnailSize.defaultColumns
-    /// True while a trackpad pinch gesture is actively resizing or settling the
-    /// grid, so non-essential scroll-position writes and cold thumbnail
-    /// upgrades stay out of the way of crossfade frames.
-    var isPinching = false
-    /// Frozen compact/print thumbnail request tier while `isPinching` is true,
-    /// so crossing 6↔5 mid-pinch never cancels/restarts dozens of `.task`s
-    /// across materialized cells; updates to match `gridColumns` once settled.
-    var pinchFrozenCompactThumbnails: Bool? = nil
+    /// Authoritative chosen column count kept in lockstep with `UserDefaults`
+    /// (`LibraryThumbnailSize.storageKey`) so pinch and toolbar zoom read the
+    /// latest value synchronously.
+    var chosenGridColumns: Int? = nil
+    /// Live column step shown by `LibraryZoomControl` while the CALayer pinch
+    /// canvas is scaling across steps without reflowing the real grid.
+    var pinchPreviewColumns: Int? = nil
+    /// Non-observed flag set while the CALayer pinch canvas covers the grid,
+    /// keeping `.scrollPosition` from clobbering `topSectionScrollID` without
+    /// forcing `LibrarySectionGrid` to re-evaluate cells on pinch start/end.
+    @ObservationIgnored var isCanvasPinching = false
+    /// Invoked by toolbar zoom controls and keyboard navigation to flush or
+    /// cancel an active pinch/settle before mutating grid state or selection.
+    @ObservationIgnored var onCancelPinchForInteraction: (() -> Void)?
+    /// Latest section/item/memory snapshot published by `LibraryView` for the
+    /// CALayer pinch canvas to read in O(1) without copying arrays.
+    @ObservationIgnored var pinchSnapshot: LibraryPinchSnapshot?
+    /// Measured height of the top People header + strip above section 0 (0 when
+    /// hidden), for pixel-exact canvas alignment at the top of the Library.
+    @ObservationIgnored var peopleStripTopHeight: CGFloat = 0
+    /// Upper bound on incremental dehydrate/hydrate ticks per settle so a
+    /// malformed state can never loop forever.
+    static let maxPinchHydrationTicks = 2048
+    /// Default hydration state applied lazily to any `itemID` whose gate has
+    /// not been created yet, allowing `setAllPinchGates(hydrated:)` to flip
+    /// offscreen items in O(visited) (~100-300 cells) instead of mutating a
+    /// multi-thousand-entry static pool, with 0% cross-item gate collisions.
+    @ObservationIgnored private var pinchDefaultHydrated = true
+    /// Per-item observable hydration gates keyed strictly by `itemID` (never
+    /// by section/item position), so mid-settle sync insertions or deletions
+    /// never shift any existing item's gate and flipping N gates wakes
+    /// strictly N cells.
+    @ObservationIgnored private var pinchGatesByID: [String: LibraryPinchHydrationBatch] = [:]
+    /// Non-observed set of item IDs whose `Color.clear` placeholder branch is
+    /// currently mounted in `LazyVGrid`, updated by `.onAppear`/`.onDisappear`
+    /// on the placeholder branch only (zero overhead on normal cells).
+    @ObservationIgnored var pinchMountedPlaceholders: Set<String> = []
+    @ObservationIgnored private var pinchPlaceholderHeights: [String: CGFloat] = [:]
+    @ObservationIgnored private var pinchDefaultPlaceholderHeight: CGFloat = 140
+
+    func pinchGate(for itemID: String) -> LibraryPinchHydrationBatch {
+        if let existing = pinchGatesByID[itemID] {
+            return existing
+        }
+        let gate = LibraryPinchHydrationBatch()
+        gate.isHydrated = pinchDefaultHydrated
+        pinchGatesByID[itemID] = gate
+        return gate
+    }
+
+    /// Updates exact (and fallback) cell placeholder heights used while cells
+    /// are dehydrated during a pinch settle commit behind the opaque canvas.
+    func setPinchPlaceholderHeights(_ heights: [String: CGFloat], defaultHeight: CGFloat) {
+        pinchPlaceholderHeights = heights
+        pinchDefaultPlaceholderHeight = max(1, defaultHeight)
+    }
+
+    /// Flips all existing and future gates to `hydrated` (used once mounted
+    /// cells or placeholders have been stepped incrementally).
+    func setAllPinchGates(hydrated: Bool) {
+        pinchDefaultHydrated = hydrated
+        for gate in pinchGatesByID.values where gate.isHydrated != hydrated {
+            gate.isHydrated = hydrated
+        }
+    }
+
+    /// True while any currently mounted grid cell still has a hydrated gate.
+    var hasHydratedMountedCells: Bool {
+        marquee.liveItemIDs.contains { pinchGate(for: $0).isHydrated }
+    }
+
+    /// Dehydrates up to `maxCells` currently mounted `LibraryPhotoCellContent`s
+    /// (from `marquee.liveItemIDs`), returning how many live gates were flipped.
+    func dehydrateNextMountedCells(maxCells: Int) -> Int {
+        guard maxCells > 0 else { return 0 }
+        var flipped = 0
+        for id in marquee.liveItemIDs {
+            let gate = pinchGate(for: id)
+            guard gate.isHydrated else { continue }
+            gate.isHydrated = false
+            flipped += 1
+            if flipped >= maxCells { break }
+        }
+        return flipped
+    }
+
+    /// Hydrates up to `maxCells` currently mounted `Color.clear` placeholders
+    /// (prioritizing `priorityOrder` near the anchor first). When `allowedIDs`
+    /// is non-nil, only placeholders inside `allowedIDs` (the visible viewport)
+    /// are hydrated so reveal happens immediately without waiting on offscreen
+    /// prefetch rows.
+    func hydrateNextMountedPlaceholders(
+        maxCells: Int,
+        allowedIDs: Set<String>? = nil,
+        priorityOrder: [String]
+    ) -> Int {
+        guard maxCells > 0, !pinchMountedPlaceholders.isEmpty else { return 0 }
+        var flipped = 0
+        for id in priorityOrder where pinchMountedPlaceholders.contains(id) {
+            if let allowedIDs, !allowedIDs.contains(id) { continue }
+            pinchMountedPlaceholders.remove(id)
+            let gate = pinchGate(for: id)
+            guard !gate.isHydrated else { continue }
+            gate.isHydrated = true
+            flipped += 1
+            if flipped >= maxCells { return flipped }
+        }
+        if allowedIDs == nil, flipped < maxCells, !pinchMountedPlaceholders.isEmpty {
+            let remaining = Array(pinchMountedPlaceholders)
+            for id in remaining {
+                pinchMountedPlaceholders.remove(id)
+                let gate = pinchGate(for: id)
+                guard !gate.isHydrated else { continue }
+                gate.isHydrated = true
+                flipped += 1
+                if flipped >= maxCells { break }
+            }
+        }
+        return flipped
+    }
+
+    /// Hydrates every mounted placeholder in `ids` immediately (used when a
+    /// user clicks, scrolls, or presses a key within 100 ms of lifting fingers).
+    @discardableResult
+    func hydrateMountedPlaceholders(matching ids: Set<String>) -> Int {
+        var flipped = 0
+        for id in ids {
+            pinchMountedPlaceholders.remove(id)
+            let gate = pinchGate(for: id)
+            if !gate.isHydrated {
+                gate.isHydrated = true
+                flipped += 1
+            }
+        }
+        return flipped
+    }
+
+    var hasDehydratedPinchGates: Bool {
+        !pinchDefaultHydrated || pinchGatesByID.values.contains { !$0.isHydrated }
+    }
+
+    /// Exact (or default) placeholder height for a dehydrated cell during a
+    /// settle commit behind the opaque pinch canvas.
+    func pinchPlaceholderHeight(for itemID: String) -> CGFloat {
+        pinchPlaceholderHeights[itemID] ?? pinchDefaultPlaceholderHeight
+    }
+
+    /// Restores every gate immediately (used on view teardown) and clears
+    /// placeholder height storage.
+    func endPinchHydration() {
+        setAllPinchGates(hydrated: true)
+        pinchMountedPlaceholders.removeAll(keepingCapacity: false)
+        pinchPlaceholderHeights = [:]
+        if pinchGatesByID.count > 2048 {
+            let live = Set(marquee.liveItemIDs)
+            pinchGatesByID = pinchGatesByID.filter { live.contains($0.key) }
+        }
+    }
+
+    /// Clears cached placeholder heights once all gates are hydrated, with
+    /// zero SwiftUI observation churn.
+    func clearPinchPlaceholderHeights() {
+        pinchMountedPlaceholders.removeAll(keepingCapacity: true)
+        pinchPlaceholderHeights = [:]
+        if pinchDefaultHydrated && pinchGatesByID.count > 2048 {
+            let live = Set(marquee.liveItemIDs)
+            pinchGatesByID = pinchGatesByID.filter { live.contains($0.key) }
+        }
+    }
     /// The window's width, for how many photos per row it has room for.
     var windowWidth: CGFloat = 0
     /// Rubber-band selection on the grid; its rectangle redraws on its own.
@@ -820,6 +1011,180 @@ final class LibraryViewState {
 
     func clearDraft(for item: MediaItem) {
         memoryDrafts.removeValue(forKey: item.id)
+    }
+}
+
+/// Key-filtered observable mirror of the Library search/filter `UserDefaults`
+/// keys so `LibraryView`, `LibraryFilterToolbarButton`, `LibraryFilterChips`,
+/// `LibraryFilterPublisher`, and `CompactLibraryFilters` hold zero `@AppStorage`
+/// bindings and are never invalidated by unrelated `UserDefaults` writes
+/// (such as pinching the grid's column count).
+@MainActor
+@Observable
+final class LibraryFilterState {
+    static let shared = LibraryFilterState()
+
+    var query: String {
+        didSet { persistIfNeeded(query, forKey: LibraryFilterKeys.query) }
+    }
+    var typeRaw: String {
+        didSet { persistIfNeeded(typeRaw, forKey: LibraryFilterKeys.type) }
+    }
+    var fromDateInterval: Double {
+        didSet { persistIfNeeded(fromDateInterval, forKey: LibraryFilterKeys.fromDate) }
+    }
+    var toDateInterval: Double {
+        didSet { persistIfNeeded(toDateInterval, forKey: LibraryFilterKeys.toDate) }
+    }
+    var placeFilterID: String {
+        didSet { persistIfNeeded(placeFilterID, forKey: LibraryFilterKeys.place) }
+    }
+    var tripFilterKey: String {
+        didSet { persistIfNeeded(tripFilterKey, forKey: LibraryFilterKeys.trip) }
+    }
+    var memoryFilterRaw: String {
+        didSet { persistIfNeeded(memoryFilterRaw, forKey: LibraryFilterKeys.memory) }
+    }
+    var personFilterID: String {
+        didSet { persistIfNeeded(personFilterID, forKey: LibraryFilterKeys.person) }
+    }
+    var dateModeRaw: String {
+        didSet { persistIfNeeded(dateModeRaw, forKey: LibraryFilterKeys.dateMode) }
+    }
+
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private var isSyncingFromDefaults = false
+    @ObservationIgnored private nonisolated(unsafe) var observer: NSObjectProtocol?
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        self.query = defaults.string(forKey: LibraryFilterKeys.query) ?? ""
+        self.typeRaw = defaults.string(forKey: LibraryFilterKeys.type) ?? LibraryMediaTypeFilter.all.rawValue
+        self.fromDateInterval = defaults.double(forKey: LibraryFilterKeys.fromDate)
+        self.toDateInterval = defaults.double(forKey: LibraryFilterKeys.toDate)
+        self.placeFilterID = defaults.string(forKey: LibraryFilterKeys.place) ?? ""
+        self.tripFilterKey = defaults.string(forKey: LibraryFilterKeys.trip) ?? ""
+        self.memoryFilterRaw = defaults.string(forKey: LibraryFilterKeys.memory) ?? LibraryMemoryFilter.all.rawValue
+        self.personFilterID = defaults.string(forKey: LibraryFilterKeys.person) ?? ""
+        self.dateModeRaw = defaults.string(forKey: LibraryFilterKeys.dateMode) ?? DateFilterMode.days.rawValue
+
+        self.observer = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification,
+            object: defaults,
+            queue: nil
+        ) { [weak self] _ in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { self?.syncFromDefaults() }
+            } else {
+                Task { @MainActor [weak self] in self?.syncFromDefaults() }
+            }
+        }
+    }
+
+    deinit {
+        if let observer {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+
+    func syncFromDefaults() {
+        guard !isSyncingFromDefaults else { return }
+        isSyncingFromDefaults = true
+        defer { isSyncingFromDefaults = false }
+
+        let nextQuery = defaults.string(forKey: LibraryFilterKeys.query) ?? ""
+        if query != nextQuery { query = nextQuery }
+        let nextType = defaults.string(forKey: LibraryFilterKeys.type) ?? LibraryMediaTypeFilter.all.rawValue
+        if typeRaw != nextType { typeRaw = nextType }
+        let nextFrom = defaults.double(forKey: LibraryFilterKeys.fromDate)
+        if fromDateInterval != nextFrom { fromDateInterval = nextFrom }
+        let nextTo = defaults.double(forKey: LibraryFilterKeys.toDate)
+        if toDateInterval != nextTo { toDateInterval = nextTo }
+        let nextPlace = defaults.string(forKey: LibraryFilterKeys.place) ?? ""
+        if placeFilterID != nextPlace { placeFilterID = nextPlace }
+        let nextTrip = defaults.string(forKey: LibraryFilterKeys.trip) ?? ""
+        if tripFilterKey != nextTrip { tripFilterKey = nextTrip }
+        let nextMemory = defaults.string(forKey: LibraryFilterKeys.memory) ?? LibraryMemoryFilter.all.rawValue
+        if memoryFilterRaw != nextMemory { memoryFilterRaw = nextMemory }
+        let nextPerson = defaults.string(forKey: LibraryFilterKeys.person) ?? ""
+        if personFilterID != nextPerson { personFilterID = nextPerson }
+        let nextDateMode = defaults.string(forKey: LibraryFilterKeys.dateMode) ?? DateFilterMode.days.rawValue
+        if dateModeRaw != nextDateMode { dateModeRaw = nextDateMode }
+    }
+
+    private func persistIfNeeded(_ value: String, forKey key: String) {
+        guard !isSyncingFromDefaults else { return }
+        isSyncingFromDefaults = true
+        defer { isSyncingFromDefaults = false }
+        if defaults.string(forKey: key) != value {
+            defaults.set(value, forKey: key)
+        }
+    }
+
+    private func persistIfNeeded(_ value: Double, forKey key: String) {
+        guard !isSyncingFromDefaults else { return }
+        isSyncingFromDefaults = true
+        defer { isSyncingFromDefaults = false }
+        if defaults.object(forKey: key) == nil || defaults.double(forKey: key) != value {
+            defaults.set(value, forKey: key)
+        }
+    }
+}
+
+/// Key-filtered observable mirror of `LibraryLaunchState.appStorageKey` so
+/// `ContentView` (the window root) holds zero `@AppStorage` bindings and never
+/// rebuilds `NavigationSplitView` / `LibraryView` on unrelated `UserDefaults`
+/// writes (such as grid column zoom).
+@MainActor
+@Observable
+final class LibraryLaunchDefaultsState {
+    static let shared = LibraryLaunchDefaultsState()
+
+    var firstLaunchCompleted: Bool {
+        didSet {
+            guard !isSyncingFromDefaults else { return }
+            isSyncingFromDefaults = true
+            defer { isSyncingFromDefaults = false }
+            if defaults.bool(forKey: LibraryLaunchState.appStorageKey) != firstLaunchCompleted {
+                defaults.set(firstLaunchCompleted, forKey: LibraryLaunchState.appStorageKey)
+            }
+        }
+    }
+
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private var isSyncingFromDefaults = false
+    @ObservationIgnored private nonisolated(unsafe) var observer: NSObjectProtocol?
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        self.firstLaunchCompleted = defaults.bool(forKey: LibraryLaunchState.appStorageKey)
+        self.observer = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification,
+            object: defaults,
+            queue: nil
+        ) { [weak self] _ in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { self?.syncFromDefaults() }
+            } else {
+                Task { @MainActor [weak self] in self?.syncFromDefaults() }
+            }
+        }
+    }
+
+    deinit {
+        if let observer {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+
+    func syncFromDefaults() {
+        guard !isSyncingFromDefaults else { return }
+        isSyncingFromDefaults = true
+        defer { isSyncingFromDefaults = false }
+        let next = defaults.bool(forKey: LibraryLaunchState.appStorageKey)
+        if firstLaunchCompleted != next {
+            firstLaunchCompleted = next
+        }
     }
 }
 #endif

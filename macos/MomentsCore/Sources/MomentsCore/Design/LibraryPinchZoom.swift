@@ -43,7 +43,19 @@ public enum LibraryPinchZoom {
     /// fingers, twice as wide). Past the largest or smallest step it gives
     /// at most `overshoot` more, ever more stiffly.
     public static func fingerWidth(startColumns: Int, magnification: Double, steps: [Int], gridWidth: Double) -> Double {
-        let start = photoWidth(columns: startColumns, gridWidth: gridWidth)
+        fingerWidth(
+            startWidth: photoWidth(columns: startColumns, gridWidth: gridWidth),
+            magnification: magnification,
+            steps: steps,
+            gridWidth: gridWidth
+        )
+    }
+
+    /// Same as `fingerWidth(startColumns:...)`, starting from an explicit visual
+    /// photo width (for example when a new pinch interrupts an in-flight settle
+    /// glide mid-scale).
+    public static func fingerWidth(startWidth: Double, magnification: Double, steps: [Int], gridWidth: Double) -> Double {
+        let start = startWidth.isFinite && startWidth > 0 ? startWidth : 1
         let raw = start * max(magnification, 0.01)
         guard let fewest = steps.min(), let most = steps.max() else { return raw }
         let largest = photoWidth(columns: fewest, gridWidth: gridWidth)
@@ -116,5 +128,29 @@ public enum LibraryPinchZoom {
         // A photo as tall as the window: keep its top where it falls.
         guard abs(room) > 0.5 else { return fraction }
         return top / room
+    }
+
+    /// Which thumbnail tier (`true` = compact 280×280, `false` = print 560×420,
+    /// `nil` = none/cancel) should prewarm while pinching from `startWidth` to
+    /// `width` at `activeColumns`.
+    ///
+    /// Uses a ±2% deadband around `startWidth` so stationary 1.000x pinches
+    /// never pollute the cache. Zooming in while in or approaching print tiers
+    /// (`activeColumns <= 8`) keeps prewarming print bitmaps continuously across
+    /// the 6→5 boundary; zooming out past the deadband continuously prewarms
+    /// compact bitmaps across 5→6 and deeper inside compact tiers (`6→8→12`).
+    public static func prewarmTargetCompact(
+        activeColumns: Int,
+        width: Double,
+        startWidth: Double
+    ) -> Bool? {
+        guard width.isFinite, startWidth.isFinite, startWidth > 0 else { return nil }
+        if width > startWidth * 1.02 {
+            return activeColumns <= 8 ? false : nil
+        }
+        if width < startWidth * 0.98 {
+            return true
+        }
+        return nil
     }
 }
