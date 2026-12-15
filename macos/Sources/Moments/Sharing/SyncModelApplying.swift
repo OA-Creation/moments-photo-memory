@@ -22,7 +22,16 @@ struct SyncModelApplier {
             itemsByID[item.id] = item
         }
 
+        func item(id: String) -> MediaItem? {
+            itemsByID[id]
+        }
+
         func remove(id: String) {
+            itemsByID.removeValue(forKey: id)
+        }
+
+        @discardableResult
+        func take(id: String) -> MediaItem? {
             itemsByID.removeValue(forKey: id)
         }
 
@@ -301,10 +310,8 @@ struct SyncModelApplier {
         } else {
             item.place = nil
         }
-        var deferredLinks = false
         if let mediaChildLinkBatch {
             mediaChildLinkBatch.add(item)
-            deferredLinks = true
         } else {
             try linkChildren(ofMedia: item)
         }
@@ -318,17 +325,26 @@ struct SyncModelApplier {
                     item.photosCloudIdentifier = cloudID
                 }
             }
-            if let cloudID = item.photosCloudIdentifier, !cloudID.isEmpty {
-                let draftKey = CrossDeviceSyncKeys.recentDraftKey(cloudIdentifier: cloudID)
-                if try find(LocalDecision.self, #Predicate { $0.key == draftKey }) != nil {
-                    if deferredLinks {
-                        try linkChildren(ofMedia: item)
-                        mediaChildLinkBatch?.remove(id: item.id)
+            if let rawCloudID = item.photosCloudIdentifier {
+                let cloudID = rawCloudID.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !cloudID.isEmpty {
+                    let draftKey = CrossDeviceSyncKeys.recentDraftKey(cloudIdentifier: cloudID)
+                    if try find(LocalDecision.self, #Predicate { $0.key == draftKey }) != nil {
+                        try linkDeferredChildrenIfNeeded(ofMedia: item)
+                        _ = try? PreImportDraftSync.mergePreImportDraftsIfNeeded(forMediaItem: item, in: context)
                     }
-                    _ = try? PreImportDraftSync.mergePreImportDraftsIfNeeded(forMediaItem: item, in: context)
                 }
             }
         }
+    }
+
+    /// Links any deferred orphan children of `item` before merging pre-import
+    /// drafts, so `PreImportDraftSync` sees unlinked memories instead of
+    /// creating a duplicate.
+    private func linkDeferredChildrenIfNeeded(ofMedia item: MediaItem) throws {
+        guard let pending = mediaChildLinkBatch?.item(id: item.id) else { return }
+        try linkChildren(ofMedia: pending)
+        mediaChildLinkBatch?.remove(id: item.id)
     }
 
     /// Memories, tags, favorites and personal place names that arrived
@@ -676,7 +692,14 @@ struct SyncModelApplier {
                 if item.photosCloudIdentifier != cloudID {
                     item.photosCloudIdentifier = cloudID
                 }
-                _ = try? PreImportDraftSync.mergePreImportDraftsIfNeeded(forMediaItem: item, in: context)
+                let cleanedCloudID = cloudID.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !cleanedCloudID.isEmpty {
+                    let draftKey = CrossDeviceSyncKeys.recentDraftKey(cloudIdentifier: cleanedCloudID)
+                    if try find(LocalDecision.self, #Predicate { $0.key == draftKey }) != nil {
+                        try linkDeferredChildrenIfNeeded(ofMedia: item)
+                        _ = try? PreImportDraftSync.mergePreImportDraftsIfNeeded(forMediaItem: item, in: context)
+                    }
+                }
             }
             return
         }
@@ -690,6 +713,7 @@ struct SyncModelApplier {
             let targetCloudID: String? = cloudID
             let matching = try context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.photosCloudIdentifier == targetCloudID }))
             if let item = matching.first(where: { SyncModelCoding.isOwnPhoto($0) && $0.deletedAt == nil }) {
+                try linkDeferredChildrenIfNeeded(ofMedia: item)
                 _ = try? PreImportDraftSync.mergePreImportDraftsIfNeeded(forMediaItem: item, in: context)
             }
             return

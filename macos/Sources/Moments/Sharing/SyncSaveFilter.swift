@@ -74,6 +74,11 @@ enum SyncSaveFilter {
     }
 
     /// The synced rows one `didSave` notification lists for the shared zone.
+    ///
+    /// Note that `.shared`-only excludes `LocalDecision` (which also stores
+    /// `TripCoverChoice` / `TripCoverFocusChoice`); callers feeding
+    /// ``SyncLibrarySnapshot`` should pass `spaces: [.shared, .own]` so trip
+    /// cover decisions refresh incrementally.
     static func changes(in userInfo: [AnyHashable: Any]?) -> SyncLocalChanges {
         changes(in: userInfo, spaces: [.shared])
     }
@@ -137,19 +142,18 @@ struct SyncLocalChanges: Sendable {
 
     var isEmpty: Bool { isKnown && saved.isEmpty && deleted.isEmpty }
 
-    /// A later save's changes added to these. A row deleted after it was
-    /// saved counts as deleted; one saved again after a delete cannot be
-    /// (SwiftData never reuses a row's identifier), but would count as saved.
-    mutating func merge(_ later: SyncLocalChanges) {
-        isKnown = isKnown && later.isKnown
+    /// Adds another save's changes to these. SwiftData never reuses a deleted
+    /// row's persistent identifier, so once an identifier is deleted it stays
+    /// deleted even if an earlier debounced save notification arrives later.
+    mutating func merge(_ other: SyncLocalChanges) {
+        isKnown = isKnown && other.isKnown
         guard isKnown else {
             saved.removeAll()
             deleted.removeAll()
             return
         }
-        saved.subtract(later.deleted)
-        deleted.formUnion(later.deleted)
-        deleted.subtract(later.saved)
-        saved.formUnion(later.saved)
+        deleted.formUnion(other.deleted)
+        saved.formUnion(other.saved)
+        saved.subtract(deleted)
     }
 }

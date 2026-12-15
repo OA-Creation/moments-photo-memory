@@ -68,6 +68,12 @@ final class SwiftDataSyncStore: SyncLocalStore {
     /// Errors while applying are kept for the status line, not thrown into
     /// the engine (which would retry the whole fetch forever).
     private(set) var lastApplyError: Error?
+    #if DEBUG
+    /// Fault injection for tests verifying recovery when `context.save()` throws.
+    var injectSaveError: (() -> Error?)?
+    /// Fault injection for tests verifying recovery when `apply`/`applyDeletion` throws.
+    var injectApplyError: (() -> Error?)?
+    #endif
 
     init(
         context: ModelContext,
@@ -124,7 +130,7 @@ final class SwiftDataSyncStore: SyncLocalStore {
 
     private func prepareSnapshotForRead() {
         flushDeferredMediaLinks()
-        if hasUnflushedSyncWrites {
+        if hasUnflushedSyncWrites || context.hasChanges {
             snapshot.invalidate()
             hasUnflushedSyncWrites = false
         }
@@ -169,6 +175,12 @@ final class SwiftDataSyncStore: SyncLocalStore {
         _ changes: SyncLocalChanges
     ) throws -> (saved: Set<SyncRecordKey>, deleted: Set<SyncRecordKey>, unknownRows: Bool) {
         prepareSnapshotForRead()
+        if changes.isKnown, !context.hasChanges {
+            let touched = snapshot.flushPending(in: context)
+            if !touched.isEmpty {
+                refreshPreviews(mediaIDs: touched)
+            }
+        }
         return try snapshot.resolveKeys(for: changes, in: context)
     }
 
@@ -258,7 +270,7 @@ final class SwiftDataSyncStore: SyncLocalStore {
         if context.hasChanges {
             final class SavedNotice: @unchecked Sendable {
                 var didFire = false
-                var userInfo: [AnyHashable: Any]?
+                var changes = SyncLocalChanges()
             }
             let notice = SavedNotice()
             let observer = NotificationCenter.default.addObserver(
@@ -267,10 +279,13 @@ final class SwiftDataSyncStore: SyncLocalStore {
                 queue: nil
             ) { note in
                 notice.didFire = true
-                notice.userInfo = note.userInfo
+                notice.changes.merge(SyncSaveFilter.changes(in: note.userInfo, spaces: [.shared, .own]))
             }
             defer { NotificationCenter.default.removeObserver(observer) }
             do {
+                #if DEBUG
+                if let error = injectSaveError?() { throw error }
+                #endif
                 try context.save()
             } catch {
                 snapshot.invalidate()
@@ -278,8 +293,11 @@ final class SwiftDataSyncStore: SyncLocalStore {
                 throw error
             }
             if notice.didFire {
-                let changes = SyncSaveFilter.changes(in: notice.userInfo, spaces: [.shared, .own])
-                snapshot.note(changes)
+                snapshot.note(notice.changes)
+                let touched = snapshot.flushPending(in: context)
+                if !touched.isEmpty {
+                    refreshPreviews(mediaIDs: touched)
+                }
             } else {
                 snapshot.invalidate()
             }
@@ -309,6 +327,9 @@ final class SwiftDataSyncStore: SyncLocalStore {
         isApplyingRemoteChanges = true
         defer { isApplyingRemoteChanges = false }
         do {
+            #if DEBUG
+            if let error = injectApplyError?() { throw error }
+            #endif
             try work()
         } catch {
             lastApplyError = error
