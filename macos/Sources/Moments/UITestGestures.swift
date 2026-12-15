@@ -12,8 +12,8 @@ import AppKit
 ///   x, y (screen points from the top left, as XCUITest reports frames).
 /// - `scroll <x> <y> <steps> <dx> <dy> <momentum 0|1>`: two fingers moving,
 ///   then for a flick the momentum after they lift.
-/// - `click <x> <y>` / `doubleClick <x> <y>`: real left-mouse events delivered
-///   directly via `NSApp.sendEvent`, avoiding XCUITest's post-click idle-wait
+/// - `click <x> <y>` / `doubleClick <x> <y>`: real left-mouse events queued
+///   via `NSApp.postEvent`, avoiding XCUITest's post-click idle-wait
 ///   accessibility tree walk during animated frame-time measurements.
 @MainActor
 enum UITestGestures {

@@ -136,7 +136,11 @@ final class MomentsViewerZoomUITests: XCTestCase {
         let photos = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier BEGINSWITH %@", "library.photo."))
         XCTAssertTrue(photos.element(boundBy: 0).waitForExistence(timeout: 30), "2,500-photo synthetic library did not load")
-        settle(3.5)
+        let viewer = app.descendants(matching: .any).matching(identifier: "viewer").firstMatch
+        let selectionCount = app.descendants(matching: .any).matching(identifier: "library.selectionCount").firstMatch
+        XCTAssertTrue(selectionCount.waitForExistence(timeout: timeout), "Library selection count probe missing")
+        // Allow initial background grid warm-up to settle before timing opens.
+        settle(2.5)
 
         // Capture click coordinates ahead of time and deliver clicks via
         // `UITestGestures` (`NSApp.postEvent`) so XCUITest's post-click
@@ -147,25 +151,24 @@ final class MomentsViewerZoomUITests: XCTestCase {
 
         // 1. Cold open warm-up (photo 0): verify single-leg flight, then close.
         send("doubleClick \(p0.midX) \(p0.midY)")
-        settle(1.2)
-        let coldMetrics = try openMetrics(app)
+        let coldMetrics = try waitForOpenMetrics(app, afterSequence: 0)
         app.typeKey(.escape, modifierFlags: [])
-        settle(0.9)
+        XCTAssertTrue(viewer.waitForNonExistence(timeout: timeout), "Viewer did not close after cold open")
+        settle(0.3)
 
         // 2. Already-selected photo double-click (exact recording scenario):
         // first click deselects photo 1; second click must still launch on Frame 0.
         send("click \(p1.midX) \(p1.midY)")
-        settle(0.6)
+        XCTAssertTrue(wait(for: selectionCount, value: "1"), "Clicking photo 1 did not select it before double-click")
         send("doubleClick \(p1.midX) \(p1.midY)")
-        settle(1.2)
-        let selectedMetrics = try openMetrics(app)
+        let selectedMetrics = try waitForOpenMetrics(app, afterSequence: coldMetrics.sequence)
         app.typeKey(.escape, modifierFlags: [])
-        settle(0.9)
+        XCTAssertTrue(viewer.waitForNonExistence(timeout: timeout), "Viewer did not close after selected-photo open")
+        settle(0.3)
 
         // 3. Warm open (photo 2): verify smooth single-leg open and interactive upgrade after landing.
         send("doubleClick \(p2.midX) \(p2.midY)")
-        settle(1.2)
-        let warmMetrics = try openMetrics(app)
+        let warmMetrics = try waitForOpenMetrics(app, afterSequence: selectedMetrics.sequence)
 
         let summary = "cold=\(coldMetrics.raw) | selected=\(selectedMetrics.raw) | warm=\(warmMetrics.raw)"
         print("VIEWER-OPEN-METRICS " + summary)
@@ -209,7 +212,6 @@ final class MomentsViewerZoomUITests: XCTestCase {
         let placeField = app.textFields["viewer.place"]
         XCTAssertTrue(placeField.waitForExistence(timeout: 5), "Interactive PhotoInfoPanel did not upgrade after landing")
         app.typeKey(.escape, modifierFlags: [])
-        let viewer = app.descendants(matching: .any).matching(identifier: "viewer").firstMatch
         XCTAssertTrue(viewer.waitForNonExistence(timeout: timeout), "Viewer did not close after Esc")
         app.terminate()
     }
@@ -281,9 +283,18 @@ final class MomentsViewerZoomUITests: XCTestCase {
         return try XCTUnwrap(ZoomState(debug.label), "Could not read \(debug.label)")
     }
 
-    private func openMetrics(_ app: XCUIApplication) throws -> OpenMetrics {
+    private func waitForOpenMetrics(_ app: XCUIApplication, afterSequence previous: Int) throws -> OpenMetrics {
+        // Keep XCUITest quiet during the ~0.4 s open flight so AX tree walks do
+        // not distort frame timing, then wait deterministically for the new report.
+        settle(0.8)
         let debug = app.descendants(matching: .any).matching(identifier: "debug.viewerOpenMetrics").firstMatch
         XCTAssertTrue(debug.waitForExistence(timeout: timeout), "No debug.viewerOpenMetrics (a DEBUG build with -MomentsUITestForceMotion is needed)")
+        let advanced = NSPredicate { object, _ in
+            guard let element = object as? XCUIElement,
+                  let parsed = OpenMetrics(element.label) else { return false }
+            return parsed.kind == "OPEN" && parsed.sequence > previous
+        }
+        XCTAssertTrue(wait(for: debug, advanced), "Open metrics did not advance past seq=\(previous): \(debug.label)")
         return try XCTUnwrap(OpenMetrics(debug.label), "Could not read \(debug.label)")
     }
 

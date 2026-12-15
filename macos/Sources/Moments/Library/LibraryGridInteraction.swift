@@ -33,6 +33,7 @@ private struct LibraryGridColumnsReporter: ViewModifier {
 /// Zero-size observer holding `@AppStorage` for the chosen column count so
 /// zoom changes never re-evaluate the scroll content modifier chain.
 private struct LibraryGridColumnsObserver: View {
+    @Environment(ViewerFlight.self) private var flight: ViewerFlight?
     let state: LibraryViewState
     @AppStorage(LibraryThumbnailSize.storageKey) private var chosen = LibraryThumbnailSize.defaultColumns
 
@@ -48,6 +49,7 @@ private struct LibraryGridColumnsObserver: View {
                 }
             }
             .onChange(of: columns, initial: true) { _, columns in
+                flight?.clearRecentCellCache()
                 guard !state.isCanvasPinching else { return }
                 if state.gridColumns != columns {
                     state.gridColumns = columns

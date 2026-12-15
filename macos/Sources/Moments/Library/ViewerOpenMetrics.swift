@@ -51,7 +51,6 @@ final class ViewerOpenMetrics {
     private var activeKind: String?
     private var sessionID = 0
     private var startedAt: CFTimeInterval = 0
-    private var startedAtUptime: Double = 0
     private var link: CADisplayLink?
     private var linkTarget: Target?
     private var observer: CFRunLoopObserver?
@@ -75,7 +74,6 @@ final class ViewerOpenMetrics {
         sessionID += 1
         activeKind = kind
         startedAt = CACurrentMediaTime()
-        startedAtUptime = Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) / 1_000_000_000.0
         frameGapsMs = []
         stalls = []
         events = []

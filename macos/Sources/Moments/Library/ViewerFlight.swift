@@ -52,7 +52,11 @@ final class ViewerFlight {
     /// Where the open viewer shows its photo.
     @ObservationIgnored private var photoRect: CGRect?
     /// The window area the flying photo is drawn in.
-    @ObservationIgnored var bounds: CGRect = .zero
+    @ObservationIgnored var bounds: CGRect = .zero {
+        didSet {
+            if bounds != oldValue { lastClearedCell = nil }
+        }
+    }
     /// When the open photo lands; the sharp image does not fade in before.
     @ObservationIgnored private(set) var landsAt: Date = .distantPast
     @ObservationIgnored private var nextID = 0
@@ -95,12 +99,25 @@ final class ViewerFlight {
     }
 
     func gridAppeared() { sourceGrids += 1 }
-    func gridDisappeared() { sourceGrids = max(0, sourceGrids - 1) }
+    func gridDisappeared() {
+        sourceGrids = max(0, sourceGrids - 1)
+        if sourceGrids == 0 { lastClearedCell = nil }
+    }
 
-    func setCell(_ id: String, frame: CGRect?) {
-        if frame == nil, let previous = cells[id] {
-            lastClearedCell = (id: id, frame: previous, at: .now)
-        } else if frame != nil, lastClearedCell?.id == id {
+    /// Invalidates any briefly cached deselected-cell frame (e.g. when grid
+    /// columns change or layout shifts invalidate prior cell coordinates).
+    func clearRecentCellCache() {
+        lastClearedCell = nil
+    }
+
+    func setCell(_ id: String, frame: CGRect?, cacheForDoubleClick: Bool = false) {
+        if frame == nil {
+            if cacheForDoubleClick, let previous = cells[id] {
+                lastClearedCell = (id: id, frame: previous, at: .now)
+            } else if lastClearedCell?.id == id {
+                lastClearedCell = nil
+            }
+        } else {
             lastClearedCell = nil
         }
         cells[id] = frame
@@ -136,14 +153,15 @@ final class ViewerFlight {
         let recentWindow = max(NSEvent.doubleClickInterval, 0.5) + 0.15
         if let cell = cells[id] {
             startOpening(id, from: cell)
+        } else if sourceGrids == 0 {
+            // Opened from a screen without marked cells: the plain fade.
+            lastClearedCell = nil
+            Self.note("open:faded(no grid)")
         } else if let recent = lastClearedCell,
                   recent.id == id,
                   Date.now.timeIntervalSince(recent.at) <= recentWindow {
             lastClearedCell = nil
             startOpening(id, from: recent.frame)
-        } else if sourceGrids == 0 {
-            // Opened from a screen without marked cells: the plain fade.
-            Self.note("open:faded(no grid)")
         } else {
             // The cell may say where it is a frame later; the photo stays
             // hidden for that long rather than appear and then jump.
@@ -219,6 +237,22 @@ final class ViewerFlight {
         hidesViewerPhoto = false
         landsAt = .now
         endFreezeWindow()
+    }
+
+    /// Immediately cuts short an active opening flight (or pending cell wait)
+    /// when the user interrupts with zoom/pinch so `PhotoZoomView` mounts and
+    /// takes over right away.
+    func interruptOpening() {
+        if let active = shot, !active.isClosing {
+            abort(active.id, reason: "interrupted")
+            return
+        }
+        if awaitedCell != nil {
+            awaitedCell = nil
+            hidesViewerPhoto = false
+            endFreezeWindow()
+            Self.note("open:faded(interrupted)")
+        }
     }
 
     private func abort(_ id: Int, reason: String) {
@@ -481,7 +515,12 @@ private struct ViewerZoomSourceMarkerContent: View {
                 } action: { frame in
                     flight.setCell(itemID, frame: frame)
                 }
-                .onDisappear { flight.setCell(itemID, frame: nil) }
+                .onDisappear {
+                    // Only cache the cleared frame for immediate double-click reuse
+                    // when focus left this cell (first click deselected it), never
+                    // when a still-focused cell scrolled offscreen or tore down.
+                    flight.setCell(itemID, frame: nil, cacheForDoubleClick: selection.focusedItemID != itemID)
+                }
         }
     }
 }

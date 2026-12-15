@@ -122,10 +122,24 @@ final class SelectionModel {
     /// Synchronous Frame-0 takeoff hook registered by the window host so the
     /// GPU `ViewerFlight` layer starts in the same SwiftUI update pass as
     /// `viewerRequest` rather than waiting for a second pass after `.onChange`.
-    @ObservationIgnored var onOpenViewer: ((String) -> Void)?
+    @ObservationIgnored private var onOpenViewerEntry: (token: UUID, handler: (String) -> Void)?
+
+    func registerOpenViewerHandler(_ handler: @escaping (String) -> Void) -> UUID {
+        let token = UUID()
+        onOpenViewerEntry = (token: token, handler: handler)
+        return token
+    }
+
+    func unregisterOpenViewerHandler(_ token: UUID) {
+        if onOpenViewerEntry?.token == token {
+            onOpenViewerEntry = nil
+        }
+    }
 
     func openViewer(_ itemID: String, in itemIDs: [String]) {
-        onOpenViewer?(itemID)
+        if viewerRequest == nil {
+            onOpenViewerEntry?.handler(itemID)
+        }
         viewerRequest = ViewerRequest(itemIDs: itemIDs.isEmpty ? [itemID] : itemIDs, itemID: itemID)
     }
     /// The trip open on the Trips screen, kept while visiting other screens.

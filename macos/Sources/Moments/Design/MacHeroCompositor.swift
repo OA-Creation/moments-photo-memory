@@ -278,7 +278,9 @@ final class MacHeroCompositorView: NSView {
     private var currentStep: MotionStep = .open
     private var hasAnimatedHero: Bool = false
     private var firstLegStartedAt: CFTimeInterval = 0
+    #if DEBUG
     private var activeLegStartedAt: CFTimeInterval = 0
+    #endif
     private var activeLegStart: HeroStartSnapshot?
     private var backsMountedCount: Int = 0
     private var backsAnimated: Bool = false
@@ -402,7 +404,9 @@ final class MacHeroCompositorView: NSView {
         currentTargetFocus = nil
         hasAnimatedHero = false
         firstLegStartedAt = 0
+        #if DEBUG
         activeLegStartedAt = 0
+        #endif
         activeLegStart = nil
         backsAnimated = false
         hasStartedFadeOut = false
@@ -671,7 +675,9 @@ final class MacHeroCompositorView: NSView {
         //   `firstLegStartedAt` (never reset by subsequent retargets) prevents a
         //   120Hz retarget stream (8.3ms apart) from starving `useLivePresentation`
         //   and snapping the layer backwards in mid-air.
+        #if DEBUG
         let prevLegStartedAt = activeLegStartedAt
+        #endif
         let useLivePresentation = hasAnimatedHero && (now - firstLegStartedAt) >= 0.016
         let heroPres = useLivePresentation ? heroContainer.presentation() : nil
         let photoPres = useLivePresentation ? heroPhotoLayer.presentation() : nil
@@ -717,7 +723,9 @@ final class MacHeroCompositorView: NSView {
             firstLegStartedAt = now
         }
         hasAnimatedHero = true
+        #if DEBUG
         activeLegStartedAt = now
+        #endif
 
         let targetBounds = CGRect(origin: .zero, size: targetRect.size)
         let targetPos = CGPoint(x: targetRect.midX, y: targetRect.midY)

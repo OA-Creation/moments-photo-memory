@@ -139,7 +139,8 @@ struct PhotoViewer: View {
                 bottomInset: bottomInset
             ))
         }
-        _hasSettledOpenFlight = State(initialValue: initialReduceMotion || !initialInFlight)
+        let effectiveReduceMotion = initialReduceMotion && !ViewerFlight.forcesMotion
+        _hasSettledOpenFlight = State(initialValue: effectiveReduceMotion || !initialInFlight)
     }
 
     /// A text field in the column has the keyboard: Esc and the arrows are its own.
@@ -300,7 +301,7 @@ struct PhotoViewer: View {
                     bottomInset: bottomInset
                 )
             }
-            if reduceMotion, !hasSettledOpenFlight {
+            if reduceMotion && !ViewerFlight.forcesMotion, !hasSettledOpenFlight {
                 hasSettledOpenFlight = true
             }
             if !isFocused {
@@ -612,9 +613,9 @@ struct PhotoViewer: View {
     /// A small floating bar under the photo, like Claude's file preview.
     private var zoomBar: some View {
         HStack(spacing: 2) {
-            zoomButton("minus.magnifyingglass", label: String(localized: "Zoom out"), enabled: zoomState.isZoomed) { zoomController.zoom(by: 1 / 1.5) }
+            zoomButton("minus.magnifyingglass", label: String(localized: "Zoom out"), enabled: zoomState.isZoomed) { performZoom(by: 1 / 1.5) }
                 .keyboardShortcut("-", modifiers: .command)
-            zoomButton("plus.magnifyingglass", label: String(localized: "Zoom in"), enabled: zoomState != .maximum) { zoomController.zoom(by: 1.5) }
+            zoomButton("plus.magnifyingglass", label: String(localized: "Zoom in"), enabled: zoomState != .maximum) { performZoom(by: 1.5) }
                 .keyboardShortcut("=", modifiers: .command)
         }
         .padding(4)
@@ -648,10 +649,27 @@ struct PhotoViewer: View {
         return Self.fittedSize(image.size, in: CGSize(width: areaSize.width - 2 * Self.photoInset, height: areaSize.height - 2 * Self.photoInset))
     }
 
+    /// Ends any active opening GPU flight so an interrupting zoom or pinch
+    /// mounts `PhotoZoomView` right away instead of dropping the input.
+    private func interruptOpenFlightForZoom() {
+        if flight?.hidesViewerPhoto == true {
+            flight?.interruptOpening()
+        }
+        if !hasSettledOpenFlight {
+            hasSettledOpenFlight = true
+        }
+    }
+
+    private func performZoom(by factor: Double) {
+        interruptOpenFlightForZoom()
+        zoomController.zoom(by: factor)
+    }
+
     /// A new photo, or the same one shown again, starts at fit.
-    private func resetZoom() {
+    private func resetZoom(clearPending: Bool = true) {
         if zoomBeforeActualSizeToggle != nil { zoomBeforeActualSizeToggle = nil }
-        if zoomController.isZoomed { zoomController.fit() }
+        if clearPending { zoomController.clearPendingActions() }
+        if zoomController.isZoomed { zoomController.fit(clearPending: clearPending) }
         if zoomState != .fit { zoomState = .fit }
     }
 
@@ -671,24 +689,31 @@ struct PhotoViewer: View {
 
     /// Toggles between the current zoom level and 100% actual pixels (`Z` in Apple Photos).
     private func toggleActualSizeZoom() {
-        guard canZoomPhoto, let scrollView = zoomController.scrollView else { return }
-        let backingScale = scrollView.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
-        let actualScale = ViewerActualSizeZoom.actualSizeScale(
-            pixelSize: photoPixelSize,
-            fittedSize: fittedSize,
-            backingScale: backingScale
-        )
-        let result = ViewerActualSizeZoom.toggle(
-            currentScale: zoomController.scale,
-            actualScale: actualScale,
-            rememberedScale: zoomBeforeActualSizeToggle
-        )
-        zoomBeforeActualSizeToggle = result.rememberedScale
-        if result.targetScale <= PhotoZoomGeometry.zoomedThreshold {
-            scrollView.fit(animated: true)
-        } else {
-            let visible = scrollView.contentView.bounds
-            scrollView.zoom(to: result.targetScale, at: CGPoint(x: visible.midX, y: visible.midY), animated: true)
+        guard canZoomPhoto else { return }
+        if zoomController.scrollView == nil {
+            interruptOpenFlightForZoom()
+        }
+        let pixelSize = photoPixelSize
+        let fitted = fittedSize
+        zoomController.enqueueWhenReady { scrollView in
+            let backingScale = scrollView.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+            let actualScale = ViewerActualSizeZoom.actualSizeScale(
+                pixelSize: pixelSize,
+                fittedSize: fitted,
+                backingScale: backingScale
+            )
+            let result = ViewerActualSizeZoom.toggle(
+                currentScale: Double(scrollView.magnification),
+                actualScale: actualScale,
+                rememberedScale: zoomBeforeActualSizeToggle
+            )
+            zoomBeforeActualSizeToggle = result.rememberedScale
+            if result.targetScale <= PhotoZoomGeometry.zoomedThreshold {
+                scrollView.fit(animated: true)
+            } else {
+                let visible = scrollView.contentView.bounds
+                scrollView.zoom(to: result.targetScale, at: CGPoint(x: visible.midX, y: visible.midY), animated: true)
+            }
         }
     }
 
@@ -840,7 +865,7 @@ struct PhotoViewer: View {
     /// two fingers on the trackpad move a zoomed photo, as in Preview.
     private func installEventMonitor() {
         guard runtimeBox.eventMonitor == nil else { return }
-        runtimeBox.eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .keyDown]) { event in
+        runtimeBox.eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .keyDown, .magnify]) { event in
             let consumed = MainActor.assumeIsolated { handle(event) }
             return consumed ? nil : event
         }
@@ -896,6 +921,14 @@ struct PhotoViewer: View {
             close()
             return true
         }
+        if event.type == .magnify {
+            guard flight?.hidesViewerPhoto == true, canZoomPhoto else { return false }
+            interruptOpenFlightForZoom()
+            if event.magnification != 0 {
+                zoomController.zoom(byMagnification: Double(event.magnification), at: event.locationInWindow)
+            }
+            return false
+        }
         guard runtimeBox.hoverLocation != nil else { return false }
         let wheel = !event.hasPreciseScrollingDeltas || (event.phase.isEmpty && event.momentumPhase.isEmpty)
         let canZoom = player == nil && image != nil
@@ -903,6 +936,7 @@ struct PhotoViewer: View {
             guard canZoom else { return false }
             let delta = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.scrollingDeltaY * 12
             guard delta != 0 else { return true }
+            interruptOpenFlightForZoom()
             zoomController.zoom(byScrolling: Double(delta), at: event.locationInWindow)
             return true
         }
@@ -1142,7 +1176,13 @@ struct PhotoViewer: View {
                 // Mounted once the GPU open flight lands (`!hidden`) so Frame 0
                 // and the `.scale(0.985)` card fade never pay for an invisible
                 // `NSScrollView` layout pass while `MacHeroCompositor` is flying.
-                if !hidden {
+                if hidden {
+                    // Keep double-click dismissal responsive during the opening GPU flight
+                    // so the flying photo reverses mid-air instead of swallowing clicks.
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onTapGesture(count: 2) { close() }
+                } else {
                     PhotoZoomView(
                         controller: zoomController,
                         photoID: live.itemID,
@@ -1485,7 +1525,7 @@ struct PhotoViewer: View {
         PageProbe.contentReady(token: probeToken)
         #endif
         loadStackMembers()
-        resetZoom()
+        resetZoom(clearPending: zoomController.scrollView != nil)
         if let cached = PhotoViewerImageCache.shared.image(for: id) {
             if image !== cached { image = cached }
             #if DEBUG

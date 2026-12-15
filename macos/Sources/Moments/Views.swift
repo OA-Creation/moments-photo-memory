@@ -424,6 +424,7 @@ private struct PhotoViewerOverlay: View {
     @Environment(ViewerFlight.self) private var viewerFlight
     @Environment(MapZoom.self) private var mapZoom
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var openHandlerToken: UUID?
 
     var body: some View {
         let isClosed: Bool = shared.viewerRequest == nil
@@ -449,19 +450,22 @@ private struct PhotoViewerOverlay: View {
         }
         .animation(isClosed ? Motion.fadeOut : Motion.fadeIn, value: isClosed)
         .onAppear {
-            shared.onOpenViewer = { id in
+            openHandlerToken = shared.registerOpenViewerHandler { id in
                 mapZoom.cancel()
                 viewerFlight.open(id, reduceMotion: reduceMotion)
             }
         }
         .onChange(of: reduceMotion) { _, reduced in
-            shared.onOpenViewer = { id in
+            openHandlerToken = shared.registerOpenViewerHandler { id in
                 mapZoom.cancel()
                 viewerFlight.open(id, reduceMotion: reduced)
             }
         }
         .onDisappear {
-            shared.onOpenViewer = nil
+            if let token = openHandlerToken {
+                shared.unregisterOpenViewerHandler(token)
+                openHandlerToken = nil
+            }
         }
         .onChange(of: isClosed) { _, closed in
             mapZoom.cancel()

@@ -259,17 +259,31 @@ struct PhotoInfoPanel: View {
         }
     }
 
-    /// Visually identical memory box preview shown only while the viewer open
+    /// Visually identical memory preview shown only while the viewer open
     /// flight is active, avoiding constructing an AppKit vertical `NSTextView`
-    /// during the 0.24 s animation.
+    /// during the 0.24 s animation while still reserving partner memory lines.
     private var inFlightMemoryPreview: some View {
+        let allItems = counterpartItems.isEmpty ? [item] : [item] + counterpartItems
+        let allMemories = allItems.flatMap(\.memories)
+        let ownID = item.memories.filter(\.isOwn).max { $0.updatedAt < $1.updatedAt }?.id
+        let others = allMemories
+            .filter { $0.id != ownID && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
         let draft = libraryState.draft(for: item)
-        return Text(draft.isEmpty ? String(localized: "Write a memory…") : draft)
-            .font(.system(.body, design: .serif))
-            .foregroundStyle(draft.isEmpty ? LibraryPalette.muted.opacity(0.6) : LibraryPalette.ink)
-            .lineLimit(4...20)
-            .frame(maxWidth: .infinity, minHeight: 68, alignment: .topLeading)
-            .modifier(MemoryFieldChrome(isLarge: true, isFocused: false, reduceMotion: reduceMotion))
+        return VStack(alignment: .leading, spacing: 10) {
+            ForEach(others, id: \.id) { memory in
+                Text(memory.text)
+                    .font(.system(.body, design: .serif))
+                    .foregroundStyle(LibraryPalette.ink)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            Text(draft.isEmpty ? String(localized: "Write a memory…") : draft)
+                .font(.system(.body, design: .serif))
+                .foregroundStyle(draft.isEmpty ? LibraryPalette.muted.opacity(0.6) : LibraryPalette.ink)
+                .lineLimit(4...20)
+                .frame(maxWidth: .infinity, minHeight: 68, alignment: .topLeading)
+                .modifier(MemoryFieldChrome(isLarge: true, isFocused: false, reduceMotion: reduceMotion))
+        }
     }
 
     /// Where the photo stands: the small map and whether the camera or a

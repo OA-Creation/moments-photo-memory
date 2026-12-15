@@ -40,28 +40,27 @@ struct WorldOutline: Sendable {
 
     init?(data: Data) {
         let parsed: [Ring]? = data.withUnsafeBytes { raw in
-            let bytes = raw.bindMemory(to: UInt8.self)
-            guard bytes.count >= 8,
-                  bytes[0] == 0x4D, bytes[1] == 0x57, bytes[2] == 0x4C, bytes[3] == 0x31 else {
+            guard raw.count >= 8,
+                  raw[0] == 0x4D, raw[1] == 0x57, raw[2] == 0x4C, raw[3] == 0x31 else {
                 return nil
             }
             @inline(__always)
             func uint32(_ at: Int) -> Int {
-                Int(bytes[at]) | Int(bytes[at + 1]) << 8 | Int(bytes[at + 2]) << 16 | Int(bytes[at + 3]) << 24
+                Int(raw[at]) | Int(raw[at + 1]) << 8 | Int(raw[at + 2]) << 16 | Int(raw[at + 3]) << 24
             }
             @inline(__always)
             func int16(_ at: Int) -> Double {
-                Double(Int16(bitPattern: UInt16(bytes[at]) | UInt16(bytes[at + 1]) << 8)) / 90
+                Double(Int16(bitPattern: UInt16(raw[at]) | UInt16(raw[at + 1]) << 8)) / 90
             }
             let count = uint32(4)
             var offset = 8
             var rings: [Ring] = []
-            rings.reserveCapacity(count)
+            rings.reserveCapacity(min(count, raw.count / 4))
             for _ in 0..<count {
-                guard offset + 4 <= bytes.count else { return nil }
+                guard offset + 4 <= raw.count else { return nil }
                 let pointCount = uint32(offset)
                 offset += 4
-                guard offset + pointCount * 4 <= bytes.count else { return nil }
+                guard offset + pointCount * 4 <= raw.count else { return nil }
                 var points: [SIMD2<Double>] = []
                 points.reserveCapacity(pointCount)
                 var prevLon: Double = 0
