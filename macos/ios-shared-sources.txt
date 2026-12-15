@@ -174,4 +174,9 @@ Timeline/TripEdits.swift
 Timeline/WorldOutline.swift
 
 # Translation
+Translation/AppleTranslationEngine.swift
 Translation/NaturalLanguageDetector.swift
+Translation/TranslationCache.swift
+Translation/TranslationCoordinator.swift
+Translation/TranslationSessionHost.swift
+Translation/TranslationSettings.swift
