@@ -824,7 +824,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             var sharedKeysValue: Set<SyncRecordKey> = []
 
             if let sharedSlot, !sharedSlot.phonePushOnly {
-                sharedKeysValue = sharedKeys(for: sharedSlot, sharingScope: sharingScope, records: records)
+                sharedKeysValue = try sharedKeys(for: sharedSlot, sharingScope: sharingScope, records: records)
                 let batches = fetchedBatches
                 let made = await producePreviews(for: sharedKeysValue)
                 guard this == reconciles, !forgotten else { return ReconcileOutput() }
@@ -835,7 +835,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     records = try allRecords()
                     retake = true
                 }
-                if retake { sharedKeysValue = sharedKeys(for: sharedSlot, sharingScope: sharingScope, records: records) }
+                if retake { sharedKeysValue = try sharedKeys(for: sharedSlot, sharingScope: sharingScope, records: records) }
                 if sharedSlot.state.isCatchingUpAfterRestore {
                     if try sharedSlot.coordinator.finishCatchingUpAfterRestore(
                         localRecords: records,
@@ -843,7 +843,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                         saveLibrary: { try self.saveLibrary() }
                     ) {
                         records = try allRecords()
-                        sharedKeysValue = sharedKeys(for: sharedSlot, sharingScope: sharingScope, records: records)
+                        sharedKeysValue = try sharedKeys(for: sharedSlot, sharingScope: sharingScope, records: records)
                     }
                     if !sharedSlot.state.isCatchingUpAfterRestore {
                         sharedSlot.status.catchingUp = false
@@ -942,14 +942,18 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             if !allSaved.isEmpty || !allDeleted.isEmpty {
                 for slot in phoneSlots {
                     refreshPartnerOthersTrips(for: slot)
-                    slot.phoneWriter?.saved(allSaved, deleted: allDeleted)
+                    store.withApplyCircleID(dailyCircleID(for: slot)) {
+                        slot.phoneWriter?.saved(allSaved, deleted: allDeleted)
+                    }
                 }
             }
             if needsCatchUp {
                 let records = try store.allRecordsWithoutPreviews()
                 for slot in phoneSlots {
                     refreshPartnerOthersTrips(for: slot, preloadedRecords: records)
-                    slot.phoneWriter?.catchUp(localRecords: records)
+                    store.withApplyCircleID(dailyCircleID(for: slot)) {
+                        slot.phoneWriter?.catchUp(localRecords: records)
+                    }
                     slot.didPhoneLaunchCatchUp = true
                 }
             }
@@ -969,7 +973,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         do {
             let records = try store.allRecordsWithoutPreviews()
             refreshPartnerOthersTrips(for: slot, preloadedRecords: records)
-            phoneWriter.catchUp(localRecords: records)
+            store.withApplyCircleID(dailyCircleID(for: slot)) {
+                phoneWriter.catchUp(localRecords: records)
+            }
             slot.didPhoneLaunchCatchUp = true
             try saveLibrary()
             try slot.coordinator.flush()
@@ -1021,16 +1027,76 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
     }
 
-    private func sharedDailyMomentIDs() -> Set<String> {
+    /// Rejects cross-zone inbound daily records before they can enter
+    /// `slot.state.base` or overwrite/link against another zone's local rows.
+    private func inboundRecordMatchesSlot(_ record: SyncRecord, slot: ZoneSlot) -> Bool {
+        guard let expectedCircleID = dailyCircleID(for: slot) else { return true }
+        switch record.type {
+        case .circleMeta:
+            return slot.space == .circle && record.id == expectedCircleID
+        case .dailyMoment:
+            let id = record.id
+            if let existing = try? SyncModelCoding.find(DailyMoment.self, #Predicate { $0.id == id }, in: context),
+               !existing.circleID.isEmpty, existing.circleID != expectedCircleID {
+                return false
+            }
+            return true
+        case .dailyReply:
+            if let momentID = record.string("dailyMomentID"),
+               let parent = try? SyncModelCoding.find(DailyMoment.self, #Predicate { $0.id == momentID }, in: context),
+               !parent.circleID.isEmpty, parent.circleID != expectedCircleID {
+                return false
+            }
+            let id = record.id
+            if let existing = try? SyncModelCoding.find(DailyReply.self, #Predicate { $0.id == id }, in: context) {
+                let existingMomentID = existing.dailyMomentID
+                if let existingParent = try? SyncModelCoding.find(DailyMoment.self, #Predicate { $0.id == existingMomentID }, in: context),
+                   !existingParent.circleID.isEmpty, existingParent.circleID != expectedCircleID {
+                    return false
+                }
+            }
+            return true
+        case .dailyReaction:
+            if let momentID = record.string("dailyMomentID"),
+               let parent = try? SyncModelCoding.find(DailyMoment.self, #Predicate { $0.id == momentID }, in: context),
+               !parent.circleID.isEmpty, parent.circleID != expectedCircleID {
+                return false
+            }
+            let id = record.id
+            if let existing = try? SyncModelCoding.find(DailyReaction.self, #Predicate { $0.id == id }, in: context) {
+                let existingMomentID = existing.dailyMomentID
+                if let existingParent = try? SyncModelCoding.find(DailyMoment.self, #Predicate { $0.id == existingMomentID }, in: context),
+                   !existingParent.circleID.isEmpty, existingParent.circleID != expectedCircleID {
+                    return false
+                }
+            }
+            return true
+        default:
+            return true
+        }
+    }
+
+    #if DEBUG
+    private var injectedSharedDailyFetchError: (() -> Error?)?
+
+    func testSetSharedDailyFetchError(_ provider: (() -> Error?)?) {
+        injectedSharedDailyFetchError = provider
+    }
+    #endif
+
+    private func sharedDailyMomentIDs() throws -> Set<String> {
+        #if DEBUG
+        if let error = injectedSharedDailyFetchError?() { throw error }
+        #endif
         let coupleID = SyncModelCoding.coupleCircleID
         var descriptor = FetchDescriptor<DailyMoment>(predicate: #Predicate { $0.circleID == coupleID })
         descriptor.propertiesToFetch = [\.id]
-        let moments = (try? context.fetch(descriptor)) ?? []
+        let moments = try context.fetch(descriptor)
         return Set(moments.map(\.id))
     }
 
-    private func sharedKeys(for slot: ZoneSlot, sharingScope: SharingScope?, records: [SyncRecord]) -> Set<SyncRecordKey> {
-        let coupleDailyIDs = sharedDailyMomentIDs()
+    private func sharedKeys(for slot: ZoneSlot, sharingScope: SharingScope?, records: [SyncRecord]) throws -> Set<SyncRecordKey> {
+        let coupleDailyIDs = try sharedDailyMomentIDs()
         if let sharingScope {
             return SharingScopeResolver.includedKeys(
                 scope: sharingScope,
@@ -1461,6 +1527,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                             self.storeAsset(at: url, type: type, recordID: recordID, of: serverRecord, space: slot.space)
                         }
                        ) {
+                        guard inboundRecordMatchesSlot(record, slot: slot) else {
+                            slot.coordinator.sendRefused(change)
+                            continue
+                        }
                         store.withApplyCircleID(dailyCircleID(for: slot)) {
                             slot.coordinator.saveConflicted(
                                 change,
@@ -1910,6 +1980,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                         self.storeAsset(at: url, type: type, recordID: recordID, of: ckRecord, space: slot.space)
                     }
                 ) else { continue }
+                guard inboundRecordMatchesSlot(record, slot: slot) else { continue }
                 if slot.space == .shared, slot.announcesArrivals, let arrival = slot.coordinator.arrival(of: record) {
                     arrivals.append(arrival)
                 }
@@ -1945,7 +2016,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 slot.fetchBroughtShare = true
             }
             guard let type = SyncWireNames.decode(recordTypeName: deletion.type, in: slot.space) else { continue }
-            slot.coordinator.fetchedDeletion(type: type, recordName: deletion.id.recordName)
+            store.withApplyCircleID(dailyCircleID(for: slot)) {
+                slot.coordinator.fetchedDeletion(type: type, recordName: deletion.id.recordName)
+            }
             slot.fetchBroughtDeletions = true
             touchedSpaces.insert(slot.space)
         }
@@ -2559,6 +2632,19 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         for slot in slots {
             fetchFinished(for: slot)
         }
+    }
+
+    /// Test-only helper: marks `space` as having completed a full initial fetch
+    /// (enabling partner deletion checks and `SyncDeviceRegistry.maySend`).
+    func testMarkZoneComplete(for space: SyncSpace) {
+        guard let slot = slotsBySpace[space] else { return }
+        slot.coordinator.zoneIsComplete = true
+        slot.formats?.fetchFromStartCompleted()
+    }
+
+    /// Test-only helper: reports whether `space` currently has `zoneIsComplete`.
+    func testIsZoneComplete(for space: SyncSpace) -> Bool {
+        slotsBySpace[space]?.coordinator.zoneIsComplete ?? false
     }
 
     /// Test-only helper: returns the current adaptive batch limit for `space`.

@@ -59,15 +59,23 @@ public enum CircleZoneDiscovery {
         }
     }
 
+    private static let reservedCircleIDs: Set<String> = [
+        SyncStateStore.defaultZoneName,
+        SyncStateStore.ownZoneName,
+        SyncStateStore.ownPreviewsZoneName
+    ]
+
     /// Extracts the circle identifier from a zone name carrying the
     /// `moments-circle-` prefix, or returns `nil` for non-circle zones
-    /// (`moments-shared`, `moments-own`, empty/whitespace suffixes).
+    /// (`moments-shared`, `moments-own`, empty/whitespace suffixes, or
+    /// reserved/nested zone names such as `moments-circle-moments-shared`).
     public static func circleID(fromZoneName zoneName: String) -> String? {
         guard zoneName.hasPrefix(zonePrefix) else { return nil }
         let suffix = String(zoneName.dropFirst(zonePrefix.count))
         let trimmed = suffix.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed == suffix else { return nil }
         guard !suffix.contains(where: { $0.isWhitespace || $0.isNewline }) else { return nil }
+        guard !reservedCircleIDs.contains(suffix), !suffix.hasPrefix(zonePrefix) else { return nil }
         return suffix
     }
 

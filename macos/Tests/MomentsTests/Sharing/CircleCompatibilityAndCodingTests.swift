@@ -200,7 +200,15 @@ final class CircleCompatibilityAndCodingTests: XCTestCase {
         let accounts = SyncAccountMap(currentAccountID: "_owner", partnerAccountID: nil)
         let previews = SharedPreviewFiles(folder: folder.appending(path: "previews-invalid-zone", directoryHint: .isDirectory))
 
-        for badName in [SyncStateStore.defaultZoneName, "moments-circle-", "moments-circle-bad id"] {
+        for badName in [
+            SyncStateStore.defaultZoneName,
+            "moments-circle-",
+            "moments-circle-bad id",
+            "moments-circle-moments-shared",
+            "moments-circle-moments-own",
+            "moments-circle-moments-own-previews",
+            "moments-circle-moments-circle-nested"
+        ] {
             for phonePushOnly in [true, false] {
                 let badZoneID = CKRecordZone.ID(zoneName: badName, ownerName: CKCurrentUserDefaultName)
                 let stateFolder = folder.appending(path: "state-\(UUID().uuidString)", directoryHint: .isDirectory)
@@ -418,20 +426,44 @@ final class CircleCompatibilityAndCodingTests: XCTestCase {
             deviceID: "synthetic-mac-owner"
         )
         await ownerEngine.testApplyFetched(modifications: [momentCK, replyCK, reactionCK], deletions: [])
+        await ownerEngine.testMarkZoneComplete(for: .shared)
+        let ownerZoneComplete = await ownerEngine.testIsZoneComplete(for: .shared)
+        XCTAssertTrue(ownerZoneComplete)
 
         let verifyOwner = ModelContext(ownerContainer)
         let fetchedCouple = try verifyOwner.fetch(FetchDescriptor<DailyMoment>(predicate: #Predicate { $0.id == "dm-couple-1" })).first
         XCTAssertEqual(fetchedCouple?.circleID, SyncModelCoding.coupleCircleID)
 
         await ownerEngine.reconcile(sharingScope: .selectedTrips(["t1"]))
+        let ownerStatus = await ownerEngine.status(for: .shared)
         let ownerOutgoing = await ownerEngine.testBuildOutgoingRecords(for: .shared)
+        // Positive control: outgoingBatch genuinely ran and emitted Trip `t1` (non-vacuous).
+        XCTAssertEqual(ownerStatus.pendingCount, 1, "only Trip t1 should be pending")
+        XCTAssertTrue(
+            ownerOutgoing.saves.contains(where: { ($0[SyncSchema.idField] as? String) == "t1" }),
+            "outgoingBatch must be live and include shared Trip t1"
+        )
         XCTAssertTrue(ownerOutgoing.deletes.isEmpty, "owner Mac reconcile must never delete couple daily records")
         XCTAssertFalse(
-            ownerOutgoing.saves.contains(where: { ($0["mid"] as? String) == "dm-friend-local" }),
+            ownerOutgoing.saves.contains(where: { ($0[SyncSchema.idField] as? String) == "dm-friend-local" }),
             "friend-circle DailyMoment must never be swept into moments-shared"
         )
 
-        // Partner Mac (`.sharedDatabase`) running `sharingScope: nil` (inferred trips) must also keep partner's own couple daily records.
+        // Fail-closed on SQLite/SwiftData read error: sharedDailyMomentIDs() throws -> reconcile aborts without deleting couple daily records.
+        await ownerEngine.testSetSharedDailyFetchError {
+            NSError(domain: "SyntheticSQLite", code: 5, userInfo: [NSLocalizedDescriptionKey: "database busy"])
+        }
+        await ownerEngine.reconcile(sharingScope: .selectedTrips(["t1"]))
+        let ownerErrorStatus = await ownerEngine.status(for: .shared)
+        let ownerErrorOutgoing = await ownerEngine.testBuildOutgoingRecords(for: .shared)
+        XCTAssertNotNil(ownerErrorStatus.trouble, "transient daily fetch error must surface as local trouble")
+        XCTAssertEqual(ownerErrorStatus.pendingCount, 1, "failed reconcile must not enqueue any daily deletes")
+        XCTAssertTrue(ownerErrorOutgoing.deletes.isEmpty, "failed sharedDailyMomentIDs fetch must never delete couple daily records")
+        await ownerEngine.testSetSharedDailyFetchError(nil)
+
+        // Partner Mac (`.sharedDatabase`, `zoneIsComplete == true`) running `sharingScope: nil`:
+        // must keep partner's fetched couple daily records, upload partner's new local couple daily moment,
+        // and never sweep partner's friend-circle daily moment into `moments-shared`.
         let partnerMomentSync = SyncRecord(type: .dailyMoment, id: "dm-couple-partner", fields: [
             "authorAccountID": .string("_partner"),
             "authorDisplayName": .string("Partner"),
@@ -443,12 +475,61 @@ final class CircleCompatibilityAndCodingTests: XCTestCase {
             SyncSchema.idField: .string("dm-couple-partner"),
             SyncSchema.formatField: .int(1)
         ])
+        let partnerReplySync = SyncRecord(type: .dailyReply, id: "dr-couple-partner", fields: [
+            "dailyMomentID": .reference("dm-couple-partner"),
+            "authorAccountID": .string("_partner"),
+            "authorDisplayName": .string("Partner"),
+            "text": .string("Partner reply"),
+            "createdAt": .date(t0),
+            "updatedAt": .date(t0),
+            SyncSchema.idField: .string("dr-couple-partner"),
+            SyncSchema.formatField: .int(1)
+        ])
+        let partnerReactionSync = SyncRecord(type: .dailyReaction, id: "dm-couple-partner:_partner", fields: [
+            "dailyMomentID": .reference("dm-couple-partner"),
+            "accountID": .string("_partner"),
+            "isLiked": .bool(true),
+            "changedAt": .date(t0),
+            SyncSchema.idField: .string("dm-couple-partner:_partner"),
+            SyncSchema.formatField: .int(1)
+        ])
         let partnerMomentCK = try XCTUnwrap(CloudKitRecordCoding.ckRecord(
             from: partnerMomentSync, space: .shared,
             recordName: SyncRecordName.make(type: .dailyMoment, id: partnerMomentSync.id),
             zoneID: sharedZoneID, systemFields: nil, assetFile: { _ in nil }
         ))
+        let partnerReplyCK = try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+            from: partnerReplySync, space: .shared,
+            recordName: SyncRecordName.make(type: .dailyReply, id: partnerReplySync.id),
+            zoneID: sharedZoneID, systemFields: nil, assetFile: { _ in nil }
+        ))
+        let partnerReactionCK = try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+            from: partnerReactionSync, space: .shared,
+            recordName: SyncRecordName.make(type: .dailyReaction, id: partnerReactionSync.id),
+            zoneID: sharedZoneID, systemFields: nil, assetFile: { _ in nil }
+        ))
+
         let partnerContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        partnerContainer.mainContext.insert(DailyMoment(
+            id: "dm-partner-local-couple",
+            circleID: SyncModelCoding.coupleCircleID,
+            authorAccountID: SyncAccountMap.localAlias,
+            authorDisplayName: "Partner",
+            createdAt: t0,
+            updatedAt: t0,
+            remarkText: "Partner new couple post"
+        ))
+        partnerContainer.mainContext.insert(DailyMoment(
+            id: "dm-partner-local-friend",
+            circleID: "circle-friends-1",
+            authorAccountID: SyncAccountMap.localAlias,
+            authorDisplayName: "Partner",
+            createdAt: t0,
+            updatedAt: t0,
+            remarkText: "Partner friend circle post"
+        ))
+        try partnerContainer.mainContext.save()
+
         let partnerEngine = try CloudSyncEngine.makeForTesting(
             container: partnerContainer,
             scope: .sharedDatabase,
@@ -464,9 +545,183 @@ final class CircleCompatibilityAndCodingTests: XCTestCase {
             previews: SharedPreviewFiles(folder: folder.appending(path: "partner-reconcile-previews", directoryHint: .isDirectory)),
             deviceID: "synthetic-mac-partner"
         )
-        await partnerEngine.testApplyFetched(modifications: [partnerMomentCK], deletions: [])
+        await partnerEngine.testApplyFetched(modifications: [partnerMomentCK, partnerReplyCK, partnerReactionCK], deletions: [])
+        await partnerEngine.testMarkZoneComplete(for: .shared)
+        let partnerZoneComplete = await partnerEngine.testIsZoneComplete(for: .shared)
+        XCTAssertTrue(partnerZoneComplete, "partner deletion check requires zoneIsComplete == true")
+
         await partnerEngine.reconcile(sharingScope: nil, isPartner: true)
+        let partnerStatus = await partnerEngine.status(for: .shared)
         let partnerOutgoing = await partnerEngine.testBuildOutgoingRecords(for: .shared)
-        XCTAssertTrue(partnerOutgoing.deletes.isEmpty, "partner Mac reconcile must never delete partner's couple daily records")
+        // Positive control: partner's outgoingBatch is live and emits `dm-partner-local-couple` while keeping fetched couple daily records.
+        XCTAssertEqual(partnerStatus.pendingCount, 1, "only partner's new local couple moment should be pending")
+        XCTAssertTrue(
+            partnerOutgoing.saves.contains(where: { ($0[SyncSchema.idField] as? String) == "dm-partner-local-couple" }),
+            "partner outgoingBatch must be live and emit local couple DailyMoment"
+        )
+        XCTAssertFalse(
+            partnerOutgoing.saves.contains(where: { ($0[SyncSchema.idField] as? String) == "dm-partner-local-friend" }),
+            "partner friend-circle DailyMoment must never be swept into moments-shared"
+        )
+        XCTAssertTrue(partnerOutgoing.deletes.isEmpty, "partner Mac reconcile with zoneIsComplete == true must never delete couple daily records")
+    }
+
+    /// Verifies inbound cross-zone isolation: a `.circle` engine for `circle-B`
+    /// cannot overwrite or delete `circle-A`'s `DailyCircle`, nor overwrite,
+    /// attach replies/reactions to, or delete couple `DailyMoment` rows in
+    /// `moments-shared`.
+    @MainActor
+    func testInboundCrossZoneDailyRecordsAndDeletionsAreBlocked() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        container.mainContext.insert(DailyCircle(
+            id: "circle-A",
+            zoneName: SyncStateStore.circleZoneName(for: "circle-A"),
+            name: "Circle A Original",
+            ownerAccountID: SyncAccountMap.localAlias,
+            createdAt: t0,
+            updatedAt: t0
+        ))
+        container.mainContext.insert(DailyMoment(
+            id: "dm-couple-1",
+            circleID: SyncModelCoding.coupleCircleID,
+            authorAccountID: SyncAccountMap.localAlias,
+            authorDisplayName: "Owner",
+            createdAt: t0,
+            updatedAt: t0,
+            remarkText: "Couple private moment"
+        ))
+        container.mainContext.insert(DailyReply(
+            id: "dr-couple-1",
+            dailyMomentID: "dm-couple-1",
+            authorAccountID: SyncAccountMap.localAlias,
+            authorDisplayName: "Owner",
+            text: "Couple reply",
+            createdAt: t0,
+            updatedAt: t0
+        ))
+        container.mainContext.insert(DailyReaction(
+            dailyMomentID: "dm-couple-1",
+            accountID: SyncAccountMap.localAlias,
+            isLiked: true,
+            changedAt: t0
+        ))
+        try container.mainContext.save()
+
+        let circleBZoneID = CKRecordZone.ID(
+            zoneName: SyncStateStore.circleZoneName(for: "circle-B"),
+            ownerName: CKCurrentUserDefaultName
+        )
+        let circleBEngine = try CloudSyncEngine.makeForTesting(
+            container: container,
+            scope: .privateDatabase,
+            zones: [
+                CloudSyncEngine.ZoneRegistration(
+                    space: .circle,
+                    zoneID: circleBZoneID,
+                    stateFolder: folder.appending(path: "circle-B-state", directoryHint: .isDirectory),
+                    phonePushOnly: false
+                )
+            ],
+            accounts: SyncAccountMap(currentAccountID: "_owner", partnerAccountID: nil),
+            previews: SharedPreviewFiles(folder: folder.appending(path: "circle-B-previews", directoryHint: .isDirectory))
+        )
+
+        // Malicious/colliding inbound records arriving in `moments-circle-circle-B`.
+        let foreignMetaCK = try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+            from: SyncRecord(type: .circleMeta, id: "circle-A", fields: [
+                "name": .string("Hijacked Name"),
+                "kindRaw": .string("group"),
+                "iconGlyph": .string("flame"),
+                "ownerAccountID": .string("_stranger"),
+                "memberNamesJSON": .string("{}"),
+                "createdAt": .date(t0),
+                "updatedAt": .date(t0.addingTimeInterval(60)),
+                SyncSchema.idField: .string("circle-A"),
+                SyncSchema.formatField: .int(1)
+            ]),
+            space: .circle,
+            recordName: SyncRecordName.make(type: .circleMeta, id: "circle-A"),
+            zoneID: circleBZoneID, systemFields: nil, assetFile: { _ in nil }
+        ))
+        let collidingMomentCK = try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+            from: SyncRecord(type: .dailyMoment, id: "dm-couple-1", fields: [
+                "authorAccountID": .string("_stranger"),
+                "authorDisplayName": .string("Stranger"),
+                "captureDate": .date(t0),
+                "createdAt": .date(t0),
+                "updatedAt": .date(t0.addingTimeInterval(60)),
+                "mediaKindRaw": .string("photo"),
+                "remarkText": .string("Overwritten by circle-B"),
+                SyncSchema.idField: .string("dm-couple-1"),
+                SyncSchema.formatField: .int(1)
+            ]),
+            space: .circle,
+            recordName: SyncRecordName.make(type: .dailyMoment, id: "dm-couple-1"),
+            zoneID: circleBZoneID, systemFields: nil, assetFile: { _ in nil }
+        ))
+        let foreignReplyCK = try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+            from: SyncRecord(type: .dailyReply, id: "dr-foreign-attack", fields: [
+                "dailyMomentID": .reference("dm-couple-1"),
+                "authorAccountID": .string("_stranger"),
+                "authorDisplayName": .string("Stranger"),
+                "text": .string("Cross-zone reply injection"),
+                "createdAt": .date(t0),
+                "updatedAt": .date(t0),
+                SyncSchema.idField: .string("dr-foreign-attack"),
+                SyncSchema.formatField: .int(1)
+            ]),
+            space: .circle,
+            recordName: SyncRecordName.make(type: .dailyReply, id: "dr-foreign-attack"),
+            zoneID: circleBZoneID, systemFields: nil, assetFile: { _ in nil }
+        ))
+        let foreignReactionCK = try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+            from: SyncRecord(type: .dailyReaction, id: "dm-couple-1:_stranger", fields: [
+                "dailyMomentID": .reference("dm-couple-1"),
+                "accountID": .string("_stranger"),
+                "isLiked": .bool(true),
+                "changedAt": .date(t0),
+                SyncSchema.idField: .string("dm-couple-1:_stranger"),
+                SyncSchema.formatField: .int(1)
+            ]),
+            space: .circle,
+            recordName: SyncRecordName.make(type: .dailyReaction, id: "dm-couple-1:_stranger"),
+            zoneID: circleBZoneID, systemFields: nil, assetFile: { _ in nil }
+        ))
+
+        await circleBEngine.testApplyFetched(
+            modifications: [foreignMetaCK, collidingMomentCK, foreignReplyCK, foreignReactionCK],
+            deletions: [
+                (id: CKRecord.ID(recordName: SyncRecordName.make(type: .circleMeta, id: "circle-A"), zoneID: circleBZoneID), type: "CircleMeta"),
+                (id: CKRecord.ID(recordName: SyncRecordName.make(type: .dailyMoment, id: "dm-couple-1"), zoneID: circleBZoneID), type: "DailyMoment")
+            ]
+        )
+
+        // Direct store-level defense-in-depth check: deletions scoped to `circle-B` must refuse cross-zone rows.
+        let directStore = SwiftDataSyncStore(
+            context: ModelContext(container),
+            accounts: SyncAccountMap(currentAccountID: "_owner", partnerAccountID: nil),
+            orphans: SyncOrphanLinks(file: nil)
+        )
+        directStore.withApplyCircleID("circle-B") {
+            XCTAssertEqual(directStore.applyDeletion(SyncRecordKey(.circleMeta, "circle-A")), [])
+            XCTAssertEqual(directStore.applyDeletion(SyncRecordKey(.dailyMoment, "dm-couple-1")), [])
+            XCTAssertEqual(directStore.applyDeletion(SyncRecordKey(.dailyReply, "dr-couple-1")), [])
+            XCTAssertEqual(directStore.applyDeletion(SyncRecordKey(.dailyReaction, "dm-couple-1:\(SyncAccountMap.localAlias)")), [])
+        }
+        try directStore.save()
+
+        let verify = ModelContext(container)
+        let circleA = try XCTUnwrap(verify.fetch(FetchDescriptor<DailyCircle>(predicate: #Predicate { $0.id == "circle-A" })).first)
+        XCTAssertEqual(circleA.name, "Circle A Original")
+
+        let coupleMoment = try XCTUnwrap(verify.fetch(FetchDescriptor<DailyMoment>(predicate: #Predicate { $0.id == "dm-couple-1" })).first)
+        XCTAssertEqual(coupleMoment.circleID, SyncModelCoding.coupleCircleID)
+        XCTAssertEqual(coupleMoment.remarkText, "Couple private moment")
+
+        let replies = try verify.fetch(FetchDescriptor<DailyReply>())
+        XCTAssertEqual(replies.map(\.id), ["dr-couple-1"], "cross-zone reply must be rejected and couple reply must survive")
+
+        let reactions = try verify.fetch(FetchDescriptor<DailyReaction>())
+        XCTAssertEqual(reactions.map(\.id), ["dm-couple-1:\(SyncAccountMap.localAlias)"], "cross-zone reaction must be rejected and couple reaction must survive")
     }
 }

@@ -40,6 +40,16 @@ final class DailyCirclePolicyAndDiscoveryTests: XCTestCase {
             CircleZoneDiscovery.routeInvitation(zoneName: "moments-circle-bad id"),
             .unknown(zoneName: "moments-circle-bad id")
         )
+        // Reserved zone names and nested circle prefixes must never collide with couple or own zones.
+        for reserved in [
+            "moments-circle-moments-shared",
+            "moments-circle-moments-own",
+            "moments-circle-moments-own-previews",
+            "moments-circle-moments-circle-nested"
+        ] {
+            XCTAssertNil(CircleZoneDiscovery.circleID(fromZoneName: reserved), "\(reserved) must be rejected")
+            XCTAssertEqual(CircleZoneDiscovery.routeInvitation(zoneName: reserved), .unknown(zoneName: reserved))
+        }
     }
 
     func testCircleDiscoveryFindsOwnedAndJoinedCirclesWhileIgnoringPartnerAndOwnZones() {

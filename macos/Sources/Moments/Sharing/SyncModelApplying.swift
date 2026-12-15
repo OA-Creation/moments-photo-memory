@@ -162,10 +162,36 @@ struct SyncModelApplier {
         case .peopleGroup: return try deletePeopleGroup(id, key)
         case .knownPlaceBook: return try deleteKnownPlaceBook(id, key)
         case .faceObservation: return try deleteModel(FaceObservation.self, #Predicate { $0.id == id }, key)
-        case .circleMeta: return try deleteModel(DailyCircle.self, #Predicate { $0.id == id }, key)
-        case .dailyMoment: return try deleteModel(DailyMoment.self, #Predicate { $0.id == id }, key)
-        case .dailyReply: return try deleteModel(DailyReply.self, #Predicate { $0.id == id }, key)
-        case .dailyReaction: return try deleteModel(DailyReaction.self, #Predicate { $0.id == id }, key)
+        case .circleMeta:
+            if let expected = defaultDailyCircleID, id != expected { return [] }
+            return try deleteModel(DailyCircle.self, #Predicate { $0.id == id }, key)
+        case .dailyMoment:
+            guard let moment = try find(DailyMoment.self, #Predicate { $0.id == id }) else { return [] }
+            if let expected = defaultDailyCircleID, !moment.circleID.isEmpty, moment.circleID != expected {
+                return []
+            }
+            context.delete(moment)
+            return [key]
+        case .dailyReply:
+            guard let reply = try find(DailyReply.self, #Predicate { $0.id == id }) else { return [] }
+            let replyMomentID = reply.dailyMomentID
+            if let expected = defaultDailyCircleID,
+               let parent = try find(DailyMoment.self, #Predicate { $0.id == replyMomentID }),
+               !parent.circleID.isEmpty, parent.circleID != expected {
+                return []
+            }
+            context.delete(reply)
+            return [key]
+        case .dailyReaction:
+            guard let reaction = try find(DailyReaction.self, #Predicate { $0.id == id }) else { return [] }
+            let reactionMomentID = reaction.dailyMomentID
+            if let expected = defaultDailyCircleID,
+               let parent = try find(DailyMoment.self, #Predicate { $0.id == reactionMomentID }),
+               !parent.circleID.isEmpty, parent.circleID != expected {
+                return []
+            }
+            context.delete(reaction)
+            return [key]
         case .previewAsset: return []
         }
     }
@@ -787,6 +813,7 @@ struct SyncModelApplier {
 
     private func applyCircleMeta(_ r: SyncRecord) throws {
         let id = r.id
+        if let expected = defaultDailyCircleID, id != expected { return }
         let circle: DailyCircle
         if let existing = try find(DailyCircle.self, #Predicate { $0.id == id }) {
             circle = existing
@@ -814,6 +841,9 @@ struct SyncModelApplier {
         let fallbackCircleID = defaultDailyCircleID ?? SyncModelCoding.coupleCircleID
         let moment: DailyMoment
         if let existing = try find(DailyMoment.self, #Predicate { $0.id == id }) {
+            if let expected = defaultDailyCircleID, !existing.circleID.isEmpty, existing.circleID != expected {
+                return
+            }
             moment = existing
             if moment.circleID.isEmpty {
                 moment.circleID = fallbackCircleID
@@ -840,6 +870,20 @@ struct SyncModelApplier {
 
     private func applyDailyReply(_ r: SyncRecord) throws {
         let id = r.id
+        if let expected = defaultDailyCircleID {
+            if let momentID = r.string("dailyMomentID"),
+               let parent = try find(DailyMoment.self, #Predicate { $0.id == momentID }),
+               !parent.circleID.isEmpty, parent.circleID != expected {
+                return
+            }
+            if let existing = try find(DailyReply.self, #Predicate { $0.id == id }) {
+                let existingMomentID = existing.dailyMomentID
+                if let existingParent = try find(DailyMoment.self, #Predicate { $0.id == existingMomentID }),
+                   !existingParent.circleID.isEmpty, existingParent.circleID != expected {
+                    return
+                }
+            }
+        }
         let reply = try find(DailyReply.self, #Predicate { $0.id == id })
             ?? insert(DailyReply(id: id, dailyMomentID: "", text: ""))
         reply.dailyMomentID = r.string("dailyMomentID") ?? reply.dailyMomentID
@@ -853,6 +897,20 @@ struct SyncModelApplier {
 
     private func applyDailyReaction(_ r: SyncRecord) throws {
         let id = r.id
+        if let expected = defaultDailyCircleID {
+            if let momentID = r.string("dailyMomentID"),
+               let parent = try find(DailyMoment.self, #Predicate { $0.id == momentID }),
+               !parent.circleID.isEmpty, parent.circleID != expected {
+                return
+            }
+            if let existing = try find(DailyReaction.self, #Predicate { $0.id == id }) {
+                let existingMomentID = existing.dailyMomentID
+                if let existingParent = try find(DailyMoment.self, #Predicate { $0.id == existingMomentID }),
+                   !existingParent.circleID.isEmpty, existingParent.circleID != expected {
+                    return
+                }
+            }
+        }
         let reaction = try find(DailyReaction.self, #Predicate { $0.id == id })
             ?? insert(DailyReaction(id: id, dailyMomentID: "", accountID: SyncAccountMap.localAlias, isLiked: false))
         reaction.dailyMomentID = r.string("dailyMomentID") ?? reaction.dailyMomentID
