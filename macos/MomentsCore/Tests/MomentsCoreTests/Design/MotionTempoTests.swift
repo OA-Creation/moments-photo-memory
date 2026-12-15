@@ -80,4 +80,13 @@ final class MotionTempoTests: XCTestCase {
         XCTAssertLessThan(MotionTiming.waitIndicatorDelay, MotionTiming.waitExplanationDelay)
         XCTAssertGreaterThan(MotionTiming.fadeIn, MotionTiming.fadeOut)
     }
+
+    func testBreathingIsCalmAndDecoupledFromOpenTempo() throws {
+        XCTAssertEqual(MotionTiming.breath, 0.9, accuracy: 1e-9)
+        XCTAssertGreaterThanOrEqual(MotionTiming.breath, 0.75)
+        for platform in [MotionPlatform.phone, .mac] {
+            let open: Double = try XCTUnwrap(MotionStep.open.tempo(on: platform)).duration
+            XCTAssertGreaterThan(MotionTiming.breath, open * 2, "Quiet waiting breath must stay much slower than open")
+        }
+    }
 }

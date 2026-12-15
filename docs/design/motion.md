@@ -54,6 +54,7 @@ Mac 版和 iPhone 版共用的现行动效规范。maple 12-04 定稿了全 App 
 | `MotionTiming.fadeIn` | 0.18 秒 | 淡入，缓出 |
 | `MotionTiming.fadeOut` | 0.12 秒 | 淡出，缓出。出比进快一点 |
 | `MotionTiming.settle` | 0.16 秒 | 聚焦、悬停、颜色变化，以及一次变很多东西时整体淡入 |
+| `MotionTiming.breath` | 0.9 秒 | 未加载灰格与 AI 整理星星的安静等待呼吸单程时长（往返 1.8 秒，减弱动态效果下不呼吸） |
 | `MotionTiming.entryOffset` | 6 点 | 跟随者入场时往上走的距离 |
 | `MotionTiming.minimumEntryScale` | 0.9 | 入场缩放的下限。只有玻璃从小于 1 开始，其余不缩放 |
 | `MotionTiming.confirmationLifetime` | 2.5 秒 | 小勾、「已保存」这类确认停多久后自己消失 |
@@ -90,7 +91,7 @@ Mac 版和 iPhone 版共用的现行动效规范。maple 12-04 定稿了全 App 
 
 Mac 代码里：
 
-- 弹簧用 `Motion.press` 到 `Motion.pop`，淡入淡出用 `Motion.fadeIn`、`Motion.fadeOut`，小变化用 `Motion.settle`。`Motion` 里每个成员的名字就是它播的那一档或 `MotionTiming` 里那个数的名字，不另起别名。不写 `.easeInOut(duration:)`、`.spring(...)` 这类自己的时长和曲线：`scripts/check_design.py` 在 `Design/` 外面会拦（规则 `animation-literal`）。
+- 弹簧用 `Motion.press` 到 `Motion.pop`，淡入淡出用 `Motion.fadeIn`、`Motion.fadeOut`，小变化用 `Motion.settle`，安静等待呼吸用 `Motion.breath`。`Motion` 里每个成员的名字就是它播的那一档或 `MotionTiming` 里那个数的名字，不另起别名。不写 `.easeInOut(duration:)`、`.spring(...)` 这类自己的时长和曲线：`scripts/check_design.py` 在 `Design/` 外面会拦（规则 `animation-literal`）。
 - 「减弱动态效果」用 `Motion.animation(_:reduceMotion:)` 或 `reduceMotion ? nil : …`，见第 9 节。
 - 跟随者依次入场用 `.entrance(index)`；等待用 `WaitingIndicator`；确认用 `TransientCheckmark`；AI 刚写上的字用 `InkRevealText`。这些都在 `Paper.swift`，不另写一套。
 - 转场（`.transition`）不自带 `.animation`，只靠点击时的 `withAnimation` 触发。自带的话，别的路径（比如侧栏切页）把这个视图换上来时也会播，切页就慢了。
@@ -250,7 +251,7 @@ Mac 和 iPhone 同一个做法（maple 12-05 定：Mac 也照定稿做，篇章�
 | | iPhone | Mac |
 |---|---|---|
 | 节奏 | 八档 | 同一套八档，时长短一些（最多两成，`pop` 一样） |
-| 按下 | 手指按住，格子和卡片缩一点 | 鼠标按下不缩，按钮用系统的高亮 |
+| 按下 | 照片格子按下不缩（对齐 Apple「照片」）；篇章卡片按住轻缩 | 鼠标按下不缩，按钮用系统的高亮 |
 | 关掉大图 | 往下拖，或点返回 | 双击照片、Esc、空格、点卡片外面 |
 | 放大转场 | 系统的 | 自己做（系统的没给 Mac） |
 | 玻璃 | 导航、标签栏、浮动条、写字面板用系统玻璃 | 工具栏用系统的；内容区是纸面，不加玻璃 |
@@ -282,7 +283,7 @@ Mac 和 iPhone 同一个做法（maple 12-05 定：Mac 也照定稿做，篇章�
 1. **验收线不变。** 点开大图 0.2 秒内内容在位；切页 0.3 秒出内容、1 秒内稳定；修改后 0.1 秒更新；滚动每帧不超过 50 毫秒；不出现超过 0.1 秒的卡顿。
 2. **动画过程中只改位置、大小、透明度。** 不在动画里重排整个图库，不在主线程解码大图。
 3. **飞起来的是已经解码好的缩略图。** 原图在后台准备好再淡入。
-4. **不自己做大面积的实时模糊。** 背景用变暗和轻微缩小；模糊只交给系统玻璃，或一行字那么小的范围。
+4. **不自己做大面积的实时模糊。** 看大图背景淡成暖纸底色、背后网格保持原位不压暗也不缩小；模糊只交给系统玻璃，或一行字那么小的范围。
 5. **忙的时候装饰先让路。** 导入、整理占着主线程时，墨水落纸和纸飞机直接跳到结果。
 6. **都能被打断。** 用弹簧，不用固定时长的关键帧，中途改方向时速度是连续的。
 7. 动效改动按现在的做法攒批测速，对比改前改后。

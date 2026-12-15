@@ -632,8 +632,7 @@ struct PhoneVideoPreviewOnlyPill: View {
     var glass: PhoneGlass = .regular
 
     var body: some View {
-        // design-allow: phone-copy 伴侣视频静态预览胶囊，待 Wave 2 合并后统一入字串表
-        let label = String(localized: "Preview frame", defaultValue: "Preview frame")
+        let label = String(localized: "Preview frame")
         PhoneGlassChip(label, symbol: "film", glass: glass, size: .small)
             .accessibilityIdentifier("writing.video.previewOnly")
     }
@@ -676,14 +675,10 @@ struct PhoneVideoControlsBar: View {
     let onToggleMute: () -> Void
 
     var body: some View {
-        // design-allow: phone-copy 视频暂停无障碍文案，待 Wave 2 合并后统一入字串表
-        let pauseLabel = String(localized: "Pause", defaultValue: "Pause")
-        // design-allow: phone-copy 视频静音切换无障碍文案，待 Wave 2 合并后统一入字串表
+        let pauseLabel = String(localized: "Pause")
         let muteLabel = isMuted
-            // design-allow: phone-copy 取消静音无障碍文案，待 Wave 2 合并后统一入字串表
-            ? String(localized: "Unmute", defaultValue: "Unmute")
-            // design-allow: phone-copy 静音无障碍文案，待 Wave 2 合并后统一入字串表
-            : String(localized: "Mute", defaultValue: "Mute")
+            ? String(localized: "Unmute")
+            : String(localized: "Mute")
 
         HStack(spacing: 8) {
             PhoneGlassButton(

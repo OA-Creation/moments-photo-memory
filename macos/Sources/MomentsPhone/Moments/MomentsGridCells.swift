@@ -135,7 +135,16 @@ final class MomentsPhotoTileView: UIView {
         }
         setSelectionState(isSelecting: isSelecting, isSelected: isSelected)
         refreshPicture()
+        updateBreathing()
         setNeedsLayout()
+    }
+
+    /// Updates the tile's Reduce Motion state immediately without rebuilding
+    /// its thumbnail request.
+    func setReduceMotion(_ reduceMotion: Bool) {
+        guard self.reduceMotion != reduceMotion else { return }
+        self.reduceMotion = reduceMotion
+        updateBreathing()
     }
 
     /// Updates only the selection wash and bottom-trailing checkmark without
@@ -281,19 +290,26 @@ final class MomentsPhotoTileView: UIView {
         updateBreathing()
     }
 
+    static let breathingAnimationKey = "moments.tile.breathing"
+
+    /// Active opacity breathing animation on the placeholder surface, if any.
+    var breathingAnimation: CAAnimation? {
+        surface.layer.animation(forKey: Self.breathingAnimationKey)
+    }
+
     private func updateBreathing() {
         let wanted: Bool = imageView.image == nil && !reduceMotion && window != nil
         guard wanted != isBreathing else { return }
         isBreathing = wanted
-        let key = "moments.tile.breathing"
-        guard wanted, let tempo = MotionStep.open.tempo(on: .phone) else {
+        let key = Self.breathingAnimationKey
+        guard wanted else {
             surface.layer.removeAnimation(forKey: key)
             return
         }
         let breath = CABasicAnimation(keyPath: "opacity")
         breath.fromValue = 1.0
         breath.toValue = 0.58
-        breath.duration = tempo.duration
+        breath.duration = MotionTiming.breath
         breath.autoreverses = true
         breath.repeatCount = .infinity
         breath.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)

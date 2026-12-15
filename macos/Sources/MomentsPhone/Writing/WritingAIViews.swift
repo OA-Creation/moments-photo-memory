@@ -177,7 +177,7 @@ struct WritingAIOrganizingBadge: View {
                         .scaleEffect(breathing ? 1.14 : 1)
                         .opacity(breathing ? 1 : 0.72)
                 } animation: { _ in
-                    Motion.open
+                    Motion.breath
                 }
         }
     }

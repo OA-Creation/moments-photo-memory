@@ -1265,6 +1265,23 @@ final class MomentsGridViewTests: XCTestCase {
         XCTAssertTrue(resolvedTile === cell.tile)
     }
 
+    func testUnloadedTileBreathesAtCalmTempoAndStopsUnderReduceMotion() throws {
+        let normal = try makeGrid(sectionSizes: [3], tier: .threeColumns, reduceMotion: false)
+        let firstCell = try XCTUnwrap(normal.collectionView.cellForItem(at: IndexPath(item: 0, section: 0)) as? MomentsPhotoCell)
+        let breath = try XCTUnwrap(firstCell.tile.breathingAnimation as? CABasicAnimation)
+        XCTAssertEqual(breath.duration, MotionTiming.breath, accuracy: 1e-6)
+        XCTAssertTrue(breath.autoreverses)
+
+        var reducedInputs = try XCTUnwrap(normal.inputs)
+        reducedInputs.reduceMotion = true
+        normal.update(reducedInputs)
+        XCTAssertNil(firstCell.tile.breathingAnimation, "turning Reduce Motion on must stop breathing immediately")
+
+        let reduced = try makeGrid(sectionSizes: [3], tier: .threeColumns, reduceMotion: true)
+        let reducedCell = try XCTUnwrap(reduced.collectionView.cellForItem(at: IndexPath(item: 0, section: 0)) as? MomentsPhotoCell)
+        XCTAssertNil(reducedCell.tile.breathingAnimation, "unloaded tiles must not breathe when Reduce Motion is on")
+    }
+
     // MARK: Helpers
 
     private func makeGrid(
