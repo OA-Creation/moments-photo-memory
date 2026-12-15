@@ -177,13 +177,17 @@ final class MomentsAIStatusUITests: XCTestCase {
         let customMenuItem = app.menuItems["Custom"].firstMatch
         XCTAssertTrue(customMenuItem.waitForExistence(timeout: 5), "Custom menu item missing")
         customMenuItem.click()
+        settle(0.3)
         XCTAssertEqual(address.value as? String ?? "", "", "Switching back to Custom must clear preset address and not snap back")
 
         // 2. Pasting a shared-prefix key (`sk-sp-`) shows confirmation, does not set a guessed URL, and sends nothing.
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString("sk-sp-test123", forType: .string)
+        settle(0.3)
         let pasteButton = try XCTUnwrap(find("settings.ai-paste-key"), "PasteButton is missing")
         reveal(pasteButton)
+        let enabledDeadline = Date().addingTimeInterval(5)
+        while !pasteButton.isEnabled && Date() < enabledDeadline { settle(0.1) }
         pasteButton.click()
         XCTAssertTrue(
             app.descendants(matching: .any).matching(identifier: "settings.ai-shared-prefix-confirm").firstMatch.waitForExistence(timeout: 5),

@@ -466,7 +466,8 @@ struct ServiceErrorWords: Equatable {
         let text = code + " " + message
         let looksLikeAuthFailure = says([
             "invalid_api_key", "invalidapikey", "api key", "api_key", "apikey", "invalid key",
-            "authentication", "unauthorized", "token", "无效的令牌", "令牌已过期", "令牌无效", "认证", "鉴权",
+            "authentication", "unauthorized", "invalid token", "expired token", "token expired",
+            "token已过期", "token无效", "无效的令牌", "令牌已过期", "令牌无效", "认证", "鉴权",
         ], text)
         var signs = Signs()
         let isSpendCapCode = says(["spend_limit", "billing_hard_limit", "freetieronly", "free_tier_only"], code)

@@ -136,17 +136,18 @@ final class SettingsAIS5UITests: PhoneUITestCase {
         replaceText(in: keyField, with: "fake-ui-key-2222")
 
         let fetchButton: XCUIElement = expect("settings.ai-fetch-models", "Fetch models button is missing")
-        if !fetchButton.isHittable { app.swipeUp() }
+        scrollToReveal(fetchButton)
         fetchButton.tap()
 
         _ = expect("settings.ai-model-picker", "Model Picker did not appear after fetching /v1/models")
         XCTAssertGreaterThanOrEqual(stub.requestCount(), 1)
 
         let manualButton: XCUIElement = expect("settings.ai-manual-model", "Enter manually button is missing")
-        if !manualButton.isHittable { app.swipeUp() }
+        scrollToReveal(manualButton)
         manualButton.tap()
 
         let manualField: XCUIElement = expect("settings.ai-model-name", "Manual model TextField did not reappear")
+        scrollToReveal(manualField)
         replaceText(in: manualField, with: "my-custom-model")
         XCTAssertEqual(manualField.value as? String, "my-custom-model")
 
@@ -162,6 +163,23 @@ final class SettingsAIS5UITests: PhoneUITestCase {
             field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count + 4))
         }
         field.typeText(text)
+    }
+
+    /// Gently scrolls the sheet within the upper-middle viewport (above the iOS keyboard
+    /// and below the navigation bar) so `app.swipeUp()` never swipes on the keyboard or overshoots.
+    private func scrollToReveal(_ element: XCUIElement) {
+        let navFloor = app.frame.height * 0.18
+        for _ in 0..<5 where !element.isHittable {
+            if element.frame.minY < navFloor {
+                let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
+                let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55))
+                start.press(forDuration: 0.05, thenDragTo: end)
+            } else {
+                let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55))
+                let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
+                start.press(forDuration: 0.05, thenDragTo: end)
+            }
+        }
     }
 }
 

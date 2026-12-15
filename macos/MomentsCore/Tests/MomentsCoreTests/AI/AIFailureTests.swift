@@ -361,9 +361,11 @@ final class AIFailureTests: XCTestCase {
         XCTAssertEqual(kind(429, openAI("You have reached your weekly quota limit. Please wait for reset.")), .periodQuotaExhausted)
         XCTAssertEqual(kind(401, openAI("Invalid API-key provided.", code: "InvalidApiKey")), .badKey)
 
-        // Code 1002: Zhipu HTTP 400 auth failure -> .badKey; MiniMax rate limit -> .rateLimited.
+        // Code 1002: Zhipu HTTP 400 auth failure -> .badKey; MiniMax rate limit (including TPM "tokens") -> .rateLimited.
         XCTAssertEqual(kind(400, openAI("认证失败，无效的令牌", code: "1002")), .badKey)
+        XCTAssertEqual(kind(401, openAI("Token expired", code: "1002")), .badKey)
         XCTAssertEqual(kind(429, json(["base_resp": ["status_code": 1002, "status_msg": "rate limit exceeded"]])), .rateLimited)
+        XCTAssertEqual(kind(429, json(["base_resp": ["status_code": 1002, "status_msg": "too many tokens per minute"]])), .rateLimited)
 
         // Plan & vendor key prefixes (`tp-`, `bce-v3/`, `AIza`) are redacted from error details.
         let tpRedacted = AIFailure.http(status: 401, body: openAI("Invalid key tp-abcdef123456"))

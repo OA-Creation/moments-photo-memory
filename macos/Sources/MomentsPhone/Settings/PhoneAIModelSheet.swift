@@ -126,21 +126,6 @@ struct PhoneAIModelSheet: View {
             commitEdits()
             stopTest()
         }
-        .task(id: "\(baseURL)|\(apiKey)") {
-            guard engine == .cloud,
-                  !awaitingSharedPrefixConfirmation,
-                  keyEdited,
-                  canFetchModels,
-                  model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  fetchedModels.isEmpty,
-                  modelFetchState == .idle else { return }
-            do { try await Task.sleep(for: .milliseconds(800)) } catch { return }
-            guard !awaitingSharedPrefixConfirmation,
-                  model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  canFetchModels else { return }
-            storeKey()
-            startModelFetch()
-        }
     }
 
     // MARK: - Sections
@@ -642,6 +627,8 @@ struct PhoneAIModelSheet: View {
         }
         let current = AISettings.load()
         keptHost = current.keyHost
+        pendingSharedPrefixMatch = nil
+        pendingSharedPrefixKey = nil
         apiKey = AIKeyGuard.keyShown(kept: keptKey, keyHost: keptHost, address: current.baseURL)
         keyEdited = false
         if let resolved = current.resolvedPreset {
@@ -658,10 +645,11 @@ struct PhoneAIModelSheet: View {
                 // Item 25: changing to another host empties the key box so the
                 // saved key can never go to a different domain.
                 if field == .address {
+                    let hadPendingSharedPrefix = pendingSharedPrefixMatch != nil
                     resetFetchedModels()
                     pendingSharedPrefixMatch = nil
                     pendingSharedPrefixKey = nil
-                    if AIKeyGuard.changesHost(from: binding.wrappedValue, to: typed) {
+                    if AIKeyGuard.changesHost(from: binding.wrappedValue, to: typed) || hadPendingSharedPrefix {
                         apiKey = AIKeyGuard.keyShown(kept: keptKey, keyHost: keptHost, address: typed)
                         keyEdited = false
                     }

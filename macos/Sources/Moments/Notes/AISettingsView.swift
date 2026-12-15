@@ -169,6 +169,8 @@ struct AISettingsSections: View {
                     // nothing changed yet, and a result from before goes.
                     if openingShown != opening {
                         openingShown = opening
+                        pendingSharedPrefixMatch = nil
+                        pendingSharedPrefixKey = nil
                         edits.appeared()
                         if status != .testing { stopTest() }
                     }
@@ -450,10 +452,11 @@ struct AISettingsSections: View {
             // in it but not kept yet goes with it (12-05 review, item 25).
             let anotherHost: Bool = field == .address && AIKeyGuard.changesHost(from: binding.wrappedValue, to: typed)
             if field == .address {
+                let hadPendingSharedPrefix = pendingSharedPrefixMatch != nil
                 resetFetchedModels()
                 pendingSharedPrefixMatch = nil
                 pendingSharedPrefixKey = nil
-                if anotherHost {
+                if anotherHost || hadPendingSharedPrefix {
                     apiKey = AIKeyGuard.keyShown(kept: keptKey, keyHost: keptHost, address: typed)
                     keyEdited = false
                 }
@@ -815,15 +818,6 @@ struct AISettingsSections: View {
             presetID: presetID
         )
         guard setupFilledIn else {
-            // If the person entered an address and key without a model yet,
-            // fetch the provider's model list so they can pick instead of typing.
-            if edits.fields.contains(.key),
-               canFetchModels,
-               model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-               fetchedModels.isEmpty,
-               modelFetchState == .idle {
-                startModelFetch()
-            }
             // Not tested (an address the test won't try, say), but a whole
             // setup all the same: the throttle hears of it now.
             if !throttleHeard, customSetUp() != nil { tellTheThrottle() }
