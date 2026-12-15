@@ -536,6 +536,509 @@ final class MomentsGridViewTests: XCTestCase {
         XCTAssertEqual(settledY, movedFingers.y, accuracy: 1.0)
     }
 
+    /// Item #12: pressing a Moments photo tile keeps its transform at identity
+    /// (no 0.965 press-shrink), matching Apple Photos.
+    func testPressingATileDoesNotShrinkIt() throws {
+        let controller = try makeGrid(sectionSizes: [12], tier: .threeColumns, reduceMotion: false)
+        let collectionView: UICollectionView = controller.collectionView
+        let cell = try XCTUnwrap(
+            collectionView.cellForItem(at: IndexPath(item: 0, section: 0)) as? MomentsPhotoCell
+        )
+        XCTAssertEqual(cell.tile.transform, .identity)
+        cell.isHighlighted = true
+        XCTAssertEqual(cell.tile.transform, .identity, "pressing a tile must not shrink it")
+        cell.isHighlighted = false
+        XCTAssertEqual(cell.tile.transform, .identity)
+    }
+
+    /// Item #9: selection mode toggles individual tiles without opening photos
+    /// or stepping down from 9 columns, disables the long-press menu, and
+    /// enables system two-finger multiple selection.
+    func testSelectionModeTapTogglesSelectionBlocksOpenAndLongPressMenu() throws {
+        let router = PhoneRouter()
+        var reported: [Set<String>] = []
+        let controller = try makeGrid(sectionSizes: [30], tier: .nineColumns, router: router)
+        var next = try XCTUnwrap(controller.inputs)
+        next.isSelecting = true
+        next.onSelectionChange = { reported.append($0) }
+        controller.update(next)
+        controller.collectionView.layoutIfNeeded()
+
+        let collectionView: UICollectionView = controller.collectionView
+        let path = IndexPath(item: 4, section: 0)
+        XCTAssertTrue(collectionView.allowsMultipleSelection)
+        XCTAssertTrue(controller.collectionView(collectionView, shouldBeginMultipleSelectionInteractionAt: path))
+        XCTAssertNil(
+            controller.collectionView(collectionView, contextMenuConfigurationForItemsAt: [path], point: .zero),
+            "long-press context menu must be disabled while selecting"
+        )
+
+        controller.collectionView(collectionView, didSelectItemAt: path)
+        XCTAssertEqual(controller.tier, .nineColumns, "tapping in 9-column selection mode must not step down to 5")
+        XCTAssertTrue(router.momentsPath.isEmpty, "tapping in selection mode must not open a photo")
+        XCTAssertEqual(controller.selectedPhotoIDs, ["s0-4"])
+        XCTAssertEqual(reported.last, ["s0-4"])
+        let cell = try XCTUnwrap(collectionView.cellForItem(at: path) as? MomentsPhotoCell)
+        XCTAssertTrue(cell.tile.isTileSelected)
+        XCTAssertTrue(cell.accessibilityTraits.contains(.selected))
+
+        controller.collectionView(collectionView, didDeselectItemAt: path)
+        XCTAssertTrue(controller.selectedPhotoIDs.isEmpty)
+        XCTAssertEqual(reported.last, [])
+        XCTAssertFalse(cell.tile.isTileSelected)
+    }
+
+    /// Item #9: one-finger horizontal slide-select takes priority over vertical
+    /// scroll and sideways-swipe guards while selecting, selects a continuous
+    /// range, reverts tiles on backtrack, and auto-scrolls when held near the
+    /// bottom edge while extending the selection.
+    func testOneFingerSlideSelectSweepsRevertsAndAutoScrollsNearBottomEdge() throws {
+        var reported: [Set<String>] = []
+        let controller = try makeGrid(sectionSizes: [60], tier: .threeColumns)
+        var next = try XCTUnwrap(controller.inputs)
+        next.isSelecting = true
+        next.bottomSelectionInset = 76
+        next.onSelectionChange = { reported.append($0) }
+        controller.update(next)
+        controller.collectionView.layoutIfNeeded()
+
+        let collectionView: UICollectionView = controller.collectionView
+        let driver: MomentsGridSelectionDriver = controller.selectionDriver
+        let pan = try XCTUnwrap(driver.panRecognizer)
+        XCTAssertEqual(pan.name, MomentsGridSelectionDriver.recognizerName)
+        XCTAssertTrue(pan.isEnabled)
+        XCTAssertTrue(driver.gestureRecognizer(pan, shouldBeRequiredToFailBy: collectionView.panGestureRecognizer))
+        let guardView = UIView(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
+        PhoneSidewaysSwipeGuard.attach(to: guardView)
+        let sideways = try XCTUnwrap(guardView.gestureRecognizers?.first { $0.name == "moments.sidewaysSwipeGuard" })
+        XCTAssertTrue(driver.gestureRecognizer(pan, shouldBeRequiredToFailBy: sideways))
+
+        // Sweep horizontally across items 0 -> 1 -> 2 -> 5, then backtrack to 2.
+        func center(of item: Int) -> (content: CGPoint, viewport: CGPoint) {
+            let f: CGRect = controller.layout.geometry.itemFrame(section: 0, item: item)
+            let c = CGPoint(x: f.midX, y: f.midY)
+            return (c, CGPoint(x: c.x - collectionView.contentOffset.x, y: c.y - collectionView.contentOffset.y))
+        }
+        let p0 = center(of: 0)
+        let p5 = center(of: 5)
+        let p2 = center(of: 2)
+        driver.beginSlideSelection(atContentPoint: p0.content, viewportPoint: p0.viewport)
+        XCTAssertEqual(controller.selectedPhotoIDs, ["s0-0"])
+
+        driver.updateSlideSelection(atContentPoint: p5.content, viewportPoint: p5.viewport)
+        XCTAssertEqual(controller.selectedPhotoIDs, ["s0-0", "s0-1", "s0-2", "s0-3", "s0-4", "s0-5"])
+
+        driver.updateSlideSelection(atContentPoint: p2.content, viewportPoint: p2.viewport)
+        XCTAssertEqual(controller.selectedPhotoIDs, ["s0-0", "s0-1", "s0-2"])
+
+        // Hold finger inside the bottom edge auto-scroll hot zone (above the 76pt bar).
+        let bottomEdgeY: CGFloat = collectionView.bounds.height - collectionView.adjustedContentInset.bottom - 10
+        let edgeViewport = CGPoint(x: p2.viewport.x, y: bottomEdgeY)
+        let edgeContent = CGPoint(
+            x: edgeViewport.x + collectionView.contentOffset.x,
+            y: edgeViewport.y + collectionView.contentOffset.y
+        )
+        let beforeOffsetY: CGFloat = collectionView.contentOffset.y
+        let countBeforeScroll: Int = controller.selectedPhotoIDs.count
+        driver.updateSlideSelection(atContentPoint: edgeContent, viewportPoint: edgeViewport)
+        var didMove = false
+        for _ in 0..<25 {
+            if driver.stepAutoScroll(deltaTime: 0.02) {
+                didMove = true
+            }
+        }
+        driver.endSlideSelection()
+        XCTAssertTrue(didMove, "holding near the bottom edge must auto-scroll")
+        XCTAssertGreaterThan(collectionView.contentOffset.y, beforeOffsetY + 100)
+        XCTAssertGreaterThan(controller.selectedPhotoIDs.count, countBeforeScroll, "auto-scrolling must keep extending selection")
+        XCTAssertEqual(reported.last, controller.selectedPhotoIDs)
+    }
+
+    /// M2 regression: selecting all photos and scrolling to an offscreen tile
+    /// keeps UIKit selection synced via `willDisplay` and guarantees the very
+    /// first tap deselects it (and `shouldDeselectItemAt` honors pinch guard).
+    func testOffscreenSelectedTileDeselectsOnFirstTapAndRespectsPinchTapGuard() throws {
+        var reported: [Set<String>] = []
+        let controller = try makeGrid(sectionSizes: [180], tier: .threeColumns)
+        let allIDs: Set<String> = Set((0..<180).map { "s0-\($0)" })
+        var next = try XCTUnwrap(controller.inputs)
+        next.isSelecting = true
+        next.selectedPhotoIDs = allIDs
+        next.onSelectionChange = { reported.append($0) }
+        controller.update(next)
+        controller.collectionView.layoutIfNeeded()
+
+        let collectionView: UICollectionView = controller.collectionView
+        let deepPath = IndexPath(item: 150, section: 0)
+        let deepFrame: CGRect = controller.layout.geometry.itemFrame(section: 0, item: 150)
+        collectionView.setContentOffset(CGPoint(x: 0, y: max(0, deepFrame.midY - 300)), animated: false)
+        collectionView.layoutIfNeeded()
+
+        let deepCell = try XCTUnwrap(collectionView.cellForItem(at: deepPath) as? MomentsPhotoCell)
+        XCTAssertTrue(deepCell.tile.isTileSelected)
+        XCTAssertTrue(deepCell.isSelected, "willDisplay must sync cell.isSelected for offscreen selected tiles")
+        XCTAssertTrue(
+            (collectionView.indexPathsForSelectedItems ?? []).contains(deepPath),
+            "willDisplay must sync UICollectionView.indexPathsForSelectedItems for offscreen selected tiles"
+        )
+        XCTAssertTrue(controller.collectionView(collectionView, shouldDeselectItemAt: deepPath))
+
+        // Even if UIKit delivers didSelectItemAt on an already-selected offscreen
+        // item (e.g. immediately after reloadData), the first tap still deselects.
+        collectionView.deselectItem(at: deepPath, animated: false)
+        controller.collectionView(collectionView, didSelectItemAt: deepPath)
+        XCTAssertEqual(controller.selectedPhotoIDs.count, 179)
+        XCTAssertFalse(controller.selectedPhotoIDs.contains("s0-150"))
+        XCTAssertEqual(reported.count, 1)
+        XCTAssertFalse(deepCell.tile.isTileSelected)
+    }
+
+    /// M4 regression: anchoring on `touchesBegan` rather than delayed `.began`
+    /// prevents skipping tile 0 and prevents inverting deselect polarity when
+    /// dragging from a selected tile's trailing edge.
+    func testSlideSelectionAnchorsOnLandingTileAndPreservesDeselectPolarity() throws {
+        let controller = try makeGrid(sectionSizes: [12], tier: .threeColumns)
+        var next = try XCTUnwrap(controller.inputs)
+        next.isSelecting = true
+        next.selectedPhotoIDs = ["s0-0"]
+        controller.update(next)
+        controller.collectionView.layoutIfNeeded()
+
+        let collectionView: UICollectionView = controller.collectionView
+        let driver: MomentsGridSelectionDriver = controller.selectionDriver
+        let f0: CGRect = controller.layout.geometry.itemFrame(section: 0, item: 0)
+        let f1: CGRect = controller.layout.geometry.itemFrame(section: 0, item: 1)
+        let f2: CGRect = controller.layout.geometry.itemFrame(section: 0, item: 2)
+        func vp(_ c: CGPoint) -> CGPoint {
+            CGPoint(x: c.x - collectionView.contentOffset.x, y: c.y - collectionView.contentOffset.y)
+        }
+
+        // Case 1: Tile 0 is selected; touch lands at tile 0 trailing edge, pan
+        // `.began` arrives only after crossing into tile 1. Must deselect, not select.
+        let start0 = CGPoint(x: f0.maxX - 6, y: f0.midY)
+        let moved1 = CGPoint(x: f1.minX + 12, y: f1.midY)
+        let moved2 = CGPoint(x: f2.midX, y: f2.midY)
+        driver.beginSlideSelection(
+            atContentPoint: start0,
+            viewportPoint: vp(start0),
+            currentContentPoint: moved1,
+            currentViewportPoint: vp(moved1)
+        )
+        driver.updateSlideSelection(atContentPoint: moved2, viewportPoint: vp(moved2))
+        driver.endSlideSelection()
+        XCTAssertEqual(controller.selectedPhotoIDs, [], "starting on selected tile 0 must deselect rather than inverting polarity")
+
+        // Case 2: Unselected start at tile 0 trailing edge with `.began` inside tile 1
+        // must still include tile 0 through tile 2.
+        driver.beginSlideSelection(
+            atContentPoint: start0,
+            viewportPoint: vp(start0),
+            currentContentPoint: moved1,
+            currentViewportPoint: vp(moved1)
+        )
+        driver.updateSlideSelection(atContentPoint: moved2, viewportPoint: vp(moved2))
+        driver.endSlideSelection()
+        XCTAssertEqual(controller.selectedPhotoIDs, ["s0-0", "s0-1", "s0-2"])
+    }
+
+    /// M5 regression: mid-drag sync updates rebase the active drag session so
+    /// newly inserted photos are swept cleanly and deleted IDs never resurrect.
+    func testMidDragSyncRebasesSessionForNewPhotosAndPrunesDeletedIDs() throws {
+        let controller = try makeGrid(sectionSizes: [10], tier: .threeColumns)
+        var next = try XCTUnwrap(controller.inputs)
+        next.isSelecting = true
+        next.selectedPhotoIDs = ["s0-8"]
+        controller.update(next)
+        controller.collectionView.layoutIfNeeded()
+
+        let collectionView: UICollectionView = controller.collectionView
+        let driver: MomentsGridSelectionDriver = controller.selectionDriver
+        func point(of item: Int) -> (content: CGPoint, viewport: CGPoint) {
+            let f: CGRect = controller.layout.geometry.itemFrame(section: 0, item: item)
+            let c = CGPoint(x: f.midX, y: f.midY)
+            return (c, CGPoint(x: c.x - collectionView.contentOffset.x, y: c.y - collectionView.contentOffset.y))
+        }
+
+        // Start dragging on s0-0 while s0-8 is in baselineSelection.
+        let start = point(of: 0)
+        driver.beginSlideSelection(atContentPoint: start.content, viewportPoint: start.viewport)
+        XCTAssertEqual(controller.selectedPhotoIDs, ["s0-0", "s0-8"])
+
+        // Mid-drag background sync inserts new-sync-0 at index 0 and deletes s0-8.
+        let originalPhotos: [MomentsPhotoEntry] = try XCTUnwrap(controller.sections.first?.photos)
+        let syncedPhoto = MomentsPhotoEntry(
+            id: "new-sync-0",
+            chapterID: "s0",
+            chapterName: "Chapter s0",
+            title: "",
+            date: nil,
+            isVideo: false,
+            isFavorite: false,
+            writers: nil,
+            placeNames: [],
+            memoryTexts: [],
+            commentTexts: []
+        )
+        let updatedPhotos: [MomentsPhotoEntry] = [syncedPhoto] + originalPhotos.filter { $0.id != "s0-8" }
+        var updatedInputs = try XCTUnwrap(controller.inputs)
+        updatedInputs.sections = [
+            MomentsGridSection(
+                id: "s0",
+                chapterID: "s0",
+                title: "Chapter s0",
+                startDate: nil,
+                endDate: nil,
+                isShared: true,
+                photos: updatedPhotos
+            )
+        ]
+        updatedInputs.sectionsVersion = 2
+        updatedInputs.selectedPhotoIDs = ["s0-0"]
+        controller.update(updatedInputs)
+        controller.collectionView.layoutIfNeeded()
+
+        // Sweep to index 0 (new-sync-0), then onward to index 3 (s0-2).
+        let newPoint = point(of: 0)
+        driver.updateSlideSelection(atContentPoint: newPoint.content, viewportPoint: newPoint.viewport)
+        XCTAssertEqual(controller.selectedPhotoIDs, ["new-sync-0", "s0-0"])
+
+        let onwardPoint = point(of: 3)
+        driver.updateSlideSelection(atContentPoint: onwardPoint.content, viewportPoint: onwardPoint.viewport)
+        driver.endSlideSelection()
+        XCTAssertEqual(controller.selectedPhotoIDs, ["s0-0", "s0-1", "s0-2"])
+        XCTAssertFalse(controller.selectedPhotoIDs.contains("s0-8"), "deleted ID must never resurrect from baseline")
+    }
+
+    /// M6 regression: slide-select and grid pinch allow simultaneous recognition
+    /// and a staggered pinch cancels slide-select while reverting stray picks.
+    func testStaggeredPinchRecognizesSimultaneouslyAndRevertsStraySlideSelection() throws {
+        let controller = try makeGrid(sectionSizes: [60], tier: .fiveColumns)
+        var next = try XCTUnwrap(controller.inputs)
+        next.isSelecting = true
+        next.selectedPhotoIDs = ["s0-4"]
+        controller.update(next)
+        controller.collectionView.layoutIfNeeded()
+
+        let pan = try XCTUnwrap(controller.selectionDriver.panRecognizer)
+        let pinchRecognizer = try XCTUnwrap(controller.pinch.recognizer)
+        XCTAssertTrue(
+            controller.selectionDriver.gestureRecognizer(pan, shouldRecognizeSimultaneouslyWith: pinchRecognizer)
+        )
+        XCTAssertTrue(
+            MomentsGridPinchDriver.mayRecognizeSimultaneously(with: pan)
+        )
+
+        // First finger drifts horizontally and transiently selects s0-0.
+        let f0: CGRect = controller.layout.geometry.itemFrame(section: 0, item: 0)
+        let p0 = CGPoint(x: f0.midX, y: f0.midY)
+        controller.selectionDriver.beginSlideSelection(atContentPoint: p0, viewportPoint: p0)
+        XCTAssertTrue(controller.selectionDriver.isDragging)
+        XCTAssertEqual(controller.selectedPhotoIDs, ["s0-0", "s0-4"])
+
+        // Second finger lands and starts a pinch: drag cancels and s0-0 reverts.
+        controller.pinch.pinchBegan(at: p0, fingers: p0, initialScale: 1.0)
+        XCTAssertFalse(controller.selectionDriver.isDragging)
+        XCTAssertEqual(controller.selectedPhotoIDs, ["s0-4"])
+        controller.pinch.pinchEnded(velocity: 0)
+
+        // Two-finger system multi-select that transiently selects tiles right
+        // before a pinch takes over (while fingers are still down) reverts cleanly.
+        let controller2 = try makeGrid(sectionSizes: [60], tier: .fiveColumns)
+        var next2 = try XCTUnwrap(controller2.inputs)
+        next2.isSelecting = true
+        next2.selectedPhotoIDs = ["s0-4"]
+        controller2.update(next2)
+        controller2.collectionView.layoutIfNeeded()
+        let p1Path = IndexPath(item: 1, section: 0)
+        let p2Path = IndexPath(item: 2, section: 0)
+        controller2.collectionView(controller2.collectionView, didBeginMultipleSelectionInteractionAt: p1Path)
+        controller2.collectionView(controller2.collectionView, didSelectItemAt: p1Path)
+        controller2.collectionView(controller2.collectionView, didSelectItemAt: p2Path)
+        XCTAssertEqual(controller2.selectedPhotoIDs, ["s0-1", "s0-2", "s0-4"])
+
+        let f0b: CGRect = controller2.layout.geometry.itemFrame(section: 0, item: 0)
+        let p0b = CGPoint(x: f0b.midX, y: f0b.midY)
+        controller2.pinch.pinchBegan(at: p0b, fingers: p0b, initialScale: 1.0)
+        XCTAssertEqual(controller2.selectedPhotoIDs, ["s0-4"], "pinch takeover must revert transient two-finger multi-select picks")
+        controller2.collectionViewDidEndMultipleSelectionInteraction(controller2.collectionView)
+        controller2.pinch.pinchEnded(velocity: 0)
+    }
+
+    /// R2-M1 & R2-S3 regression: once a one-finger slide-select, Select All, or
+    /// two-finger system multi-select finishes cleanly (fingers lifted), an
+    /// immediate pinch must never roll back the committed selection. System
+    /// two-finger multi-select also reports drag state via `onSlideDragChange`.
+    func testCompletedSlideSelectSelectAllAndSystemMultiSelectSurviveImmediatePinch() throws {
+        // 1. Completed slide-select (finger lifted) followed immediately by pinch.
+        let c1 = try makeGrid(sectionSizes: [30], tier: .threeColumns)
+        var in1 = try XCTUnwrap(c1.inputs)
+        in1.isSelecting = true
+        c1.update(in1)
+        c1.collectionView.layoutIfNeeded()
+        let f0: CGRect = c1.layout.geometry.itemFrame(section: 0, item: 0)
+        let f2: CGRect = c1.layout.geometry.itemFrame(section: 0, item: 2)
+        let p0 = CGPoint(x: f0.midX, y: f0.midY)
+        let p2 = CGPoint(x: f2.midX, y: f2.midY)
+        c1.selectionDriver.beginSlideSelection(atContentPoint: p0, viewportPoint: p0)
+        c1.selectionDriver.updateSlideSelection(atContentPoint: p2, viewportPoint: p2)
+        c1.selectionDriver.endSlideSelection()
+        XCTAssertEqual(c1.selectedPhotoIDs, ["s0-0", "s0-1", "s0-2"])
+
+        c1.pinch.pinchBegan(at: p0, fingers: p0, initialScale: 0.65)
+        c1.pinch.pinchEnded(velocity: 0)
+        XCTAssertEqual(
+            c1.selectedPhotoIDs,
+            ["s0-0", "s0-1", "s0-2"],
+            "completed slide-select must never be rolled back by a subsequent pinch"
+        )
+
+        // 2. Slide-select -> external Select All -> immediate pinch keeps all 30.
+        let c2 = try makeGrid(sectionSizes: [30], tier: .threeColumns)
+        var in2 = try XCTUnwrap(c2.inputs)
+        in2.isSelecting = true
+        c2.update(in2)
+        c2.collectionView.layoutIfNeeded()
+        c2.selectionDriver.beginSlideSelection(atContentPoint: p0, viewportPoint: p0)
+        c2.selectionDriver.endSlideSelection(preserveInterruptedBaseline: true)
+        let all30: Set<String> = Set((0..<30).map { "s0-\($0)" })
+        in2.selectedPhotoIDs = all30
+        c2.update(in2)
+        c2.pinch.pinchBegan(at: p0, fingers: p0, initialScale: 0.65)
+        c2.pinch.pinchEnded(velocity: 0)
+        XCTAssertEqual(
+            c2.selectedPhotoIDs,
+            all30,
+            "external Select All must clear any prior rollback state before pinching"
+        )
+
+        // 3. Completed two-finger system multi-select (fingers lifted) followed
+        // immediately by pinch keeps all 4 tiles and reports drag state cleanly.
+        let c3 = try makeGrid(sectionSizes: [30], tier: .threeColumns)
+        var dragStates: [Bool] = []
+        var in3 = try XCTUnwrap(c3.inputs)
+        in3.isSelecting = true
+        in3.onSlideDragChange = { dragStates.append($0) }
+        c3.update(in3)
+        c3.collectionView.layoutIfNeeded()
+        c3.collectionView(c3.collectionView, didBeginMultipleSelectionInteractionAt: IndexPath(item: 0, section: 0))
+        for item in 0..<4 {
+            c3.collectionView(c3.collectionView, didSelectItemAt: IndexPath(item: item, section: 0))
+        }
+        c3.collectionViewDidEndMultipleSelectionInteraction(c3.collectionView)
+        XCTAssertEqual(dragStates, [true, false], "two-finger multi-select must report drag state for Show Selected stability")
+        XCTAssertEqual(c3.selectedPhotoIDs, ["s0-0", "s0-1", "s0-2", "s0-3"])
+
+        c3.pinch.pinchBegan(at: p0, fingers: p0, initialScale: 0.65)
+        c3.pinch.pinchEnded(velocity: 0)
+        XCTAssertEqual(
+            c3.selectedPhotoIDs,
+            ["s0-0", "s0-1", "s0-2", "s0-3"],
+            "completed two-finger multi-select must survive an immediate pinch"
+        )
+    }
+
+    /// S4 & S6 regression: selection mode hides section-header button traits,
+    /// stops auto-scroll CADisplayLink at bounds, and clamps touches over chrome.
+    func testSelectionModeHidesHeaderButtonTraitAndClampsAutoScrollBounds() throws {
+        let controller = try makeGrid(sectionSizes: [60], tier: .threeColumns)
+        let collectionView: UICollectionView = controller.collectionView
+        let headerPath = IndexPath(item: 0, section: 0)
+        let headerBefore = try XCTUnwrap(
+            collectionView.supplementaryView(
+                forElementKind: MomentsSectionHeaderCell.kind,
+                at: headerPath
+            ) as? MomentsSectionHeaderCell
+        )
+        XCTAssertTrue(headerBefore.accessibilityTraits.contains(.button))
+
+        var next = try XCTUnwrap(controller.inputs)
+        next.isSelecting = true
+        next.bottomSelectionInset = 76
+        controller.update(next)
+        controller.collectionView.layoutIfNeeded()
+
+        let headerSelecting = try XCTUnwrap(
+            collectionView.supplementaryView(
+                forElementKind: MomentsSectionHeaderCell.kind,
+                at: headerPath
+            ) as? MomentsSectionHeaderCell
+        )
+        XCTAssertTrue(headerSelecting.accessibilityTraits.contains(.header))
+        XCTAssertFalse(headerSelecting.accessibilityTraits.contains(.button), "section headers must not advertise tappability while selecting")
+
+        // Scroll to exact bottom bound and push finger into the bottom bar zone.
+        let insets: UIEdgeInsets = collectionView.adjustedContentInset
+        let maxOffsetY: CGFloat = max(
+            -insets.top,
+            collectionView.contentSize.height - collectionView.bounds.height + insets.bottom
+        )
+        collectionView.setContentOffset(CGPoint(x: 0, y: maxOffsetY), animated: false)
+        collectionView.layoutIfNeeded()
+
+        let driver: MomentsGridSelectionDriver = controller.selectionDriver
+        let lastVisibleIndex: Int = 59
+        let fLast: CGRect = controller.layout.geometry.itemFrame(section: 0, item: lastVisibleIndex)
+        let startContent = CGPoint(x: fLast.midX, y: fLast.midY)
+        let startViewport = CGPoint(x: startContent.x, y: startContent.y - collectionView.contentOffset.y)
+        driver.beginSlideSelection(atContentPoint: startContent, viewportPoint: startViewport)
+
+        let overBottomBar = CGPoint(x: startViewport.x, y: collectionView.bounds.height - 8)
+        let rawBelowBar = CGPoint(x: overBottomBar.x, y: overBottomBar.y + collectionView.contentOffset.y)
+        driver.updateSlideSelection(atContentPoint: rawBelowBar, viewportPoint: overBottomBar)
+        XCTAssertFalse(driver.stepAutoScroll(deltaTime: 0.02))
+        XCTAssertFalse(driver.isAutoScrolling, "displayLink must stop when already at scroll bound")
+        driver.endSlideSelection()
+    }
+
+    /// M8 regression: batch share exports JPEG files on disk one-by-one and
+    /// immediately aborts and removes its staging folder when cancelled.
+    func testShareExporterStreamsJPEGFilesAndCleansUpOnCancel() async throws {
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 48, height: 48))
+        let syntheticImage: UIImage = renderer.image { ctx in
+            UIColor.systemBrown.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 48, height: 48))
+        }
+
+        // 1. Successful file-backed export.
+        let exportDir: URL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("moments-share-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: exportDir) }
+
+        let urls: [URL] = await MomentsShareExporter.exportFiles(
+            photoIDs: ["p1", "p2", "p3"],
+            directory: exportDir,
+            isStillActive: { true },
+            loadImage: { _ in syntheticImage }
+        )
+        XCTAssertEqual(urls.count, 3)
+        for url in urls {
+            XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+            let data = try Data(contentsOf: url)
+            XCTAssertNotNil(UIImage(data: data))
+        }
+
+        // 2. Cancelling mid-export stops loading remaining photos and deletes temp directory.
+        let cancelDir: URL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("moments-share-cancel-\(UUID().uuidString)", isDirectory: true)
+        var stillSelecting = true
+        var loadedCount = 0
+        let cancelledURLs: [URL] = await MomentsShareExporter.exportFiles(
+            photoIDs: (0..<20).map { "p\($0)" },
+            directory: cancelDir,
+            isStillActive: { stillSelecting },
+            loadImage: { _ in
+                loadedCount += 1
+                if loadedCount == 2 {
+                    stillSelecting = false
+                }
+                return syntheticImage
+            }
+        )
+        XCTAssertTrue(cancelledURLs.isEmpty)
+        XCTAssertEqual(loadedCount, 2, "must stop decoding as soon as selection exits")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cancelDir.path), "staging directory must be deleted on cancel")
+    }
+
     // MARK: Helpers
 
     private func makeGrid(

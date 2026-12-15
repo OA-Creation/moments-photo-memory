@@ -20,14 +20,26 @@ struct MomentsPage: View {
     @Environment(\.calendar) private var calendar
     @Environment(\.locale) private var locale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.displayScale) private var displayScale
 
     @State private var searchText = ""
+    @State private var isSearchPresented = false
     @State private var filter: ChapterFilter = .none
     @State private var isShowingFilter = false
     @State private var inputsCache = MomentsInputsCache()
-    @State private var sectionsCache = MomentsGridSectionsCache<MomentsGridSectionsSnapshot>()
+    @State private var sectionsCache = MomentsGridSectionsCache<MomentsPageSectionsSnapshot>()
     @State private var zoomTier: MomentsGridZoomTier
     @State private var zoomHapticTrigger = 0
+    @State private var isSelecting = false
+    @State private var selectedPhotoIDs: Set<String> = []
+    @State private var showSelectedOnly = false
+    @State private var showSelectedSnapshotIDs: Set<String> = []
+    @State private var isSlideDragging = false
+    @State private var sharePayload: MomentsSharePayload?
+    @State private var isPreparingShare = false
+    @State private var shareTask: Task<Void, Never>?
+    @State private var activeShareToken: UUID?
+    @State private var activeShareTempDir: URL?
 
     init() {
         let initialTier: MomentsGridZoomTier = MomentsGridZoomPersistence.loadInitialTier()
@@ -63,7 +75,7 @@ struct MomentsPage: View {
             normalizedSearchQuery: normalizedSearch,
             calendarKey: MomentsGridCalendarKey(calendar)
         )
-        let sectionsSnapshot: MomentsGridSectionsSnapshot = sectionsCache.value(for: sectionsKey) {
+        let sectionsSnapshot: MomentsPageSectionsSnapshot = sectionsCache.value(for: sectionsKey) {
             let built: [MomentsGridSection] = MomentsGridProjection.sections(
                 from: inputs,
                 filter: filter,
@@ -72,12 +84,49 @@ struct MomentsPage: View {
             )
             let orderedIDs: [String] = built.flatMap(\.photos).map(\.id)
             MomentsGridProjection.recordDisplayedPhotoIDs(orderedIDs, shelfRevision: shelf.revision)
-            return MomentsGridSectionsSnapshot(sections: built, displayedCount: orderedIDs.count)
+            return MomentsPageSectionsSnapshot(
+                sections: built,
+                displayedCount: orderedIDs.count,
+                allVisibleIDs: orderedIDs,
+                allVisibleIDSet: Set(orderedIDs)
+            )
         }
         let sections: [MomentsGridSection] = sectionsSnapshot.sections
         let displayedCount: Int = sectionsSnapshot.displayedCount
+        let allVisibleIDs: [String] = sectionsSnapshot.allVisibleIDs
+        let allVisibleIDSet: Set<String> = sectionsSnapshot.allVisibleIDSet
+        let effectiveSelectedIDs: Set<String> = isSelecting
+            ? MomentsGridSelectionBatchPolicy.prunedSelection(selectedPhotoIDs, validIDs: allVisibleIDSet)
+            : []
+        // Freeze the visible subset while "Show Selected" is active so unchecking
+        // or sweeping across tiles never removes cells mid-drag or cascades reloads.
+        let effectiveShowSelectedSnapshotIDs: Set<String> = (isSelecting && showSelectedOnly)
+            ? showSelectedSnapshotIDs.intersection(allVisibleIDSet)
+            : []
+        let effectiveShowSelectedOnly: Bool = isSelecting
+            && showSelectedOnly
+            && !effectiveShowSelectedSnapshotIDs.isEmpty
+        let gridSections: [MomentsGridSection] = effectiveShowSelectedOnly
+            ? Self.selectedOnlySections(from: sections, selectedIDs: effectiveShowSelectedSnapshotIDs)
+            : sections
+        let gridDisplayedCount: Int = effectiveShowSelectedOnly
+            ? effectiveShowSelectedSnapshotIDs.count
+            : displayedCount
+        let gridSectionsVersion: Int = Self.gridVersion(
+            baseVersion: sectionsCache.computeCount,
+            showSelectedOnly: effectiveShowSelectedOnly,
+            snapshotIDs: effectiveShowSelectedSnapshotIDs
+        )
+        let favoriteIDs: Set<String> = isSelecting ? actions.favoritePhotoIDs() : []
+        let targetFavorite: Bool = Self.resolvedTargetFavorite(
+            isSelecting: isSelecting,
+            selectedIDs: effectiveSelectedIDs,
+            favoriteIDs: favoriteIDs,
+            shelf: shelf
+        )
         let hasActiveQuery: Bool = filter.isActive || hasSearch
         let hasPeople: Bool = !(people?.people.isEmpty ?? true)
+        let canSelect: Bool = shelfState != .noSharedChapters && displayedCount > 0
 
         Group {
             if shelfState == .noSharedChapters {
@@ -87,19 +136,29 @@ struct MomentsPage: View {
             } else {
                 momentsBody(
                     state: shelfState,
-                    sections: sections,
-                    sectionsVersion: sectionsCache.computeCount,
+                    sections: gridSections,
+                    sectionsVersion: gridSectionsVersion,
                     totalLibraryPhotos: totalLibraryPhotos,
-                    displayedCount: displayedCount,
-                    hasActiveQuery: hasActiveQuery
+                    displayedCount: gridDisplayedCount,
+                    hasActiveQuery: hasActiveQuery,
+                    effectiveSelectedIDs: effectiveSelectedIDs,
+                    allVisibleIDSet: allVisibleIDSet
                 )
-                // Always shown: a drawer that hides would collapse on the way back
-                // from a photo and make the page jump.
-                .searchable(
-                    text: $searchText,
-                    placement: .navigationBarDrawer(displayMode: .always),
-                    prompt: Text("Search")
-                )
+                // Always shown while browsing: a drawer that hides would collapse
+                // on the way back from a photo and make the page jump. Attached on
+                // a sibling background view so toggling it off during selection
+                // never changes `MomentsGridView`'s structural identity.
+                .background {
+                    if !isSelecting {
+                        Color.clear
+                            .searchable(
+                                text: $searchText,
+                                isPresented: $isSearchPresented,
+                                placement: .navigationBarDrawer(displayMode: .always),
+                                prompt: Text("Search")
+                            )
+                    }
+                }
             }
         }
         .foregroundStyle(Paper.ink)
@@ -107,30 +166,168 @@ struct MomentsPage: View {
         .sensoryFeedback(.impact(weight: .light), trigger: zoomHapticTrigger)
         .navigationTitle(String(localized: "page.moments", defaultValue: "Moments"))
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                Color.clear
-                    .frame(width: 1, height: 1)
-                    .accessibilityHidden(true)
+        .toolbar(isSelecting ? .hidden : .visible, for: .tabBar)
+        .overlay(alignment: .bottom) {
+            if isSelecting {
+                MomentsSelectionBar(
+                    selectedCount: effectiveSelectedIDs.count,
+                    showSelectedOnly: effectiveShowSelectedOnly,
+                    targetFavorite: targetFavorite,
+                    isPreparingShare: isPreparingShare,
+                    onShare: {
+                        prepareShare(photoIDs: allVisibleIDs.filter { effectiveSelectedIDs.contains($0) })
+                    },
+                    onToggleShowSelected: {
+                        withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                            if effectiveShowSelectedOnly {
+                                showSelectedOnly = false
+                                showSelectedSnapshotIDs = []
+                            } else if !effectiveSelectedIDs.isEmpty {
+                                showSelectedSnapshotIDs = effectiveSelectedIDs
+                                showSelectedOnly = true
+                            }
+                        }
+                    },
+                    onToggleFavorite: {
+                        applyBatchFavorite(
+                            targetFavorite,
+                            photoIDs: allVisibleIDs.filter { effectiveSelectedIDs.contains($0) }
+                        )
+                    }
+                )
+                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
-            if shelfState != .noSharedChapters && (totalLibraryPhotos > 0 || filter.isActive) {
+        }
+        .overlay {
+            if isPreparingShare {
+                WaitingIndicator()
+                    .allowsHitTesting(false)
+            }
+        }
+        .toolbar {
+            if isSelecting {
+                ToolbarItem(placement: .topBarLeading) {
+                    let allSelected: Bool = !allVisibleIDSet.isEmpty
+                        && effectiveSelectedIDs.count == allVisibleIDSet.count
+                    Button(allSelected ? String(localized: "Deselect All") : String(localized: "Select All")) {
+                        let next: Set<String> = MomentsGridSelectionBatchPolicy.toggledSelectAll(
+                            currentSelection: effectiveSelectedIDs,
+                            allVisibleIDs: allVisibleIDs
+                        )
+                        selectedPhotoIDs = next
+                        if showSelectedOnly {
+                            showSelectedOnly = false
+                            showSelectedSnapshotIDs = []
+                        }
+                    }
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Paper.ink)
+                    .accessibilityIdentifier("moments.select.toggleAll")
+                }
+                ToolbarItem(placement: .principal) {
+                    Text(selectionHeaderTitle(count: effectiveSelectedIDs.count))
+                        .font(.subheadline.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(Paper.ink)
+                        .accessibilityIdentifier("moments.select.count")
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
-                        isShowingFilter = true
+                        exitSelectionMode()
                     } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "line.3.horizontal.decrease")
-                                .accessibilityHidden(true)
-                            Text(filterButtonTitle)
-                                .monospacedDigit()
+                        Image(systemName: "xmark")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Paper.ink)
+                    }
+                    .accessibilityLabel(String(localized: "Close"))
+                    .accessibilityIdentifier("moments.select.done")
+                }
+            } else {
+                ToolbarItem(placement: .principal) {
+                    Color.clear
+                        .frame(width: 1, height: 1)
+                        .accessibilityHidden(true)
+                }
+                if canSelect {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button(String(localized: "Select")) {
+                            enterSelectionMode()
                         }
                         .font(.subheadline.weight(.medium))
-                        .foregroundStyle(filter.isActive ? Paper.accent : Paper.ink)
+                        .foregroundStyle(Paper.ink)
+                        .accessibilityIdentifier("moments.select.enter")
                     }
-                    .accessibilityLabel(filterButtonTitle)
-                    .accessibilityIdentifier("moments.filter.open")
+                }
+                if shelfState != .noSharedChapters && (totalLibraryPhotos > 0 || filter.isActive) {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            isShowingFilter = true
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "line.3.horizontal.decrease")
+                                    .accessibilityHidden(true)
+                                Text(filterButtonTitle)
+                                    .monospacedDigit()
+                            }
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(filter.isActive ? Paper.accent : Paper.ink)
+                        }
+                        .accessibilityLabel(filterButtonTitle)
+                        .accessibilityIdentifier("moments.filter.open")
+                    }
                 }
             }
+        }
+        .onChange(of: canSelect) { (_: Bool, nowCanSelect: Bool) in
+            if isSelecting && !nowCanSelect {
+                exitSelectionMode()
+            }
+        }
+        .onChange(of: router?.isSelectingMoments ?? false) { (_: Bool, active: Bool) in
+            if !active && isSelecting {
+                exitSelectionMode()
+            }
+        }
+        .onChange(of: sectionsCache.computeCount) { (_: Int, _: Int) in
+            guard isSelecting else { return }
+            if !canSelect {
+                exitSelectionMode()
+                return
+            }
+            let pruned: Set<String> = MomentsGridSelectionBatchPolicy.prunedSelection(
+                selectedPhotoIDs,
+                validIDs: allVisibleIDSet
+            )
+            if pruned != selectedPhotoIDs {
+                selectedPhotoIDs = pruned
+            }
+            if showSelectedOnly {
+                let prunedSnapshot: Set<String> = showSelectedSnapshotIDs.intersection(allVisibleIDSet)
+                if prunedSnapshot != showSelectedSnapshotIDs {
+                    showSelectedSnapshotIDs = prunedSnapshot
+                }
+                if prunedSnapshot.isEmpty || (pruned.isEmpty && !isSlideDragging) {
+                    showSelectedOnly = false
+                    showSelectedSnapshotIDs = []
+                }
+            }
+        }
+        .onDisappear {
+            cancelSharePreparation()
+            if isSelecting {
+                isSelecting = false
+                isSlideDragging = false
+                selectedPhotoIDs = []
+                showSelectedOnly = false
+                showSelectedSnapshotIDs = []
+                router?.isSelectingMoments = false
+            }
+        }
+        .sheet(item: $sharePayload, onDismiss: {
+            cleanupShareTempDirectory()
+        }) { (payload: MomentsSharePayload) in
+            MomentsShareActivityBridge(items: payload.fileURLs)
+                .ignoresSafeArea()
         }
         .sheet(isPresented: $isShowingFilter) {
             ChaptersFilterSheet(
@@ -158,7 +355,9 @@ struct MomentsPage: View {
         sectionsVersion: Int,
         totalLibraryPhotos: Int,
         displayedCount: Int,
-        hasActiveQuery: Bool
+        hasActiveQuery: Bool,
+        effectiveSelectedIDs: Set<String>,
+        allVisibleIDSet: Set<String>
     ) -> some View {
         if totalLibraryPhotos > 0 && !sections.isEmpty {
             MomentsGridView(
@@ -176,6 +375,27 @@ struct MomentsPage: View {
                 shelf: shelf,
                 router: router,
                 tabBar: tabBar,
+                isSelecting: isSelecting,
+                selectedPhotoIDs: effectiveSelectedIDs,
+                bottomSelectionInset: isSelecting ? MomentsSelectionBar.reservedHeight : 0,
+                onSelectionChange: { (updated: Set<String>) in
+                    selectedPhotoIDs = updated
+                    if updated.isEmpty && showSelectedOnly && !isSlideDragging {
+                        withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                            showSelectedOnly = false
+                            showSelectedSnapshotIDs = []
+                        }
+                    }
+                },
+                onSlideDragChange: { (dragging: Bool) in
+                    isSlideDragging = dragging
+                    if !dragging && showSelectedOnly && selectedPhotoIDs.intersection(allVisibleIDSet).isEmpty {
+                        withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                            showSelectedOnly = false
+                            showSelectedSnapshotIDs = []
+                        }
+                    }
+                },
                 onTierChange: { (next: MomentsGridZoomTier, _: MomentsGridZoomTier) in
                     zoomTier = next
                     zoomHapticTrigger += 1
@@ -323,6 +543,168 @@ struct MomentsPage: View {
         }
         return String(localized: "Filter")
     }
+
+    private func selectionHeaderTitle(count: Int) -> String {
+        if count > 0 {
+            return String(localized: "\(count) items selected")
+        }
+        return String(localized: "Select photos")
+    }
+
+    private func enterSelectionMode() {
+        isSearchPresented = false
+        withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+            isSelecting = true
+            isSlideDragging = false
+            selectedPhotoIDs = []
+            showSelectedOnly = false
+            showSelectedSnapshotIDs = []
+            router?.isSelectingMoments = true
+        }
+    }
+
+    private func exitSelectionMode() {
+        cancelSharePreparation()
+        withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+            isSelecting = false
+            isSlideDragging = false
+            selectedPhotoIDs = []
+            showSelectedOnly = false
+            showSelectedSnapshotIDs = []
+            router?.isSelectingMoments = false
+        }
+    }
+
+    private func cancelSharePreparation() {
+        activeShareToken = nil
+        shareTask?.cancel()
+        shareTask = nil
+        isPreparingShare = false
+        sharePayload = nil
+        cleanupShareTempDirectory()
+    }
+
+    private func cleanupShareTempDirectory(matching expectedDir: URL? = nil) {
+        if let expectedDir {
+            try? FileManager.default.removeItem(at: expectedDir)
+            if activeShareTempDir == expectedDir {
+                activeShareTempDir = nil
+            }
+            return
+        }
+        guard let dir = activeShareTempDir else { return }
+        activeShareTempDir = nil
+        try? FileManager.default.removeItem(at: dir)
+    }
+
+    private func applyBatchFavorite(_ value: Bool, photoIDs: [String]) {
+        guard !photoIDs.isEmpty else { return }
+        var folded: [String: [String]] = [:]
+        folded.reserveCapacity(photoIDs.count)
+        for id in photoIDs {
+            folded[id] = shelf.foldedPhotoIDs(for: id)
+        }
+        _ = actions.setFavorites(value, for: photoIDs, foldedIDsByPhoto: folded)
+    }
+
+    private func prepareShare(photoIDs: [String]) {
+        guard !photoIDs.isEmpty, !isPreparingShare else { return }
+        cleanupShareTempDirectory()
+        isPreparingShare = true
+        let token = UUID()
+        activeShareToken = token
+        let targetLongEdge: Int = MomentsShareExporter.targetLongEdge(
+            photoCount: photoIDs.count,
+            displayScale: displayScale
+        )
+        let tempDir: URL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("moments-share-\(UUID().uuidString)", isDirectory: true)
+        activeShareTempDir = tempDir
+        shareTask = Task { @MainActor in
+            defer {
+                if activeShareToken == token {
+                    isPreparingShare = false
+                    shareTask = nil
+                }
+            }
+            let fileURLs: [URL] = await MomentsShareExporter.exportFiles(
+                photoIDs: photoIDs,
+                directory: tempDir,
+                isStillActive: { isSelecting && activeShareToken == token }
+            ) { id in
+                let fallback: UIImage? = thumbnails.bestCachedImage(for: id)
+                return await thumbnails.image(for: id, longEdgePixels: targetLongEdge) ?? fallback
+            }
+            guard !Task.isCancelled, isSelecting, activeShareToken == token, !fileURLs.isEmpty else {
+                cleanupShareTempDirectory(matching: tempDir)
+                return
+            }
+            sharePayload = MomentsSharePayload(fileURLs: fileURLs, tempDirectory: tempDir)
+        }
+    }
+
+    @MainActor
+    private static func resolvedTargetFavorite(
+        isSelecting: Bool,
+        selectedIDs: Set<String>,
+        favoriteIDs: Set<String>,
+        shelf: ChapterShelf
+    ) -> Bool {
+        guard isSelecting, !selectedIDs.isEmpty, !favoriteIDs.isEmpty else {
+            return true
+        }
+        let allFavorited: Bool = selectedIDs.allSatisfy { id in
+            favoriteIDs.contains(id) || shelf.foldedPhotoIDs(for: id).contains { favoriteIDs.contains($0) }
+        }
+        return MomentsGridSelectionBatchPolicy.targetFavoriteState(
+            selectedIDs: selectedIDs,
+            favoriteIDs: allFavorited ? selectedIDs : []
+        )
+    }
+
+    private static func selectedOnlySections(
+        from sections: [MomentsGridSection],
+        selectedIDs: Set<String>
+    ) -> [MomentsGridSection] {
+        sections.compactMap { (section: MomentsGridSection) -> MomentsGridSection? in
+            let kept: [MomentsPhotoEntry] = section.photos.filter { selectedIDs.contains($0.id) }
+            guard !kept.isEmpty else { return nil }
+            return MomentsGridSection(
+                id: section.id,
+                chapterID: section.chapterID,
+                title: section.title,
+                startDate: section.startDate,
+                endDate: section.endDate,
+                isShared: section.isShared,
+                photos: kept
+            )
+        }
+    }
+
+    private static func gridVersion(
+        baseVersion: Int,
+        showSelectedOnly: Bool,
+        snapshotIDs: Set<String>
+    ) -> Int {
+        guard showSelectedOnly else { return baseVersion }
+        var hasher = Hasher()
+        hasher.combine(baseVersion)
+        hasher.combine(true)
+        hasher.combine(snapshotIDs.count)
+        for id in snapshotIDs.sorted() {
+            hasher.combine(id)
+        }
+        return hasher.finalize()
+    }
+}
+
+/// Cached section projection plus precomputed ordered IDs and set so selection
+/// updates in 4,000+ photo libraries never re-flatten or rebuild `Set` per frame.
+private struct MomentsPageSectionsSnapshot {
+    let sections: [MomentsGridSection]
+    let displayedCount: Int
+    let allVisibleIDs: [String]
+    let allVisibleIDSet: Set<String>
 }
 
 /// Exact invalidation key for `MomentsInputsCache`.

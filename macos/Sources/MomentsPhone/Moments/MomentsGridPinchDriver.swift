@@ -29,6 +29,9 @@ import UIKit
 @MainActor
 final class MomentsGridPinchRecognizer: UIPinchGestureRecognizer {
     weak var viewportView: UIView?
+    /// Invoked when the last live touch leaves the grid so transient multi-touch
+    /// handoff rollback baselines never outlive a completed gesture.
+    var onAllTouchesEnded: (() -> Void)?
     private var activeTouches: [UITouch] = []
     /// Two-finger midpoint in `view` (content) coordinates when the second
     /// finger landed while the gesture was still `.possible`.
@@ -86,6 +89,9 @@ final class MomentsGridPinchRecognizer: UIPinchGestureRecognizer {
             lastSpanChangeTimestamp = nil
             liftTimestamp = nil
         }
+        if activeTouches.isEmpty {
+            onAllTouchesEnded?()
+        }
         super.touchesEnded(touches, with: event)
     }
 
@@ -99,6 +105,9 @@ final class MomentsGridPinchRecognizer: UIPinchGestureRecognizer {
             lastSpan = nil
             lastSpanChangeTimestamp = nil
             liftTimestamp = nil
+        }
+        if activeTouches.isEmpty {
+            onAllTouchesEnded?()
         }
         super.touchesCancelled(touches, with: event)
     }
@@ -214,6 +223,9 @@ final class MomentsGridPinchDriver: NSObject, UIGestureRecognizerDelegate {
     /// A pinch (or a 9 → 5 tap) is being drawn.
     var isActive: Bool { session != nil }
 
+    /// True while two or more live touches are currently down on the grid.
+    var hasMultipleLiveTouches: Bool { recognizer?.twoFingerViewportMidpoint != nil }
+
     /// Taps open photos only when no pinch is on, nor ended a moment ago
     /// (lifting the second finger never opens a photo).
     var acceptsTaps: Bool {
@@ -231,6 +243,9 @@ final class MomentsGridPinchDriver: NSObject, UIGestureRecognizerDelegate {
         pinch.delaysTouchesBegan = false
         pinch.delaysTouchesEnded = false
         pinch.delegate = self
+        pinch.onAllTouchesEnded = { [weak self] in
+            self?.controller?.clearGestureRollbackBaselines()
+        }
         collectionView.addGestureRecognizer(pinch)
         recognizer = pinch
     }
@@ -308,6 +323,8 @@ final class MomentsGridPinchDriver: NSObject, UIGestureRecognizerDelegate {
         // A pinch still settling ends at once, where it was going.
         finish()
         guard let controller else { return }
+        controller.selectionDriver?.cancelActiveDragAndRevertSelection()
+        controller.cancelSystemMultiSelectAndRevertIfNeeded()
         let collectionView: UICollectionView = controller.collectionView
         // Stop a scroll the fingers had started, and its momentum, and keep
         // the fingers from scrolling until they lift: the grid is placed
@@ -525,13 +542,15 @@ final class MomentsGridPinchDriver: NSObject, UIGestureRecognizerDelegate {
     }
 
     /// Only a scroll view's own scrolling pan (the pinch stops it when it
-    /// begins) and the sideways-swipe guard may run with the pinch; the
+    /// begins), the sideways-swipe guard and grid slide-selection (which the
+    /// pinch cancels and reverts when it begins) may run with the pinch; the
     /// long-press menu, a tap, the tab swipe and the back swipe may not.
     static func mayRecognizeSimultaneously(with other: UIGestureRecognizer) -> Bool {
         if let scrollView = other.view as? UIScrollView, other === scrollView.panGestureRecognizer {
             return true
         }
         return other.delegate is PhoneSidewaysSwipeGuard
+            || other.delegate is MomentsGridSelectionDriver
     }
 }
 
@@ -711,7 +730,11 @@ final class MomentsGridDrawing: UIView {
                 } else {
                     header = spareHeaders.popLast() ?? makeHeader()
                     let text = controller.headerTitle(section: section)
-                    header.configure(title: text.title, subtitle: text.subtitle, showsDisclosure: text.opensChapter)
+                    header.configure(
+                        title: text.title,
+                        subtitle: text.subtitle,
+                        showsDisclosure: text.opensChapter && !controller.isSelecting
+                    )
                     header.isHidden = false
                     headers[section] = header
                 }
@@ -730,7 +753,9 @@ final class MomentsGridDrawing: UIView {
                     thumbnails: inputs.thumbnails,
                     actions: inputs.actions,
                     displayScale: controller.displayScale,
-                    reduceMotion: inputs.reduceMotion
+                    reduceMotion: inputs.reduceMotion,
+                    isSelecting: controller.isSelecting,
+                    isSelected: controller.selectedPhotoIDs.contains(photo.id)
                 )
                 tiles[indexPath] = tile
             }

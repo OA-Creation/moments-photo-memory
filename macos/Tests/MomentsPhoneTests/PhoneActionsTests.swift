@@ -222,6 +222,171 @@ final class PhoneActionsTests: XCTestCase {
         XCTAssertNil(session.actions.toggleFavorite(for: "no-such-photo"))
     }
 
+    func testBatchSetFavoritesSavesInOnePassAndClearsFoldedCopies() async throws {
+        var saveEvents: [(saved: Set<SyncRecordKey>, deleted: Set<SyncRecordKey>)] = []
+        let session: PhoneSession = try PhoneSession.openInMemory(
+            scenario: .threeChapters,
+            onLocalSave: { saved, deleted in
+                saveEvents.append((saved, deleted))
+            }
+        )
+        let ids: [String] = ["D0028", "D0029", "D0030"]
+        let beforeRev: Int = session.actions.favoritesRevision
+
+        XCTAssertTrue(session.actions.setFavorites(true, for: ids))
+        XCTAssertEqual(session.actions.favoritesRevision, beforeRev + 1, "batch favorite bumps revision once")
+        XCTAssertEqual(saveEvents.count, 1, "batch favorite notifies sync once")
+        XCTAssertEqual(
+            saveEvents[0].saved,
+            Set(ids.map { SyncRecordKey(.favorite, Favorite.recordID(mediaID: $0, accountID: MomentsAccount.localID)) })
+        )
+        XCTAssertTrue(saveEvents[0].deleted.isEmpty)
+        for id in ids {
+            XCTAssertTrue(session.actions.isFavorite(photoID: id))
+        }
+
+        // Re-applying the same state is a no-op with zero extra saves.
+        XCTAssertTrue(session.actions.setFavorites(true, for: ids))
+        XCTAssertEqual(session.actions.favoritesRevision, beforeRev + 1)
+        XCTAssertEqual(saveEvents.count, 1)
+
+        // Clearing with folded copies clears every listed counterpart in one pass.
+        XCTAssertTrue(session.actions.setFavorites(
+            false,
+            for: ["D0028"],
+            foldedIDsByPhoto: ["D0028": ["D0028", "D0029"]]
+        ))
+        XCTAssertEqual(session.actions.favoritesRevision, beforeRev + 2)
+        XCTAssertEqual(saveEvents.count, 2)
+        XCTAssertFalse(session.actions.isFavorite(photoID: "D0028"))
+        XCTAssertFalse(session.actions.isFavorite(photoID: "D0029"))
+        XCTAssertTrue(session.actions.isFavorite(photoID: "D0030"))
+    }
+
+    func testBatchSetFavoritesMatchesSingleEdgeCasesAndFlushesSyncOnRetry() async throws {
+        var saveEvents: [(saved: Set<SyncRecordKey>, deleted: Set<SyncRecordKey>)] = []
+        let session: PhoneSession = try PhoneSession.openInMemory(
+            scenario: .threeChapters,
+            onLocalSave: { saved, deleted in
+                saveEvents.append((saved, deleted))
+            }
+        )
+        defer {
+            SaveProblems.guard.injectFailure = nil
+            SaveProblems.guard.retryFailed()
+            SaveProblems.shared.refresh()
+        }
+
+        // 1. All-missing IDs return false, matching single setFavorite.
+        XCTAssertFalse(session.actions.setFavorite(true, for: "no-such-photo"))
+        XCTAssertFalse(session.actions.setFavorites(true, for: ["no-such-photo"]))
+        XCTAssertTrue(saveEvents.isEmpty)
+
+        // 2. Empty folded array falls back to the primary photo ID when unfavoriting.
+        XCTAssertTrue(session.actions.setFavorites(true, for: ["D0028"]))
+        XCTAssertTrue(session.actions.isFavorite(photoID: "D0028"))
+        XCTAssertTrue(session.actions.setFavorites(false, for: ["D0028"], foldedIDsByPhoto: ["D0028": []]))
+        XCTAssertFalse(session.actions.isFavorite(photoID: "D0028"))
+
+        // 3. When a folded counterpart is already favorited, batch favorite skips duplicate primary write.
+        XCTAssertTrue(session.actions.setFavorites(true, for: ["D0029"]))
+        let eventsBeforeFolded: Int = saveEvents.count
+        XCTAssertTrue(session.actions.setFavorites(
+            true,
+            for: ["D0028"],
+            foldedIDsByPhoto: ["D0028": ["D0028", "D0029"]]
+        ))
+        XCTAssertEqual(saveEvents.count, eventsBeforeFolded, "already-favorited folded counterpart avoids duplicate primary record")
+        XCTAssertFalse(session.actions.isFavorite(photoID: "D0028"))
+        XCTAssertTrue(session.actions.isFavorite(photoID: "D0029"))
+
+        // 4. Failed save followed by SaveProblems retry flushes deferred onLocalSave and bumps revision.
+        let injectedError = NSError(domain: NSCocoaErrorDomain, code: 134030)
+        let revBeforeFail: Int = session.actions.favoritesRevision
+        let eventsBeforeFail: Int = saveEvents.count
+        SaveProblems.guard.injectFailure = { _ in injectedError }
+        XCTAssertFalse(session.actions.setFavorites(true, for: ["D0030"]))
+        XCTAssertEqual(session.actions.favoritesRevision, revBeforeFail)
+        XCTAssertEqual(saveEvents.count, eventsBeforeFail)
+
+        SaveProblems.guard.injectFailure = nil
+        XCTAssertTrue(SaveProblems.guard.retryFailed())
+        XCTAssertEqual(session.actions.favoritesRevision, revBeforeFail + 1)
+        XCTAssertEqual(saveEvents.count, eventsBeforeFail + 1)
+        XCTAssertEqual(
+            saveEvents.last?.saved,
+            [SyncRecordKey(.favorite, Favorite.recordID(mediaID: "D0030", accountID: MomentsAccount.localID))]
+        )
+        XCTAssertTrue(session.actions.isFavorite(photoID: "D0030"))
+    }
+
+    /// R2-M2 regression: after a failed favorite save on `mainContext`, saving
+    /// an unrelated background `ModelContext` on the same container must NOT
+    /// drain `pendingRetryFavoriteKeys` or emit `onLocalSave` before `mainContext`
+    /// actually persists; once `retryFailed()` writes to SQLite, `onLocalSave`
+    /// fires exactly once (and a redundant retry does not duplicate it).
+    func testBackgroundContextSaveDoesNotPrematurelyDrainPendingRetryFavorites() async throws {
+        var saveEvents: [(saved: Set<SyncRecordKey>, deleted: Set<SyncRecordKey>)] = []
+        let session: PhoneSession = try PhoneSession.openInMemory(
+            scenario: .threeChapters,
+            onLocalSave: { saved, deleted in
+                saveEvents.append((saved, deleted))
+            }
+        )
+        defer {
+            SaveProblems.guard.injectFailure = nil
+            SaveProblems.guard.retryFailed()
+            SaveProblems.shared.refresh()
+        }
+
+        let injectedError = NSError(domain: NSCocoaErrorDomain, code: 134030)
+        let revBefore: Int = session.actions.favoritesRevision
+        SaveProblems.guard.injectFailure = { _ in injectedError }
+        XCTAssertFalse(session.actions.setFavorites(true, for: ["D0030"]))
+        XCTAssertTrue(session.container.mainContext.hasChanges)
+        XCTAssertEqual(saveEvents.count, 0)
+        XCTAssertEqual(session.actions.favoritesRevision, revBefore)
+
+        // Clear failure injection and save an unrelated background context on the same container.
+        SaveProblems.guard.injectFailure = nil
+        let bgContext = ModelContext(session.container)
+        bgContext.insert(LocalDecision(key: "r2m2.bg.probe", value: Data([1])))
+        try bgContext.save()
+
+        // Main context still has unsaved Favorite changes; sync must NOT have fired yet.
+        XCTAssertTrue(session.container.mainContext.hasChanges)
+        let readerBeforeRetry = ModelContext(session.container)
+        let persistedBefore: Favorite? = try Favorite.lookup(
+            mediaID: "D0030",
+            accountID: MomentsAccount.localID,
+            in: readerBeforeRetry
+        )
+        XCTAssertNil(persistedBefore, "failed favorite must still be unpersisted in SQLite after unrelated bg save")
+        XCTAssertEqual(saveEvents.count, 0, "background ModelContext save must not prematurely emit onLocalSave")
+        XCTAssertEqual(session.actions.favoritesRevision, revBefore)
+
+        // Now retry persists mainContext to SQLite and flushes onLocalSave exactly once.
+        XCTAssertTrue(SaveProblems.guard.retryFailed())
+        XCTAssertFalse(session.container.mainContext.hasChanges)
+        let readerAfterRetry = ModelContext(session.container)
+        let persistedAfter: Favorite? = try Favorite.lookup(
+            mediaID: "D0030",
+            accountID: MomentsAccount.localID,
+            in: readerAfterRetry
+        )
+        XCTAssertEqual(persistedAfter?.isFavorite, true)
+        XCTAssertEqual(saveEvents.count, 1, "retry persist must emit onLocalSave once")
+        XCTAssertEqual(
+            saveEvents[0].saved,
+            [SyncRecordKey(.favorite, Favorite.recordID(mediaID: "D0030", accountID: MomentsAccount.localID))]
+        )
+        XCTAssertEqual(session.actions.favoritesRevision, revBefore + 1)
+
+        // Second retry is a no-op with zero duplicate sync notifications.
+        XCTAssertTrue(SaveProblems.guard.retryFailed())
+        XCTAssertEqual(saveEvents.count, 1)
+    }
+
     // MARK: Helpers
 
     private func ownMemory(for photoID: String, in session: PhoneSession) throws -> Memory? {

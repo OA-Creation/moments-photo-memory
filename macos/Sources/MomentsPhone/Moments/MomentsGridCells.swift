@@ -21,12 +21,17 @@ import UIKit
 final class MomentsPhotoTileView: UIView {
     private let surface = UIView()
     private let imageView = UIImageView()
+    private let selectionWash = UIView()
     private let heart = UIImageView()
     private let writerDot = MomentsWriterDotView()
     private let mediaBadge = MomentsMediaBadgeView()
+    private let selectionBadge = MomentsSelectionBadgeView()
 
     private(set) var photoID: String?
     private(set) var tier: MomentsGridZoomTier = .defaultTier
+    private(set) var isSelecting = false
+    private(set) var isTileSelected = false
+    private var hasMediaBadge = false
     private var slot = ThumbnailSlot<UIImage>()
     /// The edition the slot's picture was loaded at.
     private var slotEdition: Int?
@@ -47,6 +52,8 @@ final class MomentsPhotoTileView: UIView {
         imageView.contentMode = .scaleAspectFill
         imageView.clipsToBounds = true
         surface.addSubview(imageView)
+        selectionWash.isHidden = true
+        surface.addSubview(selectionWash)
 
         heart.image = UIImage(systemName: "heart.fill")
         heart.preferredSymbolConfiguration = UIImage.SymbolConfiguration(textStyle: .caption2)
@@ -54,9 +61,13 @@ final class MomentsPhotoTileView: UIView {
         addSubview(heart)
         addSubview(writerDot)
         addSubview(mediaBadge)
+        selectionBadge.isHidden = true
+        addSubview(selectionBadge)
         Self.dropShadow(on: heart, opacity: 0.45, radius: 2)
+        updateSelectionWashColor()
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (tile: MomentsPhotoTileView, _: UITraitCollection) in
             Self.dropShadow(on: tile.heart, opacity: 0.45, radius: 2)
+            tile.updateSelectionWashColor()
         }
     }
 
@@ -87,7 +98,9 @@ final class MomentsPhotoTileView: UIView {
         thumbnails: PhoneThumbnails,
         actions: PhoneActions?,
         displayScale: CGFloat,
-        reduceMotion: Bool
+        reduceMotion: Bool,
+        isSelecting: Bool = false,
+        isSelected: Bool = false
     ) {
         let isNewPhoto: Bool = photo.id != photoID
         if isNewPhoto {
@@ -111,12 +124,35 @@ final class MomentsPhotoTileView: UIView {
         }
         if tier.showsMediaBadge {
             let duration: Double? = tier.showsMediaDurationText ? actions?.mediaDuration(for: photo.id) : nil
-            mediaBadge.show(isVideo: photo.isVideo, duration: duration, isLivePhoto: actions?.isLivePhoto(for: photo.id) ?? false)
+            let isLive: Bool = actions?.isLivePhoto(for: photo.id) ?? false
+            hasMediaBadge = photo.isVideo || isLive
+            mediaBadge.show(isVideo: photo.isVideo, duration: duration, isLivePhoto: isLive)
         } else {
+            hasMediaBadge = false
             mediaBadge.show(isVideo: false, duration: nil, isLivePhoto: false)
         }
+        setSelectionState(isSelecting: isSelecting, isSelected: isSelected)
         refreshPicture()
         setNeedsLayout()
+    }
+
+    /// Updates only the selection wash and bottom-trailing checkmark without
+    /// touching thumbnail loading, keeping 120Hz drag-selection flicker-free.
+    func setSelectionState(isSelecting: Bool, isSelected: Bool) {
+        self.isSelecting = isSelecting
+        self.isTileSelected = isSelected
+        let showSelected: Bool = isSelecting && isSelected
+        selectionWash.isHidden = !showSelected
+        selectionBadge.isHidden = !showSelected
+        // Hide the bottom-trailing media badge when the selection checkmark
+        // occupies that corner, matching Apple Photos.
+        mediaBadge.isHidden = !hasMediaBadge || showSelected
+    }
+
+    private func updateSelectionWashColor() {
+        let isDark: Bool = traitCollection.userInterfaceStyle == .dark
+        let alpha: CGFloat = isDark ? 0.18 : 0.26
+        selectionWash.backgroundColor = UIColor(Paper.printPaper).resolvedColor(with: traitCollection).withAlphaComponent(alpha)
     }
 
     static func tileCornerRadius(for tier: MomentsGridZoomTier) -> CGFloat {
@@ -268,6 +304,7 @@ final class MomentsPhotoTileView: UIView {
         super.layoutSubviews()
         surface.frame = bounds
         imageView.frame = surface.bounds
+        selectionWash.frame = surface.bounds
         let inset: CGFloat = tier == .fiveColumns ? 4 : 6
         heart.sizeToFit()
         heart.frame.origin = CGPoint(x: bounds.width - inset - heart.bounds.width, y: inset)
@@ -285,17 +322,85 @@ final class MomentsPhotoTileView: UIView {
             width: badge.width,
             height: badge.height
         )
+
+        let checkSide: CGFloat = MomentsSelectionBadgeView.side(for: tier)
+        let checkInset: CGFloat = MomentsSelectionBadgeView.inset(for: tier)
+        selectionBadge.frame = CGRect(
+            x: bounds.width - checkInset - checkSide,
+            y: bounds.height - checkInset - checkSide,
+            width: checkSide,
+            height: checkSide
+        )
+    }
+}
+
+/// Bottom-trailing selection checkmark badge shown on selected tiles in
+/// selection mode (aligns 1:1 with Apple Photos' white-ringed filled circle,
+/// tinted with `Paper.accent`).
+@MainActor
+final class MomentsSelectionBadgeView: UIView {
+    private let ring = CAShapeLayer()
+    private let fill = CAShapeLayer()
+    private let checkmark = UIImageView()
+
+    static func side(for tier: MomentsGridZoomTier) -> CGFloat {
+        switch tier {
+        case .oneColumn, .threeColumns: 22
+        case .fiveColumns: 18
+        case .nineColumns: 14
+        }
     }
 
-    // MARK: Pressing
-
-    /// Shrinks a little while a finger rests on the photo (`Motion.press`).
-    func setPressed(_ pressed: Bool) {
-        let scale: CGFloat = pressed && !reduceMotion ? 0.965 : 1
-        guard let tempo = MotionStep.press.tempo(on: .phone) else { return }
-        UIView.animate(springDuration: tempo.duration, bounce: tempo.bounce, options: [.allowUserInteraction, .beginFromCurrentState]) {
-            self.transform = CGAffineTransform(scaleX: scale, y: scale)
+    static func inset(for tier: MomentsGridZoomTier) -> CGFloat {
+        switch tier {
+        case .oneColumn, .threeColumns: 6
+        case .fiveColumns: 4
+        case .nineColumns: 2
         }
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        layer.addSublayer(ring)
+        layer.addSublayer(fill)
+
+        checkmark.image = UIImage(systemName: "checkmark")
+        checkmark.preferredSymbolConfiguration = UIImage.SymbolConfiguration(textStyle: .caption2)
+            .applying(UIImage.SymbolConfiguration(weight: .bold))
+        checkmark.tintColor = .white
+        checkmark.contentMode = .scaleAspectFit
+        addSubview(checkmark)
+
+        MomentsPhotoTileView.dropShadow(on: self, opacity: 0.32, radius: 2)
+        updateColors()
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (badge: MomentsSelectionBadgeView, _: UITraitCollection) in
+            badge.updateColors()
+            MomentsPhotoTileView.dropShadow(on: badge, opacity: 0.32, radius: 2)
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let box: CGRect = bounds
+        ring.path = UIBezierPath(ovalIn: box).cgPath
+        let stroke: CGFloat = box.width <= 15 ? 1.2 : 1.6
+        fill.path = UIBezierPath(ovalIn: box.insetBy(dx: stroke, dy: stroke)).cgPath
+        let iconInset: CGFloat = box.width * 0.24
+        checkmark.frame = box.insetBy(dx: iconInset, dy: iconInset)
+        updateColors()
+    }
+
+    private func updateColors() {
+        ring.fillColor = UIColor.white.withAlphaComponent(0.96).cgColor
+        // Day terracotta in both appearances (`PhoneGlass.accentFill`), matching
+        // `PhoneGlass.prominent` so the white checkmark keeps > 5:1 contrast at night.
+        fill.fillColor = UIColor(PhoneGlass.accentFill).cgColor
     }
 }
 
@@ -488,17 +593,16 @@ final class MomentsPhotoCell: UICollectionViewCell {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let transform: CGAffineTransform = tile.transform
-        tile.transform = .identity
         tile.frame = contentView.bounds
-        tile.transform = transform
     }
 
-    override var isHighlighted: Bool {
-        didSet {
-            guard isHighlighted != oldValue else { return }
-            tile.setPressed(isHighlighted)
+    func applySelectionAccessibility(isSelecting: Bool, isSelected: Bool) {
+        if isSelecting {
+            accessibilityTraits = isSelected ? [.button, .selected] : .button
+        } else {
+            accessibilityTraits = .button
         }
+        accessibilityValue = nil
     }
 }
 

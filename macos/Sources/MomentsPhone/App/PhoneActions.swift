@@ -231,6 +231,13 @@ final class PhoneActions {
     @ObservationIgnored private var contextSaveGeneration = 0
     @ObservationIgnored private var mediaSaveGeneration = 0
     @ObservationIgnored private var nonMediaLocalSaveDepth = 0
+    /// Tracks re-entrant `saveNonMediaLocally()` depth while saving favorites so
+    /// our own `ModelContext.didSave` notification does not double-flush while
+    /// unrelated saves on `self.context` still flush previously failed favorites.
+    @ObservationIgnored private var favoriteSaveDepth = 0
+    /// Favorite sync keys whose initial `saveNonMediaLocally()` failed and were
+    /// left pending in `context` for `SaveProblems.retryFailed()` to persist.
+    @ObservationIgnored private var pendingRetryFavoriteKeys: Set<SyncRecordKey> = []
     @ObservationIgnored private nonisolated(unsafe) var contextSaveObserver: NSObjectProtocol?
 
     // Revision-keyed in-memory read caches preventing synchronous SwiftData
@@ -335,16 +342,19 @@ final class PhoneActions {
             self.commentDrafts = persisted.filter { !$0.value.isEmpty }
         }
         let targetContainerID = ObjectIdentifier(context.container)
+        let targetContextID = ObjectIdentifier(context)
         let mediaEntityName = String(describing: MediaItem.self)
         contextSaveObserver = NotificationCenter.default.addObserver(
             forName: ModelContext.didSave,
             object: nil,
             queue: nil
         ) { [weak self] notification in
-            if let savedContext = notification.object as? ModelContext,
+            let savedContext = notification.object as? ModelContext
+            if let savedContext,
                ObjectIdentifier(savedContext.container) != targetContainerID {
                 return
             }
+            let isOwnContext: Bool = savedContext.map { ObjectIdentifier($0) == targetContextID } ?? false
             let changes = LibraryStore.changes(in: notification.userInfo)
             let touchesMedia: Bool = !changes.isKnown || changes.touchedEntities.contains(mediaEntityName)
             let hasInsertedOrDeletedMedia: Bool = !changes.isKnown
@@ -361,6 +371,9 @@ final class PhoneActions {
                     } else if touchesMedia {
                         self.mediaSaveGeneration &+= 1
                     }
+                    if isOwnContext && self.favoriteSaveDepth == 0 {
+                        self.flushPendingRetryFavoritesIfNeeded()
+                    }
                 }
             } else {
                 Task { @MainActor [weak self] in
@@ -368,6 +381,9 @@ final class PhoneActions {
                     self.contextSaveGeneration &+= 1
                     if touchesMedia {
                         self.mediaSaveGeneration &+= 1
+                    }
+                    if isOwnContext && self.favoriteSaveDepth == 0 {
+                        self.flushPendingRetryFavoritesIfNeeded()
                     }
                 }
             }
@@ -1082,9 +1098,16 @@ final class PhoneActions {
         guard let item = liveItem(id: photoID) else { return false }
         if item.isFavorite == value { return true }
         item.setFavorite(value, accountID: MomentsAccount.localID, context: context)
-        guard saveNonMediaLocally() else { return false }
         let favoriteID: String = Favorite.recordID(mediaID: item.id, accountID: MomentsAccount.localID)
-        onLocalSave([SyncRecordKey(.favorite, favoriteID)], [])
+        let key = SyncRecordKey(.favorite, favoriteID)
+        guard saveFavoritesLocally() else {
+            pendingRetryFavoriteKeys.insert(key)
+            return false
+        }
+        var keys = pendingRetryFavoriteKeys
+        pendingRetryFavoriteKeys.removeAll()
+        keys.insert(key)
+        onLocalSave(keys, [])
         favoritesRevision &+= 1
         return true
     }
@@ -1122,6 +1145,91 @@ final class PhoneActions {
             didSave = true
         }
         return didSave
+    }
+
+    /// Sets the favorite state for a batch of photos in one SwiftData save and
+    /// one push-only sync notification. Clearing (`value == false`) clears
+    /// every folded counterpart copy as well, matching `toggleFavorite(for:foldedIDs:)`.
+    /// Returns `false` when no live item matched any requested ID or saving failed.
+    @discardableResult
+    func setFavorites(
+        _ value: Bool,
+        for photoIDs: [String],
+        foldedIDsByPhoto: [String: [String]] = [:]
+    ) -> Bool {
+        guard !photoIDs.isEmpty else { return true }
+        let accountID: String = MomentsAccount.localID
+        var savedKeys = Set<SyncRecordKey>()
+        var seen = Set<String>()
+        var matchedAnyLiveItem = false
+
+        for photoID in photoIDs {
+            let folded: [String] = {
+                if let list = foldedIDsByPhoto[photoID], !list.isEmpty {
+                    return list
+                }
+                return [photoID]
+            }()
+            if value {
+                // Skip writing a duplicate Favorite on the primary photo when
+                // a folded counterpart copy is already favorited.
+                var alreadyFavoritedViaCopy = false
+                for copyID in folded {
+                    guard let copy = liveItem(id: copyID) else { continue }
+                    matchedAnyLiveItem = true
+                    if copy.isFavorite {
+                        alreadyFavoritedViaCopy = true
+                        break
+                    }
+                }
+                if alreadyFavoritedViaCopy { continue }
+                guard seen.insert(photoID).inserted, let item = liveItem(id: photoID) else { continue }
+                matchedAnyLiveItem = true
+                if item.isFavorite != true {
+                    item.setFavorite(true, accountID: accountID, context: context)
+                    let favoriteID: String = Favorite.recordID(mediaID: item.id, accountID: accountID)
+                    savedKeys.insert(SyncRecordKey(.favorite, favoriteID))
+                }
+            } else {
+                for targetID in folded where seen.insert(targetID).inserted {
+                    guard let item = liveItem(id: targetID) else { continue }
+                    matchedAnyLiveItem = true
+                    guard item.isFavorite != false else { continue }
+                    item.setFavorite(false, accountID: accountID, context: context)
+                    let favoriteID: String = Favorite.recordID(mediaID: item.id, accountID: accountID)
+                    savedKeys.insert(SyncRecordKey(.favorite, favoriteID))
+                }
+            }
+        }
+        guard matchedAnyLiveItem else { return false }
+        guard !savedKeys.isEmpty else { return true }
+        guard saveFavoritesLocally() else {
+            pendingRetryFavoriteKeys.formUnion(savedKeys)
+            return false
+        }
+        var keys = pendingRetryFavoriteKeys
+        pendingRetryFavoriteKeys.removeAll()
+        keys.formUnion(savedKeys)
+        onLocalSave(keys, [])
+        favoritesRevision &+= 1
+        return true
+    }
+
+    private func saveFavoritesLocally() -> Bool {
+        favoriteSaveDepth += 1
+        defer { favoriteSaveDepth -= 1 }
+        return saveNonMediaLocally()
+    }
+
+    private func flushPendingRetryFavoritesIfNeeded() {
+        // Only flush once `self.context` has no remaining unsaved changes, so a
+        // background context save or stale async `didSave` never drains keys
+        // whose `Favorite` rows are still unpersisted in `self.context`.
+        guard !pendingRetryFavoriteKeys.isEmpty, !context.hasChanges else { return }
+        let keys = pendingRetryFavoriteKeys
+        pendingRetryFavoriteKeys.removeAll()
+        onLocalSave(keys, [])
+        favoritesRevision &+= 1
     }
 
     // MARK: Media playback & grid badges (A-12)
