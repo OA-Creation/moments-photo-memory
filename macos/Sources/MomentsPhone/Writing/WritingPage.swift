@@ -74,6 +74,7 @@ struct WritingPage: View {
     @State private var isChromeHidden = false
     @State private var isPhotoZoomed = false
     @State private var zoomResetToken = 0
+    @State private var liveGestureProviders = WritingLiveGestureProviders()
     @State private var playbackInfo: PhoneMediaPlaybackInfo?
     @State private var playbackMode: PhoneMediaPlaybackMode = .stillPhoto
     @State private var videoController = PhoneVideoPlaybackController()
@@ -112,6 +113,28 @@ struct WritingPage: View {
 
     private var isZoomed: Bool {
         isPhotoZoomed
+    }
+
+    private var isPhotoCurrentlyZoomed: Bool {
+        isZoomed || (liveGestureProviders.isZoomed?() ?? false) || (zoomSession?.isZoomedProvider?() ?? false)
+    }
+
+    private var isPhotoCurrentlyPinching: Bool {
+        (liveGestureProviders.isPinching?() ?? false) || (zoomSession?.isPinchingProvider?() ?? false)
+    }
+
+    private var hasMultipleActiveTouches: Bool {
+        zoomSession?.hasMultipleTouchesProvider?() ?? false
+    }
+
+    private var hasPresentedModalSheet: Bool {
+        presentingVersions != nil
+            || isShowingExpandedEditor
+            || (zoomSession?.hasPresentedViewControllerProvider?() ?? false)
+    }
+
+    private var isAnyWritingInputFocused: Bool {
+        isEditorFocused || focusedCommentTarget != nil
     }
 
     private var isImmersiveFullscreen: Bool {
@@ -534,9 +557,11 @@ struct WritingPage: View {
                     handleBackdropSingleTap()
                 },
                 onPinchStateProviderReady: { provider in
+                    liveGestureProviders.isPinching = provider
                     zoomSession?.isPinchingProvider = provider
                 },
                 onZoomStateProviderReady: { provider in
+                    liveGestureProviders.isZoomed = provider
                     zoomSession?.isZoomedProvider = provider
                 }
             )
@@ -1637,23 +1662,43 @@ struct WritingPage: View {
         }
     }
 
-    /// The pull-down that closes a fitted photo. It begins only for a
-    /// downward drag away from the leading edge, so a sideways drag reaches
-    /// the pager and the back swipe instead (`PhotoDismissPanGesture`).
+    /// The pull-down that closes a fitted photo on Reduce Motion and
+    /// `NavigationStack` routes. Shares `PhotoZoomDismissPolicy`'s single-finger,
+    /// non-pinching, non-zoomed, non-typing, non-sheet guards while yielding
+    /// sideways drags to the pager and leading-edge swipes to back navigation.
     private func verticalDismissGesture(containerSize: CGSize) -> PhotoDismissPanGesture {
         PhotoDismissPanGesture(
-            canBegin: { (start: CGPoint, translation: CGSize) -> Bool in
-                guard !isZoomed else { return false }
-                let leadingDistance: CGFloat = layoutDirection == .rightToLeft
-                    ? max(0, containerSize.width - start.x)
-                    : start.x
-                return PhoneInteractivePopPolicy.lockPhotoDismissDrag(
-                    leadingEdgeDistance: leadingDistance,
-                    translation: translation
-                ) == .verticalDismiss
+            canBegin: { (start: CGPoint, translation: CGSize, touchCount: Int, hasActiveTextInput: Bool) -> Bool in
+                PhotoZoomDismissPolicy.shouldBeginFallbackPan(
+                    touchCount: touchCount,
+                    hasMultipleTouches: hasMultipleActiveTouches,
+                    isZoomed: isPhotoCurrentlyZoomed,
+                    isPinching: isPhotoCurrentlyPinching,
+                    isEditorFocused: isAnyWritingInputFocused || hasActiveTextInput,
+                    hasPresentedSheet: hasPresentedModalSheet,
+                    startX: Double(start.x),
+                    viewportWidth: Double(containerSize.width),
+                    translationX: Double(translation.width),
+                    translationY: Double(translation.height),
+                    isRightToLeft: layoutDirection == .rightToLeft,
+                    leadingEdgeBand: Double(PhoneInteractivePopPolicy.leadingEdgeBand)
+                )
+            },
+            shouldCancel: {
+                hasMultipleActiveTouches
+                    || isPhotoCurrentlyPinching
+                    || isPhotoCurrentlyZoomed
+                    || isAnyWritingInputFocused
+                    || hasPresentedModalSheet
             },
             onChanged: { (translation: CGSize) in
-                guard !isZoomed else { return }
+                guard !isPhotoCurrentlyZoomed,
+                      !isPhotoCurrentlyPinching,
+                      !hasMultipleActiveTouches,
+                      !isAnyWritingInputFocused,
+                      !hasPresentedModalSheet else {
+                    return
+                }
                 if !isDraggingVertically {
                     isDraggingVertically = true
                 }
@@ -1665,7 +1710,19 @@ struct WritingPage: View {
                 let wasDragging: Bool = isDraggingVertically
                 isDraggingVertically = false
                 crossedCloseThreshold = false
-                guard !isZoomed, wasDragging || dragTranslationY != 0 else { return }
+                let blocked: Bool = isPhotoCurrentlyZoomed
+                    || isPhotoCurrentlyPinching
+                    || hasMultipleActiveTouches
+                    || isAnyWritingInputFocused
+                    || hasPresentedModalSheet
+                guard !blocked, wasDragging || dragTranslationY != 0 else {
+                    if dragTranslationY != 0 {
+                        withAnimation(Motion.animation(Motion.toss, reduceMotion: reduceMotion)) {
+                            dragTranslationY = 0
+                        }
+                    }
+                    return
+                }
 
                 let down = Double(PhotoDismissDrag.clampedTranslationY(Double(translation.height)))
                 if !cancelled, wasDragging,
@@ -1862,6 +1919,16 @@ enum WritingPagingScope: Equatable, Sendable {
         }
         return hasChapterInPath ? .chapter : .momentsGrid
     }
+}
+
+/// Holds synchronous UIKit gesture-state closures from `PhonePhotoPagerView`
+/// without triggering SwiftUI body recomputation, so `PhotoDismissPanGesture`
+/// checks the live pinch/zoom state on both Reduce Motion and `NavigationStack`
+/// routes.
+@MainActor
+private final class WritingLiveGestureProviders {
+    var isPinching: (() -> Bool)?
+    var isZoomed: (() -> Bool)?
 }
 
 /// Memoizes `MomentsGridProjection.allGridPhotoIDs(from:)` and its lookup set

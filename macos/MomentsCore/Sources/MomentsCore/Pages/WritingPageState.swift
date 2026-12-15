@@ -387,6 +387,56 @@ public enum PhotoZoomDismissPolicy {
         // Upward drag never dismisses the photo.
         return false
     }
+
+    /// Pure gesture gating rule for `PhotoDismissPanGesture` (used under Reduce
+    /// Motion from Moments and on `NavigationStack` routes): shares the exact
+    /// single-finger, non-pinching, non-zoomed, non-typing, non-sheet guards of
+    /// `shouldBegin(...)`, while allowing only downward (including diagonal
+    /// downward) drags so leading-edge back swipes and horizontal paging stay
+    /// untouched.
+    public static func shouldBeginFallbackPan(
+        touchCount: Int,
+        hasMultipleTouches: Bool,
+        isZoomed: Bool,
+        isPinching: Bool,
+        isEditorFocused: Bool,
+        hasPresentedSheet: Bool,
+        startX: Double,
+        viewportWidth: Double,
+        translationX: Double,
+        translationY: Double,
+        isRightToLeft: Bool,
+        leadingEdgeBand: Double = 36
+    ) -> Bool {
+        guard touchCount == 1,
+              !hasMultipleTouches,
+              startX.isFinite,
+              viewportWidth.isFinite,
+              translationX.isFinite,
+              translationY.isFinite else {
+            return false
+        }
+        let leadingDistance: Double = isRightToLeft
+            ? max(0, viewportWidth - startX)
+            : max(0, startX)
+        if leadingDistance < leadingEdgeBand && abs(translationX) >= abs(translationY) {
+            return false
+        }
+        return shouldBegin(
+            willBegin: true,
+            isZoomed: isZoomed,
+            isPinching: isPinching,
+            isEditorFocused: isEditorFocused,
+            hasPresentedSheet: hasPresentedSheet,
+            locationX: startX,
+            viewportWidth: viewportWidth,
+            velocityX: translationX,
+            velocityY: translationY,
+            isRightToLeft: isRightToLeft,
+            hasMultiplePages: true,
+            leadingEdgeBand: leadingEdgeBand
+        )
+    }
 }
 
 /// Pure presentation metrics for the unified 120Hz iPhone `WritingPage`

@@ -446,4 +446,89 @@ final class WritingPageStateTests: XCTestCase {
         XCTAssertEqual(normalSettle.nextLastFinishedCount, 2)
         XCTAssertTrue(normalSettle.shouldPlayPaperPlaneAndHaptic)
     }
+
+    func testFallbackPanPolicyBlocksMultiTouchPinchZoomKeyboardSheetAndAllowsDownwardPull() {
+        // Multi-touch, zero-touch, active touch-counter multi-touch, pinching, zoomed,
+        // keyboard focus, and modal sheets all block fallback pull-down dismissal.
+        XCTAssertFalse(PhotoZoomDismissPolicy.shouldBeginFallbackPan(
+            touchCount: 0, hasMultipleTouches: false, isZoomed: false, isPinching: false,
+            isEditorFocused: false, hasPresentedSheet: false, startX: 200, viewportWidth: 402,
+            translationX: 0, translationY: 32, isRightToLeft: false
+        ))
+        XCTAssertFalse(PhotoZoomDismissPolicy.shouldBeginFallbackPan(
+            touchCount: 2, hasMultipleTouches: false, isZoomed: false, isPinching: false,
+            isEditorFocused: false, hasPresentedSheet: false, startX: 200, viewportWidth: 402,
+            translationX: 0, translationY: 32, isRightToLeft: false
+        ))
+        XCTAssertFalse(PhotoZoomDismissPolicy.shouldBeginFallbackPan(
+            touchCount: 1, hasMultipleTouches: true, isZoomed: false, isPinching: false,
+            isEditorFocused: false, hasPresentedSheet: false, startX: 200, viewportWidth: 402,
+            translationX: 0, translationY: 32, isRightToLeft: false
+        ))
+        XCTAssertFalse(PhotoZoomDismissPolicy.shouldBeginFallbackPan(
+            touchCount: 1, hasMultipleTouches: false, isZoomed: false, isPinching: true,
+            isEditorFocused: false, hasPresentedSheet: false, startX: 200, viewportWidth: 402,
+            translationX: 0, translationY: 32, isRightToLeft: false
+        ))
+        XCTAssertFalse(PhotoZoomDismissPolicy.shouldBeginFallbackPan(
+            touchCount: 1, hasMultipleTouches: false, isZoomed: true, isPinching: false,
+            isEditorFocused: false, hasPresentedSheet: false, startX: 200, viewportWidth: 402,
+            translationX: 0, translationY: 32, isRightToLeft: false
+        ))
+        XCTAssertFalse(PhotoZoomDismissPolicy.shouldBeginFallbackPan(
+            touchCount: 1, hasMultipleTouches: false, isZoomed: false, isPinching: false,
+            isEditorFocused: true, hasPresentedSheet: false, startX: 200, viewportWidth: 402,
+            translationX: 0, translationY: 32, isRightToLeft: false
+        ))
+        XCTAssertFalse(PhotoZoomDismissPolicy.shouldBeginFallbackPan(
+            touchCount: 1, hasMultipleTouches: false, isZoomed: false, isPinching: false,
+            isEditorFocused: false, hasPresentedSheet: true, startX: 200, viewportWidth: 402,
+            translationX: 0, translationY: 32, isRightToLeft: false
+        ))
+
+        // Leading-edge horizontal back swipes (LTR & RTL), horizontal paging, upward drags,
+        // and near-zero translations never start fallback pull-down dismissal.
+        XCTAssertFalse(PhotoZoomDismissPolicy.shouldBeginFallbackPan(
+            touchCount: 1, hasMultipleTouches: false, isZoomed: false, isPinching: false,
+            isEditorFocused: false, hasPresentedSheet: false, startX: 8, viewportWidth: 402,
+            translationX: 24, translationY: 4, isRightToLeft: false
+        ))
+        XCTAssertFalse(PhotoZoomDismissPolicy.shouldBeginFallbackPan(
+            touchCount: 1, hasMultipleTouches: false, isZoomed: false, isPinching: false,
+            isEditorFocused: false, hasPresentedSheet: false, startX: 394, viewportWidth: 402,
+            translationX: -24, translationY: 4, isRightToLeft: true
+        ))
+        XCTAssertFalse(PhotoZoomDismissPolicy.shouldBeginFallbackPan(
+            touchCount: 1, hasMultipleTouches: false, isZoomed: false, isPinching: false,
+            isEditorFocused: false, hasPresentedSheet: false, startX: 200, viewportWidth: 402,
+            translationX: 40, translationY: 4, isRightToLeft: false
+        ))
+        XCTAssertFalse(PhotoZoomDismissPolicy.shouldBeginFallbackPan(
+            touchCount: 1, hasMultipleTouches: false, isZoomed: false, isPinching: false,
+            isEditorFocused: false, hasPresentedSheet: false, startX: 200, viewportWidth: 402,
+            translationX: 0, translationY: -32, isRightToLeft: false
+        ))
+        XCTAssertFalse(PhotoZoomDismissPolicy.shouldBeginFallbackPan(
+            touchCount: 1, hasMultipleTouches: false, isZoomed: false, isPinching: false,
+            isEditorFocused: false, hasPresentedSheet: false, startX: 200, viewportWidth: 402,
+            translationX: 0, translationY: 0, isRightToLeft: false
+        ))
+        XCTAssertFalse(PhotoZoomDismissPolicy.shouldBeginFallbackPan(
+            touchCount: 1, hasMultipleTouches: false, isZoomed: false, isPinching: false,
+            isEditorFocused: false, hasPresentedSheet: false, startX: .nan, viewportWidth: 402,
+            translationX: 0, translationY: 32, isRightToLeft: false
+        ))
+
+        // Single-finger downward and diagonal downward pulls begin cleanly.
+        XCTAssertTrue(PhotoZoomDismissPolicy.shouldBeginFallbackPan(
+            touchCount: 1, hasMultipleTouches: false, isZoomed: false, isPinching: false,
+            isEditorFocused: false, hasPresentedSheet: false, startX: 200, viewportWidth: 402,
+            translationX: 0, translationY: 24, isRightToLeft: false
+        ))
+        XCTAssertTrue(PhotoZoomDismissPolicy.shouldBeginFallbackPan(
+            touchCount: 1, hasMultipleTouches: false, isZoomed: false, isPinching: false,
+            isEditorFocused: false, hasPresentedSheet: false, startX: 200, viewportWidth: 402,
+            translationX: 16, translationY: 20, isRightToLeft: false
+        ))
+    }
 }

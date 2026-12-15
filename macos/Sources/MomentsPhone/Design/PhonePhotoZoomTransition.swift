@@ -49,6 +49,8 @@ final class PhonePhotoZoomSession {
     @ObservationIgnored var isZoomed = false
     @ObservationIgnored var isZoomedProvider: (() -> Bool)?
     @ObservationIgnored var isPinchingProvider: (() -> Bool)?
+    @ObservationIgnored var hasMultipleTouchesProvider: (() -> Bool)?
+    @ObservationIgnored var hasPresentedViewControllerProvider: (() -> Bool)?
     @ObservationIgnored var isEditorFocused = false
     @ObservationIgnored var isImmersiveFullscreen = false
     @ObservationIgnored var hasPresentedSheet = false
@@ -93,7 +95,7 @@ final class PhonePhotoZoomHostingController: UIHostingController<AnyView>, UIGes
     var onDismissed: (() -> Void)?
     private var didNotifyDismiss = false
     private let haptic = UIImpactFeedbackGenerator(style: .light)
-    private let touchCounter = PhoneActiveTouchCounterRecognizer()
+    let touchCounter = PhoneActiveTouchCounterRecognizer()
     private var reducedMotionEdgeBack: UIPanGestureRecognizer?
     private let transitionBackdropView: UIView = {
         let view = UIView()
@@ -141,6 +143,14 @@ final class PhonePhotoZoomHostingController: UIHostingController<AnyView>, UIGes
         session.onImmersiveChanged = { [weak self] (immersive: Bool) in
             self?.handleImmersiveToneChange(immersive)
         }
+        session.hasMultipleTouchesProvider = { [weak self] in
+            guard let self else { return false }
+            return self.touchCounter.hasMultipleTouches
+                || self.touchCounter.hadMultipleTouchesInCurrentSequence
+        }
+        session.hasPresentedViewControllerProvider = { [weak self] in
+            self?.presentedViewController != nil
+        }
 
         configureZoomTransition()
     }
@@ -171,6 +181,9 @@ final class PhonePhotoZoomHostingController: UIHostingController<AnyView>, UIGes
             return true
         }
         guard !isPhotoCurrentlyZoomed,
+              !touchCounter.hasMultipleTouches,
+              !touchCounter.hadMultipleTouchesInCurrentSequence,
+              !(session.isPinchingProvider?() ?? false),
               !isAnyTextInputFocused,
               !session.hasPresentedSheet,
               presentedViewController == nil else {
@@ -350,9 +363,30 @@ final class PhonePhotoZoomHostingController: UIHostingController<AnyView>, UIGes
         let generation: Int = transitionGeneration
 
         if usesReducedMotionCrossDissolve {
-            coordinator.animate(alongsideTransition: nil) { [weak self] context in
+            var revealedTargetCell = false
+            coordinator.animate(alongsideTransition: { [weak self] _ in
+                guard let self, self.transitionGeneration == generation else { return }
+                // Reveal paged-to photo N once UIKit has re-attached the
+                // presenting Moments grid to the transition container window.
+                UIView.performWithoutAnimation {
+                    if self.registry?.momentsGrid?.zoomSourceView(
+                        for: self.session.activePhotoID,
+                        initialPhotoID: self.session.initialPhotoID
+                    ) != nil {
+                        revealedTargetCell = true
+                    }
+                }
+            }) { [weak self] context in
                 guard let self, self.transitionGeneration == generation else { return }
                 if !context.isCancelled {
+                    if !revealedTargetCell {
+                        UIView.performWithoutAnimation {
+                            _ = self.registry?.momentsGrid?.zoomSourceView(
+                                for: self.session.activePhotoID,
+                                initialPhotoID: self.session.initialPhotoID
+                            )
+                        }
+                    }
                     self.finishDismissIfNeeded()
                 } else {
                     self.registry?.momentsGrid?.restoreVisibleZoomSourceCells()
@@ -495,6 +529,12 @@ final class PhonePhotoZoomHostingController: UIHostingController<AnyView>, UIGes
         stopInteractiveBackdropTracking()
         if isBeingDismissed {
             transitionBackdropView.removeFromSuperview()
+            if usesReducedMotionCrossDissolve, !didNotifyDismiss {
+                _ = registry?.momentsGrid?.zoomSourceView(
+                    for: session.activePhotoID,
+                    initialPhotoID: session.initialPhotoID
+                )
+            }
             finishDismissIfNeeded()
         }
     }
@@ -695,10 +735,14 @@ final class PhonePhotoZoomPresenterController: UIViewController {
 /// without claiming or delaying any touches, so UIKit's zoom-dismiss pinch
 /// recognizer is rejected immediately on any two-finger pinch.
 @MainActor
-private final class PhoneActiveTouchCounterRecognizer: UIGestureRecognizer, UIGestureRecognizerDelegate {
+final class PhoneActiveTouchCounterRecognizer: UIGestureRecognizer, UIGestureRecognizerDelegate {
     private var liveTouches: Set<UITouch> = []
     private var anchorWindowPoint: CGPoint?
     private(set) var currentDragDistance: Double = 0
+    /// Remains true from the moment a second finger touches down until every
+    /// finger lifts, so lifting one finger of a pinch a frame early cannot
+    /// trigger fallback pull-down dismissal on the remaining touch.
+    private(set) var hadMultipleTouchesInCurrentSequence: Bool = false
 
     var hasMultipleTouches: Bool {
         liveTouches.count >= 2
@@ -716,9 +760,15 @@ private final class PhoneActiveTouchCounterRecognizer: UIGestureRecognizer, UIGe
         super.touchesBegan(touches, with: event)
         let wasEmpty: Bool = liveTouches.isEmpty
         liveTouches.formUnion(touches)
-        if wasEmpty, let first = touches.first {
-            anchorWindowPoint = first.location(in: nil)
-            currentDragDistance = 0
+        if wasEmpty {
+            hadMultipleTouchesInCurrentSequence = false
+            if let first = touches.first {
+                anchorWindowPoint = first.location(in: nil)
+                currentDragDistance = 0
+            }
+        }
+        if liveTouches.count >= 2 {
+            hadMultipleTouchesInCurrentSequence = true
         }
     }
 
@@ -739,6 +789,7 @@ private final class PhoneActiveTouchCounterRecognizer: UIGestureRecognizer, UIGe
         if liveTouches.isEmpty {
             anchorWindowPoint = nil
             currentDragDistance = 0
+            hadMultipleTouchesInCurrentSequence = false
             state = .failed
         }
     }
@@ -749,6 +800,7 @@ private final class PhoneActiveTouchCounterRecognizer: UIGestureRecognizer, UIGe
         if liveTouches.isEmpty {
             anchorWindowPoint = nil
             currentDragDistance = 0
+            hadMultipleTouchesInCurrentSequence = false
             state = .failed
         }
     }
@@ -758,6 +810,7 @@ private final class PhoneActiveTouchCounterRecognizer: UIGestureRecognizer, UIGe
         liveTouches.removeAll()
         anchorWindowPoint = nil
         currentDragDistance = 0
+        hadMultipleTouchesInCurrentSequence = false
     }
 
     func gestureRecognizer(
