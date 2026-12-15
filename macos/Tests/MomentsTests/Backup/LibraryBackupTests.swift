@@ -443,4 +443,39 @@ final class LibraryBackupTests: XCTestCase {
         }
         XCTAssertTrue(LibraryBackup.list(location: location).isEmpty)
     }
+
+    func testRestoreConfirmationMessageIncludesICloudNoteOnlyWhenSyncIsActive() {
+        let off = RestoreBackupSheet.confirmationMessage(iCloudSyncActive: false)
+        let on = RestoreBackupSheet.confirmationMessage(iCloudSyncActive: true)
+        let note = String(localized: "Memories and changes in iCloud sync back after reopening; unsynced ones revert.")
+
+        XCTAssertFalse(off.contains(note))
+        XCTAssertTrue(on.contains(note))
+        XCTAssertEqual(on, off + "\n\n" + note)
+    }
+
+    func testRestoreConfirmationDetectsICloudSyncFromOwnZoneOrSharing() throws {
+        let emptyStatus = CloudSyncEngine.Status()
+        let activeOwnStatus = CloudSyncEngine.Status(lastSync: origin)
+
+        XCTAssertFalse(RestoreBackupSheet.isICloudSyncActive(sharing: nil))
+        XCTAssertFalse(RestoreBackupSheet.isICloudSyncActive(phase: .unavailable, isOwnZoneActive: false, ownSync: emptyStatus))
+        XCTAssertFalse(RestoreBackupSheet.isICloudSyncActive(phase: .checking, isOwnZoneActive: false, ownSync: emptyStatus))
+        XCTAssertFalse(RestoreBackupSheet.isICloudSyncActive(phase: .signedOut, isOwnZoneActive: false, ownSync: emptyStatus))
+        XCTAssertFalse(RestoreBackupSheet.isICloudSyncActive(phase: .notShared, isOwnZoneActive: false, ownSync: emptyStatus))
+
+        XCTAssertTrue(RestoreBackupSheet.isICloudSyncActive(phase: .notShared, isOwnZoneActive: true, ownSync: emptyStatus))
+        XCTAssertTrue(RestoreBackupSheet.isICloudSyncActive(phase: .notShared, isOwnZoneActive: false, ownSync: activeOwnStatus))
+        XCTAssertTrue(RestoreBackupSheet.isICloudSyncActive(phase: .invited, isOwnZoneActive: false, ownSync: emptyStatus))
+        XCTAssertTrue(RestoreBackupSheet.isICloudSyncActive(phase: .shared(isOwner: true), isOwnZoneActive: false, ownSync: emptyStatus))
+        XCTAssertTrue(RestoreBackupSheet.isICloudSyncActive(phase: .shared(isOwner: false), isOwnZoneActive: false, ownSync: emptyStatus))
+
+        let container: ModelContainer = try MomentsPersistence.makeContainer(url: location.storeURL)
+        let store = try SyncStateStore(folder: folder.appending(path: "sync-confirm-test", directoryHint: .isDirectory))
+        let sharing = SharingController()
+        sharing.testConfigureLifecycleState(container: container, settingsStore: store, settings: .init(), phase: .signedOut)
+        XCTAssertFalse(RestoreBackupSheet.isICloudSyncActive(sharing: sharing))
+        sharing.testConfigureLifecycleState(container: container, settingsStore: store, settings: .init(), phase: .shared(isOwner: true))
+        XCTAssertTrue(RestoreBackupSheet.isICloudSyncActive(sharing: sharing))
+    }
 }

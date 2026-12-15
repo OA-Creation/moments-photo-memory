@@ -13632,6 +13632,28 @@
         }
       }
     },
+    "Memories and changes in iCloud sync back after reopening; unsynced ones revert." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Erinnerungen und Änderungen in iCloud werden nach dem Neustart wieder synchronisiert; nicht synchronisierte werden zurückgesetzt."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Memories and changes in iCloud sync back after reopening; unsynced ones revert."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已同步到 iCloud 的较新回忆和改动重开后会自动回来；未同步的会回到备份时的样子。"
+          }
+        }
+      }
+    },
     "Memories and changes made after it go back to how they were then. The current library is saved first, so you can restore it again. Moments will reopen." : {
       "localizations" : {
         "de" : {
