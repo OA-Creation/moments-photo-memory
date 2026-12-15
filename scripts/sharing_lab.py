@@ -933,9 +933,13 @@ class Scenario:
         goes on by itself. What reached her after the backup stays with her
         and comes back to him: a memory he wrote, and the shared trip's new
         name (the newer copy in the zone wins over the backup's). A trip he
-        stopped sharing after the backup stays unshared. A change only his
-        Mac had (a private trip's new name) is undone. Then each writes once
-        more and the other gets it."""
+        stopped sharing after the backup stays unshared. With `moments-own`
+        active, a private trip renamed online after the backup also comes
+        back from his own zone (newer iCloud copy wins over the backup),
+        while an offline unsent rename is undone by the restore (proving
+        the library itself was restored). Without `moments-own`, the private
+        trip's rename is undone directly. Then each writes once more and
+        the other gets it."""
         if self.reopen is None:
             raise LabError("owner: this run cannot start the app again, which a restore needs")
         # Shared while the backup is made, unshared after it.
@@ -956,30 +960,66 @@ class Scenario:
                       lambda s: wrote(s, "lab-trip-1-p0", after, mine=False)
                       and (trip(s, "lab-trip-1") or {}).get("name") == shared_name
                       and trip(s, "lab-trip-2") is None, reopen=True)
-        private = (trip(self.owner.send("snapshot"), "lab-private") or {}).get("name")
-        self.owner.send("renameTrip", trip="lab-private", name=f"Lab Private after the backup {self.run_id}")
-        if not self.owner.send("restoreBackup", backup=name).get("restorePending"):
-            raise LabError("owner: the restore was not scheduled")
+        owner_before = self.owner.send("snapshot")
+        has_own_zone = own_zone_active(owner_before)
+        private_backup = (trip(owner_before, "lab-private") or {}).get("name")
+        trip2_backup = (trip(owner_before, "lab-trip-2") or {}).get("name")
+        private_synced = f"Lab Private synced after the backup {self.run_id}"
+        unsent_name = f"Lab Trip 2 unsent offline {self.run_id}"
 
-        # Reopened with its library as it is, as when he opens it again: the
-        # restore runs first. The new app's hello says what it did.
-        self.reopen(self.owner)
+        reopened = False
+        went_offline = False
+        try:
+            if has_own_zone:
+                # 1) Online private rename synced to moments-own: must survive
+                # the restore via own-zone catch-up (newer iCloud copy wins).
+                self.owner.send("renameTrip", trip="lab-private", name=private_synced)
+                self.wait_for(self.owner, "syncing the private trip's rename to his own zone",
+                              lambda s: ((s.get("ownSync") or {}).get("pending") or 0) == 0,
+                              sync_both=False, timeout=min(120.0, self.wait_timeout))
+                # 2) Offline unsent rename on unshared Lab Trip 2: never leaves
+                # this Mac, so the restore must undo it back to the backup's name.
+                self.pretend_offline(self.owner, True)
+                went_offline = True
+                self.owner.send("renameTrip", trip="lab-trip-2", name=unsent_name)
+            else:
+                self.owner.send("renameTrip", trip="lab-private", name=f"Lab Private after the backup {self.run_id}")
+            if not self.owner.send("restoreBackup", backup=name).get("restorePending"):
+                raise LabError("owner: the restore was not scheduled")
+
+            # Reopened with its library as it is, as when he opens it again: the
+            # restore runs first (and reopening ends pretendOffline). The new
+            # app's hello says what it did.
+            reopened = True
+            self.reopen(self.owner)
+        finally:
+            if went_offline and not reopened:
+                try:
+                    self.pretend_offline(self.owner, False)
+                except (LabError, OSError) as error:
+                    self.report.notes.append(f"owner: could not end the pretended offline before restore: {error}")
+
         hello = self.owner.read_hello() or {}
         restore = hello.get("restore")
         if not restore:
             raise LabError("owner: no restore ran when the app started again")
         if restore.get("failure"):
             raise LabError(f"owner: the restore failed: {restore['failure']}")
+
+        def catching_up_any(status: dict) -> bool:
+            return (bool((status.get("sync") or {}).get("catchingUp"))
+                    or bool((status.get("ownSync") or {}).get("catchingUp")))
+
         # The page says it is going over everything again until the first
-        # whole fetch is done; a quick fetch may end before the first look.
-        seen = any(bool((status.get("sync") or {}).get("catchingUp"))
-                   for status in (hello, self.owner.send("ping")))
+        # whole fetch of both shared and own zones is done; a quick fetch may
+        # end before the first look.
+        seen = any(catching_up_any(status) for status in (hello, self.owner.send("ping")))
 
         def sharing_again(s: dict) -> bool:
             nonlocal seen
             if s.get("phase") == "notShared":
                 raise LabError("owner: sharing is off after the restore (phase notShared)")
-            catching_up = bool((s.get("sync") or {}).get("catchingUp"))
+            catching_up = catching_up_any(s)
             seen = seen or catching_up
             return s.get("phase") == "sharedOwner" and not catching_up
         self.wait_for(self.owner, "sharing again after the restore", sharing_again, sync_both=False)
@@ -993,15 +1033,25 @@ class Scenario:
             raise LabError("partner: the shared trip's name went back to the one in his backup")
         if trip(partner, "lab-trip-2") is not None:
             raise LabError("partner: Lab Trip 2, unshared after the backup, came back after he restored")
+        if trip(partner, "lab-private") is not None:
+            raise LabError("partner: the owner's private trip crossed after he restored")
         owner = self.wait_for(self.owner, "showing his memory and the trip's name from after the backup again",
                               lambda s: wrote(s, "lab-trip-1-p0", after, mine=True)
-                              and (trip(s, "lab-trip-1") or {}).get("name") == shared_name, sync_both=False)
+                              and (trip(s, "lab-trip-1") or {}).get("name") == shared_name
+                              and (not has_own_zone or (trip(s, "lab-private") or {}).get("name") == private_synced),
+                              sync_both=False)
         if "lab-trip-2" in owner.get("sharedTrips", []):
             raise LabError("owner: Lab Trip 2 is shared again after the restore")
-        renamed = (trip(owner, "lab-private") or {}).get("name")
-        if renamed != private:
-            raise LabError(f"owner: the private trip is called {renamed!r} after the restore, not {private!r} "
-                           "as in the backup: the library was not restored")
+        if has_own_zone:
+            trip2_after = (trip(owner, "lab-trip-2") or {}).get("name")
+            if trip2_after != trip2_backup:
+                raise LabError(f"owner: the unsent offline rename on Lab Trip 2 is still {trip2_after!r} after "
+                               f"the restore, not {trip2_backup!r} as in the backup: the library was not restored")
+        else:
+            renamed = (trip(owner, "lab-private") or {}).get("name")
+            if renamed != private_backup:
+                raise LabError(f"owner: the private trip is called {renamed!r} after the restore, not "
+                               f"{private_backup!r} as in the backup: the library was not restored")
 
         hers = f"Lab memory from the partner after the restore {self.run_id}"
         self.partner.send("writeMemory", photo="lab-trip-1-p2", text=hers)
