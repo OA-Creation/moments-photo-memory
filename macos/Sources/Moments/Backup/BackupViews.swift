@@ -33,6 +33,7 @@ struct BackupSettingsSection: View {
 /// Backups need no setting: they always run.
 struct BackupSettingsRow: View {
     @Environment(BackupController.self) private var backups
+    @Environment(SharingController.self) private var sharing: SharingController?
     @State private var showingRestore = false
 
     var body: some View {
@@ -54,6 +55,7 @@ struct BackupSettingsRow: View {
         .sheet(isPresented: $showingRestore) {
             RestoreBackupSheet()
                 .environment(backups)
+                .environment(sharing)
         }
     }
 
@@ -91,6 +93,7 @@ enum BackupDateText {
 /// from a backup copied from another Mac.
 struct RestoreBackupSheet: View {
     @Environment(BackupController.self) private var backups
+    @Environment(SharingController.self) private var sharing: SharingController?
     @Environment(\.dismiss) private var dismiss
     @State private var confirming: Candidate?
     @State private var problem: String?
@@ -151,7 +154,7 @@ struct RestoreBackupSheet: View {
                 .accessibilityIdentifier("backup.confirm-restore")
             Button(String(localized: "Cancel"), role: .cancel) { confirming = nil }
         } message: { _ in
-            Text(String(localized: "Memories and changes made after it go back to how they were then. The current library is saved first, so you can restore it again. Moments will reopen."))
+            Text(Self.confirmationMessage(iCloudSyncActive: Self.isICloudSyncActive(sharing: sharing)))
         }
         .alert(
             String(localized: "The backup can't be restored"),
@@ -161,6 +164,44 @@ struct RestoreBackupSheet: View {
         } message: {
             Text(problem ?? "")
         }
+    }
+
+    /// Whether iCloud sync (personal `moments-own` or partner sharing) is
+    /// active, so changes already synced to iCloud will come back after
+    /// restoring a backup and reopening.
+    static func isICloudSyncActive(
+        phase: SharingController.Phase,
+        isOwnZoneActive: Bool,
+        ownSync: CloudSyncEngine.Status
+    ) -> Bool {
+        switch phase {
+        case .invited, .shared:
+            return true
+        case .notShared:
+            return SharingSyncStatusCombiner.showsOwnSyncSection(
+                isOwnZoneActive: isOwnZoneActive,
+                own: ownSync
+            )
+        case .unavailable, .checking, .signedOut:
+            return false
+        }
+    }
+
+    static func isICloudSyncActive(sharing: SharingController?) -> Bool {
+        guard let sharing else { return false }
+        return isICloudSyncActive(
+            phase: sharing.phase,
+            isOwnZoneActive: sharing.isOwnZoneActive,
+            ownSync: sharing.ownSync
+        )
+    }
+
+    static func confirmationMessage(iCloudSyncActive: Bool) -> String {
+        var text = String(localized: "Memories and changes made after it go back to how they were then. The current library is saved first, so you can restore it again. Moments will reopen.")
+        if iCloudSyncActive {
+            text += "\n\n" + String(localized: "Memories and changes in iCloud sync back after reopening; unsynced ones revert.")
+        }
+        return text
     }
 
     private func row(_ entry: BackupEntry) -> some View {
