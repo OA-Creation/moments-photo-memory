@@ -56,6 +56,7 @@ struct MomentsGridView: UIViewControllerRepresentable {
     let shelf: ChapterShelf?
     let router: PhoneRouter?
     let tabBar: PhoneTabBarMinimizeController?
+    var zoomSourceRegistry: PhonePhotoZoomSourceRegistry? = nil
     var isSelecting: Bool = false
     var selectedPhotoIDs: Set<String> = []
     var bottomSelectionInset: CGFloat = 0
@@ -84,6 +85,7 @@ struct MomentsGridView: UIViewControllerRepresentable {
             shelf: shelf,
             router: router,
             tabBar: tabBar,
+            zoomSourceRegistry: zoomSourceRegistry,
             isSelecting: isSelecting,
             selectedPhotoIDs: selectedPhotoIDs,
             bottomSelectionInset: bottomSelectionInset,
@@ -138,7 +140,8 @@ enum MomentsGridText {
 final class MomentsGridController: UIViewController,
     UICollectionViewDataSource,
     UICollectionViewDelegate,
-    UICollectionViewDataSourcePrefetching {
+    UICollectionViewDataSourcePrefetching,
+    PhonePhotoZoomSourceProviding {
     struct Inputs {
         var sections: [MomentsGridSection]
         var sectionsVersion: Int
@@ -154,6 +157,7 @@ final class MomentsGridController: UIViewController,
         var shelf: ChapterShelf?
         var router: PhoneRouter?
         var tabBar: PhoneTabBarMinimizeController?
+        var zoomSourceRegistry: PhonePhotoZoomSourceRegistry? = nil
         var isSelecting: Bool = false
         var selectedPhotoIDs: Set<String> = []
         var bottomSelectionInset: CGFloat = 0
@@ -172,6 +176,7 @@ final class MomentsGridController: UIViewController,
     private(set) var inputs: Inputs?
     private(set) var sections: [MomentsGridSection] = []
     private(set) var orderedPhotoIDs: [String] = []
+    private var indexPathByPhotoID: [String: IndexPath] = [:]
     private var sectionsVersion: Int = .min
     private(set) var tier: MomentsGridZoomTier = .defaultTier
     private(set) var isSelecting = false
@@ -269,6 +274,13 @@ final class MomentsGridController: UIViewController,
         observeEditions()
     }
 
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        if transitionCoordinator == nil {
+            restoreVisibleZoomSourceCells()
+        }
+    }
+
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         selectionDriver?.cancelActiveDrag()
@@ -303,6 +315,9 @@ final class MomentsGridController: UIViewController,
         let selectionModeChanged: Bool = isSelecting != next.isSelecting
         let selectionSetChanged: Bool = selectedPhotoIDs != next.selectedPhotoIDs
         inputs = next
+        if let registry = next.zoomSourceRegistry {
+            registry.momentsGrid = self
+        }
         pinch.isEnabled = next.isPinchEnabled
         isSelecting = next.isSelecting
         selectedPhotoIDs = next.selectedPhotoIDs
@@ -342,6 +357,7 @@ final class MomentsGridController: UIViewController,
             let sameShape: Bool = !isFirst && Self.sameShape(sections, next.sections)
             sections = next.sections
             orderedPhotoIDs = next.sections.flatMap { $0.photos.map(\.id) }
+            rebuildPhotoIndexLookup()
             let validIDs = Set(orderedPhotoIDs)
             selectedPhotoIDs = selectedPhotoIDs.intersection(validIDs)
             if selectionDriver.isDragging {
@@ -657,6 +673,101 @@ final class MomentsGridController: UIViewController,
         cell.accessibilityLabel = MomentsGridText.accessibilityLabel(for: photo, locale: inputs.locale)
         cell.applySelectionAccessibility(isSelecting: isSelecting, isSelected: selected)
         cell.configuredVersion = sectionsVersion
+        cell.isHidden = false
+        cell.alpha = 1
+        cell.tile.isHidden = false
+        cell.tile.alpha = 1
+    }
+
+    // MARK: System zoom transition source lookup (Apple Photos parity #1)
+
+    private func rebuildPhotoIndexLookup() {
+        var map: [String: IndexPath] = [:]
+        map.reserveCapacity(orderedPhotoIDs.count)
+        for (sectionIndex, section) in sections.enumerated() {
+            for (itemIndex, photo) in section.photos.enumerated() where map[photo.id] == nil {
+                map[photo.id] = IndexPath(item: itemIndex, section: sectionIndex)
+            }
+        }
+        indexPathByPhotoID = map
+    }
+
+    func indexPath(forPhotoID photoID: String) -> IndexPath? {
+        if let direct = indexPathByPhotoID[photoID] {
+            return direct
+        }
+        if let canonical = inputs?.shelf?.primaryPhotoID(for: photoID),
+           canonical != photoID,
+           let resolved = indexPathByPhotoID[canonical] {
+            return resolved
+        }
+        return nil
+    }
+
+    func zoomSourceView(for photoID: String, initialPhotoID: String?) -> UIView? {
+        guard !pinch.isActive,
+              collectionView.window != nil,
+              let indexPath = indexPath(forPhotoID: photoID) else {
+            return nil
+        }
+        let width: CGFloat = collectionView.bounds.width
+        if width > 0 {
+            layout.prepareGeometryIfNeeded(width: width)
+        }
+        let itemFrame: CGRect = layout.geometry.itemFrame(section: indexPath.section, item: indexPath.item)
+        let insets: UIEdgeInsets = collectionView.adjustedContentInset
+        let visibleRect: CGRect = collectionView.bounds.inset(by: insets)
+        let canonicalCurrent: String = inputs?.shelf?.primaryPhotoID(for: photoID) ?? photoID
+        let canonicalInitial: String? = initialPhotoID.map { inputs?.shelf?.primaryPhotoID(for: $0) ?? $0 }
+        let isPagedAway: Bool = canonicalInitial != nil && canonicalInitial != canonicalCurrent
+
+        let needsScroll: Bool = PhotoZoomTransitionGeometry.shouldScrollSourceCellIntoView(
+            cellMinY: Double(itemFrame.minY),
+            cellMaxY: Double(itemFrame.maxY),
+            visibleMinY: Double(visibleRect.minY),
+            visibleMaxY: Double(visibleRect.maxY),
+            isPagedAwayFromInitial: isPagedAway
+        )
+        if needsScroll, collectionView.bounds.height > 0 {
+            let targetY: Double = PhotoZoomTransitionGeometry.centeredScrollOffsetY(
+                cellMidY: Double(itemFrame.midY),
+                viewportHeight: Double(collectionView.bounds.height),
+                insetTop: Double(insets.top),
+                insetBottom: Double(insets.bottom),
+                contentHeight: layout.geometry.contentHeight
+            )
+            isAdoptingTier = true
+            collectionView.setContentOffset(CGPoint(x: -insets.left, y: CGFloat(targetY)), animated: false)
+            collectionView.layoutIfNeeded()
+            isAdoptingTier = false
+        }
+
+        var cell: MomentsPhotoCell? = collectionView.cellForItem(at: indexPath) as? MomentsPhotoCell
+        if cell == nil {
+            isAdoptingTier = true
+            collectionView.scrollToItem(at: indexPath, at: .centeredVertically, animated: false)
+            collectionView.layoutIfNeeded()
+            isAdoptingTier = false
+            cell = collectionView.cellForItem(at: indexPath) as? MomentsPhotoCell
+        }
+        guard let cell else { return nil }
+        cell.tile.refreshPicture()
+        cell.isHidden = false
+        cell.alpha = 1
+        cell.tile.isHidden = false
+        cell.tile.alpha = 1
+        return cell.tile
+    }
+
+    func restoreVisibleZoomSourceCells() {
+        for cell in collectionView.visibleCells {
+            cell.isHidden = false
+            cell.alpha = 1
+            if let photoCell = cell as? MomentsPhotoCell {
+                photoCell.tile.isHidden = false
+                photoCell.tile.alpha = 1
+            }
+        }
     }
 
     func collectionView(

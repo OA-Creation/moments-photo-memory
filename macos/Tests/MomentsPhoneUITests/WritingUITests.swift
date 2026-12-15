@@ -542,6 +542,231 @@ final class WritingUITests: PhoneUITestCase {
         XCTAssertTrue(waitForCondition(timeout: 4) { unwrittenBack.isHittable && editor.isHittable }, "single tap should restore chrome and typing capsule")
     }
 
+    /// Apple Photos parity item #1 (iPhone system `.zoom` transition):
+    /// 1. Tapping a corner 4:3 horizontal photo (`D0030`) in the Moments grid
+    ///    expands it via iOS system `.zoom` (square -> 4:3) and closes back.
+    /// 2. Slow diagonal pull-down follows 1:1 in X and Y with grid & empty
+    ///    source slot behind, and releases cleanly back to the corner tile.
+    /// 3. Mid-drag cancellation leaves the viewer responsive and closing leaves
+    ///    the source tile visible and tappable (iOS 26 interrupt hardening).
+    /// 4. Paging to an off-screen photo N and closing scrolls the Moments grid
+    ///    to bring photo N cleanly into the unobstructed viewport.
+    /// 5. Below-fit pinch and typing keyboard stay intact on a Moments zoomed photo.
+    func testMomentsZoomTransitionCornerAspectDiagonalPullDownPagingScrollAndInterrupt() {
+        launch(more: ["-MomentsPhoneBulkPhotos", "60"])
+        XCTAssertTrue(openTab("tab.moments"), "Moments tab should open")
+        _ = expect("moments.title", "Moments title should show")
+        _ = expect("moments.photo", "Moments grid should show photos")
+        settle(0.6)
+
+        let window: XCUIElement = app.windows.firstMatch
+        let windowFrame: CGRect = window.frame
+
+        func visibleMomentsTiles() -> [(label: String, frame: CGRect)] {
+            var out: [(String, CGRect)] = []
+            if let root = try? app.snapshot() {
+                var stack: [XCUIElementSnapshot] = [root]
+                while let node = stack.popLast() {
+                    if node.identifier == "moments.photo",
+                       node.frame.width > 40,
+                       windowFrame.intersects(node.frame),
+                       !node.label.isEmpty {
+                        out.append((node.label, node.frame))
+                    }
+                    stack.append(contentsOf: node.children)
+                }
+            }
+            return out.sorted { (lhs: (label: String, frame: CGRect), rhs: (label: String, frame: CGRect)) -> Bool in
+                if abs(lhs.frame.minY - rhs.frame.minY) > 12 {
+                    return lhs.frame.minY < rhs.frame.minY
+                }
+                return lhs.frame.minX < rhs.frame.minX
+            }
+        }
+
+        // Row 1 col 0 (index 3 in journeyC newest-first: D0033, D0032, D0031, D0030)
+        // is `D0030`: a 4:3 horizontal photo sitting in the left corner cell.
+        var initialTiles: [(label: String, frame: CGRect)] = []
+        XCTAssertTrue(
+            waitForCondition(timeout: timeout) {
+                initialTiles = visibleMomentsTiles()
+                return initialTiles.count >= 6
+            },
+            "expected at least two rows of visible Moments tiles"
+        )
+        let cornerTile = initialTiles[3]
+        let firstTile = initialTiles[0]
+        XCTAssertLessThan(cornerTile.frame.minX, 24, "corner 4:3 tile should sit on the left edge")
+
+        func tapPoint(_ pt: CGPoint) {
+            window.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: pt.x - windowFrame.minX, dy: pt.y - windowFrame.minY))
+                .tap()
+        }
+
+        // 1. Open corner 4:3 tile via system `.zoom`, then close via Back button.
+        tapPoint(CGPoint(x: cornerTile.frame.midX, y: cornerTile.frame.midY))
+        let back1: XCUIElement = expect("writing.back", "tapping corner 4:3 tile should open WritingPage")
+        _ = expect("writing.zoom", "WritingPage should present zoom scroll view")
+        back1.tap()
+        XCTAssertTrue(back1.waitForNonExistence(timeout: timeout), "Back button should zoom-close back to Moments")
+        _ = expect("moments.title", "Moments should be visible after Back close")
+
+        // 2. Open corner 4:3 tile again, perform slow diagonal pull-down (dx=+12%, dy=+30%)
+        // with a 0.6s hold before zero-velocity release so the grid & empty corner slot show.
+        tapPoint(CGPoint(x: cornerTile.frame.midX, y: cornerTile.frame.midY))
+        let back2: XCUIElement = expect("writing.back", "reopening corner 4:3 tile should show WritingPage")
+        _ = expect("writing.zoom", "WritingPage zoom container should be ready before diagonal drag")
+
+        let dragStart = window.coordinate(withNormalizedOffset: CGVector(dx: 0.50, dy: 0.42))
+        let dragEnd = window.coordinate(withNormalizedOffset: CGVector(dx: 0.62, dy: 0.72))
+        dragStart.press(forDuration: 0.02, thenDragTo: dragEnd, withVelocity: .slow, thenHoldForDuration: 0.6)
+        XCTAssertTrue(
+            back2.waitForNonExistence(timeout: timeout),
+            "releasing diagonal pull-down past threshold should zoom-close back to the corner cell"
+        )
+
+        // Verify corner tile is still visible and untouched after diagonal pull-down close.
+        XCTAssertTrue(
+            waitForCondition(timeout: timeout) {
+                visibleMomentsTiles().contains { $0.label == cornerTile.label && abs($0.frame.midY - cornerTile.frame.midY) < 4 }
+            },
+            "corner tile should remain visible in place after diagonal pull-down close"
+        )
+
+        // 3. Mid-drag cancel (pull down ~65 pt, drag back up to start) must keep viewer open,
+        // below-fit pinch and keyboard drag must not dismiss, zoomed downward pan must pan
+        // instead of closing, and leading-edge swipe right must dismiss back to a live tile.
+        tapPoint(CGPoint(x: cornerTile.frame.midX, y: cornerTile.frame.midY))
+        let back3: XCUIElement = expect("writing.back", "opening corner tile for cancel test should show WritingPage")
+        let zoom3: XCUIElement = expect("writing.zoom", "zoom container should appear on corner tile")
+        XCTAssertTrue(PhoneTouchSynth.isAvailable, "PhoneTouchSynth must be available to verify partial pull-down cancel")
+        let cx: CGFloat = windowFrame.midX
+        let cy: CGFloat = windowFrame.height * 0.42
+        var cancelPath: [CGPoint] = []
+        for step in 0...15 {
+            let t = CGFloat(step) / 15.0
+            cancelPath.append(CGPoint(x: cx + 10 * t, y: cy + 68 * t))
+        }
+        for step in 0...15 {
+            let t = CGFloat(step) / 15.0
+            cancelPath.append(CGPoint(x: cx + 10 * (1 - t), y: cy + 68 * (1 - t)))
+        }
+        XCTAssertNoThrow(
+            try PhoneTouchSynth.playFingers([cancelPath], starts: [0], step: 1.0 / 60.0),
+            "synthesizing partial pull-down cancel gesture must succeed"
+        )
+        settle(0.3)
+        XCTAssertTrue(back3.exists && back3.isHittable, "cancelling a partial pull-down back upward should keep WritingPage open")
+
+        // Verify below-fit pinch rubber-bands instead of triggering zoom dismiss.
+        window.pinch(withScale: 0.45, velocity: -1.0)
+        settle(0.3)
+        XCTAssertTrue(back3.exists && back3.isHittable, "pinching below fit on a Moments zoomed photo must not trigger zoom dismiss")
+
+        // Verify double-tap zoom + downward pan stays in zoomed pan instead of dismissing.
+        let photoMid = window.coordinate(withNormalizedOffset: CGVector(dx: 0.50, dy: 0.46))
+        photoMid.doubleTap()
+        XCTAssertTrue(
+            waitForCondition(timeout: 5) {
+                self.parseZoomScale(zoom3.value as? String) > 1.5
+            },
+            "double-tapping a Moments zoomed photo should zoom in past 1.5x"
+        )
+        let zoomedDragStart = window.coordinate(withNormalizedOffset: CGVector(dx: 0.50, dy: 0.35))
+        let zoomedDragEnd = window.coordinate(withNormalizedOffset: CGVector(dx: 0.50, dy: 0.75))
+        zoomedDragStart.press(forDuration: 0.02, thenDragTo: zoomedDragEnd, withVelocity: .default, thenHoldForDuration: 0)
+        settle(0.25)
+        XCTAssertTrue(zoom3.exists, "downward drag while zoomed in on a Moments .zoom photo must pan rather than dismiss")
+        XCTAssertGreaterThan(parseZoomScale(zoom3.value as? String), 1.5, "photo should remain zoomed after downward pan")
+        photoMid.doubleTap()
+        XCTAssertTrue(
+            waitForCondition(timeout: 5) {
+                self.parseZoomScale(zoom3.value as? String) < 1.05
+            },
+            "second double-tap should reset Moments photo back to 1.0x fit"
+        )
+        if !back3.isHittable {
+            photoMid.tap()
+        }
+        XCTAssertTrue(
+            waitForCondition(timeout: 5) { back3.exists && back3.isHittable },
+            "chrome should be visible again before checking keyboard guard"
+        )
+
+        // Verify typing keyboard focus blocks downward zoom dismissal.
+        let editor: XCUIElement = expect("writing.editor", "unwritten corner photo should expose writing editor")
+        editor.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), "tapping editor on zoomed Moments photo should raise keyboard")
+        let midTop = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.30))
+        let midLow = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.52))
+        midTop.press(forDuration: 0.02, thenDragTo: midLow, withVelocity: .slow, thenHoldForDuration: 0)
+        settle(0.25)
+        XCTAssertTrue(back3.exists, "downward drag while keyboard is focused must not dismiss WritingPage")
+
+        // Dismiss keyboard via backdrop tap, then verify leading-edge swipe right closes cleanly.
+        window.coordinate(withNormalizedOffset: CGVector(dx: 0.50, dy: 0.36)).tap()
+        XCTAssertTrue(
+            waitForCondition(timeout: 5) { !self.app.keyboards.firstMatch.exists },
+            "tapping photo backdrop should dismiss keyboard before leading-edge swipe back"
+        )
+        let edgeStart = window.coordinate(withNormalizedOffset: CGVector(dx: 8.0 / max(windowFrame.width, 1), dy: 0.42))
+        let edgeEnd = window.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.42))
+        edgeStart.press(forDuration: 0.02, thenDragTo: edgeEnd, withVelocity: .default, thenHoldForDuration: 0)
+        XCTAssertTrue(
+            back3.waitForNonExistence(timeout: timeout),
+            "leading-edge swipe right on a Moments .zoom photo should dismiss back to Moments"
+        )
+        XCTAssertTrue(
+            waitForCondition(timeout: timeout) {
+                visibleMomentsTiles().contains { $0.label == cornerTile.label && abs($0.frame.midY - cornerTile.frame.midY) < 4 }
+            },
+            "corner tile must remain visible and tappable after cancel, zoom pan, keyboard guard, and edge-back close"
+        )
+
+        // 4. Open top-left tile, page far ahead (>= 15 photos down, off-screen in the 60+ photo grid)
+        // checking pager advancement per step, then close and verify the grid scrolled synchronously.
+        tapPoint(CGPoint(x: firstTile.frame.midX, y: firstTile.frame.midY))
+        let back4: XCUIElement = expect("writing.back", "opening top photo should show WritingPage")
+        let pager: XCUIElement = expect("writing.pager", "UIKit pager should appear")
+
+        let swipeRight = window.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.45))
+        let swipeLeft = window.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.45))
+        var currentIndex: Int = parsePagerValue(pager.value as? String).index
+        for _ in 0..<24 where currentIndex < 16 {
+            let previousIndex: Int = currentIndex
+            swipeRight.press(forDuration: 0.01, thenDragTo: swipeLeft, withVelocity: .fast, thenHoldForDuration: 0)
+            _ = waitForCondition(timeout: 2.0) {
+                let updated: Int = self.parsePagerValue(pager.value as? String).index
+                if updated > previousIndex {
+                    currentIndex = updated
+                    return true
+                }
+                return false
+            }
+        }
+        XCTAssertGreaterThanOrEqual(currentIndex, 16, "should have paged far past the initial screenful, got \(currentIndex)")
+
+        let pullStart = window.coordinate(withNormalizedOffset: CGVector(dx: 0.50, dy: 0.38))
+        let pullEnd = window.coordinate(withNormalizedOffset: CGVector(dx: 0.50, dy: 0.78))
+        pullStart.press(forDuration: 0.02, thenDragTo: pullEnd, withVelocity: .default, thenHoldForDuration: 0)
+        XCTAssertTrue(
+            back4.waitForNonExistence(timeout: timeout),
+            "pulling down after paging to photo N should zoom-close back to Moments"
+        )
+
+        var afterPagedCloseTiles: [(label: String, frame: CGRect)] = []
+        XCTAssertTrue(
+            waitForCondition(timeout: timeout) {
+                afterPagedCloseTiles = visibleMomentsTiles()
+                return afterPagedCloseTiles.count >= 3
+                    && !afterPagedCloseTiles.contains { $0.label == firstTile.label && abs($0.frame.midY - firstTile.frame.midY) < 40 }
+            },
+            "closing after paging to off-screen photo N must scroll the Moments grid away from photo 1 to reveal photo N"
+        )
+        XCTAssertGreaterThanOrEqual(afterPagedCloseTiles.count, 3, "Moments grid should show photo N's neighborhood cleanly on screen")
+    }
+
     private func parsePagerValue(_ raw: String?) -> (index: Int, total: Int, gap: Int) {
         guard let raw else { return (0, 0, 0) }
         // Format: "<index>/<total>|gap=<pts>"

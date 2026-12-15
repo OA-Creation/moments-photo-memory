@@ -56,6 +56,7 @@ private struct PhoneSessionView: View {
     @State private var partnerToast: PhonePartnerToastPresentation?
     @State private var tabSelectionHapticTrigger = 0
     @State private var tabBarMinimizeController = PhoneTabBarMinimizeController()
+    @State private var photoZoomRegistry = PhonePhotoZoomSourceRegistry()
 
     var body: some View {
         Group {
@@ -115,7 +116,7 @@ private struct PhoneSessionView: View {
                 partnerToast = nil
             }
         }
-        .sheet(isPresented: $router.isShowingSettings) {
+        .sheet(isPresented: rootSettingsSheetBinding) {
             SettingsPage(partnerFace: session.people.partnerAvatarImage())
         }
         // Back from Settings, a sign-in made there shows without a relaunch.
@@ -131,7 +132,9 @@ private struct PhoneSessionView: View {
             if new > old { _ = TransitionFreezeGate.shared.begin(maxDuration: .milliseconds(380)) }
         }
         .onChange(of: router.momentsPath.count) { (old: Int, new: Int) in
-            if new > old { _ = TransitionFreezeGate.shared.begin(maxDuration: .milliseconds(380)) }
+            if new > old && !isMomentsRootPhotoRoute {
+                _ = TransitionFreezeGate.shared.begin(maxDuration: .milliseconds(380))
+            }
         }
         // The first shared chapter on show asks to send notifications.
         .task(id: asksForNotifications) {
@@ -148,6 +151,46 @@ private struct PhoneSessionView: View {
             return .opacity
         }
         return .scale(scale: MotionTiming.minimumEntryScale).combined(with: .opacity)
+    }
+
+    /// True whenever `router.momentsPath` holds a single direct photo route
+    /// from the Moments grid, regardless of the active tab, so switching tabs
+    /// (for example via a deep link) never leaks a modal `.zoom` photo onto
+    /// the underlying `NavigationStack`.
+    private var isMomentsRootPhotoRoute: Bool {
+        guard router.momentsPath.count == 1,
+              case .photo = router.momentsPath[0] else {
+            return false
+        }
+        return true
+    }
+
+    private var momentsZoomPhotoRoute: PhonePhotoZoomRoute? {
+        guard router.tab == .moments,
+              router.momentsPath.count == 1,
+              case .photo(let photoID, let memoryID) = router.momentsPath[0] else {
+            return nil
+        }
+        return PhonePhotoZoomRoute(photoID: photoID, memoryID: memoryID)
+    }
+
+    private var rootSettingsSheetBinding: Binding<Bool> {
+        Binding(
+            get: { router.isShowingSettings && momentsZoomPhotoRoute == nil },
+            set: { router.isShowingSettings = $0 }
+        )
+    }
+
+    private var momentsNavigationStackPath: Binding<[PhoneRoute]> {
+        Binding(
+            get: { isMomentsRootPhotoRoute ? [] : router.momentsPath },
+            set: { (updated: [PhoneRoute]) in
+                if isMomentsRootPhotoRoute && updated.isEmpty {
+                    return
+                }
+                router.momentsPath = updated
+            }
+        )
     }
 
     private var isMomentsSelectionActive: Bool {
@@ -243,6 +286,50 @@ private struct PhoneSessionView: View {
                 .transition(toastTransition)
             }
         }
+        .background {
+            PhonePhotoZoomPresenter(
+                route: momentsZoomPhotoRoute,
+                registry: photoZoomRegistry,
+                aspectRatioProvider: { photoID in
+                    session.thumbnails.displayAspectRatio(
+                        for: photoID,
+                        shelfAspectRatio: session.shelf.aspectRatio(for: photoID)
+                    )
+                },
+                makeContent: { route, zoomSession in
+                    AnyView(
+                        WritingPage(
+                            photoID: route.photoID,
+                            memoryID: route.memoryID,
+                            zoomSession: zoomSession
+                        )
+                        .overlay(alignment: .top) {
+                            StatusLayer(topPadding: PhoneMetrics.control + 12)
+                        }
+                        .sheet(isPresented: $router.isShowingSettings) {
+                            SettingsPage(partnerFace: session.people.partnerAvatarImage())
+                        }
+                        .environment(session.shelf)
+                        .environment(session.status)
+                        .environment(session.thumbnails)
+                        .environment(session.actions)
+                        .environment(session.people)
+                        .environment(\.recentPeople, session.people.recentPeople)
+                        .environment(\.writingSupplementary) { (photoID: String) in
+                            session.actions.writingSupplementary(for: photoID)
+                        }
+                        .environment(router)
+                        .foregroundStyle(Paper.ink)
+                        .tint(Paper.accent)
+                    )
+                },
+                onDismissed: { dismissed in
+                    if router.momentsPath == [.photo(dismissed.photoID, memoryID: dismissed.memoryID)] {
+                        router.momentsPath = []
+                    }
+                }
+            )
+        }
         .background(Paper.canvas.ignoresSafeArea())
         .foregroundStyle(Paper.ink)
     }
@@ -251,7 +338,7 @@ private struct PhoneSessionView: View {
         switch tab {
         case .recent: $router.recentPath
         case .chapters: $router.chaptersPath
-        case .moments: $router.momentsPath
+        case .moments: momentsNavigationStackPath
         }
     }
 
@@ -297,6 +384,7 @@ private struct PhoneSessionView: View {
                 .environment(\.chapterZoomNamespace, chapterZoomNamespace)
         case .moments:
             MomentsPage()
+                .environment(\.phonePhotoZoomRegistry, photoZoomRegistry)
         }
     }
 

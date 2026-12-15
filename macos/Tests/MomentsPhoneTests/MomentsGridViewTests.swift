@@ -1039,6 +1039,232 @@ final class MomentsGridViewTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: cancelDir.path), "staging directory must be deleted on cancel")
     }
 
+    func testZoomSourceViewFindsOnScreenTileWithoutScrollingScrollsOffScreenPhotoNAndRestoresHiddenCells() throws {
+        let controller: MomentsGridController = try makeGrid(sectionSizes: [120, 120], tier: .threeColumns)
+        let registry = PhonePhotoZoomSourceRegistry()
+        registry.momentsGrid = controller
+
+        // 1. On-screen tile: returns its tile view with matching continuous corner radius and zero scroll shift.
+        let initialOffsetY: CGFloat = controller.collectionView.contentOffset.y
+        let onScreenView = try XCTUnwrap(controller.zoomSourceView(for: "s0-1", initialPhotoID: "s0-1"))
+        XCTAssertEqual(controller.collectionView.contentOffset.y, initialOffsetY, accuracy: 0.5)
+        XCTAssertEqual(onScreenView.layer.cornerRadius, PhoneRadius.thumbnail, accuracy: 0.1)
+        XCTAssertFalse(onScreenView.isHidden)
+        XCTAssertEqual(onScreenView.alpha, 1.0, accuracy: 0.001)
+
+        // 2. Paged to off-screen photo N far down in section 1: scrolls synchronously to materialize tile N.
+        let targetID = "s1-42"
+        let targetIndexPath = try XCTUnwrap(controller.indexPath(forPhotoID: targetID))
+        XCTAssertNil(controller.collectionView.cellForItem(at: targetIndexPath), "target cell should start off-screen")
+
+        let offScreenView = try XCTUnwrap(controller.zoomSourceView(for: targetID, initialPhotoID: "s0-1"))
+        XCTAssertGreaterThan(controller.collectionView.contentOffset.y, initialOffsetY + 200, "grid must scroll to bring off-screen photo N into view")
+        let materializedCell = try XCTUnwrap(controller.collectionView.cellForItem(at: targetIndexPath) as? MomentsPhotoCell)
+        XCTAssertTrue(offScreenView === materializedCell.tile)
+        XCTAssertFalse(materializedCell.isHidden)
+        XCTAssertFalse(materializedCell.tile.isHidden)
+
+        // 3. iOS 26 interrupted zoom hardening: restoreVisibleZoomSourceCells unhides any hidden cell/tile.
+        materializedCell.isHidden = true
+        materializedCell.alpha = 0
+        materializedCell.tile.isHidden = true
+        materializedCell.tile.alpha = 0
+        controller.restoreVisibleZoomSourceCells()
+        XCTAssertFalse(materializedCell.isHidden)
+        XCTAssertEqual(materializedCell.alpha, 1.0, accuracy: 0.001)
+        XCTAssertFalse(materializedCell.tile.isHidden)
+        XCTAssertEqual(materializedCell.tile.alpha, 1.0, accuracy: 0.001)
+
+        // 4. `prepareForReuse()` also clears any hidden/transparent tile state.
+        materializedCell.isHidden = true
+        materializedCell.alpha = 0
+        materializedCell.tile.isHidden = true
+        materializedCell.tile.alpha = 0
+        materializedCell.prepareForReuse()
+        XCTAssertFalse(materializedCell.isHidden)
+        XCTAssertEqual(materializedCell.alpha, 1.0, accuracy: 0.001)
+        XCTAssertFalse(materializedCell.tile.isHidden)
+        XCTAssertEqual(materializedCell.tile.alpha, 1.0, accuracy: 0.001)
+
+        // 5. Active grid pinch returns nil so zoom never steals a cell mid-pinch.
+        let targetFrame: CGRect = controller.layout.geometry.itemFrame(section: targetIndexPath.section, item: targetIndexPath.item)
+        let contentPoint = CGPoint(x: targetFrame.midX, y: targetFrame.midY)
+        let fingers = CGPoint(
+            x: contentPoint.x - controller.collectionView.contentOffset.x,
+            y: contentPoint.y - controller.collectionView.contentOffset.y
+        )
+        controller.pinch.pinchBegan(at: contentPoint, fingers: fingers)
+        XCTAssertTrue(controller.pinch.isActive)
+        XCTAssertNil(controller.zoomSourceView(for: targetID, initialPhotoID: "s0-1"))
+        controller.pinch.pinchEnded(velocity: 0)
+        XCTAssertFalse(controller.pinch.isActive)
+
+        // 6. Off-window grid returns nil instead of handing UIKit a detached cell.
+        windows.last?.rootViewController = nil
+        XCTAssertNil(controller.collectionView.window)
+        XCTAssertNil(controller.zoomSourceView(for: targetID, initialPhotoID: "s0-1"))
+    }
+
+    func testZoomHostingControllerConfiguresNativeZoomTransitionAndSessionState() {
+        let registry = PhonePhotoZoomSourceRegistry()
+        let session = PhonePhotoZoomSession(initialPhotoID: "D0030", usesSystemZoom: true)
+        let controller = PhonePhotoZoomHostingController(
+            rootView: AnyView(Color.clear),
+            session: session,
+            registry: registry,
+            freezeToken: nil,
+            reduceMotionEnabled: false
+        )
+        XCTAssertEqual(controller.modalPresentationStyle, .fullScreen)
+        XCTAssertTrue(controller.modalPresentationCapturesStatusBarAppearance)
+        XCTAssertTrue(session.usesSystemZoom)
+        XCTAssertFalse(controller.usesReducedMotionCrossDissolve)
+        XCTAssertNotNil(controller.preferredTransition, "zoom hosting controller must configure system .zoom preferredTransition")
+        XCTAssertEqual(session.initialPhotoID, "D0030")
+        XCTAssertEqual(session.activePhotoID, "D0030")
+        XCTAssertEqual(session.backdropOpacity, 0.0, accuracy: 0.001)
+
+        let reducedSession = PhonePhotoZoomSession(initialPhotoID: "D0030", usesSystemZoom: false)
+        let reducedController = PhonePhotoZoomHostingController(
+            rootView: AnyView(Color.clear),
+            session: reducedSession,
+            registry: registry,
+            freezeToken: nil,
+            reduceMotionEnabled: true
+        )
+        XCTAssertFalse(reducedSession.usesSystemZoom)
+        XCTAssertTrue(reducedController.usesReducedMotionCrossDissolve)
+        XCTAssertEqual(reducedController.modalTransitionStyle, .crossDissolve)
+        XCTAssertNotNil(reducedController.preferredTransition)
+        XCTAssertEqual(reducedSession.backdropOpacity, 1.0, accuracy: 0.001)
+
+        // Rapid taps from the Moments root overwrite the single root photo route
+        // rather than appending `[.photo(A), .photo(B)]` onto the NavigationStack.
+        let router = PhoneRouter()
+        MomentsGridProjection.openPhoto("D0030", on: router)
+        XCTAssertEqual(router.momentsPath, [.photo("D0030", memoryID: nil)])
+        MomentsGridProjection.openPhoto("D0031", on: router)
+        XCTAssertEqual(router.momentsPath, [.photo("D0031", memoryID: nil)])
+
+        // DisplayLink session uses a weak proxy target and deallocates cleanly.
+        weak var weakLinkSession: PhoneZoomDisplayLinkSession?
+        do {
+            let linkSession = PhoneZoomDisplayLinkSession(onTick: {})
+            weakLinkSession = linkSession
+            XCTAssertTrue(linkSession.isActive)
+        }
+        XCTAssertNil(weakLinkSession, "PhoneZoomDisplayLinkSession must not retain itself through CADisplayLink")
+    }
+
+    func testZoomSourceViewResolvesFoldedDuplicateIDToPrimaryCell() async throws {
+        let wasReplicaEnabled = PhotoReplica.isEnabled
+        PhotoReplica.isEnabled = true
+        defer { PhotoReplica.isEnabled = wasReplicaEnabled }
+
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        Self.containers.append(container)
+        let context = container.mainContext
+        let baseDate = Date(timeIntervalSince1970: 1_781_517_600.625)
+        let trip = Trip(id: "dup-trip", name: "Dup Trip")
+        let primary = MediaItem(
+            id: "own-primary",
+            captureDate: baseDate,
+            latitude: 38.7139,
+            longitude: -9.1394,
+            kind: .photo,
+            width: 4032,
+            height: 3024,
+            tripID: trip.id,
+            trip: trip,
+            duration: nil,
+            perceptualHash: "aabbccddeeff0011"
+        )
+        primary.sourceRaw = MediaSource.photos.rawValue
+        primary.ownerAccountID = MomentsAccount.localID
+        let folded = MediaItem(
+            id: "partner-dup",
+            captureDate: baseDate.addingTimeInterval(0.03),
+            latitude: 38.71392,
+            longitude: -9.1394,
+            kind: .photo,
+            width: 2048,
+            height: 1536,
+            tripID: trip.id,
+            trip: trip,
+            duration: nil,
+            perceptualHash: nil
+        )
+        folded.sourceRaw = SyncModelCoding.sharedSourceRaw
+        folded.ownerAccountID = "partner-1"
+        context.insert(trip)
+        context.insert(primary)
+        context.insert(folded)
+        try context.save()
+
+        let store = LibraryStore()
+        store.start(context: context)
+        let shelf = ChapterShelf(store: store)
+        for _ in 0..<80 {
+            if await shelf.refresh(), shelf.isBuilt { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(shelf.primaryPhotoID(for: "partner-dup"), "own-primary")
+
+        let controller = MomentsGridController()
+        let section = MomentsGridSection(
+            id: "dup-trip",
+            chapterID: "dup-trip",
+            title: "Dup Trip",
+            startDate: baseDate,
+            endDate: baseDate,
+            isShared: false,
+            photos: [
+                MomentsPhotoEntry(
+                    id: "own-primary",
+                    chapterID: "dup-trip",
+                    chapterName: "Dup Trip",
+                    title: "",
+                    date: baseDate,
+                    isVideo: false,
+                    isFavorite: false,
+                    writers: nil,
+                    placeNames: [],
+                    memoryTexts: [],
+                    commentTexts: []
+                )
+            ]
+        )
+        controller.update(MomentsGridController.Inputs(
+            sections: [section],
+            sectionsVersion: 1,
+            tier: .threeColumns,
+            header: AnyView(Text(verbatim: "Moments")),
+            headerKey: 1,
+            isPinchEnabled: true,
+            reduceMotion: true,
+            locale: Locale(identifier: "en_US"),
+            calendar: Calendar(identifier: .gregorian),
+            thumbnails: try makeThumbnails(),
+            actions: nil,
+            shelf: shelf,
+            router: nil,
+            tabBar: nil,
+            onTierChange: { _, _ in }
+        ))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 402, height: 874)
+        window.rootViewController = controller
+        window.isHidden = false
+        windows.append(window)
+        controller.view.layoutIfNeeded()
+        controller.collectionView.layoutIfNeeded()
+
+        let resolvedTile = try XCTUnwrap(controller.zoomSourceView(for: "partner-dup", initialPhotoID: "own-primary"))
+        let cell = try XCTUnwrap(controller.collectionView.cellForItem(at: IndexPath(item: 0, section: 0)) as? MomentsPhotoCell)
+        XCTAssertTrue(resolvedTile === cell.tile)
+    }
+
     // MARK: Helpers
 
     private func makeGrid(
