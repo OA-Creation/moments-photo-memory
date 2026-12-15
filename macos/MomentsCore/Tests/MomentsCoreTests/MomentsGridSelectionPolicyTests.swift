@@ -165,4 +165,74 @@ final class MomentsGridSelectionPolicyTests: XCTestCase {
             []
         )
     }
+
+    func testNoPauseHorizontalTouchDeltaBeginsSlideSelectWithoutWaitingForDeadzone() {
+        // M1 regression: a fast no-pause horizontal drag can be queried by UIKit
+        // before pan translation crosses 6 pt or velocity stabilizes; touchDelta
+        // since touchesBegan immediately unlocks horizontal slide-select while
+        // vertical motion still yields to vertical scrolling.
+        XCTAssertTrue(
+            MomentsGridSlideSelectPolicy.shouldBeginSlideSelect(
+                touchDeltaX: 3.0,
+                touchDeltaY: 0.5,
+                translationX: 2.0,
+                translationY: 0.5,
+                velocityX: 25,
+                velocityY: 4
+            )
+        )
+        XCTAssertFalse(
+            MomentsGridSlideSelectPolicy.shouldBeginSlideSelect(
+                touchDeltaX: 1.0,
+                touchDeltaY: 3.5,
+                translationX: 1.0,
+                translationY: 3.5,
+                velocityX: 8,
+                velocityY: 35
+            )
+        )
+        XCTAssertFalse(
+            MomentsGridSlideSelectPolicy.shouldBeginSlideSelect(
+                touchDeltaX: 0.0,
+                touchDeltaY: 0.0,
+                translationX: 0.0,
+                translationY: 0.0,
+                velocityX: 0.0,
+                velocityY: 0.0
+            )
+        )
+    }
+
+    func testDragSessionRebaseIncludesSyncedPhotosAndPrunesDeletedBaselineIDs() throws {
+        // M5 regression: mid-drag sync inserts new-sync-0 at index 0 and deletes p8.
+        let initialOrder: [String] = (0..<9).map { "p\($0)" }
+        let session = try XCTUnwrap(
+            MomentsGridDragSelectionSession(
+                orderedIDs: initialOrder,
+                anchorID: "p0",
+                currentSelection: ["p8"]
+            )
+        )
+        let updatedOrder: [String] = ["new-sync-0", "p0", "p1", "p2", "p3"]
+        let rebased: MomentsGridDragSelectionSession = try XCTUnwrap(
+            session.rebased(orderedIDs: updatedOrder)
+        )
+
+        XCTAssertEqual(rebased.anchorID, "p0")
+        XCTAssertEqual(rebased.anchorIndex, 1)
+        XCTAssertEqual(rebased.baselineSelection, [], "deleted ID p8 must be pruned from baseline")
+        XCTAssertEqual(
+            rebased.selection(throughID: "new-sync-0"),
+            ["new-sync-0", "p0"],
+            "newly synced photo must be selectable without gaps"
+        )
+        XCTAssertEqual(
+            rebased.selection(throughID: "p2"),
+            ["p0", "p1", "p2"],
+            "deleted ID p8 must never resurrect when sweeping onward"
+        )
+
+        // When the anchor photo itself is deleted mid-drag, rebase returns nil.
+        XCTAssertNil(session.rebased(orderedIDs: ["p1", "p2"]))
+    }
 }

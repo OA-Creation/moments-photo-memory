@@ -397,9 +397,10 @@ final class MomentsSelectionBadgeView: UIView {
     }
 
     private func updateColors() {
-        let traits: UITraitCollection = traitCollection
         ring.fillColor = UIColor.white.withAlphaComponent(0.96).cgColor
-        fill.fillColor = UIColor(Paper.accent).resolvedColor(with: traits).cgColor
+        // Day terracotta in both appearances (`PhoneGlass.accentFill`), matching
+        // `PhoneGlass.prominent` so the white checkmark keeps > 5:1 contrast at night.
+        fill.fillColor = UIColor(PhoneGlass.accentFill).cgColor
     }
 }
 
@@ -598,13 +599,10 @@ final class MomentsPhotoCell: UICollectionViewCell {
     func applySelectionAccessibility(isSelecting: Bool, isSelected: Bool) {
         if isSelecting {
             accessibilityTraits = isSelected ? [.button, .selected] : .button
-            accessibilityValue = isSelected
-                ? String(localized: "Selected")
-                : String(localized: "Not selected")
         } else {
             accessibilityTraits = .button
-            accessibilityValue = nil
         }
+        accessibilityValue = nil
     }
 }
 

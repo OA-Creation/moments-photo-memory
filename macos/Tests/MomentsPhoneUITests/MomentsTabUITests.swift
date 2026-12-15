@@ -690,12 +690,14 @@ final class MomentsTabUITests: PhoneUITestCase {
         XCTAssertNil(find("writing.back", timeout: 0.5), "pinching in a 4,000-photo library opened a photo")
     }
 
-    /// Item #9: entering selection mode hides the tab bar and shows the floating
-    /// Liquid Glass batch bar, one-finger horizontal drag sweeps a row without
-    /// switching tabs or opening a photo, vertical swipe still scrolls, Show
-    /// Selected filters to chosen photos, and batch Favorite toggles all
-    /// selected photos cleanly.
-    func testSelectionModeSlideDragBatchFavoriteAndShowSelected() {
+    /// Item #9: entering selection mode hides the tab bar, Settings and Search,
+    /// shows the floating Liquid Glass batch bar, no-pause one-finger horizontal
+    /// drag sweeps a row without switching tabs or opening a photo, right swipe
+    /// on the batch bar stays on Moments, Show Selected keeps tiles stationary
+    /// while dragging to deselect, vertical swipe still scrolls, and exiting
+    /// restores normal browsing.
+    func testSelectionModeSlideDragBatchFavoriteAndShowSelected() throws {
+        XCTAssertTrue(PhoneTouchSynth.isAvailable, "this Xcode's XCTest cannot synthesize touches")
         launch(more: ["-MomentsPhoneBulkPhotos", "45"])
         XCTAssertTrue(openTab("tab.moments"), "the tab bar has no Moments tab")
         expect("moments.photo", "Moments photo grid tile is missing")
@@ -703,71 +705,274 @@ final class MomentsTabUITests: PhoneUITestCase {
 
         let selectButton: XCUIElement = expect("moments.select.enter", "Moments Select button is missing")
         selectButton.tap()
-        expect("moments.select.bar", "Selection batch bar did not appear")
+        let selectionBar: XCUIElement = expect("moments.select.bar", "Selection batch bar did not appear")
         let doneButton: XCUIElement = expect("moments.select.done", "Selection Done/Close button is missing")
+        let countLabel: XCUIElement = expect("moments.select.count", "Selection count label is missing")
         let showSelectedButton: XCUIElement = expect("moments.select.showSelected", "Show Selected button is missing")
         let favButton: XCUIElement = expect("moments.select.favorite", "Batch Favorite button is missing")
         let shareButton: XCUIElement = expect("moments.select.share", "Batch Share button is missing")
         XCTAssertFalse(favButton.isEnabled, "Favorite must be disabled with zero selected")
         XCTAssertFalse(shareButton.isEnabled, "Share must be disabled with zero selected")
 
-        // Sweep horizontally across the first visible row of 3 tiles.
-        let window: XCUIElement = app.windows.firstMatch
-        let visiblePhotos: [XCUIElement] = app.descendants(matching: .any)
-            .matching(identifier: "moments.photo")
-            .allElementsBoundByIndex
-            .filter { $0.exists && $0.frame.minY > 140 && $0.frame.maxY < window.frame.height - 120 }
-            .sorted { lhs, rhs in
-                if abs(lhs.frame.minY - rhs.frame.minY) > 10 {
-                    return lhs.frame.minY < rhs.frame.minY
-                }
-                return lhs.frame.minX < rhs.frame.minX
-            }
-        XCTAssertGreaterThanOrEqual(visiblePhotos.count, 3, "expected at least 3 visible tiles in a row")
-        let rowStart: CGRect = visiblePhotos[0].frame
-        let rowEnd: CGRect = visiblePhotos[2].frame
-        point(x: rowStart.midX, y: rowStart.midY, in: window)
-            .press(
-                forDuration: 0.05,
-                thenDragTo: point(x: rowEnd.midX, y: rowEnd.midY, in: window),
-                withVelocity: .slow,
-                thenHoldForDuration: 0.05
-            )
-        settle(0.4)
+        // M7: Settings button and search field must be hidden while selecting.
+        XCTAssertNil(find("settings.open", timeout: 0.4), "Settings button leaked into selection mode")
+        XCTAssertFalse(app.searchFields.firstMatch.exists && app.searchFields.firstMatch.isHittable,
+                       "Search field stayed active/hittable in selection mode")
 
-        XCTAssertNil(find("writing.back", timeout: 0.5), "horizontal slide-select opened WritingPage")
-        XCTAssertNil(find("chapters.card", timeout: 0.5), "horizontal slide-select switched to Chapters tab")
-        XCTAssertTrue(favButton.isEnabled, "slide-select did not select any photos")
+        let window: XCUIElement = app.windows.firstMatch
+        let windowFrame: CGRect = window.frame
+
+        func snapshotVisibleTileFrames() -> [CGRect] {
+            var out: [CGRect] = []
+            if let root = try? app.snapshot() {
+                var stack: [XCUIElementSnapshot] = [root]
+                while let node = stack.popLast() {
+                    if node.identifier == "moments.photo",
+                       node.frame.minY > 140,
+                       node.frame.maxY < windowFrame.height - 120 {
+                        out.append(node.frame)
+                    }
+                    stack.append(contentsOf: node.children)
+                }
+            }
+            return out.sorted { lhs, rhs in
+                if abs(lhs.minY - rhs.minY) > 10 {
+                    return lhs.minY < rhs.minY
+                }
+                return lhs.minX < rhs.minX
+            }
+        }
+
+        func dragNoPause(from start: CGPoint, to end: CGPoint, steps: Int = 14) throws {
+            let points: [CGPoint] = (0...steps).map { idx in
+                let t = CGFloat(idx) / CGFloat(steps)
+                return CGPoint(x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t)
+            }
+            try PhoneTouchSynth.playFingers([points], starts: [0], step: 1.0 / 60.0)
+        }
+
+        func selectedCount() -> Int {
+            let digits = countLabel.label.components(separatedBy: CharacterSet.decimalDigits.inverted).joined()
+            return Int(digits) ?? 0
+        }
+
+        // M1: No-pause horizontal right drag across the first row of 3 tiles
+        // must select all 3 without switching tabs to Chapters.
+        let initialTiles: [CGRect] = snapshotVisibleTileFrames()
+        XCTAssertGreaterThanOrEqual(initialTiles.count, 3, "expected at least 3 visible tiles in a row")
+        let rowStart: CGRect = initialTiles[0]
+        let rowEnd: CGRect = initialTiles[2]
+        try dragNoPause(
+            from: CGPoint(x: rowStart.midX, y: rowStart.midY),
+            to: CGPoint(x: rowEnd.midX, y: rowEnd.midY),
+            steps: 10
+        )
+        settle(0.35)
+
+        XCTAssertNil(find("writing.back", timeout: 0.4), "horizontal slide-select opened WritingPage")
+        XCTAssertNil(find("chapters.card", timeout: 0.4), "no-pause right slide-select switched to Chapters tab")
+        XCTAssertEqual(selectedCount(), 3, "no-pause right drag across row 0 should select 3 photos")
+        XCTAssertTrue(favButton.isEnabled, "Favorite stayed disabled after slide-select")
         XCTAssertTrue(shareButton.isEnabled, "Share stayed disabled after slide-select")
 
-        // Toggle Show Selected and back.
+        // M1: Swiping right directly on the floating bottom batch bar must not switch tabs.
+        let barFrame: CGRect = selectionBar.frame
+        try dragNoPause(
+            from: CGPoint(x: barFrame.minX + 36, y: barFrame.midY),
+            to: CGPoint(x: barFrame.maxX - 36, y: barFrame.midY),
+            steps: 10
+        )
+        settle(0.35)
+        XCTAssertNil(find("chapters.card", timeout: 0.4), "swiping right on the bottom batch bar switched to Chapters tab")
+        XCTAssertTrue(selectionBar.exists, "selection bar disappeared after swiping on it")
+
+        // M3: Toggle Show Selected, then slowly drag tile 0 -> tile 1 to deselect;
+        // must remain in Show Selected with 1 photo left (no reloadData cascade).
         showSelectedButton.tap()
         settle(0.35)
         XCTAssertTrue(showSelectedButton.isSelected, "Show Selected did not activate")
+        let selectedTiles: [CGRect] = snapshotVisibleTileFrames()
+        XCTAssertEqual(selectedTiles.count, 3, "Show Selected should display the 3 selected photos")
+        try dragNoPause(
+            from: CGPoint(x: selectedTiles[0].midX, y: selectedTiles[0].midY),
+            to: CGPoint(x: selectedTiles[1].midX, y: selectedTiles[1].midY),
+            steps: 24
+        )
+        settle(0.35)
+        XCTAssertTrue(showSelectedButton.isSelected, "dragging to deselect inside Show Selected unexpectedly exited Show Selected")
+        XCTAssertEqual(selectedCount(), 1, "dragging tile 0 -> tile 1 in Show Selected should leave 1 photo selected")
+        XCTAssertEqual(snapshotVisibleTileFrames().count, 3, "Show Selected tiles should stay in place for backtracking")
+
         showSelectedButton.tap()
         settle(0.35)
         XCTAssertFalse(showSelectedButton.isSelected, "Show Selected did not return to all photos")
 
         // Batch favorite and unfavorite.
         favButton.tap()
-        settle(0.35)
+        settle(0.3)
         favButton.tap()
-        settle(0.35)
+        settle(0.3)
 
         // Vertical swipe still scrolls while selecting.
         let grid: XCUIElement = expect("moments.grid", "the Moments grid is missing")
-        let trackedBefore: CGFloat = visiblePhotos[0].frame.minY
+        let beforeScrollTop: CGFloat = try XCTUnwrap(snapshotVisibleTileFrames().first?.minY)
+        let firstPhotoBefore: XCUIElement = app.descendants(matching: .any).matching(identifier: "moments.photo").firstMatch
+        let trackedBefore: CGFloat = firstPhotoBefore.frame.minY
         grid.swipeUp(velocity: .slow)
-        settle(0.5)
-        XCTAssertNil(find("writing.back", timeout: 0.4), "vertical scroll in selection mode opened a photo")
-        XCTAssertLessThan(visiblePhotos[0].frame.minY, trackedBefore - 20, "vertical scroll stopped working in selection mode")
+        settle(0.45)
+        XCTAssertNil(find("writing.back", timeout: 0.35), "vertical scroll in selection mode opened a photo")
+        XCTAssertLessThan(firstPhotoBefore.frame.minY, min(trackedBefore, beforeScrollTop) - 20, "vertical scroll stopped working in selection mode")
 
-        // Exit selection mode and confirm normal tap opens WritingPage again.
+        // Exit selection mode and confirm Settings, Search, and normal tap return.
         doneButton.tap()
         XCTAssertTrue(doneButton.waitForNonExistence(timeout: timeout), "Selection mode did not exit")
         expect("moments.select.enter", "Select button did not return after exiting selection mode")
-        settle(0.3)
+        expect("settings.open", "Settings button did not return after exiting selection mode")
+        XCTAssertTrue(app.searchFields.firstMatch.waitForExistence(timeout: timeout), "Search field did not return after exiting selection mode")
+        settle(0.25)
         expect("moments.photo", "Moments tile missing after exiting selection mode").tap()
         expect("writing.back", "normal tap did not open WritingPage after exiting selection mode")
+    }
+
+    /// M2, M4, M6 regressions on real touch paths:
+    /// - M4: trailing-edge drag starting on a selected tile preserves deselect polarity.
+    /// - M2: Select All + scrolling deep + first tap deselects an offscreen tile immediately.
+    /// - M6: a sloppy staggered pinch (1st finger drifts sideways before 2nd lands)
+    ///   still switches column tier and leaves zero stray picked photos.
+    func testSelectionModeOffscreenDeselectPolarityAndStaggeredPinch() throws {
+        XCTAssertTrue(PhoneTouchSynth.isAvailable, "this Xcode's XCTest cannot synthesize touches")
+        launch(more: ["-MomentsPhoneBulkPhotos", "45"])
+        XCTAssertTrue(openTab("tab.moments"), "the tab bar has no Moments tab")
+        expect("moments.photo", "Moments photo grid tile is missing")
+        settle(0.35)
+
+        expect("moments.select.enter", "Moments Select button is missing").tap()
+        let countLabel: XCUIElement = expect("moments.select.count", "Selection count label is missing")
+        let toggleAllButton: XCUIElement = expect("moments.select.toggleAll", "Select All button is missing")
+        let grid: XCUIElement = expect("moments.grid", "Moments grid is missing")
+        let windowFrame: CGRect = app.windows.firstMatch.frame
+
+        func snapshotVisibleTileFrames() -> [CGRect] {
+            var out: [CGRect] = []
+            if let root = try? app.snapshot() {
+                var stack: [XCUIElementSnapshot] = [root]
+                while let node = stack.popLast() {
+                    if node.identifier == "moments.photo",
+                       node.frame.minY > 140,
+                       node.frame.maxY < windowFrame.height - 120 {
+                        out.append(node.frame)
+                    }
+                    stack.append(contentsOf: node.children)
+                }
+            }
+            return out.sorted { lhs, rhs in
+                if abs(lhs.minY - rhs.minY) > 10 {
+                    return lhs.minY < rhs.minY
+                }
+                return lhs.minX < rhs.minX
+            }
+        }
+
+        func selectedCount() -> Int {
+            let digits = countLabel.label.components(separatedBy: CharacterSet.decimalDigits.inverted).joined()
+            return Int(digits) ?? 0
+        }
+
+        func tapPoint(_ pt: CGPoint) throws {
+            try PhoneTouchSynth.playFingers([[pt, pt]], starts: [0], step: 1.0 / 60.0)
+        }
+
+        // M4: Select tile 0, then drag from tile 0's trailing edge (maxX - 8)
+        // across to tile 2 -> must deselect to 0, never invert to 3.
+        let rowTiles: [CGRect] = snapshotVisibleTileFrames()
+        XCTAssertGreaterThanOrEqual(rowTiles.count, 3)
+        try tapPoint(CGPoint(x: rowTiles[0].midX, y: rowTiles[0].midY))
+        settle(0.25)
+        XCTAssertEqual(selectedCount(), 1, "tapping tile 0 did not select it")
+
+        let trailingStart = CGPoint(x: rowTiles[0].maxX - 8, y: rowTiles[0].midY)
+        let trailingEnd = CGPoint(x: rowTiles[2].midX, y: rowTiles[2].midY)
+        let trailingPath: [CGPoint] = (0...16).map { idx in
+            let t = CGFloat(idx) / 16.0
+            return CGPoint(
+                x: trailingStart.x + (trailingEnd.x - trailingStart.x) * t,
+                y: trailingStart.y + (trailingEnd.y - trailingStart.y) * t
+            )
+        }
+        try PhoneTouchSynth.playFingers([trailingPath], starts: [0], step: 1.0 / 60.0)
+        settle(0.35)
+        XCTAssertEqual(selectedCount(), 0, "trailing-edge drag on selected tile 0 inverted polarity instead of deselecting")
+
+        // M2: Select All, scroll down two screens, tap an initially offscreen tile
+        // once -> first tap must decrement selectedCount immediately.
+        toggleAllButton.tap()
+        settle(0.35)
+        let allCount: Int = selectedCount()
+        XCTAssertGreaterThanOrEqual(allCount, 45, "Select All did not select the synthetic library")
+
+        grid.swipeUp(velocity: .fast)
+        settle(0.35)
+        grid.swipeUp(velocity: .fast)
+        settle(0.45)
+
+        let deepTiles: [CGRect] = snapshotVisibleTileFrames()
+        let deepTarget: CGRect = try XCTUnwrap(deepTiles.last, "no visible tiles after scrolling down")
+        try tapPoint(CGPoint(x: deepTarget.midX, y: deepTarget.midY))
+        settle(0.35)
+        XCTAssertEqual(selectedCount(), allCount - 1, "first tap on an offscreen selected tile was swallowed")
+
+        // M6: Deselect All, pinch to 5 columns, then play a sloppy staggered
+        // pinch where finger 1 drifts 22 pt right before finger 2 lands and spreads 5 -> 3.
+        toggleAllButton.tap()
+        settle(0.25)
+        if selectedCount() > 0 {
+            toggleAllButton.tap()
+            settle(0.25)
+        }
+        XCTAssertEqual(selectedCount(), 0)
+
+        // Pinch 3 -> 5 slowly right on the center of the grid (velocity < 0.6/s
+        // so it settles cleanly on 5 columns without flicking on to 9).
+        let center = CGPoint(x: windowFrame.midX, y: windowFrame.midY)
+        let setupSteps = 45
+        var setupF1: [CGPoint] = []
+        var setupF2: [CGPoint] = []
+        for i in 0...setupSteps {
+            let t = CGFloat(i) / CGFloat(setupSteps)
+            let halfDist: CGFloat = 100 - 35 * t // 200 pt -> 130 pt (scale 0.65 -> 5 columns)
+            setupF1.append(CGPoint(x: center.x - halfDist, y: center.y))
+            setupF2.append(CGPoint(x: center.x + halfDist, y: center.y))
+        }
+        try PhoneTouchSynth.playFingers([setupF1, setupF2], starts: [0, 0], step: 1.0 / 60.0)
+        settle(0.75)
+        XCTAssertEqual(grid.value as? String, "5", "setup pinch did not reach 5 columns")
+        XCTAssertEqual(selectedCount(), 0, "setup pinch left stray selected photos behind")
+
+        let driftSteps = 8
+        let pinchSteps = 45
+        var firstFinger: [CGPoint] = []
+        var secondFinger: [CGPoint] = []
+        let f1Start = CGPoint(x: center.x - 45, y: center.y)
+        // Finger 1 drifts 22 pt right before finger 2 lands.
+        for i in 0..<driftSteps {
+            let t = CGFloat(i) / CGFloat(driftSteps)
+            firstFinger.append(CGPoint(x: f1Start.x + 22 * t, y: f1Start.y))
+        }
+        let driftedF1 = CGPoint(x: f1Start.x + 22, y: f1Start.y)
+        let f2Start = CGPoint(x: center.x + 45, y: center.y)
+        // Spread from 68 pt -> 114 pt (scale 1.68 -> 3 columns).
+        for i in 0...pinchSteps {
+            let t = CGFloat(i) / CGFloat(pinchSteps)
+            firstFinger.append(CGPoint(x: driftedF1.x - 23 * t, y: driftedF1.y))
+            secondFinger.append(CGPoint(x: f2Start.x + 23 * t, y: f2Start.y))
+        }
+        try PhoneTouchSynth.playFingers(
+            [firstFinger, secondFinger],
+            starts: [0, Double(driftSteps) / 60.0],
+            step: 1.0 / 60.0
+        )
+        settle(0.85)
+        XCTAssertEqual(grid.value as? String, "3", "staggered pinch while selecting was blocked by slide-select")
+        XCTAssertEqual(selectedCount(), 0, "staggered pinch left stray selected photos behind")
     }
 }

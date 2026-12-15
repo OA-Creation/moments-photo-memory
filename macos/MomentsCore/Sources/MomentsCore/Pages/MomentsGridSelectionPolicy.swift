@@ -57,6 +57,35 @@ public enum MomentsGridSlideSelectPolicy {
             velocityY: velocityY
         ) == .slideSelect
     }
+
+    /// Direction gate for UIKit's `gestureRecognizerShouldBegin(_:)`.
+    /// Uses the real displacement since `touchesBegan` (`touchDelta`) first so
+    /// a fast no-pause horizontal swipe never dies as `.undecided` on UIKit's
+    /// first callback.
+    public static func shouldBeginSlideSelect(
+        touchDeltaX: Double,
+        touchDeltaY: Double,
+        translationX: Double,
+        translationY: Double,
+        velocityX: Double,
+        velocityY: Double
+    ) -> Bool {
+        guard touchDeltaX.isFinite, touchDeltaY.isFinite,
+              translationX.isFinite, translationY.isFinite,
+              velocityX.isFinite, velocityY.isFinite else {
+            return false
+        }
+        if hypot(touchDeltaX, touchDeltaY) >= 1 {
+            return abs(touchDeltaX) > abs(touchDeltaY) * horizontalAngleRatio
+        }
+        if hypot(translationX, translationY) >= 1 {
+            return abs(translationX) > abs(translationY) * horizontalAngleRatio
+        }
+        if max(abs(velocityX), abs(velocityY)) >= 1 {
+            return abs(velocityX) > abs(velocityY) * horizontalAngleRatio
+        }
+        return false
+    }
 }
 
 /// One continuous drag-selection pass across the ordered photo list (spanning
@@ -77,10 +106,26 @@ public struct MomentsGridDragSelectionSession: Equatable, Sendable {
 
     private let indexByID: [String: Int]
 
+    public var anchorID: String { orderedIDs[anchorIndex] }
+
     public init?(
         orderedIDs: [String],
         anchorID: String,
         currentSelection: Set<String>
+    ) {
+        self.init(
+            orderedIDs: orderedIDs,
+            anchorID: anchorID,
+            targetSelected: !currentSelection.contains(anchorID),
+            baselineSelection: currentSelection
+        )
+    }
+
+    private init?(
+        orderedIDs: [String],
+        anchorID: String,
+        targetSelected: Bool,
+        baselineSelection: Set<String>
     ) {
         var map: [String: Int] = [:]
         map.reserveCapacity(orderedIDs.count)
@@ -91,8 +136,24 @@ public struct MomentsGridDragSelectionSession: Equatable, Sendable {
         self.orderedIDs = orderedIDs
         self.indexByID = map
         self.anchorIndex = anchor
-        self.targetSelected = !currentSelection.contains(anchorID)
-        self.baselineSelection = currentSelection
+        self.targetSelected = targetSelected
+        self.baselineSelection = baselineSelection
+    }
+
+    /// Rebases an in-flight drag session onto refreshed `orderedIDs` after a
+    /// background sync or filter update: newly arrived photos enter the linear
+    /// order immediately, deleted IDs are pruned from `baselineSelection` so
+    /// they can never resurrect, and deleting the anchor itself ends the
+    /// session cleanly (`nil`).
+    public func rebased(orderedIDs newOrderedIDs: [String]) -> MomentsGridDragSelectionSession? {
+        let valid = Set(newOrderedIDs)
+        let prunedBaseline: Set<String> = baselineSelection.intersection(valid)
+        return MomentsGridDragSelectionSession(
+            orderedIDs: newOrderedIDs,
+            anchorID: anchorID,
+            targetSelected: targetSelected,
+            baselineSelection: prunedBaseline
+        )
     }
 
     public func selection(throughIndex rawIndex: Int) -> Set<String> {

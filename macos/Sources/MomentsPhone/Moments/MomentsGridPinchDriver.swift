@@ -214,6 +214,9 @@ final class MomentsGridPinchDriver: NSObject, UIGestureRecognizerDelegate {
     /// A pinch (or a 9 → 5 tap) is being drawn.
     var isActive: Bool { session != nil }
 
+    /// True while two or more live touches are currently down on the grid.
+    var hasMultipleLiveTouches: Bool { recognizer?.twoFingerViewportMidpoint != nil }
+
     /// Taps open photos only when no pinch is on, nor ended a moment ago
     /// (lifting the second finger never opens a photo).
     var acceptsTaps: Bool {
@@ -308,7 +311,8 @@ final class MomentsGridPinchDriver: NSObject, UIGestureRecognizerDelegate {
         // A pinch still settling ends at once, where it was going.
         finish()
         guard let controller else { return }
-        controller.selectionDriver?.cancelActiveDrag()
+        controller.selectionDriver?.cancelActiveDragAndRevertSelection()
+        controller.cancelSystemMultiSelectAndRevertIfNeeded()
         let collectionView: UICollectionView = controller.collectionView
         // Stop a scroll the fingers had started, and its momentum, and keep
         // the fingers from scrolling until they lift: the grid is placed
@@ -526,13 +530,15 @@ final class MomentsGridPinchDriver: NSObject, UIGestureRecognizerDelegate {
     }
 
     /// Only a scroll view's own scrolling pan (the pinch stops it when it
-    /// begins) and the sideways-swipe guard may run with the pinch; the
+    /// begins), the sideways-swipe guard and grid slide-selection (which the
+    /// pinch cancels and reverts when it begins) may run with the pinch; the
     /// long-press menu, a tap, the tab swipe and the back swipe may not.
     static func mayRecognizeSimultaneously(with other: UIGestureRecognizer) -> Bool {
         if let scrollView = other.view as? UIScrollView, other === scrollView.panGestureRecognizer {
             return true
         }
         return other.delegate is PhoneSidewaysSwipeGuard
+            || other.delegate is MomentsGridSelectionDriver
     }
 }
 

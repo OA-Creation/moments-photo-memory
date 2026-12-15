@@ -25,6 +25,9 @@ final class PhoneRouter {
     var chaptersPath: [PhoneRoute] = []
     var momentsPath: [PhoneRoute] = []
     var isShowingSettings = false
+    /// True while the Moments tab is in multi-selection mode so root chrome
+    /// hides Settings and disables horizontal tab switching.
+    var isSelectingMoments = false
     /// A link that could not be placed yet.
     private(set) var pending: PageLink?
     @ObservationIgnored private var pendingSince: Date?
@@ -72,6 +75,7 @@ final class PhoneRouter {
         pending = nil
         pendingSince = nil
         isShowingSettings = false
+        isSelectingMoments = false
         tab = .chapters
         chaptersPath = path
         return true
@@ -112,6 +116,7 @@ final class PhoneRouter {
     /// arriving shared chapters appear right away.
     func showChaptersForJoining() {
         isShowingSettings = false
+        isSelectingMoments = false
         tab = .chapters
         chaptersPath = []
     }

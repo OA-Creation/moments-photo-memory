@@ -150,8 +150,12 @@ private struct PhoneSessionView: View {
         return .scale(scale: MotionTiming.minimumEntryScale).combined(with: .opacity)
     }
 
+    private var isMomentsSelectionActive: Bool {
+        router.tab == .moments && router.isSelectingMoments
+    }
+
     private var isActiveRouteHidingTabBar: Bool {
-        !router.isAtRoot
+        !router.isAtRoot || isMomentsSelectionActive
     }
 
     private var tabs: some View {
@@ -165,7 +169,7 @@ private struct PhoneSessionView: View {
                 Tab(entry.title, systemImage: entry.symbol, value: entry) {
                     NavigationStack(path: path(of: entry)) {
                         root(of: entry)
-                            .phoneSidewaysSwipeGuard()
+                            .phoneSidewaysSwipeGuard(isEnabled: !(entry == .moments && router.isSelectingMoments))
                             .safeAreaInset(edge: .top, spacing: 0) {
                                 if path(of: entry).wrappedValue.isEmpty {
                                     StatusLayer(topPadding: 8, bottomPadding: 4)
@@ -175,20 +179,24 @@ private struct PhoneSessionView: View {
                                 destination(route, in: entry)
                             }
                             .toolbar {
-                                ToolbarItem(placement: .topBarTrailing) {
-                                    Button {
-                                        router.showSettings()
-                                    } label: {
-                                        Label("Settings", systemImage: "person.crop.circle")
+                                if !(entry == .moments && router.isSelectingMoments) {
+                                    ToolbarItem(placement: .topBarTrailing) {
+                                        Button {
+                                            router.showSettings()
+                                        } label: {
+                                            Label("Settings", systemImage: "person.crop.circle")
+                                        }
+                                        .accessibilityIdentifier("settings.open")
                                     }
-                                    .accessibilityIdentifier("settings.open")
                                 }
                             }
                     }
                     .background(Paper.canvas.ignoresSafeArea())
                     .phoneNativeTabInteractiveSwipe(
                         isAtRoot: {
-                            router.isAtRoot(of: router.tab) && !router.isShowingSettings
+                            router.isAtRoot(of: router.tab)
+                                && !router.isShowingSettings
+                                && !(router.tab == .moments && router.isSelectingMoments)
                         },
                         onTabCommitted: { (index: Int) in
                             let allTabs: [PhoneTab] = PhoneTab.allCases
@@ -212,6 +220,9 @@ private struct PhoneSessionView: View {
         }
         .onChange(of: router.tab) { (_: PhoneTab, newTab: PhoneTab) in
             tabBarMinimizeController.setActiveTab(newTab)
+            if newTab != .moments && router.isSelectingMoments {
+                router.isSelectingMoments = false
+            }
         }
         .sensoryFeedback(.selection, trigger: tabSelectionHapticTrigger)
         .overlay(alignment: .bottom) {

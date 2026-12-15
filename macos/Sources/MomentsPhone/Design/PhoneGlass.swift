@@ -51,22 +51,28 @@ struct PhoneGlassButton: View {
     var glass: PhoneGlass = .regular
     /// Shows the icon alone in a round button; the title is still read out.
     var iconOnly: Bool = false
+    /// Fills available horizontal width instead of sizing tightly to the label.
+    var fillsWidth: Bool = false
+    /// Disabled buttons pass `false` so Liquid Glass stops showing press glow.
+    var isInteractiveGlass: Bool = true
     let action: () -> Void
 
-    init(_ titleKey: LocalizedStringKey, symbol: String? = nil, glass: PhoneGlass = .regular, iconOnly: Bool = false, action: @escaping () -> Void) {
-        self.init(title: Text(titleKey), symbol: symbol, glass: glass, iconOnly: iconOnly, action: action)
+    init(_ titleKey: LocalizedStringKey, symbol: String? = nil, glass: PhoneGlass = .regular, iconOnly: Bool = false, fillsWidth: Bool = false, isInteractiveGlass: Bool = true, action: @escaping () -> Void) {
+        self.init(title: Text(titleKey), symbol: symbol, glass: glass, iconOnly: iconOnly, fillsWidth: fillsWidth, isInteractiveGlass: isInteractiveGlass, action: action)
     }
 
     @_disfavoredOverload
-    init<S: StringProtocol>(_ title: S, symbol: String? = nil, glass: PhoneGlass = .regular, iconOnly: Bool = false, action: @escaping () -> Void) {
-        self.init(title: Text(title), symbol: symbol, glass: glass, iconOnly: iconOnly, action: action)
+    init<S: StringProtocol>(_ title: S, symbol: String? = nil, glass: PhoneGlass = .regular, iconOnly: Bool = false, fillsWidth: Bool = false, isInteractiveGlass: Bool = true, action: @escaping () -> Void) {
+        self.init(title: Text(title), symbol: symbol, glass: glass, iconOnly: iconOnly, fillsWidth: fillsWidth, isInteractiveGlass: isInteractiveGlass, action: action)
     }
 
-    private init(title: Text, symbol: String?, glass: PhoneGlass, iconOnly: Bool, action: @escaping () -> Void) {
+    private init(title: Text, symbol: String?, glass: PhoneGlass, iconOnly: Bool, fillsWidth: Bool, isInteractiveGlass: Bool, action: @escaping () -> Void) {
         self.title = title
         self.symbol = symbol
         self.glass = glass
         self.iconOnly = iconOnly && symbol != nil
+        self.fillsWidth = fillsWidth && !self.iconOnly
+        self.isInteractiveGlass = isInteractiveGlass
         self.action = action
     }
 
@@ -97,11 +103,15 @@ struct PhoneGlassButton: View {
             .foregroundStyle(glass.foreground)
             .padding(.horizontal, iconOnly ? 0 : 15)
             .padding(.vertical, iconOnly ? 0 : 4)
-            .frame(minWidth: PhoneMetrics.control, minHeight: PhoneMetrics.control)
+            .frame(
+                minWidth: PhoneMetrics.control,
+                maxWidth: fillsWidth ? .infinity : nil,
+                minHeight: PhoneMetrics.control
+            )
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .glassEffect(glass.glass(interactive: true), in: Capsule())
+        .glassEffect(glass.glass(interactive: isInteractiveGlass), in: Capsule())
         .accessibilityLabel(title)
     }
 }

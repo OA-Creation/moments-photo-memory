@@ -31,22 +31,37 @@ extension View {
     /// which cancels the tap the way a scroll does. Horizontal scroll views,
     /// text fields and controls keep their own swipes; a pinch and a long-press
     /// menu are left alone.
-    func phoneSidewaysSwipeGuard() -> some View {
-        background(PhoneSidewaysSwipeGuardBridge())
+    func phoneSidewaysSwipeGuard(isEnabled: Bool = true) -> some View {
+        background(PhoneSidewaysSwipeGuardBridge(isEnabled: isEnabled))
     }
 }
 
 private struct PhoneSidewaysSwipeGuardBridge: UIViewControllerRepresentable {
+    let isEnabled: Bool
+
     func makeUIViewController(context: Context) -> SidewaysSwipeGuardInstaller {
-        SidewaysSwipeGuardInstaller()
+        SidewaysSwipeGuardInstaller(isEnabled: isEnabled)
     }
 
     func updateUIViewController(_ uiViewController: SidewaysSwipeGuardInstaller, context: Context) {
+        uiViewController.isGuardEnabled = isEnabled
         uiViewController.installIfPossible()
     }
 }
 
 private final class SidewaysSwipeGuardInstaller: UIViewController {
+    var isGuardEnabled: Bool
+
+    init(isEnabled: Bool) {
+        self.isGuardEnabled = isEnabled
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
     override func loadView() {
         let container = UIView(frame: .zero)
         container.isUserInteractionEnabled = false
@@ -81,7 +96,7 @@ private final class SidewaysSwipeGuardInstaller: UIViewController {
             pageController = current.parent
         }
         guard let pageView = (pageController ?? parent)?.view else { return }
-        PhoneSidewaysSwipeGuard.attach(to: pageView)
+        PhoneSidewaysSwipeGuard.attach(to: pageView, isEnabled: isGuardEnabled)
     }
 }
 
@@ -90,9 +105,13 @@ private final class SidewaysSwipeGuardInstaller: UIViewController {
 @MainActor
 final class PhoneSidewaysSwipeGuard: NSObject, UIGestureRecognizerDelegate {
     private static var associationKey: UInt8 = 0
+    private weak var panRecognizer: UIPanGestureRecognizer?
 
-    static func attach(to view: UIView) {
-        guard objc_getAssociatedObject(view, &associationKey) == nil else { return }
+    static func attach(to view: UIView, isEnabled: Bool = true) {
+        if let existing = objc_getAssociatedObject(view, &associationKey) as? PhoneSidewaysSwipeGuard {
+            existing.panRecognizer?.isEnabled = isEnabled
+            return
+        }
         let guardDelegate = PhoneSidewaysSwipeGuard()
         objc_setAssociatedObject(view, &associationKey, guardDelegate, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
         let pan = UIPanGestureRecognizer(target: guardDelegate, action: #selector(absorb(_:)))
@@ -101,8 +120,10 @@ final class PhoneSidewaysSwipeGuard: NSObject, UIGestureRecognizerDelegate {
         pan.cancelsTouchesInView = true
         pan.delaysTouchesBegan = false
         pan.delaysTouchesEnded = false
+        pan.isEnabled = isEnabled
         pan.delegate = guardDelegate
         view.addGestureRecognizer(pan)
+        guardDelegate.panRecognizer = pan
     }
 
     /// The swipe is taken only so that nothing under it takes it as a tap.

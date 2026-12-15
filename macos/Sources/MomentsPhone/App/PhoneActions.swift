@@ -231,6 +231,9 @@ final class PhoneActions {
     @ObservationIgnored private var contextSaveGeneration = 0
     @ObservationIgnored private var mediaSaveGeneration = 0
     @ObservationIgnored private var nonMediaLocalSaveDepth = 0
+    /// Favorite sync keys whose initial `saveNonMediaLocally()` failed and were
+    /// left pending in `context` for `SaveProblems.retryFailed()` to persist.
+    @ObservationIgnored private var pendingRetryFavoriteKeys: Set<SyncRecordKey> = []
     @ObservationIgnored private nonisolated(unsafe) var contextSaveObserver: NSObjectProtocol?
 
     // Revision-keyed in-memory read caches preventing synchronous SwiftData
@@ -358,8 +361,11 @@ final class PhoneActions {
                         if hasInsertedOrDeletedMedia {
                             self.mediaSaveGeneration &+= 1
                         }
-                    } else if touchesMedia {
-                        self.mediaSaveGeneration &+= 1
+                    } else {
+                        if touchesMedia {
+                            self.mediaSaveGeneration &+= 1
+                        }
+                        self.flushPendingRetryFavoritesIfNeeded()
                     }
                 }
             } else {
@@ -368,6 +374,9 @@ final class PhoneActions {
                     self.contextSaveGeneration &+= 1
                     if touchesMedia {
                         self.mediaSaveGeneration &+= 1
+                    }
+                    if self.nonMediaLocalSaveDepth == 0 {
+                        self.flushPendingRetryFavoritesIfNeeded()
                     }
                 }
             }
@@ -1082,9 +1091,16 @@ final class PhoneActions {
         guard let item = liveItem(id: photoID) else { return false }
         if item.isFavorite == value { return true }
         item.setFavorite(value, accountID: MomentsAccount.localID, context: context)
-        guard saveNonMediaLocally() else { return false }
         let favoriteID: String = Favorite.recordID(mediaID: item.id, accountID: MomentsAccount.localID)
-        onLocalSave([SyncRecordKey(.favorite, favoriteID)], [])
+        let key = SyncRecordKey(.favorite, favoriteID)
+        guard saveNonMediaLocally() else {
+            pendingRetryFavoriteKeys.insert(key)
+            return false
+        }
+        var keys = pendingRetryFavoriteKeys
+        pendingRetryFavoriteKeys.removeAll()
+        keys.insert(key)
+        onLocalSave(keys, [])
         favoritesRevision &+= 1
         return true
     }
@@ -1127,31 +1143,77 @@ final class PhoneActions {
     /// Sets the favorite state for a batch of photos in one SwiftData save and
     /// one push-only sync notification. Clearing (`value == false`) clears
     /// every folded counterpart copy as well, matching `toggleFavorite(for:foldedIDs:)`.
+    /// Returns `false` when no live item matched any requested ID or saving failed.
     @discardableResult
     func setFavorites(
         _ value: Bool,
         for photoIDs: [String],
         foldedIDsByPhoto: [String: [String]] = [:]
     ) -> Bool {
+        guard !photoIDs.isEmpty else { return true }
         let accountID: String = MomentsAccount.localID
         var savedKeys = Set<SyncRecordKey>()
         var seen = Set<String>()
+        var matchedAnyLiveItem = false
+
         for photoID in photoIDs {
-            let targets: [String] = value
-                ? [photoID]
-                : (foldedIDsByPhoto[photoID] ?? [photoID])
-            for targetID in targets where seen.insert(targetID).inserted {
-                guard let item = liveItem(id: targetID), item.isFavorite != value else { continue }
-                item.setFavorite(value, accountID: accountID, context: context)
-                let favoriteID: String = Favorite.recordID(mediaID: item.id, accountID: accountID)
-                savedKeys.insert(SyncRecordKey(.favorite, favoriteID))
+            let folded: [String] = {
+                if let list = foldedIDsByPhoto[photoID], !list.isEmpty {
+                    return list
+                }
+                return [photoID]
+            }()
+            if value {
+                // Skip writing a duplicate Favorite on the primary photo when
+                // a folded counterpart copy is already favorited.
+                var alreadyFavoritedViaCopy = false
+                for copyID in folded {
+                    guard let copy = liveItem(id: copyID) else { continue }
+                    matchedAnyLiveItem = true
+                    if copy.isFavorite {
+                        alreadyFavoritedViaCopy = true
+                        break
+                    }
+                }
+                if alreadyFavoritedViaCopy { continue }
+                guard seen.insert(photoID).inserted, let item = liveItem(id: photoID) else { continue }
+                matchedAnyLiveItem = true
+                if item.isFavorite != true {
+                    item.setFavorite(true, accountID: accountID, context: context)
+                    let favoriteID: String = Favorite.recordID(mediaID: item.id, accountID: accountID)
+                    savedKeys.insert(SyncRecordKey(.favorite, favoriteID))
+                }
+            } else {
+                for targetID in folded where seen.insert(targetID).inserted {
+                    guard let item = liveItem(id: targetID) else { continue }
+                    matchedAnyLiveItem = true
+                    guard item.isFavorite != false else { continue }
+                    item.setFavorite(false, accountID: accountID, context: context)
+                    let favoriteID: String = Favorite.recordID(mediaID: item.id, accountID: accountID)
+                    savedKeys.insert(SyncRecordKey(.favorite, favoriteID))
+                }
             }
         }
+        guard matchedAnyLiveItem else { return false }
         guard !savedKeys.isEmpty else { return true }
-        guard saveNonMediaLocally() else { return false }
-        onLocalSave(savedKeys, [])
+        guard saveNonMediaLocally() else {
+            pendingRetryFavoriteKeys.formUnion(savedKeys)
+            return false
+        }
+        var keys = pendingRetryFavoriteKeys
+        pendingRetryFavoriteKeys.removeAll()
+        keys.formUnion(savedKeys)
+        onLocalSave(keys, [])
         favoritesRevision &+= 1
         return true
+    }
+
+    private func flushPendingRetryFavoritesIfNeeded() {
+        guard !pendingRetryFavoriteKeys.isEmpty else { return }
+        let keys = pendingRetryFavoriteKeys
+        pendingRetryFavoriteKeys.removeAll()
+        onLocalSave(keys, [])
+        favoritesRevision &+= 1
     }
 
     // MARK: Media playback & grid badges (A-12)
