@@ -64,6 +64,16 @@ struct MomentsPage: View {
         return Motion.quick
     }
 
+    static func clearSearchStateForSelection(
+        searchText: inout String,
+        debouncedSearchText: inout String,
+        isSearchPresented: inout Bool
+    ) {
+        isSearchPresented = false
+        searchText = ""
+        debouncedSearchText = ""
+    }
+
     var body: some View {
         let shelfState: ChaptersShelfState = status.shelf(hasChapters: shelf.mayHoldChapters)
         let normalizedDebouncedSearch: String = MomentsGridSearchQuery.normalized(from: projection.debouncedSearchText)
@@ -601,10 +611,12 @@ struct MomentsPage: View {
     private func enterSelectionMode() {
         searchDebounceTask?.cancel()
         searchDebounceTask = nil
-        isSearchPresented = false
         withAnimation(Self.selectionTransitionAnimation(entering: true, reduceMotion: effectiveReduceMotion)) {
-            searchText = ""
-            debouncedSearchText = ""
+            Self.clearSearchStateForSelection(
+                searchText: &searchText,
+                debouncedSearchText: &debouncedSearchText,
+                isSearchPresented: &isSearchPresented
+            )
             isSelecting = true
             isSlideDragging = false
             selectedPhotoIDs = []

@@ -1581,8 +1581,9 @@ final class MomentsGridViewTests: XCTestCase {
         XCTAssertEqual(tapTransition.duration, MotionTiming.fadeIn, accuracy: 0.01)
     }
 
-    /// P2-3 & P3: Reduce Motion keeps opacity crossfades (never `nil` instant pop)
-    /// for the Moments selection bar and WritingPage single-tap chrome toggle.
+    /// P2-3, P2-8 & P3: Reduce Motion keeps opacity crossfades (never `nil` instant pop)
+    /// for the Moments selection bar and WritingPage single-tap chrome toggle,
+    /// and entering selection mode clears active search state cleanly.
     func testReduceMotionSelectionBarAndWritingChromeUseFadeAnimations() {
         XCTAssertEqual(MomentsPage.selectionTransitionAnimation(entering: true, reduceMotion: true), Motion.fadeIn)
         XCTAssertEqual(MomentsPage.selectionTransitionAnimation(entering: false, reduceMotion: true), Motion.fadeOut)
@@ -1590,6 +1591,18 @@ final class MomentsGridViewTests: XCTestCase {
         XCTAssertEqual(MomentsPage.selectionTransitionAnimation(entering: false, reduceMotion: false), Motion.quick)
         XCTAssertEqual(WritingPage.chromeToggleAnimation(hiding: true), Motion.fadeOut)
         XCTAssertEqual(WritingPage.chromeToggleAnimation(hiding: false), Motion.fadeIn)
+
+        var searchText = "journeyC"
+        var debouncedSearchText = "journeyC"
+        var isSearchPresented = true
+        MomentsPage.clearSearchStateForSelection(
+            searchText: &searchText,
+            debouncedSearchText: &debouncedSearchText,
+            isSearchPresented: &isSearchPresented
+        )
+        XCTAssertEqual(searchText, "")
+        XCTAssertEqual(debouncedSearchText, "")
+        XCTAssertFalse(isSearchPresented)
     }
 
     // MARK: Helpers
