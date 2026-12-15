@@ -172,4 +172,97 @@ final class WritingAIStateTests: XCTestCase {
         XCTAssertEqual(WritingAIMotion.placeNameTransition(isUndo: true, reduceMotion: false), .immediate)
         XCTAssertEqual(WritingAIMotion.placeNameTransition(isUndo: true, reduceMotion: true), .immediate)
     }
+
+    // MARK: Compact AI status mark & iPhone failure reason mapping
+
+    func testStatusMarkTransitionsSendingOrganizedFailedAndHiddenWhenAIDisabled() {
+        let offline = AIFailure(.offline)
+        let badKey = AIFailure(.badKey, status: 401)
+
+        XCTAssertEqual(
+            WritingAIStateLayout.statusMark(aiEnabled: false, isOrganizing: true, organizedCount: 1, failure: badKey),
+            .hidden
+        )
+        XCTAssertEqual(
+            WritingAIStateLayout.statusMark(aiEnabled: true, isOrganizing: false, organizedCount: 0, failure: nil),
+            .hidden
+        )
+        // In-flight sending supersedes prior failure or organized checkmark.
+        XCTAssertEqual(
+            WritingAIStateLayout.statusMark(aiEnabled: true, isOrganizing: true, organizedCount: 2, failure: offline),
+            .sending
+        )
+        XCTAssertEqual(
+            WritingAIStateLayout.statusMark(aiEnabled: true, isOrganizing: false, organizedCount: 2, failure: offline),
+            .failed(WritingAIStateLayout.failureReason(for: offline))
+        )
+        XCTAssertEqual(
+            WritingAIStateLayout.statusMark(aiEnabled: true, isOrganizing: false, organizedCount: 2, failure: nil),
+            .organized(count: 2)
+        )
+        // Quiet leave acknowledges already-completed counts so the checkmark never re-appears.
+        XCTAssertEqual(
+            WritingAIStateLayout.statusMark(
+                aiEnabled: true,
+                isOrganizing: false,
+                organizedCount: 2,
+                acknowledgedOrganizedCount: 2,
+                failure: nil
+            ),
+            .hidden
+        )
+        XCTAssertEqual(
+            WritingAIStateLayout.statusMark(
+                aiEnabled: true,
+                isOrganizing: false,
+                organizedCount: 3,
+                acknowledgedOrganizedCount: 2,
+                failure: nil
+            ),
+            .organized(count: 3)
+        )
+    }
+
+    func testPhoneFailureReasonMappingCoversOfflineQuotaBadKeyAndNeverMentionsMac() {
+        let offline = WritingAIStateLayout.failureReason(for: AIFailure(.offline))
+        XCTAssertEqual(offline.kind, .offline)
+        XCTAssertTrue(offline.waitsForNetwork)
+        XCTAssertTrue(offline.fixesItself)
+        XCTAssertEqual(offline.reasonKey, "No connection · will retry")
+
+        let quota = WritingAIStateLayout.failureReason(for: AIFailure(.quotaUsedUp, status: 429))
+        XCTAssertFalse(quota.waitsForNetwork)
+        XCTAssertFalse(quota.fixesItself)
+        XCTAssertEqual(quota.reasonKey, "quota used up")
+
+        // S5: Explicit check for #607's rolling period quota failure kind.
+        let periodQuota = WritingAIStateLayout.failureReason(for: AIFailure(.periodQuotaExhausted, status: 429))
+        XCTAssertEqual(periodQuota.kind, .periodQuotaExhausted)
+        XCTAssertFalse(periodQuota.waitsForNetwork)
+        XCTAssertTrue(periodQuota.fixesItself)
+        XCTAssertEqual(periodQuota.reasonKey, "plan quota cooling down")
+
+        let balance = WritingAIStateLayout.failureReason(for: AIFailure(.noBalance, status: 402))
+        XCTAssertFalse(balance.fixesItself)
+        XCTAssertEqual(balance.reasonKey, "out of credit")
+
+        let badKey = WritingAIStateLayout.failureReason(for: AIFailure(.badKey, status: 401))
+        XCTAssertFalse(badKey.fixesItself)
+        XCTAssertEqual(badKey.reasonKey, "wrong API key")
+
+        for kind in AIFailure.Kind.allCases {
+            let reason = WritingAIStateLayout.failureReason(for: AIFailure(kind))
+            XCTAssertFalse(reason.reasonKey.isEmpty, "every failure kind must map to a reason key: \(kind)")
+            XCTAssertFalse(
+                reason.reasonKey.localizedCaseInsensitiveContains("mac"),
+                "iPhone failure reason must not mention Mac for \(kind): \(reason.reasonKey)"
+            )
+        }
+    }
+
+    func testTypingCapsuleHidesStaleFailureRowWhileUncommittedEditsExist() {
+        // S4: Hide prior failure/Retry row while typing new uncommitted text so Retry cannot resend stale words.
+        XCTAssertTrue(WritingAIStateLayout.showsFailureRowInTyping(hasUncommittedEdits: false))
+        XCTAssertFalse(WritingAIStateLayout.showsFailureRowInTyping(hasUncommittedEdits: true))
+    }
 }

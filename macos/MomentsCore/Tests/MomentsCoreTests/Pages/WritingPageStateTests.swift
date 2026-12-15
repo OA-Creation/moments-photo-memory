@@ -330,4 +330,120 @@ final class WritingPageStateTests: XCTestCase {
             velocityX: -400, velocityY: 0, isRightToLeft: false, hasMultiplePages: false
         ))
     }
+
+    // MARK: Autosave debounce & commit-on-leave rules
+
+    func testAutosaveDraftPauseIsWithinOneToTwoSeconds() {
+        XCTAssertGreaterThanOrEqual(WritingAutosavePolicy.draftPauseSeconds, 1.0)
+        XCTAssertLessThanOrEqual(WritingAutosavePolicy.draftPauseSeconds, 2.0)
+        XCTAssertEqual(WritingAutosavePolicy.draftPauseMilliseconds, 1_200)
+    }
+
+    func testCommitActionSkipsUnchangedDetectsClearedAndSendsOnlyChangedWords() {
+        XCTAssertEqual(WritingCommitAction.resolve(from: "", to: ""), .unchanged)
+        XCTAssertEqual(WritingCommitAction.resolve(from: "Harbor walk", to: "  Harbor walk \n "), .unchanged)
+        XCTAssertEqual(WritingCommitAction.resolve(from: "Harbor walk", to: "   \n"), .cleared)
+        XCTAssertEqual(
+            WritingCommitAction.resolve(from: "", to: "  Evening tea by the pier. "),
+            .sendToAI(addedWords: "Evening tea by the pier.")
+        )
+        XCTAssertEqual(
+            WritingCommitAction.resolve(from: "Evening tea", to: "Evening tea\nWarm breeze."),
+            .sendToAI(addedWords: "Warm breeze.")
+        )
+        XCTAssertEqual(
+            WritingCommitAction.resolve(from: "Old harbor", to: "New lakeside"),
+            .sendToAI(addedWords: "New lakeside")
+        )
+    }
+
+    func testLeaveOutcomeClosesQuietlyWhenUnchangedAndPlaysEffectsOnlyWhenChanged() {
+        for (before, after) in [("", ""), ("", "   \n "), ("Harbor walk", "Harbor walk"), ("Harbor walk", "  Harbor walk \n ")] {
+            let quiet: WritingLeaveOutcome = WritingLeaveOutcome.resolve(from: before, to: after)
+            XCTAssertEqual(quiet.commitAction, .unchanged)
+            XCTAssertFalse(quiet.shouldSave)
+            XCTAssertFalse(quiet.shouldRequestAI)
+            XCTAssertFalse(quiet.shouldPlayPaperPlaneAndHaptic)
+            XCTAssertFalse(quiet.shouldShowStatusMark)
+        }
+
+        let cleared: WritingLeaveOutcome = WritingLeaveOutcome.resolve(from: "Harbor walk", to: "  ")
+        XCTAssertEqual(cleared.commitAction, .cleared)
+        XCTAssertTrue(cleared.shouldSave)
+        XCTAssertFalse(cleared.shouldRequestAI)
+        XCTAssertFalse(cleared.shouldPlayPaperPlaneAndHaptic)
+        XCTAssertFalse(cleared.shouldShowStatusMark)
+
+        let changed: WritingLeaveOutcome = WritingLeaveOutcome.resolve(from: "Harbor walk", to: "Harbor walk at dusk.")
+        XCTAssertEqual(changed.commitAction, .sendToAI(addedWords: "at dusk."))
+        XCTAssertTrue(changed.shouldSave)
+        XCTAssertTrue(changed.shouldRequestAI)
+        XCTAssertTrue(changed.shouldPlayPaperPlaneAndHaptic)
+        XCTAssertTrue(changed.shouldShowStatusMark)
+    }
+
+    func testDraftSavedCounterOnlyTriggersForSamePhoto() {
+        // S1: Swiping from a 0-count photo to another photo with a prior draft count must NOT trigger Draft saved.
+        XCTAssertFalse(
+            WritingAutosavePolicy.didSaveDraftForSamePhoto(
+                previousPhotoID: "photo-a",
+                previousCount: 0,
+                currentPhotoID: "photo-b",
+                currentCount: 2
+            )
+        )
+        XCTAssertFalse(
+            WritingAutosavePolicy.didSaveDraftForSamePhoto(
+                previousPhotoID: "photo-a",
+                previousCount: 2,
+                currentPhotoID: "photo-a",
+                currentCount: 2
+            )
+        )
+        XCTAssertTrue(
+            WritingAutosavePolicy.didSaveDraftForSamePhoto(
+                previousPhotoID: "photo-a",
+                previousCount: 0,
+                currentPhotoID: "photo-a",
+                currentCount: 1
+            )
+        )
+    }
+
+    func testSentFeedbackPolicySuppressesPaperPlaneOnDismissAndSubsequentFocusLoss() {
+        // B3: Tapping Back or pulling down while keyboard is up commits with settleToReading == false,
+        // advancing lastFinishedCount without playing the paper plane or haptic.
+        let dismissTransition = WritingSentFeedbackPolicy.resolve(
+            lastFinishedCount: 0,
+            finishedNow: 1,
+            settleToReading: false,
+            hasOwnMemory: true
+        )
+        XCTAssertTrue(dismissTransition.didCommitChangedText)
+        XCTAssertEqual(dismissTransition.nextLastFinishedCount, 1)
+        XCTAssertFalse(dismissTransition.shouldPlayPaperPlaneAndHaptic)
+
+        // When dismiss() resigns keyboard focus immediately afterwards, lastFinishedCount already matches
+        // finishedNow, so no ghost paper plane or haptic fires during exit.
+        let focusLossDuringDismiss = WritingSentFeedbackPolicy.resolve(
+            lastFinishedCount: dismissTransition.nextLastFinishedCount,
+            finishedNow: 1,
+            settleToReading: true,
+            hasOwnMemory: true
+        )
+        XCTAssertFalse(focusLossDuringDismiss.didCommitChangedText)
+        XCTAssertEqual(focusLossDuringDismiss.nextLastFinishedCount, 1)
+        XCTAssertFalse(focusLossDuringDismiss.shouldPlayPaperPlaneAndHaptic)
+
+        // Settling into reading mode on changed non-empty text plays paper plane and haptic once.
+        let normalSettle = WritingSentFeedbackPolicy.resolve(
+            lastFinishedCount: 1,
+            finishedNow: 2,
+            settleToReading: true,
+            hasOwnMemory: true
+        )
+        XCTAssertTrue(normalSettle.didCommitChangedText)
+        XCTAssertEqual(normalSettle.nextLastFinishedCount, 2)
+        XCTAssertTrue(normalSettle.shouldPlayPaperPlaneAndHaptic)
+    }
 }

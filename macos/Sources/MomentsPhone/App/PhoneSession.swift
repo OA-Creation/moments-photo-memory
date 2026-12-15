@@ -724,8 +724,9 @@ final class PhoneSession {
                 try DemoSeeder.seedBulkPhotos(context: container.mainContext, count: bulk)
             }
         }
-        // Demo memories never go to a model unless a test supplies its own.
-        let noteService: PhotoNoteService = notes ?? PhotoNoteService(makeOrganizers: { [] })
+        // Demo memories never go to a model unless a test supplies its own
+        // (or UI tests pass `-MomentsPhoneTestAI <mode>` for synthetic states).
+        let noteService: PhotoNoteService = notes ?? Self.makeDebugNoteService(arguments: ProcessInfo.processInfo.arguments)
         noteService.loadPlaceFixes(context: container.mainContext)
         let store = LibraryStore()
         if startsStore { store.start(context: container.mainContext) }
@@ -744,8 +745,83 @@ final class PhoneSession {
             demo: demo
         )
     }
+
+    private static func makeDebugNoteService(arguments: [String]) -> PhotoNoteService {
+        guard let flagIndex = arguments.firstIndex(of: "-MomentsPhoneTestAI"),
+              arguments.indices.contains(flagIndex + 1) else {
+            return PhotoNoteService(makeOrganizers: { [] })
+        }
+        let mode: String = arguments[flagIndex + 1]
+        let organizer = SyntheticUITestOrganizer(mode: mode)
+        return PhotoNoteService(makeOrganizers: { [organizer] })
+    }
     #endif
 }
+
+#if DEBUG
+/// Synthetic, zero-network organizer used strictly by DEBUG UI tests via
+/// `-MomentsPhoneTestAI <mode>` to verify sending, organized, failure, retry,
+/// and non-blocking dismissal without touching any real AI service.
+private final class SyntheticUITestOrganizer: NoteOrganizing, @unchecked Sendable {
+    let label = "synthetic-ui-test"
+    private let mode: String
+    private let lock = NSLock()
+    private var attempts = 0
+
+    init(mode: String) {
+        self.mode = mode
+    }
+
+    func organize(_ context: NoteOrganizerContext) async throws -> NoteOrganizerResult {
+        let attempt: Int = nextAttempt()
+        switch mode {
+        case "succeed":
+            try? await Task.sleep(for: .milliseconds(3_600))
+            return Self.successResult
+        case "slow":
+            try? await Task.sleep(for: .milliseconds(10_000))
+            return Self.successResult
+        case "fail-offline":
+            if attempt == 1 {
+                try? await Task.sleep(for: .milliseconds(200))
+                throw AIFailure(.offline)
+            }
+            try? await Task.sleep(for: .milliseconds(850))
+            return Self.successResult
+        case "fail-quota":
+            if attempt == 1 {
+                try? await Task.sleep(for: .milliseconds(200))
+                throw AIFailure(.quotaUsedUp)
+            }
+            try? await Task.sleep(for: .milliseconds(850))
+            return Self.successResult
+        case "fail-key":
+            if attempt == 1 {
+                try? await Task.sleep(for: .milliseconds(200))
+                throw AIFailure(.badKey, status: 401)
+            }
+            try? await Task.sleep(for: .milliseconds(850))
+            return Self.successResult
+        default:
+            return Self.successResult
+        }
+    }
+
+    private func nextAttempt() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        attempts += 1
+        return attempts
+    }
+
+    private static let successResult = NoteOrganizerResult(
+        placeName: "Demo harbor",
+        placeDescription: "Synthetic quiet harbor walk.",
+        memory: "",
+        memoryScope: "photo"
+    )
+}
+#endif
 
 /// The app's state: opening, open, or the store could not open.
 @MainActor

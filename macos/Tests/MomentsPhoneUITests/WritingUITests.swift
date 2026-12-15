@@ -10,26 +10,36 @@ final class WritingUITests: PhoneUITestCase {
         launch(open: "photo/D0028")
 
         let editor: XCUIElement = expect("writing.editor", "opening an unwritten photo should enter typing mode")
-        _ = expect("writing.done", "typing mode should show the Done button")
+        XCTAssertFalse(
+            app.descendants(matching: .any).matching(identifier: "writing.done").firstMatch.exists,
+            "typing mode must not show a Done button"
+        )
+        _ = expect("writing.favorite", "top-right should show the Favorite button instead of Done")
         let back: XCUIElement = expect("writing.back", "writing page should show the Back button")
 
         editor.tap()
         editor.typeText("Synthetic evening walk.")
-        _ = expect("writing.draftSaved", "pausing while typing should save the draft locally")
+        _ = expect("writing.draftSaved", "pausing while typing should auto-save the draft locally")
 
+        // Leaving via Back auto-saves and commits the memory without loss.
         back.tap()
         let firstPhoto: XCUIElement = expect("chapter.photo", "going back should return to the chapter's photos")
         firstPhoto.tap()
 
-        let resumedEditor: XCUIElement = expect("writing.editor", "returning to a photo with an active draft should resume typing")
-        let resumedText: String = resumedEditor.value as? String ?? ""
-        XCTAssertTrue(resumedText.contains("Synthetic evening walk."), "leaving and returning should keep the typed draft, got: \(resumedText)")
-
-        expect("writing.done", "Done button should still be shown while resuming a draft").tap()
-        _ = expect("writing.panel.reading", "tapping Done should settle into reading mode")
-        _ = expect("writing.favorite", "reading mode should replace Done with the Favorite button")
-        let ownMemory: XCUIElement = expect("writing.memory.own", "finished memory should appear in the reading panel")
+        _ = expect("writing.panel.reading", "returning after auto-save on leave should open in reading mode")
+        _ = expect("writing.favorite", "reading mode should show the Favorite button")
+        let ownMemory: XCUIElement = expect("writing.memory.own", "saved memory should appear in the reading panel")
         XCTAssertTrue(ownMemory.label.contains("Synthetic evening walk."), "own memory should show the saved words, got: \(ownMemory.label)")
+
+        // Tapping own memory re-enters editing; tapping blank space commits and settles back to reading.
+        ownMemory.tap()
+        let editAgain: XCUIElement = expect("writing.editor", "tapping own memory should open the typing editor")
+        editAgain.tap()
+        editAgain.typeText(" More.")
+        app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.28)).tap()
+        _ = expect("writing.panel.reading", "tapping blank space should auto-save and settle into reading mode")
+        let updatedOwn: XCUIElement = expect("writing.memory.own", "updated memory should appear in the reading panel")
+        XCTAssertTrue(updatedOwn.label.contains("More."), "updated words should be saved, got: \(updatedOwn.label)")
     }
 
     func testReadingOrderFavoriteToggleAndOfflineUnsentMark() {
@@ -56,8 +66,194 @@ final class WritingUITests: PhoneUITestCase {
 
         own.tap()
         _ = expect("writing.editor", "tapping own memory should open the typing editor")
-        expect("writing.done", "typing editor should show Done").tap()
-        _ = expect("writing.panel.reading", "finishing offline should return to reading mode")
+        XCTAssertFalse(
+            app.descendants(matching: .any).matching(identifier: "writing.done").firstMatch.exists,
+            "editing offline must not show a Done button"
+        )
+        app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.28)).tap()
+        _ = expect("writing.panel.reading", "tapping blank space offline should return to reading mode")
+    }
+
+    /// Verifies removing Done and auto-saving + requesting AI on all 4 leave paths:
+    /// 1. Tap blank space -> saves, settles, shows sending spinner then organized checkmark + place fix.
+    /// 2. Pull down to dismiss while slow 2.5 s AI runs -> closes immediately (never blocked), AI completes in background.
+    /// 3. Switch to another photo -> saves previous photo and triggers AI in background.
+    /// 4. App goes to background -> saves and triggers AI in background.
+    func testNoDoneButtonAndFourLeavePathsAutoSaveAndTriggerAIWithoutBlocking() {
+        let window: XCUIElement = app.windows.firstMatch
+        let blankArea = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.28))
+
+        // Way 1: Tap blank space -> sending spinner -> organized fading checkmark + place fix.
+        launch(open: "photo/D0028", more: ["-MomentsPhoneTestAI", "succeed"])
+        let editor1: XCUIElement = expect("writing.editor", "unwritten photo should open in typing mode")
+        XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "writing.done").firstMatch.exists)
+        editor1.tap()
+        editor1.typeText("Walked by the quiet harbor.")
+        _ = expect("writing.draftSaved", "pausing should auto-save draft before leaving")
+        // AI must NOT run while still typing (before leaving).
+        XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "writing.ai.status.sending").firstMatch.exists)
+        XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "writing.ai.placeFix").firstMatch.exists)
+
+        blankArea.tap()
+        _ = expect("writing.ai.status.sending", "leaving should show the compact sending spinner")
+        captureVerificationScreenshot(named: "ai-status-1-sending")
+        _ = expect("writing.ai.status.organized", "completing AI should show the fading organized checkmark")
+        captureVerificationScreenshot(named: "ai-status-2-organized")
+        _ = expect("writing.panel.reading", "tapping blank space should settle into reading mode")
+        _ = expect("writing.ai.placeFix", "AI result should apply the place fix")
+
+        // Quiet close check: re-enter the editor, change nothing, and tap blank space ->
+        // closes quietly with no draft-saved indicator, no AI request, and no status icon.
+        expect("writing.memory.own", "saved memory should be tappable to edit").tap()
+        _ = expect("writing.editor", "tapping own memory should open the editor")
+        XCTAssertFalse(
+            app.descendants(matching: .any).matching(identifier: "writing.draftSaved").firstMatch.exists,
+            "re-entering editor without typing must not show stale Draft saved indicator"
+        )
+        blankArea.tap()
+        _ = expect("writing.panel.reading", "leaving unchanged editor should quietly return to reading mode")
+        XCTAssertFalse(
+            app.descendants(matching: .any).matching(identifier: "writing.ai.status.sending").firstMatch.exists,
+            "leaving unchanged editor must not trigger AI sending status"
+        )
+        XCTAssertFalse(
+            app.descendants(matching: .any).matching(identifier: "writing.ai.status.organized").firstMatch.exists,
+            "leaving unchanged editor must not re-show organized checkmark"
+        )
+        XCTAssertFalse(
+            app.descendants(matching: .any).matching(identifier: "writing.draftSaved").firstMatch.exists,
+            "leaving unchanged editor must not show draft-saved indicator"
+        )
+
+        // Way 2: Pull down to dismiss while a 10 s slow AI request runs -> dismiss is NOT blocked!
+        launch(open: "photo/D0028", more: ["-MomentsPhoneTestAI", "slow"])
+        let editor2: XCUIElement = expect("writing.editor", "unwritten photo should open in typing mode")
+        let back2: XCUIElement = expect("writing.back", "Back button should show")
+        editor2.tap()
+        editor2.typeText("Harbor breeze before pulling down.")
+        let pullStart = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.24))
+        let pullEnd = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.84))
+        pullStart.press(forDuration: 0.02, thenDragTo: pullEnd, withVelocity: .fast, thenHoldForDuration: 0)
+        XCTAssertTrue(
+            back2.waitForNonExistence(timeout: 8.0),
+            "pulling down must close without waiting for the 10 s AI network request"
+        )
+        // Reopen immediately: saved memory is already persisted, and the background AI request completes without blocking close.
+        let firstPhoto: XCUIElement = expect("chapter.photo", "pull-down should return to the chapter grid")
+        firstPhoto.tap()
+        _ = expect("writing.panel.reading", "reopening after pull-down should show settled reading mode")
+        let savedAfterPull: XCUIElement = expect("writing.memory.own", "memory saved on pull-down should persist")
+        XCTAssertTrue(savedAfterPull.label.contains("Harbor breeze before pulling down."))
+        _ = expect("writing.ai.placeFix", "background AI request triggered on pull-down should complete and persist")
+
+        // Way 3: Switch to another photo -> saves previous photo and triggers AI in background.
+        launch(open: "photo/D0028", more: ["-MomentsPhoneTestAI", "succeed"])
+        let editor3: XCUIElement = expect("writing.editor", "unwritten photo should open in typing mode")
+        editor3.tap()
+        editor3.typeText("Swiped away to next photo.")
+        let capsuleDownStart = editor3.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
+        let capsuleDownEnd = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.92))
+        capsuleDownStart.press(forDuration: 0.02, thenDragTo: capsuleDownEnd, withVelocity: .fast, thenHoldForDuration: 0)
+        settle(0.4)
+        let rightEdge = window.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.45))
+        let leftEdge = window.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.45))
+        rightEdge.press(forDuration: 0.02, thenDragTo: leftEdge, withVelocity: .default, thenHoldForDuration: 0)
+        settle(3.8)
+        leftEdge.press(forDuration: 0.02, thenDragTo: rightEdge, withVelocity: .default, thenHoldForDuration: 0)
+        _ = expect("writing.panel.reading", "returning to previous photo should show reading panel")
+        let savedAfterSwitch: XCUIElement = expect("writing.memory.own", "memory should persist after switching photos")
+        XCTAssertTrue(savedAfterSwitch.label.contains("Swiped away to next photo."))
+        _ = expect("writing.ai.placeFix", "AI organize should complete after switching photos")
+
+        // Way 4: App goes to background -> saves and triggers AI in background.
+        launch(open: "photo/D0028", more: ["-MomentsPhoneTestAI", "succeed"])
+        let editor4: XCUIElement = expect("writing.editor", "unwritten photo should open in typing mode")
+        editor4.tap()
+        editor4.typeText("Backgrounded app right after typing.")
+        XCUIDevice.shared.press(.home)
+        settle(4.0)
+        app.activate()
+        _ = expect("writing.panel.reading", "returning from background should show settled reading mode")
+        let savedAfterBg: XCUIElement = expect("writing.memory.own", "memory should auto-save when app enters background")
+        XCTAssertTrue(savedAfterBg.label.contains("Backgrounded app right after typing."))
+        _ = expect("writing.ai.placeFix", "AI request should run when app enters background")
+    }
+
+    /// Verifies compact failure status mark beside the memory area:
+    /// clear failure reasons (offline, quota used up, invalid key) + Retry button
+    /// that resends and transitions cleanly to organized.
+    func testAIStatusMarkShowsFailureReasonAndRetriesOnTap() {
+        let window: XCUIElement = app.windows.firstMatch
+        let blankArea = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.28))
+
+        // 1. Offline failure -> shows offline auto-retry reason + Retry -> succeeds on tap.
+        launch(open: "photo/D0028", more: ["-MomentsPhoneTestAI", "fail-offline"])
+        let editorOffline: XCUIElement = expect("writing.editor", "unwritten photo should open in typing mode")
+        editorOffline.tap()
+        editorOffline.typeText("Written while offline.")
+        blankArea.tap()
+
+        _ = expect("writing.ai.status.failed", "offline failure should show compact failure mark")
+        let offlineReason: XCUIElement = expect("writing.ai.status.reason", "failure mark should show clear reason")
+        XCTAssertFalse(offlineReason.label.isEmpty)
+        XCTAssertFalse(
+            app.descendants(matching: .any).matching(identifier: "writing.ai.reminder.settings").firstMatch.exists,
+            "offline failure fixes itself and must not show Go to Settings"
+        )
+        captureVerificationScreenshot(named: "ai-status-3-failed-offline")
+
+        let retryOffline: XCUIElement = expect("writing.ai.retry", "failure mark should show Retry button")
+        retryOffline.tap()
+        _ = expect("writing.ai.status.organized", "tapping Retry should resend and show organized checkmark")
+
+        // 2. Quota used up -> clear reason + Retry + Go to Settings; typing new uncommitted
+        // words hides the stale failure row so Retry cannot resend old text (S4).
+        launch(open: "photo/D0028", more: ["-MomentsPhoneTestAI", "fail-quota"])
+        let editorQuota: XCUIElement = expect("writing.editor", "unwritten photo should open in typing mode")
+        editorQuota.tap()
+        editorQuota.typeText("Written when quota is full.")
+        blankArea.tap()
+
+        _ = expect("writing.ai.status.failed", "quota failure should show compact failure mark")
+        let quotaReason: XCUIElement = expect("writing.ai.status.reason", "quota failure should explain reason")
+        XCTAssertFalse(quotaReason.label.isEmpty)
+        _ = expect("writing.ai.reminder.settings", "quota failure should offer Go to Settings")
+        captureVerificationScreenshot(named: "ai-status-4-failed-quota")
+        expect("writing.ai.retry", "quota failure should offer Retry").tap()
+        _ = expect("writing.ai.status.organized", "retrying quota failure should succeed")
+
+        // 3. Invalid key -> clear reason + Retry + Go to Settings.
+        launch(open: "photo/D0028", more: ["-MomentsPhoneTestAI", "fail-key"])
+        let editorKey: XCUIElement = expect("writing.editor", "unwritten photo should open in typing mode")
+        editorKey.tap()
+        editorKey.typeText("Written with invalid key.")
+        blankArea.tap()
+
+        _ = expect("writing.ai.status.failed", "invalid key failure should show compact failure mark")
+        let keyReason: XCUIElement = expect("writing.ai.status.reason", "invalid key failure should explain reason")
+        XCTAssertFalse(keyReason.label.isEmpty)
+        _ = expect("writing.ai.reminder.settings", "invalid key failure should offer Go to Settings")
+        captureVerificationScreenshot(named: "ai-status-5-failed-key")
+        expect("writing.ai.retry", "invalid key failure should offer Retry").tap()
+        _ = expect("writing.ai.status.organized", "retrying invalid key should succeed")
+
+        // 4. S4 check: entering typing mode and adding uncommitted words hides stale failure/Retry row.
+        launch(open: "photo/D0028", more: ["-MomentsPhoneTestAI", "fail-quota"])
+        let editorStale: XCUIElement = expect("writing.editor", "unwritten photo should open in typing mode")
+        editorStale.tap()
+        editorStale.typeText("First pass failed.")
+        blankArea.tap()
+        _ = expect("writing.ai.retry", "failed first pass should show Retry button")
+        expect("writing.memory.own", "failed memory should remain tappable to edit").tap()
+        let retryEditField: XCUIElement = expect("writing.editor", "tapping memory should reopen editor")
+        retryEditField.tap()
+        retryEditField.typeText(" Edited.")
+        XCTAssertTrue(
+            app.descendants(matching: .any).matching(identifier: "writing.ai.retry").firstMatch.waitForNonExistence(timeout: 3.0),
+            "stale Retry button must hide while uncommitted edits are being typed"
+        )
+        blankArea.tap()
+        _ = expect("writing.ai.status.organized", "leaving after editing should send the updated text and succeed")
     }
 
     /// Verifies M2b deliverables end-to-end on real simulator interactions:

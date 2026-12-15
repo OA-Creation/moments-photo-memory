@@ -153,6 +153,476 @@ final class PhoneActionsTests: XCTestCase {
         XCTAssertEqual(updated.revisions.first?.text, original)
     }
 
+    func testDebounceDraftSaveResetsWhileTypingAndDoesNotCallAIUntilLeaving() async throws {
+        let organizer = RecordingOrganizer()
+        let notes = PhotoNoteService(makeOrganizers: { [organizer] })
+        let session: PhoneSession = try PhoneSession.openInMemory(
+            scenario: .threeChapters,
+            notes: notes,
+            autosaveDelay: .milliseconds(120)
+        )
+        let photoID = "D0028"
+
+        XCTAssertEqual(PhoneActions.defaultAutosaveDelay, .milliseconds(1_200))
+
+        session.actions.beginWriting(for: photoID)
+        session.actions.updateDraft("Part 1", for: photoID)
+        try? await Task.sleep(for: .milliseconds(60))
+        XCTAssertEqual(session.actions.draftSavedCount[photoID] ?? 0, 0, "rapid edits must debounce local draft save")
+
+        session.actions.updateDraft("Part 1 and part 2", for: photoID)
+        let saved: Bool = await waitUntil { session.actions.draftSavedCount[photoID] == 1 }
+        XCTAssertTrue(saved, "pausing past the debounce window must auto-save the draft locally")
+        XCTAssertEqual(try ownMemory(for: photoID, in: session)?.text, "Part 1 and part 2")
+        XCTAssertTrue(organizer.received.isEmpty, "debounced draft save must never trigger AI while still typing")
+
+        // Leaving commits and triggers AI once, non-blocking.
+        XCTAssertTrue(session.actions.leaveWriting(for: photoID))
+        let organized: Bool = await waitUntil {
+            organizer.received == ["Part 1 and part 2"] && session.actions.aiOrganizedCount(for: photoID) == 1
+        }
+        XCTAssertTrue(organized, "leaving after editing must trigger AI and increment organizedCount")
+        XCTAssertNotNil(session.actions.aiLastOrganizedAt(for: photoID))
+    }
+
+    func testLeavingWithoutTextChangeNeverTriggersDuplicateAIAndChangedTextReRequests() async throws {
+        let organizer = RecordingOrganizer()
+        let notes = PhotoNoteService(makeOrganizers: { [organizer] })
+        let session: PhoneSession = try PhoneSession.openInMemory(
+            scenario: .threeChapters,
+            notes: notes,
+            autosaveDelay: .seconds(60)
+        )
+        let photoID = "D0028"
+
+        // 1. Write and leave -> 1 AI call.
+        session.actions.beginWriting(for: photoID)
+        session.actions.updateDraft("Harbor breeze at dusk.", for: photoID)
+        XCTAssertTrue(session.actions.leaveWriting(for: photoID))
+        let firstSent: Bool = await waitUntil { organizer.received.count == 1 }
+        XCTAssertTrue(firstSent)
+
+        // 2. Redundant leaveWriting (e.g., onDisappear after backdrop tap) -> still 1 AI call.
+        XCTAssertTrue(session.actions.leaveWriting(for: photoID))
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(organizer.received.count, 1)
+
+        // 3. Re-enter, type then revert to identical text (with whitespace) -> still 1 AI call.
+        session.actions.beginWriting(for: photoID)
+        session.actions.updateDraft("Harbor breeze at dusk. extra", for: photoID)
+        session.actions.updateDraft("  Harbor breeze at dusk.  ", for: photoID)
+        XCTAssertTrue(session.actions.leaveWriting(for: photoID))
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(organizer.received.count, 1, "unchanged trimmed text must never trigger a duplicate AI request")
+
+        // 4. Re-enter and genuinely change text -> triggers a second AI call with only the newly added words.
+        session.actions.beginWriting(for: photoID)
+        session.actions.updateDraft("Harbor breeze at dusk. Warm tea after.", for: photoID)
+        XCTAssertTrue(session.actions.leaveWriting(for: photoID))
+        let secondSent: Bool = await waitUntil { organizer.received.count == 2 }
+        XCTAssertTrue(secondSent, "changed text must trigger a new AI request")
+        XCTAssertEqual(organizer.received[1], "Warm tea after.")
+    }
+
+    func testLeavingWithoutChangesHasZeroSideEffectsNoSaveNoFinishCountNoAI() async throws {
+        let organizer = RecordingOrganizer()
+        let notes = PhotoNoteService(makeOrganizers: { [organizer] })
+        let session: PhoneSession = try PhoneSession.openInMemory(
+            scenario: .threeChapters,
+            notes: notes,
+            autosaveDelay: .seconds(60)
+        )
+        let photoID = "D0028"
+
+        // Case 1: Unwritten photo — open editor, leave untouched / whitespace-only / typed-then-deleted.
+        session.actions.beginWriting(for: photoID)
+        XCTAssertFalse(session.actions.hasUncommittedEdits(for: photoID))
+        XCTAssertTrue(session.actions.leaveWriting(for: photoID))
+
+        session.actions.beginWriting(for: photoID)
+        session.actions.updateDraft("   \n ", for: photoID)
+        XCTAssertFalse(session.actions.hasUncommittedEdits(for: photoID))
+        XCTAssertTrue(session.actions.saveDraft(for: photoID))
+        XCTAssertTrue(session.actions.leaveWriting(for: photoID))
+
+        session.actions.beginWriting(for: photoID)
+        session.actions.updateDraft("Temp", for: photoID)
+        session.actions.updateDraft("", for: photoID)
+        XCTAssertFalse(session.actions.hasUncommittedEdits(for: photoID))
+        XCTAssertTrue(session.actions.leaveWriting(for: photoID))
+
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertNil(try ownMemory(for: photoID, in: session), "unchanged leave on unwritten photo must not save")
+        XCTAssertEqual(session.actions.draftSavedCount[photoID] ?? 0, 0, "whitespace/reverted draft must not show Draft saved")
+        XCTAssertEqual(session.actions.memoryFinishedCount[photoID] ?? 0, 0, "unchanged leave must not trigger paper plane or haptic")
+        XCTAssertTrue(organizer.received.isEmpty, "unchanged leave must not request AI")
+        XCTAssertFalse(session.actions.isOrganizingMemory(for: photoID))
+        XCTAssertEqual(session.actions.aiOrganizedCount(for: photoID), 0)
+        XCTAssertNil(session.actions.aiFailure(for: photoID))
+
+        // Case 2: Saved photo — commit once, then re-enter and leave without net changes.
+        session.actions.beginWriting(for: photoID)
+        session.actions.updateDraft("Quiet pier at dawn.", for: photoID)
+        XCTAssertTrue(session.actions.leaveWriting(for: photoID))
+        let firstOrganized: Bool = await waitUntil {
+            organizer.received == ["Quiet pier at dawn."] && session.actions.aiOrganizedCount(for: photoID) == 1
+        }
+        XCTAssertTrue(firstOrganized)
+
+        let savedBefore: Memory = try XCTUnwrap(ownMemory(for: photoID, in: session))
+        let savedRevisionBefore: Int = savedBefore.revision
+        let savedHistoryCountBefore: Int = savedBefore.revisions.count
+        let finishedCountBefore: Int = session.actions.memoryFinishedCount[photoID] ?? 0
+        let draftSavedBefore: Int = session.actions.draftSavedCount[photoID] ?? 0
+
+        // 2a. Open editor and leave immediately without typing.
+        session.actions.beginWriting(for: photoID)
+        XCTAssertTrue(session.actions.leaveWriting(for: photoID))
+
+        // 2b. Open editor, add only surrounding whitespace, trigger draft save and leave.
+        session.actions.beginWriting(for: photoID)
+        session.actions.updateDraft("  Quiet pier at dawn. \n", for: photoID)
+        XCTAssertFalse(session.actions.hasUncommittedEdits(for: photoID))
+        XCTAssertTrue(session.actions.saveDraft(for: photoID))
+        XCTAssertTrue(session.actions.leaveWriting(for: photoID))
+
+        try? await Task.sleep(for: .milliseconds(50))
+        let savedAfterQuiet: Memory = try XCTUnwrap(ownMemory(for: photoID, in: session))
+        XCTAssertEqual(savedAfterQuiet.text, "Quiet pier at dawn.")
+        XCTAssertEqual(savedAfterQuiet.revision, savedRevisionBefore, "unchanged leave must not write to SwiftData")
+        XCTAssertEqual(savedAfterQuiet.revisions.count, savedHistoryCountBefore, "unchanged leave must not create edit history")
+        XCTAssertEqual(session.actions.draftSavedCount[photoID] ?? 0, draftSavedBefore, "whitespace-only saveDraft must not bump draftSavedCount")
+        XCTAssertEqual(session.actions.memoryFinishedCount[photoID] ?? 0, finishedCountBefore, "unchanged leave must not trigger paper plane or haptic")
+        XCTAssertEqual(organizer.received.count, 1, "unchanged leave must not re-request AI")
+        XCTAssertEqual(session.actions.aiOrganizedCount(for: photoID), 1)
+
+        // 2c. Type extra words, flush an intermediate draft save, revert back to original, and leave:
+        // restores stored text cleanly without bumping finish count or firing AI.
+        session.actions.beginWriting(for: photoID)
+        session.actions.updateDraft("Quiet pier at dawn. Extra", for: photoID)
+        XCTAssertTrue(session.actions.saveDraft(for: photoID))
+        session.actions.updateDraft("Quiet pier at dawn.", for: photoID)
+        XCTAssertTrue(session.actions.leaveWriting(for: photoID))
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(try ownMemory(for: photoID, in: session)?.text, "Quiet pier at dawn.")
+        XCTAssertEqual(session.actions.memoryFinishedCount[photoID] ?? 0, finishedCountBefore, "reverted text must not trigger paper plane or haptic")
+        XCTAssertEqual(organizer.received.count, 1, "reverted text must not re-request AI")
+    }
+
+    func testUnchangedLeaveNeverOverwritesConcurrentRemoteUpdate() async throws {
+        // B1 regression test: leaving without net edits while a concurrent sync
+        // updated the stored memory must perform zero writes, create zero conflict
+        // revisions, and never invoke onLocalSave.
+        let organizer = RecordingOrganizer()
+        let notes = PhotoNoteService(makeOrganizers: { [organizer] })
+        var localSaveEvents = 0
+        let session: PhoneSession = try PhoneSession.openInMemory(
+            scenario: .threeChapters,
+            notes: notes,
+            autosaveDelay: .seconds(60),
+            onLocalSave: { saved, deleted in
+                if !saved.isEmpty || !deleted.isEmpty {
+                    localSaveEvents += 1
+                }
+            }
+        )
+        let photoID = "D0028"
+
+        // Seed initial saved memory.
+        session.actions.beginWriting(for: photoID)
+        session.actions.updateDraft("Harbor walk", for: photoID)
+        XCTAssertTrue(session.actions.leaveWriting(for: photoID))
+        let initialSaved: Memory = try XCTUnwrap(ownMemory(for: photoID, in: session))
+        XCTAssertEqual(initialSaved.text, "Harbor walk")
+
+        let savesBefore = localSaveEvents
+        let finishedBefore = session.actions.memoryFinishedCount[photoID] ?? 0
+
+        // Case A: User enters editor, types a space (or edits then reverts inside 1.2 s without saving),
+        // while Mac sync delivers a newer version.
+        session.actions.beginWriting(for: photoID)
+        session.actions.updateDraft("Harbor walk ", for: photoID)
+
+        initialSaved.text = "Harbor walk (Mac v2)"
+        initialSaved.revision += 1
+        try session.container.mainContext.save()
+        let remoteRevisionA: Int = initialSaved.revision
+
+        XCTAssertTrue(session.actions.leaveWriting(for: photoID))
+        let afterLeaveA: Memory = try XCTUnwrap(ownMemory(for: photoID, in: session))
+        XCTAssertEqual(afterLeaveA.text, "Harbor walk (Mac v2)", "unchanged leave must never overwrite a newer synced version")
+        XCTAssertEqual(afterLeaveA.revision, remoteRevisionA)
+        XCTAssertTrue(afterLeaveA.revisions.isEmpty, "unchanged leave must never create a conflict revision")
+        XCTAssertEqual(localSaveEvents, savesBefore, "unchanged leave must never trigger onLocalSave")
+        XCTAssertEqual(session.actions.memoryFinishedCount[photoID] ?? 0, finishedBefore)
+
+        // Case B: Even after an intermediate pause draft was saved locally, if a concurrent
+        // remote sync subsequently updated stored text, reverting back to textAtStart and leaving
+        // must still preserve the newer remote text rather than overwriting it.
+        session.actions.beginWriting(for: photoID)
+        session.actions.updateDraft("Harbor walk (Mac v2) temp", for: photoID)
+        XCTAssertTrue(session.actions.saveDraft(for: photoID))
+        let savesAfterIntermediate = localSaveEvents
+
+        afterLeaveA.text = "Harbor walk (Mac v3)"
+        afterLeaveA.revision += 1
+        try session.container.mainContext.save()
+        let remoteRevisionB: Int = afterLeaveA.revision
+        let historyBeforeB: Int = afterLeaveA.revisions.count
+
+        session.actions.updateDraft("Harbor walk (Mac v2)", for: photoID)
+        XCTAssertTrue(session.actions.leaveWriting(for: photoID))
+        let afterLeaveB: Memory = try XCTUnwrap(ownMemory(for: photoID, in: session))
+        XCTAssertEqual(afterLeaveB.text, "Harbor walk (Mac v3)", "reverting after remote sync must not overwrite remote v3")
+        XCTAssertEqual(afterLeaveB.revision, remoteRevisionB)
+        XCTAssertEqual(afterLeaveB.revisions.count, historyBeforeB)
+        XCTAssertEqual(localSaveEvents, savesAfterIntermediate)
+
+        // Case C (B1-R2 regression): Clearing an existing memory and pausing past 1.2 s
+        // triggers an intermediate delete (setting baseline = nil). Undoing/restoring the
+        // original text and leaving before the next pause must restore the memory instead
+        // of silently losing it.
+        session.actions.beginWriting(for: photoID)
+        session.actions.updateDraft("", for: photoID)
+        XCTAssertTrue(session.actions.saveDraft(for: photoID))
+        XCTAssertNil(try ownMemory(for: photoID, in: session), "intermediate clear draft should delete stored memory")
+
+        let finishedBeforeC: Int = session.actions.memoryFinishedCount[photoID] ?? 0
+        session.actions.updateDraft("Harbor walk (Mac v3)", for: photoID)
+        XCTAssertTrue(session.actions.leaveWriting(for: photoID))
+        let afterLeaveC: Memory = try XCTUnwrap(
+            ownMemory(for: photoID, in: session),
+            "restoring original text after an intermediate clear draft must not silently lose the memory"
+        )
+        XCTAssertEqual(afterLeaveC.text, "Harbor walk (Mac v3)")
+        XCTAssertEqual(session.actions.memoryFinishedCount[photoID] ?? 0, finishedBeforeC)
+
+        // Case D: After an intermediate clear draft (baseline = nil), if a concurrent remote
+        // sync arrives with a new memory before the user restores original text and leaves,
+        // the remote memory must be preserved with zero local writes.
+        session.actions.beginWriting(for: photoID)
+        session.actions.updateDraft("", for: photoID)
+        XCTAssertTrue(session.actions.saveDraft(for: photoID))
+        XCTAssertNil(try ownMemory(for: photoID, in: session))
+        let savesBeforeD: Int = localSaveEvents
+
+        let itemForD: MediaItem = try XCTUnwrap(
+            try session.container.mainContext.fetch(
+                FetchDescriptor<MediaItem>(predicate: #Predicate { $0.id == photoID })
+            ).first
+        )
+        let remoteCreated = Memory(
+            text: "Harbor walk (Mac v4)",
+            author: .me,
+            authorAccountID: MomentsAccount.localID,
+            updatedBy: MomentsAccount.localID,
+            mediaItem: itemForD
+        )
+        session.container.mainContext.insert(remoteCreated)
+        try session.container.mainContext.save()
+
+        session.actions.updateDraft("Harbor walk (Mac v3)", for: photoID)
+        XCTAssertTrue(session.actions.leaveWriting(for: photoID))
+        let afterLeaveD: Memory = try XCTUnwrap(ownMemory(for: photoID, in: session))
+        XCTAssertEqual(afterLeaveD.text, "Harbor walk (Mac v4)", "concurrent remote memory after intermediate clear must be preserved")
+        XCTAssertEqual(localSaveEvents, savesBeforeD)
+    }
+
+    func testWillTerminateAndBackgroundNotificationsSynchronouslyFlushPendingDrafts() throws {
+        // B2 regression test: edits inside the 1.2 s debounce window must flush
+        // synchronously to SwiftData on willTerminate and didEnterBackground notifications.
+        let session: PhoneSession = try PhoneSession.openInMemory(
+            scenario: .threeChapters,
+            autosaveDelay: .seconds(60)
+        )
+        let unwrittenIDs: [String] = try session.container.mainContext
+            .fetch(FetchDescriptor<MediaItem>())
+            .filter { $0.ownMemory == nil }
+            .map(\.id)
+            .sorted()
+        XCTAssertGreaterThanOrEqual(unwrittenIDs.count, 2, "demo seed should provide at least two unwritten photos")
+        let editedID: String = unwrittenIDs[0]
+        let untouchedID: String = unwrittenIDs[1]
+
+        session.actions.beginWriting(for: editedID)
+        session.actions.updateDraft("Typed right before termination.", for: editedID)
+        session.actions.beginWriting(for: untouchedID)
+        XCTAssertNil(try ownMemory(for: editedID, in: session), "debounce timer should not have fired yet")
+        XCTAssertNil(try ownMemory(for: untouchedID, in: session), "untouched photo must start unwritten")
+
+        NotificationCenter.default.post(name: UIApplication.willTerminateNotification, object: nil)
+        XCTAssertEqual(
+            try ownMemory(for: editedID, in: session)?.text,
+            "Typed right before termination.",
+            "willTerminateNotification must synchronously flush pending drafts"
+        )
+        XCTAssertNil(try ownMemory(for: untouchedID, in: session), "untouched sitting must not write on termination")
+
+        session.actions.updateDraft("Typed right before background.", for: editedID)
+        NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        XCTAssertEqual(
+            try ownMemory(for: editedID, in: session)?.text,
+            "Typed right before background.",
+            "didEnterBackgroundNotification must synchronously flush pending drafts"
+        )
+    }
+
+    func testManualRetryWhenNoModelKeepsQueuedNoteIntact() async throws {
+        // S3 regression test: tapping Retry while Settings is half-edited (.notSetUp -> .noModel)
+        // must keep the queued PhotoNote and failure intact instead of dropping it permanently.
+        let defaultsName = "PhoneActionsRetryNoModelTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
+        addTeardownBlock { defaults.removePersistentDomain(forName: defaultsName) }
+
+        let organizer = ScriptedPhoneOrganizer(outcomes: [
+            .failure(AIFailure(.offline)),
+            .failure(AIFailure(.notSetUp)),
+            .success(NoteOrganizerResult(placeName: "Recovered Harbor")),
+        ])
+        let notes = PhotoNoteService(makeOrganizers: { [organizer] }, defaults: defaults)
+        let session = try PhoneSession.openInMemory(
+            scenario: .threeChapters,
+            notes: notes,
+            autosaveDelay: .seconds(60)
+        )
+        let photoID = "D0028"
+
+        session.actions.beginWriting(for: photoID)
+        session.actions.updateDraft("Queued note before half-edited settings.", for: photoID)
+        XCTAssertTrue(session.actions.leaveWriting(for: photoID))
+        let failedOffline: Bool = await waitUntil {
+            !session.actions.isOrganizingMemory(for: photoID)
+                && session.actions.aiFailure(for: photoID)?.kind == .offline
+        }
+        XCTAssertTrue(failedOffline)
+
+        // Manual retry hits .notSetUp (.noModel): queued PhotoNote must survive.
+        XCTAssertTrue(session.actions.retryOrganizing(for: photoID))
+        let finishedNoModelAttempt: Bool = await waitUntil {
+            organizer.attempts == 2 && !session.actions.isOrganizingMemory(for: photoID)
+        }
+        XCTAssertTrue(finishedNoModelAttempt)
+
+        let survivingNotes: [PhotoNote] = try session.container.mainContext.fetch(
+            FetchDescriptor<PhotoNote>(predicate: #Predicate { $0.mediaID == photoID })
+        )
+        XCTAssertEqual(survivingNotes.count, 1, "manual Retry on .noModel must keep the queued PhotoNote intact")
+        XCTAssertNotNil(session.actions.aiFailure(for: photoID), "failure should remain retryable after .noModel")
+
+        // Once Settings finishes, tapping Retry again succeeds cleanly.
+        XCTAssertTrue(session.actions.retryOrganizing(for: photoID))
+        let recovered: Bool = await waitUntil {
+            !session.actions.isOrganizingMemory(for: photoID)
+                && session.actions.aiFailure(for: photoID) == nil
+                && session.actions.aiOrganizedCount(for: photoID) == 1
+        }
+        XCTAssertTrue(recovered, "subsequent Retry after model setup must organize the preserved note")
+        XCTAssertEqual(session.actions.placeFix(for: photoID)?.writtenName, "Recovered Harbor")
+    }
+
+    func testOfflineQueueAutoRetriesWhenNetworkReturnsAndManualRetryClearsFailureReasons() async throws {
+        let defaultsName = "PhoneActionsOfflineRetryTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
+        addTeardownBlock { defaults.removePersistentDomain(forName: defaultsName) }
+
+        // Part A: Offline queues the note and automatically retries when network returns.
+        let offlineOrganizer = ScriptedPhoneOrganizer(outcomes: [
+            .failure(AIFailure(.offline)),
+            .success(NoteOrganizerResult(placeName: "Demo harbor")),
+        ])
+        let offlineNotes = PhotoNoteService(makeOrganizers: { [offlineOrganizer] }, defaults: defaults)
+        let offlineSession = try PhoneSession.openInMemory(
+            scenario: .threeChapters,
+            notes: offlineNotes,
+            autosaveDelay: .seconds(60)
+        )
+        offlineNotes.start(context: offlineSession.container.mainContext, watchingNetwork: false, firstRoundAfter: nil)
+        offlineNotes.networkChanged(online: false)
+
+        let photoID = "D0028"
+        offlineSession.actions.beginWriting(for: photoID)
+        offlineSession.actions.updateDraft("Walked past the harbor offline.", for: photoID)
+        XCTAssertTrue(offlineSession.actions.leaveWriting(for: photoID))
+
+        let failedOffline: Bool = await waitUntil {
+            !offlineSession.actions.isOrganizingMemory(for: photoID)
+                && offlineSession.actions.aiFailure(for: photoID)?.kind == .offline
+        }
+        XCTAssertTrue(failedOffline, "offline failure must be surfaced immediately with .offline kind")
+        XCTAssertEqual(offlineOrganizer.attempts, 1)
+
+        // Network returns -> automatically retries queued note and clears failure.
+        offlineNotes.networkChanged(online: true)
+        await offlineNotes.roundFinished()
+        let recovered: Bool = await waitUntil {
+            offlineSession.actions.aiFailure(for: photoID) == nil
+                && offlineSession.actions.aiOrganizedCount(for: photoID) == 1
+        }
+        XCTAssertTrue(recovered, "returning online must auto-retry queued offline note")
+        XCTAssertEqual(offlineOrganizer.attempts, 2)
+        XCTAssertEqual(offlineSession.actions.placeFix(for: photoID)?.writtenName, "Demo harbor")
+
+        // Part B: Quota used up and invalid key expose clear failure reasons and succeed on manual Retry.
+        for failureKind in [AIFailure.Kind.quotaUsedUp, AIFailure.Kind.badKey] {
+            let organizer = ScriptedPhoneOrganizer(outcomes: [
+                .failure(AIFailure(failureKind, status: failureKind == .badKey ? 401 : 429)),
+                .success(NoteOrganizerResult()),
+            ])
+            let notes = PhotoNoteService(makeOrganizers: { [organizer] }, defaults: defaults)
+            let session = try PhoneSession.openInMemory(
+                scenario: .threeChapters,
+                notes: notes,
+                autosaveDelay: .seconds(60)
+            )
+            session.actions.beginWriting(for: photoID)
+            session.actions.updateDraft("Note testing \(failureKind.rawValue).", for: photoID)
+            XCTAssertTrue(session.actions.leaveWriting(for: photoID))
+
+            let surfaced: Bool = await waitUntil {
+                !session.actions.isOrganizingMemory(for: photoID)
+                    && session.actions.aiFailure(for: photoID)?.kind == failureKind
+            }
+            XCTAssertTrue(surfaced, "failure \(failureKind) must surface on PhoneActions.aiFailure")
+
+            XCTAssertTrue(session.actions.retryOrganizing(for: photoID))
+            let retried: Bool = await waitUntil {
+                !session.actions.isOrganizingMemory(for: photoID)
+                    && session.actions.aiFailure(for: photoID) == nil
+                    && session.actions.aiOrganizedCount(for: photoID) == 1
+            }
+            XCTAssertTrue(retried, "tapping Retry must resend and clear \(failureKind)")
+            XCTAssertEqual(organizer.attempts, 2)
+        }
+    }
+
+    func testLeavingDoesNotBlockOnSlowNetworkAIRequest() async throws {
+        let slowOrganizer = ScriptedPhoneOrganizer(
+            outcomes: [.success(NoteOrganizerResult())],
+            delay: .milliseconds(800)
+        )
+        let notes = PhotoNoteService(makeOrganizers: { [slowOrganizer] })
+        let session = try PhoneSession.openInMemory(
+            scenario: .threeChapters,
+            notes: notes,
+            autosaveDelay: .seconds(60)
+        )
+        let photoID = "D0028"
+        session.actions.beginWriting(for: photoID)
+        session.actions.updateDraft("Slow network check.", for: photoID)
+
+        let start = ContinuousClock.now
+        XCTAssertTrue(session.actions.leaveWriting(for: photoID))
+        let elapsed = start.duration(to: ContinuousClock.now)
+        XCTAssertLessThan(elapsed, .milliseconds(250), "leaving must return immediately while AI runs in background")
+        XCTAssertTrue(session.actions.isOrganizingMemory(for: photoID), "AI request should still be running in background")
+
+        let finished = await waitUntil {
+            !session.actions.isOrganizingMemory(for: photoID)
+                && session.actions.aiOrganizedCount(for: photoID) == 1
+        }
+        XCTAssertTrue(finished)
+    }
+
     // MARK: Comments
 
     func testAddingReadingAndDeletingCommentsLocally() async throws {
@@ -429,5 +899,44 @@ private final class RecordingOrganizer: NoteOrganizing, @unchecked Sendable {
         lock.lock()
         texts.append(text)
         lock.unlock()
+    }
+}
+
+/// Deterministic scripted organizer for testing offline queueing, failure reasons,
+/// retries, and non-blocking slow requests.
+private final class ScriptedPhoneOrganizer: NoteOrganizing, @unchecked Sendable {
+    let label = "test-scripted"
+    private let lock = NSLock()
+    private var outcomes: [Result<NoteOrganizerResult, AIFailure>]
+    private let delay: Duration
+    private var attemptCount = 0
+
+    init(outcomes: [Result<NoteOrganizerResult, AIFailure>], delay: Duration = .zero) {
+        self.outcomes = outcomes
+        self.delay = delay
+    }
+
+    var attempts: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return attemptCount
+    }
+
+    func organize(_ context: NoteOrganizerContext) async throws -> NoteOrganizerResult {
+        if delay > .zero {
+            try? await Task.sleep(for: delay)
+        }
+        let next: Result<NoteOrganizerResult, AIFailure> = popOutcome()
+        return try next.get()
+    }
+
+    private func popOutcome() -> Result<NoteOrganizerResult, AIFailure> {
+        lock.lock()
+        defer { lock.unlock() }
+        attemptCount += 1
+        if outcomes.count > 1 {
+            return outcomes.removeFirst()
+        }
+        return outcomes.first ?? .success(NoteOrganizerResult())
     }
 }

@@ -535,3 +535,148 @@ public enum WritingComposerMetrics {
         return result
     }
 }
+
+/// Pure rules for Apple Notes–style debounced draft saving and leave-triggered
+/// AI organizing on the iPhone photo writing page (no explicit "Done" button).
+public enum WritingAutosavePolicy {
+    /// Pause while typing (1.2 s, within 1–2 s) before auto-saving the local
+    /// draft without calling AI yet.
+    public static let draftPauseMilliseconds: Int = 1_200
+    public static let draftPauseSeconds: Double = Double(draftPauseMilliseconds) / 1_000.0
+
+    /// True only when the draft save counter incremented for the *same* photo,
+    /// preventing horizontal swipes onto another photo with a higher historical
+    /// count from flashing "Draft saved" on an empty input.
+    public static func didSaveDraftForSamePhoto(
+        previousPhotoID: String,
+        previousCount: Int,
+        currentPhotoID: String,
+        currentCount: Int
+    ) -> Bool {
+        previousPhotoID == currentPhotoID && currentCount > previousCount
+    }
+}
+
+/// What leaving the editor should ask AI to do, comparing the sitting's
+/// starting text against the final text after trimming surrounding whitespace.
+public enum WritingCommitAction: Equatable, Sendable {
+    /// Trimmed text did not change: never fire a duplicate AI request.
+    case unchanged
+    /// Text was cleared to blank: drop stale pending AI notes and do not call AI.
+    case cleared
+    /// Text changed and is non-empty: send the newly added (or rewritten) words to AI.
+    case sendToAI(addedWords: String)
+
+    public static func resolve(from before: String, to after: String) -> WritingCommitAction {
+        let beforeTrimmed: String = before.trimmingCharacters(in: .whitespacesAndNewlines)
+        let afterTrimmed: String = after.trimmingCharacters(in: .whitespacesAndNewlines)
+        if beforeTrimmed == afterTrimmed {
+            return .unchanged
+        }
+        if afterTrimmed.isEmpty {
+            return .cleared
+        }
+        if !beforeTrimmed.isEmpty, afterTrimmed.hasPrefix(beforeTrimmed) {
+            let suffix: String = String(afterTrimmed.dropFirst(beforeTrimmed.count))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !suffix.isEmpty {
+                return .sendToAI(addedWords: suffix)
+            }
+        }
+        return .sendToAI(addedWords: afterTrimmed)
+    }
+}
+
+/// Complete side-effect summary of leaving the iPhone photo memory editor,
+/// resolved strictly from whether trimmed text changed since the sitting began.
+///
+/// Leaving without changing any characters closes quietly: no save, no
+/// paper-plane animation, no haptic feedback, no AI request, and no status icon.
+public struct WritingLeaveOutcome: Equatable, Sendable {
+    public let commitAction: WritingCommitAction
+    public let shouldSave: Bool
+    public let shouldRequestAI: Bool
+    public let shouldPlayPaperPlaneAndHaptic: Bool
+    public let shouldShowStatusMark: Bool
+
+    public init(
+        commitAction: WritingCommitAction,
+        shouldSave: Bool,
+        shouldRequestAI: Bool,
+        shouldPlayPaperPlaneAndHaptic: Bool,
+        shouldShowStatusMark: Bool
+    ) {
+        self.commitAction = commitAction
+        self.shouldSave = shouldSave
+        self.shouldRequestAI = shouldRequestAI
+        self.shouldPlayPaperPlaneAndHaptic = shouldPlayPaperPlaneAndHaptic
+        self.shouldShowStatusMark = shouldShowStatusMark
+    }
+
+    public static func resolve(from before: String, to after: String) -> WritingLeaveOutcome {
+        let action: WritingCommitAction = WritingCommitAction.resolve(from: before, to: after)
+        switch action {
+        case .unchanged:
+            return WritingLeaveOutcome(
+                commitAction: .unchanged,
+                shouldSave: false,
+                shouldRequestAI: false,
+                shouldPlayPaperPlaneAndHaptic: false,
+                shouldShowStatusMark: false
+            )
+        case .cleared:
+            return WritingLeaveOutcome(
+                commitAction: .cleared,
+                shouldSave: true,
+                shouldRequestAI: false,
+                shouldPlayPaperPlaneAndHaptic: false,
+                shouldShowStatusMark: false
+            )
+        case .sendToAI:
+            return WritingLeaveOutcome(
+                commitAction: action,
+                shouldSave: true,
+                shouldRequestAI: true,
+                shouldPlayPaperPlaneAndHaptic: true,
+                shouldShowStatusMark: true
+            )
+        }
+    }
+}
+
+/// Pure rule for deciding whether leaving the editor should play the sent paper
+/// plane animation and light haptic: only when a commit advanced `finishedNow`
+/// beyond `lastFinishedCount`, the viewer is settling into reading mode (not
+/// dismissing via Back or pull-down), and a non-empty own memory remains.
+public enum WritingSentFeedbackPolicy {
+    public struct Transition: Equatable, Sendable {
+        public let nextLastFinishedCount: Int
+        public let didCommitChangedText: Bool
+        public let shouldPlayPaperPlaneAndHaptic: Bool
+
+        public init(
+            nextLastFinishedCount: Int,
+            didCommitChangedText: Bool,
+            shouldPlayPaperPlaneAndHaptic: Bool
+        ) {
+            self.nextLastFinishedCount = nextLastFinishedCount
+            self.didCommitChangedText = didCommitChangedText
+            self.shouldPlayPaperPlaneAndHaptic = shouldPlayPaperPlaneAndHaptic
+        }
+    }
+
+    public static func resolve(
+        lastFinishedCount: Int,
+        finishedNow: Int,
+        settleToReading: Bool,
+        hasOwnMemory: Bool
+    ) -> Transition {
+        let didCommitChangedText: Bool = finishedNow > lastFinishedCount
+        let nextCount: Int = didCommitChangedText ? finishedNow : lastFinishedCount
+        return Transition(
+            nextLastFinishedCount: nextCount,
+            didCommitChangedText: didCommitChangedText,
+            shouldPlayPaperPlaneAndHaptic: settleToReading && didCommitChangedText && hasOwnMemory
+        )
+    }
+}

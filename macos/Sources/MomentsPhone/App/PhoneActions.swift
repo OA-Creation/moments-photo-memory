@@ -3,6 +3,7 @@ import MomentsCore
 import Observation
 @preconcurrency import Photos
 import SwiftData
+import UIKit
 
 /// One reply under a memory, as plain values for iPhone pages (which never
 /// read SwiftData models directly).
@@ -190,9 +191,9 @@ struct PhoneRecentMediaIndex: Equatable, Sendable {
 @MainActor
 @Observable
 final class PhoneActions {
-    /// Debounce pause before a typed memory draft saves to SwiftData,
-    /// matching the Mac's `MemoryEditor`.
-    static let defaultAutosaveDelay: Duration = .milliseconds(550)
+    /// Debounce pause before a typed memory draft saves to SwiftData (1.2 s,
+    /// Apple Notes feel — drafts save locally without firing AI until leaving).
+    static let defaultAutosaveDelay: Duration = .milliseconds(WritingAutosavePolicy.draftPauseMilliseconds)
     /// `UserDefaults` key storing unsent comment/reply drafts across app
     /// background termination.
     static let commentDraftsDefaultsKey = "moments.phone.commentDrafts.v1"
@@ -239,6 +240,8 @@ final class PhoneActions {
     /// left pending in `context` for `SaveProblems.retryFailed()` to persist.
     @ObservationIgnored private var pendingRetryFavoriteKeys: Set<SyncRecordKey> = []
     @ObservationIgnored private nonisolated(unsafe) var contextSaveObserver: NSObjectProtocol?
+    @ObservationIgnored private nonisolated(unsafe) var willTerminateObserver: NSObjectProtocol?
+    @ObservationIgnored private nonisolated(unsafe) var didEnterBackgroundObserver: NSObjectProtocol?
 
     // Revision-keyed in-memory read caches preventing synchronous SwiftData
     // fetch storms during 120Hz scrolling, dragging, and tab switches (Item 106 M2).
@@ -321,6 +324,10 @@ final class PhoneActions {
         /// Whether this sitting has already recorded the pre-edit text in
         /// `MemoryRevision`, so mid-typing pauses never create extra versions.
         var keptPreviousText: Bool
+        /// Whether this sitting actually flushed an intermediate draft to
+        /// SwiftData during a typing pause; used on an unchanged leave so a
+        /// concurrent remote sync update is never overwritten by `textAtStart`.
+        var didPersistIntermediateDraft = false
         var saveTask: Task<Void, Never>?
     }
 
@@ -388,11 +395,39 @@ final class PhoneActions {
                 }
             }
         }
+        willTerminateObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.willTerminateNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { self?.flushAllDrafts() }
+            } else {
+                Task { @MainActor [weak self] in self?.flushAllDrafts() }
+            }
+        }
+        didEnterBackgroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { self?.flushAllDrafts() }
+            } else {
+                Task { @MainActor [weak self] in self?.flushAllDrafts() }
+            }
+        }
     }
 
     deinit {
         if let contextSaveObserver {
             NotificationCenter.default.removeObserver(contextSaveObserver)
+        }
+        if let willTerminateObserver {
+            NotificationCenter.default.removeObserver(willTerminateObserver)
+        }
+        if let didEnterBackgroundObserver {
+            NotificationCenter.default.removeObserver(didEnterBackgroundObserver)
         }
     }
 
@@ -412,6 +447,13 @@ final class PhoneActions {
         writingSessions[photoID] != nil
     }
 
+    /// True while a sitting has meaningful text changes not yet committed for `photoID`.
+    func hasUncommittedEdits(for photoID: String) -> Bool {
+        guard let session = writingSessions[photoID], session.wasEdited else { return false }
+        let text: String = memoryDrafts[photoID] ?? session.textAtStart
+        return WritingLeaveOutcome.resolve(from: session.textAtStart, to: text).shouldSave
+    }
+
     /// Whether AI is currently reading newly written words for `photoID`.
     func isOrganizingMemory(for photoID: String) -> Bool {
         guard let item = liveItem(id: photoID) else { return false }
@@ -423,6 +465,33 @@ final class PhoneActions {
     func organizeReminder(for photoID: String) -> AIFailure? {
         guard let item = liveItem(id: photoID) else { return nil }
         return notes.reminder(for: item)
+    }
+
+    /// Most recent organize failure on `photoID` (including offline queued
+    /// notes) for the compact iPhone status mark + "Retry" action.
+    func aiFailure(for photoID: String) -> AIFailure? {
+        guard let item = liveItem(id: photoID) else { return nil }
+        return notes.lastFailure(for: item)
+    }
+
+    /// Count of completed AI organize passes on `photoID` during this session.
+    func aiOrganizedCount(for photoID: String) -> Int {
+        guard let item = liveItem(id: photoID) else { return 0 }
+        return notes.organizedCount(for: item)
+    }
+
+    /// Timestamp of the latest completed AI organize pass on `photoID`.
+    func aiLastOrganizedAt(for photoID: String) -> Date? {
+        guard let item = liveItem(id: photoID) else { return nil }
+        return notes.lastOrganizedAt(for: item)
+    }
+
+    /// Retries a failed or offline-queued AI organize pass for `photoID`
+    /// immediately in the background without blocking the UI.
+    @discardableResult
+    func retryOrganizing(for photoID: String) -> Bool {
+        guard let item = liveItem(id: photoID) else { return false }
+        return notes.retry(for: item, context: context)
     }
 
     /// The AI place fix still showing on `photoID`, if any.
@@ -594,23 +663,41 @@ final class PhoneActions {
     /// Flushes the current draft for `photoID` to SwiftData right away
     /// without ending the sitting or running AI organizing yet. Used on
     /// autosave pauses and when the user switches away from the screen so
-    /// nothing is lost.
+    /// nothing is lost. Skips writing and status bumps when trimmed text
+    /// matches what is already stored.
     @discardableResult
     func saveDraft(for photoID: String) -> Bool {
         writingSessions[photoID]?.saveTask?.cancel()
         writingSessions[photoID]?.saveTask = nil
         guard let session = writingSessions[photoID], session.wasEdited else { return true }
-        let saved: Bool = persistDraft(for: photoID, clearDraftOnSuccess: false)
-        if saved {
+        let draftText: String = memoryDrafts[photoID] ?? session.textAtStart
+        let storedText: String = liveItem(id: photoID)?.ownMemory?.text ?? ""
+        guard WritingLeaveOutcome.resolve(from: storedText, to: draftText).shouldSave else {
+            return true
+        }
+        let result: DraftPersistResult = persistDraft(for: photoID, clearDraftOnSuccess: false)
+        if result == .saved {
+            writingSessions[photoID]?.didPersistIntermediateDraft = true
             draftSavedCount[photoID, default: 0] += 1
         }
-        return saved
+        return result != .failed
     }
 
-    /// Called when the writing view disappears (switching tabs, pushing or
-    /// popping back): drops an unedited sitting cleanly so no empty draft
-    /// hides memories synced later, or saves any edited draft locally while
-    /// keeping the sitting alive so returning resumes cleanly.
+    /// Synchronously flushes every edited sitting to SwiftData so drafts inside
+    /// the 1.2 s debounce window survive app suspension or termination. Unedited
+    /// and whitespace-only sittings are skipped with zero writes.
+    func flushAllDrafts() {
+        for photoID in Array(writingSessions.keys) {
+            _ = saveDraft(for: photoID)
+        }
+    }
+
+    /// Called whenever the person leaves the photo editor (tapping blank space,
+    /// pulling down or navigating back, switching to another photo, closing the
+    /// expanded editor, or backgrounding the app): drops an unedited sitting
+    /// cleanly so no empty draft hides memories synced later, preserves words
+    /// in RAM if the photo was remotely soft-deleted, or commits the memory
+    /// locally and triggers AI organizing in the background when text changed.
     @discardableResult
     func leaveWriting(for photoID: String) -> Bool {
         if let session = writingSessions[photoID], !session.wasEdited {
@@ -629,12 +716,43 @@ final class PhoneActions {
             }
             return false
         }
-        return saveDraft(for: photoID)
+        return finishWriting(for: photoID)
     }
 
-    /// Finishes writing on `photoID` ("Done"): cancels any pending pause
-    /// timer, saves the memory locally (succeeds offline too), ends the
-    /// sitting, and hands newly added words to the shared `PhotoNoteService`.
+    /// Commits any edited memory when the app enters the background: saves
+    /// locally, fires AI organizing in the background when text changed, and
+    /// requests a short UIKit background execution window so iOS gives the
+    /// network call time to finish cleanly.
+    @discardableResult
+    func commitForBackground(for photoID: String) -> Bool {
+        let saved: Bool = leaveWriting(for: photoID)
+        guard isOrganizingMemory(for: photoID) else { return saved }
+        var taskID: UIBackgroundTaskIdentifier = .invalid
+        taskID = UIApplication.shared.beginBackgroundTask(withName: "MomentsAIOrganize") {
+            if taskID != .invalid {
+                UIApplication.shared.endBackgroundTask(taskID)
+                taskID = .invalid
+            }
+        }
+        guard taskID != .invalid else { return saved }
+        Task { @MainActor [weak self] in
+            let deadline: ContinuousClock.Instant = ContinuousClock.now + .seconds(20)
+            while ContinuousClock.now < deadline, self?.isOrganizingMemory(for: photoID) == true {
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            if taskID != .invalid {
+                UIApplication.shared.endBackgroundTask(taskID)
+                taskID = .invalid
+            }
+        }
+        return saved
+    }
+
+    /// Commits writing on `photoID`: cancels any pending pause timer, saves the
+    /// memory locally (succeeds offline too), ends the sitting, and hands newly
+    /// added words to the shared `PhotoNoteService` in the background only when
+    /// the trimmed text actually changed. Leaving without changes closes quietly
+    /// with zero side effects (no save, no finish counter bump, no AI request).
     @discardableResult
     func finishWriting(for photoID: String) -> Bool {
         writingSessions[photoID]?.saveTask?.cancel()
@@ -642,21 +760,45 @@ final class PhoneActions {
         guard let session = writingSessions[photoID] else {
             return true
         }
-        let text: String = memoryDrafts[photoID] ?? session.textAtStart
-        guard persistDraft(for: photoID, clearDraftOnSuccess: true) else {
-            return false
-        }
         let before: String = session.textAtStart
-        writingSessions.removeValue(forKey: photoID)
-        let beforeTrimmed: String = before.trimmingCharacters(in: .whitespacesAndNewlines)
-        let afterTrimmed: String = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if beforeTrimmed != afterTrimmed {
+        let text: String = memoryDrafts[photoID] ?? before
+        let outcome: WritingLeaveOutcome = WritingLeaveOutcome.resolve(from: before, to: text)
+        switch outcome.commitAction {
+        case .unchanged:
+            let storedText: String = liveItem(id: photoID)?.ownMemory?.text ?? ""
+            if session.didPersistIntermediateDraft,
+               storedText == (session.baseline?.text ?? ""),
+               storedText != before {
+                memoryDrafts[photoID] = before
+                guard persistDraft(for: photoID, clearDraftOnSuccess: true) != .failed else {
+                    return false
+                }
+            } else {
+                memoryDrafts.removeValue(forKey: photoID)
+            }
+            writingSessions.removeValue(forKey: photoID)
+            return true
+        case .cleared:
+            guard persistDraft(for: photoID, clearDraftOnSuccess: true) != .failed else {
+                return false
+            }
+            writingSessions.removeValue(forKey: photoID)
             memoryFinishedCount[photoID, default: 0] += 1
             if let item = liveItem(id: photoID) {
-                notes.organize(PhotoNoteService.addedWords(from: before, to: text), for: item, context: context)
+                notes.organize("", for: item, context: context)
             }
+            return true
+        case .sendToAI(let addedWords):
+            guard persistDraft(for: photoID, clearDraftOnSuccess: true) != .failed else {
+                return false
+            }
+            writingSessions.removeValue(forKey: photoID)
+            memoryFinishedCount[photoID, default: 0] += 1
+            if let item = liveItem(id: photoID) {
+                notes.organize(addedWords, for: item, context: context)
+            }
+            return true
         }
-        return true
     }
 
     /// Updates the draft to `text` and immediately finishes writing.
@@ -682,20 +824,26 @@ final class PhoneActions {
         }
     }
 
+    private enum DraftPersistResult {
+        case failed
+        case noChange
+        case saved
+    }
+
     /// Persists the current draft for `photoID` using the shared
     /// `LibraryMemoryPersistence` rules (conflict history, single edit
     /// revision per sitting, delete on empty) and `context.saveOrReport()`.
     @discardableResult
-    private func persistDraft(for photoID: String, clearDraftOnSuccess: Bool) -> Bool {
+    private func persistDraft(for photoID: String, clearDraftOnSuccess: Bool) -> DraftPersistResult {
         guard let item = liveItem(id: photoID), var session = writingSessions[photoID] else {
-            return false
+            return .failed
         }
         let newText: String = memoryDrafts[photoID] ?? session.textAtStart
         let memory: Memory? = item.ownMemory
         let stored: LibraryMemorySnapshot? = memory.map(LibraryMemorySnapshot.init(memory:))
         if let stored, !stored.isAuthoredByCurrentUser {
             if clearDraftOnSuccess { memoryDrafts.removeValue(forKey: photoID) }
-            return true
+            return .noChange
         }
         let decision: LibraryMemoryPersistenceDecision = LibraryMemoryPersistence.decision(
             draft: newText,
@@ -715,19 +863,19 @@ final class PhoneActions {
         }
         switch decision {
         case .noChange:
-            if context.hasChanges, !context.saveOrReport() { return false }
+            if context.hasChanges, !context.saveOrReport() { return .failed }
             if clearDraftOnSuccess { memoryDrafts.removeValue(forKey: photoID) }
-            return true
+            return .noChange
         case .conflict:
             guard session.wasEdited else {
                 if clearDraftOnSuccess { memoryDrafts.removeValue(forKey: photoID) }
-                return true
+                return .noChange
             }
             let trimmed: String = newText.trimmingCharacters(in: .whitespacesAndNewlines)
             if let memory {
                 guard stored?.isAuthoredByCurrentUser == true else {
                     if clearDraftOnSuccess { memoryDrafts.removeValue(forKey: photoID) }
-                    return true
+                    return .noChange
                 }
                 if trimmed.isEmpty {
                     deletedKeys.insert(SyncRecordKey(.memory, memory.id))
@@ -770,7 +918,7 @@ final class PhoneActions {
         case .delete:
             guard let memory else {
                 if clearDraftOnSuccess { memoryDrafts.removeValue(forKey: photoID) }
-                return true
+                return .noChange
             }
             deletedKeys.insert(SyncRecordKey(.memory, memory.id))
             for revision in memory.revisions {
@@ -780,7 +928,7 @@ final class PhoneActions {
         case .update:
             guard let memory else {
                 if clearDraftOnSuccess { memoryDrafts.removeValue(forKey: photoID) }
-                return true
+                return .noChange
             }
             if session.baseline != nil,
                LibraryMemoryPersistence.keepsPreviousText(previous: memory.text, new: newText, alreadyKept: session.keptPreviousText) {
@@ -829,12 +977,12 @@ final class PhoneActions {
         // The change is in the context either way, so it is the new baseline;
         // on save failure the draft stays in `memoryDrafts` so nothing is lost.
         session.baseline = savedMemory.map(LibraryMemorySnapshot.init(memory:))
-        guard saveNonMediaLocally() else { return false }
+        guard saveNonMediaLocally() else { return .failed }
         if !savedKeys.isEmpty || !deletedKeys.isEmpty {
             onLocalSave(savedKeys, deletedKeys)
         }
         if clearDraftOnSuccess { memoryDrafts.removeValue(forKey: photoID) }
-        return true
+        return .saved
     }
 
     // MARK: Comments

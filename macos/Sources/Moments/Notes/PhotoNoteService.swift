@@ -43,6 +43,15 @@ final class PhotoNoteService {
     /// Kept notes whose memory says why the AI couldn't organize them, by
     /// note: one for each reason. Other kept notes wait without a word.
     private(set) var reminders: [String: Reminder] = [:]
+    /// Completed AI organize passes per photo, driving the fading checkmark
+    /// beside the iPhone memory area.
+    private(set) var organizedCount: [String: Int] = [:]
+    /// Timestamp of the latest completed AI pass per photo so reopening a
+    /// photo later does not replay a stale confirmation checkmark.
+    private(set) var lastOrganizedAt: [String: Date] = [:]
+    /// Most recent organize failure (including offline queued notes) per photo
+    /// for the iPhone inline status mark and manual Retry action.
+    private(set) var lastFailures: [String: AIFailure] = [:]
 
     struct Reminder: Equatable {
         var mediaID: String
@@ -154,11 +163,14 @@ final class PhotoNoteService {
             return nil
         }
         let noteID = note.id
-        running[noteID] = item.id
+        let mediaID = item.id
+        lastFailures[mediaID] = nil
+        running[noteID] = mediaID
         Task {
             let outcome = await run(note, item: item, context: context, organizers: organizers, for: .person)
             if outcome == .gone {
                 forget(noteID)
+                lastFailures[mediaID] = nil
             } else {
                 settle(note, outcome, isRetry: false, context: context)
             }
@@ -171,6 +183,87 @@ final class PhotoNoteService {
     /// its memory is the one that says so.
     func reminder(for item: MediaItem) -> AIFailure? {
         reminders.values.first { $0.mediaID == item.id }?.failure
+    }
+
+    /// Most recent organize failure on `item` (including offline queued notes).
+    /// Cleared immediately when a newer organize pass starts or succeeds on
+    /// `item` so superseded note reminders never mask a fresh success.
+    func lastFailure(for item: MediaItem) -> AIFailure? {
+        lastFailures[item.id]
+    }
+
+    /// Number of completed AI organize passes on `item` during this session.
+    func organizedCount(for item: MediaItem) -> Int {
+        organizedCount[item.id] ?? 0
+    }
+
+    /// When the most recent AI organize pass completed on `item`, if any.
+    func lastOrganizedAt(for item: MediaItem) -> Date? {
+        lastOrganizedAt[item.id]
+    }
+
+    /// Immediately retries the kept waiting/failed note on `item` at
+    /// user-initiated priority without blocking the caller. Falls back to
+    /// organizing `item.ownMemory` when no kept note remains.
+    @discardableResult
+    func retry(for item: MediaItem, context: ModelContext) -> Bool {
+        guard !isOrganizing(item) else { return false }
+        let mediaID = item.id
+        let waiting = PhotoNoteStatus.waiting.rawValue
+        let failed = PhotoNoteStatus.failed.rawValue
+        let descriptor = FetchDescriptor<PhotoNote>(
+            predicate: #Predicate { $0.mediaID == mediaID && ($0.statusRaw == waiting || $0.statusRaw == failed) },
+            sortBy: [SortDescriptor(\.createdAt, order: .reverse)]
+        )
+        let candidates = ((try? context.fetch(descriptor)) ?? []).filter {
+            AuthorNames.isLocal($0.authorAccountID) && running[$0.id] == nil
+        }
+        var target: PhotoNote?
+        for note in candidates {
+            if !Self.isStillWritten(note.text, on: item) {
+                drop(note, context: context)
+            } else if target == nil {
+                target = note
+            }
+        }
+        guard let note = target else {
+            guard let fallbackText = item.ownMemory?.text.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !fallbackText.isEmpty else {
+                lastFailures[mediaID] = nil
+                return false
+            }
+            return organize(fallbackText, for: item, context: context) != nil
+        }
+        let organizers = makeOrganizers()
+        guard !organizers.isEmpty else {
+            lastFailures[mediaID] = nil
+            return false
+        }
+        let asked = note.staysOnDevice ? organizers.filter { $0.staysOnDevice } : organizers
+        guard !asked.isEmpty else { return false }
+        let noteID = note.id
+        let previousFailure = lastFailures[mediaID] ?? note.failure
+        reminders[noteID] = nil
+        lastFailures[mediaID] = nil
+        running[noteID] = mediaID
+        Task {
+            let outcome = await run(note, item: item, context: context, organizers: asked, for: .person)
+            switch outcome {
+            case .gone:
+                forget(noteID)
+                lastFailures[mediaID] = nil
+            case .noModel:
+                // Keep the queued note intact (matching `catchUp`) so tapping
+                // Retry while Settings is half-edited never drops pending words.
+                note.status = reminders[noteID] == nil ? .waiting : .failed
+                lastFailures[mediaID] = note.failure ?? previousFailure
+                context.saveOrReport()
+            default:
+                settle(note, outcome, isRetry: false, context: context)
+            }
+            running[noteID] = nil
+        }
+        return true
     }
 
     func isRunning(_ note: PhotoNote) -> Bool {
@@ -396,6 +489,9 @@ final class PhotoNoteService {
         switch outcome {
         case .organized:
             forget(note.id)
+            lastFailures[note.mediaID] = nil
+            organizedCount[note.mediaID, default: 0] += 1
+            lastOrganizedAt[note.mediaID] = now()
             streak = 0
             probes = 0
             defaults.removeObject(forKey: Self.lastFailureKey)
@@ -405,6 +501,7 @@ final class PhotoNoteService {
         case .noModel:
             // Nothing to wait for, and the words are the memory already:
             // no dead copy is kept.
+            lastFailures[note.mediaID] = nil
             drop(note, context: context)
             return
         case .gone:
@@ -414,6 +511,7 @@ final class PhotoNoteService {
             note.status = reminders[note.id] == nil ? .waiting : .failed
         case .failed(let failure):
             MomentsLog.error(.ai, "organize-failed", error: failure)
+            lastFailures[note.mediaID] = failure
             defaults.set(LastOrganizeFailure(failure, at: now()).stored, forKey: Self.lastFailureKey)
             lastTried[note.id] = now()
             switch OrganizeRetry.plan(for: failure) {
@@ -496,8 +594,16 @@ final class PhotoNoteService {
         let failed = PhotoNoteStatus.failed.rawValue
         let descriptor = FetchDescriptor<PhotoNote>(predicate: #Predicate { $0.mediaID == mediaID && ($0.statusRaw == waiting || $0.statusRaw == failed) })
         guard let notes = try? context.fetch(descriptor) else { return }
-        for note in notes where AuthorNames.isLocal(note.authorAccountID) && running[note.id] == nil && !Self.isStillWritten(note.text, on: item) {
-            drop(note, context: context)
+        var keptRemaining = false
+        for note in notes where AuthorNames.isLocal(note.authorAccountID) && running[note.id] == nil {
+            if !Self.isStillWritten(note.text, on: item) {
+                drop(note, context: context)
+            } else {
+                keptRemaining = true
+            }
+        }
+        if !keptRemaining {
+            lastFailures[mediaID] = nil
         }
     }
 
@@ -534,6 +640,10 @@ final class PhotoNoteService {
             if note.createdAt < marksSince, !note.staysOnDevice, Self.mayHaveBeenReadOnDevice(note) {
                 note.staysOnDevice = true
                 changed = true
+            }
+            if since < note.createdAt, !note.staysOnDevice, let storedFailure = note.failure,
+               Self.isShown(note.mediaID, context: context), lastFailures[note.mediaID] == nil {
+                lastFailures[note.mediaID] = storedFailure
             }
             guard note.status != .waiting else { continue }
             let failure = note.failure ?? AIFailure(.other)
@@ -708,11 +818,14 @@ final class PhotoNoteService {
             // answer is honoured, and this answer's pause stands.
             reopenedDuringRound = false
             resetDuringRound = false
-            running[noteID] = item.id
+            let mediaID = item.id
+            lastFailures[mediaID] = nil
+            running[noteID] = mediaID
             let outcome = await run(note, item: item, context: context, organizers: asked, for: .background)
             switch outcome {
             case .gone:
                 forget(noteID)
+                lastFailures[mediaID] = nil
             case .noModel:
                 // The setup changed while the words waited (a field half
                 // typed, a model gone, the on-device model not ready): they
