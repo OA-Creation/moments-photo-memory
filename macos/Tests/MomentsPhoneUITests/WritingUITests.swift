@@ -102,6 +102,29 @@ final class WritingUITests: PhoneUITestCase {
         _ = expect("writing.panel.reading", "tapping blank space should settle into reading mode")
         _ = expect("writing.ai.placeFix", "AI result should apply the place fix")
 
+        // Quiet close check: re-enter the editor, change nothing, and tap blank space ->
+        // closes quietly with no draft-saved indicator, no AI request, and no status icon.
+        expect("writing.memory.own", "saved memory should be tappable to edit").tap()
+        _ = expect("writing.editor", "tapping own memory should open the editor")
+        XCTAssertFalse(
+            app.descendants(matching: .any).matching(identifier: "writing.draftSaved").firstMatch.exists,
+            "re-entering editor without typing must not show stale Draft saved indicator"
+        )
+        blankArea.tap()
+        _ = expect("writing.panel.reading", "leaving unchanged editor should quietly return to reading mode")
+        XCTAssertFalse(
+            app.descendants(matching: .any).matching(identifier: "writing.ai.status.sending").firstMatch.exists,
+            "leaving unchanged editor must not trigger AI sending status"
+        )
+        XCTAssertFalse(
+            app.descendants(matching: .any).matching(identifier: "writing.ai.status.organized").firstMatch.exists,
+            "leaving unchanged editor must not re-show organized checkmark"
+        )
+        XCTAssertFalse(
+            app.descendants(matching: .any).matching(identifier: "writing.draftSaved").firstMatch.exists,
+            "leaving unchanged editor must not show draft-saved indicator"
+        )
+
         // Way 2: Pull down to dismiss while a 10 s slow AI request runs -> dismiss is NOT blocked!
         launch(open: "photo/D0028", more: ["-MomentsPhoneTestAI", "slow"])
         let editor2: XCUIElement = expect("writing.editor", "unwritten photo should open in typing mode")

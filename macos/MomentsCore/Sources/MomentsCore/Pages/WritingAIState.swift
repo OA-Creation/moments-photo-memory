@@ -245,17 +245,22 @@ public enum WritingAIStateLayout {
     /// - Hidden whenever AI is turned off in Settings.
     /// - `.sending` while an AI pass is in flight (overrides prior failure or checkmark).
     /// - `.failed` when the most recent pass failed or queued offline.
-    /// - `.organized(count:)` when at least one pass completed cleanly.
+    /// - `.organized(count:)` when a new pass completed beyond `acknowledgedOrganizedCount`
+    ///   (leaving the editor without changing text advances `acknowledgedOrganizedCount`
+    ///   so no stale status icon re-appears on a quiet close).
     public static func statusMark(
         aiEnabled: Bool,
         isOrganizing: Bool,
         organizedCount: Int,
+        acknowledgedOrganizedCount: Int = 0,
         failure: AIFailure?
     ) -> WritingAIStatusMarkState {
         guard aiEnabled else { return .hidden }
         if isOrganizing { return .sending }
         if let failure { return .failed(failureReason(for: failure)) }
-        if organizedCount > 0 { return .organized(count: organizedCount) }
+        if organizedCount > acknowledgedOrganizedCount {
+            return .organized(count: organizedCount)
+        }
         return .hidden
     }
 

@@ -200,6 +200,27 @@ final class WritingAIStateTests: XCTestCase {
             WritingAIStateLayout.statusMark(aiEnabled: true, isOrganizing: false, organizedCount: 2, failure: nil),
             .organized(count: 2)
         )
+        // Quiet leave acknowledges already-completed counts so the checkmark never re-appears.
+        XCTAssertEqual(
+            WritingAIStateLayout.statusMark(
+                aiEnabled: true,
+                isOrganizing: false,
+                organizedCount: 2,
+                acknowledgedOrganizedCount: 2,
+                failure: nil
+            ),
+            .hidden
+        )
+        XCTAssertEqual(
+            WritingAIStateLayout.statusMark(
+                aiEnabled: true,
+                isOrganizing: false,
+                organizedCount: 3,
+                acknowledgedOrganizedCount: 2,
+                failure: nil
+            ),
+            .organized(count: 3)
+        )
     }
 
     func testPhoneFailureReasonMappingCoversOfflineQuotaBadKeyAndNeverMentionsMac() {

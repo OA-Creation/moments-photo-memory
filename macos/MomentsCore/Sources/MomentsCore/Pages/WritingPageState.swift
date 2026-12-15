@@ -574,3 +574,60 @@ public enum WritingCommitAction: Equatable, Sendable {
         return .sendToAI(addedWords: afterTrimmed)
     }
 }
+
+/// Complete side-effect summary of leaving the iPhone photo memory editor,
+/// resolved strictly from whether trimmed text changed since the sitting began.
+///
+/// Leaving without changing any characters closes quietly: no save, no
+/// paper-plane animation, no haptic feedback, no AI request, and no status icon.
+public struct WritingLeaveOutcome: Equatable, Sendable {
+    public let commitAction: WritingCommitAction
+    public let shouldSave: Bool
+    public let shouldRequestAI: Bool
+    public let shouldPlayPaperPlaneAndHaptic: Bool
+    public let shouldShowStatusMark: Bool
+
+    public init(
+        commitAction: WritingCommitAction,
+        shouldSave: Bool,
+        shouldRequestAI: Bool,
+        shouldPlayPaperPlaneAndHaptic: Bool,
+        shouldShowStatusMark: Bool
+    ) {
+        self.commitAction = commitAction
+        self.shouldSave = shouldSave
+        self.shouldRequestAI = shouldRequestAI
+        self.shouldPlayPaperPlaneAndHaptic = shouldPlayPaperPlaneAndHaptic
+        self.shouldShowStatusMark = shouldShowStatusMark
+    }
+
+    public static func resolve(from before: String, to after: String) -> WritingLeaveOutcome {
+        let action: WritingCommitAction = WritingCommitAction.resolve(from: before, to: after)
+        switch action {
+        case .unchanged:
+            return WritingLeaveOutcome(
+                commitAction: .unchanged,
+                shouldSave: false,
+                shouldRequestAI: false,
+                shouldPlayPaperPlaneAndHaptic: false,
+                shouldShowStatusMark: false
+            )
+        case .cleared:
+            return WritingLeaveOutcome(
+                commitAction: .cleared,
+                shouldSave: true,
+                shouldRequestAI: false,
+                shouldPlayPaperPlaneAndHaptic: false,
+                shouldShowStatusMark: false
+            )
+        case .sendToAI:
+            return WritingLeaveOutcome(
+                commitAction: action,
+                shouldSave: true,
+                shouldRequestAI: true,
+                shouldPlayPaperPlaneAndHaptic: true,
+                shouldShowStatusMark: true
+            )
+        }
+    }
+}

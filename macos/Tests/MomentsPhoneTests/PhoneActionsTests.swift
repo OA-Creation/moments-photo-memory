@@ -224,6 +224,91 @@ final class PhoneActionsTests: XCTestCase {
         XCTAssertEqual(organizer.received[1], "Warm tea after.")
     }
 
+    func testLeavingWithoutChangesHasZeroSideEffectsNoSaveNoFinishCountNoAI() async throws {
+        let organizer = RecordingOrganizer()
+        let notes = PhotoNoteService(makeOrganizers: { [organizer] })
+        let session: PhoneSession = try PhoneSession.openInMemory(
+            scenario: .threeChapters,
+            notes: notes,
+            autosaveDelay: .seconds(60)
+        )
+        let photoID = "D0028"
+
+        // Case 1: Unwritten photo — open editor, leave untouched / whitespace-only / typed-then-deleted.
+        session.actions.beginWriting(for: photoID)
+        XCTAssertFalse(session.actions.hasUncommittedEdits(for: photoID))
+        XCTAssertTrue(session.actions.leaveWriting(for: photoID))
+
+        session.actions.beginWriting(for: photoID)
+        session.actions.updateDraft("   \n ", for: photoID)
+        XCTAssertFalse(session.actions.hasUncommittedEdits(for: photoID))
+        XCTAssertTrue(session.actions.saveDraft(for: photoID))
+        XCTAssertTrue(session.actions.leaveWriting(for: photoID))
+
+        session.actions.beginWriting(for: photoID)
+        session.actions.updateDraft("Temp", for: photoID)
+        session.actions.updateDraft("", for: photoID)
+        XCTAssertFalse(session.actions.hasUncommittedEdits(for: photoID))
+        XCTAssertTrue(session.actions.leaveWriting(for: photoID))
+
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertNil(try ownMemory(for: photoID, in: session), "unchanged leave on unwritten photo must not save")
+        XCTAssertEqual(session.actions.draftSavedCount[photoID] ?? 0, 0, "whitespace/reverted draft must not show Draft saved")
+        XCTAssertEqual(session.actions.memoryFinishedCount[photoID] ?? 0, 0, "unchanged leave must not trigger paper plane or haptic")
+        XCTAssertTrue(organizer.received.isEmpty, "unchanged leave must not request AI")
+        XCTAssertFalse(session.actions.isOrganizingMemory(for: photoID))
+        XCTAssertEqual(session.actions.aiOrganizedCount(for: photoID), 0)
+        XCTAssertNil(session.actions.aiFailure(for: photoID))
+
+        // Case 2: Saved photo — commit once, then re-enter and leave without net changes.
+        session.actions.beginWriting(for: photoID)
+        session.actions.updateDraft("Quiet pier at dawn.", for: photoID)
+        XCTAssertTrue(session.actions.leaveWriting(for: photoID))
+        let firstOrganized: Bool = await waitUntil {
+            organizer.received == ["Quiet pier at dawn."] && session.actions.aiOrganizedCount(for: photoID) == 1
+        }
+        XCTAssertTrue(firstOrganized)
+
+        let savedBefore: Memory = try XCTUnwrap(ownMemory(for: photoID, in: session))
+        let savedRevisionBefore: Int = savedBefore.revision
+        let savedHistoryCountBefore: Int = savedBefore.revisions.count
+        let finishedCountBefore: Int = session.actions.memoryFinishedCount[photoID] ?? 0
+        let draftSavedBefore: Int = session.actions.draftSavedCount[photoID] ?? 0
+
+        // 2a. Open editor and leave immediately without typing.
+        session.actions.beginWriting(for: photoID)
+        XCTAssertTrue(session.actions.leaveWriting(for: photoID))
+
+        // 2b. Open editor, add only surrounding whitespace, trigger draft save and leave.
+        session.actions.beginWriting(for: photoID)
+        session.actions.updateDraft("  Quiet pier at dawn. \n", for: photoID)
+        XCTAssertFalse(session.actions.hasUncommittedEdits(for: photoID))
+        XCTAssertTrue(session.actions.saveDraft(for: photoID))
+        XCTAssertTrue(session.actions.leaveWriting(for: photoID))
+
+        try? await Task.sleep(for: .milliseconds(50))
+        let savedAfterQuiet: Memory = try XCTUnwrap(ownMemory(for: photoID, in: session))
+        XCTAssertEqual(savedAfterQuiet.text, "Quiet pier at dawn.")
+        XCTAssertEqual(savedAfterQuiet.revision, savedRevisionBefore, "unchanged leave must not write to SwiftData")
+        XCTAssertEqual(savedAfterQuiet.revisions.count, savedHistoryCountBefore, "unchanged leave must not create edit history")
+        XCTAssertEqual(session.actions.draftSavedCount[photoID] ?? 0, draftSavedBefore, "whitespace-only saveDraft must not bump draftSavedCount")
+        XCTAssertEqual(session.actions.memoryFinishedCount[photoID] ?? 0, finishedCountBefore, "unchanged leave must not trigger paper plane or haptic")
+        XCTAssertEqual(organizer.received.count, 1, "unchanged leave must not re-request AI")
+        XCTAssertEqual(session.actions.aiOrganizedCount(for: photoID), 1)
+
+        // 2c. Type extra words, flush an intermediate draft save, revert back to original, and leave:
+        // restores stored text cleanly without bumping finish count or firing AI.
+        session.actions.beginWriting(for: photoID)
+        session.actions.updateDraft("Quiet pier at dawn. Extra", for: photoID)
+        XCTAssertTrue(session.actions.saveDraft(for: photoID))
+        session.actions.updateDraft("Quiet pier at dawn.", for: photoID)
+        XCTAssertTrue(session.actions.leaveWriting(for: photoID))
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(try ownMemory(for: photoID, in: session)?.text, "Quiet pier at dawn.")
+        XCTAssertEqual(session.actions.memoryFinishedCount[photoID] ?? 0, finishedCountBefore, "reverted text must not trigger paper plane or haptic")
+        XCTAssertEqual(organizer.received.count, 1, "reverted text must not re-request AI")
+    }
+
     func testOfflineQueueAutoRetriesWhenNetworkReturnsAndManualRetryClearsFailureReasons() async throws {
         let defaultsName = "PhoneActionsOfflineRetryTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))

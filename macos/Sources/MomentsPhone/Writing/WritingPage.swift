@@ -44,6 +44,7 @@ struct WritingPage: View {
     @State private var draftHasUnsavedEdits = false
     @State private var hasSavedDraftInSitting = false
     @State private var lastFinishedCount = 0
+    @State private var acknowledgedOrganizedCount = 0
     @State private var sentPlaneTrigger = 0
     @State private var photoBrightness: Double?
     @State private var isShowingPlaceDescription = false
@@ -821,6 +822,7 @@ struct WritingPage: View {
             aiEnabled: aiEnabled,
             isOrganizing: isOrganizing,
             organizedCount: aiOrganizedCount,
+            acknowledgedOrganizedCount: acknowledgedOrganizedCount,
             failure: aiFailure
         )
         let dateText: String = photo.date?.formatted(.dateTime.month(.abbreviated).day().hour().minute()) ?? ""
@@ -1359,6 +1361,7 @@ struct WritingPage: View {
         guard configuredPhotoID != currentID, let photo else { return }
         configuredPhotoID = currentID
         lastFinishedCount = actions.memoryFinishedCount[writingTargetID] ?? 0
+        acknowledgedOrganizedCount = 0
         let hasActiveDraft: Bool = actions.isWriting(photoID: writingTargetID) || actions.memoryDrafts[writingTargetID] != nil
         let hasOwnMemory: Bool = !actions.memoryText(for: writingTargetID).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || photo.memories.contains { (snippet: TimelineMemorySnippet) in
@@ -1372,7 +1375,7 @@ struct WritingPage: View {
         mode = initial
         if initial == .typing {
             actions.beginWriting(for: writingTargetID)
-            hasSavedDraftInSitting = (actions.draftSavedCount[writingTargetID] ?? 0) > 0
+            hasSavedDraftInSitting = hasActiveDraft && (actions.draftSavedCount[writingTargetID] ?? 0) > 0
             draftHasUnsavedEdits = false
             // Never slam the keyboard up mid-push: keep the 1-line capsule resting
             // cleanly over the unshrunk photo until the user taps `writing.editor`,
@@ -1449,7 +1452,7 @@ struct WritingPage: View {
         isPhotoZoomed = false
         zoomResetToken += 1
         actions.beginWriting(for: writingTargetID)
-        hasSavedDraftInSitting = (actions.draftSavedCount[writingTargetID] ?? 0) > 0
+        hasSavedDraftInSitting = false
         draftHasUnsavedEdits = false
         isShowingPlaceDescription = false
         pendingFocusOnTypingAppear = true
@@ -1486,7 +1489,7 @@ struct WritingPage: View {
 
     private func commitWritingIfNeeded(settleToReading: Bool) {
         let writingTargetID: String = ownWritingTargetID
-        let hadEdits: Bool = actions.hasUncommittedEdits(for: writingTargetID)
+        let currentID: String = activePhotoID
         let saved: Bool = actions.leaveWriting(for: writingTargetID)
         guard saved else { return }
         draftHasUnsavedEdits = false
@@ -1495,19 +1498,35 @@ struct WritingPage: View {
         let didCommitChangedText: Bool = finishedNow > lastFinishedCount
         if didCommitChangedText {
             lastFinishedCount = finishedNow
+        } else {
+            // Leaving without changing text closes quietly: suppress any
+            // previously completed AI checkmark and any draft-saved label.
+            hasSavedDraftInSitting = false
+            acknowledgedOrganizedCount = max(
+                acknowledgedOrganizedCount,
+                max(
+                    actions.aiOrganizedCount(for: writingTargetID),
+                    actions.aiOrganizedCount(for: currentID)
+                )
+            )
         }
 
         guard settleToReading else { return }
-        let currentPhoto: TimelineItemSnapshot? = shelf.photo(id: activePhotoID)
+        let currentPhoto: TimelineItemSnapshot? = shelf.photo(id: currentID)
         let hasOwnNow: Bool = !actions.memoryText(for: writingTargetID)
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .isEmpty
         let hasPartnerNow: Bool = currentPhoto?.memories.contains {
             !$0.isOwn && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         } ?? false
-        if hasOwnNow || hasPartnerNow || (mode == .typing && hadEdits && !hasOwnNow) {
+        if hasOwnNow || hasPartnerNow || (mode == .typing && didCommitChangedText && !hasOwnNow) {
             if mode != .reading {
-                withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) {
+                if didCommitChangedText {
+                    withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) {
+                        mode = .reading
+                    }
+                } else {
+                    // Quiet close: no bounce animation when text did not change.
                     mode = .reading
                 }
             }
@@ -1519,12 +1538,23 @@ struct WritingPage: View {
 
     private func commitForBackground() {
         let writingTargetID: String = ownWritingTargetID
+        let currentID: String = activePhotoID
         let saved: Bool = actions.commitForBackground(for: writingTargetID)
         guard saved else { return }
         draftHasUnsavedEdits = false
         let finishedNow: Int = actions.memoryFinishedCount[writingTargetID] ?? 0
-        if finishedNow > lastFinishedCount {
+        let didCommitChangedText: Bool = finishedNow > lastFinishedCount
+        if didCommitChangedText {
             lastFinishedCount = finishedNow
+        } else {
+            hasSavedDraftInSitting = false
+            acknowledgedOrganizedCount = max(
+                acknowledgedOrganizedCount,
+                max(
+                    actions.aiOrganizedCount(for: writingTargetID),
+                    actions.aiOrganizedCount(for: currentID)
+                )
+            )
         }
         let hasOwnNow: Bool = !actions.memoryText(for: writingTargetID)
             .trimmingCharacters(in: .whitespacesAndNewlines)

@@ -356,4 +356,29 @@ final class WritingPageStateTests: XCTestCase {
             .sendToAI(addedWords: "New lakeside")
         )
     }
+
+    func testLeaveOutcomeClosesQuietlyWhenUnchangedAndPlaysEffectsOnlyWhenChanged() {
+        for (before, after) in [("", ""), ("", "   \n "), ("Harbor walk", "Harbor walk"), ("Harbor walk", "  Harbor walk \n ")] {
+            let quiet: WritingLeaveOutcome = WritingLeaveOutcome.resolve(from: before, to: after)
+            XCTAssertEqual(quiet.commitAction, .unchanged)
+            XCTAssertFalse(quiet.shouldSave)
+            XCTAssertFalse(quiet.shouldRequestAI)
+            XCTAssertFalse(quiet.shouldPlayPaperPlaneAndHaptic)
+            XCTAssertFalse(quiet.shouldShowStatusMark)
+        }
+
+        let cleared: WritingLeaveOutcome = WritingLeaveOutcome.resolve(from: "Harbor walk", to: "  ")
+        XCTAssertEqual(cleared.commitAction, .cleared)
+        XCTAssertTrue(cleared.shouldSave)
+        XCTAssertFalse(cleared.shouldRequestAI)
+        XCTAssertFalse(cleared.shouldPlayPaperPlaneAndHaptic)
+        XCTAssertFalse(cleared.shouldShowStatusMark)
+
+        let changed: WritingLeaveOutcome = WritingLeaveOutcome.resolve(from: "Harbor walk", to: "Harbor walk at dusk.")
+        XCTAssertEqual(changed.commitAction, .sendToAI(addedWords: "at dusk."))
+        XCTAssertTrue(changed.shouldSave)
+        XCTAssertTrue(changed.shouldRequestAI)
+        XCTAssertTrue(changed.shouldPlayPaperPlaneAndHaptic)
+        XCTAssertTrue(changed.shouldShowStatusMark)
+    }
 }
