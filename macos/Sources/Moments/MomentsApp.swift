@@ -432,6 +432,7 @@ struct MomentsApp: App {
                         // there is no People page or button to start it.
                         peopleController.resumeIfInterrupted()
                         photoStacks.refresh(container: modelContainer)
+                        WorldOutline.prewarm()
                         #if DEBUG
                         PageProbe.attach(container: modelContainer, selection: selection, people: peopleController, stacks: stackAnalyzer, importer: importController, photos: photosImportController)
                         StressLibrary.startIfRequested(container: modelContainer)

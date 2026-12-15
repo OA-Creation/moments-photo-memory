@@ -215,7 +215,12 @@ struct ContentView: View {
         .overlay { ViewerFlightLayer() }
         #if DEBUG
         .overlay(alignment: .topLeading) {
-            if ViewerFlight.forcesMotion { ViewerFlightTraceProbe() }
+            if ViewerFlight.forcesMotion {
+                ZStack {
+                    ViewerFlightTraceProbe()
+                    ViewerOpenMetricsProbe()
+                }
+            }
         }
         #endif
         // "3 moved to Recently Deleted · Undo", over the viewer too.
@@ -414,6 +419,8 @@ private struct WindowBackToolbarContent: ToolbarContent {
 private struct PhotoViewerOverlay: View {
     let libraryState: LibraryViewState
     @Environment(SelectionModel.self) private var shared
+    @Environment(LibraryStore.self) private var store
+    @Environment(PhotoStackModel.self) private var stacks
     @Environment(ViewerFlight.self) private var viewerFlight
     @Environment(MapZoom.self) private var mapZoom
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -422,7 +429,17 @@ private struct PhotoViewerOverlay: View {
         let isClosed: Bool = shared.viewerRequest == nil
         ZStack {
             if let request = shared.viewerRequest {
-                PhotoViewer(request: request, libraryState: libraryState)
+                let initialItem = store.liveItem(id: request.itemID).flatMap { $0.isDeleted ? nil : $0 }
+                let initialPaging = stacks.cachedPaging(for: request.itemIDs)
+                PhotoViewer(
+                    request: request,
+                    libraryState: libraryState,
+                    initialItem: initialItem,
+                    initialBounds: viewerFlight.bounds,
+                    initialPaging: initialPaging,
+                    initialReduceMotion: reduceMotion,
+                    initialInFlight: viewerFlight.isInFlightNonObserved
+                )
                     // The card fades in under the photo like a sheet of paper
                     // slid beneath it, growing very slightly; the photo itself
                     // flies out of its cell (see `ViewerFlight`). Under Reduce
@@ -431,12 +448,27 @@ private struct PhotoViewerOverlay: View {
             }
         }
         .animation(isClosed ? Motion.fadeOut : Motion.fadeIn, value: isClosed)
+        .onAppear {
+            shared.onOpenViewer = { id in
+                mapZoom.cancel()
+                viewerFlight.open(id, reduceMotion: reduceMotion)
+            }
+        }
+        .onChange(of: reduceMotion) { _, reduced in
+            shared.onOpenViewer = { id in
+                mapZoom.cancel()
+                viewerFlight.open(id, reduceMotion: reduced)
+            }
+        }
+        .onDisappear {
+            shared.onOpenViewer = nil
+        }
         .onChange(of: isClosed) { _, closed in
             mapZoom.cancel()
             if closed {
                 viewerFlight.viewerClosed()
             } else if let id = shared.viewerRequest?.itemID {
-                viewerFlight.open(id, reduceMotion: reduceMotion)
+                viewerFlight.openIfNeeded(id, reduceMotion: reduceMotion)
             }
         }
     }

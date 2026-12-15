@@ -116,11 +116,8 @@ private struct LibraryGridInteraction: ViewModifier {
                 guard focused != nil, selection.viewerRequest == nil, !Self.isEditingText else { return }
                 isFocused = true
             }
-            .onChange(of: selection.viewerRequest) { _, request in
-                // Back from the viewer: keep the photo it showed in view.
-                guard request == nil, let focused = selection.focusedItemID else { return }
-                proxy.scrollTo("item:\(focused)", anchor: nil)
-                isFocused = true
+            .background {
+                LibraryViewerReturnObserver(proxy: proxy, isFocused: $isFocused)
             }
     }
 
@@ -165,6 +162,27 @@ private struct LibraryGridInteraction: ViewModifier {
               state.orderedItemIDs.contains(focused) else { return .ignored }
         selection.openViewer(focused, in: state.viewerItemIDs)
         return .handled
+    }
+}
+
+/// Zero-size observer isolating `selection.viewerRequest` from
+/// `LibraryGridInteraction.body` so opening, paging or closing the viewer
+/// never invalidates the grid scroll view modifier chain.
+private struct LibraryViewerReturnObserver: View {
+    @Environment(SelectionModel.self) private var selection
+    let proxy: ScrollViewProxy
+    var isFocused: FocusState<Bool>.Binding
+
+    var body: some View {
+        let isOpen = selection.viewerRequest != nil
+        Color.clear
+            .frame(width: 0, height: 0)
+            .accessibilityHidden(true)
+            .onChange(of: isOpen) { _, open in
+                guard !open, let focused = selection.focusedItemID else { return }
+                proxy.scrollTo("item:\(focused)", anchor: nil)
+                isFocused.wrappedValue = true
+            }
     }
 }
 

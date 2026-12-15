@@ -191,14 +191,32 @@ public struct StackPaging: Equatable, Sendable {
     public static let empty = StackPaging(order: [], stacks: .empty)
 
     public init(order: [String], stacks: PhotoStackIndex) {
+        if stacks.isEmpty {
+            var pages: [StackedEntry] = []
+            pages.reserveCapacity(order.count)
+            var indexByID: [String: Int] = [:]
+            indexByID.reserveCapacity(order.count)
+            for (idx, id) in order.enumerated() {
+                pages.append(StackedEntry(id: id, stackID: nil, count: 1))
+                indexByID[id] = idx
+            }
+            self.pages = pages
+            self.orderedItemIDs = order
+            self.pageByID = indexByID
+            self.orderedIndexByID = indexByID
+            self.shotsByPage = [:]
+            return
+        }
         let pages = stacks.collapse(order)
         var pageByID: [String: Int] = [:]
+        pageByID.reserveCapacity(order.count)
         var pageByStack: [String: Int] = [:]
         for (page, entry) in pages.enumerated() {
             pageByID[entry.id] = page
             if entry.isStack, let stackID = entry.stackID { pageByStack[stackID] = page }
         }
         var present = Set<String>()
+        present.reserveCapacity(order.count)
         for id in order {
             present.insert(id)
             if pageByID[id] == nil, let stackID = stacks.stackIDByMember[id], let page = pageByStack[stackID] {

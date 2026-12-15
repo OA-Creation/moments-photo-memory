@@ -232,4 +232,52 @@ final class ViewerFlightTests: XCTestCase {
         XCTAssertEqual(closedZoomStates, [false, true])
         XCTAssertEqual(scrollView.magnification, 2.0, accuracy: 0.001)
     }
+
+    func testDoubleClickAfterDeselectReusesRecentlyClearedCellFrame() throws {
+        let flight = makeFlight()
+        flight.gridAppeared()
+        flight.setCell("a", frame: cell)
+        // First click on an already-selected photo deselects it and tears down
+        // its ViewerZoomSourceMarker (`setCell("a", frame: nil)`).
+        flight.setCell("a", frame: nil)
+        // Second click opens the viewer immediately without waiting for remount.
+        flight.open("a", reduceMotion: false)
+        let shot = try XCTUnwrap(flight.shot, "Opening right after deselect must reuse recently cleared cell frame on Frame 0")
+        XCTAssertEqual(shot.from, cell)
+        XCTAssertTrue(flight.isInFlightNonObserved)
+        flight.land(shot.id, closing: false)
+        XCTAssertFalse(flight.isInFlightNonObserved)
+    }
+
+    func testOpenIfNeededDeduplicatesSynchronousOpen() throws {
+        let flight = makeFlight()
+        flight.setCell("a", frame: cell)
+        flight.open("a", reduceMotion: false)
+        let firstID = try XCTUnwrap(flight.shot?.id)
+
+        // Subsequent .onChange(of: isClosed) must not restart the same open flight.
+        flight.openIfNeeded("a", reduceMotion: false)
+        XCTAssertEqual(flight.shot?.id, firstID)
+
+        // Closing resets activeOpenID so reopening the same photo starts a fresh flight.
+        flight.viewerClosed()
+        flight.openIfNeeded("a", reduceMotion: false)
+        let secondID = try XCTUnwrap(flight.shot?.id)
+        XCTAssertNotEqual(secondID, firstID)
+    }
+
+    func testPredictedPhotoRectAccountsForVisibleFilmstrip() throws {
+        // Landscape (width-constrained): midY shifts upward when the filmstrip takes bottom space.
+        let landscape = NSImage(size: NSSize(width: 1600, height: 1200))
+        let landscapeNoStrip = try XCTUnwrap(ViewerFlight.predictedPhotoRect(for: landscape, in: window, showsThumbnails: false))
+        let landscapeWithStrip = try XCTUnwrap(ViewerFlight.predictedPhotoRect(for: landscape, in: window, showsThumbnails: true))
+        XCTAssertLessThan(landscapeWithStrip.midY, landscapeNoStrip.midY, "Visible filmstrip must shift predicted photo center upward")
+
+        // Portrait (height-constrained): height shrinks and midY shifts upward.
+        let portrait = NSImage(size: NSSize(width: 1200, height: 1600))
+        let portraitNoStrip = try XCTUnwrap(ViewerFlight.predictedPhotoRect(for: portrait, in: window, showsThumbnails: false))
+        let portraitWithStrip = try XCTUnwrap(ViewerFlight.predictedPhotoRect(for: portrait, in: window, showsThumbnails: true))
+        XCTAssertLessThan(portraitWithStrip.height, portraitNoStrip.height, "Visible filmstrip must shrink height-constrained photo")
+        XCTAssertLessThan(portraitWithStrip.midY, portraitNoStrip.midY, "Visible filmstrip must shift portrait photo center upward")
+    }
 }

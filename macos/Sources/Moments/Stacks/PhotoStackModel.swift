@@ -49,6 +49,9 @@ final class PhotoStackModel {
     @ObservationIgnored private var photosKeyBySource: [Int: Int] = [:]
     /// How many source keys are remembered; a handful of screens is all there is.
     private static let memoLimit = 8
+    /// Cached viewer paging index for the last grid order + stack generation so
+    /// opening `PhotoViewer` on a 2,000+ photo library reuses it in O(1).
+    @ObservationIgnored private var cachedPagingEntry: (generation: Int, itemIDs: [String], paging: StackPaging)?
 
     struct Change: Equatable {
         enum Kind: Equatable { case cover, unstack, remove }
@@ -91,6 +94,19 @@ final class PhotoStackModel {
     /// All IDs in the cross-partner duplicate group containing `itemID` (primary first).
     func foldedGroupIDs(for itemID: String) -> [String] {
         duplicates.allIDs(for: itemID)
+    }
+
+    /// Cached `StackPaging` for `itemIDs` at the current stack/duplicate `generation`.
+    func cachedPaging(for itemIDs: [String]) -> StackPaging {
+        if let cached = cachedPagingEntry,
+           cached.generation == generation,
+           cached.itemIDs == itemIDs {
+            return cached.paging
+        }
+        let ordered = duplicates.isEmpty ? itemIDs : duplicates.foldOrderedIDs(itemIDs)
+        let built = StackPaging(order: ordered, stacks: index)
+        cachedPagingEntry = (generation: generation, itemIDs: itemIDs, paging: built)
+        return built
     }
 
     /// Screens pass what they already queried. Nothing runs when photos,

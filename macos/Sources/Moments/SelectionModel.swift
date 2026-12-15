@@ -119,8 +119,13 @@ final class SelectionModel {
     var shouldRevealSelectionInLibrary = false
     /// The photo open in the large viewer and the order it pages through.
     var viewerRequest: ViewerRequest?
+    /// Synchronous Frame-0 takeoff hook registered by the window host so the
+    /// GPU `ViewerFlight` layer starts in the same SwiftUI update pass as
+    /// `viewerRequest` rather than waiting for a second pass after `.onChange`.
+    @ObservationIgnored var onOpenViewer: ((String) -> Void)?
 
     func openViewer(_ itemID: String, in itemIDs: [String]) {
+        onOpenViewer?(itemID)
         viewerRequest = ViewerRequest(itemIDs: itemIDs.isEmpty ? [itemID] : itemIDs, itemID: itemID)
     }
     /// The trip open on the Trips screen, kept while visiting other screens.
