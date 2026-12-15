@@ -105,6 +105,18 @@ final class SwiftDataSyncStore: SyncLocalStore {
     /// Active batch accumulator for deferring per-photo `linkChildren` fetches
     /// across a fetched batch.
     private var activeMediaLinkBatch: SyncModelApplier.MediaChildLinkBatch?
+    /// Scoped target `DailyMoment.circleID` while applying records fetched from
+    /// a known sync zone (`.shared` or `.circle`).
+    private var activeDailyCircleID: String?
+
+    /// Runs `work` with `circleID` stamped onto newly inserted `DailyMoment`
+    /// rows applied during the scope.
+    func withApplyCircleID(_ circleID: String?, _ work: () -> Void) {
+        let previous = activeDailyCircleID
+        activeDailyCircleID = circleID
+        defer { activeDailyCircleID = previous }
+        work()
+    }
 
     /// Runs a batch of remote ``apply(_:)`` calls while deferring per-photo
     /// orphan child linking until the end of the batch (4 chunked fetches per
@@ -279,7 +291,7 @@ final class SwiftDataSyncStore: SyncLocalStore {
                 queue: nil
             ) { note in
                 notice.didFire = true
-                notice.changes.merge(SyncSaveFilter.changes(in: note.userInfo, spaces: [.shared, .own]))
+                notice.changes.merge(SyncSaveFilter.changes(in: note.userInfo, spaces: [.shared, .own, .circle]))
             }
             defer { NotificationCenter.default.removeObserver(observer) }
             do {
@@ -319,7 +331,8 @@ final class SwiftDataSyncStore: SyncLocalStore {
             accounts: accounts,
             orphans: orphans,
             avatars: avatars,
-            mediaChildLinkBatch: activeMediaLinkBatch
+            mediaChildLinkBatch: activeMediaLinkBatch,
+            defaultDailyCircleID: activeDailyCircleID
         )
     }
 

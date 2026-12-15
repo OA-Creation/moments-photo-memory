@@ -334,4 +334,139 @@ final class CircleCompatibilityAndCodingTests: XCTestCase {
             XCTAssertNil(ck, "\(type.rawValue) must never instantiate a CKRecord in .circle")
         }
     }
+
+    /// End-to-end Mac `CloudSyncEngine.reconcile` guard: fetched couple
+    /// `DailyMoment` / `DailyReply` / `DailyReaction` in `moments-shared` get
+    /// stamped with `SyncModelCoding.coupleCircleID` and are NEVER deleted on
+    /// subsequent `.selectedTrips` reconciles (on either owner or partner Mac),
+    /// while friend-circle `DailyMoment` rows stay excluded from `moments-shared`.
+    @MainActor
+    func testCloudSyncEngineReconcilePreservesCoupleDailyAndExcludesFriendCircleDaily() async throws {
+        let coupleMomentSync = SyncRecord(type: .dailyMoment, id: "dm-couple-1", fields: [
+            "authorAccountID": .string("_owner"),
+            "authorDisplayName": .string("Owner"),
+            "captureDate": .date(t0),
+            "createdAt": .date(t0),
+            "updatedAt": .date(t0),
+            "mediaKindRaw": .string("photo"),
+            "placeName": .string("Synthetic Cafe"),
+            "remarkText": .string("Couple photo"),
+            SyncSchema.idField: .string("dm-couple-1"),
+            SyncSchema.formatField: .int(1)
+        ])
+        let coupleReplySync = SyncRecord(type: .dailyReply, id: "dr-couple-1", fields: [
+            "dailyMomentID": .reference("dm-couple-1"),
+            "authorAccountID": .string("_owner"),
+            "authorDisplayName": .string("Owner"),
+            "text": .string("Nice!"),
+            "createdAt": .date(t0),
+            "updatedAt": .date(t0),
+            SyncSchema.idField: .string("dr-couple-1"),
+            SyncSchema.formatField: .int(1)
+        ])
+        let coupleReactionSync = SyncRecord(type: .dailyReaction, id: "dm-couple-1:_owner", fields: [
+            "dailyMomentID": .reference("dm-couple-1"),
+            "accountID": .string("_owner"),
+            "isLiked": .bool(true),
+            "changedAt": .date(t0),
+            SyncSchema.idField: .string("dm-couple-1:_owner"),
+            SyncSchema.formatField: .int(1)
+        ])
+        let momentCK = try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+            from: coupleMomentSync, space: .shared,
+            recordName: SyncRecordName.make(type: .dailyMoment, id: coupleMomentSync.id),
+            zoneID: sharedZoneID, systemFields: nil, assetFile: { _ in nil }
+        ))
+        let replyCK = try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+            from: coupleReplySync, space: .shared,
+            recordName: SyncRecordName.make(type: .dailyReply, id: coupleReplySync.id),
+            zoneID: sharedZoneID, systemFields: nil, assetFile: { _ in nil }
+        ))
+        let reactionCK = try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+            from: coupleReactionSync, space: .shared,
+            recordName: SyncRecordName.make(type: .dailyReaction, id: coupleReactionSync.id),
+            zoneID: sharedZoneID, systemFields: nil, assetFile: { _ in nil }
+        ))
+
+        // Owner Mac (`.privateDatabase`) running `.selectedTrips(["t1"])`.
+        let ownerContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        ownerContainer.mainContext.insert(Trip(id: "t1", name: "Shared Trip", updatedAt: t0))
+        ownerContainer.mainContext.insert(DailyMoment(
+            id: "dm-friend-local",
+            circleID: "circle-friends-1",
+            authorAccountID: SyncAccountMap.localAlias,
+            authorDisplayName: "Owner",
+            createdAt: t0,
+            updatedAt: t0,
+            remarkText: "Friend circle only"
+        ))
+        try ownerContainer.mainContext.save()
+
+        let ownerEngine = try CloudSyncEngine.makeForTesting(
+            container: ownerContainer,
+            scope: .privateDatabase,
+            zones: [
+                CloudSyncEngine.ZoneRegistration(
+                    space: .shared,
+                    zoneID: sharedZoneID,
+                    stateFolder: folder.appending(path: "owner-reconcile-state", directoryHint: .isDirectory),
+                    phonePushOnly: false
+                )
+            ],
+            accounts: SyncAccountMap(currentAccountID: "_owner", partnerAccountID: "_partner"),
+            previews: SharedPreviewFiles(folder: folder.appending(path: "owner-reconcile-previews", directoryHint: .isDirectory)),
+            deviceID: "synthetic-mac-owner"
+        )
+        await ownerEngine.testApplyFetched(modifications: [momentCK, replyCK, reactionCK], deletions: [])
+
+        let verifyOwner = ModelContext(ownerContainer)
+        let fetchedCouple = try verifyOwner.fetch(FetchDescriptor<DailyMoment>(predicate: #Predicate { $0.id == "dm-couple-1" })).first
+        XCTAssertEqual(fetchedCouple?.circleID, SyncModelCoding.coupleCircleID)
+
+        await ownerEngine.reconcile(sharingScope: .selectedTrips(["t1"]))
+        let ownerOutgoing = await ownerEngine.testBuildOutgoingRecords(for: .shared)
+        XCTAssertTrue(ownerOutgoing.deletes.isEmpty, "owner Mac reconcile must never delete couple daily records")
+        XCTAssertFalse(
+            ownerOutgoing.saves.contains(where: { ($0["mid"] as? String) == "dm-friend-local" }),
+            "friend-circle DailyMoment must never be swept into moments-shared"
+        )
+
+        // Partner Mac (`.sharedDatabase`) running `sharingScope: nil` (inferred trips) must also keep partner's own couple daily records.
+        let partnerMomentSync = SyncRecord(type: .dailyMoment, id: "dm-couple-partner", fields: [
+            "authorAccountID": .string("_partner"),
+            "authorDisplayName": .string("Partner"),
+            "captureDate": .date(t0),
+            "createdAt": .date(t0),
+            "updatedAt": .date(t0),
+            "mediaKindRaw": .string("photo"),
+            "remarkText": .string("Partner couple photo"),
+            SyncSchema.idField: .string("dm-couple-partner"),
+            SyncSchema.formatField: .int(1)
+        ])
+        let partnerMomentCK = try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+            from: partnerMomentSync, space: .shared,
+            recordName: SyncRecordName.make(type: .dailyMoment, id: partnerMomentSync.id),
+            zoneID: sharedZoneID, systemFields: nil, assetFile: { _ in nil }
+        ))
+        let partnerContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        let partnerEngine = try CloudSyncEngine.makeForTesting(
+            container: partnerContainer,
+            scope: .sharedDatabase,
+            zones: [
+                CloudSyncEngine.ZoneRegistration(
+                    space: .shared,
+                    zoneID: sharedZoneID,
+                    stateFolder: folder.appending(path: "partner-reconcile-state", directoryHint: .isDirectory),
+                    phonePushOnly: false
+                )
+            ],
+            accounts: SyncAccountMap(currentAccountID: "_partner", partnerAccountID: "_owner"),
+            previews: SharedPreviewFiles(folder: folder.appending(path: "partner-reconcile-previews", directoryHint: .isDirectory)),
+            deviceID: "synthetic-mac-partner"
+        )
+        await partnerEngine.testApplyFetched(modifications: [partnerMomentCK], deletions: [])
+        await partnerEngine.reconcile(sharingScope: nil, isPartner: true)
+        let partnerOutgoing = await partnerEngine.testBuildOutgoingRecords(for: .shared)
+        XCTAssertTrue(partnerOutgoing.deletes.isEmpty, "partner Mac reconcile must never delete partner's couple daily records")
+    }
 }

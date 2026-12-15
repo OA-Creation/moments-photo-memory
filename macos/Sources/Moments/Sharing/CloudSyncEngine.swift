@@ -1010,12 +1010,40 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         return records
     }
 
+    private func dailyCircleID(for slot: ZoneSlot) -> String? {
+        switch slot.space {
+        case .shared:
+            return SyncModelCoding.coupleCircleID
+        case .circle:
+            return CircleZoneDiscovery.circleID(fromZoneName: slot.zoneID.zoneName)
+        case .own, .ownPreviews:
+            return nil
+        }
+    }
+
+    private func sharedDailyMomentIDs() -> Set<String> {
+        let coupleID = SyncModelCoding.coupleCircleID
+        var descriptor = FetchDescriptor<DailyMoment>(predicate: #Predicate { $0.circleID == coupleID })
+        descriptor.propertiesToFetch = [\.id]
+        let moments = (try? context.fetch(descriptor)) ?? []
+        return Set(moments.map(\.id))
+    }
+
     private func sharedKeys(for slot: ZoneSlot, sharingScope: SharingScope?, records: [SyncRecord]) -> Set<SyncRecordKey> {
+        let coupleDailyIDs = sharedDailyMomentIDs()
         if let sharingScope {
-            return SharingScopeResolver.includedKeys(scope: sharingScope, records: records)
+            return SharingScopeResolver.includedKeys(
+                scope: sharingScope,
+                records: records,
+                sharedDailyMomentIDs: coupleDailyIDs
+            )
         }
         let trips = Set(records.filter { $0.type == .trip && slot.coordinator.isInZone($0.key) }.map(\.id))
-        return SharingScopeResolver.includedKeys(scope: .selectedTrips(trips), records: records)
+        return SharingScopeResolver.includedKeys(
+            scope: .selectedTrips(trips),
+            records: records,
+            sharedDailyMomentIDs: coupleDailyIDs
+        )
     }
 
     private func drainPreviewPresenceForgotLog() {
@@ -1433,12 +1461,14 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                             self.storeAsset(at: url, type: type, recordID: recordID, of: serverRecord, space: slot.space)
                         }
                        ) {
-                        slot.coordinator.saveConflicted(
-                            change,
-                            serverRecord: record,
-                            recordName: name,
-                            systemFields: CloudKitRecordCoding.encodeSystemFields(serverRecord)
-                        )
+                        store.withApplyCircleID(dailyCircleID(for: slot)) {
+                            slot.coordinator.saveConflicted(
+                                change,
+                                serverRecord: record,
+                                recordName: name,
+                                systemFields: CloudKitRecordCoding.encodeSystemFields(serverRecord)
+                            )
+                        }
                     } else {
                         slot.coordinator.sendRefused(change)
                     }
@@ -1883,11 +1913,13 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 if slot.space == .shared, slot.announcesArrivals, let arrival = slot.coordinator.arrival(of: record) {
                     arrivals.append(arrival)
                 }
-                slot.coordinator.fetched(
-                    record,
-                    recordName: ckRecord.recordID.recordName,
-                    systemFields: CloudKitRecordCoding.encodeSystemFields(ckRecord)
-                )
+                store.withApplyCircleID(dailyCircleID(for: slot)) {
+                    slot.coordinator.fetched(
+                        record,
+                        recordName: ckRecord.recordID.recordName,
+                        systemFields: CloudKitRecordCoding.encodeSystemFields(ckRecord)
+                    )
+                }
                 if record.type == .mediaItem {
                     verifiedPreviewReadyMediaIDs.remove(record.id)
                     if slot.space == .shared {

@@ -98,6 +98,49 @@ final class SyncSaveFilterTests: XCTestCase {
         XCTAssertFalse(SyncSaveFilter.touchesSyncedRecords(scanSave, spaces: [.shared, .own]))
     }
 
+    func testDailyAndCircleSaveFilterSeparation() throws {
+        XCTAssertEqual(SyncSaveFilter.entityNames(for: [.circle]), ["DailyCircle", "DailyMoment", "DailyReply", "DailyReaction"])
+        XCTAssertFalse(SyncSaveFilter.entityNames(for: [.shared]).contains("DailyCircle"))
+        XCTAssertTrue(SyncSaveFilter.entityNames(for: [.shared]).contains("DailyMoment"))
+        XCTAssertTrue(SyncSaveFilter.entityNames(for: [.shared]).contains("DailyReply"))
+        XCTAssertTrue(SyncSaveFilter.entityNames(for: [.shared]).contains("DailyReaction"))
+        for dailyName in ["DailyCircle", "DailyMoment", "DailyReply", "DailyReaction"] {
+            XCTAssertFalse(SyncSaveFilter.entityNames(for: [.own]).contains(dailyName), "\(dailyName) must never wake .own-only observers")
+        }
+
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        self.container = container
+        let context = container.mainContext
+
+        let circleSave = try savedUserInfo(context) {
+            context.insert(DailyCircle(id: "c1", zoneName: SyncStateStore.circleZoneName(for: "c1"), name: "Friends"))
+        }
+        XCTAssertTrue(SyncSaveFilter.touchesSyncedRecords(circleSave, spaces: [.circle]))
+        XCTAssertFalse(SyncSaveFilter.touchesSyncedRecords(circleSave, spaces: [.shared]))
+        XCTAssertFalse(SyncSaveFilter.touchesSyncedRecords(circleSave, spaces: [.own]))
+
+        let momentSave = try savedUserInfo(context) {
+            context.insert(DailyMoment(id: "dm1", circleID: SyncModelCoding.coupleCircleID))
+        }
+        XCTAssertTrue(SyncSaveFilter.touchesSyncedRecords(momentSave, spaces: [.shared]))
+        XCTAssertTrue(SyncSaveFilter.touchesSyncedRecords(momentSave, spaces: [.circle]))
+        XCTAssertFalse(SyncSaveFilter.touchesSyncedRecords(momentSave, spaces: [.own]))
+
+        let replySave = try savedUserInfo(context) {
+            context.insert(DailyReply(id: "dr1", dailyMomentID: "dm1", text: "Hi"))
+        }
+        XCTAssertTrue(SyncSaveFilter.touchesSyncedRecords(replySave, spaces: [.shared]))
+        XCTAssertTrue(SyncSaveFilter.touchesSyncedRecords(replySave, spaces: [.circle]))
+        XCTAssertFalse(SyncSaveFilter.touchesSyncedRecords(replySave, spaces: [.own]))
+
+        let reactionSave = try savedUserInfo(context) {
+            context.insert(DailyReaction(dailyMomentID: "dm1", isLiked: true))
+        }
+        XCTAssertTrue(SyncSaveFilter.touchesSyncedRecords(reactionSave, spaces: [.shared]))
+        XCTAssertTrue(SyncSaveFilter.touchesSyncedRecords(reactionSave, spaces: [.circle]))
+        XCTAssertFalse(SyncSaveFilter.touchesSyncedRecords(reactionSave, spaces: [.own]))
+    }
+
     func testDeletingASyncedRowTouchesSharing() throws {
         let container = try MomentsPersistence.makeContainer(inMemory: true)
         self.container = container

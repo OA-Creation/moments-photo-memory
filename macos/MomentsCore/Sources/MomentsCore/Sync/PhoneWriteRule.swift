@@ -137,8 +137,7 @@ public struct PhoneWriteRule {
                 return isPhoneDailyWrite(record) && (sharedDailyBelongs?(record) ?? false)
             }
             if record.type == .dailyReply || record.type == .dailyReaction {
-                guard isPhoneDailyWrite(record) else { return false }
-                if let sharedDailyBelongs, !sharedDailyBelongs(record) { return false }
+                guard isPhoneDailyWrite(record), sharedDailyBelongs?(record) ?? false else { return false }
                 return restsOnSharedRecord(record, in: zoneCopy)
             }
             return restsOnSharedRecord(record, in: zoneCopy)

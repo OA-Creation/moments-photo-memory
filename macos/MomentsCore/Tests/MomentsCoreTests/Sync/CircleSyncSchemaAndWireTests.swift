@@ -263,9 +263,10 @@ final class CircleSyncSchemaAndWireTests: XCTestCase {
         let ownMoment = sampleDailyMoment(id: "dm-couple-1", author: me)
         let ownMeta = sampleCircleMeta(id: "circle-1", owner: me)
         let ownReply = sampleDailyReply(id: "dr-couple-1", momentID: "dm-couple-1", author: me)
-        let coupleKeys: Set<SyncRecordKey> = [ownMoment.key, ownReply.key]
+        let ownReaction = sampleDailyReaction(momentID: "dm-couple-1", account: me)
+        let coupleKeys: Set<SyncRecordKey> = [ownMoment.key, ownReply.key, ownReaction.key]
 
-        // Fail-closed by default when `sharedDailyBelongs` is omitted.
+        // Fail-closed by default when `sharedDailyBelongs` is omitted (for DailyMoment, DailyReply, and DailyReaction).
         let failClosedRule = PhoneWriteRule(accounts: accounts, zone: .shared)
         XCTAssertFalse(failClosedRule.maySend(ownMoment, in: coordinator), ".shared must fail closed for DailyMoment without membership predicate")
 
@@ -281,6 +282,9 @@ final class CircleSyncSchemaAndWireTests: XCTestCase {
 
         state.setBase(ownMoment, recordName: SyncRecordName.make(type: .dailyMoment, id: ownMoment.id), systemFields: nil)
         XCTAssertTrue(rule.maySend(ownReply, in: coordinator))
+        XCTAssertTrue(rule.maySend(ownReaction, in: coordinator))
+        XCTAssertFalse(failClosedRule.maySend(ownReply, in: coordinator), ".shared must fail closed for DailyReply without membership predicate")
+        XCTAssertFalse(failClosedRule.maySend(ownReaction, in: coordinator), ".shared must fail closed for DailyReaction without membership predicate")
     }
 
     func testPhoneWriteRuleCrossZoneIsolationPreventsCoupleAndCircleLeakage() throws {
@@ -367,6 +371,14 @@ final class CircleSyncSchemaAndWireTests: XCTestCase {
         XCTAssertFalse(included.contains(friendReply.key))
         XCTAssertFalse(included.contains(friendReaction.key))
         XCTAssertFalse(included.contains(circleMeta.key))
+
+        // `.selectedTrips([])` (zero shared trips) still preserves couple daily records and excludes friend circles.
+        let zeroTripsIncluded = SharingScopeResolver.includedKeys(
+            scope: .selectedTrips([]),
+            records: allRecords,
+            sharedDailyMomentIDs: ["dm-couple"]
+        )
+        XCTAssertEqual(zeroTripsIncluded, [coupleMoment.key, coupleReply.key, coupleReaction.key])
 
         // `.wholeLibrary` also respects `sharedDailyMomentIDs` so friend-circle daily records never leak.
         let wholeIncluded = SharingScopeResolver.includedKeys(

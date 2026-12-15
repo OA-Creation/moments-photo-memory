@@ -52,19 +52,25 @@ struct SyncModelApplier {
     /// Optional batch accumulator for deferring `linkChildren(ofMedia:)` across
     /// a fetched batch. Nil links immediately for single-record callers.
     let mediaChildLinkBatch: MediaChildLinkBatch?
+    /// Target `DailyMoment.circleID` when applying records fetched from a
+    /// specific zone (`SyncModelCoding.coupleCircleID` for `.shared`, or bare
+    /// `circleID` for `.circle`).
+    let defaultDailyCircleID: String?
 
     init(
         context: ModelContext,
         accounts: SyncAccountMap,
         orphans: SyncOrphanLinks,
         avatars: PersonAvatarFiles? = nil,
-        mediaChildLinkBatch: MediaChildLinkBatch? = nil
+        mediaChildLinkBatch: MediaChildLinkBatch? = nil,
+        defaultDailyCircleID: String? = nil
     ) {
         self.context = context
         self.accounts = accounts
         self.orphans = orphans
         self.avatars = avatars
         self.mediaChildLinkBatch = mediaChildLinkBatch
+        self.defaultDailyCircleID = defaultDailyCircleID
     }
 
     func apply(_ record: SyncRecord) throws {
@@ -88,7 +94,11 @@ struct SyncModelApplier {
         case .peopleGroup: try applyPeopleGroup(record)
         case .knownPlaceBook: try applyKnownPlaceBook(record)
         case .faceObservation: try applyFaceObservation(record)
-        case .previewAsset, .circleMeta, .dailyMoment, .dailyReply, .dailyReaction: break
+        case .circleMeta: try applyCircleMeta(record)
+        case .dailyMoment: try applyDailyMoment(record)
+        case .dailyReply: try applyDailyReply(record)
+        case .dailyReaction: try applyDailyReaction(record)
+        case .previewAsset: break
         }
     }
 
@@ -152,7 +162,11 @@ struct SyncModelApplier {
         case .peopleGroup: return try deletePeopleGroup(id, key)
         case .knownPlaceBook: return try deleteKnownPlaceBook(id, key)
         case .faceObservation: return try deleteModel(FaceObservation.self, #Predicate { $0.id == id }, key)
-        case .previewAsset, .circleMeta, .dailyMoment, .dailyReply, .dailyReaction: return []
+        case .circleMeta: return try deleteModel(DailyCircle.self, #Predicate { $0.id == id }, key)
+        case .dailyMoment: return try deleteModel(DailyMoment.self, #Predicate { $0.id == id }, key)
+        case .dailyReply: return try deleteModel(DailyReply.self, #Predicate { $0.id == id }, key)
+        case .dailyReaction: return try deleteModel(DailyReaction.self, #Predicate { $0.id == id }, key)
+        case .previewAsset: return []
         }
     }
 
@@ -769,6 +783,82 @@ struct SyncModelApplier {
         face.assignmentSource = r.string("assignmentSource") ?? (face.confirmed ? "user" : "auto")
         face.createdAt = r.date("createdAt") ?? face.createdAt
         face.updatedAt = r.date("updatedAt") ?? .now
+    }
+
+    private func applyCircleMeta(_ r: SyncRecord) throws {
+        let id = r.id
+        let circle: DailyCircle
+        if let existing = try find(DailyCircle.self, #Predicate { $0.id == id }) {
+            circle = existing
+        } else {
+            circle = insert(DailyCircle(
+                id: id,
+                zoneName: SyncStateStore.circleZoneName(for: id),
+                name: r.string("name") ?? ""
+            ))
+        }
+        if circle.zoneName.isEmpty {
+            circle.zoneName = SyncStateStore.circleZoneName(for: id)
+        }
+        circle.name = r.string("name") ?? ""
+        circle.kindRaw = r.string("kindRaw") ?? DailyCircle.Kind.group.rawValue
+        circle.iconGlyph = r.string("iconGlyph") ?? ""
+        circle.ownerAccountID = local(r.string("ownerAccountID")) ?? SyncAccountMap.localAlias
+        circle.memberNamesJSON = r.string("memberNamesJSON") ?? "{}"
+        circle.createdAt = r.date("createdAt") ?? circle.createdAt
+        circle.updatedAt = r.date("updatedAt") ?? .now
+    }
+
+    private func applyDailyMoment(_ r: SyncRecord) throws {
+        let id = r.id
+        let fallbackCircleID = defaultDailyCircleID ?? SyncModelCoding.coupleCircleID
+        let moment: DailyMoment
+        if let existing = try find(DailyMoment.self, #Predicate { $0.id == id }) {
+            moment = existing
+            if moment.circleID.isEmpty {
+                moment.circleID = fallbackCircleID
+            }
+        } else {
+            moment = insert(DailyMoment(id: id, circleID: fallbackCircleID))
+        }
+        moment.authorAccountID = local(r.string("authorAccountID")) ?? SyncAccountMap.localAlias
+        moment.authorDisplayName = r.string("authorDisplayName") ?? ""
+        moment.captureDate = r.date("captureDate")
+        moment.createdAt = r.date("createdAt") ?? moment.createdAt
+        moment.updatedAt = r.date("updatedAt") ?? .now
+        moment.mediaKindRaw = r.string("mediaKindRaw") ?? MediaKind.photo.rawValue
+        moment.originalContentHash = r.string("originalContentHash") ?? moment.originalContentHash
+        moment.placeName = r.string("placeName")
+        moment.remarkText = r.string("remarkText") ?? ""
+        moment.aiPlaceName = r.string("aiPlaceName")
+        moment.aiPlaceNote = r.string("aiPlaceNote")
+        moment.deletedAt = r.date("deletedAt")
+        if r["motionClip"] != nil {
+            moment.hasMotionClip = true
+        }
+    }
+
+    private func applyDailyReply(_ r: SyncRecord) throws {
+        let id = r.id
+        let reply = try find(DailyReply.self, #Predicate { $0.id == id })
+            ?? insert(DailyReply(id: id, dailyMomentID: "", text: ""))
+        reply.dailyMomentID = r.string("dailyMomentID") ?? reply.dailyMomentID
+        reply.parentReplyID = r.string("parentReplyID")
+        reply.authorAccountID = local(r.string("authorAccountID")) ?? SyncAccountMap.localAlias
+        reply.authorDisplayName = r.string("authorDisplayName") ?? ""
+        reply.text = r.string("text") ?? ""
+        reply.createdAt = r.date("createdAt") ?? reply.createdAt
+        reply.updatedAt = r.date("updatedAt") ?? .now
+    }
+
+    private func applyDailyReaction(_ r: SyncRecord) throws {
+        let id = r.id
+        let reaction = try find(DailyReaction.self, #Predicate { $0.id == id })
+            ?? insert(DailyReaction(id: id, dailyMomentID: "", accountID: SyncAccountMap.localAlias, isLiked: false))
+        reaction.dailyMomentID = r.string("dailyMomentID") ?? reaction.dailyMomentID
+        reaction.accountID = local(r.string("accountID")) ?? SyncAccountMap.localAlias
+        reaction.isLiked = r.bool("isLiked") ?? false
+        reaction.changedAt = r.date("changedAt") ?? .now
     }
 
     private func deletePerson(_ id: String, _ key: SyncRecordKey) throws -> Set<SyncRecordKey> {
