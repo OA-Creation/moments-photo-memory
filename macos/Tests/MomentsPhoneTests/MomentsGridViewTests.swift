@@ -129,7 +129,7 @@ final class MomentsGridViewTests: XCTestCase {
     /// and lifting the second finger opens nothing.
     func testAPinchOnAPhotoCrossfadesTwoTiersAndSettlesWithThePhotoUnderTheFingers() throws {
         var changes: [(MomentsGridZoomTier, MomentsGridZoomTier)] = []
-        let controller = try makeGrid(sectionSizes: [120, 120, 120], tier: .threeColumns) { next, old in
+        let controller = try makeGrid(sectionSizes: [120, 120, 120], tier: .threeColumns, reduceMotion: false) { next, old in
             changes.append((next, old))
         }
         let collectionView: UICollectionView = controller.collectionView
@@ -167,6 +167,11 @@ final class MomentsGridViewTests: XCTestCase {
 
         driver.pinchChanged(scale: 0.62, fingers: fingers)
         driver.pinchEnded(velocity: 0)
+
+        let deadline = Date().addingTimeInterval(3)
+        while driver.isActive, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
 
         XCTAssertFalse(driver.isActive)
         XCTAssertTrue(driver.canvas.shownLayers.isEmpty, "the canvas steps aside once settled")
@@ -1489,6 +1494,102 @@ final class MomentsGridViewTests: XCTestCase {
         let reduced = try makeGrid(sectionSizes: [3], tier: .threeColumns, reduceMotion: true)
         let reducedCell = try XCTUnwrap(reduced.collectionView.cellForItem(at: IndexPath(item: 0, section: 0)) as? MomentsPhotoCell)
         XCTAssertNil(reducedCell.tile.breathingAnimation, "unloaded tiles must not breathe when Reduce Motion is on")
+    }
+
+    /// With Reduce Motion on (P1-3): pinching never activates the scaling
+    /// canvas or shifts the grid (zero white margins / ghosting), and switching
+    /// tier (via pinch or 9 → 5 tap) cross-dissolves the collection view in
+    /// place over `MotionTiming.fadeIn` while keeping the anchor photo steady.
+    func testReduceMotionPinchAndNineColumnTapSkipScalingCanvasAndCrossDissolveInPlace() throws {
+        var changes: [(MomentsGridZoomTier, MomentsGridZoomTier)] = []
+        let controller = try makeGrid(sectionSizes: [120, 120], tier: .threeColumns, reduceMotion: true) { next, old in
+            changes.append((next, old))
+        }
+        let collectionView: UICollectionView = controller.collectionView
+        let photoFrame: CGRect = controller.layout.geometry.itemFrame(section: 0, item: 31)
+        collectionView.setContentOffset(
+            CGPoint(x: 0, y: photoFrame.midY - collectionView.bounds.height * 0.45),
+            animated: false
+        )
+        collectionView.layoutIfNeeded()
+        let contentPoint = CGPoint(x: photoFrame.midX, y: photoFrame.midY)
+        let fingers = CGPoint(
+            x: contentPoint.x - collectionView.contentOffset.x,
+            y: contentPoint.y - collectionView.contentOffset.y
+        )
+        let anchor = try XCTUnwrap(controller.layout.geometry.anchor(at: contentPoint))
+        let driver: MomentsGridPinchDriver = controller.pinch
+
+        // 1. Small pinch that stays on the same tier: no canvas, no transform, no transition.
+        collectionView.layer.removeAllAnimations()
+        driver.pinchBegan(at: contentPoint, fingers: fingers)
+        XCTAssertTrue(driver.isActive)
+        XCTAssertFalse(driver.acceptsTaps)
+        XCTAssertTrue(driver.canvas.isHidden, "Reduce Motion must never show the scaling pinch canvas")
+        XCTAssertTrue(driver.canvas.shownLayers.isEmpty)
+        XCTAssertEqual(collectionView.transform, .identity)
+
+        driver.pinchChanged(scale: 0.96, fingers: fingers)
+        XCTAssertTrue(driver.canvas.isHidden)
+        XCTAssertTrue(driver.canvas.shownLayers.isEmpty)
+        XCTAssertEqual(collectionView.transform, .identity)
+
+        driver.pinchEnded(velocity: 0)
+        XCTAssertFalse(driver.isActive)
+        XCTAssertEqual(controller.tier, .threeColumns)
+        XCTAssertNil(collectionView.layer.animation(forKey: "transition"), "unchanged tier should not crossfade")
+        XCTAssertTrue(changes.isEmpty)
+
+        // 2. Pinch 3 -> 5: stays full-width with no scaling canvas mid-gesture, then cross-dissolves in place.
+        driver.pinchBegan(at: contentPoint, fingers: fingers)
+        driver.pinchChanged(scale: 0.8, fingers: fingers)
+        XCTAssertTrue(driver.canvas.isHidden, "mid-pinch under Reduce Motion must not show scaling canvas")
+        XCTAssertTrue(driver.canvas.shownLayers.isEmpty)
+        XCTAssertEqual(collectionView.transform, .identity)
+        XCTAssertEqual(collectionView.frame.width, 402, accuracy: 0.1)
+
+        driver.pinchChanged(scale: 0.62, fingers: fingers)
+        driver.pinchEnded(velocity: 0)
+        XCTAssertFalse(driver.isActive)
+        XCTAssertTrue(driver.canvas.isHidden)
+        XCTAssertTrue(driver.canvas.shownLayers.isEmpty)
+        XCTAssertEqual(collectionView.transform, .identity)
+        XCTAssertEqual(controller.tier, .fiveColumns)
+        XCTAssertEqual(changes.map(\.0), [.fiveColumns])
+        let settledY: CGFloat = controller.layout.geometry.point(of: anchor).y - collectionView.contentOffset.y
+        XCTAssertEqual(settledY, fingers.y, accuracy: 1.0, "anchor photo must stay at fingers.y after cross-dissolve")
+
+        let pinchTransition = try XCTUnwrap(
+            collectionView.layer.animation(forKey: "transition") as? CATransition,
+            "tier switch under Reduce Motion must cross-dissolve in place"
+        )
+        XCTAssertEqual(pinchTransition.type, .fade)
+        XCTAssertEqual(pinchTransition.duration, MotionTiming.fadeIn, accuracy: 0.01)
+
+        // 3. 9 -> 5 tap under Reduce Motion also skips scaling canvas and cross-dissolves in place.
+        let nineController = try makeGrid(sectionSizes: [90], tier: .nineColumns, reduceMotion: true)
+        nineController.collectionView.layer.removeAllAnimations()
+        nineController.collectionView(nineController.collectionView, didSelectItemAt: IndexPath(item: 18, section: 0))
+        XCTAssertEqual(nineController.tier, .fiveColumns)
+        XCTAssertTrue(nineController.pinch.canvas.isHidden)
+        XCTAssertTrue(nineController.pinch.canvas.shownLayers.isEmpty)
+        let tapTransition = try XCTUnwrap(
+            nineController.collectionView.layer.animation(forKey: "transition") as? CATransition,
+            "9 -> 5 tap under Reduce Motion must cross-dissolve in place"
+        )
+        XCTAssertEqual(tapTransition.type, .fade)
+        XCTAssertEqual(tapTransition.duration, MotionTiming.fadeIn, accuracy: 0.01)
+    }
+
+    /// P2-3 & P3: Reduce Motion keeps opacity crossfades (never `nil` instant pop)
+    /// for the Moments selection bar and WritingPage single-tap chrome toggle.
+    func testReduceMotionSelectionBarAndWritingChromeUseFadeAnimations() {
+        XCTAssertEqual(MomentsPage.selectionTransitionAnimation(entering: true, reduceMotion: true), Motion.fadeIn)
+        XCTAssertEqual(MomentsPage.selectionTransitionAnimation(entering: false, reduceMotion: true), Motion.fadeOut)
+        XCTAssertEqual(MomentsPage.selectionTransitionAnimation(entering: true, reduceMotion: false), Motion.quick)
+        XCTAssertEqual(MomentsPage.selectionTransitionAnimation(entering: false, reduceMotion: false), Motion.quick)
+        XCTAssertEqual(WritingPage.chromeToggleAnimation(hiding: true), Motion.fadeOut)
+        XCTAssertEqual(WritingPage.chromeToggleAnimation(hiding: false), Motion.fadeIn)
     }
 
     // MARK: Helpers

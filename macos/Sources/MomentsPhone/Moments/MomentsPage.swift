@@ -48,6 +48,22 @@ struct MomentsPage: View {
         _zoomTier = State(initialValue: initialTier)
     }
 
+    private var effectiveReduceMotion: Bool {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-MomentsUITestReduceMotion") {
+            return true
+        }
+        #endif
+        return reduceMotion
+    }
+
+    static func selectionTransitionAnimation(entering: Bool, reduceMotion: Bool) -> Animation {
+        if reduceMotion {
+            return entering ? Motion.fadeIn : Motion.fadeOut
+        }
+        return Motion.quick
+    }
+
     var body: some View {
         let shelfState: ChaptersShelfState = status.shelf(hasChapters: shelf.mayHoldChapters)
         let normalizedDebouncedSearch: String = MomentsGridSearchQuery.normalized(from: projection.debouncedSearchText)
@@ -160,7 +176,7 @@ struct MomentsPage: View {
                         prepareShare(photoIDs: allVisibleIDs.filter { effectiveSelectedIDs.contains($0) })
                     },
                     onToggleShowSelected: {
-                        withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                        withAnimation(Self.selectionTransitionAnimation(entering: !effectiveShowSelectedOnly, reduceMotion: effectiveReduceMotion)) {
                             if effectiveShowSelectedOnly {
                                 showSelectedOnly = false
                                 showSelectedSnapshotIDs = []
@@ -177,7 +193,7 @@ struct MomentsPage: View {
                         )
                     }
                 )
-                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                .transition(effectiveReduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
         }
         .overlay {
@@ -193,7 +209,7 @@ struct MomentsPage: View {
                     message: Text("Offline photos cannot be shared until they download from iCloud.")
                 ) {
                     PhoneActionButton("OK", kind: .plain, size: .small) {
-                        withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                        withAnimation(Self.selectionTransitionAnimation(entering: false, reduceMotion: effectiveReduceMotion)) {
                             shareUnavailableNoticeVisible = false
                         }
                     }
@@ -201,7 +217,7 @@ struct MomentsPage: View {
                 }
                 .padding(.horizontal, PhoneMetrics.screenInset)
                 .padding(.bottom, isSelecting ? MomentsSelectionBar.reservedHeight + 12 : 16)
-                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                .transition(effectiveReduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                 .accessibilityIdentifier("moments.share.unavailable")
             }
         }
@@ -364,7 +380,7 @@ struct MomentsPage: View {
                 people: people?.people ?? [],
                 initialFilter: filter,
                 onApply: { (next: ChapterFilter) in
-                    withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                    withAnimation(Self.selectionTransitionAnimation(entering: true, reduceMotion: effectiveReduceMotion)) {
                         filter = next
                     }
                     isShowingFilter = false
@@ -396,7 +412,7 @@ struct MomentsPage: View {
                 header: AnyView(gridHeader(state: state, count: displayedCount)),
                 headerKey: gridHeaderKey(state: state, count: displayedCount),
                 isPinchEnabled: !isShowingFilter,
-                reduceMotion: reduceMotion,
+                reduceMotion: effectiveReduceMotion,
                 locale: locale,
                 calendar: calendar,
                 thumbnails: thumbnails,
@@ -411,7 +427,7 @@ struct MomentsPage: View {
                 onSelectionChange: { (updated: Set<String>) in
                     selectedPhotoIDs = updated
                     if updated.isEmpty && showSelectedOnly && !isSlideDragging {
-                        withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                        withAnimation(Self.selectionTransitionAnimation(entering: false, reduceMotion: effectiveReduceMotion)) {
                             showSelectedOnly = false
                             showSelectedSnapshotIDs = []
                         }
@@ -420,7 +436,7 @@ struct MomentsPage: View {
                 onSlideDragChange: { (dragging: Bool) in
                     isSlideDragging = dragging
                     if !dragging && showSelectedOnly && selectedPhotoIDs.intersection(allVisibleIDSet).isEmpty {
-                        withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                        withAnimation(Self.selectionTransitionAnimation(entering: false, reduceMotion: effectiveReduceMotion)) {
                             showSelectedOnly = false
                             showSelectedSnapshotIDs = []
                         }
@@ -556,7 +572,7 @@ struct MomentsPage: View {
                     kind: .plain,
                     size: .small
                 ) {
-                    withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                    withAnimation(Self.selectionTransitionAnimation(entering: true, reduceMotion: effectiveReduceMotion)) {
                         filter.clear()
                         searchText = ""
                         projection.updateSearchText("")
@@ -583,8 +599,12 @@ struct MomentsPage: View {
     }
 
     private func enterSelectionMode() {
+        searchDebounceTask?.cancel()
+        searchDebounceTask = nil
         isSearchPresented = false
-        withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+        withAnimation(Self.selectionTransitionAnimation(entering: true, reduceMotion: effectiveReduceMotion)) {
+            searchText = ""
+            debouncedSearchText = ""
             isSelecting = true
             isSlideDragging = false
             selectedPhotoIDs = []
@@ -597,7 +617,7 @@ struct MomentsPage: View {
     private func exitSelectionMode() {
         cancelSharePreparation()
         shareUnavailableNoticeVisible = false
-        withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+        withAnimation(Self.selectionTransitionAnimation(entering: false, reduceMotion: effectiveReduceMotion)) {
             isSelecting = false
             isSlideDragging = false
             selectedPhotoIDs = []
@@ -707,7 +727,7 @@ struct MomentsPage: View {
             }
             guard !fileURLs.isEmpty else {
                 cleanupShareTempDirectory(matching: tempDir)
-                withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                withAnimation(Self.selectionTransitionAnimation(entering: true, reduceMotion: effectiveReduceMotion)) {
                     shareUnavailableNoticeVisible = true
                 }
                 return
