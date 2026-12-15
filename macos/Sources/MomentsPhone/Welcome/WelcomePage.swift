@@ -168,11 +168,14 @@ struct NoSharedChaptersView: View {
 /// Over the Chapters page while an accepted invitation brings the shared
 /// chapters in for the first time (mock-up C3).
 struct JoiningBanner: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
         HStack(alignment: .center, spacing: 10) {
             Image(systemName: "arrow.triangle.2.circlepath")
                 .font(.subheadline)
                 .foregroundStyle(Paper.muted)
+                .symbolEffect(.rotate, options: .repeating, isActive: !reduceMotion)
                 .accessibilityHidden(true)
             Text("Joining the shared chapters. The photos appear here in a moment.")
                 .font(.subheadline)
@@ -190,6 +193,39 @@ struct JoiningBanner: View {
         .accessibilityIdentifier("chapters.joining")
         .padding(.horizontal, PhoneMetrics.screenInset)
         .padding(.vertical, 8)
+    }
+}
+
+/// Shown when accepting a share invitation failed, with a plain-language reason,
+/// a one-tap retry action, and a dismiss action for expired links.
+struct JoinFailedBanner: View {
+    let reason: String?
+    var isRetrying: Bool = false
+    let onRetry: () -> Void
+    let onDismiss: () -> Void
+
+    private var messageText: Text {
+        if let reason, !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return Text(verbatim: reason)
+        }
+        return Text("Check your connection and try again.", tableName: "Settings")
+    }
+
+    var body: some View {
+        PhoneNotice(
+            String(localized: "Couldn't join the shared chapters", table: "Settings"),
+            symbol: "exclamationmark.triangle",
+            message: messageText
+        ) {
+            PhoneActionButton("Try Again", kind: .prominent, size: .small, action: onRetry)
+                .disabled(isRetrying)
+                .opacity(isRetrying ? 0.6 : 1)
+                .accessibilityIdentifier("chapters.joinFailed.retry")
+            PhoneActionButton("Close", kind: .plain, size: .small, action: onDismiss)
+                .disabled(isRetrying)
+                .accessibilityIdentifier("chapters.joinFailed.dismiss")
+        }
+        .accessibilityIdentifier("chapters.joinFailed")
     }
 }
 

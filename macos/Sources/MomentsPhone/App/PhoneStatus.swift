@@ -50,7 +50,17 @@ final class PhoneStatus {
     /// twice; until any answer, the library shows.
     var accountHint: SyncStatusFacts.Account = .signedIn
     /// Invitation-acceptance state tracked by `PhoneSession`.
-    var invitationState: InvitationState = .idle
+    var invitationState: InvitationState = .idle {
+        didSet {
+            if invitationState != oldValue {
+                isJoinFailureDismissed = false
+            }
+        }
+    }
+    /// Set when the user explicitly closes `JoinFailedBanner` (for example after
+    /// an expired invitation link); cleared as soon as another invitation
+    /// attempt begins or fails.
+    private(set) var isJoinFailureDismissed = false
     /// This person's memories not sent yet across shared and own zones, for the
     /// unsent marks on them.
     var unsentMemoryIDs: Set<String> {
@@ -189,18 +199,26 @@ final class PhoneStatus {
     @ObservationIgnored private let fixedOwnZoneActive: Bool
     @ObservationIgnored private let sharing: SharingController?
     @ObservationIgnored private let network: NetworkWatch?
+    /// Retries the last failed share invitation via `PhoneSession.retryJoining()`.
+    @ObservationIgnored var onRetryJoining: (@MainActor () async -> Void)?
+    /// True while a user-initiated join retry is in flight.
+    private(set) var isRetryingJoin = false
 
     /// A demo state's or a test's fixed facts.
     init(
         fixed facts: SyncStatusFacts,
         unsentMemoryIDs: Set<String> = [],
-        ownZoneActive: Bool = false
+        ownZoneActive: Bool = false,
+        connection: Connection = .connected,
+        invitationState: InvitationState = .idle
     ) {
         fixed = facts
         fixedUnsentMemoryIDs = unsentMemoryIDs
         fixedOwnZoneActive = ownZoneActive
         sharing = nil
         network = nil
+        self.connection = connection
+        self.invitationState = invitationState
     }
 
     /// The facts as sharing and the network tell them.
@@ -210,6 +228,43 @@ final class PhoneStatus {
         fixedOwnZoneActive = false
         self.sharing = sharing
         self.network = network
+    }
+
+    /// True when the phone's Apple Account changed mid-session and sync is
+    /// paused until Moments is closed and reopened.
+    var isOtherAccount: Bool {
+        connection == .otherAccount
+    }
+
+    /// Retries accepting the last failed share invitation.
+    func retryJoining() async {
+        guard !isRetryingJoin else { return }
+        isJoinFailureDismissed = false
+        isRetryingJoin = true
+        defer { isRetryingJoin = false }
+        if let onRetryJoining {
+            await onRetryJoining()
+        } else {
+            await sharing?.retryJoining()
+        }
+    }
+
+    /// Dismisses the join-failure banner (for example after an expired link)
+    /// until another invitation attempt starts or fails.
+    func dismissJoinFailure() {
+        if case .failed = invitationState {
+            invitationState = .idle
+        }
+        isJoinFailureDismissed = true
+    }
+
+    private var isActivelyJoiningInvitation: Bool {
+        switch invitationState {
+        case .pending, .inProgress, .awaitingFirstChapters:
+            return true
+        case .idle, .failed:
+            return false
+        }
     }
 
     var facts: SyncStatusFacts {
@@ -228,7 +283,10 @@ final class PhoneStatus {
     }
 
     /// True when the last invitation acceptance failed and can be retried.
+    /// Returns `false` while a retry or new invitation is already underway so
+    /// `JoinFailedBanner` never overlaps `JoiningBanner`, or after dismissal.
     var isJoinFailed: Bool {
+        guard !isJoinFailureDismissed, !isActivelyJoiningInvitation else { return false }
         if case .failed = invitationState { return true }
         if case .failed = sharing?.joining { return true }
         return false
@@ -236,6 +294,7 @@ final class PhoneStatus {
 
     /// Why accepting the last invitation failed, if known.
     var joinFailure: String? {
+        guard !isJoinFailureDismissed, !isActivelyJoiningInvitation else { return nil }
         if case .failed(let reason) = invitationState { return reason }
         if case .failed(let reason) = sharing?.joining { return reason }
         return nil
@@ -259,7 +318,8 @@ final class PhoneStatus {
         sync: CloudSyncEngine.Status,
         ownSync: CloudSyncEngine.Status = CloudSyncEngine.Status(),
         isOnline: Bool,
-        invitationState: InvitationState = .idle
+        invitationState: InvitationState = .idle,
+        incoming: Int? = nil
     ) -> SyncStatusFacts {
         let isJoiningInvitation: Bool = invitationState == .pending || invitationState == .inProgress
         switch connection {
@@ -273,6 +333,7 @@ final class PhoneStatus {
         }
         let unsent: Int = sync.pendingCount + ownSync.pendingCount
         let needsUpdate: Bool = sync.needsUpdate || ownSync.needsUpdate
+        let normalizedIncoming: Int? = (incoming ?? 0) > 0 ? incoming : nil
         switch phase {
         case .unavailable:
             return SyncStatusFacts(account: .unavailableInThisBuild, isOnline: isOnline)
@@ -284,10 +345,10 @@ final class PhoneStatus {
             return SyncStatusFacts(account: .signedOut, isOnline: isOnline)
         case .notShared:
             let sharing: SyncStatusFacts.Sharing = (isJoiningInvitation || joining == .inProgress) ? .joining : .none
-            return SyncStatusFacts(account: .signedIn, sharing: sharing, isOnline: isOnline, unsent: unsent, needsUpdate: needsUpdate)
+            return SyncStatusFacts(account: .signedIn, sharing: sharing, isOnline: isOnline, unsent: unsent, incoming: normalizedIncoming, needsUpdate: needsUpdate)
         case .invited:
             let sharing: SyncStatusFacts.Sharing = (invitationState == .inProgress || joining == .inProgress) ? .joining : .invited
-            return SyncStatusFacts(account: .signedIn, sharing: sharing, isOnline: isOnline, unsent: unsent, needsUpdate: needsUpdate)
+            return SyncStatusFacts(account: .signedIn, sharing: sharing, isOnline: isOnline, unsent: unsent, incoming: normalizedIncoming, needsUpdate: needsUpdate)
         case .shared(let isOwner):
             let awaitingChapters: Bool
             if !isOwner, case .awaitingFirstChapters(let syncBefore) = invitationState {
@@ -298,7 +359,7 @@ final class PhoneStatus {
             }
             let activeJoining: Bool = awaitingChapters || invitationState == .inProgress || joining == .inProgress
             let sharing: SyncStatusFacts.Sharing = activeJoining ? .joining : .joined
-            return SyncStatusFacts(account: .signedIn, sharing: sharing, isOnline: isOnline, unsent: unsent, needsUpdate: needsUpdate)
+            return SyncStatusFacts(account: .signedIn, sharing: sharing, isOnline: isOnline, unsent: unsent, incoming: normalizedIncoming, needsUpdate: needsUpdate)
         }
     }
 }

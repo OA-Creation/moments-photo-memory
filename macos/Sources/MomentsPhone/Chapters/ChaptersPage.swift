@@ -121,8 +121,16 @@ struct ChaptersPage: View {
                         WaitingIndicator()
                             .frame(maxWidth: .infinity, minHeight: 160)
                     } else if displayedCards.isEmpty {
-                        emptyStateView
-                            .frame(maxWidth: .infinity, minHeight: 240)
+                        if state == .joining && trimmedSearchText.isEmpty && !filter.isActive {
+                            VStack(spacing: 16) {
+                                JoiningPlaceholderCard()
+                                JoiningPlaceholderCard()
+                            }
+                            .accessibilityIdentifier("chapters.joiningPlaceholders")
+                        } else {
+                            emptyStateView
+                                .frame(maxWidth: .infinity, minHeight: 240)
+                        }
                     } else {
                         LazyVStack(spacing: 16) {
                             ForEach(displayedCards) { (card: ChapterCard) in
@@ -148,6 +156,10 @@ struct ChaptersPage: View {
                                     }
                                 }
                                 .accessibilityIdentifier("chapters.card")
+                            }
+                            if state == .joining && trimmedSearchText.isEmpty && !filter.isActive {
+                                JoiningPlaceholderCard()
+                                    .accessibilityIdentifier("chapters.joiningPlaceholders")
                             }
                         }
                     }

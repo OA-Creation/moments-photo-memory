@@ -112,6 +112,9 @@ final class PhoneSession {
             commentDraftsDefaults: commentDraftsDefaults,
             onLocalSave: reportSave
         )
+        status.onRetryJoining = { [weak self] in
+            await self?.retryJoining()
+        }
     }
     #else
     private init(
@@ -158,6 +161,9 @@ final class PhoneSession {
             commentDraftsDefaults: commentDraftsDefaults
         ) { [weak sharing] (saved: Set<SyncRecordKey>, deleted: Set<SyncRecordKey>) in
             sharing?.notePhoneSave(saved: saved, deleted: deleted)
+        }
+        status.onRetryJoining = { [weak self] in
+            await self?.retryJoining()
         }
     }
     #endif
@@ -847,6 +853,8 @@ final class PhoneApp {
     }
 
     private(set) var state: State = .opening
+    /// Sanitized error chain from the last store open failure, for diagnostics.
+    private(set) var lastOpenErrorCode: String?
     let router = PhoneRouter()
     @ObservationIgnored let launch: PhoneLaunch
     /// The one opening of this launch, which later callers wait for.
@@ -891,6 +899,7 @@ final class PhoneApp {
                 }
             } catch {
                 MomentsLog.error(.app, "phone-store-unavailable", error: error)
+                self?.lastOpenErrorCode = DiagnosticSanitizer.errorChain(of: error)
                 self?.state = .failed
             }
         }
@@ -921,6 +930,7 @@ final class PhoneApp {
     /// front, instead of showing that the store is unavailable.
     func reopenIfFailed() async {
         guard case .failed = state else { return }
+        lastOpenErrorCode = nil
         opening = nil
         state = .opening
         await start()

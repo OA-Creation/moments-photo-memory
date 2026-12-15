@@ -4,6 +4,7 @@ import SwiftUI
 /// The app's root: opening, the store that could not open, or the session.
 struct PhoneRootView: View {
     let app: PhoneApp
+    @State private var failureDiagnostics: StoreFailureDiagnostics?
 
     var body: some View {
         switch app.state {
@@ -17,10 +18,33 @@ struct PhoneRootView: View {
                 title: String(localized: "Moments store unavailable"),
                 message: String(localized: "Moments could not open its local store. Your existing data was left untouched.")
             ) {
-                EmptyView()
+                VStack(spacing: 10) {
+                    PhoneActionButton("Try Again", kind: .prominent, size: .large) {
+                        Task { await app.reopenIfFailed() }
+                    }
+                    .accessibilityIdentifier("store.failed.retry")
+
+                    PhoneActionButton("Send Diagnostics…", kind: .plain, size: .large) {
+                        let report = PhoneDiagnosticsReportBuilder.build(
+                            facts: SyncStatusFacts(account: .checking),
+                            cards: [],
+                            isOwner: false,
+                            lastSync: nil,
+                            isSyncing: false,
+                            lastSyncError: app.lastOpenErrorCode,
+                            lastSharingError: nil
+                        )
+                        failureDiagnostics = StoreFailureDiagnostics(report: report)
+                    }
+                    .accessibilityIdentifier("store.failed.diagnostics")
+                }
+                .padding(.top, 8)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Paper.canvas.ignoresSafeArea())
+            .sheet(item: $failureDiagnostics) { (shown: StoreFailureDiagnostics) in
+                PhoneSendDiagnosticsSheet(report: shown.report)
+            }
         case .open(let session):
             PhoneSessionView(session: session, router: app.router)
                 .environment(session.shelf)
@@ -455,6 +479,11 @@ private struct PhoneSessionView: View {
             StatusLayer(topPadding: PhoneMetrics.control + 12)
         }
     }
+}
+
+private struct StoreFailureDiagnostics: Identifiable {
+    let id = UUID()
+    let report: DiagnosticsReport
 }
 
 /// Freeze window policy for iPhone `NavigationStack` route pushes: aligned to
