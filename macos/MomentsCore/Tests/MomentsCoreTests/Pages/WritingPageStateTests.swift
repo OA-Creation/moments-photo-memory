@@ -305,5 +305,29 @@ final class WritingPageStateTests: XCTestCase {
             hasPresentedSheet: false, locationX: 394, viewportWidth: 402,
             velocityX: -400, velocityY: 15, isRightToLeft: true, hasMultiplePages: true
         ))
+
+        // Exact `downwardAxisRatio` (0.75) boundary on multi-page diagonal pull-down.
+        XCTAssertFalse(PhotoZoomDismissPolicy.shouldBegin(
+            willBegin: true, isZoomed: false, isPinching: false, isEditorFocused: false,
+            hasPresentedSheet: false, locationX: 200, viewportWidth: 402,
+            velocityX: 100, velocityY: 74, isRightToLeft: false, hasMultiplePages: true
+        ))
+        XCTAssertTrue(PhotoZoomDismissPolicy.shouldBegin(
+            willBegin: true, isZoomed: false, isPinching: false, isEditorFocused: false,
+            hasPresentedSheet: false, locationX: 200, viewportWidth: 402,
+            velocityX: 100, velocityY: 75, isRightToLeft: false, hasMultiplePages: true
+        ))
+
+        // Single-page horizontal swipe: back-direction dismisses, forward-direction does not.
+        XCTAssertTrue(PhotoZoomDismissPolicy.shouldBegin(
+            willBegin: true, isZoomed: false, isPinching: false, isEditorFocused: false,
+            hasPresentedSheet: false, locationX: 200, viewportWidth: 402,
+            velocityX: 400, velocityY: 0, isRightToLeft: false, hasMultiplePages: false
+        ))
+        XCTAssertFalse(PhotoZoomDismissPolicy.shouldBegin(
+            willBegin: true, isZoomed: false, isPinching: false, isEditorFocused: false,
+            hasPresentedSheet: false, locationX: 200, viewportWidth: 402,
+            velocityX: -400, velocityY: 0, isRightToLeft: false, hasMultiplePages: false
+        ))
     }
 }

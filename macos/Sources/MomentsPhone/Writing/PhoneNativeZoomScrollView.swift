@@ -438,12 +438,16 @@ struct PhonePhotoPagerView: UIViewRepresentable {
     let onPinchBelowFitRelease: () -> Void
     let onSingleTap: () -> Void
     var onPinchStateProviderReady: ((@escaping () -> Bool) -> Void)? = nil
+    var onZoomStateProviderReady: ((@escaping () -> Bool) -> Void)? = nil
 
     func makeUIView(context: Context) -> PhonePhotoPagerContainerView {
         let container = PhonePhotoPagerContainerView(frame: CGRect(origin: .zero, size: viewportSize))
         apply(to: container)
         onPinchStateProviderReady? { [weak container] in
             container?.isActiveCellPinching ?? false
+        }
+        onZoomStateProviderReady? { [weak container] in
+            container?.isActiveCellZoomed ?? false
         }
         return container
     }
@@ -452,6 +456,9 @@ struct PhonePhotoPagerView: UIViewRepresentable {
         apply(to: container)
         onPinchStateProviderReady? { [weak container] in
             container?.isActiveCellPinching ?? false
+        }
+        onZoomStateProviderReady? { [weak container] in
+            container?.isActiveCellZoomed ?? false
         }
     }
 
@@ -525,7 +532,12 @@ final class PhonePagingCollectionView: UICollectionView {
             let translation: CGPoint = panGestureRecognizer.translation(in: self)
             let absX: CGFloat = abs(translation.x)
             let absY: CGFloat = abs(translation.y)
-            if absY > absX && absY > 2 {
+            let downwardYieldRatio = CGFloat(PhotoZoomDismissPolicy.downwardAxisRatio)
+            if translation.y > 0 {
+                if absY >= absX * downwardYieldRatio && absY > 2 {
+                    return false
+                }
+            } else if absY > absX && absY > 2 {
                 return false
             }
         }
@@ -702,6 +714,21 @@ final class PhonePhotoPagerContainerView: UIView, UICollectionViewDataSource, UI
             return true
         }
         for case let cell as PhonePhotoPagerCell in collectionView.visibleCells where cell.scrollView.isPinchGestureActive {
+            return true
+        }
+        return false
+    }
+
+    /// Synchronous check used by the outer system `.zoom` transition so
+    /// downward panning right after double-tap or pinch zoom never races
+    /// SwiftUI's async `@State` propagation and triggers zoom dismissal.
+    var isActiveCellZoomed: Bool {
+        if let active = activeCell,
+           PhoneMediaViewerGesturePolicy.isZoomed(active.scrollView.zoomScale) {
+            return true
+        }
+        for case let cell as PhonePhotoPagerCell in collectionView.visibleCells
+        where PhoneMediaViewerGesturePolicy.isZoomed(cell.scrollView.zoomScale) {
             return true
         }
         return false

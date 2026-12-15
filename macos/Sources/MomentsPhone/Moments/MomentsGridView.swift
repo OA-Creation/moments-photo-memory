@@ -272,7 +272,13 @@ final class MomentsGridController: UIViewController,
     override func viewIsAppearing(_ animated: Bool) {
         super.viewIsAppearing(animated)
         observeEditions()
-        restoreVisibleZoomSourceCells()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        if transitionCoordinator == nil {
+            restoreVisibleZoomSourceCells()
+        }
     }
 
     override func viewDidDisappear(_ animated: Bool) {
@@ -699,7 +705,9 @@ final class MomentsGridController: UIViewController,
     }
 
     func zoomSourceView(for photoID: String, initialPhotoID: String?) -> UIView? {
-        guard !pinch.isActive, let indexPath = indexPath(forPhotoID: photoID) else {
+        guard !pinch.isActive,
+              collectionView.window != nil,
+              let indexPath = indexPath(forPhotoID: photoID) else {
             return nil
         }
         let width: CGFloat = collectionView.bounds.width

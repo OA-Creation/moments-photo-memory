@@ -89,7 +89,7 @@ struct WritingPage: View {
     }
 
     private var isUsingSystemZoom: Bool {
-        zoomSession != nil && !reduceMotion
+        zoomSession?.usesSystemZoom ?? false
     }
 
     private var activePhotoID: String {
@@ -325,7 +325,7 @@ struct WritingPage: View {
                         }
                     }
                     .opacity(fullscreen ? 0 : 1)
-                    .allowsHitTesting(!fullscreen)
+                    .allowsHitTesting(!fullscreen && zoomChromeOpacity > 0.5)
                     .animation(
                         Motion.animation(fullscreen ? Motion.fadeOut : Motion.fadeIn, reduceMotion: reduceMotion),
                         value: fullscreen
@@ -374,6 +374,9 @@ struct WritingPage: View {
                     zoomResetToken += 1
                 }
             }
+            syncZoomSessionState()
+        }
+        .onChange(of: focusedCommentTarget) {
             syncZoomSessionState()
         }
         .onChange(of: isPhotoZoomed) {
@@ -480,6 +483,7 @@ struct WritingPage: View {
                     }
                 },
                 onZoomStateChange: { (zoomed: Bool) in
+                    zoomSession?.isZoomed = zoomed
                     if isPhotoZoomed != zoomed {
                         isPhotoZoomed = zoomed
                     }
@@ -516,12 +520,15 @@ struct WritingPage: View {
                 },
                 onPinchStateProviderReady: { provider in
                     zoomSession?.isPinchingProvider = provider
+                },
+                onZoomStateProviderReady: { provider in
+                    zoomSession?.isZoomedProvider = provider
                 }
             )
             .offset(y: typingPhotoOffsetY)
             .animation(Motion.animation(Motion.move, reduceMotion: reduceMotion), value: typingPhotoOffsetY)
             .scaleEffect(dragScale)
-            .offset(y: isUsingSystemZoom ? 0 : dragTranslationY)
+            .offset(y: (isUsingSystemZoom || reduceMotion) ? 0 : dragTranslationY)
             .modifier(WritingFallbackDismissGestureModifier(
                 isEnabled: !isUsingSystemZoom,
                 gesture: verticalDismissGesture(containerSize: viewportSize)
@@ -1360,7 +1367,7 @@ struct WritingPage: View {
         guard let zoomSession else { return }
         zoomSession.activePhotoID = activePhotoID
         zoomSession.isZoomed = isPhotoZoomed
-        zoomSession.isEditorFocused = isEditorFocused
+        zoomSession.isEditorFocused = isEditorFocused || focusedCommentTarget != nil
         let immersiveNow: Bool = isImmersiveFullscreen
         let immersiveChanged: Bool = zoomSession.isImmersiveFullscreen != immersiveNow
         zoomSession.isImmersiveFullscreen = immersiveNow

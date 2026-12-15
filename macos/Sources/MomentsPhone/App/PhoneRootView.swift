@@ -132,7 +132,7 @@ private struct PhoneSessionView: View {
             if new > old { _ = TransitionFreezeGate.shared.begin(maxDuration: .milliseconds(380)) }
         }
         .onChange(of: router.momentsPath.count) { (old: Int, new: Int) in
-            if new > old && momentsZoomPhotoRoute == nil {
+            if new > old && !isMomentsRootPhotoRoute {
                 _ = TransitionFreezeGate.shared.begin(maxDuration: .milliseconds(380))
             }
         }
@@ -153,6 +153,18 @@ private struct PhoneSessionView: View {
         return .scale(scale: MotionTiming.minimumEntryScale).combined(with: .opacity)
     }
 
+    /// True whenever `router.momentsPath` holds a single direct photo route
+    /// from the Moments grid, regardless of the active tab, so switching tabs
+    /// (for example via a deep link) never leaks a modal `.zoom` photo onto
+    /// the underlying `NavigationStack`.
+    private var isMomentsRootPhotoRoute: Bool {
+        guard router.momentsPath.count == 1,
+              case .photo = router.momentsPath[0] else {
+            return false
+        }
+        return true
+    }
+
     private var momentsZoomPhotoRoute: PhonePhotoZoomRoute? {
         guard router.tab == .moments,
               router.momentsPath.count == 1,
@@ -171,9 +183,9 @@ private struct PhoneSessionView: View {
 
     private var momentsNavigationStackPath: Binding<[PhoneRoute]> {
         Binding(
-            get: { momentsZoomPhotoRoute != nil ? [] : router.momentsPath },
+            get: { isMomentsRootPhotoRoute ? [] : router.momentsPath },
             set: { (updated: [PhoneRoute]) in
-                if momentsZoomPhotoRoute != nil && updated.isEmpty {
+                if isMomentsRootPhotoRoute && updated.isEmpty {
                     return
                 }
                 router.momentsPath = updated

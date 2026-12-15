@@ -391,10 +391,20 @@ enum MomentsGridProjection {
         return scope.photoIDs
     }
 
-    /// Pushes a photo onto the Moments tab navigation stack.
+    /// Opens a photo from the Moments grid root. Overwrites a single root
+    /// `.photo` entry instead of appending so rapid taps or tapping a second
+    /// tile during zoom dismissal never build a `[.photo, .photo]` stack.
     @MainActor
     static func openPhoto(_ photoID: String, on router: PhoneRouter) {
         router.tab = .moments
+        if router.momentsPath.isEmpty {
+            router.momentsPath = [.photo(photoID, memoryID: nil)]
+            return
+        }
+        if router.momentsPath.count == 1, case .photo = router.momentsPath[0] {
+            router.momentsPath = [.photo(photoID, memoryID: nil)]
+            return
+        }
         router.momentsPath.append(.photo(photoID, memoryID: nil))
     }
 

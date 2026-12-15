@@ -41,9 +41,13 @@ struct PhonePhotoZoomRoute: Equatable, Hashable {
 @Observable
 final class PhonePhotoZoomSession {
     @ObservationIgnored let initialPhotoID: String
+    /// Fixed for the lifetime of this presentation (`!reduceMotionEnabled` at
+    /// presentation start) so runtime Control Center toggles never split
+    /// backdrop or gesture ownership between `WritingPage` and the host VC.
+    @ObservationIgnored let usesSystemZoom: Bool
     @ObservationIgnored var activePhotoID: String
     @ObservationIgnored var isZoomed = false
-    @ObservationIgnored var isPinching = false
+    @ObservationIgnored var isZoomedProvider: (() -> Bool)?
     @ObservationIgnored var isPinchingProvider: (() -> Bool)?
     @ObservationIgnored var isEditorFocused = false
     @ObservationIgnored var isImmersiveFullscreen = false
@@ -62,8 +66,9 @@ final class PhonePhotoZoomSession {
     /// scrim so interactive pull-down and close fade them out immediately.
     var chromeOpacity: Double = 1.0
 
-    init(initialPhotoID: String) {
+    init(initialPhotoID: String, usesSystemZoom: Bool = true) {
         self.initialPhotoID = initialPhotoID
+        self.usesSystemZoom = usesSystemZoom
         self.activePhotoID = initialPhotoID
     }
 }
@@ -96,6 +101,7 @@ final class PhonePhotoZoomHostingController: UIHostingController<AnyView>, UIGes
         view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         return view
     }()
+    private var transitionGeneration: Int = 0
     private var isInZoomTransition = false
     private var isInteractiveDismissActive = false
     private var interactiveRestCenter: CGPoint = .zero
@@ -106,17 +112,26 @@ final class PhonePhotoZoomHostingController: UIHostingController<AnyView>, UIGes
         session.isImmersiveFullscreen ? .black : UIColor(Paper.canvas)
     }
 
+    private var isPhotoCurrentlyZoomed: Bool {
+        session.isZoomed || (session.isZoomedProvider?() ?? false)
+    }
+
+    private var isAnyTextInputFocused: Bool {
+        session.isEditorFocused
+            || PhoneInteractivePopCoordinator.hasActiveTextInputFirstResponder(in: viewIfLoaded)
+    }
+
     init(
         rootView: AnyView,
         session: PhonePhotoZoomSession,
         registry: PhonePhotoZoomSourceRegistry,
         freezeToken: TransitionFreezeGate.Token?,
-        reduceMotionEnabled: Bool = UIAccessibility.isReduceMotionEnabled
+        reduceMotionEnabled: Bool? = nil
     ) {
         self.session = session
         self.registry = registry
         self.freezeToken = freezeToken
-        self.usesReducedMotionCrossDissolve = reduceMotionEnabled
+        self.usesReducedMotionCrossDissolve = reduceMotionEnabled ?? !session.usesSystemZoom
         super.init(rootView: rootView)
 
         modalPresentationStyle = .fullScreen
@@ -155,8 +170,8 @@ final class PhonePhotoZoomHostingController: UIHostingController<AnyView>, UIGes
         guard let edgePan = reducedMotionEdgeBack, gestureRecognizer === edgePan else {
             return true
         }
-        guard !session.isZoomed,
-              !session.isEditorFocused,
+        guard !isPhotoCurrentlyZoomed,
+              !isAnyTextInputFocused,
               !session.hasPresentedSheet,
               presentedViewController == nil else {
             return false
@@ -241,13 +256,12 @@ final class PhonePhotoZoomHostingController: UIHostingController<AnyView>, UIGes
             let viewportWidth: Double = Double(max(self.view.bounds.width, 1))
             let isRTL: Bool = self.view.effectiveUserInterfaceLayoutDirection == .rightToLeft
             let pinching: Bool = self.touchCounter.hasMultipleTouches
-                || self.session.isPinching
                 || (self.session.isPinchingProvider?() ?? false)
             return PhotoZoomDismissPolicy.shouldBegin(
                 willBegin: context.willBegin,
-                isZoomed: self.session.isZoomed,
+                isZoomed: self.isPhotoCurrentlyZoomed,
                 isPinching: pinching,
-                isEditorFocused: self.session.isEditorFocused,
+                isEditorFocused: self.isAnyTextInputFocused,
                 hasPresentedSheet: self.session.hasPresentedSheet || self.presentedViewController != nil,
                 locationX: Double(context.location.x),
                 viewportWidth: viewportWidth,
@@ -280,6 +294,8 @@ final class PhonePhotoZoomHostingController: UIHostingController<AnyView>, UIGes
         }
 
         if isBeingPresented {
+            transitionGeneration += 1
+            let generation: Int = transitionGeneration
             isInZoomTransition = true
             view.backgroundColor = .clear
             session.backdropOpacity = 0.0
@@ -295,10 +311,11 @@ final class PhonePhotoZoomHostingController: UIHostingController<AnyView>, UIGes
             }
             coordinator.animate(alongsideTransition: nil, completion: { [weak self] context in
                 guard let self else { return }
+                self.endFreezeGate()
+                guard self.transitionGeneration == generation else { return }
                 self.isInZoomTransition = false
                 self.transitionBackdropView.layer.removeAllAnimations()
                 self.transitionBackdropView.removeFromSuperview()
-                self.endFreezeGate()
                 if context.isCancelled {
                     self.view.backgroundColor = .clear
                     self.registry?.momentsGrid?.restoreVisibleZoomSourceCells()
@@ -329,9 +346,12 @@ final class PhonePhotoZoomHostingController: UIHostingController<AnyView>, UIGes
 
         guard let coordinator = transitionCoordinator else { return }
 
+        transitionGeneration += 1
+        let generation: Int = transitionGeneration
+
         if usesReducedMotionCrossDissolve {
             coordinator.animate(alongsideTransition: nil) { [weak self] context in
-                guard let self else { return }
+                guard let self, self.transitionGeneration == generation else { return }
                 if !context.isCancelled {
                     self.finishDismissIfNeeded()
                 } else {
@@ -366,7 +386,7 @@ final class PhonePhotoZoomHostingController: UIHostingController<AnyView>, UIGes
         }
 
         coordinator.notifyWhenInteractionChanges { [weak self] context in
-            guard let self else { return }
+            guard let self, self.transitionGeneration == generation else { return }
             self.stopInteractiveBackdropTracking()
             if context.isCancelled {
                 UIView.animate(
@@ -394,7 +414,7 @@ final class PhonePhotoZoomHostingController: UIHostingController<AnyView>, UIGes
         }
 
         coordinator.animate(alongsideTransition: nil, completion: { [weak self] context in
-            guard let self else { return }
+            guard let self, self.transitionGeneration == generation else { return }
             self.isInZoomTransition = false
             self.stopInteractiveBackdropTracking()
             self.transitionBackdropView.layer.removeAllAnimations()
@@ -528,6 +548,7 @@ final class PhonePhotoZoomPresenterController: UIViewController {
     private weak var presentedZoomController: PhonePhotoZoomHostingController?
     private var presentedRoute: PhonePhotoZoomRoute?
     private var pendingRoute: PhonePhotoZoomRoute?
+    private var isAwaitingDismissRetry = false
     private var registry: PhonePhotoZoomSourceRegistry?
     private var aspectRatioProvider: ((String) -> Double?)?
     private var makeContent: ((PhonePhotoZoomRoute, PhonePhotoZoomSession) -> AnyView)?
@@ -591,12 +612,43 @@ final class PhonePhotoZoomPresenterController: UIViewController {
               anchor.viewIfLoaded?.window != nil else {
             return
         }
-        guard anchor.presentedViewController == nil else {
+        if let blocking = anchor.presentedViewController {
+            if blocking.isBeingDismissed, !isAwaitingDismissRetry {
+                isAwaitingDismissRetry = true
+                let retry: @MainActor () -> Void = { [weak self, weak anchor] in
+                    guard let self else { return }
+                    self.isAwaitingDismissRetry = false
+                    if anchor?.presentedViewController == nil {
+                        self.presentPendingIfReady()
+                    } else {
+                        Task { @MainActor [weak self] in
+                            await Task.yield()
+                            self?.presentPendingIfReady()
+                        }
+                    }
+                }
+                if let coordinator = blocking.transitionCoordinator {
+                    coordinator.animate(alongsideTransition: nil) { _ in
+                        Task { @MainActor in
+                            retry()
+                        }
+                    }
+                } else {
+                    Task { @MainActor in
+                        await Task.yield()
+                        retry()
+                    }
+                }
+            }
             return
         }
 
         pendingRoute = nil
-        let session = PhonePhotoZoomSession(initialPhotoID: route.photoID)
+        let reduceMotionEnabled: Bool = UIAccessibility.isReduceMotionEnabled
+        let session = PhonePhotoZoomSession(
+            initialPhotoID: route.photoID,
+            usesSystemZoom: !reduceMotionEnabled
+        )
         session.aspectRatioProvider = aspectRatioProvider
         let freezeToken: TransitionFreezeGate.Token = TransitionFreezeGate.shared.begin(maxDuration: .milliseconds(320))
         let content: AnyView = makeContent(route, session)
@@ -604,7 +656,8 @@ final class PhonePhotoZoomPresenterController: UIViewController {
             rootView: content,
             session: session,
             registry: registry,
-            freezeToken: freezeToken
+            freezeToken: freezeToken,
+            reduceMotionEnabled: reduceMotionEnabled
         )
         controller.onDismissed = { [weak self, weak controller] in
             guard let self else { return }
@@ -715,15 +768,22 @@ private final class PhoneActiveTouchCounterRecognizer: UIGestureRecognizer, UIGe
     }
 }
 
-private final class PhoneZoomDisplayLinkSession: NSObject {
-    private let onTick: @MainActor () -> Void
+/// Leak-proof `CADisplayLink` wrapper whose target proxy holds only a weak
+/// reference to the session so abnormal controller teardown always triggers
+/// `deinit` and invalidates the display link.
+final class PhoneZoomDisplayLinkSession {
+    fileprivate let onTick: @MainActor () -> Void
     private var link: CADisplayLink?
+
+    var isActive: Bool {
+        link != nil
+    }
 
     @MainActor
     init(onTick: @escaping @MainActor () -> Void) {
         self.onTick = onTick
-        super.init()
-        let displayLink = CADisplayLink(target: self, selector: #selector(tick))
+        let target = PhoneZoomDisplayLinkTarget(session: self)
+        let displayLink = CADisplayLink(target: target, selector: #selector(PhoneZoomDisplayLinkTarget.tick(_:)))
         displayLink.add(to: .main, forMode: .common)
         self.link = displayLink
     }
@@ -736,9 +796,21 @@ private final class PhoneZoomDisplayLinkSession: NSObject {
     deinit {
         link?.invalidate()
     }
+}
+
+private final class PhoneZoomDisplayLinkTarget: NSObject {
+    private weak var session: PhoneZoomDisplayLinkSession?
+
+    init(session: PhoneZoomDisplayLinkSession) {
+        self.session = session
+    }
 
     @MainActor
-    @objc private func tick() {
-        onTick()
+    @objc func tick(_ displayLink: CADisplayLink) {
+        guard let session else {
+            displayLink.invalidate()
+            return
+        }
+        session.onTick()
     }
 }
