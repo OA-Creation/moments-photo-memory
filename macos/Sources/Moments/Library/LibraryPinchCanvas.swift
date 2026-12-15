@@ -1448,6 +1448,7 @@ private final class LibraryPinchTileLayer {
     var placement: LibraryPinchTilePlacement?
     var itemID: String = ""
     var needsFooterRender = false
+    private var hasExactTierThumbnail = false
 
     init() {
         // Never flip child layers: `LibraryPinchCanvasView`'s backing root layer
@@ -1588,13 +1589,18 @@ private final class LibraryPinchTileLayer {
         // the unloaded placeholder tint rounds to `PaperRadius.photo`.
         let reqW = isCompact ? 280 : 560
         let reqH = isCompact ? 280 : 420
-        if let image = ThumbnailCache.shared.cachedImage(for: item.id, width: reqW, height: reqH)
-            ?? ThumbnailCache.shared.bestCachedImage(for: item.id) {
-            photoLayer.contents = Self.cgImage(from: image)
+        if let exact = ThumbnailCache.shared.cachedImage(for: item.id, width: reqW, height: reqH) {
+            photoLayer.contents = Self.cgImage(from: exact)
             photoLayer.cornerRadius = 0
+            hasExactTierThumbnail = photoLayer.contents != nil
+        } else if let fallback = ThumbnailCache.shared.bestCachedImage(for: item.id) {
+            photoLayer.contents = Self.cgImage(from: fallback)
+            photoLayer.cornerRadius = 0
+            hasExactTierThumbnail = false
         } else {
             photoLayer.contents = nil
             photoLayer.cornerRadius = PaperRadius.photo
+            hasExactTierThumbnail = false
         }
 
         configureStackedPaper(stackCount: stackCount, isCompact: isCompact, matBounds: matBounds)
@@ -1699,14 +1705,21 @@ private final class LibraryPinchTileLayer {
         needsFooterRender = false
     }
 
+    func needsThumbnailRefresh(isCompactImage: Bool, tileIsCompact: Bool) -> Bool {
+        if hasExactTierThumbnail { return false }
+        return tileIsCompact == isCompactImage || photoLayer.contents == nil
+    }
+
     func updateThumbnail(_ image: NSImage, isCompactImage: Bool, tileIsCompact: Bool) {
-        // Never overwrite an already-loaded tile with a thumbnail decoded for
-        // the opposite tier (e.g. a 560×420 print prewarm overwriting a 280×280
-        // square compact tile); only fill missing tiles or matching-tier tiles.
-        guard tileIsCompact == isCompactImage || photoLayer.contents == nil else { return }
+        // Never overwrite an already-sharp matching-tier tile or replace a
+        // loaded tile with a thumbnail decoded for the opposite tier.
+        guard needsThumbnailRefresh(isCompactImage: isCompactImage, tileIsCompact: tileIsCompact) else { return }
         guard let cg = Self.cgImage(from: image) else { return }
         photoLayer.contents = cg
         photoLayer.cornerRadius = 0
+        if tileIsCompact == isCompactImage {
+            hasExactTierThumbnail = true
+        }
     }
 
     func hide() {
@@ -1721,6 +1734,7 @@ private final class LibraryPinchTileLayer {
         mediaBadgeLayer?.contents = nil
         stackBadgeLayer?.contents = nil
         needsFooterRender = false
+        hasExactTierThumbnail = false
         placement = nil
         itemID = ""
     }
@@ -2003,6 +2017,11 @@ private final class LibraryPinchTierSheet {
         hasPendingVisibleFooters = false
     }
 
+    func needsThumbnailRefresh(itemID: String, isCompactImage: Bool) -> Bool {
+        guard let layout, let tile = tilesByID[itemID] else { return false }
+        return tile.needsThumbnailRefresh(isCompactImage: isCompactImage, tileIsCompact: layout.isCompact)
+    }
+
     func refreshThumbnail(itemID: String, image: NSImage, isCompactImage: Bool) {
         guard let layout, let tile = tilesByID[itemID] else { return }
         tile.updateThumbnail(image, isCompactImage: isCompactImage, tileIsCompact: layout.isCompact)
@@ -2219,10 +2238,17 @@ final class LibraryPinchCanvasView: NSView {
 
     func refreshThumbnail(itemID: String, image: NSImage, isCompactImage: Bool) {
         guard !isHidden else { return }
+        let needsActive = activeSheet.needsThumbnailRefresh(itemID: itemID, isCompactImage: isCompactImage)
+        let needsOutgoing = outgoingSheet.needsThumbnailRefresh(itemID: itemID, isCompactImage: isCompactImage)
+        guard needsActive || needsOutgoing else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        activeSheet.refreshThumbnail(itemID: itemID, image: image, isCompactImage: isCompactImage)
-        outgoingSheet.refreshThumbnail(itemID: itemID, image: image, isCompactImage: isCompactImage)
+        if needsActive {
+            activeSheet.refreshThumbnail(itemID: itemID, image: image, isCompactImage: isCompactImage)
+        }
+        if needsOutgoing {
+            outgoingSheet.refreshThumbnail(itemID: itemID, image: image, isCompactImage: isCompactImage)
+        }
         CATransaction.commit()
     }
 

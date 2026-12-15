@@ -112,9 +112,9 @@ private struct LibraryPinch: ViewModifier {
             scrollID: scrollID,
             reduceMotion: reduceMotion,
             chosenColumns: {
+                if let live = state.chosenGridColumns, live > 0 { return live }
                 let stored = UserDefaults.standard.integer(forKey: LibraryThumbnailSize.storageKey)
                 if stored > 0 { return stored }
-                if let live = state.chosenGridColumns, live > 0 { return live }
                 return LibraryThumbnailSize.defaultColumns
             },
             setChosenColumns: { next in
@@ -493,6 +493,9 @@ private final class LibraryPinchDriver: ObservableObject {
         stopDisplayLink()
         cancelPrewarm()
         backgroundHydration = nil
+        if let activeSettle = settle, state.chosenGridColumns == activeSettle.targetColumns {
+            environment?.persistChosenColumns(activeSettle.targetColumns)
+        }
         state.endPinchHydration()
         state.pinchPreviewColumns = nil
         state.isCanvasPinching = false
@@ -1459,11 +1462,11 @@ private final class LibraryPinchDriver: ObservableObject {
             }
             var didPreDehydrate = false
             if session.didPreparePreDehydration
+                && outgoingFade == nil
                 && !hostView.canvas.hasPendingVisibleFooters
                 && !didRenderFooter
                 && (now - lastCrossfadeAt) > 0.035 {
-                let batch = env.state.gridColumns > 5 ? 2 : 1
-                if env.state.dehydrateNextMountedCells(maxCells: batch) > 0 {
+                if env.state.dehydrateNextMountedCells(maxCells: 1) > 0 {
                     #if DEBUG
                     frameClock.markPhase("pre-dehydrate")
                     #endif
@@ -1564,10 +1567,11 @@ private final class LibraryPinchDriver: ObservableObject {
                 currentSettle.commitPhase = .hydratingVisible(ticks: 0)
             case .hydratingVisible(let ticks):
                 // Hydrate ONLY mounted placeholders intersecting the visible
-                // viewport with per-item collision-free gates: 2 compact cells
-                // or 1 print cell per tick finishes right alongside the 0.30 s
-                // glide while staying safely inside the 16.7 / 33 ms budget.
-                let batch = currentSettle.targetColumns > 5 ? 2 : 1
+                // viewport with per-item collision-free gates: keep the first
+                // two ticks after `init-scroll` at 1 cell while the settle
+                // glide is launching, then step 2 compact cells (or 1 print
+                // cell) per tick inside the 16.7 / 33 ms budget.
+                let batch = (currentSettle.targetColumns > 5 && ticks >= 2) ? 2 : 1
                 let flipped = ticks < LibraryViewState.maxPinchHydrationTicks
                     ? env.state.hydrateNextMountedPlaceholders(
                         maxCells: batch,

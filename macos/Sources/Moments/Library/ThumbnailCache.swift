@@ -713,12 +713,20 @@ final class ThumbnailCache {
     ) -> Task<Void, Never> {
         Task { @MainActor [weak self] in
             guard let self else { return }
+            let syncBudget = onDecoded == nil ? 4 : 2
+            var syncHits = 0
             for source in sources {
                 guard !Task.isCancelled else { return }
                 if let cached = self.cachedImage(for: source.id, width: width, height: height) {
                     onDecoded?(source.id, cached)
+                    syncHits += 1
+                    if syncHits >= syncBudget {
+                        syncHits = 0
+                        await Task.yield()
+                    }
                     continue
                 }
+                syncHits = 0
                 if let loaded = await self.image(for: source, width: width, height: height, priority: .utility) {
                     guard !Task.isCancelled else { return }
                     onDecoded?(source.id, loaded)
