@@ -313,14 +313,24 @@ final class CircleCompatibilityAndCodingTests: XCTestCase {
             XCTAssertEqual(decoded.type, record.type)
             XCTAssertEqual(decoded.fields, record.fields)
 
-            // DailyMoment / DailyReply / DailyReaction also round-trip in `.shared`, whereas CircleMeta is rejected.
+            // DailyMoment / DailyReply / DailyReaction also round-trip in `.shared` when in `sharedZoneID`,
+            // whereas `CircleMeta` is rejected and a `circleZoneID` record must never decode into `.shared`.
             if record.type == .circleMeta {
                 XCTAssertNil(CloudKitRecordCoding.ckRecord(
                     from: record, space: .shared, recordName: name, zoneID: sharedZoneID, systemFields: nil, assetFile: { _ in nil }
                 ))
                 XCTAssertNil(CloudKitRecordCoding.syncRecord(from: ck, expectedSpace: .shared, storeAsset: storeAsset))
             } else {
-                let sharedDecoded = try XCTUnwrap(CloudKitRecordCoding.syncRecord(from: ck, expectedSpace: .shared, storeAsset: storeAsset))
+                XCTAssertNil(CloudKitRecordCoding.syncRecord(from: ck, expectedSpace: .shared, storeAsset: storeAsset))
+                let sharedCK = try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+                    from: record,
+                    space: .shared,
+                    recordName: name,
+                    zoneID: sharedZoneID,
+                    systemFields: nil,
+                    assetFile: { _ in previewFile }
+                ), "\(record.type.rawValue) must encode in .shared")
+                let sharedDecoded = try XCTUnwrap(CloudKitRecordCoding.syncRecord(from: sharedCK, expectedSpace: .shared, storeAsset: storeAsset))
                 XCTAssertEqual(sharedDecoded.fields, record.fields)
             }
         }

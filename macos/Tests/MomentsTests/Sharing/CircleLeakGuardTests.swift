@@ -15,6 +15,7 @@ import XCTest
 ///   byte-for-byte.
 final class CircleLeakGuardTests: XCTestCase {
     private let sharedZoneID = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: CKCurrentUserDefaultName)
+    private let participantSharedZoneID = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: "_owner-account-id")
     private let ownZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
     private let ownPreviewsZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownPreviewsZoneName, ownerName: CKCurrentUserDefaultName)
     private let circleZoneID = CKRecordZone.ID(zoneName: SyncStateStore.circleZoneName(for: "friends-1"), ownerName: CKCurrentUserDefaultName)
@@ -29,6 +30,7 @@ final class CircleLeakGuardTests: XCTestCase {
     private var motionFile: URL!
 
     private static let dailyTypes: Set<SyncRecordType> = [.circleMeta, .dailyMoment, .dailyReply, .dailyReaction]
+    private static let sharedDailyTypes: [SyncRecordType] = [.dailyMoment, .dailyReply, .dailyReaction]
     private static let legacySharedTypes: [SyncRecordType] = [
         .place, .tag, .trip, .mediaItem, .previewAsset, .memory, .memoryRevision,
         .mediaTag, .favorite, .placeOverride, .userGroup, .userGroupItem,
@@ -99,11 +101,13 @@ final class CircleLeakGuardTests: XCTestCase {
         name: String,
         zone: CKRecordZone.ID,
         systemFields: Data? = nil,
+        currentAccountID: String? = nil,
         assetFile overrideAsset: ((SyncAssetRef) -> URL?)? = nil
     ) -> CKRecord? {
         CloudKitRecordCoding.ckRecord(
             from: record, space: space, recordName: name, zoneID: zone,
-            systemFields: systemFields, assetFile: overrideAsset ?? assetFile(for:)
+            systemFields: systemFields, currentAccountID: currentAccountID,
+            assetFile: overrideAsset ?? assetFile(for:)
         )
     }
 
@@ -221,11 +225,107 @@ final class CircleLeakGuardTests: XCTestCase {
             for dailyType in Self.dailyTypes {
                 let record = fullRecord(dailyType, id: "daily-\(dailyType.rawValue.lowercased())")
                 let name = SyncRecordName.make(type: dailyType, id: record.id)
+                let ck = CKRecord(recordType: dailyType.rawValue, recordID: CKRecord.ID(recordName: name, zoneID: zone))
+                ck[SyncSchema.idField] = record.id as NSString
+                ck["remarkText"] = "circle-only text" as NSString
+                ck["preview"] = CKAsset(fileURL: previewFile)
+                var dailyAssetCalls = 0
                 for nonCircleSpace in [SyncSpace.shared, .own, .ownPreviews] {
-                    XCTAssertNil(encode(record, space: nonCircleSpace, name: name, zone: zone))
+                    XCTAssertFalse(CloudKitRecordCoding.canEncode(dailyType, in: nonCircleSpace, zoneID: zone))
+                    XCTAssertNil(encode(record, space: nonCircleSpace, name: name, zone: zone, assetFile: { _ in dailyAssetCalls += 1; return self.previewFile }))
+                    XCTAssertFalse(CloudKitRecordCoding.canDecode(dailyType, from: ck, expectedSpace: nonCircleSpace))
+                    XCTAssertNil(CloudKitRecordCoding.syncRecord(from: ck, expectedSpace: nonCircleSpace) { url, _, _ in dailyAssetCalls += 1; return self.storeAsset(url) })
+                    XCTAssertNil(CloudKitRecordCoding.stringField("remarkText", in: ck, type: dailyType, space: nonCircleSpace))
                 }
+                XCTAssertEqual(dailyAssetCalls, 0)
             }
         }
+    }
+
+    // MARK: - 3b. Table-driven symmetry check for `canEncode` and `canDecode`
+
+    func testCanDecodeAndCanEncodeAreSymmetricAcrossSpacesAndZones() {
+        struct Row {
+            let type: SyncRecordType
+            let space: SyncSpace
+            let zoneName: String
+            let ownerName: String
+            let expected: Bool
+        }
+
+        let validCircle = SyncStateStore.circleZoneName(for: "friends-1")
+        let malformedCircle = SyncStateStore.circleZonePrefix
+        let reservedCircle = "moments-circle-moments-shared"
+        let sharedZone = SyncStateStore.defaultZoneName
+        let ownZone = SyncStateStore.ownZoneName
+        let ownPreviewsZone = SyncStateStore.ownPreviewsZoneName
+
+        let rows: [Row] = [
+            // Valid circle zone: only `.circle` + 4 daily types allowed (both owner & participant).
+            Row(type: .circleMeta, space: .circle, zoneName: validCircle, ownerName: CKCurrentUserDefaultName, expected: true),
+            Row(type: .dailyMoment, space: .circle, zoneName: validCircle, ownerName: CKCurrentUserDefaultName, expected: true),
+            Row(type: .dailyReply, space: .circle, zoneName: validCircle, ownerName: "_owner-account-id", expected: true),
+            Row(type: .dailyReaction, space: .circle, zoneName: validCircle, ownerName: "_owner-account-id", expected: true),
+            Row(type: .mediaItem, space: .circle, zoneName: validCircle, ownerName: CKCurrentUserDefaultName, expected: false),
+            Row(type: .person, space: .circle, zoneName: validCircle, ownerName: CKCurrentUserDefaultName, expected: false),
+            Row(type: .previewAsset, space: .circle, zoneName: validCircle, ownerName: CKCurrentUserDefaultName, expected: false),
+            // Valid circle zone with non-circle space: ALWAYS refused (including daily types).
+            Row(type: .dailyMoment, space: .shared, zoneName: validCircle, ownerName: CKCurrentUserDefaultName, expected: false),
+            Row(type: .dailyReply, space: .shared, zoneName: validCircle, ownerName: "_owner-account-id", expected: false),
+            Row(type: .dailyReaction, space: .shared, zoneName: validCircle, ownerName: "_owner-account-id", expected: false),
+            Row(type: .circleMeta, space: .shared, zoneName: validCircle, ownerName: CKCurrentUserDefaultName, expected: false),
+            Row(type: .trip, space: .shared, zoneName: validCircle, ownerName: CKCurrentUserDefaultName, expected: false),
+            Row(type: .trip, space: .own, zoneName: validCircle, ownerName: CKCurrentUserDefaultName, expected: false),
+            Row(type: .previewAsset, space: .ownPreviews, zoneName: validCircle, ownerName: CKCurrentUserDefaultName, expected: false),
+            // Malformed & reserved circle zone names: refused in EVERY space (including `.circle` and `.shared`).
+            Row(type: .dailyMoment, space: .circle, zoneName: malformedCircle, ownerName: CKCurrentUserDefaultName, expected: false),
+            Row(type: .dailyMoment, space: .shared, zoneName: malformedCircle, ownerName: CKCurrentUserDefaultName, expected: false),
+            Row(type: .dailyReply, space: .shared, zoneName: malformedCircle, ownerName: "_owner-account-id", expected: false),
+            Row(type: .dailyReaction, space: .shared, zoneName: reservedCircle, ownerName: CKCurrentUserDefaultName, expected: false),
+            Row(type: .circleMeta, space: .circle, zoneName: reservedCircle, ownerName: CKCurrentUserDefaultName, expected: false),
+            Row(type: .mediaItem, space: .shared, zoneName: malformedCircle, ownerName: CKCurrentUserDefaultName, expected: false),
+            // Non-circle zones: `.circle` space always refused; `.shared`/`.own`/`.ownPreviews` follow `isPermitted`.
+            Row(type: .dailyMoment, space: .circle, zoneName: sharedZone, ownerName: CKCurrentUserDefaultName, expected: false),
+            Row(type: .dailyMoment, space: .shared, zoneName: sharedZone, ownerName: CKCurrentUserDefaultName, expected: true),
+            Row(type: .dailyMoment, space: .shared, zoneName: sharedZone, ownerName: "_owner-account-id", expected: true),
+            Row(type: .circleMeta, space: .shared, zoneName: sharedZone, ownerName: CKCurrentUserDefaultName, expected: false),
+            Row(type: .trip, space: .shared, zoneName: sharedZone, ownerName: "_owner-account-id", expected: true),
+            Row(type: .person, space: .shared, zoneName: sharedZone, ownerName: CKCurrentUserDefaultName, expected: false),
+            Row(type: .person, space: .own, zoneName: ownZone, ownerName: CKCurrentUserDefaultName, expected: true),
+            Row(type: .previewAsset, space: .ownPreviews, zoneName: ownPreviewsZone, ownerName: CKCurrentUserDefaultName, expected: true),
+            Row(type: .previewAsset, space: .own, zoneName: ownZone, ownerName: CKCurrentUserDefaultName, expected: false)
+        ]
+
+        var blockedAssetCalls = 0
+        for row in rows {
+            let zoneID = CKRecordZone.ID(zoneName: row.zoneName, ownerName: row.ownerName)
+            let id = "matrix-\(row.space.rawValue)-\(row.type.rawValue.lowercased())"
+            let name = SyncRecordName.make(type: row.type, id: id)
+            let isOwn = (row.space == .own || row.space == .ownPreviews)
+            let wireType = isOwn ? SyncWireNames.ownPrefix + row.type.rawValue : row.type.rawValue
+            let ck = CKRecord(recordType: wireType, recordID: CKRecord.ID(recordName: name, zoneID: zoneID))
+            if isOwn {
+                ck.encryptedValues[SyncSchema.idField] = id as NSString
+                ck.encryptedValues["name"] = "val" as NSString
+            } else {
+                ck[SyncSchema.idField] = id as NSString
+                ck["name"] = "val" as NSString
+            }
+            ck["preview"] = CKAsset(fileURL: previewFile)
+
+            let enc = CloudKitRecordCoding.canEncode(row.type, in: row.space, zoneID: zoneID)
+            let dec = CloudKitRecordCoding.canDecode(row.type, from: ck, expectedSpace: row.space)
+            XCTAssertEqual(enc, row.expected, "canEncode \(row.type) in \(row.space) zone=\(row.zoneName) owner=\(row.ownerName)")
+            XCTAssertEqual(dec, row.expected, "canDecode \(row.type) in \(row.space) zone=\(row.zoneName) owner=\(row.ownerName)")
+            XCTAssertEqual(enc, dec, "encode/decode gate mismatch for \(row.type) in \(row.space) zone=\(row.zoneName)")
+
+            if !row.expected {
+                XCTAssertNil(encode(fullRecord(row.type, id: id), space: row.space, name: name, zone: zoneID, assetFile: { _ in blockedAssetCalls += 1; return self.previewFile }))
+                XCTAssertNil(CloudKitRecordCoding.syncRecord(from: ck, expectedSpace: row.space) { url, _, _ in blockedAssetCalls += 1; return self.storeAsset(url) })
+                XCTAssertNil(CloudKitRecordCoding.stringField("name", in: ck, type: row.type, space: row.space))
+            }
+        }
+        XCTAssertEqual(blockedAssetCalls, 0)
     }
 
     // MARK: - 4. `.circle` rejects non-circle and malformed zone names outbound & inbound
@@ -277,6 +377,82 @@ final class CircleLeakGuardTests: XCTestCase {
         let circleDevice = CloudKitRecordCoding.ckRecord(device: device, zoneID: circleZoneID, systemFields: nil)
         let sharedDevice = CloudKitRecordCoding.ckRecord(device: device, zoneID: sharedZoneID, systemFields: CloudKitRecordCoding.encodeSystemFields(circleDevice))
         XCTAssertEqual(sharedDevice.recordID.zoneID, sharedZoneID)
+    }
+
+    // MARK: - 5b. Private-zone `ownerName` normalization (`CKCurrentUserDefaultName` <-> `currentAccountID`)
+
+    func testPrivateZoneOwnerNameNormalizationPreservesSystemFieldsWhileBlockingOtherOwners() throws {
+        let currentUser = "_owner-real-record-name"
+        let otherUser = "_partner-real-record-name"
+        let defaultSharedZone = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: CKCurrentUserDefaultName)
+        let resolvedSharedZone = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: currentUser)
+        let partnerSharedZone = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: otherUser)
+        let defaultOwnZone = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+        let resolvedOwnZone = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: currentUser)
+
+        let serverTrip = CKRecord(recordType: SyncRecordType.trip.rawValue, recordID: CKRecord.ID(recordName: "Trip-legacy-name", zoneID: resolvedSharedZone))
+        let serverSysFields = CloudKitRecordCoding.encodeSystemFields(serverTrip)
+
+        // Unknown currentAccountID (nil or blank): keeps strict equality and rejects ownerName mismatch.
+        let strictNil = try XCTUnwrap(encode(fullRecord(.trip, id: "t1"), space: .shared, name: "Trip-t1", zone: defaultSharedZone, systemFields: serverSysFields, currentAccountID: nil))
+        XCTAssertEqual(strictNil.recordID.zoneID, defaultSharedZone)
+        XCTAssertEqual(strictNil.recordID.recordName, "Trip-t1")
+
+        let strictBlank = try XCTUnwrap(encode(fullRecord(.trip, id: "t1"), space: .shared, name: "Trip-t1", zone: defaultSharedZone, systemFields: serverSysFields, currentAccountID: "   "))
+        XCTAssertEqual(strictBlank.recordID.recordName, "Trip-t1")
+
+        // Known currentAccountID: preserves archived systemFields in both directions (resolved -> default and default -> resolved).
+        let normalizedForward = try XCTUnwrap(encode(fullRecord(.trip, id: "t1"), space: .shared, name: "Trip-t1", zone: defaultSharedZone, systemFields: serverSysFields, currentAccountID: currentUser))
+        XCTAssertEqual(normalizedForward.recordID.recordName, "Trip-legacy-name")
+        XCTAssertEqual(CloudKitRecordCoding.encodeSystemFields(normalizedForward), serverSysFields)
+
+        let defaultTrip = CKRecord(recordType: SyncRecordType.trip.rawValue, recordID: CKRecord.ID(recordName: "Trip-default-legacy", zoneID: defaultSharedZone))
+        let defaultSysFields = CloudKitRecordCoding.encodeSystemFields(defaultTrip)
+        let normalizedReverse = try XCTUnwrap(encode(fullRecord(.trip, id: "t1"), space: .shared, name: "Trip-t1", zone: resolvedSharedZone, systemFields: defaultSysFields, currentAccountID: currentUser))
+        XCTAssertEqual(normalizedReverse.recordID.recordName, "Trip-default-legacy")
+        XCTAssertEqual(CloudKitRecordCoding.encodeSystemFields(normalizedReverse), defaultSysFields)
+
+        // Same normalization for `.own` private zone.
+        let serverOwnTrip = CKRecord(recordType: SyncWireNames.ownPrefix + SyncRecordType.trip.rawValue, recordID: CKRecord.ID(recordName: "ok-legacy-own", zoneID: resolvedOwnZone))
+        let ownSysFields = CloudKitRecordCoding.encodeSystemFields(serverOwnTrip)
+        let normalizedOwn = try XCTUnwrap(encode(fullRecord(.trip, id: "t1"), space: .own, name: "ok-new-own", zone: defaultOwnZone, systemFields: ownSysFields, currentAccountID: currentUser))
+        XCTAssertEqual(normalizedOwn.recordID.recordName, "ok-legacy-own")
+        XCTAssertEqual(CloudKitRecordCoding.encodeSystemFields(normalizedOwn), ownSysFields)
+
+        // Device record: strict when currentAccountID is nil, normalized when currentAccountID matches.
+        let device = SyncDeviceRegistration(deviceID: "11223344-5566-7788-99AA-BBCCDDEEFF00", platform: "macOS", appVersion: "1.0.2 (1)", reads: 1, writes: 1, lastSeen: t0)
+        let serverDevice = CKRecord(recordType: SyncSchema.deviceRecordType, recordID: CKRecord.ID(recordName: "SyncDevice-legacy", zoneID: resolvedSharedZone))
+        let serverDeviceSys = CloudKitRecordCoding.encodeSystemFields(serverDevice)
+
+        let strictDevice = CloudKitRecordCoding.ckRecord(device: device, zoneID: defaultSharedZone, systemFields: serverDeviceSys)
+        XCTAssertEqual(strictDevice.recordID.recordName, device.recordName)
+
+        let normalizedDevice = CloudKitRecordCoding.ckRecord(device: device, zoneID: defaultSharedZone, systemFields: serverDeviceSys, currentAccountID: currentUser)
+        XCTAssertEqual(normalizedDevice.recordID.recordName, "SyncDevice-legacy")
+        XCTAssertEqual(CloudKitRecordCoding.encodeSystemFields(normalizedDevice), serverDeviceSys)
+
+        // Different owner in the same zoneName MUST remain blocked (both records and device records, and across circle owners).
+        let partnerTrip = CKRecord(recordType: SyncRecordType.trip.rawValue, recordID: CKRecord.ID(recordName: "Trip-partner-legacy", zoneID: partnerSharedZone))
+        let isolatedTrip = try XCTUnwrap(encode(fullRecord(.trip, id: "t1"), space: .shared, name: "Trip-t1", zone: defaultSharedZone, systemFields: CloudKitRecordCoding.encodeSystemFields(partnerTrip), currentAccountID: currentUser))
+        XCTAssertEqual(isolatedTrip.recordID.zoneID, defaultSharedZone)
+        XCTAssertEqual(isolatedTrip.recordID.recordName, "Trip-t1")
+
+        let partnerDevice = CKRecord(recordType: SyncSchema.deviceRecordType, recordID: CKRecord.ID(recordName: "SyncDevice-partner", zoneID: partnerSharedZone))
+        let isolatedDevice = CloudKitRecordCoding.ckRecord(device: device, zoneID: defaultSharedZone, systemFields: CloudKitRecordCoding.encodeSystemFields(partnerDevice), currentAccountID: currentUser)
+        XCTAssertEqual(isolatedDevice.recordID.zoneID, defaultSharedZone)
+        XCTAssertEqual(isolatedDevice.recordID.recordName, device.recordName)
+
+        let aliceCircle = CKRecordZone.ID(zoneName: SyncStateStore.circleZoneName(for: "same-id"), ownerName: "_alice")
+        let bobCircle = CKRecordZone.ID(zoneName: SyncStateStore.circleZoneName(for: "same-id"), ownerName: "_bob")
+        let aliceMoment = CKRecord(recordType: SyncRecordType.dailyMoment.rawValue, recordID: CKRecord.ID(recordName: "DailyMoment-alice", zoneID: aliceCircle))
+        let isolatedCircle = try XCTUnwrap(encode(fullRecord(.dailyMoment, id: "dm1"), space: .circle, name: "DailyMoment-dm1", zone: bobCircle, systemFields: CloudKitRecordCoding.encodeSystemFields(aliceMoment), currentAccountID: currentUser))
+        XCTAssertEqual(isolatedCircle.recordID.zoneID, bobCircle)
+        XCTAssertEqual(isolatedCircle.recordID.recordName, "DailyMoment-dm1")
+
+        // Different zoneName MUST remain blocked even when ownerName normalizes to currentUser.
+        let crossZoneOwnToShared = try XCTUnwrap(encode(fullRecord(.trip, id: "t1"), space: .shared, name: "Trip-t1", zone: defaultSharedZone, systemFields: CloudKitRecordCoding.encodeSystemFields(CKRecord(recordType: SyncRecordType.trip.rawValue, recordID: CKRecord.ID(recordName: "Trip-wrong-zone", zoneID: resolvedOwnZone))), currentAccountID: currentUser))
+        XCTAssertEqual(crossZoneOwnToShared.recordID.zoneID, defaultSharedZone)
+        XCTAssertEqual(crossZoneOwnToShared.recordID.recordName, "Trip-t1")
     }
 
     // MARK: - 6. All four daily types pass cleanly in `.circle` and strip private fields
@@ -345,8 +521,15 @@ final class CircleLeakGuardTests: XCTestCase {
     // MARK: - 7. `.shared`, `.own`, and `.ownPreviews` encoding matches `main` byte-for-byte
 
     func testSharedOwnAndOwnPreviewsEncodingMatchesMainByteForByte() throws {
-        for type in Self.legacySharedTypes {
+        let allSharedTypes = Self.legacySharedTypes + Self.sharedDailyTypes
+        XCTAssertEqual(
+            Set(allSharedTypes),
+            Set(SyncRecordType.allCases.filter { $0.spaces.contains(.shared) }),
+            "parity suite must cover every .shared type including daily records"
+        )
+        for type in allSharedTypes {
             try assertEncodingMatchesMain(type: type, space: .shared, zone: sharedZoneID, checkConvenience: true)
+            try assertEncodingMatchesMain(type: type, space: .shared, zone: participantSharedZoneID, checkConvenience: true)
         }
         for type in Self.legacyOwnTypes {
             try assertEncodingMatchesMain(type: type, space: .own, zone: ownZoneID, checkConvenience: false)
@@ -354,14 +537,20 @@ final class CircleLeakGuardTests: XCTestCase {
         try assertEncodingMatchesMain(type: .previewAsset, space: .ownPreviews, zone: ownPreviewsZoneID, checkConvenience: false)
 
         let device = SyncDeviceRegistration(deviceID: "0F1E2D3C-4B5A-6978-8796-A5B4C3D2E1F0", platform: "macOS", appVersion: "1.0.2 (1)", reads: 1, writes: 1, lastSeen: t0)
-        let actualDevice = CloudKitRecordCoding.ckRecord(device: device, zoneID: sharedZoneID, systemFields: nil)
-        let expectedDevice = CKRecord(recordType: SyncSchema.deviceRecordType, recordID: CKRecord.ID(recordName: device.recordName, zoneID: sharedZoneID))
-        expectedDevice["platform"] = "macOS" as NSString
-        expectedDevice["appVersion"] = "1.0.2 (1)" as NSString
-        expectedDevice["reads"] = NSNumber(value: Int64(1))
-        expectedDevice["writes"] = NSNumber(value: Int64(1))
-        expectedDevice["lastSeenAt"] = t0 as NSDate
-        XCTAssertEqual(try canonicalWireBytes(of: actualDevice), try canonicalWireBytes(of: expectedDevice))
+        for deviceZone in [sharedZoneID, participantSharedZoneID, ownZoneID] {
+            let actualDevice = CloudKitRecordCoding.ckRecord(device: device, zoneID: deviceZone, systemFields: nil)
+            let expectedDevice = mainReferenceDeviceCKRecord(device: device, zoneID: deviceZone, systemFields: nil)
+            XCTAssertEqual(try canonicalWireBytes(of: actualDevice), try canonicalWireBytes(of: expectedDevice), "fresh device in \(deviceZone)")
+
+            // Non-nil `systemFields` update: archive a legacy device record name in the same zone so
+            // dropping `systemFields` immediately breaks `canonicalWireBytes` (and `recordID.recordName`).
+            let legacyDeviceRecord = CKRecord(recordType: SyncSchema.deviceRecordType, recordID: CKRecord.ID(recordName: "SyncDevice-legacy-\(deviceZone.ownerName)", zoneID: deviceZone))
+            let deviceSysFields = CloudKitRecordCoding.encodeSystemFields(legacyDeviceRecord)
+            let actualUpdatedDevice = CloudKitRecordCoding.ckRecord(device: device, zoneID: deviceZone, systemFields: deviceSysFields)
+            let expectedUpdatedDevice = mainReferenceDeviceCKRecord(device: device, zoneID: deviceZone, systemFields: deviceSysFields)
+            XCTAssertEqual(actualUpdatedDevice.recordID.recordName, legacyDeviceRecord.recordID.recordName, "device save must reuse matching systemFields in \(deviceZone)")
+            XCTAssertEqual(try canonicalWireBytes(of: actualUpdatedDevice), try canonicalWireBytes(of: expectedUpdatedDevice), "updated device in \(deviceZone)")
+        }
     }
 
     private func assertEncodingMatchesMain(type: SyncRecordType, space: SyncSpace, zone: CKRecordZone.ID, checkConvenience: Bool) throws {
@@ -373,27 +562,52 @@ final class CircleLeakGuardTests: XCTestCase {
 
         let actual = try XCTUnwrap(encode(stamped, space: space, name: name, zone: zone))
         let expected = try mainReferenceCKRecord(from: stamped, space: space, recordName: name, zoneID: zone, systemFields: nil)
-        XCTAssertEqual(try canonicalWireBytes(of: actual), try canonicalWireBytes(of: expected), "\(space) fresh \(type.rawValue)")
+        XCTAssertEqual(try canonicalWireBytes(of: actual), try canonicalWireBytes(of: expected), "\(space) fresh \(type.rawValue) owner=\(zone.ownerName)")
         XCTAssertEqual(CloudKitRecordCoding.format(of: actual), 2)
 
         if checkConvenience {
             let convenience = CloudKitRecordCoding.ckRecord(from: stamped, recordName: name, zoneID: zone, systemFields: nil, assetFile: assetFile(for:))
-            XCTAssertEqual(try canonicalWireBytes(of: convenience), try canonicalWireBytes(of: expected), ".shared convenience \(type.rawValue)")
+            XCTAssertEqual(try canonicalWireBytes(of: convenience), try canonicalWireBytes(of: expected), ".shared convenience \(type.rawValue) owner=\(zone.ownerName)")
         }
 
-        let sysFields = CloudKitRecordCoding.encodeSystemFields(actual)
+        // Archive `systemFields` with a distinct legacy recordName in the same `zoneID` (matching
+        // `CloudSyncEngine.swift`'s recordName-preservation contract) so any accidental drop of
+        // `systemFields` immediately fails `canonicalWireBytes` (via `recordID.recordName` and
+        // `encodeSystemFields` bytes).
+        let legacyName = "legacy-\(name)"
+        let wireType = try XCTUnwrap(SyncWireNames.recordTypeName(type, in: space))
+        let legacyBase = CKRecord(recordType: wireType, recordID: CKRecord.ID(recordName: legacyName, zoneID: zone))
+        let sysFields = CloudKitRecordCoding.encodeSystemFields(legacyBase)
         var edited = fullRecord(type, id: id, format: nil)
         if let clearField = type.spec.fields.first(where: { $0.kind != .asset }) { edited.fields[clearField.name] = nil }
         edited.fields["originalFileName"] = .string("IMG_LOCAL.HEIC")
 
         let actualUpdated = try XCTUnwrap(encode(edited, space: space, name: name, zone: zone, systemFields: sysFields))
         let expectedUpdated = try mainReferenceCKRecord(from: edited, space: space, recordName: name, zoneID: zone, systemFields: sysFields)
-        XCTAssertEqual(try canonicalWireBytes(of: actualUpdated), try canonicalWireBytes(of: expectedUpdated), "\(space) update \(type.rawValue)")
+        XCTAssertEqual(actualUpdated.recordID.recordName, legacyName, "\(space) update must reuse systemFields for \(type.rawValue) owner=\(zone.ownerName)")
+        XCTAssertEqual(try canonicalWireBytes(of: actualUpdated), try canonicalWireBytes(of: expectedUpdated), "\(space) update \(type.rawValue) owner=\(zone.ownerName)")
 
         let decoded = try XCTUnwrap(CloudKitRecordCoding.syncRecord(from: actual, expectedSpace: space) { url, _, _ in self.storeAsset(url) })
         XCTAssertEqual(decoded.type, type)
         XCTAssertEqual(decoded.id, name)
         XCTAssertEqual(decoded.fields, stamped.fields)
+    }
+
+    private func mainReferenceDeviceCKRecord(device: SyncDeviceRegistration, zoneID: CKRecordZone.ID, systemFields: Data?) -> CKRecord {
+        let ckRecord = systemFields.flatMap(CloudKitRecordCoding.decodeSystemFields)
+            ?? CKRecord(recordType: SyncSchema.deviceRecordType, recordID: CKRecord.ID(recordName: device.recordName, zoneID: zoneID))
+        for (name, value) in device.fields {
+            switch value {
+            case .string(let s), .reference(let s): ckRecord[name] = s as NSString
+            case .int(let i): ckRecord[name] = NSNumber(value: Int64(i))
+            case .double(let d): ckRecord[name] = NSNumber(value: d)
+            case .bool(let b): ckRecord[name] = NSNumber(value: b)
+            case .date(let date): ckRecord[name] = date as NSDate
+            case .data(let data): ckRecord[name] = data as NSData
+            case .asset: ckRecord[name] = nil
+            }
+        }
+        return ckRecord
     }
 
     // MARK: - Reference `main` encoder & canonical byte serializer
@@ -490,6 +704,10 @@ final class CircleLeakGuardTests: XCTestCase {
         appendString(record.recordID.recordName)
         appendString(record.recordID.zoneID.zoneName)
         appendString(record.recordID.zoneID.ownerName)
+        appendTag("changeTag")
+        appendString(record.recordChangeTag ?? "")
+        appendTag("systemFields")
+        appendBytes(CloudKitRecordCoding.encodeSystemFields(record))
 
         appendTag("plain")
         let encryptedSet = Set(record.encryptedValues.allKeys())

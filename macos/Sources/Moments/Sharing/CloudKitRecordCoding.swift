@@ -42,8 +42,9 @@ enum CloudKitRecordCoding {
     /// - `type` must be permitted in `expectedSpace` (`SyncWireNames.isPermitted`).
     /// - When `expectedSpace == .circle`, `type` must be in ``circleAllowedTypes``
     ///   and `ckRecord.recordID.zoneID.zoneName` must be a valid circle zone.
-    /// - When `ckRecord` originates from a `moments-circle-*` zone, non-daily
-    ///   types are always blocked regardless of `expectedSpace`.
+    /// - When `expectedSpace != .circle`, `ckRecord.recordID.zoneID.zoneName`
+    ///   must never carry the `moments-circle-` prefix (including malformed
+    ///   names such as `moments-circle-`), symmetric with ``canEncode(_:in:zoneID:)``.
     static func canDecode(_ type: SyncRecordType, from ckRecord: CKRecord, expectedSpace: SyncSpace) -> Bool {
         guard SyncWireNames.isPermitted(type, in: expectedSpace) else { return false }
         let zoneName = ckRecord.recordID.zoneID.zoneName
@@ -51,10 +52,28 @@ enum CloudKitRecordCoding {
             return circleAllowedTypes.contains(type)
                 && CircleZoneDiscovery.circleID(fromZoneName: zoneName) != nil
         }
-        if SyncWireNames.isCircleZoneName(zoneName) {
-            return circleAllowedTypes.contains(type)
+        return !SyncWireNames.isCircleZoneName(zoneName)
+    }
+
+    /// Whether archived `systemFields`' zone matches the target `zoneID`.
+    /// Requires exact `zoneName` equality and exact `ownerName` equality,
+    /// except that when `currentAccountID` is provided, the current user's
+    /// real record name and `CKCurrentUserDefaultName` are normalized to the
+    /// same owner while other owners remain strictly isolated.
+    private static func matchesZone(
+        _ lhs: CKRecordZone.ID,
+        _ rhs: CKRecordZone.ID,
+        currentAccountID: String? = nil
+    ) -> Bool {
+        guard lhs.zoneName == rhs.zoneName else { return false }
+        if lhs.ownerName == rhs.ownerName { return true }
+        guard let currentAccountID,
+              !currentAccountID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return false
         }
-        return true
+        let lhsNormalized = (lhs.ownerName == currentAccountID) ? CKCurrentUserDefaultName : lhs.ownerName
+        let rhsNormalized = (rhs.ownerName == currentAccountID) ? CKCurrentUserDefaultName : rhs.ownerName
+        return lhsNormalized == rhsNormalized
     }
 
     /// Builds the record to save for `space`. Returns nil whenever the L5 hard
@@ -73,6 +92,7 @@ enum CloudKitRecordCoding {
         recordName: String,
         zoneID: CKRecordZone.ID,
         systemFields: Data?,
+        currentAccountID: String? = nil,
         assetFile: (SyncAssetRef) -> URL?
     ) -> CKRecord? {
         guard canEncode(record.type, in: space, zoneID: zoneID),
@@ -80,7 +100,7 @@ enum CloudKitRecordCoding {
         let ckRecord: CKRecord
         if let decoded = systemFields.flatMap(decodeSystemFields),
            decoded.recordType == wireType,
-           decoded.recordID.zoneID == zoneID {
+           matchesZone(decoded.recordID.zoneID, zoneID, currentAccountID: currentAccountID) {
             ckRecord = decoded
         } else {
             ckRecord = CKRecord(recordType: wireType, recordID: CKRecord.ID(recordName: recordName, zoneID: zoneID))
@@ -122,11 +142,16 @@ enum CloudKitRecordCoding {
     }
 
     /// This device's entry in a zone's device list, to save.
-    static func ckRecord(device: SyncDeviceRegistration, zoneID: CKRecordZone.ID, systemFields: Data?) -> CKRecord {
+    static func ckRecord(
+        device: SyncDeviceRegistration,
+        zoneID: CKRecordZone.ID,
+        systemFields: Data?,
+        currentAccountID: String? = nil
+    ) -> CKRecord {
         let ckRecord: CKRecord
         if let decoded = systemFields.flatMap(decodeSystemFields),
            decoded.recordType == SyncSchema.deviceRecordType,
-           decoded.recordID.zoneID == zoneID {
+           matchesZone(decoded.recordID.zoneID, zoneID, currentAccountID: currentAccountID) {
             ckRecord = decoded
         } else {
             ckRecord = CKRecord(recordType: SyncSchema.deviceRecordType, recordID: CKRecord.ID(recordName: device.recordName, zoneID: zoneID))
