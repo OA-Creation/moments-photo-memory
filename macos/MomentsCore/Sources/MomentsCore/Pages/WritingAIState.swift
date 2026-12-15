@@ -264,6 +264,13 @@ public enum WritingAIStateLayout {
         return .hidden
     }
 
+    /// Whether the typing capsule should display a prior AI failure row below
+    /// the input field. Hidden as soon as the person has uncommitted edits so
+    /// tapping "Retry" can never resend stale pre-edit text before leaving.
+    public static func showsFailureRowInTyping(hasUncommittedEdits: Bool) -> Bool {
+        !hasUncommittedEdits
+    }
+
     /// Exact English catalog key for iPhone's concise failure reason per
     /// `AIFailure.Kind` (never references Mac).
     public static func phoneFailureReasonKey(for kind: AIFailure.Kind) -> String {

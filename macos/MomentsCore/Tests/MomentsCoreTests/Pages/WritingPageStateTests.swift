@@ -381,4 +381,69 @@ final class WritingPageStateTests: XCTestCase {
         XCTAssertTrue(changed.shouldPlayPaperPlaneAndHaptic)
         XCTAssertTrue(changed.shouldShowStatusMark)
     }
+
+    func testDraftSavedCounterOnlyTriggersForSamePhoto() {
+        // S1: Swiping from a 0-count photo to another photo with a prior draft count must NOT trigger Draft saved.
+        XCTAssertFalse(
+            WritingAutosavePolicy.didSaveDraftForSamePhoto(
+                previousPhotoID: "photo-a",
+                previousCount: 0,
+                currentPhotoID: "photo-b",
+                currentCount: 2
+            )
+        )
+        XCTAssertFalse(
+            WritingAutosavePolicy.didSaveDraftForSamePhoto(
+                previousPhotoID: "photo-a",
+                previousCount: 2,
+                currentPhotoID: "photo-a",
+                currentCount: 2
+            )
+        )
+        XCTAssertTrue(
+            WritingAutosavePolicy.didSaveDraftForSamePhoto(
+                previousPhotoID: "photo-a",
+                previousCount: 0,
+                currentPhotoID: "photo-a",
+                currentCount: 1
+            )
+        )
+    }
+
+    func testSentFeedbackPolicySuppressesPaperPlaneOnDismissAndSubsequentFocusLoss() {
+        // B3: Tapping Back or pulling down while keyboard is up commits with settleToReading == false,
+        // advancing lastFinishedCount without playing the paper plane or haptic.
+        let dismissTransition = WritingSentFeedbackPolicy.resolve(
+            lastFinishedCount: 0,
+            finishedNow: 1,
+            settleToReading: false,
+            hasOwnMemory: true
+        )
+        XCTAssertTrue(dismissTransition.didCommitChangedText)
+        XCTAssertEqual(dismissTransition.nextLastFinishedCount, 1)
+        XCTAssertFalse(dismissTransition.shouldPlayPaperPlaneAndHaptic)
+
+        // When dismiss() resigns keyboard focus immediately afterwards, lastFinishedCount already matches
+        // finishedNow, so no ghost paper plane or haptic fires during exit.
+        let focusLossDuringDismiss = WritingSentFeedbackPolicy.resolve(
+            lastFinishedCount: dismissTransition.nextLastFinishedCount,
+            finishedNow: 1,
+            settleToReading: true,
+            hasOwnMemory: true
+        )
+        XCTAssertFalse(focusLossDuringDismiss.didCommitChangedText)
+        XCTAssertEqual(focusLossDuringDismiss.nextLastFinishedCount, 1)
+        XCTAssertFalse(focusLossDuringDismiss.shouldPlayPaperPlaneAndHaptic)
+
+        // Settling into reading mode on changed non-empty text plays paper plane and haptic once.
+        let normalSettle = WritingSentFeedbackPolicy.resolve(
+            lastFinishedCount: 1,
+            finishedNow: 2,
+            settleToReading: true,
+            hasOwnMemory: true
+        )
+        XCTAssertTrue(normalSettle.didCommitChangedText)
+        XCTAssertEqual(normalSettle.nextLastFinishedCount, 2)
+        XCTAssertTrue(normalSettle.shouldPlayPaperPlaneAndHaptic)
+    }
 }

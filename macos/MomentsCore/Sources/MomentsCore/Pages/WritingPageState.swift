@@ -543,6 +543,18 @@ public enum WritingAutosavePolicy {
     /// draft without calling AI yet.
     public static let draftPauseMilliseconds: Int = 1_200
     public static let draftPauseSeconds: Double = Double(draftPauseMilliseconds) / 1_000.0
+
+    /// True only when the draft save counter incremented for the *same* photo,
+    /// preventing horizontal swipes onto another photo with a higher historical
+    /// count from flashing "Draft saved" on an empty input.
+    public static func didSaveDraftForSamePhoto(
+        previousPhotoID: String,
+        previousCount: Int,
+        currentPhotoID: String,
+        currentCount: Int
+    ) -> Bool {
+        previousPhotoID == currentPhotoID && currentCount > previousCount
+    }
 }
 
 /// What leaving the editor should ask AI to do, comparing the sitting's
@@ -629,5 +641,42 @@ public struct WritingLeaveOutcome: Equatable, Sendable {
                 shouldShowStatusMark: true
             )
         }
+    }
+}
+
+/// Pure rule for deciding whether leaving the editor should play the sent paper
+/// plane animation and light haptic: only when a commit advanced `finishedNow`
+/// beyond `lastFinishedCount`, the viewer is settling into reading mode (not
+/// dismissing via Back or pull-down), and a non-empty own memory remains.
+public enum WritingSentFeedbackPolicy {
+    public struct Transition: Equatable, Sendable {
+        public let nextLastFinishedCount: Int
+        public let didCommitChangedText: Bool
+        public let shouldPlayPaperPlaneAndHaptic: Bool
+
+        public init(
+            nextLastFinishedCount: Int,
+            didCommitChangedText: Bool,
+            shouldPlayPaperPlaneAndHaptic: Bool
+        ) {
+            self.nextLastFinishedCount = nextLastFinishedCount
+            self.didCommitChangedText = didCommitChangedText
+            self.shouldPlayPaperPlaneAndHaptic = shouldPlayPaperPlaneAndHaptic
+        }
+    }
+
+    public static func resolve(
+        lastFinishedCount: Int,
+        finishedNow: Int,
+        settleToReading: Bool,
+        hasOwnMemory: Bool
+    ) -> Transition {
+        let didCommitChangedText: Bool = finishedNow > lastFinishedCount
+        let nextCount: Int = didCommitChangedText ? finishedNow : lastFinishedCount
+        return Transition(
+            nextLastFinishedCount: nextCount,
+            didCommitChangedText: didCommitChangedText,
+            shouldPlayPaperPlaneAndHaptic: settleToReading && didCommitChangedText && hasOwnMemory
+        )
     }
 }

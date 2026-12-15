@@ -196,13 +196,18 @@ final class WritingUITests: PhoneUITestCase {
         _ = expect("writing.ai.status.failed", "offline failure should show compact failure mark")
         let offlineReason: XCUIElement = expect("writing.ai.status.reason", "failure mark should show clear reason")
         XCTAssertFalse(offlineReason.label.isEmpty)
+        XCTAssertFalse(
+            app.descendants(matching: .any).matching(identifier: "writing.ai.reminder.settings").firstMatch.exists,
+            "offline failure fixes itself and must not show Go to Settings"
+        )
         captureVerificationScreenshot(named: "ai-status-3-failed-offline")
 
         let retryOffline: XCUIElement = expect("writing.ai.retry", "failure mark should show Retry button")
         retryOffline.tap()
         _ = expect("writing.ai.status.organized", "tapping Retry should resend and show organized checkmark")
 
-        // 2. Quota used up -> clear reason + Retry.
+        // 2. Quota used up -> clear reason + Retry + Go to Settings; typing new uncommitted
+        // words hides the stale failure row so Retry cannot resend old text (S4).
         launch(open: "photo/D0028", more: ["-MomentsPhoneTestAI", "fail-quota"])
         let editorQuota: XCUIElement = expect("writing.editor", "unwritten photo should open in typing mode")
         editorQuota.tap()
@@ -212,11 +217,12 @@ final class WritingUITests: PhoneUITestCase {
         _ = expect("writing.ai.status.failed", "quota failure should show compact failure mark")
         let quotaReason: XCUIElement = expect("writing.ai.status.reason", "quota failure should explain reason")
         XCTAssertFalse(quotaReason.label.isEmpty)
+        _ = expect("writing.ai.reminder.settings", "quota failure should offer Go to Settings")
         captureVerificationScreenshot(named: "ai-status-4-failed-quota")
         expect("writing.ai.retry", "quota failure should offer Retry").tap()
         _ = expect("writing.ai.status.organized", "retrying quota failure should succeed")
 
-        // 3. Invalid key -> clear reason + Retry.
+        // 3. Invalid key -> clear reason + Retry + Go to Settings.
         launch(open: "photo/D0028", more: ["-MomentsPhoneTestAI", "fail-key"])
         let editorKey: XCUIElement = expect("writing.editor", "unwritten photo should open in typing mode")
         editorKey.tap()
@@ -226,9 +232,28 @@ final class WritingUITests: PhoneUITestCase {
         _ = expect("writing.ai.status.failed", "invalid key failure should show compact failure mark")
         let keyReason: XCUIElement = expect("writing.ai.status.reason", "invalid key failure should explain reason")
         XCTAssertFalse(keyReason.label.isEmpty)
+        _ = expect("writing.ai.reminder.settings", "invalid key failure should offer Go to Settings")
         captureVerificationScreenshot(named: "ai-status-5-failed-key")
         expect("writing.ai.retry", "invalid key failure should offer Retry").tap()
         _ = expect("writing.ai.status.organized", "retrying invalid key should succeed")
+
+        // 4. S4 check: entering typing mode and adding uncommitted words hides stale failure/Retry row.
+        launch(open: "photo/D0028", more: ["-MomentsPhoneTestAI", "fail-quota"])
+        let editorStale: XCUIElement = expect("writing.editor", "unwritten photo should open in typing mode")
+        editorStale.tap()
+        editorStale.typeText("First pass failed.")
+        blankArea.tap()
+        _ = expect("writing.ai.retry", "failed first pass should show Retry button")
+        expect("writing.memory.own", "failed memory should remain tappable to edit").tap()
+        let retryEditField: XCUIElement = expect("writing.editor", "tapping memory should reopen editor")
+        retryEditField.tap()
+        retryEditField.typeText(" Edited.")
+        XCTAssertTrue(
+            app.descendants(matching: .any).matching(identifier: "writing.ai.retry").firstMatch.waitForNonExistence(timeout: 3.0),
+            "stale Retry button must hide while uncommitted edits are being typed"
+        )
+        blankArea.tap()
+        _ = expect("writing.ai.status.organized", "leaving after editing should send the updated text and succeed")
     }
 
     /// Verifies M2b deliverables end-to-end on real simulator interactions:

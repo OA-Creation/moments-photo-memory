@@ -462,8 +462,11 @@ struct WritingAIStatusMark: View {
                     .font(.caption.weight(.medium))
                     .foregroundStyle(Paper.positive)
                     .fixedSize()
-                    .scaleEffect(checkmarkVisible || reduceMotion ? 1 : 0.6)
-                    .transition(.opacity)
+                    .transition(
+                        reduceMotion
+                            ? .opacity
+                            : .scale(scale: 0.6).combined(with: .opacity)
+                    )
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("writing.ai.status.organized")
                 }
@@ -542,7 +545,7 @@ struct WritingAIFailureRow: View {
                 .foregroundStyle(Paper.accent)
                 .lineLimit(1)
                 .fixedSize()
-                .padding(.vertical, 4)
+                .frame(minHeight: PhoneMetrics.control)
                 .contentShape(Rectangle())
                 .accessibilityIdentifier("writing.ai.retry")
 
@@ -553,7 +556,7 @@ struct WritingAIFailureRow: View {
                     .foregroundStyle(Paper.muted)
                     .lineLimit(1)
                     .fixedSize()
-                    .padding(.vertical, 4)
+                    .frame(minHeight: PhoneMetrics.control)
                     .contentShape(Rectangle())
                     .accessibilityIdentifier("writing.ai.reminder.settings")
             }

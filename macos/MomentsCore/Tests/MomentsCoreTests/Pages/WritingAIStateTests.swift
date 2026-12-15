@@ -235,6 +235,13 @@ final class WritingAIStateTests: XCTestCase {
         XCTAssertFalse(quota.fixesItself)
         XCTAssertEqual(quota.reasonKey, "quota used up")
 
+        // S5: Explicit check for #607's rolling period quota failure kind.
+        let periodQuota = WritingAIStateLayout.failureReason(for: AIFailure(.periodQuotaExhausted, status: 429))
+        XCTAssertEqual(periodQuota.kind, .periodQuotaExhausted)
+        XCTAssertFalse(periodQuota.waitsForNetwork)
+        XCTAssertTrue(periodQuota.fixesItself)
+        XCTAssertEqual(periodQuota.reasonKey, "plan quota cooling down")
+
         let balance = WritingAIStateLayout.failureReason(for: AIFailure(.noBalance, status: 402))
         XCTAssertFalse(balance.fixesItself)
         XCTAssertEqual(balance.reasonKey, "out of credit")
@@ -251,5 +258,11 @@ final class WritingAIStateTests: XCTestCase {
                 "iPhone failure reason must not mention Mac for \(kind): \(reason.reasonKey)"
             )
         }
+    }
+
+    func testTypingCapsuleHidesStaleFailureRowWhileUncommittedEditsExist() {
+        // S4: Hide prior failure/Retry row while typing new uncommitted text so Retry cannot resend stale words.
+        XCTAssertTrue(WritingAIStateLayout.showsFailureRowInTyping(hasUncommittedEdits: false))
+        XCTAssertFalse(WritingAIStateLayout.showsFailureRowInTyping(hasUncommittedEdits: true))
     }
 }

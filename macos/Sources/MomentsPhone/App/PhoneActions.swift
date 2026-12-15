@@ -240,6 +240,8 @@ final class PhoneActions {
     /// left pending in `context` for `SaveProblems.retryFailed()` to persist.
     @ObservationIgnored private var pendingRetryFavoriteKeys: Set<SyncRecordKey> = []
     @ObservationIgnored private nonisolated(unsafe) var contextSaveObserver: NSObjectProtocol?
+    @ObservationIgnored private nonisolated(unsafe) var willTerminateObserver: NSObjectProtocol?
+    @ObservationIgnored private nonisolated(unsafe) var didEnterBackgroundObserver: NSObjectProtocol?
 
     // Revision-keyed in-memory read caches preventing synchronous SwiftData
     // fetch storms during 120Hz scrolling, dragging, and tab switches (Item 106 M2).
@@ -322,6 +324,10 @@ final class PhoneActions {
         /// Whether this sitting has already recorded the pre-edit text in
         /// `MemoryRevision`, so mid-typing pauses never create extra versions.
         var keptPreviousText: Bool
+        /// Whether this sitting actually flushed an intermediate draft to
+        /// SwiftData during a typing pause; used on an unchanged leave so a
+        /// concurrent remote sync update is never overwritten by `textAtStart`.
+        var didPersistIntermediateDraft = false
         var saveTask: Task<Void, Never>?
     }
 
@@ -389,11 +395,39 @@ final class PhoneActions {
                 }
             }
         }
+        willTerminateObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.willTerminateNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { self?.flushAllDrafts() }
+            } else {
+                Task { @MainActor [weak self] in self?.flushAllDrafts() }
+            }
+        }
+        didEnterBackgroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { self?.flushAllDrafts() }
+            } else {
+                Task { @MainActor [weak self] in self?.flushAllDrafts() }
+            }
+        }
     }
 
     deinit {
         if let contextSaveObserver {
             NotificationCenter.default.removeObserver(contextSaveObserver)
+        }
+        if let willTerminateObserver {
+            NotificationCenter.default.removeObserver(willTerminateObserver)
+        }
+        if let didEnterBackgroundObserver {
+            NotificationCenter.default.removeObserver(didEnterBackgroundObserver)
         }
     }
 
@@ -643,9 +677,19 @@ final class PhoneActions {
         }
         let result: DraftPersistResult = persistDraft(for: photoID, clearDraftOnSuccess: false)
         if result == .saved {
+            writingSessions[photoID]?.didPersistIntermediateDraft = true
             draftSavedCount[photoID, default: 0] += 1
         }
         return result != .failed
+    }
+
+    /// Synchronously flushes every edited sitting to SwiftData so drafts inside
+    /// the 1.2 s debounce window survive app suspension or termination. Unedited
+    /// and whitespace-only sittings are skipped with zero writes.
+    func flushAllDrafts() {
+        for photoID in Array(writingSessions.keys) {
+            _ = saveDraft(for: photoID)
+        }
     }
 
     /// Called whenever the person leaves the photo editor (tapping blank space,
@@ -722,7 +766,9 @@ final class PhoneActions {
         switch outcome.commitAction {
         case .unchanged:
             let storedText: String = liveItem(id: photoID)?.ownMemory?.text ?? ""
-            if storedText != before {
+            if session.didPersistIntermediateDraft,
+               storedText == session.baseline?.text,
+               storedText != before {
                 memoryDrafts[photoID] = before
                 guard persistDraft(for: photoID, clearDraftOnSuccess: true) != .failed else {
                     return false

@@ -185,10 +185,11 @@ final class PhotoNoteService {
         reminders.values.first { $0.mediaID == item.id }?.failure
     }
 
-    /// Most recent organize failure on `item` (including offline queued notes),
-    /// falling back to any active reminder on `item`.
+    /// Most recent organize failure on `item` (including offline queued notes).
+    /// Cleared immediately when a newer organize pass starts or succeeds on
+    /// `item` so superseded note reminders never mask a fresh success.
     func lastFailure(for item: MediaItem) -> AIFailure? {
-        lastFailures[item.id] ?? reminder(for: item)
+        lastFailures[item.id]
     }
 
     /// Number of completed AI organize passes on `item` during this session.
@@ -241,15 +242,23 @@ final class PhotoNoteService {
         let asked = note.staysOnDevice ? organizers.filter { $0.staysOnDevice } : organizers
         guard !asked.isEmpty else { return false }
         let noteID = note.id
+        let previousFailure = lastFailures[mediaID] ?? note.failure
         reminders[noteID] = nil
         lastFailures[mediaID] = nil
         running[noteID] = mediaID
         Task {
             let outcome = await run(note, item: item, context: context, organizers: asked, for: .person)
-            if outcome == .gone {
+            switch outcome {
+            case .gone:
                 forget(noteID)
                 lastFailures[mediaID] = nil
-            } else {
+            case .noModel:
+                // Keep the queued note intact (matching `catchUp`) so tapping
+                // Retry while Settings is half-edited never drops pending words.
+                note.status = reminders[noteID] == nil ? .waiting : .failed
+                lastFailures[mediaID] = note.failure ?? previousFailure
+                context.saveOrReport()
+            default:
                 settle(note, outcome, isRetry: false, context: context)
             }
             running[noteID] = nil

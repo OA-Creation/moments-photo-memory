@@ -45,6 +45,7 @@ struct WritingPage: View {
     @State private var hasSavedDraftInSitting = false
     @State private var lastFinishedCount = 0
     @State private var acknowledgedOrganizedCount = 0
+    @State private var isDismissing = false
     @State private var sentPlaneTrigger = 0
     @State private var photoBrightness: Double?
     @State private var isShowingPlaceDescription = false
@@ -346,6 +347,7 @@ struct WritingPage: View {
         .phoneFeedback(.memorySent, trigger: sentPlaneTrigger)
         .phoneFeedback(.closeThreshold, crossed: crossedCloseThreshold)
         .onAppear {
+            isDismissing = false
             refreshWindowMetrics()
             if lockedPagingScope == nil {
                 lockedPagingScope = WritingPagingScope.resolve(tab: router.tab, path: router.rootPath)
@@ -374,7 +376,7 @@ struct WritingPage: View {
                     isPhotoZoomed = false
                     zoomResetToken += 1
                 }
-            } else if wasFocused && !isShowingExpandedEditor {
+            } else if wasFocused && !isShowingExpandedEditor && !isDismissing {
                 commitWritingIfNeeded(settleToReading: true)
             }
             syncZoomSessionState()
@@ -400,7 +402,7 @@ struct WritingPage: View {
         .onDisappear {
             videoController.stop()
             livePhotoLoader.stop()
-            actions.leaveWriting(for: ownWritingTargetID)
+            commitWritingIfNeeded(settleToReading: false)
         }
         .onChange(of: scenePhase) { (_: ScenePhase, phase: ScenePhase) in
             switch phase {
@@ -416,8 +418,13 @@ struct WritingPage: View {
                 break
             }
         }
-        .onChange(of: actions.draftSavedCount[writingTargetID] ?? 0) { (old: Int, new: Int) in
-            if new > old {
+        .onChange(of: DraftSavedToken(photoID: writingTargetID, count: actions.draftSavedCount[writingTargetID] ?? 0)) { (old: DraftSavedToken, new: DraftSavedToken) in
+            if WritingAutosavePolicy.didSaveDraftForSamePhoto(
+                previousPhotoID: old.photoID,
+                previousCount: old.count,
+                currentPhotoID: new.photoID,
+                currentCount: new.count
+            ) {
                 withAnimation(Motion.fadeIn) {
                     draftHasUnsavedEdits = false
                     hasSavedDraftInSitting = true
@@ -660,9 +667,10 @@ struct WritingPage: View {
         let showBackImmediately: Bool = !hasPhoto && shelf.isBuilt
         return HStack(spacing: 12) {
             PhoneGlassButton("Back", symbol: "chevron.backward", glass: .regular, iconOnly: true) {
+                isDismissing = true
                 videoController.stop()
                 livePhotoLoader.stop()
-                actions.leaveWriting(for: ownWritingTargetID)
+                commitWritingIfNeeded(settleToReading: false)
                 dismiss()
             }
             .accessibilityIdentifier("writing.back")
@@ -709,7 +717,8 @@ struct WritingPage: View {
                     title: String(localized: "The photo could not be loaded.")
                 ) {
                     PhoneActionButton("Back", kind: .plain, size: .small) {
-                        actions.leaveWriting(for: ownWritingTargetID)
+                        isDismissing = true
+                        commitWritingIfNeeded(settleToReading: false)
                         dismiss()
                     }
                     .accessibilityIdentifier("writing.unavailable.back")
@@ -974,7 +983,10 @@ struct WritingPage: View {
                     .allowsHitTesting(false)
                 )
 
-            if case .failed(let reason) = aiStatusMark {
+            if case .failed(let reason) = aiStatusMark,
+               WritingAIStateLayout.showsFailureRowInTyping(
+                hasUncommittedEdits: draftHasUnsavedEdits || actions.hasUncommittedEdits(for: ownWritingTargetID)
+               ) {
                 WritingAIFailureRow(
                     reason: reason,
                     onRetry: retryAI,
@@ -1495,10 +1507,18 @@ struct WritingPage: View {
         draftHasUnsavedEdits = false
 
         let finishedNow: Int = actions.memoryFinishedCount[writingTargetID] ?? 0
-        let didCommitChangedText: Bool = finishedNow > lastFinishedCount
-        if didCommitChangedText {
-            lastFinishedCount = finishedNow
-        } else {
+        let hasOwnNow: Bool = !actions.memoryText(for: writingTargetID)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .isEmpty
+        let feedback: WritingSentFeedbackPolicy.Transition = WritingSentFeedbackPolicy.resolve(
+            lastFinishedCount: lastFinishedCount,
+            finishedNow: finishedNow,
+            settleToReading: settleToReading,
+            hasOwnMemory: hasOwnNow
+        )
+        let didCommitChangedText: Bool = feedback.didCommitChangedText
+        lastFinishedCount = feedback.nextLastFinishedCount
+        if !didCommitChangedText {
             // Leaving without changing text closes quietly: suppress any
             // previously completed AI checkmark and any draft-saved label.
             hasSavedDraftInSitting = false
@@ -1513,9 +1533,6 @@ struct WritingPage: View {
 
         guard settleToReading else { return }
         let currentPhoto: TimelineItemSnapshot? = shelf.photo(id: currentID)
-        let hasOwnNow: Bool = !actions.memoryText(for: writingTargetID)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .isEmpty
         let hasPartnerNow: Bool = currentPhoto?.memories.contains {
             !$0.isOwn && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         } ?? false
@@ -1530,7 +1547,7 @@ struct WritingPage: View {
                     mode = .reading
                 }
             }
-            if didCommitChangedText && hasOwnNow {
+            if feedback.shouldPlayPaperPlaneAndHaptic {
                 sentPlaneTrigger += 1
             }
         }
@@ -1566,7 +1583,13 @@ struct WritingPage: View {
     }
 
     private func retryAI() {
-        _ = actions.retryOrganizing(for: ownWritingTargetID)
+        let targetID: String = ownWritingTargetID
+        if mode == .typing, draftHasUnsavedEdits || actions.hasUncommittedEdits(for: targetID) {
+            isEditorFocused = false
+            commitWritingIfNeeded(settleToReading: true)
+            return
+        }
+        _ = actions.retryOrganizing(for: targetID)
     }
 
     private func toggleFavorite() {
@@ -1647,9 +1670,10 @@ struct WritingPage: View {
                 let down = Double(PhotoDismissDrag.clampedTranslationY(Double(translation.height)))
                 if !cancelled, wasDragging,
                    PhotoDismissDrag.shouldDismiss(translationY: down, velocityY: Double(velocity.height)) {
+                    isDismissing = true
                     videoController.stop()
                     livePhotoLoader.stop()
-                    actions.leaveWriting(for: ownWritingTargetID)
+                    commitWritingIfNeeded(settleToReading: false)
                     dismiss()
                 } else {
                     withAnimation(Motion.animation(Motion.toss, reduceMotion: reduceMotion)) {
@@ -1731,6 +1755,11 @@ struct WritingPage: View {
         let safeTop: CGFloat = keyWindow?.safeAreaInsets.top ?? 59
         return (size: size, safeTop: safeTop)
     }
+}
+
+private struct DraftSavedToken: Equatable {
+    let photoID: String
+    let count: Int
 }
 
 /// Attaches the UIKit pull-down dismiss gesture ONLY on non-zoom
