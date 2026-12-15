@@ -230,6 +230,64 @@ final class MomentsTabTests: XCTestCase {
         XCTAssertEqual(router.momentsPath, [.chapter("chapter-42"), .photo("photo-99", memoryID: nil)])
     }
 
+    func testAllGridPhotoIDsMatchesMomentsGridOrderAndPagingScopeFollowsEntryPoint() async throws {
+        let session: PhoneSession = try PhoneSession.openInMemory(scenario: .threeChapters)
+        let built: Bool = await buildShelf(session)
+        XCTAssertTrue(built)
+
+        let inputs: [MomentsSectionInput] = MomentsGridProjection.inputs(from: session.shelf, actions: session.actions)
+        let sections: [MomentsGridSection] = MomentsGridProjection.sections(from: inputs)
+        let expectedIDs: [String] = sections.flatMap(\.photos).map(\.id)
+        let allGridIDs: [String] = MomentsGridProjection.allGridPhotoIDs(from: session.shelf)
+        XCTAssertEqual(allGridIDs, expectedIDs, "allGridPhotoIDs must match Moments grid order across all chapters")
+        XCTAssertGreaterThan(sections.count, 1, "threeChapters should span multiple chapters")
+
+        // Scope follows entry surface: direct Moments grid tap -> full library;
+        // chapter reading or other tabs -> current chapter.
+        XCTAssertEqual(
+            WritingPagingScope.resolve(tab: .moments, path: [.photo("p1", memoryID: nil)]),
+            .momentsGrid
+        )
+        XCTAssertEqual(
+            WritingPagingScope.resolve(tab: .moments, path: [.chapter("c1"), .photo("p1", memoryID: nil)]),
+            .chapter
+        )
+        XCTAssertEqual(
+            WritingPagingScope.resolve(tab: .chapters, path: [.chapter("c1"), .photo("p1", memoryID: nil)]),
+            .chapter
+        )
+        XCTAssertEqual(
+            WritingPagingScope.resolve(tab: .recent, path: [.photo("p1", memoryID: nil)]),
+            .chapter
+        )
+
+        // S6 regression: displayed Moments filter/search subset scopes paging
+        // when shelfRevision matches and contains the opened photo.
+        defer { MomentsGridProjection.clearDisplayedPhotoIDs() }
+        let filteredSubset = Array(expectedIDs.prefix(4))
+        MomentsGridProjection.recordDisplayedPhotoIDs(filteredSubset, shelfRevision: session.shelf.revision)
+        XCTAssertEqual(
+            MomentsGridProjection.displayedPhotoIDs(
+                forShelfRevision: session.shelf.revision,
+                containing: filteredSubset[1]
+            ),
+            filteredSubset
+        )
+        XCTAssertNil(
+            MomentsGridProjection.displayedPhotoIDs(
+                forShelfRevision: session.shelf.revision + 1,
+                containing: filteredSubset[1]
+            ),
+            "stale shelf revision must fall back to full library order"
+        )
+        XCTAssertNil(
+            MomentsGridProjection.displayedPhotoIDs(
+                forShelfRevision: session.shelf.revision,
+                containing: "outside-subset"
+            )
+        )
+    }
+
     // MARK: Helpers
 
     private func makeDate(_ year: Int, _ month: Int, _ day: Int, hour: Int, calendar: Calendar) -> Date {

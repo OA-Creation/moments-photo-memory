@@ -70,10 +70,9 @@ struct MomentsPage: View {
                 searchQuery: searchText,
                 calendar: calendar
             )
-            let count: Int = built.reduce(0) { (sum: Int, section: MomentsGridSection) -> Int in
-                sum + section.totalCount
-            }
-            return MomentsGridSectionsSnapshot(sections: built, displayedCount: count)
+            let orderedIDs: [String] = built.flatMap(\.photos).map(\.id)
+            MomentsGridProjection.recordDisplayedPhotoIDs(orderedIDs, shelfRevision: shelf.revision)
+            return MomentsGridSectionsSnapshot(sections: built, displayedCount: orderedIDs.count)
         }
         let sections: [MomentsGridSection] = sectionsSnapshot.sections
         let displayedCount: Int = sectionsSnapshot.displayedCount

@@ -356,11 +356,97 @@ enum MomentsGridProjection {
         router.momentsPath.append(.chapter(chapterID))
     }
 
+    /// Last projected photo IDs currently displayed on the Moments tab
+    /// (including active filters or search queries) so opening a photo from
+    /// Moments pages through the exact visible result set, matching Photos.
+    @MainActor private static var displayedScope: (shelfRevision: Int, photoIDs: [String], photoIDSet: Set<String>)?
+
+    @MainActor
+    static func recordDisplayedPhotoIDs(_ photoIDs: [String], shelfRevision: Int) {
+        var seen = Set<String>()
+        seen.reserveCapacity(photoIDs.count)
+        var deduped: [String] = []
+        deduped.reserveCapacity(photoIDs.count)
+        for id in photoIDs where seen.insert(id).inserted {
+            deduped.append(id)
+        }
+        displayedScope = (shelfRevision: shelfRevision, photoIDs: deduped, photoIDSet: seen)
+    }
+
+    @MainActor
+    static func clearDisplayedPhotoIDs() {
+        displayedScope = nil
+    }
+
+    /// Returns the currently displayed Moments grid photo IDs when they match
+    /// `shelfRevision` and contain `photoID`, otherwise `nil` so callers fall
+    /// back to `allGridPhotoIDs(from:)`.
+    @MainActor
+    static func displayedPhotoIDs(forShelfRevision shelfRevision: Int, containing photoID: String) -> [String]? {
+        guard let scope = displayedScope,
+              scope.shelfRevision == shelfRevision,
+              scope.photoIDSet.contains(photoID) else {
+            return nil
+        }
+        return scope.photoIDs
+    }
+
     /// Pushes a photo onto the Moments tab navigation stack.
     @MainActor
     static func openPhoto(_ photoID: String, on router: PhoneRouter) {
         router.tab = .moments
         router.momentsPath.append(.photo(photoID, memoryID: nil))
+    }
+
+    /// Ordered photo IDs matching the unfiltered Moments grid (sections
+    /// newest-first, photos newest-first within each section) so full-screen
+    /// paging opened from Moments steps across chapters in exact grid order.
+    @MainActor
+    static func allGridPhotoIDs(from shelf: ChapterShelf) -> [String] {
+        let rawSections: [MomentsSectionInput] = shelf.cards.compactMap { (card: ChapterCard) -> MomentsSectionInput? in
+            guard let chapter: TimelineTrip = shelf.chapter(id: card.id) else { return nil }
+            let isDailyLife: Bool = chapter.isUnsorted
+            let sectionChapterID: String? = isDailyLife ? nil : chapter.id
+            var entries: [MomentsPhotoEntry] = []
+            entries.reserveCapacity(chapter.itemCount)
+            for day in chapter.days {
+                for place in day.places {
+                    for item in place.items {
+                        entries.append(MomentsPhotoEntry(
+                            id: item.id,
+                            chapterID: sectionChapterID,
+                            chapterName: "",
+                            title: item.title,
+                            date: item.date,
+                            isVideo: item.kindRaw == MediaKind.video.rawValue,
+                            isFavorite: false,
+                            writers: nil,
+                            placeNames: [],
+                            memoryTexts: [],
+                            commentTexts: []
+                        ))
+                    }
+                }
+            }
+            guard !entries.isEmpty else { return nil }
+            return MomentsSectionInput(
+                id: chapter.id,
+                chapterID: sectionChapterID,
+                title: "",
+                startDate: card.startDate ?? chapter.startDate,
+                endDate: card.endDate ?? chapter.endDate,
+                isShared: card.isShared,
+                photos: entries
+            )
+        }
+        var seen = Set<String>()
+        var ordered: [String] = []
+        for section in sortSectionsNewestFirst(rawSections) {
+            for entry in sortPhotosNewestFirst(section.photos) where seen.insert(entry.id).inserted {
+                ordered.append(entry.id)
+            }
+        }
+        return ordered
     }
 
     static func resolveWriters(from memories: [TimelineMemorySnippet]) -> PhoneWriters? {

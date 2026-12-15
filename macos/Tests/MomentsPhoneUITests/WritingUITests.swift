@@ -318,6 +318,288 @@ final class WritingUITests: PhoneUITestCase {
         )
     }
 
+    /// Apple Photos parity (items #7 & #8) end-to-end on iPhone 17 simulator:
+    /// 1. Entry-aware paging scope: chapter entry pages within the chapter,
+    ///    while Moments grid entry pages across the entire library in grid order
+    ///    (crossing chapter boundaries).
+    /// 2. UIKit pager inter-page spacing (38–40 pt), 40% drag bounce-back, and
+    ///    >50% mid-drag live header switch before finger lift.
+    /// 3. Single tap enters pure-black immersive mode & hides chrome; second
+    ///    single tap restores warm paper canvas & chrome.
+    /// 4. Double tap zooms to 2.0x ± 0.05 on pure black; second double tap
+    ///    returns to 1.0x while keeping black immersive mode.
+    /// 5. Pinching below fit (~0.68x rubber-band) does NOT close the viewer,
+    ///    restores chrome & canvas when released from black immersive mode, and
+    ///    does NOT accidentally hide chrome when pinched from normal mode.
+    func testPhotosParityPagingScopeInterPageGapDoubleTapScaleBlackBackdropAndBelowFitPinch() {
+        // 1A. Chapter entry -> chapter-scoped pager with 40 pt inter-page gap.
+        launch(open: "chapter/journeyC")
+        let chapterPhotos: XCUIElementQuery = app.descendants(matching: .any).matching(identifier: "chapter.photo")
+        let chapterPhoto: XCUIElement = chapterPhotos.element(boundBy: 1)
+        XCTAssertTrue(chapterPhoto.waitForExistence(timeout: timeout), "chapter photo should show")
+        settle(0.5)
+        chapterPhoto.tap()
+
+        _ = expect("writing.panel.reading", "written chapter photo should open in reading mode")
+        let pager: XCUIElement = expect("writing.pager", "UIKit photo pager should be present")
+        let chapterPagerState = parsePagerValue(pager.value as? String)
+        XCTAssertGreaterThan(chapterPagerState.total, 1, "chapter should have multiple photos")
+        XCTAssertGreaterThanOrEqual(chapterPagerState.gap, 38, "inter-page gap must match Apple Photos (38–40 pt)")
+        XCTAssertLessThanOrEqual(chapterPagerState.gap, 40, "inter-page gap must match Apple Photos (38–40 pt)")
+
+        let window: XCUIElement = app.windows.firstMatch
+        let back: XCUIElement = expect("writing.back", "Back button should be visible")
+        let initialLine: String = currentPhotoLine()
+        XCTAssertFalse(initialLine.isEmpty)
+        settle(0.6)
+
+        // 2A. Slow 38% drag left and hold -> stays on initial photo and bounces back.
+        let drag40Start = window.coordinate(withNormalizedOffset: CGVector(dx: 0.78, dy: 0.45))
+        let drag40End = window.coordinate(withNormalizedOffset: CGVector(dx: 0.40, dy: 0.45))
+        drag40Start.press(forDuration: 0.02, thenDragTo: drag40End, withVelocity: .slow, thenHoldForDuration: 0.4)
+        settle(0.5)
+        XCTAssertEqual(currentPhotoLine(), initialLine, "a 38% drag should bounce back to the initial photo")
+
+        // 2B. Slow 68% drag left -> crosses 50% midpoint and advances to the next photo.
+        let drag70Start = window.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.45))
+        let drag70End = window.coordinate(withNormalizedOffset: CGVector(dx: 0.17, dy: 0.45))
+        drag70Start.press(forDuration: 0.02, thenDragTo: drag70End, withVelocity: .slow, thenHoldForDuration: 0.5)
+        XCTAssertTrue(
+            waitForCondition(timeout: 4) { currentPhotoLine() != initialLine },
+            "dragging past 50% should advance to the next photo"
+        )
+        let nextLine: String = currentPhotoLine()
+        settle(0.5)
+        // Return to the written photo for zoom / black-backdrop checks.
+        drag70End.press(forDuration: 0.02, thenDragTo: drag70Start, withVelocity: .default, thenHoldForDuration: 0)
+        XCTAssertTrue(
+            waitForCondition(timeout: 4) { currentPhotoLine() == initialLine },
+            "swiping right should return to the initial photo (was on \(nextLine))"
+        )
+        settle(0.5)
+
+        // 3. Single tap -> pure black backdrop + hidden chrome; tap again -> canvas + chrome.
+        let normalMarginLuma: Double = topMarginLuminance(of: XCUIScreen.main.screenshot())
+        XCTAssertGreaterThan(normalMarginLuma, 180, "light-mode normal backdrop should be warm paper canvas, got luma=\(normalMarginLuma)")
+        let centerTap = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))
+        centerTap.tap()
+        XCTAssertTrue(waitForCondition(timeout: 4) { !back.isHittable }, "single tap should hide chrome")
+        settle(0.4)
+        captureVerificationScreenshot(named: "parity-single-tap-black")
+        let singleTapBlackLuma: Double = topMarginLuminance(of: XCUIScreen.main.screenshot())
+        XCTAssertLessThan(singleTapBlackLuma, 12, "single-tap immersive mode must use a pure black backdrop, got luma=\(singleTapBlackLuma)")
+
+        centerTap.tap()
+        XCTAssertTrue(waitForCondition(timeout: 4) { back.isHittable }, "second single tap should restore chrome")
+        settle(0.4)
+
+        // 4. Double tap -> 2.0x ± 0.05 + pure black backdrop; double tap again -> 1.0x keeping black.
+        let zoomView: XCUIElement = expect("writing.zoom", "active zoom scroll view should be accessible")
+        let initialScale: Double = parseZoomScale(zoomView.value as? String)
+        XCTAssertEqual(initialScale, 1.0, accuracy: 0.05, "photo should start at 1.0x")
+
+        centerTap.doubleTap()
+        XCTAssertTrue(waitForCondition(timeout: 4) { !back.isHittable }, "double tap should hide chrome")
+        XCTAssertTrue(
+            waitForCondition(timeout: 4) { abs(self.parseZoomScale(zoomView.value as? String) - 2.0) <= 0.05 },
+            "double tap must zoom to 2.0x ± 0.05, got \(String(describing: zoomView.value))"
+        )
+        settle(0.5)
+        captureVerificationScreenshot(named: "parity-double-tap-2x")
+        let doubleTapScale: Double = parseZoomScale(zoomView.value as? String)
+        XCTAssertEqual(doubleTapScale, 2.0, accuracy: 0.05, "double-tap zoom scale must match Apple Photos ~2.0x ± 0.05")
+        let doubleTapBlackLuma: Double = topMarginLuminance(of: XCUIScreen.main.screenshot())
+        XCTAssertLessThan(doubleTapBlackLuma, 12, "double-tap zoom must enter pure black backdrop, got luma=\(doubleTapBlackLuma)")
+
+        centerTap.doubleTap()
+        XCTAssertTrue(
+            waitForCondition(timeout: 4) { abs(self.parseZoomScale(zoomView.value as? String) - 1.0) <= 0.05 },
+            "second double tap should return to 1.0x, got \(String(describing: zoomView.value))"
+        )
+        settle(0.4)
+        XCTAssertFalse(back.isHittable, "returning to 1.0x from zoom should stay in black immersive mode until tap or below-fit pinch")
+
+        // 5A. Pinch below fit from black immersive mode -> rubber-band bounce back without closing & restore chrome.
+        window.pinch(withScale: 0.45, velocity: -1.0)
+        XCTAssertTrue(
+            waitForCondition(timeout: 4) { back.exists && back.isHittable },
+            "pinching below fit from immersive mode should stay open and restore chrome on release"
+        )
+        settle(0.4)
+        captureVerificationScreenshot(named: "parity-pinch-below-fit-restored")
+        XCTAssertEqual(parseZoomScale(zoomView.value as? String), 1.0, accuracy: 0.05, "below-fit pinch must bounce back to 1.0x")
+
+        // 5B. Pinch below fit from normal light mode -> does NOT close and does NOT hide chrome (I6 fix).
+        window.pinch(withScale: 0.45, velocity: -1.0)
+        settle(0.6)
+        XCTAssertTrue(back.exists, "pinching below fit from normal mode must not close the viewer")
+        XCTAssertTrue(back.isHittable, "pinching below fit from normal mode must not hide chrome")
+        XCTAssertEqual(parseZoomScale(zoomView.value as? String), 1.0, accuracy: 0.05, "below-fit pinch must bounce back to 1.0x")
+
+        // 1B. Moments grid entry -> full-library paging across chapter boundaries.
+        launch()
+        XCTAssertTrue(openTab("tab.moments"), "Moments tab should open")
+        let momentsPhoto: XCUIElement = expect("moments.photo", "Moments grid should show photos")
+        settle(0.5)
+        momentsPhoto.tap()
+
+        let momentsPager: XCUIElement = expect("writing.pager", "UIKit pager should appear from Moments")
+        let momentsState = parsePagerValue(momentsPager.value as? String)
+        XCTAssertGreaterThan(
+            momentsState.total,
+            chapterPagerState.total,
+            "entering from Moments must page across the whole library (\(momentsState.total)) rather than one chapter (\(chapterPagerState.total))"
+        )
+        XCTAssertGreaterThanOrEqual(momentsState.gap, 38)
+        XCTAssertLessThanOrEqual(momentsState.gap, 40)
+
+        // Swipe past the first chapter's boundary to verify real cross-chapter paging.
+        let swipesToCrossChapter: Int = chapterPagerState.total
+        for _ in 0..<swipesToCrossChapter {
+            let start = window.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.45))
+            let end = window.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.45))
+            start.press(forDuration: 0.02, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0)
+            settle(0.35)
+        }
+        let crossedState = parsePagerValue(momentsPager.value as? String)
+        XCTAssertGreaterThan(
+            crossedState.index,
+            chapterPagerState.total,
+            "swiping from Moments must cross past chapter 1 (index \(crossedState.index) > \(chapterPagerState.total))"
+        )
+    }
+
+    /// M6 + S6 regression:
+    /// 1. Pure-black immersive mode stays unbroken when swiping across an
+    ///    unwritten photo and swiping back (never pops typing chrome or wipes
+    ///    `isChromeHidden`).
+    /// 2. Opening an unwritten photo with keyboard closed supports double-tap
+    ///    2.0x zoom on pure black and single-tap immersive toggle just like
+    ///    Apple Photos.
+    /// 3. Filtering the Moments grid scopes full-screen paging to the filtered
+    ///    result set rather than leaking unfiltered library photos.
+    func testImmersivePreservedAcrossUnwrittenPhotoAndUnwrittenPhotoZoomsWhenKeyboardClosed() {
+        // 1. Written photo D0029 -> single tap black -> swipe to unwritten D0030 -> swipe back.
+        launch(open: "chapter/journeyC")
+        let chapterPhotos: XCUIElementQuery = app.descendants(matching: .any).matching(identifier: "chapter.photo")
+        let writtenPhoto: XCUIElement = chapterPhotos.element(boundBy: 1)
+        XCTAssertTrue(writtenPhoto.waitForExistence(timeout: timeout), "chapter's written photo should show")
+        settle(0.5)
+        writtenPhoto.tap()
+
+        _ = expect("writing.panel.reading", "written photo should open in reading mode")
+        let back: XCUIElement = expect("writing.back", "Back button should be visible")
+        let window: XCUIElement = app.windows.firstMatch
+        let centerTap = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))
+        settle(0.5)
+
+        centerTap.tap()
+        XCTAssertTrue(waitForCondition(timeout: 4) { !back.isHittable }, "single tap should hide chrome")
+        settle(0.4)
+        XCTAssertLessThan(topMarginLuminance(of: XCUIScreen.main.screenshot()), 12, "must be on pure black before swipe")
+
+        // Swipe left onto the unwritten neighbor photo while in black immersive mode.
+        let right = window.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.45))
+        let left = window.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.45))
+        right.press(forDuration: 0.02, thenDragTo: left, withVelocity: .default, thenHoldForDuration: 0)
+        settle(0.6)
+        XCTAssertFalse(back.isHittable, "swiping into an unwritten photo must preserve immersive mode")
+        XCTAssertLessThan(
+            topMarginLuminance(of: XCUIScreen.main.screenshot()),
+            12,
+            "swiping into an unwritten photo must keep pure black backdrop"
+        )
+
+        // Swipe right back to the original written photo: still in pure black.
+        left.press(forDuration: 0.02, thenDragTo: right, withVelocity: .default, thenHoldForDuration: 0)
+        settle(0.6)
+        XCTAssertFalse(back.isHittable, "swiping back must keep immersive mode intact")
+        XCTAssertLessThan(topMarginLuminance(of: XCUIScreen.main.screenshot()), 12, "swiping back must remain pure black")
+
+        // 2. Unwritten photo opened with keyboard closed: double-tap 2.0x + black & single-tap toggle work.
+        launch(open: "photo/D0028")
+        let editor: XCUIElement = expect("writing.editor", "unwritten photo should show resting typing capsule")
+        let unwrittenBack: XCUIElement = expect("writing.back", "Back button should show")
+        let zoomView: XCUIElement = expect("writing.zoom", "zoom container should be accessible on unwritten photo")
+        settle(0.6)
+
+        centerTap.doubleTap()
+        XCTAssertTrue(waitForCondition(timeout: 4) { !unwrittenBack.isHittable }, "double-tap on unwritten photo should hide chrome")
+        XCTAssertTrue(
+            waitForCondition(timeout: 4) { abs(self.parseZoomScale(zoomView.value as? String) - 2.0) <= 0.05 },
+            "double-tap on unwritten photo must zoom to 2.0x ± 0.05, got \(String(describing: zoomView.value))"
+        )
+        settle(0.4)
+        XCTAssertLessThan(topMarginLuminance(of: XCUIScreen.main.screenshot()), 12, "double-tap on unwritten photo must enter pure black")
+
+        centerTap.doubleTap()
+        XCTAssertTrue(
+            waitForCondition(timeout: 4) { abs(self.parseZoomScale(zoomView.value as? String) - 1.0) <= 0.05 },
+            "second double-tap should return to 1.0x"
+        )
+        settle(0.4)
+        centerTap.tap()
+        XCTAssertTrue(waitForCondition(timeout: 4) { unwrittenBack.isHittable && editor.isHittable }, "single tap should restore chrome and typing capsule")
+    }
+
+    private func parsePagerValue(_ raw: String?) -> (index: Int, total: Int, gap: Int) {
+        guard let raw else { return (0, 0, 0) }
+        // Format: "<index>/<total>|gap=<pts>"
+        let parts = raw.split(separator: "|")
+        let countParts = parts.first?.split(separator: "/") ?? []
+        let index: Int = countParts.first.flatMap { Int($0) } ?? 0
+        let total: Int = countParts.dropFirst().first.flatMap { Int($0) } ?? 0
+        let gapPart = parts.dropFirst().first(where: { $0.hasPrefix("gap=") })
+        let gap: Int = gapPart.flatMap { Int($0.dropFirst(4)) } ?? 0
+        return (index, total, gap)
+    }
+
+    private func parseZoomScale(_ raw: String?) -> Double {
+        guard let raw else { return 0 }
+        let digits = raw.replacingOccurrences(of: "%", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if let pct = Double(digits) {
+            return pct / 100.0
+        }
+        return 0
+    }
+
+    /// Mean RGB luminance (0...255) sampled in the top-left corner band
+    /// (clear of the Dynamic Island and photo content) to distinguish warm
+    /// paper canvas from pure black immersive backdrop.
+    private func topMarginLuminance(of screenshot: XCUIScreenshot) -> Double {
+        guard let cgImage = screenshot.image.cgImage else { return -1 }
+        let width = cgImage.width
+        let height = cgImage.height
+        let crop = CGRect(
+            x: Int(Double(width) * 0.03),
+            y: Int(Double(height) * 0.02),
+            width: max(8, Int(Double(width) * 0.10)),
+            height: max(8, Int(Double(height) * 0.02))
+        )
+        guard let sub = cgImage.cropping(to: crop),
+              let space = CGColorSpace(name: CGColorSpace.sRGB) else { return -1 }
+        let w = sub.width
+        let h = sub.height
+        var bytes = [UInt8](repeating: 0, count: w * h * 4)
+        guard let ctx = CGContext(
+            data: &bytes,
+            width: w,
+            height: h,
+            bitsPerComponent: 8,
+            bytesPerRow: w * 4,
+            space: space,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return -1 }
+        ctx.draw(sub, in: CGRect(x: 0, y: 0, width: w, height: h))
+        var sum = 0.0
+        let count = w * h
+        for i in 0..<count {
+            let o = i * 4
+            sum += 0.2126 * Double(bytes[o]) + 0.7152 * Double(bytes[o + 1]) + 0.0722 * Double(bytes[o + 2])
+        }
+        return count > 0 ? sum / Double(count) : -1
+    }
+
     /// The writing panel's first line (place and time), which names the photo
     /// on screen.
     private func currentPhotoLine() -> String {

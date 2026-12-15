@@ -151,8 +151,16 @@ enum WritingMediaLayoutMetrics {
 enum PhoneMediaViewerGesturePolicy {
     static let minimumZoomScale: CGFloat = 1.0
     static let maximumZoomScale: CGFloat = 4.0
-    static let doubleTapZoomScale: CGFloat = 2.5
+    /// Aligns with Apple Photos measured double-tap magnification (~2.0x).
+    static let doubleTapZoomScale: CGFloat = 2.0
     static let zoomedThreshold: CGFloat = 1.01
+    /// Aligns with Apple Photos measured inter-page gap during horizontal
+    /// full-screen paging (38–40 pt, median 39 pt).
+    static let interPageSpacing: CGFloat = 40.0
+    /// Below-fit pinch scale threshold that exits immersive fullscreen and
+    /// restores chrome on release (Apple Photos rubber-bands down to ~0.68x
+    /// without closing and restores chrome on release).
+    static let pinchBelowFitRestoreThreshold: CGFloat = 0.92
 
     enum DragAxis: Equatable, Sendable {
         case verticalDismiss
@@ -172,6 +180,51 @@ enum PhoneMediaViewerGesturePolicy {
     static func settledScale(_ proposed: CGFloat) -> CGFloat {
         let clamped: CGFloat = clampedScale(proposed)
         return clamped < 1.05 ? minimumZoomScale : clamped
+    }
+
+    /// Width of one full-screen pager stride: one viewport plus the inter-page
+    /// gap (`interPageSpacing`).
+    static func pageStride(viewportWidth: CGFloat) -> CGFloat {
+        max(1, viewportWidth) + interPageSpacing
+    }
+
+    /// Horizontal `contentOffset.x` that centres page `index` inside the
+    /// extended paging `UICollectionView`. `PhonePhotoPagerFlowLayout` sets
+    /// `flipsHorizontallyInOppositeLayoutDirection = true`, so UIKit keeps
+    /// layout coordinates and `contentOffset.x` in logical index order for
+    /// both LTR and RTL.
+    static func pageOffsetX(
+        forIndex index: Int,
+        viewportWidth: CGFloat,
+        pageCount: Int
+    ) -> CGFloat {
+        guard pageCount > 0 else { return 0 }
+        let clamped: Int = min(max(index, 0), pageCount - 1)
+        return CGFloat(clamped) * pageStride(viewportWidth: viewportWidth)
+    }
+
+    /// Page index currently occupying the majority of the viewport: flips the
+    /// instant a horizontal drag crosses the 50% midpoint between adjacent pages
+    /// (matching Apple Photos' mid-drag metadata switch).
+    static func activePageIndex(
+        contentOffsetX: CGFloat,
+        viewportWidth: CGFloat,
+        pageCount: Int
+    ) -> Int {
+        guard pageCount > 1 else { return 0 }
+        let stride: CGFloat = pageStride(viewportWidth: viewportWidth)
+        let raw: CGFloat = (contentOffsetX / stride).rounded()
+        guard raw.isFinite else { return 0 }
+        return min(max(Int(raw), 0), pageCount - 1)
+    }
+
+    /// True when a pinch went below fit (`lowestScale < 0.92`) and settled back
+    /// at fit, so immersive chrome & canvas restore on release (without closing).
+    static func shouldRestoreChromeAfterPinch(
+        lowestScale: CGFloat,
+        settledScale: CGFloat
+    ) -> Bool {
+        !isZoomed(settledScale) && lowestScale < pinchBelowFitRestoreThreshold
     }
 
     /// The size a photo of `imageSize` takes when fitted whole into
