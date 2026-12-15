@@ -1578,7 +1578,7 @@ final class SharingController {
         case .circle(let circleID, let zoneName):
             guard dailyCirclesEnabled else {
                 refuseInvitation(
-                    message: String(localized: "This circle invitation isn't available in this version of Moments yet."),
+                    message: String(localized: "Moments can't join circles in this version yet."),
                     logEvent: "accept-circle-refused-flag-off",
                     diagnosticCode: "Sharing/circleUnavailable"
                 )
@@ -1653,19 +1653,20 @@ final class SharingController {
 
     /// Records a gentle user-visible refusal for an unsupported or unrecognized
     /// invitation without touching CloudKit, `lastInvitation`, or any couple
-    /// share settings or phase.
+    /// share settings, phase, or active `exitProblem` (and its paired `lastError`).
     private func refuseInvitation(
         message: String,
         logEvent: StaticString,
         diagnosticCode: String
     ) {
-        exitProblem = nil
-        lastError = message
-        lastErrorCode = diagnosticCode
-        lastErrorFromAccountCheck = false
-        #if DEBUG
-        labLastFailure = nil
-        #endif
+        if exitProblem == nil {
+            lastError = message
+            lastErrorCode = diagnosticCode
+            lastErrorFromAccountCheck = false
+            #if DEBUG
+            labLastFailure = nil
+            #endif
+        }
         joining = .failed(message)
         MomentsLog.notice(.sharing, logEvent)
     }
@@ -2993,6 +2994,17 @@ extension SharingController {
             allowWhilePaused: true,
             root: root
         )
+    }
+
+    func testConfigureExitProblem(
+        _ problem: ShareExit.Reason,
+        lastError: String?,
+        lastErrorCode: String? = nil
+    ) {
+        self.exitProblem = problem
+        self.lastError = lastError
+        self.lastErrorCode = lastErrorCode
+        self.lastErrorFromAccountCheck = false
     }
 
     func testTriggerEngineAccountChanged(from source: CloudSyncEngine, forgotten: Bool) async {

@@ -14668,6 +14668,28 @@
         }
       }
     },
+    "Moments can't join circles in this version yet." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diese Version von Moments kann Kreisen noch nicht beitreten."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moments can't join circles in this version yet."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这个版本的 Moments 还不能加入小圈子。"
+          }
+        }
+      }
+    },
     "Moments can't see your photos" : {
       "localizations" : {
         "de" : {
@@ -26204,28 +26226,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "这份备份来自更新版的 Moments，请先更新 Moments。"
-          }
-        }
-      }
-    },
-    "This circle invitation isn't available in this version of Moments yet." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Einladungen für kleine Kreise werden in dieser Version von Moments noch nicht unterstützt."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "This circle invitation isn't available in this version of Moments yet."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "这个版本的 Moments 暂时还不支持加入小群邀请。"
           }
         }
       }

@@ -438,4 +438,79 @@ final class AcceptPrefixIsolationTests: XCTestCase {
             }
         }
     }
+
+    func testRefusingCircleOrUnknownInvitationPreservesExistingExitProblemAndPairedLastError() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(container)
+        let storeFolder = folder.appending(path: "preserve-exit-problem", directoryHint: .isDirectory)
+        let settingsStore = try SyncStateStore(folder: storeFolder)
+        let originalSettings = SyncStateStore.Settings(
+            scope: .selectedTrips([]),
+            partnerAccountID: "acct-partner-owner",
+            zoneName: SyncStateStore.defaultZoneName,
+            role: .participant,
+            zoneOwnerName: "owner-zone-love",
+            sharingSince: t0
+        )
+        try settingsStore.saveSettings(originalSettings)
+
+        let cases: [(ShareExit.Reason, String, String?, String, SharingController.AcceptRouteOutcome)] = [
+            (
+                .unsent(3),
+                "3 changes haven't been sent yet",
+                nil,
+                "moments-circle-weekend-friends",
+                .refusedCircleFlagOff(circleID: "weekend-friends")
+            ),
+            (
+                .offline,
+                "You need to be online to leave the share",
+                "CKErrorDomain/3",
+                "moments-circle-moments-shared",
+                .refusedUnknownZone(zoneName: "moments-circle-moments-shared")
+            )
+        ]
+
+        for (problem, exitMessage, exitCode, incomingZone, expectedOutcome) in cases {
+            let controller = SharingController(phonePushOnly: false)
+            controller.testConfigureAccountSwitchState(
+                container: container,
+                accountID: "acct-me",
+                settingsStore: settingsStore,
+                settings: originalSettings
+            )
+            controller.testConfigureExitProblem(problem, lastError: exitMessage, lastErrorCode: exitCode)
+
+            var cloudAcceptCalls = 0
+            let invitation = SharingController.IncomingInvitation(
+                zoneName: incomingZone,
+                zoneOwnerName: "acct-other",
+                ownerAccountID: "acct-other",
+                sharingSince: t0.addingTimeInterval(600)
+            )
+
+            let outcome = await controller.routeAndAccept(
+                invitation,
+                dailyCirclesEnabled: false,
+                acceptCloudShare: { cloudAcceptCalls += 1 },
+                refreshAccountAfterAccept: { XCTFail("must not run account check for refused zone \(incomingZone)") },
+                rebuildAndSync: { _ in XCTFail("must not rebuild engines for refused zone \(incomingZone)") }
+            )
+
+            XCTAssertEqual(outcome, expectedOutcome)
+            XCTAssertEqual(cloudAcceptCalls, 0)
+            XCTAssertEqual(controller.exitProblem, problem, "existing couple-share exitProblem must not be cleared")
+            XCTAssertEqual(controller.lastError, exitMessage, "paired lastError for exitProblem must not be overwritten")
+            XCTAssertEqual(controller.lastErrorCode, exitCode, "existing lastErrorCode must not be overwritten while exitProblem is active")
+            XCTAssertEqual(controller.phase, .shared(isOwner: false))
+            XCTAssertEqual(controller.testSettingsSnapshot, originalSettings)
+            XCTAssertEqual(settingsStore.loadSettings(), originalSettings)
+
+            guard case .failed(let refusalMessage) = controller.joining else {
+                return XCTFail("joining must still report the gentle refusal message for \(incomingZone)")
+            }
+            XCTAssertFalse((refusalMessage ?? "").isEmpty)
+            XCTAssertNotEqual(refusalMessage, exitMessage)
+        }
+    }
 }
