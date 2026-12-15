@@ -4454,6 +4454,28 @@
         }
       }
     },
+    "Alibaba Bailian" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alibaba Bailian"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alibaba Bailian"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "阿里百炼"
+          }
+        }
+      }
+    },
     "All" : {
       "localizations" : {
         "en" : {
@@ -4870,6 +4892,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "南极洲"
+          }
+        }
+      }
+    },
+    "Anthropic" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Anthropic"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Anthropic"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Anthropic"
           }
         }
       }
@@ -5601,6 +5645,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "备份里有回忆、旅行、地点、人物和你做过的选择，没有原图。恢复前，现在的资料库也会先另存一份。"
+          }
+        }
+      }
+    },
+    "Baidu Qianfan" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Baidu Qianfan"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Baidu Qianfan"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "百度千帆"
           }
         }
       }
@@ -6920,6 +6986,50 @@
         }
       }
     },
+    "China (Pay-as-you-go / M Plan)" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "China (Nutzungsbasiert / M Plan)"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "China (Pay-as-you-go / M Plan)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "国内（按量付费 / M Plan）"
+          }
+        }
+      }
+    },
+    "China plans & APIs" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chinesische Tarife & APIs"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "China plans & APIs"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "国内套餐与 API"
+          }
+        }
+      }
+    },
     "Choose a Moments backup folder" : {
       "localizations" : {
         "de" : {
@@ -6938,6 +7048,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "选择一个 Moments 备份文件夹"
+          }
+        }
+      }
+    },
+    "Choose from list" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aus Liste wählen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose from list"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "从列表选择"
           }
         }
       }
@@ -7646,6 +7778,72 @@
         }
       }
     },
+    "Coding Plan" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Coding Plan"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Coding Plan"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Coding Plan"
+          }
+        }
+      }
+    },
+    "Coding Plan (China)" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Coding Plan (China)"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Coding Plan (China)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Coding Plan（国内）"
+          }
+        }
+      }
+    },
+    "Coding Plan (International)" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Coding Plan (International)"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Coding Plan (International)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Coding Plan（国际）"
+          }
+        }
+      }
+    },
     "Collapsed" : {
       "localizations" : {
         "de" : {
@@ -8024,6 +8222,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "没能加入结伴的篇章"
+          }
+        }
+      }
+    },
+    "Couldn't load the model list. You can enter the model name manually." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Modellliste konnte nicht geladen werden. Du kannst den Modellnamen manuell eingeben."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't load the model list. You can enter the model name manually."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没能拉取模型列表，你可以手动输入模型名。"
           }
         }
       }
@@ -8648,6 +8868,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "每周拍照的日子 · 深色是出去玩"
+          }
+        }
+      }
+    },
+    "DeepSeek" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "DeepSeek"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "DeepSeek"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "DeepSeek"
           }
         }
       }
@@ -9709,6 +9951,28 @@
         }
       }
     },
+    "Enter manually" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Manuell eingeben"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enter manually"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "手动输入"
+          }
+        }
+      }
+    },
     "Europe" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -9994,6 +10258,50 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "只看收藏"
+          }
+        }
+      }
+    },
+    "Fetch models" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Modelle abrufen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fetch models"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "获取模型列表"
+          }
+        }
+      }
+    },
+    "Fetching models…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Modelle werden abgerufen…"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fetching models…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在获取模型…"
           }
         }
       }
@@ -10842,6 +11150,28 @@
         }
       }
     },
+    "GLM Coding Plan" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "GLM Coding Plan"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "GLM Coding Plan"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "GLM Coding Plan"
+          }
+        }
+      }
+    },
     "Go on importing “%@”" : {
       "localizations" : {
         "de" : {
@@ -10926,6 +11256,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "回去看看不算旅行"
+          }
+        }
+      }
+    },
+    "Google Gemini" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Google Gemini"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Google Gemini"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Google Gemini"
           }
         }
       }
@@ -11256,6 +11608,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Claude 的理解"
+          }
+        }
+      }
+    },
+    "Hunyuan Pay-as-you-go" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hunyuan nutzungsbasiert"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hunyuan Pay-as-you-go"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "混元按量付费"
           }
         }
       }
@@ -12039,6 +12413,50 @@
         }
       }
     },
+    "International (Pay-as-you-go / M Plan)" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "International (Nutzungsbasiert / M Plan)"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "International (Pay-as-you-go / M Plan)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "国际（按量付费 / M Plan）"
+          }
+        }
+      }
+    },
+    "International APIs" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Internationale APIs"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "International APIs"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "海外官方 API"
+          }
+        }
+      }
+    },
     "Invitation sent" : {
       "localizations" : {
         "de" : {
@@ -12458,6 +12876,50 @@
         }
       }
     },
+    "Kimi" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kimi"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kimi"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kimi"
+          }
+        }
+      }
+    },
+    "Kimi Code" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kimi Code"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kimi Code"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kimi Code"
+          }
+        }
+      }
+    },
     "Kind of chapter" : {
       "localizations" : {
         "de" : {
@@ -12858,6 +13320,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "实况照片"
+          }
+        }
+      }
+    },
+    "LKEAP Pay-as-you-go" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "LKEAP nutzungsbasiert"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "LKEAP Pay-as-you-go"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "LKEAP 按量付费"
           }
         }
       }
@@ -14026,6 +14510,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "背面"
+          }
+        }
+      }
+    },
+    "MiniMax" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "MiniMax"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "MiniMax"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "MiniMax"
           }
         }
       }
@@ -15913,6 +16419,28 @@
         }
       }
     },
+    "Not available on this iPhone right now. Use a cloud model for now." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auf diesem iPhone derzeit nicht verfügbar. Nutze vorerst ein Cloud-Modell."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not available on this iPhone right now. Use a cloud model for now."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这台 iPhone 暂时无法使用本机模型，请先使用云端模型。"
+          }
+        }
+      }
+    },
     "not available on this Mac" : {
       "localizations" : {
         "de" : {
@@ -15953,6 +16481,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "这台 Mac 暂时用不了，可以先用云端模型。"
+          }
+        }
+      }
+    },
+    "Not available yet for this iPhone's region or model. Use a cloud model for now." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Für die Region oder das Modell dieses iPhone noch nicht verfügbar. Nutze vorerst ein Cloud-Modell."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not available yet for this iPhone's region or model. Use a cloud model for now."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这台 iPhone 的地区或机型暂不支持本机模型，请先使用云端模型。"
           }
         }
       }
@@ -16515,6 +17065,28 @@
         }
       }
     },
+    "Official API" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Offizielle API"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Official API"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "官方 API"
+          }
+        }
+      }
+    },
     "OK" : {
       "localizations" : {
         "de" : {
@@ -16993,6 +17565,28 @@
         }
       }
     },
+    "Open API console" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "API-Konsole öffnen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open API console"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开控制台"
+          }
+        }
+      }
+    },
     "Open Chapter" : {
       "localizations" : {
         "de" : {
@@ -17077,6 +17671,50 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "打开照片"
+          }
+        }
+      }
+    },
+    "Open Platform (China)" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open Platform (China)"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open Platform (China)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "开放平台（国内）"
+          }
+        }
+      }
+    },
+    "Open Platform (International)" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open Platform (International)"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open Platform (International)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "开放平台（国际）"
           }
         }
       }
@@ -17235,6 +17873,50 @@
         }
       }
     },
+    "OpenAI" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "OpenAI"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "OpenAI"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "OpenAI"
+          }
+        }
+      }
+    },
+    "OpenAI-compatible API" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "OpenAI-kompatible API"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "OpenAI-compatible API"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "OpenAI 兼容 API"
+          }
+        }
+      }
+    },
     "Opening" : {
       "localizations" : {
         "de" : {
@@ -17253,6 +17935,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "开场"
+          }
+        }
+      }
+    },
+    "OpenRouter" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "OpenRouter"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "OpenRouter"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "OpenRouter"
           }
         }
       }
@@ -17893,6 +18597,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已暂停：短时间里被叫醒太多次"
+          }
+        }
+      }
+    },
+    "Pay-as-you-go API" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nutzungsbasierte API"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pay-as-you-go API"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "按量付费 API"
           }
         }
       }
@@ -18675,6 +19401,28 @@
         }
       }
     },
+    "plan quota cooling down" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tarifkontingent pausiert"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "plan quota cooling down"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "套餐周期额度冷却中"
+          }
+        }
+      }
+    },
     "Play" : {
       "localizations" : {
         "de" : {
@@ -18935,6 +19683,50 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "上一年"
+          }
+        }
+      }
+    },
+    "Provider" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Anbieter"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Provider"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "服务商与套餐"
+          }
+        }
+      }
+    },
+    "Provider terms restrict this plan to personal interactive tools. Moments sends a single request only when you organize a memory." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Laut Anbieterbedingungen ist dieser Tarif auf persönliche interaktive Tools beschränkt. Moments sendet nur eine einzelne Anfrage, wenn du eine Erinnerung ordnest."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Provider terms restrict this plan to personal interactive tools. Moments sends a single request only when you organize a memory."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "服务商条款写明该套餐仅限个人交互式工具使用。Moments 仅在你整理回忆时发起单次请求。"
           }
         }
       }
@@ -19375,6 +20167,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "重画"
+          }
+        }
+      }
+    },
+    "Refresh models" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Modelle aktualisieren"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Refresh models"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "刷新模型列表"
           }
         }
       }
@@ -21075,6 +21889,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "选择"
+          }
+        }
+      }
+    },
+    "Select a model" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Modell wählen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Select a model"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选择模型"
           }
         }
       }
@@ -23736,6 +24572,28 @@
         }
       }
     },
+    "Tencent Cloud" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tencent Cloud"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tencent Cloud"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "腾讯云"
+          }
+        }
+      }
+    },
     "Test connection" : {
       "localizations" : {
         "de" : {
@@ -23798,6 +24656,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "文字和图片"
+          }
+        }
+      }
+    },
+    "Text only. Picking a chapter cover needs a vision-capable model." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nur Text. Für die Wahl des Titelbilds wird ein Modell mit Bilderkennung benötigt."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Text only. Picking a chapter cover needs a vision-capable model."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅支持文字。挑选篇章封面需要支持看图的模型。"
           }
         }
       }
@@ -24436,6 +25316,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "本机模型还在下载，请稍后再试。"
+          }
+        }
+      }
+    },
+    "The on-device model needs iOS 26 or later with Apple Intelligence." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das Modell auf dem Gerät erfordert iOS 26 oder neuer mit Apple Intelligence."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The on-device model needs iOS 26 or later with Apple Intelligence."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本机模型需要 iOS 26 及以上系统并支持 Apple Intelligence。"
           }
         }
       }
@@ -25506,6 +26408,28 @@
         }
       }
     },
+    "This key prefix is shared by several plans. Confirm the provider above if needed." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieses Schlüsselpräfix wird von mehreren Tarifen genutzt. Prüfe bei Bedarf den Anbieter oben."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This key prefix is shared by several plans. Confirm the provider above if needed."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "该密钥前缀被多个套餐共用，如有需要请在上方确认对应的服务商。"
+          }
+        }
+      }
+    },
     "This Mac" : {
       "localizations" : {
         "de" : {
@@ -25745,6 +26669,50 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "这个地方是"
+          }
+        }
+      }
+    },
+    "This plan uses a rolling quota window (for example 5-hour or weekly). When it runs out, Moments waits for it to reset." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieser Tarif nutzt ein rollierendes Kontingentfenster (z. B. 5 Stunden oder wöchentlich). Ist es aufgebraucht, wartet Moments auf das Zurücksetzen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This plan uses a rolling quota window (for example 5-hour or weekly). When it runs out, Moments waits for it to reset."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "该套餐按滚动周期计算额度（例如每 5 小时或每周）。额度用完后，Moments 会等待重置后再试。"
+          }
+        }
+      }
+    },
+    "This plan's quota for the current window is used up. Wait for it to reset, and Moments will try again later." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das Kontingent für den aktuellen Zeitraum ist aufgebraucht. Warte auf das Zurücksetzen; Moments versucht es später erneut."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This plan's quota for the current window is used up. Wait for it to reset, and Moments will try again later."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前周期的套餐额度已用完，等额度重置后 Moments 会稍后自动重试。"
           }
         }
       }
@@ -26055,6 +27023,138 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "做动画时，这个篇章的回忆、留言、地点、路线、每张照片里是谁，以及照片缩小后的副本，会经你的中转站交给所选 AI 模型。原图、文件名和人脸数据永远不发。这台 Mac 的钥匙只存在它的钥匙串里。"
+          }
+        }
+      }
+    },
+    "Token Plan (China)" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Token Plan (China)"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Token Plan (China)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Token Plan（国内）"
+          }
+        }
+      }
+    },
+    "Token Plan (Europe)" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Token Plan (Europa)"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Token Plan (Europe)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Token Plan（欧洲）"
+          }
+        }
+      }
+    },
+    "Token Plan (Personal)" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Token Plan (Privat)"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Token Plan (Personal)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Token Plan（个人）"
+          }
+        }
+      }
+    },
+    "Token Plan (Singapore)" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Token Plan (Singapur)"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Token Plan (Singapore)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Token Plan（新加坡）"
+          }
+        }
+      }
+    },
+    "Token Plan (Team)" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Token Plan (Team)"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Token Plan (Team)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Token Plan（企业）"
+          }
+        }
+      }
+    },
+    "TokenHub Coding Plan" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TokenHub Coding Plan"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TokenHub Coding Plan"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TokenHub Coding Plan"
           }
         }
       }
@@ -26371,6 +27471,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "换个词试试。"
+          }
+        }
+      }
+    },
+    "Turn on Apple Intelligence in Settings to use the on-device model." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aktiviere Apple Intelligence in den Einstellungen, um das Modell auf dem Gerät zu nutzen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Turn on Apple Intelligence in Settings to use the on-device model."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在「设置」中打开 Apple Intelligence 即可使用本机模型。"
           }
         }
       }
@@ -27456,6 +28578,28 @@
         }
       }
     },
+    "Volcengine Ark" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Volcengine Ark"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Volcengine Ark"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "火山方舟"
+          }
+        }
+      }
+    },
     "Waiting" : {
       "localizations" : {
         "de" : {
@@ -28469,6 +29613,28 @@
         }
       }
     },
+    "Xiaomi MiMo" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Xiaomi MiMo"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Xiaomi MiMo"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "小米 MiMo"
+          }
+        }
+      }
+    },
     "Year" : {
       "localizations" : {
         "de" : {
@@ -29265,6 +30431,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "你写的字不会被改动。AI 补上的内容都带「AI」标记，可以撤销。"
+          }
+        }
+      }
+    },
+    "Zhipu GLM" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zhipu GLM"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zhipu GLM"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "智谱 GLM"
           }
         }
       }

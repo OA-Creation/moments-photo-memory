@@ -17,6 +17,9 @@ public struct AIFailure: Error, Hashable, Sendable, Codable {
         case noBalance
         /// A 429 (or 4xx) about the quota or a spend limit, not the pace.
         case quotaUsedUp
+        /// A subscription plan's rolling window quota (e.g. 5-hour, daily or
+        /// weekly) is used up: cool down and wait for reset instead of topping up.
+        case periodQuotaExhausted
         /// 403 about where the request comes from: the service doesn't
         /// serve this country or region. A 403 that says nothing more is
         /// read this way too, as Anthropic's and OpenAI's region refusals do.
@@ -89,7 +92,7 @@ public struct AIFailure: Error, Hashable, Sendable, Codable {
     /// key, a balance, a model, an address.
     public var fixesItself: Bool {
         switch kind {
-        case .offline, .timedOut, .rateLimited, .serverError, .overloaded:
+        case .offline, .timedOut, .rateLimited, .periodQuotaExhausted, .serverError, .overloaded:
             return true
         case .notSetUp, .unavailable, .badKey, .noBalance, .quotaUsedUp, .regionNotServed, .forbidden,
              .modelNotFound, .addressNotFound, .badRequest, .badAnswer, .refused, .insecureAddress,
@@ -100,10 +103,11 @@ public struct AIFailure: Error, Hashable, Sendable, Codable {
 
     /// Whole seconds to wait before asking again: the wait the service asked
     /// for, or `usual` when it named none. Nil when only the person can fix
-    /// it, or when the service asked for longer than `longest`, which is
-    /// longer than anyone waits with a screen open.
+    /// it, when a rolling plan window is cooling down, or when the service
+    /// asked for longer than `longest`, which is longer than anyone waits
+    /// with a screen open.
     public func pauseBeforeAskingAgain(usual: Int = 20, longest: Double = 120) -> Int? {
-        guard fixesItself else { return nil }
+        guard fixesItself, kind != .periodQuotaExhausted else { return nil }
         guard let retryAfter else { return usual }
         guard retryAfter <= longest else { return nil }
         return max(1, Int(retryAfter.rounded(.up)))
@@ -141,19 +145,23 @@ extension AIFailure {
         case 401:
             // A gateway's spent key ("该令牌额度已用尽") and OpenAI's key without
             // the scope ("insufficient permissions") come as 401 too.
+            if said.reason == .periodQuota { return .periodQuotaExhausted }
             if said.reason == .quota { return .quotaUsedUp }
             if said.reason == .balance { return .noBalance }
             return said.permission ? .forbidden : .badKey
         case 402:
             return .noBalance
         case 400:
+            if said.reason == .periodQuota { return .periodQuotaExhausted }
             if said.reason == .quota { return .quotaUsedUp }
             if said.reason == .balance { return .noBalance }
+            if said.reason == .pace { return .rateLimited }
             if said.key { return .badKey }
             if said.modelMissing { return .modelNotFound }
             return .badRequest
         case 403:
             // new-api and one-api gateways answer a spent allowance with 403.
+            if said.reason == .periodQuota { return .periodQuotaExhausted }
             if said.reason == .quota { return .quotaUsedUp }
             if said.reason == .balance { return .noBalance }
             if said.permission { return .forbidden }
@@ -170,6 +178,7 @@ extension AIFailure {
         case 413, 415, 422:
             return .badRequest
         case 429:
+            if said.reason == .periodQuota { return .periodQuotaExhausted }
             if said.reason == .quota { return .quotaUsedUp }
             if said.reason == .balance { return .noBalance }
             return .rateLimited
@@ -405,6 +414,15 @@ struct ServiceErrorWords: Equatable {
         }
         if words.code == nil { words.code = string(object["code"]) ?? string(object["error_code"]) }
         if words.type == nil, let type = string(object["type"]), type != "error" { words.type = type }
+        // MiniMax native error envelope: `{"base_resp": {"status_code": 2056, "status_msg": "..."}}`.
+        if let baseResp = object["base_resp"] as? [String: Any] {
+            if words.code == nil, let statusCode = string(baseResp["status_code"]), statusCode != "0" {
+                words.code = statusCode
+            }
+            if words.message == nil {
+                words.message = string(baseResp["status_msg"])
+            }
+        }
         return words
     }
 
@@ -419,6 +437,8 @@ struct ServiceErrorWords: Equatable {
     /// What the words say about the error, apart from the status.
     struct Signs: Equatable {
         enum Reason: Equatable {
+            /// A subscription plan's rolling window quota (5h / daily / weekly) is used up.
+            case periodQuota
             /// The allowance, a spend limit or a gateway's quota is used up.
             case quota
             /// The account has no credit or no way to pay.
@@ -440,15 +460,25 @@ struct ServiceErrorWords: Equatable {
     /// comes as a `rate_limit_error`, and gateways copy messages loosely.
     var signs: Signs {
         let code = [type, code].compactMap { $0 }.joined(separator: " ").lowercased()
+        let codeTokens = Set(code.split { !($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" || $0 == ".") }.map(String.init))
         let message = (message ?? "").lowercased()
         func says(_ words: [String], _ text: String) -> Bool { words.contains { text.contains($0) } }
         var signs = Signs()
-        if says(Self.quotaCodes, code) {
-            signs.reason = .quota
+        let isSpendCapCode = says(["spend_limit", "billing_hard_limit"], code)
+        if !codeTokens.isDisjoint(with: Self.periodQuotaExactCodes) || says(Self.periodQuotaCodes, code) {
+            signs.reason = .periodQuota
+        } else if !codeTokens.isDisjoint(with: Self.balanceExactCodes) {
+            signs.reason = .balance
+        } else if !codeTokens.isDisjoint(with: Self.paceExactCodes) {
+            signs.reason = .pace
+        } else if says(Self.quotaCodes, code) {
+            signs.reason = (!isSpendCapCode && says(Self.periodQuotaPhrases, message)) ? .periodQuota : .quota
         } else if says(Self.balanceCodes, code) {
             signs.reason = .balance
         } else if says(Self.paceCodes, code) || type?.lowercased() == "requests" || type?.lowercased() == "tokens" {
-            signs.reason = .pace
+            signs.reason = says(Self.periodQuotaPhrases, message) ? .periodQuota : .pace
+        } else if says(Self.periodQuotaPhrases, message) {
+            signs.reason = .periodQuota
         } else if says(Self.pacePhrases, message) {
             signs.reason = .pace
         } else if says(Self.quotaPhrases, message) {
@@ -457,32 +487,68 @@ struct ServiceErrorWords: Equatable {
             signs.reason = .balance
         }
         let text = code + " " + message
-        signs.key = says(["invalid_api_key", "api key", "api_key", "apikey", "invalid key", "authentication", "unauthorized", "无效的令牌", "令牌已过期"], text)
+        signs.key = !codeTokens.isDisjoint(with: Self.keyExactCodes)
+            || says(["invalid_api_key", "invalidapikey", "api key", "api_key", "apikey", "invalid key", "authentication", "unauthorized", "无效的令牌", "令牌已过期"], text)
         // A gateway's "该令牌无权使用模型" too.
         signs.permission = says(["permission", "not have access", "access to this model", "not allowed to use", "missing scopes", "无权", "权限"], text)
         signs.namesModel = text.contains("model") || text.contains("模型")
         signs.modelMissing = code.contains("model_not_found")
+            || code.contains("model.notfound")
+            || code.contains("invalidendpointormodel.notfound")
             || (signs.namesModel && says(["not found", "not exist", "no such", "unknown model", "invalid model", "无可用渠道", "不存在"], message))
         return signs
     }
 
+    /// Exact numeric vendor codes for rolling-window / period quota exhaustion:
+    /// Zhipu 1304 (daily call limit), MiniMax 2056–2062 (M Plan window quota),
+    /// Baidu Qianfan 17 (daily request limit).
+    static let periodQuotaExactCodes: Set<String> = [
+        "1304", "2056", "2057", "2058", "2059", "2060", "2061", "2062", "17",
+    ]
+    /// Exact numeric vendor codes for short rate / concurrency limits:
+    /// Zhipu 1302/1303/1305, MiniMax 1002/2045, Baidu Qianfan 18/19/336501/336502.
+    static let paceExactCodes: Set<String> = [
+        "1302", "1303", "1305", "1002", "2045", "18", "19", "336501", "336502",
+    ]
+    /// Exact numeric vendor codes for insufficient balance / arrears:
+    /// Zhipu 1113, MiniMax 1008.
+    static let balanceExactCodes: Set<String> = ["1113", "1008"]
+    /// Exact numeric vendor codes for invalid or expired API keys:
+    /// Zhipu 1000–1004, MiniMax 1004/2049, Baidu Qianfan 110/111.
+    static let keyExactCodes: Set<String> = ["1000", "1001", "1003", "1004", "2049", "110", "111"]
+    static let periodQuotaCodes = [
+        "period_quota", "window_quota", "rolling_quota", "daily_quota", "weekly_quota",
+        "monthly_quota", "plan_quota", "allocationquota",
+    ]
     /// Codes for a used-up allowance: OpenAI's, Anthropic's spend cap
     /// (`enforced_spend_limit_reached`), new-api and one-api gateways'.
     static let quotaCodes = [
         "insufficient_quota", "insufficient_user_quota", "pre_consume_token_quota_failed", "quota_exceeded",
-        "billing_hard_limit", "spend_limit", "usage_limit",
+        "exceeded_current_quota_error", "billing_hard_limit", "spend_limit", "usage_limit",
     ]
     static let balanceCodes = [
-        "insufficient_balance", "credit_balance", "insufficient_funds", "billing_not_active", "payment_required", "arrearage",
+        "insufficient_balance", "credit_balance", "insufficient_funds", "billing_not_active",
+        "payment_required", "arrearage", "accountoverdue",
     ]
     /// OpenAI's `rate_limit_exceeded`, Anthropic's `rate_limit_error` and
     /// `ramp_limit_exceeded`, Google's `RESOURCE_EXHAUSTED` (which also
     /// stands for a day's allowance; a wait longer than two minutes is never
     /// counted down, so that reads as "tries again later").
-    static let paceCodes = ["rate_limit", "ramp_limit", "slow_down", "too_many_requests", "resource_exhausted"]
+    static let paceCodes = [
+        "rate_limit", "ramp_limit", "slow_down", "too_many_requests", "resource_exhausted",
+        "throttling", "limitrequests", "requestlimitexceeded", "ratelimitexceeded", "setlimitexceeded",
+    ]
+    static let periodQuotaPhrases = [
+        "5-hour", "5 hour", "5小时", "5 小时",
+        "weekly quota", "weekly limit", "daily quota", "daily limit",
+        "rolling window", "period quota", "plan quota", "quota window", "usage window",
+        "周配额", "本周额度", "本周配额", "今日额度", "今日配额", "今日调用次数",
+        "每日额度", "每日配额", "周期额度", "周期配额", "周期上限",
+        "套餐额度已用完", "套餐配额", "当前周期", "重置后再试", "额度重置",
+    ]
     static let pacePhrases = [
         "rate limit", "rate-limit", "ratelimit", "too many requests", "requests per", "tokens per", "per minute", "slow down",
-        "请求过于频繁", "请求数限制", "限流", "频率",
+        "请求过于频繁", "请求数限制", "限流", "频率", "并发数过高",
     ]
     static let quotaPhrases = [
         "exceeded your current quota", "quota exceeded", "insufficient quota", "quota is not enough", "quota not enough",
@@ -503,6 +569,7 @@ struct ServiceErrorWords: Equatable {
         }
         let keyShapes: [(pattern: String, replacement: String)] = [
             (#"\bsk-[A-Za-z0-9_*\-]{3,}"#, "sk-•••"),
+            (#"\b(?:tp-|bce-v3/)[A-Za-z0-9_*/\-]{6,}"#, "•••"),
             (#"[A-Za-z0-9_\-]*\*{4,}[A-Za-z0-9_\-]*"#, "•••"),
         ]
         for shape in keyShapes {

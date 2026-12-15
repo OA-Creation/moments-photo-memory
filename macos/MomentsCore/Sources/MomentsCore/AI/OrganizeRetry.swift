@@ -28,12 +28,21 @@ public enum OrganizeRetry {
     /// network to come back, the setup to work or the next launch.
     public static let triesBeforeTelling = 5
 
+    /// Minimum cooldown before retrying a rolling subscription-plan period quota.
+    public static let periodQuotaCooldown: TimeInterval = 5 * 60
+
     /// Seconds before trying again after `tries` such failures in a row:
     /// the wait the service asked for (an hour at most), otherwise one
-    /// minute, five, thirty, then two hours.
+    /// minute, five, thirty, then two hours (or starting at five minutes
+    /// for a rolling plan period quota).
     public static func pause(after failure: AIFailure, tries: Int) -> Double {
         if let asked = failure.retryAfter { return min(max(asked, 1), 3600) }
-        let steps: [Double] = [60, 5 * 60, 30 * 60, 2 * 3600]
+        let steps: [Double]
+        if failure.kind == .periodQuotaExhausted {
+            steps = [periodQuotaCooldown, 900, 1800, 7200]
+        } else {
+            steps = [60, 300, 1800, 7200]
+        }
         return steps[min(max(tries, 1), steps.count) - 1]
     }
 

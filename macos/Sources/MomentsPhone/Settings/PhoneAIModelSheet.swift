@@ -19,6 +19,8 @@ struct PhoneAIModelSheet: View {
     @AppStorage(AISettings.engineKey, store: AISettings.store) private var engineRaw = AISettings.defaultEngine.rawValue
     @AppStorage(AISettings.modelKey, store: AISettings.store) private var model = ""
     @AppStorage(AISettings.baseURLKey, store: AISettings.store) private var baseURL = ""
+    @AppStorage(AISettings.providerIDKey, store: AISettings.store) private var providerID = ""
+    @AppStorage(AISettings.presetIDKey, store: AISettings.store) private var presetID = ""
     @AppStorage(AISettings.reasoningEffortKey, store: AISettings.store) private var reasoningEffortRaw = ""
 
     @State private var apiKey = ""
@@ -33,6 +35,11 @@ struct PhoneAIModelSheet: View {
     @State private var status: ConnectionStatus = .idle
     @State private var showsDetails = false
     @State private var testRun: Task<Void, Never>?
+    @State private var modelFetchRun: Task<Void, Never>?
+    @State private var fetchedModels: [AIModelOption] = []
+    @State private var modelFetchState: ModelFetchState = .idle
+    @State private var manualModelEntry = false
+    @State private var sharedPrefixHint = false
 
     private enum ConnectionStatus: Equatable {
         case idle
@@ -42,12 +49,30 @@ struct PhoneAIModelSheet: View {
         case failed(AIFailure)
     }
 
+    private enum ModelFetchState: Equatable {
+        case idle
+        case loading
+        case failed(String)
+    }
+
     private var engine: AIEngine {
         AIEngine(rawValue: engineRaw) ?? AISettings.defaultEngine
     }
 
     private var reasoningCapability: AIReasoningCapability {
         AIReasoning.capability(baseURL: baseURL, model: model)
+    }
+
+    private var selectedPreset: AIProviderPreset? {
+        AIProviderCatalog.resolvePreset(
+            providerID: providerID.isEmpty ? nil : providerID,
+            presetID: presetID.isEmpty ? nil : presetID,
+            baseURL: baseURL
+        )
+    }
+
+    private var canFetchModels: Bool {
+        Self.looksLikeAddress(baseURL) && !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     var body: some View {
@@ -88,8 +113,21 @@ struct PhoneAIModelSheet: View {
             loadFromKeychain()
         }
         .onDisappear {
+            stopModelFetch()
             commitEdits()
             stopTest()
+        }
+        .task(id: "\(baseURL)|\(apiKey)") {
+            guard engine == .cloud,
+                  keyEdited,
+                  canFetchModels,
+                  model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  fetchedModels.isEmpty,
+                  modelFetchState == .idle else { return }
+            do { try await Task.sleep(for: .milliseconds(800)) } catch { return }
+            guard model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, canFetchModels else { return }
+            storeKey()
+            startModelFetch()
         }
     }
 
@@ -212,6 +250,10 @@ struct PhoneAIModelSheet: View {
 
     private var customFieldsSection: some View {
         VStack(alignment: .leading, spacing: 0) {
+            providerRow
+
+            rowDivider
+
             fieldRow("Address") {
                 TextField("Address", text: edited($baseURL, as: .address), prompt: Text(verbatim: "https://example.com/v1"))
                     .textFieldStyle(.plain)
@@ -226,46 +268,185 @@ struct PhoneAIModelSheet: View {
 
             rowDivider
 
-            fieldRow("Model name") {
-                TextField("Model name", text: edited($model, as: .model), prompt: Text(verbatim: "model-name"))
+            fieldRow("API key") {
+                HStack(spacing: 8) {
+                    SecureField("API key", text: Binding(
+                        get: { apiKey },
+                        set: { (typed: String) in
+                            guard typed != apiKey else { return }
+                            apiKey = typed
+                            keyEdited = true
+                            sharedPrefixHint = false
+                            markEdited()
+                        }
+                    ))
                     .textFieldStyle(.plain)
+                    // Prevent iOS AutoFill from treating an API key as a login
+                    // password and showing a "Save Password?" prompt on dismiss.
+                    .textContentType(.oneTimeCode)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .font(.body)
                     .foregroundStyle(Paper.ink)
-                    .accessibilityIdentifier("settings.ai-model-name")
+                    .onSubmit {
+                        storeKey()
+                        if canFetchModels, model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            startModelFetch()
+                        }
+                    }
+                    .accessibilityIdentifier("settings.ai-key")
+
+                    PasteButton(payloadType: String.self) { items in
+                        handlePastedKey(items)
+                    }
+                    .labelStyle(.titleOnly)
+                    .tint(Paper.accent)
+                    .accessibilityIdentifier("settings.ai-paste-key")
+                }
             }
+
+            rowDivider
+
+            modelNameRow
 
             if reasoningCapability.supported, !reasoningCapability.options.isEmpty {
                 rowDivider
                 reasoningEffortRow(capability: reasoningCapability)
             }
-
-            rowDivider
-
-            fieldRow("API key") {
-                SecureField("API key", text: Binding(
-                    get: { apiKey },
-                    set: { (typed: String) in
-                        guard typed != apiKey else { return }
-                        apiKey = typed
-                        keyEdited = true
-                        markEdited()
-                    }
-                ))
-                .textFieldStyle(.plain)
-                // Prevent iOS AutoFill from treating an API key as a login
-                // password and showing a "Save Password?" prompt on dismiss.
-                .textContentType(.oneTimeCode)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .font(.body)
-                .foregroundStyle(Paper.ink)
-                .onSubmit { storeKey() }
-                .accessibilityIdentifier("settings.ai-key")
-            }
         }
         .phoneGroup()
+    }
+
+    private var providerRow: some View {
+        fieldRow("Provider") {
+            VStack(alignment: .leading, spacing: 6) {
+                Picker(String(localized: "Provider"), selection: presetBinding) {
+                    Text("Custom").tag("")
+                    Section("China plans & APIs") {
+                        ForEach(AIProviderCatalog.chinaPresets) { preset in
+                            Text(verbatim: preset.localizedDisplayTitle).tag(preset.id)
+                        }
+                    }
+                    Section("International APIs") {
+                        ForEach(AIProviderCatalog.internationalPresets) { preset in
+                            Text(verbatim: preset.localizedDisplayTitle).tag(preset.id)
+                        }
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .tint(Paper.accent)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("settings.ai-provider")
+
+                if let preset = selectedPreset {
+                    Link(String(localized: "Open API console"), destination: preset.consoleURL)
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(Paper.accent)
+                        .accessibilityIdentifier("settings.ai-console")
+
+                    if let notice = preset.termsNotice {
+                        Text(verbatim: notice.localizedMessage)
+                            .font(.caption)
+                            .foregroundStyle(Paper.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    if !preset.supportsVision {
+                        Text("Text only. Picking a chapter cover needs a vision-capable model.")
+                            .font(.caption)
+                            .foregroundStyle(Paper.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    if sharedPrefixHint {
+                        Text("This key prefix is shared by several plans. Confirm the provider above if needed.")
+                            .font(.caption)
+                            .foregroundStyle(Paper.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+        }
+    }
+
+    private var modelNameRow: some View {
+        fieldRow("Model name") {
+            VStack(alignment: .leading, spacing: 8) {
+                if !fetchedModels.isEmpty, !manualModelEntry {
+                    Picker(String(localized: "Model name"), selection: modelPickerBinding) {
+                        if model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            Text("Select a model").tag("")
+                        } else if !fetchedModels.contains(where: { $0.id == model }) {
+                            Text(verbatim: model).tag(model)
+                        }
+                        ForEach(fetchedModels) { option in
+                            Text(verbatim: option.label).tag(option.id)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .tint(Paper.accent)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("settings.ai-model-picker")
+
+                    HStack(spacing: 16) {
+                        if modelFetchState == .loading {
+                            PaperStatus(.waiting, String(localized: "Fetching models…"))
+                                .font(.footnote)
+                        } else {
+                            Button("Refresh models") { startModelFetch() }
+                                .buttonStyle(.plain)
+                                .font(.footnote.weight(.medium))
+                                .foregroundStyle(Paper.accent)
+                                .disabled(!canFetchModels)
+                                .accessibilityIdentifier("settings.ai-fetch-models")
+                        }
+                        Button("Enter manually") { manualModelEntry = true }
+                            .buttonStyle(.plain)
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(Paper.muted)
+                            .accessibilityIdentifier("settings.ai-manual-model")
+                    }
+                } else {
+                    TextField("Model name", text: edited($model, as: .model), prompt: Text(verbatim: "model-name"))
+                        .textFieldStyle(.plain)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .font(.body)
+                        .foregroundStyle(Paper.ink)
+                        .accessibilityIdentifier("settings.ai-model-name")
+
+                    if canFetchModels || modelFetchState != .idle || !fetchedModels.isEmpty {
+                        HStack(spacing: 16) {
+                            if modelFetchState == .loading {
+                                PaperStatus(.waiting, String(localized: "Fetching models…"))
+                                    .font(.footnote)
+                            } else if canFetchModels {
+                                Button("Fetch models") { startModelFetch() }
+                                    .buttonStyle(.plain)
+                                    .font(.footnote.weight(.medium))
+                                    .foregroundStyle(Paper.accent)
+                                    .accessibilityIdentifier("settings.ai-fetch-models")
+                            }
+                            if !fetchedModels.isEmpty {
+                                Button("Choose from list") { manualModelEntry = false }
+                                    .buttonStyle(.plain)
+                                    .font(.footnote.weight(.medium))
+                                    .foregroundStyle(Paper.accent)
+                            }
+                        }
+
+                        if case .failed(let message) = modelFetchState {
+                            Text(verbatim: message)
+                                .font(.caption)
+                                .foregroundStyle(Paper.muted)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private var connectionTestSection: some View {
@@ -383,7 +564,13 @@ struct PhoneAIModelSheet: View {
                 guard nextRaw != reasoningEffortRaw else { return }
                 reasoningEffortRaw = nextRaw
                 markEdited()
-                AISettings.syncMetadataToKeychain(address: baseURL, model: model, reasoningEffort: nextRaw)
+                AISettings.syncMetadataToKeychain(
+                    address: baseURL,
+                    model: model,
+                    reasoningEffort: nextRaw,
+                    providerID: providerID,
+                    presetID: presetID
+                )
             }
         )
     }
@@ -409,6 +596,10 @@ struct PhoneAIModelSheet: View {
         keptHost = current.keyHost
         apiKey = AIKeyGuard.keyShown(kept: keptKey, keyHost: keptHost, address: current.baseURL)
         keyEdited = false
+        if let resolved = current.resolvedPreset {
+            if presetID != resolved.id { presetID = resolved.id }
+            if providerID != resolved.providerID { providerID = resolved.providerID }
+        }
     }
 
     private func edited(_ binding: Binding<String>, as field: AIKeyGuard.Field) -> Binding<String> {
@@ -421,11 +612,164 @@ struct PhoneAIModelSheet: View {
                 if field == .address, AIKeyGuard.changesHost(from: binding.wrappedValue, to: typed) {
                     apiKey = AIKeyGuard.keyShown(kept: keptKey, keyHost: keptHost, address: typed)
                     keyEdited = false
+                    resetFetchedModels()
                 }
                 binding.wrappedValue = typed
+                if field == .address {
+                    if let matched = AIProviderCatalog.preset(matchingBaseURL: typed) {
+                        presetID = matched.id
+                        providerID = matched.providerID
+                    } else {
+                        presetID = ""
+                        providerID = ""
+                    }
+                    sharedPrefixHint = false
+                }
                 markEdited()
             }
         )
+    }
+
+    private var presetBinding: Binding<String> {
+        Binding(
+            get: { selectedPreset?.id ?? "" },
+            set: { nextID in
+                if nextID.isEmpty {
+                    presetID = ""
+                    providerID = ""
+                    sharedPrefixHint = false
+                    return
+                }
+                guard let preset = AIProviderCatalog.preset(id: nextID) else { return }
+                let anotherHost = AIKeyGuard.changesHost(from: baseURL, to: preset.baseURL)
+                presetID = preset.id
+                providerID = preset.providerID
+                sharedPrefixHint = false
+                if baseURL != preset.baseURL {
+                    if anotherHost {
+                        apiKey = AIKeyGuard.keyShown(kept: keptKey, keyHost: keptHost, address: preset.baseURL)
+                        keyEdited = false
+                        resetFetchedModels()
+                    }
+                    baseURL = preset.baseURL
+                    markEdited()
+                }
+                if !anotherHost, canFetchModels {
+                    AISettings.syncMetadataToKeychain(
+                        address: baseURL,
+                        model: model,
+                        reasoningEffort: reasoningEffortRaw,
+                        providerID: providerID,
+                        presetID: presetID
+                    )
+                }
+            }
+        )
+    }
+
+    private var modelPickerBinding: Binding<String> {
+        Binding(
+            get: { model },
+            set: { next in
+                guard next != model else { return }
+                model = next
+                markEdited()
+                AISettings.syncMetadataToKeychain(
+                    address: baseURL,
+                    model: model,
+                    reasoningEffort: reasoningEffortRaw,
+                    providerID: providerID,
+                    presetID: presetID
+                )
+            }
+        )
+    }
+
+    private func handlePastedKey(_ items: [String]) {
+        guard let raw = items.first?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return
+        }
+        if let match = AIProviderCatalog.detectPreset(fromAPIKey: raw, currentPresetID: selectedPreset?.id) {
+            let preset = match.primary
+            let anotherHost = AIKeyGuard.changesHost(from: baseURL, to: preset.baseURL)
+            presetID = preset.id
+            providerID = preset.providerID
+            sharedPrefixHint = match.isAmbiguous
+            if baseURL != preset.baseURL {
+                if anotherHost { resetFetchedModels() }
+                baseURL = preset.baseURL
+                markEdited()
+            }
+        } else {
+            sharedPrefixHint = false
+        }
+        apiKey = raw
+        keyEdited = true
+        markEdited()
+        storeKey()
+        if canFetchModels {
+            startModelFetch()
+        }
+    }
+
+    private func startModelFetch() {
+        guard canFetchModels else { return }
+        let targetBaseURL = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        modelFetchRun?.cancel()
+        modelFetchState = .loading
+        modelFetchRun = Task {
+            do {
+                let models = try await AIModelListFetcher.fetch(baseURL: targetBaseURL, apiKey: targetKey) { request in
+                    try await AIConnection.testing.data(for: request)
+                }
+                guard !Task.isCancelled else { return }
+                fetchedModels = models
+                modelFetchState = .idle
+                if !models.isEmpty {
+                    manualModelEntry = false
+                    if model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let first = models.first {
+                        model = first.id
+                        markEdited()
+                        AISettings.syncMetadataToKeychain(
+                            address: baseURL,
+                            model: model,
+                            reasoningEffort: reasoningEffortRaw,
+                            providerID: providerID,
+                            presetID: presetID
+                        )
+                    }
+                } else {
+                    modelFetchState = .failed(String(localized: "Couldn't load the model list. You can enter the model name manually."))
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled else { return }
+                let failure = (try? AIFailure.reading(error)) ?? AIFailure(.other)
+                let message: String
+                switch failure.kind {
+                case .badKey, .addressNotFound, .regionNotServed, .offline, .insecureAddress:
+                    message = Self.failureMessage(failure)
+                default:
+                    message = String(localized: "Couldn't load the model list. You can enter the model name manually.")
+                }
+                modelFetchState = .failed(message)
+            }
+        }
+    }
+
+    private func stopModelFetch() {
+        modelFetchRun?.cancel()
+        modelFetchRun = nil
+        if modelFetchState == .loading { modelFetchState = .idle }
+    }
+
+    private func resetFetchedModels() {
+        stopModelFetch()
+        fetchedModels = []
+        modelFetchState = .idle
+        manualModelEntry = false
     }
 
     private func markEdited() {
@@ -441,7 +785,14 @@ struct PhoneAIModelSheet: View {
             keyEdited = false
             return
         }
-        if AISettings.keepKey(apiKey, forAddress: baseURL, model: model, reasoningEffort: reasoningEffortRaw) {
+        if AISettings.keepKey(
+            apiKey,
+            forAddress: baseURL,
+            model: model,
+            reasoningEffort: reasoningEffortRaw,
+            providerID: providerID,
+            presetID: presetID
+        ) {
             let trimmed = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
             keptKey = trimmed.isEmpty ? nil : trimmed
             keptHost = AISettings.load().keyHost
@@ -453,7 +804,13 @@ struct PhoneAIModelSheet: View {
 
     private func commitEdits() {
         storeKey()
-        AISettings.syncMetadataToKeychain(address: baseURL, model: model, reasoningEffort: reasoningEffortRaw)
+        AISettings.syncMetadataToKeychain(
+            address: baseURL,
+            model: model,
+            reasoningEffort: reasoningEffortRaw,
+            providerID: providerID,
+            presetID: presetID
+        )
         if !throttleHeard { tellTheThrottle() }
     }
 
@@ -487,7 +844,13 @@ struct PhoneAIModelSheet: View {
 
     private func testClicked() {
         storeKey()
-        AISettings.syncMetadataToKeychain(address: baseURL, model: model, reasoningEffort: reasoningEffortRaw)
+        AISettings.syncMetadataToKeychain(
+            address: baseURL,
+            model: model,
+            reasoningEffort: reasoningEffortRaw,
+            providerID: providerID,
+            presetID: presetID
+        )
         guard setupFilledIn else {
             if !throttleHeard, customSetUp() != nil { tellTheThrottle() }
             status = .incomplete
@@ -554,6 +917,8 @@ struct PhoneAIModelSheet: View {
             return String(localized: "This account is out of credit. Moments carries on by itself after you top it up.")
         case .quotaUsedUp:
             return String(localized: "This account's quota is used up. Moments carries on by itself after you top it up or use another key.")
+        case .periodQuotaExhausted:
+            return String(localized: "This plan's quota for the current window is used up. Wait for it to reset, and Moments will try again later.")
         case .regionNotServed:
             return String(localized: "The service doesn't accept requests from this network (a regional limit). Turn on a proxy or use another service.")
         case .forbidden:

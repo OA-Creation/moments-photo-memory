@@ -293,7 +293,9 @@ final class AIFailureTests: XCTestCase {
     }
 
     func testWhichFailuresComeRightByThemselves() {
-        let byThemselves: Set<AIFailure.Kind> = [.offline, .timedOut, .rateLimited, .serverError, .overloaded]
+        let byThemselves: Set<AIFailure.Kind> = [
+            .offline, .timedOut, .rateLimited, .periodQuotaExhausted, .serverError, .overloaded,
+        ]
         for kind in AIFailure.Kind.allCases {
             XCTAssertEqual(AIFailure(kind).fixesItself, byThemselves.contains(kind), "\(kind)")
         }
@@ -309,6 +311,60 @@ final class AIFailureTests: XCTestCase {
         XCTAssertEqual(AIFailure(.rateLimited, retryAfter: 3_600).pauseBeforeAskingAgain(longest: 86_400), 3_600)
         XCTAssertNil(AIFailure(.badKey).pauseBeforeAskingAgain())
         XCTAssertNil(AIFailure(.quotaUsedUp, retryAfter: 20).pauseBeforeAskingAgain(), "Only the person can fix it")
+        XCTAssertNil(AIFailure(.periodQuotaExhausted, retryAfter: 20).pauseBeforeAskingAgain(), "Rolling plan quota cools down instead of short countdown")
+    }
+
+    func testDomesticVendorCodesAndPeriodQuotaClassification() {
+        // Zhipu GLM error codes: 1302/1303/1305 short rate limit, 1304 daily quota, 1113 arrears, 1001 auth.
+        XCTAssertEqual(kind(429, openAI("并发数过高，请降低并发", code: "1302")), .rateLimited)
+        XCTAssertEqual(kind(429, openAI("请求过多，请稍后重试", code: "1305")), .rateLimited)
+        XCTAssertEqual(kind(429, openAI("该API已达今日调用次数限额", code: "1304")), .periodQuotaExhausted)
+        XCTAssertEqual(kind(400, openAI("您的账户已欠费，请充值后重试", code: "1113")), .noBalance)
+        XCTAssertEqual(kind(401, openAI("Token已过期", code: "1001")), .badKey)
+
+        // MiniMax native base_resp envelope: 2045 rate limit, 2056–2062 period window quota, 2049 auth, 1008 balance.
+        let miniMaxRate = json(["base_resp": ["status_code": 2045, "status_msg": "rate limit exceeded"]])
+        XCTAssertEqual(kind(429, miniMaxRate), .rateLimited)
+        for code in [2056, 2058, 2060, 2062] {
+            let body = json(["base_resp": ["status_code": code, "status_msg": "M Plan 5-hour quota window exhausted"]])
+            XCTAssertEqual(kind(429, body), .periodQuotaExhausted, "MiniMax code \(code)")
+        }
+        let miniMaxAuth = json(["base_resp": ["status_code": 2049, "status_msg": "invalid api key"]])
+        XCTAssertEqual(kind(401, miniMaxAuth), .badKey)
+        let miniMaxBalance = json(["base_resp": ["status_code": 1008, "status_msg": "insufficient balance"]])
+        XCTAssertEqual(kind(400, miniMaxBalance), .noBalance)
+
+        // MiniMax HTTP 200 carrying base_resp error (no choices) is classified cleanly by AIService.text.
+        let endpoint = AIEndpoint(
+            style: .openAICompatible,
+            url: URL(string: "https://api.minimaxi.com/v1/chat/completions")!,
+            apiKey: "sk-cp-test",
+            model: "MiniMax-M1"
+        )
+        let http200Window = json(["base_resp": ["status_code": 2056, "status_msg": "5-hour usage window exhausted"]])
+        XCTAssertThrowsError(try AIService.text(status: 200, body: http200Window, endpoint: endpoint)) { error in
+            XCTAssertEqual((error as? AIFailure)?.kind, .periodQuotaExhausted)
+        }
+
+        // Baidu Qianfan: 17 daily limit -> periodQuotaExhausted; 18/336501 -> rateLimited; 110 -> badKey.
+        XCTAssertEqual(kind(429, json(["error_code": 17, "error_msg": "Open api daily request limit reached"])), .periodQuotaExhausted)
+        XCTAssertEqual(kind(429, json(["error_code": 18, "error_msg": "Open api qps request limit reached"])), .rateLimited)
+        XCTAssertEqual(kind(401, json(["error_code": 110, "error_msg": "Access token invalid"])), .badKey)
+
+        // Exact numeric code matching must not false-match substrings like "1700".
+        XCTAssertEqual(kind(400, openAI("Invalid parameter", code: "1700")), .badRequest)
+
+        // Alibaba Bailian / Coding Plan rolling window phrases vs short 429 vs invalid key.
+        XCTAssertEqual(kind(429, openAI("已达每 5 小时调用上限，请等额度重置后再试", code: "Throttling.AllocationQuota")), .periodQuotaExhausted)
+        XCTAssertEqual(kind(429, openAI("Requests rate limit exceeded", code: "Throttling.RateQuota")), .rateLimited)
+        XCTAssertEqual(kind(429, openAI("You have reached your weekly quota limit. Please wait for reset.")), .periodQuotaExhausted)
+        XCTAssertEqual(kind(401, openAI("Invalid API-key provided.", code: "InvalidApiKey")), .badKey)
+
+        // Plan key prefixes (`tp-`, `bce-v3/`) are redacted from error details.
+        let tpRedacted = AIFailure.http(status: 401, body: openAI("Invalid key tp-abcdef123456"))
+        XCTAssertFalse(tpRedacted.detail.contains("abcdef123456"))
+        let bceRedacted = AIFailure.http(status: 401, body: openAI("Invalid key bce-v3/ALTAK-123456/secret"))
+        XCTAssertFalse(bceRedacted.detail.contains("ALTAK-123456"))
     }
 
     func testLogsCarryOnlyTheCode() {

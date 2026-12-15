@@ -390,6 +390,8 @@ struct WritingAIReminderLine: View {
             return String(localized: "out of credit")
         case .quotaUsedUp:
             return String(localized: "quota used up")
+        case .periodQuotaExhausted:
+            return String(localized: "plan quota cooling down")
         case .regionNotServed:
             return String(localized: "regional limit")
         case .forbidden:

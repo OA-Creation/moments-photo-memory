@@ -146,6 +146,46 @@ final class PhoneAIKeychainSyncTests: XCTestCase {
         let failure = AIFailure(.badKey, status: 401, detail: "invalid key")
         XCTAssertFalse(PhoneAIModelSheet.failureMessage(failure).isEmpty)
         XCTAssertEqual(PhoneAIModelSheet.failureDetails(failure), "HTTP 401 · invalid key")
+
+        let periodQuota = AIFailure(.periodQuotaExhausted, status: 429, detail: "5-hour window exhausted")
+        let periodMessage = PhoneAIModelSheet.failureMessage(periodQuota)
+        XCTAssertFalse(periodMessage.isEmpty)
+        XCTAssertFalse(periodMessage.lowercased().contains("top it up"), "Period quota cooldown must not ask the user to top up")
+    }
+
+    func testMacPresetSetupSyncsProviderAndPresetIDToIPhone() throws {
+        let sharedCloudKeychain = PhoneMockKeychainBackend()
+        let macDefaults = try makeDefaults()
+        let phoneDefaults = try makeDefaults()
+
+        XCTAssertTrue(
+            AISettings.keepKey(
+                "sk-sp-test123",
+                forAddress: "https://coding.dashscope.aliyuncs.com/v1",
+                model: "qwen3-coder-plus",
+                providerID: "dashscope",
+                presetID: "dashscope-coding-cn",
+                defaults: macDefaults,
+                backend: sharedCloudKeychain
+            )
+        )
+
+        let phoneSettings = AISettings.loadSynced(from: phoneDefaults, backend: sharedCloudKeychain)
+        XCTAssertEqual(phoneSettings.providerID, "dashscope")
+        XCTAssertEqual(phoneSettings.presetID, "dashscope-coding-cn")
+        XCTAssertEqual(phoneSettings.resolvedPreset?.id, "dashscope-coding-cn")
+        XCTAssertEqual(phoneSettings.keyHost, "coding.dashscope.aliyuncs.com")
+    }
+
+    func testIPhoneOnDeviceWordingDoesNotMentionMacOrMacOS26() {
+        let osReason = AppleOnDeviceOrganizer.unsupportedOSReason()
+        XCTAssertTrue(osReason.contains("iOS 26"), "Expected iOS 26 wording, got: \(osReason)")
+        XCTAssertFalse(osReason.contains("macOS 26"), "iPhone wording must not say macOS 26")
+        XCTAssertFalse(osReason.contains("this Mac"), "iPhone wording must not say this Mac")
+        if let reason = AppleOnDeviceOrganizer.unavailableReason() {
+            XCTAssertFalse(reason.contains("this Mac"), "iPhone unavailableReason must not say this Mac: \(reason)")
+            XCTAssertFalse(reason.contains("macOS 26"), "iPhone unavailableReason must not say macOS 26: \(reason)")
+        }
     }
 }
 
