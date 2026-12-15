@@ -40,7 +40,8 @@ final class CircleCompatibilityAndCodingTests: XCTestCase {
 
         let accounts = SyncAccountMap(currentAccountID: "_partner", partnerAccountID: "_owner")
         let stateFolder = folder.appending(path: "shared-state", directoryHint: .isDirectory)
-        let previews = SharedPreviewFiles(folder: folder.appending(path: "previews", directoryHint: .isDirectory))
+        let previewsFolder = folder.appending(path: "previews", directoryHint: .isDirectory)
+        let previews = SharedPreviewFiles(folder: previewsFolder)
         let engine = try CloudSyncEngine.makeForTesting(
             container: container,
             scope: .sharedDatabase,
@@ -53,10 +54,15 @@ final class CircleCompatibilityAndCodingTests: XCTestCase {
                 )
             ],
             accounts: accounts,
-            previews: previews
+            previews: previews,
+            deviceID: "synthetic-102-device"
         )
 
-        // Unknown future record type in `moments-shared` stamped with format 1.
+        // Unknown future record type in `moments-shared` stamped with format 1
+        // and carrying a CKAsset to prove unknown types exit before writing any
+        // stray asset files to disk.
+        let unknownAssetSource = folder.appending(path: "unknown-daily-preview.jpg")
+        try Data("synthetic unknown daily preview".utf8).write(to: unknownAssetSource)
         let unknownRecord = CKRecord(
             recordType: "FutureUnknownDailyCard",
             recordID: CKRecord.ID(recordName: "FutureUnknownDailyCard-u1", zoneID: sharedZoneID)
@@ -64,6 +70,7 @@ final class CircleCompatibilityAndCodingTests: XCTestCase {
         unknownRecord["mid"] = "u1" as NSString
         unknownRecord["fmt"] = NSNumber(value: Int64(1))
         unknownRecord["remarkText"] = "Synthetic future note" as NSString
+        unknownRecord["preview"] = CKAsset(fileURL: unknownAssetSource)
 
         // Confirm coding layer returns nil for the unknown type without error.
         XCTAssertNil(CloudKitRecordCoding.syncRecord(from: unknownRecord, expectedSpace: .shared, storeAsset: { _, _, _ in nil }))
@@ -122,10 +129,13 @@ final class CircleCompatibilityAndCodingTests: XCTestCase {
             deletions: [unknownDeletion]
         )
 
-        // Verify the engine raised no trouble and did not halt sync (`needsUpdate == false`).
+        // Verify the engine raised no trouble, did not halt sync (`needsUpdate == false`),
+        // and wrote zero stray preview files for the skipped unknown record.
         let status = await engine.status(for: .shared)
         XCTAssertNil(status.trouble, "unknown record type must not record a sync trouble")
         XCTAssertFalse(status.needsUpdate, "format-1 unknown record type must not trigger needsUpdate")
+        let previewFiles = (try? FileManager.default.contentsOfDirectory(atPath: previewsFolder.path)) ?? []
+        XCTAssertTrue(previewFiles.isEmpty, "skipped unknown record with CKAsset must not write stray files to previews folder")
 
         // Verify existing local data stays intact and all valid records in the batch applied cleanly.
         let verifyContext = ModelContext(container)
@@ -135,6 +145,86 @@ final class CircleCompatibilityAndCodingTests: XCTestCase {
         XCTAssertEqual(items.map(\.id), ["arrived-photo-1"])
         let memories = try verifyContext.fetch(FetchDescriptor<Memory>())
         XCTAssertEqual(memories.map(\.text), ["Valid memory in same batch"])
+    }
+
+    /// Control test confirming `SyncDeviceRegistry` (`deviceID`) is active in
+    /// the test harness: a record stamped with `fmt = 2` sets `needsUpdate == true`,
+    /// proving that `needsUpdate == false` for `fmt = 1` above is non-vacuous.
+    @MainActor
+    func testFutureFormatTwoTriggersNeedsUpdateWhenDeviceRegistryActive() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let accounts = SyncAccountMap(currentAccountID: "_partner", partnerAccountID: "_owner")
+        let stateFolder = folder.appending(path: "shared-state-fmt2", directoryHint: .isDirectory)
+        let previewsFolder = folder.appending(path: "previews-fmt2", directoryHint: .isDirectory)
+        let previews = SharedPreviewFiles(folder: previewsFolder)
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: container,
+            scope: .sharedDatabase,
+            zones: [
+                CloudSyncEngine.ZoneRegistration(
+                    space: .shared,
+                    zoneID: sharedZoneID,
+                    stateFolder: stateFolder,
+                    phonePushOnly: false
+                )
+            ],
+            accounts: accounts,
+            previews: previews,
+            deviceID: "synthetic-102-device"
+        )
+
+        let assetFile = folder.appending(path: "fmt2-preview.jpg")
+        try Data("synthetic fmt2 preview".utf8).write(to: assetFile)
+        let futureRecord = CKRecord(
+            recordType: "FutureUnknownDailyCard",
+            recordID: CKRecord.ID(recordName: "FutureUnknownDailyCard-fmt2", zoneID: sharedZoneID)
+        )
+        futureRecord["mid"] = "fmt2" as NSString
+        futureRecord["fmt"] = NSNumber(value: Int64(2))
+        futureRecord["preview"] = CKAsset(fileURL: assetFile)
+
+        await engine.testApplyFetched(modifications: [futureRecord], deletions: [])
+
+        let status = await engine.status(for: .shared)
+        XCTAssertTrue(status.needsUpdate, "with active SyncDeviceRegistry, fmt=2 record must trigger needsUpdate")
+        let previewFiles = (try? FileManager.default.contentsOfDirectory(atPath: previewsFolder.path)) ?? []
+        XCTAssertTrue(previewFiles.isEmpty)
+    }
+
+    /// Verifies `.circle` zone registration extracts and validates the bare
+    /// `circleID` via `CircleZoneDiscovery.circleID(fromZoneName:)` and throws
+    /// on non-circle or malformed zone names.
+    @MainActor
+    func testCircleZoneRegistrationRejectsInvalidCircleZoneNames() throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let accounts = SyncAccountMap(currentAccountID: "_owner", partnerAccountID: nil)
+        let previews = SharedPreviewFiles(folder: folder.appending(path: "previews-invalid-zone", directoryHint: .isDirectory))
+
+        for badName in [SyncStateStore.defaultZoneName, "moments-circle-", "moments-circle-bad id"] {
+            for phonePushOnly in [true, false] {
+                let badZoneID = CKRecordZone.ID(zoneName: badName, ownerName: CKCurrentUserDefaultName)
+                let stateFolder = folder.appending(path: "state-\(UUID().uuidString)", directoryHint: .isDirectory)
+                XCTAssertThrowsError(
+                    try CloudSyncEngine.makeForTesting(
+                        container: container,
+                        scope: .privateDatabase,
+                        zones: [
+                            CloudSyncEngine.ZoneRegistration(
+                                space: .circle,
+                                zoneID: badZoneID,
+                                stateFolder: stateFolder,
+                                phonePushOnly: phonePushOnly
+                            )
+                        ],
+                        accounts: accounts,
+                        previews: previews
+                    ),
+                    "expected invalidCircleZoneName for \(badName) (phonePushOnly=\(phonePushOnly))"
+                ) { error in
+                    XCTAssertEqual(error as? CloudSyncEngineError, .invalidCircleZoneName(badName))
+                }
+            }
+        }
     }
 
     func testCircleSpaceCloudKitCodingRoundTripsUnencryptedAndBlocksLibraryAndPeopleTypes() throws {

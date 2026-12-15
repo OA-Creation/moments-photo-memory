@@ -161,12 +161,22 @@ public enum DailyRecipientPolicy {
 /// Pure client-side 5-second true-undo state machine for daily photo sends
 /// (2026-12-15 owner decision).
 ///
-/// While in `.countdown`, zero network bytes are sent and zero pushes fire.
-/// Pressing Undo before `deadline` cancels cleanly and restores the original
-/// draft verbatim. Once `deadline` passes (or `commitImmediately` fires when a
-/// background task must flush before suspension), the state transitions to
-/// `.committing` and emits `.dispatchUpload`; undo is refused from that point
-/// onward.
+/// Key invariants:
+/// - While in `.countdown`, zero network bytes are sent and zero pushes fire.
+/// - Countdown timing uses monotonic seconds (`monotonicNow`), making the
+///   5-second window immune to NTP or manual wall-clock changes; if a caller
+///   ever passes a rolled-back monotonic timestamp (`monotonicNow < enqueuedMonotonic`),
+///   the countdown closes safely by committing rather than stalling forever.
+/// - Enqueuing a second draft while a previous draft is still in countdown
+///   immediately flushes the previous draft (`.dispatchUpload(prev)`) and
+///   starts the countdown for the new draft, so rapid consecutive sends never
+///   silently drop a photo.
+/// - Every post-enqueue action carries `draftID` and multiple in-flight
+///   committing drafts are tracked independently, so an async callback for an
+///   earlier draft can never corrupt a newer draft's state.
+/// - Pressing Undo at or after the deadline returns both
+///   `.dispatchUpload(draft)` and `.alreadyCommittingCannotUndo(draftID:)` so
+///   the upload always starts and the UI always gets explicit feedback.
 public struct DailyUndoSendStateMachine: Equatable, Sendable {
     public static let undoWindowSeconds: TimeInterval = 5.0
 
@@ -176,7 +186,8 @@ public struct DailyUndoSendStateMachine: Equatable, Sendable {
         public let remarkText: String
         public let placeName: String?
         public let queuedAt: Date
-        public let deadline: Date
+        public let enqueuedMonotonic: TimeInterval
+        public let deadlineMonotonic: TimeInterval
 
         public init(
             id: String,
@@ -184,6 +195,7 @@ public struct DailyUndoSendStateMachine: Equatable, Sendable {
             remarkText: String,
             placeName: String? = nil,
             queuedAt: Date,
+            enqueuedMonotonic: TimeInterval,
             windowSeconds: TimeInterval = DailyUndoSendStateMachine.undoWindowSeconds
         ) {
             self.id = id
@@ -191,8 +203,15 @@ public struct DailyUndoSendStateMachine: Equatable, Sendable {
             self.remarkText = remarkText
             self.placeName = placeName
             self.queuedAt = queuedAt
-            self.deadline = queuedAt.addingTimeInterval(max(0, windowSeconds))
+            self.enqueuedMonotonic = enqueuedMonotonic
+            self.deadlineMonotonic = enqueuedMonotonic + max(0, windowSeconds)
         }
+    }
+
+    public enum Outcome: Equatable, Sendable {
+        case cancelled(PendingDraft)
+        case committed(PendingDraft)
+        case failed(PendingDraft, reason: String)
     }
 
     public enum Phase: Equatable, Sendable {
@@ -205,104 +224,184 @@ public struct DailyUndoSendStateMachine: Equatable, Sendable {
     }
 
     public enum Event: Equatable, Sendable {
-        case enqueue(id: String, recipients: [DailyRecipient], remarkText: String, placeName: String?, at: Date)
-        case tick(now: Date)
-        case undo(at: Date)
-        case commitImmediately(at: Date)
-        case markCommitted
-        case markFailed(reason: String)
+        case enqueue(
+            id: String,
+            recipients: [DailyRecipient],
+            remarkText: String,
+            placeName: String?,
+            at: Date,
+            monotonicNow: TimeInterval
+        )
+        case tick(monotonicNow: TimeInterval)
+        case undo(draftID: String, monotonicNow: TimeInterval)
+        case commitImmediately(draftID: String)
+        case markCommitted(draftID: String)
+        case markFailed(draftID: String, reason: String)
         case reset
     }
 
     public enum SideEffect: Equatable, Sendable {
-        case none
         case startCountdown(draft: PendingDraft, duration: TimeInterval)
         case restoreDraft(PendingDraft)
         case dispatchUpload(PendingDraft)
-        case alreadyCommittingCannotUndo
+        case alreadyCommittingCannotUndo(draftID: String)
+        case rejectedInvalidRecipients(draftID: String)
     }
 
     public let windowSeconds: TimeInterval
-    public private(set) var phase: Phase = .idle
+    /// The single draft currently in its 5-second local undo window, if any.
+    public private(set) var activeCountdown: PendingDraft?
+    /// Drafts that have passed the undo gate and are uploading asynchronously,
+    /// keyed by `draft.id`.
+    public private(set) var committingDrafts: [String: PendingDraft] = [:]
+    /// Draft IDs that already completed committing in this session so late
+    /// `.undo(draftID:)` taps still receive `.alreadyCommittingCannotUndo`.
+    public private(set) var committedDraftIDs: Set<String> = []
+    /// Most recent terminal outcome (`cancelled`, `committed`, or `failed`).
+    public private(set) var lastOutcome: Outcome?
+
+    /// Summary phase prioritizing the active countdown, then the earliest
+    /// committing draft, then the last terminal outcome.
+    public var phase: Phase {
+        if let activeCountdown {
+            return .countdown(activeCountdown)
+        }
+        if let earliestCommitting = committingDrafts.values.min(by: { lhs, rhs in
+            if lhs.enqueuedMonotonic != rhs.enqueuedMonotonic {
+                return lhs.enqueuedMonotonic < rhs.enqueuedMonotonic
+            }
+            return lhs.id < rhs.id
+        }) {
+            return .committing(earliestCommitting)
+        }
+        switch lastOutcome {
+        case .cancelled(let draft): return .cancelled(draft)
+        case .committed(let draft): return .committed(draft)
+        case .failed(let draft, let reason): return .failed(draft, reason: reason)
+        case nil: return .idle
+        }
+    }
 
     public init(windowSeconds: TimeInterval = DailyUndoSendStateMachine.undoWindowSeconds) {
         self.windowSeconds = max(0, windowSeconds)
     }
 
-    /// Remaining undo time in seconds, clamped to `[0, windowSeconds]`.
-    public func remainingSeconds(at now: Date) -> TimeInterval {
-        guard case .countdown(let draft) = phase else { return 0 }
-        let remaining = draft.deadline.timeIntervalSince(now)
+    /// Remaining undo time in seconds for `activeCountdown`, clamped to
+    /// `[0, windowSeconds]`. Returns `0` if `monotonicNow` jumps backward
+    /// before `enqueuedMonotonic`.
+    public func remainingSeconds(monotonicNow: TimeInterval) -> TimeInterval {
+        guard let draft = activeCountdown else { return 0 }
+        if monotonicNow < draft.enqueuedMonotonic { return 0 }
+        let remaining = draft.deadlineMonotonic - monotonicNow
         return min(windowSeconds, max(0, remaining))
     }
 
     /// Normalized countdown progress from `1.0` (just queued) down to `0.0`.
-    public func remainingProgress(at now: Date) -> Double {
+    public func remainingProgress(monotonicNow: TimeInterval) -> Double {
         guard windowSeconds > 0 else { return 0 }
-        return remainingSeconds(at: now) / windowSeconds
+        return remainingSeconds(monotonicNow: monotonicNow) / windowSeconds
     }
 
     @discardableResult
-    public mutating func handle(_ event: Event) -> SideEffect {
+    public mutating func handle(_ event: Event) -> [SideEffect] {
         switch event {
-        case .enqueue(let id, let recipients, let remarkText, let placeName, let at):
+        case .enqueue(let id, let recipients, let remarkText, let placeName, let at, let monotonicNow):
+            let trimmedID = id.trimmingCharacters(in: .whitespacesAndNewlines)
+            let sharedRecipients = Self.sharedUploadRecipients(from: recipients)
+            guard !trimmedID.isEmpty, !sharedRecipients.isEmpty else {
+                return [.rejectedInvalidRecipients(draftID: id)]
+            }
+
+            var effects: [SideEffect] = []
+            // Rapid consecutive send: flush the previous countdown draft
+            // immediately instead of dropping it.
+            if let previous = activeCountdown {
+                activeCountdown = nil
+                committingDrafts[previous.id] = previous
+                effects.append(.dispatchUpload(previous))
+            }
+
             let draft = PendingDraft(
-                id: id,
-                recipients: recipients,
+                id: trimmedID,
+                recipients: sharedRecipients,
                 remarkText: remarkText,
                 placeName: placeName,
                 queuedAt: at,
+                enqueuedMonotonic: monotonicNow,
                 windowSeconds: windowSeconds
             )
             if windowSeconds == 0 {
-                phase = .committing(draft)
-                return .dispatchUpload(draft)
+                committingDrafts[draft.id] = draft
+                effects.append(.dispatchUpload(draft))
+            } else {
+                activeCountdown = draft
+                effects.append(.startCountdown(draft: draft, duration: windowSeconds))
             }
-            phase = .countdown(draft)
-            return .startCountdown(draft: draft, duration: windowSeconds)
+            return effects
 
-        case .tick(let now):
-            guard case .countdown(let draft) = phase else { return .none }
-            // Deadline reached when `now` is not strictly before `draft.deadline`.
-            if !(now < draft.deadline) {
-                phase = .committing(draft)
-                return .dispatchUpload(draft)
+        case .tick(let monotonicNow):
+            guard let draft = activeCountdown else { return [] }
+            // Commit when deadline is reached OR if monotonic time unexpectedly
+            // jumped backward before `enqueuedMonotonic` (never stall forever).
+            if monotonicNow < draft.enqueuedMonotonic || !(monotonicNow < draft.deadlineMonotonic) {
+                activeCountdown = nil
+                committingDrafts[draft.id] = draft
+                return [.dispatchUpload(draft)]
             }
-            return .none
+            return []
 
-        case .undo(let at):
-            switch phase {
-            case .countdown(let draft):
-                if at < draft.deadline {
-                    phase = .cancelled(draft)
-                    return .restoreDraft(draft)
+        case .undo(let draftID, let monotonicNow):
+            if let draft = activeCountdown, draft.id == draftID {
+                if !(monotonicNow < draft.enqueuedMonotonic) && monotonicNow < draft.deadlineMonotonic {
+                    activeCountdown = nil
+                    lastOutcome = .cancelled(draft)
+                    return [.restoreDraft(draft)]
                 }
-                phase = .committing(draft)
-                return .dispatchUpload(draft)
-            case .committing, .committed:
-                return .alreadyCommittingCannotUndo
-            case .idle, .cancelled, .failed:
-                return .none
+                // At or past deadline (or backward clock jump): commit and
+                // explicitly inform the UI that undo can no longer succeed.
+                activeCountdown = nil
+                committingDrafts[draft.id] = draft
+                return [.dispatchUpload(draft), .alreadyCommittingCannotUndo(draftID: draft.id)]
             }
+            if committingDrafts[draftID] != nil || committedDraftIDs.contains(draftID) {
+                return [.alreadyCommittingCannotUndo(draftID: draftID)]
+            }
+            return []
 
-        case .commitImmediately:
-            guard case .countdown(let draft) = phase else { return .none }
-            phase = .committing(draft)
-            return .dispatchUpload(draft)
+        case .commitImmediately(let draftID):
+            guard let draft = activeCountdown, draft.id == draftID else { return [] }
+            activeCountdown = nil
+            committingDrafts[draft.id] = draft
+            return [.dispatchUpload(draft)]
 
-        case .markCommitted:
-            guard case .committing(let draft) = phase else { return .none }
-            phase = .committed(draft)
-            return .none
+        case .markCommitted(let draftID):
+            guard let draft = committingDrafts.removeValue(forKey: draftID) else { return [] }
+            committedDraftIDs.insert(draft.id)
+            lastOutcome = .committed(draft)
+            return []
 
-        case .markFailed(let reason):
-            guard case .committing(let draft) = phase else { return .none }
-            phase = .failed(draft, reason: reason)
-            return .none
+        case .markFailed(let draftID, let reason):
+            guard let draft = committingDrafts.removeValue(forKey: draftID) else { return [] }
+            lastOutcome = .failed(draft, reason: reason)
+            return []
 
         case .reset:
-            phase = .idle
-            return .none
+            activeCountdown = nil
+            committingDrafts.removeAll()
+            committedDraftIDs.removeAll()
+            lastOutcome = nil
+            return []
         }
+    }
+
+    private static func sharedUploadRecipients(from recipients: [DailyRecipient]) -> [DailyRecipient] {
+        var seen = Set<DailyRecipient>()
+        var result: [DailyRecipient] = []
+        for recipient in recipients where recipient != .onlyMe {
+            if seen.insert(recipient).inserted {
+                result.append(recipient)
+            }
+        }
+        return result
     }
 }

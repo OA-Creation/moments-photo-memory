@@ -51,11 +51,12 @@ public struct PhoneWriteRule {
         /// It must not hold the coordinator strongly: the coordinator holds
         /// the rule.
         case own(belongs: (SyncRecord) -> Bool)
-        /// A per-circle daily sharing zone (`moments-circle-<id>`). The phone
-        /// may explicitly create, edit and delete only its person's own daily
-        /// records (`CircleMeta`, `DailyMoment`, `DailyReply`, `DailyReaction`)
-        /// and never runs `reconcile` or touches library media/chapters.
-        case circle(id: String)
+        /// A per-circle daily sharing zone (`moments-circle-<id>`). `id` is
+        /// the bare circle identifier (without the `moments-circle-` prefix),
+        /// and `belongs` confirms that a local daily record belongs to this
+        /// circle so records from other circles or the couple stream can never
+        /// leak across zones.
+        case circle(id: String, belongs: (SyncRecord) -> Bool)
 
         /// The sync space this rule guards.
         public var syncSpace: SyncSpace {
@@ -69,10 +70,20 @@ public struct PhoneWriteRule {
 
     public let accounts: SyncAccountMap
     public let zone: Zone
+    /// Confirms that a daily record (`DailyMoment` / `DailyReply` /
+    /// `DailyReaction`) belongs to the couple `moments-shared` stream rather
+    /// than a friend circle. Fail-closed (`nil` rejects new daily records in
+    /// `.shared`) so friend-circle posts can never leak into `moments-shared`.
+    public let sharedDailyBelongs: ((SyncRecord) -> Bool)?
 
-    public init(accounts: SyncAccountMap, zone: Zone) {
+    public init(
+        accounts: SyncAccountMap,
+        zone: Zone,
+        sharedDailyBelongs: ((SyncRecord) -> Bool)? = nil
+    ) {
         self.accounts = accounts
         self.zone = zone
+        self.sharedDailyBelongs = sharedDailyBelongs
     }
 
     /// The order the phone considers records in: words on other words (a
@@ -122,15 +133,24 @@ public struct PhoneWriteRule {
         case .own(let belongs):
             return belongs(record)
         case .shared:
-            if record.type == .dailyMoment { return isPhoneDailyWrite(record) }
+            if record.type == .dailyMoment {
+                return isPhoneDailyWrite(record) && (sharedDailyBelongs?(record) ?? false)
+            }
+            if record.type == .dailyReply || record.type == .dailyReaction {
+                guard isPhoneDailyWrite(record) else { return false }
+                if let sharedDailyBelongs, !sharedDailyBelongs(record) { return false }
+                return restsOnSharedRecord(record, in: zoneCopy)
+            }
             return restsOnSharedRecord(record, in: zoneCopy)
-        case .circle:
+        case .circle(let circleID, let belongs):
             guard isPhoneDailyWrite(record) else { return false }
             switch record.type {
-            case .circleMeta, .dailyMoment:
-                return true
+            case .circleMeta:
+                return record.id == circleID && belongs(record)
+            case .dailyMoment:
+                return belongs(record)
             case .dailyReply, .dailyReaction:
-                return restsOnSharedRecord(record, in: zoneCopy)
+                return belongs(record) && restsOnSharedRecord(record, in: zoneCopy)
             default:
                 return false
             }
@@ -266,8 +286,16 @@ public final class PhoneSyncWriter {
     /// places stay as they were until the next fetch.
     private var pass: PassZoneView?
 
-    public init(coordinator: SyncCoordinator, zone: PhoneWriteRule.Zone) {
-        let rule = PhoneWriteRule(accounts: coordinator.accounts, zone: zone)
+    public init(
+        coordinator: SyncCoordinator,
+        zone: PhoneWriteRule.Zone,
+        sharedDailyBelongs: ((SyncRecord) -> Bool)? = nil
+    ) {
+        let rule = PhoneWriteRule(
+            accounts: coordinator.accounts,
+            zone: zone,
+            sharedDailyBelongs: sharedDailyBelongs
+        )
         self.rule = rule
         self.coordinator = coordinator
         coordinator.isPhoneMode = true

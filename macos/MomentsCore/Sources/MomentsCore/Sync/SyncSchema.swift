@@ -422,8 +422,11 @@ public enum SyncSchema {
             ownership: .authored(field: "ownerAccountID"), stampField: "updatedAt", editorField: "ownerAccountID"
         ),
         // Circle-only metadata (`moments-circle-<uuid>`): never enters `.shared`
-        // or `.own`. Member display names are self-reported so anonymous
-        // CloudKit user record IDs still render readable names.
+        // or `.own`. Written exclusively by the circle owner (`ownerAccountID`),
+        // protecting circle name, icon, and member removal authority; non-owner
+        // display names arrive on each member's `DailyMoment`/`DailyReply`
+        // (`authorDisplayName`) and are folded into `memberNamesJSON` by the
+        // owner's devices.
         .circleMeta: SyncTypeSpec(
             fields: [
                 SyncFieldSpec("name", .string),

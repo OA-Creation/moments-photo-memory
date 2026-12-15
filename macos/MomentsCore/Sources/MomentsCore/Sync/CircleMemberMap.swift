@@ -30,9 +30,16 @@ public struct CircleMember: Equatable, Hashable, Sendable, Codable {
 /// While ``SyncAccountMap`` models the two-person couple share (`me` /
 /// `partner`), a daily circle can hold multiple friends or family members.
 /// `CircleMemberMap` translates `local-me` to and from this device's CloudKit
-/// account ID, resolves self-reported display names from `CircleMeta`'s
-/// `memberNamesJSON` (since CloudKit's anonymous user record IDs often carry
-/// no name), and enforces per-author write ownership.
+/// account ID, resolves display names from the owner-maintained
+/// `CircleMeta.memberNamesJSON` (populated from observed member
+/// `DailyMoment`/`DailyReply.authorDisplayName` values, since CloudKit's
+/// anonymous user record IDs often carry no name), and enforces per-author
+/// write ownership.
+///
+/// `activeMemberIDs` (authoritative membership from `CKShare.participants` /
+/// explicit member list) is kept strictly separate from `memberNames` so
+/// historical display names can never resurrect a removed member into the
+/// active roster.
 public struct CircleMemberMap: Equatable, Sendable {
     public static let localAlias = SyncAccountMap.localAlias
 
@@ -70,7 +77,6 @@ public struct CircleMemberMap: Equatable, Sendable {
             return wire.isEmpty ? nil : wire
         })
         members.insert(resolvedOwner)
-        members.formUnion(normalizedNames.keys)
         self.activeMemberIDs = members
     }
 
@@ -165,7 +171,6 @@ public struct CircleMemberMap: Equatable, Sendable {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !wire.isEmpty, !trimmed.isEmpty else { return }
         memberNames[wire] = trimmed
-        activeMemberIDs.insert(wire)
     }
 
     public mutating func removeMember(_ accountID: String) {
@@ -220,42 +225,87 @@ public struct CircleMemberMap: Equatable, Sendable {
         return clean
     }
 
-    /// Merges two concurrent `memberNamesJSON` payloads so two members
-    /// reporting their own display names offline both survive. When both sides
-    /// give different names for the same account ID, the later stamp wins
-    /// (falling back to lexicographically smaller name on exact timestamp ties).
+    /// Three-way merge of `CircleMeta.memberNamesJSON` across the circle
+    /// owner's devices.
+    ///
+    /// - When `baseJSON` is provided, deletions relative to `base` propagate
+    ///   cleanly so a removed member never resurrects when another device had
+    ///   an older snapshot; disjoint additions on both sides both survive.
+    /// - When both sides modified the same account entry relative to `base`,
+    ///   the later stamp wins; exact timestamp ties are broken symmetrically
+    ///   (removal wins over rename; otherwise the lexicographically smaller
+    ///   display name wins) so every device converges identically.
+    /// - When `baseJSON` is `nil` (no common ancestor yet), disjoint additions
+    ///   are preserved and same-key conflicts follow the same stamp / tie rule.
     public static func mergeMemberNames(
+        baseJSON: String?,
         localJSON: String?,
         serverJSON: String?,
         localStamp: Date?,
         serverStamp: Date?
     ) -> String {
+        let hasBase = baseJSON != nil
+        let base = decodeMemberNames(baseJSON)
         let local = decodeMemberNames(localJSON)
         let server = decodeMemberNames(serverJSON)
-        let localIsNewer: Bool
-        switch (localStamp, serverStamp) {
-        case (.some(let l), .some(let s)):
-            let lTime = l.timeIntervalSinceReferenceDate
-            let sTime = s.timeIntervalSinceReferenceDate
-            localIsNewer = lTime > sTime
-        case (.some, nil):
-            localIsNewer = true
-        case (nil, .some), (nil, nil):
-            localIsNewer = false
-        }
-        let equalStamps: Bool = {
-            guard let l = localStamp, let s = serverStamp else { return localStamp == nil && serverStamp == nil }
-            return l.timeIntervalSinceReferenceDate == s.timeIntervalSinceReferenceDate
+
+        let stampOrder: Int = {
+            switch (localStamp, serverStamp) {
+            case (.some(let l), .some(let s)):
+                let lTime = l.timeIntervalSinceReferenceDate
+                let sTime = s.timeIntervalSinceReferenceDate
+                if lTime > sTime { return 1 }
+                if lTime < sTime { return -1 }
+                return 0
+            case (.some, nil):
+                return 1
+            case (nil, .some):
+                return -1
+            case (nil, nil):
+                return 0
+            }
         }()
 
-        var merged = server
-        for (account, localName) in local {
-            if let serverName = merged[account], serverName != localName {
-                if localIsNewer || (equalStamps && localName < serverName) {
-                    merged[account] = localName
+        let allKeys = Set(base.keys).union(local.keys).union(server.keys)
+        var merged: [String: String] = [:]
+        for account in allKeys {
+            let b = base[account]
+            let l = local[account]
+            let s = server[account]
+
+            if l == s {
+                if let value = l { merged[account] = value }
+                continue
+            }
+            if hasBase {
+                if l == b {
+                    if let value = s { merged[account] = value }
+                } else if s == b {
+                    if let value = l { merged[account] = value }
+                } else if stampOrder > 0 {
+                    if let value = l { merged[account] = value }
+                } else if stampOrder < 0 {
+                    if let value = s { merged[account] = value }
+                } else if let lv = l, let sv = s {
+                    merged[account] = min(lv, sv)
                 }
             } else {
-                merged[account] = localName
+                switch (l, s) {
+                case (.some(let lv), nil):
+                    merged[account] = lv
+                case (nil, .some(let sv)):
+                    merged[account] = sv
+                case (.some(let lv), .some(let sv)):
+                    if stampOrder > 0 {
+                        merged[account] = lv
+                    } else if stampOrder < 0 {
+                        merged[account] = sv
+                    } else {
+                        merged[account] = min(lv, sv)
+                    }
+                case (nil, nil):
+                    break
+                }
             }
         }
         return encodeMemberNames(merged)

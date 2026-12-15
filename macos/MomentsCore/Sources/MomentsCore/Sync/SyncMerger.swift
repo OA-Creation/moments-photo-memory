@@ -103,6 +103,17 @@ public enum SyncMerger {
                           name == "memberPersonIDs",
                           let unioned = unionReadActivityIDs(localValue, serverValue) {
                     value = unioned
+                } else if local.type == .circleMeta, name == "memberNamesJSON" {
+                    let baseJSON = base != nil ? (baseValue?.stringValue ?? "{}") : nil
+                    value = .string(
+                        CircleMemberMap.mergeMemberNames(
+                            baseJSON: baseJSON,
+                            localJSON: localValue?.stringValue,
+                            serverJSON: serverValue?.stringValue,
+                            localStamp: local.stamp,
+                            serverStamp: server.stamp
+                        )
+                    )
                 } else if base != nil && localValue == baseValue {
                     value = serverValue
                 } else if base != nil && serverValue == baseValue {

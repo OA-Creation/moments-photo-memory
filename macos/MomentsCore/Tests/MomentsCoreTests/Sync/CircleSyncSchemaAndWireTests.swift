@@ -172,7 +172,7 @@ final class CircleSyncSchemaAndWireTests: XCTestCase {
         }
     }
 
-    // MARK: - PhoneWriteRule `.circle(id:)` & `isPhoneDailyWrite`
+    // MARK: - PhoneWriteRule `.circle(id:belongs:)` & cross-zone isolation
 
     func testPhoneWriteRuleCircleAllowsOwnDailyWritesAndBlocksLibraryAndOthers() throws {
         let folder = SyncFixtures.temporaryFolder()
@@ -186,10 +186,8 @@ final class CircleSyncSchemaAndWireTests: XCTestCase {
             space: .circle,
             local: local
         )
-        let writer = PhoneSyncWriter(coordinator: coordinator, zone: .circle(id: "circle-1"))
-        let rule = writer.rule
 
-        let ownMeta = sampleCircleMeta(id: "meta-1", owner: me)
+        let ownMeta = sampleCircleMeta(id: "circle-1", owner: me)
         let ownMoment = sampleDailyMoment(id: "dm-1", author: me)
         let ownReply = sampleDailyReply(id: "dr-1", momentID: "dm-1", author: me)
         let orphanReply = sampleDailyReply(id: "dr-orphan", momentID: "dm-missing", author: me)
@@ -198,6 +196,15 @@ final class CircleSyncSchemaAndWireTests: XCTestCase {
         let partnerReply = sampleDailyReply(id: "dr-partner", momentID: "dm-1", author: SyncFixtures.partnerAccount)
         let libraryPhoto = SyncFixtures.media("m1", trip: "t1")
         let libraryMemory = SyncFixtures.memory("mem1", media: "m1", text: "library")
+
+        let circle1Keys: Set<SyncRecordKey> = [
+            ownMeta.key, ownMoment.key, ownReply.key, orphanReply.key, ownReaction.key, partnerMoment.key, partnerReply.key
+        ]
+        let writer = PhoneSyncWriter(
+            coordinator: coordinator,
+            zone: .circle(id: "circle-1", belongs: { circle1Keys.contains($0.key) })
+        )
+        let rule = writer.rule
 
         XCTAssertTrue(rule.isPhoneDailyWrite(ownMeta))
         XCTAssertTrue(rule.isPhoneDailyWrite(ownMoment))
@@ -252,11 +259,21 @@ final class CircleSyncSchemaAndWireTests: XCTestCase {
             space: .shared,
             local: local
         )
-        let rule = PhoneWriteRule(accounts: accounts, zone: .shared)
 
         let ownMoment = sampleDailyMoment(id: "dm-couple-1", author: me)
-        let ownMeta = sampleCircleMeta(id: "meta-1", owner: me)
+        let ownMeta = sampleCircleMeta(id: "circle-1", owner: me)
         let ownReply = sampleDailyReply(id: "dr-couple-1", momentID: "dm-couple-1", author: me)
+        let coupleKeys: Set<SyncRecordKey> = [ownMoment.key, ownReply.key]
+
+        // Fail-closed by default when `sharedDailyBelongs` is omitted.
+        let failClosedRule = PhoneWriteRule(accounts: accounts, zone: .shared)
+        XCTAssertFalse(failClosedRule.maySend(ownMoment, in: coordinator), ".shared must fail closed for DailyMoment without membership predicate")
+
+        let rule = PhoneWriteRule(
+            accounts: accounts,
+            zone: .shared,
+            sharedDailyBelongs: { coupleKeys.contains($0.key) }
+        )
 
         XCTAssertTrue(rule.maySend(ownMoment, in: coordinator), "phone may send new couple DailyMoment directly into .shared")
         XCTAssertFalse(rule.maySend(ownMeta, in: coordinator), "CircleMeta must never enter .shared")
@@ -264,6 +281,179 @@ final class CircleSyncSchemaAndWireTests: XCTestCase {
 
         state.setBase(ownMoment, recordName: SyncRecordName.make(type: .dailyMoment, id: ownMoment.id), systemFields: nil)
         XCTAssertTrue(rule.maySend(ownReply, in: coordinator))
+    }
+
+    func testPhoneWriteRuleCrossZoneIsolationPreventsCoupleAndCircleLeakage() throws {
+        let folder = SyncFixtures.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let circleAMeta = sampleCircleMeta(id: "circle-A", owner: me)
+        let circleAMoment = sampleDailyMoment(id: "dm-A", author: me)
+        let circleAReply = sampleDailyReply(id: "dr-A", momentID: "dm-A", author: me)
+        let circleAReaction = sampleDailyReaction(momentID: "dm-A", account: me)
+
+        let circleBMeta = sampleCircleMeta(id: "circle-B", owner: me)
+        let circleBMoment = sampleDailyMoment(id: "dm-B", author: me)
+
+        let coupleMoment = sampleDailyMoment(id: "dm-couple", author: me)
+        let coupleReply = sampleDailyReply(id: "dr-couple", momentID: "dm-couple", author: me)
+        let coupleReaction = sampleDailyReaction(momentID: "dm-couple", account: me)
+
+        let circleAKeys: Set<SyncRecordKey> = [circleAMeta.key, circleAMoment.key, circleAReply.key, circleAReaction.key]
+        let circleBKeys: Set<SyncRecordKey> = [circleBMeta.key, circleBMoment.key]
+        let coupleKeys: Set<SyncRecordKey> = [coupleMoment.key, coupleReply.key, coupleReaction.key]
+
+        let sharedState = try SyncStateStore(folder: folder.appendingPathComponent("shared"))
+        let sharedCoord = SyncCoordinator(accounts: accounts, state: sharedState, database: .privateDatabase, space: .shared, local: InMemorySyncLocalStore())
+        sharedState.setBase(coupleMoment, recordName: SyncRecordName.make(type: .dailyMoment, id: coupleMoment.id), systemFields: nil)
+        let sharedRule = PhoneWriteRule(accounts: accounts, zone: .shared, sharedDailyBelongs: { coupleKeys.contains($0.key) })
+
+        let circleAState = try SyncStateStore(folder: folder.appendingPathComponent("circle-A"))
+        let circleACoord = SyncCoordinator(accounts: accounts, state: circleAState, database: .privateDatabase, space: .circle, local: InMemorySyncLocalStore())
+        circleAState.setBase(circleAMoment, recordName: SyncRecordName.make(type: .dailyMoment, id: circleAMoment.id), systemFields: nil)
+        let circleARule = PhoneWriteRule(accounts: accounts, zone: .circle(id: "circle-A", belongs: { circleAKeys.contains($0.key) }))
+
+        let circleBState = try SyncStateStore(folder: folder.appendingPathComponent("circle-B"))
+        let circleBCoord = SyncCoordinator(accounts: accounts, state: circleBState, database: .privateDatabase, space: .circle, local: InMemorySyncLocalStore())
+        circleBState.setBase(circleBMoment, recordName: SyncRecordName.make(type: .dailyMoment, id: circleBMoment.id), systemFields: nil)
+        let circleBRule = PhoneWriteRule(accounts: accounts, zone: .circle(id: "circle-B", belongs: { circleBKeys.contains($0.key) }))
+
+        // 1. Circle-A records must never leak into Circle-B or .shared.
+        for record in [circleAMeta, circleAMoment, circleAReply, circleAReaction] {
+            XCTAssertFalse(circleBRule.maySend(record, in: circleBCoord), "\(record.key) from circle-A must be blocked in circle-B")
+            XCTAssertFalse(sharedRule.maySend(record, in: sharedCoord), "\(record.key) from circle-A must be blocked in .shared")
+        }
+
+        // 2. Couple records must never leak into Circle-A or Circle-B.
+        for record in [coupleMoment, coupleReply, coupleReaction] {
+            XCTAssertFalse(circleARule.maySend(record, in: circleACoord), "couple \(record.key) must be blocked in circle-A")
+            XCTAssertFalse(circleBRule.maySend(record, in: circleBCoord), "couple \(record.key) must be blocked in circle-B")
+        }
+
+        // 3. Hard circleID guard on CircleMeta: mismatched ID is rejected even if `belongs` returns true.
+        let permissiveCircleARule = PhoneWriteRule(accounts: accounts, zone: .circle(id: "circle-A", belongs: { _ in true }))
+        XCTAssertTrue(permissiveCircleARule.maySend(circleAMeta, in: circleACoord))
+        XCTAssertFalse(permissiveCircleARule.maySend(circleBMeta, in: circleACoord), "CircleMeta with mismatched ID must always be rejected")
+    }
+
+    // MARK: - SharingScopeResolver & SyncCoordinator Mac `.selectedTrips` daily safety
+
+    func testSharingScopeSelectedTripsIncludesCoupleDailyAndExcludesFriendCircles() {
+        let trip = SyncFixtures.trip("t1")
+        let coupleMoment = sampleDailyMoment(id: "dm-couple", author: me)
+        let coupleReply = sampleDailyReply(id: "dr-couple", momentID: "dm-couple", author: SyncFixtures.partnerAccount)
+        let coupleReaction = sampleDailyReaction(momentID: "dm-couple", account: me)
+        let friendMoment = sampleDailyMoment(id: "dm-friend", author: me)
+        let friendReply = sampleDailyReply(id: "dr-friend", momentID: "dm-friend", author: me)
+        let friendReaction = sampleDailyReaction(momentID: "dm-friend", account: me)
+        let circleMeta = sampleCircleMeta(id: "circle-A", owner: me)
+        let allRecords = [trip, coupleMoment, coupleReply, coupleReaction, friendMoment, friendReply, friendReaction, circleMeta]
+
+        // Default (no sharedDailyMomentIDs) fails closed so friend circles are never swept into .shared.
+        let defaultIncluded = SharingScopeResolver.includedKeys(scope: .selectedTrips(["t1"]), records: allRecords)
+        XCTAssertEqual(defaultIncluded, [trip.key])
+
+        // With explicit couple allowlist, couple daily 3 types are included while friend-circle records stay excluded.
+        let included = SharingScopeResolver.includedKeys(
+            scope: .selectedTrips(["t1"]),
+            records: allRecords,
+            sharedDailyMomentIDs: ["dm-couple"]
+        )
+        XCTAssertTrue(included.contains(trip.key))
+        XCTAssertTrue(included.contains(coupleMoment.key))
+        XCTAssertTrue(included.contains(coupleReply.key))
+        XCTAssertTrue(included.contains(coupleReaction.key))
+        XCTAssertFalse(included.contains(friendMoment.key))
+        XCTAssertFalse(included.contains(friendReply.key))
+        XCTAssertFalse(included.contains(friendReaction.key))
+        XCTAssertFalse(included.contains(circleMeta.key))
+
+        // `.wholeLibrary` also respects `sharedDailyMomentIDs` so friend-circle daily records never leak.
+        let wholeIncluded = SharingScopeResolver.includedKeys(
+            scope: .wholeLibrary,
+            records: allRecords,
+            sharedDailyMomentIDs: ["dm-couple"]
+        )
+        XCTAssertTrue(wholeIncluded.contains(coupleMoment.key))
+        XCTAssertFalse(wholeIncluded.contains(friendMoment.key))
+    }
+
+    func testMacSelectedTripsUpdateSharedKeysPreservesCoupleDailyAndJoinSharedSetQueuesNewDaily() throws {
+        let folder = SyncFixtures.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let trip = SyncFixtures.trip("t1")
+        let ownerMoment = sampleDailyMoment(id: "dm-couple-owner", author: me)
+        let ownerReply = sampleDailyReply(id: "dr-couple-owner", momentID: "dm-couple-owner", author: me)
+        let ownerReaction = sampleDailyReaction(momentID: "dm-couple-owner", account: me)
+        let partnerMoment = sampleDailyMoment(id: "dm-couple-partner", author: SyncFixtures.partnerAccount)
+        let partnerReply = sampleDailyReply(id: "dr-couple-partner", momentID: "dm-couple-partner", author: SyncFixtures.partnerAccount)
+
+        let baseRecords = [trip, ownerMoment, ownerReply, ownerReaction, partnerMoment, partnerReply]
+        let coupleIDs: Set<String> = ["dm-couple-owner", "dm-couple-partner"]
+
+        // 1. Owner Mac (`.privateDatabase`): updateSharedKeys(.selectedTrips) must never enqueue deletes for couple daily records.
+        let ownerState = try SyncStateStore(folder: folder.appendingPathComponent("owner"))
+        let ownerLocal = InMemorySyncLocalStore(baseRecords)
+        let ownerCoord = SyncCoordinator(accounts: accounts, state: ownerState, database: .privateDatabase, space: .shared, local: ownerLocal)
+        for rec in baseRecords {
+            ownerState.setBase(rec, recordName: SyncRecordName.make(type: rec.type, id: rec.id), systemFields: nil)
+        }
+        let ownerScopeKeys = SharingScopeResolver.includedKeys(
+            scope: .selectedTrips(["t1"]),
+            records: baseRecords,
+            sharedDailyMomentIDs: coupleIDs
+        )
+        ownerCoord.updateSharedKeys(ownerScopeKeys)
+        for rec in [ownerMoment, ownerReply, ownerReaction, partnerMoment, partnerReply] {
+            XCTAssertNotEqual(ownerCoord.pending.pending(rec.key)?.operation, .delete, "owner Mac must not delete \(rec.key)")
+        }
+
+        // 2. Partner Mac (`.sharedDatabase`, zoneIsComplete = true): updateSharedKeys(.selectedTrips) must never delete partner's own daily records.
+        let partnerAccounts = SyncAccountMap(currentAccountID: SyncFixtures.partnerAccount, partnerAccountID: SyncFixtures.ownerAccount)
+        let partnerOwnMoment = sampleDailyMoment(id: "dm-couple-partner", author: me)
+        let partnerOwnReply = sampleDailyReply(id: "dr-couple-partner", momentID: "dm-couple-partner", author: me)
+        let partnerOwnReaction = sampleDailyReaction(momentID: "dm-couple-partner", account: me)
+        let partnerRecords = [trip, partnerOwnMoment, partnerOwnReply, partnerOwnReaction]
+
+        let partnerState = try SyncStateStore(folder: folder.appendingPathComponent("partner"))
+        let partnerLocal = InMemorySyncLocalStore(partnerRecords)
+        let partnerCoord = SyncCoordinator(accounts: partnerAccounts, state: partnerState, database: .sharedDatabase, space: .shared, local: partnerLocal)
+        partnerCoord.zoneIsComplete = true
+        for rec in partnerRecords {
+            partnerState.setBase(rec, recordName: SyncRecordName.make(type: rec.type, id: rec.id), systemFields: nil)
+        }
+        let partnerScopeKeys = SharingScopeResolver.includedKeys(
+            scope: .selectedTrips(["t1"]),
+            records: partnerRecords,
+            sharedDailyMomentIDs: coupleIDs
+        )
+        partnerCoord.updateSharedKeys(partnerScopeKeys)
+        for rec in [partnerOwnMoment, partnerOwnReply, partnerOwnReaction] {
+            XCTAssertNotEqual(partnerCoord.pending.pending(rec.key)?.operation, .delete, "partner Mac must not delete \(rec.key)")
+        }
+
+        // 3. `joinSharedSet` on Mac: fail-closed when `dailyBelongsToZone` is nil; queues couple DailyMoment (and its reply) when predicate accepts; blocks friend-circle DailyMoment.
+        let newCoupleMoment = sampleDailyMoment(id: "dm-mac-couple-new", author: me)
+        let newCoupleReply = sampleDailyReply(id: "dr-mac-couple-new", momentID: "dm-mac-couple-new", author: me)
+        let newFriendMoment = sampleDailyMoment(id: "dm-mac-friend-new", author: me)
+        ownerLocal.write(newCoupleMoment)
+        ownerLocal.write(newCoupleReply)
+        ownerLocal.write(newFriendMoment)
+
+        // With nil predicate, standalone DailyMoment does not slip into sharedKeys.
+        ownerCoord.localRecordChanged(newFriendMoment.key)
+        XCTAssertNil(ownerCoord.pending.pending(newFriendMoment.key))
+
+        // With membership predicate installed, couple DailyMoment and its reply join sharedKeys and enqueue saves; friend-circle stays blocked.
+        ownerCoord.dailyBelongsToZone = { $0.id == "dm-mac-couple-new" }
+        ownerCoord.localRecordChanged(newCoupleMoment.key)
+        ownerCoord.localRecordChanged(newCoupleReply.key)
+        ownerCoord.localRecordChanged(newFriendMoment.key)
+
+        XCTAssertEqual(ownerCoord.pending.pending(newCoupleMoment.key)?.operation, .save)
+        XCTAssertEqual(ownerCoord.pending.pending(newCoupleReply.key)?.operation, .save)
+        XCTAssertNil(ownerCoord.pending.pending(newFriendMoment.key))
     }
 
     // MARK: - Helpers

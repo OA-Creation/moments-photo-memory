@@ -10,6 +10,7 @@ enum CloudSyncEngineError: Error, Equatable, Sendable {
     case duplicateZoneOrSpace
     case missingRecordNameKey(SyncSpace)
     case previewZoneNotAllowedInSyncEngine
+    case invalidCircleZoneName(String)
 }
 
 /// Runs a single `CKSyncEngine` for one `CKDatabase`, scheduling one or more
@@ -66,6 +67,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         let phonePushOnly: Bool
         let isPartner: Bool
         let ownZoneBelongs: (@Sendable (SyncRecord) -> Bool)?
+        let dailyBelongs: (@Sendable (SyncRecord) -> Bool)?
         let othersTripsProvider: (@Sendable () -> Set<String>)?
         let recordNameKey: Data?
 
@@ -76,6 +78,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             phonePushOnly: Bool = false,
             isPartner: Bool = false,
             ownZoneBelongs: (@Sendable (SyncRecord) -> Bool)? = nil,
+            dailyBelongs: (@Sendable (SyncRecord) -> Bool)? = nil,
             othersTripsProvider: (@Sendable () -> Set<String>)? = nil,
             recordNameKey: Data? = nil
         ) {
@@ -85,6 +88,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             self.phonePushOnly = phonePushOnly
             self.isPartner = isPartner
             self.ownZoneBelongs = ownZoneBelongs
+            self.dailyBelongs = dailyBelongs
             self.othersTripsProvider = othersTripsProvider
             self.recordNameKey = recordNameKey
         }
@@ -181,6 +185,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 local: store,
                 recordNameBuilder: recordNameBuilder
             )
+            coordinator.dailyBelongsToZone = registration.dailyBelongs
             let formats: SyncDeviceRegistry? = deviceID.map { id in
                 SyncDeviceRegistry(file: state.deviceListFile, deviceID: id, appVersion: appVersion)
             }
@@ -191,7 +196,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             if registration.phonePushOnly {
                 switch registration.space {
                 case .shared:
-                    phoneWriter = PhoneSyncWriter(coordinator: coordinator, zone: .shared)
+                    phoneWriter = PhoneSyncWriter(
+                        coordinator: coordinator,
+                        zone: .shared,
+                        sharedDailyBelongs: registration.dailyBelongs
+                    )
                 case .own:
                     let belongs: (SyncRecord) -> Bool
                     if let custom = registration.ownZoneBelongs {
@@ -206,9 +215,20 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 case .ownPreviews:
                     throw CloudSyncEngineError.previewZoneNotAllowedInSyncEngine
                 case .circle:
-                    phoneWriter = PhoneSyncWriter(coordinator: coordinator, zone: .circle(id: registration.zoneID.zoneName))
+                    guard let circleID = CircleZoneDiscovery.circleID(fromZoneName: registration.zoneID.zoneName) else {
+                        throw CloudSyncEngineError.invalidCircleZoneName(registration.zoneID.zoneName)
+                    }
+                    let belongs: (SyncRecord) -> Bool = registration.dailyBelongs ?? { _ in false }
+                    phoneWriter = PhoneSyncWriter(
+                        coordinator: coordinator,
+                        zone: .circle(id: circleID, belongs: belongs)
+                    )
                 }
             } else {
+                if registration.space == .circle,
+                   CircleZoneDiscovery.circleID(fromZoneName: registration.zoneID.zoneName) == nil {
+                    throw CloudSyncEngineError.invalidCircleZoneName(registration.zoneID.zoneName)
+                }
                 phoneWriter = nil
             }
 

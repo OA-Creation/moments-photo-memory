@@ -25,7 +25,13 @@ public enum CircleZoneDiscovery {
         public let circleID: String
         public let zoneName: String
         public let role: SyncStateStore.Role
+        /// CloudKit `CKRecordZone.ID.ownerName`: always
+        /// ``ShareRoleDiscovery/defaultZoneOwnerName`` (`"__defaultOwner__"`)
+        /// for private-database zones owned by this user, and the remote
+        /// owner's zone owner name for shared-database zones.
         public let zoneOwnerName: String
+        /// The circle creator's CloudKit account ID (when known).
+        public let ownerAccountID: String?
         public let hasShare: Bool
         /// Sorted, deduplicated non-self accepted member account IDs observed
         /// on the zone share (when available from CloudKit).
@@ -37,6 +43,7 @@ public enum CircleZoneDiscovery {
             zoneName: String,
             role: SyncStateStore.Role,
             zoneOwnerName: String,
+            ownerAccountID: String? = nil,
             hasShare: Bool,
             acceptedMemberAccountIDs: [String] = [],
             shareCreatedAt: Date? = nil
@@ -45,6 +52,7 @@ public enum CircleZoneDiscovery {
             self.zoneName = zoneName
             self.role = role
             self.zoneOwnerName = zoneOwnerName
+            self.ownerAccountID = ownerAccountID
             self.hasShare = hasShare
             self.acceptedMemberAccountIDs = acceptedMemberAccountIDs
             self.shareCreatedAt = shareCreatedAt
@@ -109,7 +117,8 @@ public enum CircleZoneDiscovery {
                     circleID: id,
                     zoneName: zone.zoneName,
                     role: .owner,
-                    zoneOwnerName: current ?? ShareRoleDiscovery.defaultZoneOwnerName,
+                    zoneOwnerName: ShareRoleDiscovery.defaultZoneOwnerName,
+                    ownerAccountID: current,
                     hasShare: zone.hasShare,
                     acceptedMemberAccountIDs: accepted,
                     shareCreatedAt: zone.shareCreatedAt
@@ -127,6 +136,7 @@ public enum CircleZoneDiscovery {
                     zoneName: zone.zoneName,
                     role: .participant,
                     zoneOwnerName: ownerName,
+                    ownerAccountID: ownerAccount,
                     hasShare: true,
                     acceptedMemberAccountIDs: [ownerAccount],
                     shareCreatedAt: zone.shareCreatedAt

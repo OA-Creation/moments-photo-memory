@@ -108,11 +108,13 @@ final class DailyCirclePolicyAndDiscoveryTests: XCTestCase {
         XCTAssertEqual(activeCircles[0].circleID, "a-family")
         XCTAssertEqual(activeCircles[0].role, .participant)
         XCTAssertEqual(activeCircles[0].zoneOwnerName, "acct-mom")
+        XCTAssertEqual(activeCircles[0].ownerAccountID, "acct-mom")
         XCTAssertEqual(activeCircles[0].acceptedMemberAccountIDs, ["acct-mom"])
 
         XCTAssertEqual(activeCircles[1].circleID, "b-coffee")
         XCTAssertEqual(activeCircles[1].role, .owner)
-        XCTAssertEqual(activeCircles[1].zoneOwnerName, "acct-me")
+        XCTAssertEqual(activeCircles[1].zoneOwnerName, ShareRoleDiscovery.defaultZoneOwnerName)
+        XCTAssertEqual(activeCircles[1].ownerAccountID, "acct-me")
         XCTAssertEqual(activeCircles[1].acceptedMemberAccountIDs, ["acct-friend-1", "acct-friend-2"])
 
         // Opt-in surfaces unshared locally created circles as well.
@@ -164,12 +166,22 @@ final class DailyCirclePolicyAndDiscoveryTests: XCTestCase {
         var ownerMap = CircleMemberMap(
             currentAccountID: "_owner",
             ownerAccountID: "_owner",
-            memberNames: ["_owner": "Alice", "_friend": "Charlie"]
+            memberNames: ["_owner": "Alice", "_friend": "Charlie"],
+            activeMemberIDs: ["_owner", "_friend"]
         )
         XCTAssertTrue(ownerMap.canRemoveMember("_friend"))
         XCTAssertFalse(ownerMap.canRemoveMember("_owner"))
         ownerMap.removeMember("_friend")
         XCTAssertEqual(ownerMap.role(of: "_friend"), .unknown)
+
+        // CircleMeta is owner-only: non-owner cannot edit CircleMeta.
+        let circleMeta = SyncRecord(type: .circleMeta, id: "circle-1", fields: [
+            "name": .string("Coffee"),
+            "ownerAccountID": .string("_owner"),
+            "updatedAt": .date(t0)
+        ])
+        XCTAssertFalse(map.canEdit(circleMeta))
+        XCTAssertTrue(ownerMap.canEdit(circleMeta))
 
         // Author-only editing: me can edit my own DailyMoment, never another member's.
         let myMoment = SyncRecord(type: .dailyMoment, id: "dm-1", fields: [
@@ -193,17 +205,41 @@ final class DailyCirclePolicyAndDiscoveryTests: XCTestCase {
         XCTAssertEqual(map.orderedMembers.first?.accountID, "_owner")
     }
 
-    func testMemberNamesJSONCodecAndConcurrentMerge() {
+    func testCircleMemberMapDecouplesHistoricalNamesFromActiveMembership() {
+        var ownerMap = CircleMemberMap(
+            currentAccountID: "_owner",
+            ownerAccountID: "_owner",
+            memberNames: ["_owner": "Alice", "_departed": "Former Friend"],
+            activeMemberIDs: ["_owner"]
+        )
+
+        // A departed member present only in `memberNames` stays `.unknown` and is never resurrected into activeMemberIDs.
+        XCTAssertEqual(ownerMap.role(of: "_departed"), .unknown)
+        XCTAssertFalse(ownerMap.activeMemberIDs.contains("_departed"))
+        XCTAssertFalse(ownerMap.canRemoveMember("_departed"))
+        XCTAssertEqual(ownerMap.orderedMembers.map(\.accountID), ["_owner"])
+        // Historical display name remains resolvable for reading their older posts.
+        XCTAssertEqual(ownerMap.displayName(for: "_departed"), "Former Friend")
+
+        // Updating a cached display name never silently grants active membership.
+        ownerMap.setDisplayName("Updated Former Friend", for: "_departed")
+        XCTAssertEqual(ownerMap.role(of: "_departed"), .unknown)
+        XCTAssertFalse(ownerMap.activeMemberIDs.contains("_departed"))
+    }
+
+    func testMemberNamesJSONCodecAndThreeWayMergeNeverResurrectsRemovedMembers() {
         let encoded = CircleMemberMap.encodeMemberNames([" _b ": " Beta ", "_a": "Alpha", "": "Ignored", "_empty": "   "])
         XCTAssertEqual(encoded, #"{"_a":"Alpha","_b":"Beta"}"#)
         XCTAssertEqual(CircleMemberMap.decodeMemberNames(encoded), ["_a": "Alpha", "_b": "Beta"])
         XCTAssertEqual(CircleMemberMap.decodeMemberNames("not-json"), [:])
         XCTAssertEqual(CircleMemberMap.decodeMemberNames(nil), [:])
 
-        // Disjoint additions from two offline members both survive merge.
+        // 1. Disjoint additions from two offline owner devices both survive three-way merge.
+        let baseJSON = CircleMemberMap.encodeMemberNames(["_a": "Alice"])
         let localJSON = CircleMemberMap.encodeMemberNames(["_a": "Alice New", "_b": "Bob"])
         let serverJSON = CircleMemberMap.encodeMemberNames(["_a": "Alice Old", "_c": "Clara"])
         let mergedLocalNewer = CircleMemberMap.mergeMemberNames(
+            baseJSON: baseJSON,
             localJSON: localJSON,
             serverJSON: serverJSON,
             localStamp: t0.addingTimeInterval(20),
@@ -215,6 +251,7 @@ final class DailyCirclePolicyAndDiscoveryTests: XCTestCase {
         )
 
         let mergedServerNewer = CircleMemberMap.mergeMemberNames(
+            baseJSON: baseJSON,
             localJSON: localJSON,
             serverJSON: serverJSON,
             localStamp: t0.addingTimeInterval(10),
@@ -224,6 +261,72 @@ final class DailyCirclePolicyAndDiscoveryTests: XCTestCase {
             CircleMemberMap.decodeMemberNames(mergedServerNewer),
             ["_a": "Alice Old", "_b": "Bob", "_c": "Clara"]
         )
+
+        // 2. Removal on local propagates cleanly even when server has a newer stamp on another entry.
+        let removalBase = CircleMemberMap.encodeMemberNames(["_owner": "Alice", "_charlie": "Charlie"])
+        let localRemovedCharlie = CircleMemberMap.encodeMemberNames(["_owner": "Alice"])
+        let serverRenamedOwner = CircleMemberMap.encodeMemberNames(["_owner": "Alice M", "_charlie": "Charlie"])
+        let mergedRemoval = CircleMemberMap.mergeMemberNames(
+            baseJSON: removalBase,
+            localJSON: localRemovedCharlie,
+            serverJSON: serverRenamedOwner,
+            localStamp: t0.addingTimeInterval(10),
+            serverStamp: t0.addingTimeInterval(30)
+        )
+        XCTAssertEqual(
+            CircleMemberMap.decodeMemberNames(mergedRemoval),
+            ["_owner": "Alice M"],
+            "removed member _charlie must never resurrect when server kept old base value"
+        )
+
+        // 3. Removal on server propagates cleanly when local concurrently added another member.
+        let localAddedDave = CircleMemberMap.encodeMemberNames(["_owner": "Alice", "_charlie": "Charlie", "_dave": "Dave"])
+        let serverRemovedCharlie = CircleMemberMap.encodeMemberNames(["_owner": "Alice"])
+        let mergedServerRemoval = CircleMemberMap.mergeMemberNames(
+            baseJSON: removalBase,
+            localJSON: localAddedDave,
+            serverJSON: serverRemovedCharlie,
+            localStamp: t0.addingTimeInterval(30),
+            serverStamp: t0.addingTimeInterval(10)
+        )
+        XCTAssertEqual(
+            CircleMemberMap.decodeMemberNames(mergedServerRemoval),
+            ["_owner": "Alice", "_dave": "Dave"]
+        )
+
+        // 4. Exact timestamp tie-break is strictly symmetric (commutative).
+        let tieA = CircleMemberMap.encodeMemberNames(["_owner": "Alice A", "_charlie": "Charlie Renamed"])
+        let tieB = CircleMemberMap.encodeMemberNames(["_owner": "Alice B"])
+        let ab = CircleMemberMap.mergeMemberNames(baseJSON: removalBase, localJSON: tieA, serverJSON: tieB, localStamp: t0, serverStamp: t0)
+        let ba = CircleMemberMap.mergeMemberNames(baseJSON: removalBase, localJSON: tieB, serverJSON: tieA, localStamp: t0, serverStamp: t0)
+        XCTAssertEqual(ab, ba, "exact timestamp tie must converge identically regardless of local/server order")
+        XCTAssertEqual(CircleMemberMap.decodeMemberNames(ab), ["_owner": "Alice A"], "removal wins symmetrically on exact tie")
+
+        // 5. SyncMerger.merge integrates three-way memberNamesJSON merge on CircleMeta.
+        let baseRecord = SyncRecord(type: .circleMeta, id: "circle-1", fields: [
+            "name": .string("Coffee"),
+            "ownerAccountID": .string("_owner"),
+            "memberNamesJSON": .string(removalBase),
+            "updatedAt": .date(t0)
+        ])
+        let localRecord = SyncRecord(type: .circleMeta, id: "circle-1", fields: [
+            "name": .string("Coffee"),
+            "ownerAccountID": .string("_owner"),
+            "memberNamesJSON": .string(localRemovedCharlie),
+            "updatedAt": .date(t0.addingTimeInterval(10))
+        ])
+        let serverRecord = SyncRecord(type: .circleMeta, id: "circle-1", fields: [
+            "name": .string("Coffee"),
+            "ownerAccountID": .string("_owner"),
+            "memberNamesJSON": .string(serverRenamedOwner),
+            "updatedAt": .date(t0.addingTimeInterval(20))
+        ])
+        let mergeResult = SyncMerger.merge(base: baseRecord, local: localRecord, server: serverRecord)
+        XCTAssertEqual(
+            CircleMemberMap.decodeMemberNames(mergeResult.merged.fields["memberNamesJSON"]?.stringValue),
+            ["_owner": "Alice M"]
+        )
+        XCTAssertTrue(mergeResult.needsUpload)
     }
 
     // MARK: - DailyRecipientPolicy (30-minute memory & fallback)
@@ -316,6 +419,50 @@ final class DailyCirclePolicyAndDiscoveryTests: XCTestCase {
         )
     }
 
+    func testDefaultRecipientClockRollbackAndMultiCircleBoundaries() {
+        let memory = DailyRecipientPolicy.Memory(recipients: [.circle(id: "friends")], sentAt: t0)
+
+        // Clock rollback (now < sentAt) must safely fall back to couple instead of extending memory window.
+        let rolledBack = DailyRecipientPolicy.resolveDefault(context: .init(
+            hasPartnerShare: true,
+            availableCircleIDs: ["friends"],
+            isColdLaunch: false,
+            lastSend: memory,
+            now: t0.addingTimeInterval(-60)
+        ))
+        XCTAssertEqual(rolledBack, .fallbackToCouple(reason: .expired))
+
+        // Zero elapsed time remembers the previous circle.
+        let zeroElapsed = DailyRecipientPolicy.resolveDefault(context: .init(
+            hasPartnerShare: true,
+            availableCircleIDs: ["friends"],
+            isColdLaunch: false,
+            lastSend: memory,
+            now: t0
+        ))
+        XCTAssertEqual(zeroElapsed, .remembered([.circle(id: "friends")]))
+
+        // No partner share, but valid remembered circle within 30m still remembers that circle.
+        let noPartnerWithCircle = DailyRecipientPolicy.resolveDefault(context: .init(
+            hasPartnerShare: false,
+            availableCircleIDs: ["friends"],
+            isColdLaunch: false,
+            lastSend: memory,
+            now: t0.addingTimeInterval(120)
+        ))
+        XCTAssertEqual(noPartnerWithCircle, .remembered([.circle(id: "friends")]))
+
+        // Partial multi-select expiry keeps surviving circles and strips vanished ones.
+        let partial = DailyRecipientPolicy.resolveDefault(context: .init(
+            hasPartnerShare: true,
+            availableCircleIDs: ["alive"],
+            isColdLaunch: false,
+            lastSend: DailyRecipientPolicy.Memory(recipients: [.circle(id: "alive"), .circle(id: "gone")], sentAt: t0),
+            now: t0.addingTimeInterval(120)
+        ))
+        XCTAssertEqual(partial, .remembered([.circle(id: "alive")]))
+    }
+
     // MARK: - DailyUndoSendStateMachine (5-second client-side true undo)
 
     func testUndoWithin5SecondsCancelsWithZeroUploadAndRestoresDraft() {
@@ -325,26 +472,27 @@ final class DailyCirclePolicyAndDiscoveryTests: XCTestCase {
             recipients: [.couple],
             remarkText: "Golden hour coffee",
             placeName: "Synthetic Cafe",
-            at: t0
+            at: t0,
+            monotonicNow: 100.0
         ))
-        guard case .startCountdown(let draft, let duration) = start else {
-            return XCTFail("expected startCountdown, got \(start)")
+        guard start.count == 1, case .startCountdown(let draft, let duration) = start[0] else {
+            return XCTFail("expected single startCountdown, got \(start)")
         }
         XCTAssertEqual(duration, 5.0, accuracy: 0.0001)
-        XCTAssertEqual(machine.remainingSeconds(at: t0.addingTimeInterval(2.0)), 3.0, accuracy: 0.0001)
-        XCTAssertEqual(machine.remainingProgress(at: t0.addingTimeInterval(2.5)), 0.5, accuracy: 0.0001)
+        XCTAssertEqual(machine.remainingSeconds(monotonicNow: 102.0), 3.0, accuracy: 0.0001)
+        XCTAssertEqual(machine.remainingProgress(monotonicNow: 102.5), 0.5, accuracy: 0.0001)
 
         // Mid-countdown tick does not dispatch upload.
-        XCTAssertEqual(machine.handle(.tick(now: t0.addingTimeInterval(4.9))), .none)
+        XCTAssertEqual(machine.handle(.tick(monotonicNow: 104.9)), [])
 
         // Undo at 4.95s restores draft verbatim without emitting dispatchUpload.
-        let undoEffect = machine.handle(.undo(at: t0.addingTimeInterval(4.95)))
-        XCTAssertEqual(undoEffect, .restoreDraft(draft))
+        let undoEffects = machine.handle(.undo(draftID: "draft-1", monotonicNow: 104.95))
+        XCTAssertEqual(undoEffects, [.restoreDraft(draft)])
         XCTAssertEqual(machine.phase, .cancelled(draft))
-        XCTAssertEqual(machine.remainingSeconds(at: t0.addingTimeInterval(4.96)), 0)
+        XCTAssertEqual(machine.remainingSeconds(monotonicNow: 104.96), 0)
 
         // Later ticks after cancel remain inert.
-        XCTAssertEqual(machine.handle(.tick(now: t0.addingTimeInterval(10.0))), .none)
+        XCTAssertEqual(machine.handle(.tick(monotonicNow: 110.0)), [])
     }
 
     func testCountdownExpiryDispatchesUploadAndRefusesLateUndo() {
@@ -354,42 +502,53 @@ final class DailyCirclePolicyAndDiscoveryTests: XCTestCase {
             recipients: [.circle(id: "friends")],
             remarkText: "Evening walk",
             placeName: nil,
-            at: t0
+            at: t0,
+            monotonicNow: 200.0
         ))
-        guard case .startCountdown(let draft, _) = start else {
+        guard start.count == 1, case .startCountdown(let draft, _) = start[0] else {
             return XCTFail("expected startCountdown")
         }
 
         // At exactly 5.0s deadline, tick transitions to committing and dispatches upload.
-        let dispatch = machine.handle(.tick(now: t0.addingTimeInterval(5.0)))
-        XCTAssertEqual(dispatch, .dispatchUpload(draft))
+        let dispatch = machine.handle(.tick(monotonicNow: 205.0))
+        XCTAssertEqual(dispatch, [.dispatchUpload(draft)])
         XCTAssertEqual(machine.phase, .committing(draft))
 
         // Late undo while committing is refused.
-        XCTAssertEqual(machine.handle(.undo(at: t0.addingTimeInterval(5.1))), .alreadyCommittingCannotUndo)
+        XCTAssertEqual(
+            machine.handle(.undo(draftID: "draft-2", monotonicNow: 205.1)),
+            [.alreadyCommittingCannotUndo(draftID: "draft-2")]
+        )
 
         // Completing commit transitions to committed and still refuses undo.
-        XCTAssertEqual(machine.handle(.markCommitted), .none)
+        XCTAssertEqual(machine.handle(.markCommitted(draftID: "draft-2")), [])
         XCTAssertEqual(machine.phase, .committed(draft))
-        XCTAssertEqual(machine.handle(.undo(at: t0.addingTimeInterval(6.0))), .alreadyCommittingCannotUndo)
+        XCTAssertEqual(
+            machine.handle(.undo(draftID: "draft-2", monotonicNow: 206.0)),
+            [.alreadyCommittingCannotUndo(draftID: "draft-2")]
+        )
     }
 
-    func testUndoAtExactDeadlineCommitsInsteadOfCancellingAndCommitImmediatelyFlushes() {
+    func testUndoAtExactDeadlineEmitsDispatchAndRejectionAndCommitImmediatelyFlushes() {
         var machine = DailyUndoSendStateMachine()
         let start = machine.handle(.enqueue(
             id: "draft-3",
             recipients: [.couple],
             remarkText: "Boundary test",
             placeName: nil,
-            at: t0
+            at: t0,
+            monotonicNow: 300.0
         ))
-        guard case .startCountdown(let draft, _) = start else {
+        guard start.count == 1, case .startCountdown(let draft, _) = start[0] else {
             return XCTFail("expected startCountdown")
         }
-        // Undo arriving at >= deadline cannot cancel and flushes upload.
-        XCTAssertEqual(machine.handle(.undo(at: t0.addingTimeInterval(5.0))), .dispatchUpload(draft))
+        // Undo arriving at exact deadline cannot cancel: emits BOTH dispatchUpload and explicit rejection.
+        XCTAssertEqual(
+            machine.handle(.undo(draftID: "draft-3", monotonicNow: 305.0)),
+            [.dispatchUpload(draft), .alreadyCommittingCannotUndo(draftID: "draft-3")]
+        )
         XCTAssertEqual(machine.phase, .committing(draft))
-        XCTAssertEqual(machine.handle(.markFailed(reason: "offline")), .none)
+        XCTAssertEqual(machine.handle(.markFailed(draftID: "draft-3", reason: "offline")), [])
         XCTAssertEqual(machine.phase, .failed(draft, reason: "offline"))
 
         // Background flush (`commitImmediately`) dispatches immediately during countdown.
@@ -399,12 +558,112 @@ final class DailyCirclePolicyAndDiscoveryTests: XCTestCase {
             recipients: [.couple],
             remarkText: "Backgrounded",
             placeName: nil,
-            at: t0
+            at: t0,
+            monotonicNow: 400.0
         ))
-        guard case .startCountdown(let bgDraft, _) = bgStart else {
+        guard bgStart.count == 1, case .startCountdown(let bgDraft, _) = bgStart[0] else {
             return XCTFail("expected startCountdown")
         }
-        XCTAssertEqual(bgMachine.handle(.commitImmediately(at: t0.addingTimeInterval(1.5))), .dispatchUpload(bgDraft))
+        // Mismatched draftID is safely ignored.
+        XCTAssertEqual(bgMachine.handle(.commitImmediately(draftID: "other-draft")), [])
+        XCTAssertEqual(bgMachine.phase, .countdown(bgDraft))
+
+        XCTAssertEqual(bgMachine.handle(.commitImmediately(draftID: "draft-bg")), [.dispatchUpload(bgDraft)])
         XCTAssertEqual(bgMachine.phase, .committing(bgDraft))
+    }
+
+    func testRapidSecondEnqueueFlushesFirstDraftAndIsolatesDraftIDCallbacks() {
+        var machine = DailyUndoSendStateMachine()
+        let firstEffects = machine.handle(.enqueue(
+            id: "draft-1",
+            recipients: [.couple],
+            remarkText: "First photo",
+            placeName: nil,
+            at: t0,
+            monotonicNow: 500.0
+        ))
+        guard firstEffects.count == 1, case .startCountdown(let draft1, _) = firstEffects[0] else {
+            return XCTFail("expected startCountdown for draft-1")
+        }
+
+        // Enqueuing draft-2 during draft-1's 5s window flushes draft-1 immediately instead of dropping it.
+        let secondEffects = machine.handle(.enqueue(
+            id: "draft-2",
+            recipients: [.circle(id: "friends")],
+            remarkText: "Second photo",
+            placeName: nil,
+            at: t0.addingTimeInterval(2),
+            monotonicNow: 502.0
+        ))
+        XCTAssertEqual(secondEffects.count, 2)
+        XCTAssertEqual(secondEffects[0], .dispatchUpload(draft1))
+        guard case .startCountdown(let draft2, _) = secondEffects[1] else {
+            return XCTFail("expected startCountdown for draft-2")
+        }
+        XCTAssertEqual(machine.activeCountdown, draft2)
+        XCTAssertEqual(machine.committingDrafts["draft-1"], draft1)
+
+        // Undo targeting draft-1 (already flushed) refuses without cancelling draft-2.
+        XCTAssertEqual(
+            machine.handle(.undo(draftID: "draft-1", monotonicNow: 502.5)),
+            [.alreadyCommittingCannotUndo(draftID: "draft-1")]
+        )
+        XCTAssertEqual(machine.activeCountdown, draft2)
+
+        // Undo targeting unknown draftID does nothing.
+        XCTAssertEqual(machine.handle(.undo(draftID: "unknown", monotonicNow: 502.5)), [])
+        XCTAssertEqual(machine.activeCountdown, draft2)
+
+        // Late failure callback for draft-1 must not touch draft-2 (countdown or committing).
+        XCTAssertEqual(machine.handle(.markFailed(draftID: "draft-1", reason: "offline")), [])
+        XCTAssertNil(machine.committingDrafts["draft-1"])
+        XCTAssertEqual(machine.activeCountdown, draft2)
+
+        // Draft-2 commits cleanly, and a stale callback for draft-1 cannot corrupt draft-2.
+        XCTAssertEqual(machine.handle(.tick(monotonicNow: 507.0)), [.dispatchUpload(draft2)])
+        XCTAssertEqual(machine.committingDrafts["draft-2"], draft2)
+        XCTAssertEqual(machine.handle(.markFailed(draftID: "draft-1", reason: "stale")), [])
+        XCTAssertEqual(machine.phase, .committing(draft2))
+        XCTAssertEqual(machine.handle(.markCommitted(draftID: "draft-2")), [])
+        XCTAssertEqual(machine.phase, .committed(draft2))
+    }
+
+    func testUndoStateMachineGuardsBackwardClockJumpAndInvalidRecipients() {
+        var machine = DailyUndoSendStateMachine()
+
+        // Empty recipients, `.onlyMe`-only, or blank ID are rejected without mutating state.
+        XCTAssertEqual(
+            machine.handle(.enqueue(id: "empty", recipients: [], remarkText: "", placeName: nil, at: t0, monotonicNow: 600.0)),
+            [.rejectedInvalidRecipients(draftID: "empty")]
+        )
+        XCTAssertEqual(
+            machine.handle(.enqueue(id: "private-only", recipients: [.onlyMe], remarkText: "", placeName: nil, at: t0, monotonicNow: 600.0)),
+            [.rejectedInvalidRecipients(draftID: "private-only")]
+        )
+        XCTAssertEqual(
+            machine.handle(.enqueue(id: "   ", recipients: [.couple], remarkText: "", placeName: nil, at: t0, monotonicNow: 600.0)),
+            [.rejectedInvalidRecipients(draftID: "   ")]
+        )
+        XCTAssertEqual(machine.phase, .idle)
+
+        // Mixed `[.onlyMe, .couple, .couple]` strips `.onlyMe` and deduplicates.
+        let start = machine.handle(.enqueue(
+            id: "draft-clock",
+            recipients: [.onlyMe, .couple, .couple],
+            remarkText: "Clock rollback guard",
+            placeName: nil,
+            at: t0,
+            monotonicNow: 600.0
+        ))
+        guard start.count == 1, case .startCountdown(let draft, _) = start[0] else {
+            return XCTFail("expected startCountdown")
+        }
+        XCTAssertEqual(draft.recipients, [.couple])
+
+        // If monotonicNow unexpectedly jumps backward before enqueuedMonotonic, remaining is 0 and tick commits cleanly rather than stalling at 5s forever.
+        XCTAssertEqual(machine.remainingSeconds(monotonicNow: 500.0), 0)
+        XCTAssertEqual(machine.remainingProgress(monotonicNow: 500.0), 0)
+        XCTAssertEqual(machine.handle(.tick(monotonicNow: 500.0)), [.dispatchUpload(draft)])
+        XCTAssertEqual(machine.phase, .committing(draft))
     }
 }
