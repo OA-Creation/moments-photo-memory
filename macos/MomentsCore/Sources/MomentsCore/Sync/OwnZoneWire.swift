@@ -21,10 +21,38 @@ import Foundation
 public enum SyncWireNames {
     public static let ownPrefix = "Own"
 
+    /// The exact set of record types that may ever enter or leave a `.circle`
+    /// zone (`moments-circle-*`). Library, photo, memory, comment, preview,
+    /// place, tag and people/face types are strictly forbidden.
+    public static let circleAllowedTypes: Set<SyncRecordType> = [
+        .circleMeta,
+        .dailyMoment,
+        .dailyReply,
+        .dailyReaction
+    ]
+
+    /// Whether `type` is permitted to be encoded into or decoded from `space`.
+    /// For `.circle`, requires both `type.spaces.contains(.circle)` and
+    /// explicit membership in ``circleAllowedTypes`` (fail-closed hard gate).
+    public static func isPermitted(_ type: SyncRecordType, in space: SyncSpace) -> Bool {
+        guard type.spaces.contains(space) else { return false }
+        if space == .circle {
+            return circleAllowedTypes.contains(type)
+        }
+        return true
+    }
+
+    /// Whether `zoneName` carries the daily circle zone prefix
+    /// (`moments-circle-*`), including malformed suffixes, so non-daily types
+    /// can never be directed at a circle zone by mis-tagging `space`.
+    public static func isCircleZoneName(_ zoneName: String) -> Bool {
+        zoneName.hasPrefix(SyncStateStore.circleZonePrefix)
+    }
+
     /// The CloudKit record type for `type` in `space`, or nil when the type
     /// never goes there.
     public static func recordTypeName(_ type: SyncRecordType, in space: SyncSpace) -> String? {
-        guard type.spaces.contains(space) else { return nil }
+        guard isPermitted(type, in: space) else { return nil }
         switch space {
         case .shared, .circle: return type.rawValue
         case .own, .ownPreviews: return ownPrefix + type.rawValue
@@ -38,14 +66,14 @@ public enum SyncWireNames {
     /// already know the zone's space can use ``decode(recordTypeName:in:)``.
     public static func decode(recordTypeName name: String) -> (type: SyncRecordType, space: SyncSpace)? {
         if let type = SyncRecordType(rawValue: name) {
-            if type.spaces.contains(.shared) { return (type, .shared) }
-            if type.spaces.contains(.circle) { return (type, .circle) }
+            if isPermitted(type, in: .shared) { return (type, .shared) }
+            if isPermitted(type, in: .circle) { return (type, .circle) }
         }
         guard name.hasPrefix(ownPrefix), let type = SyncRecordType(rawValue: String(name.dropFirst(ownPrefix.count))) else {
             return nil
         }
-        if type.spaces.contains(.own) { return (type, .own) }
-        if type.spaces.contains(.ownPreviews) { return (type, .ownPreviews) }
+        if isPermitted(type, in: .own) { return (type, .own) }
+        if isPermitted(type, in: .ownPreviews) { return (type, .ownPreviews) }
         return nil
     }
 
@@ -53,12 +81,12 @@ public enum SyncWireNames {
     public static func decode(recordTypeName name: String, in space: SyncSpace) -> SyncRecordType? {
         switch space {
         case .shared, .circle:
-            guard let type = SyncRecordType(rawValue: name), type.spaces.contains(space) else { return nil }
+            guard let type = SyncRecordType(rawValue: name), isPermitted(type, in: space) else { return nil }
             return type
         case .own, .ownPreviews:
             guard name.hasPrefix(ownPrefix),
                   let type = SyncRecordType(rawValue: String(name.dropFirst(ownPrefix.count))),
-                  type.spaces.contains(space) else { return nil }
+                  isPermitted(type, in: space) else { return nil }
             return type
         }
     }
@@ -70,7 +98,7 @@ public enum SyncWireNames {
     /// and `.circle` use zone-wide `CKShare`, where CloudKit forbids
     /// `ENCRYPTED` fields, so both return an empty set.
     public static func encryptedFields(_ type: SyncRecordType, in space: SyncSpace) -> Set<String> {
-        guard (space == .own || space == .ownPreviews), type.spaces.contains(space) else { return [] }
+        guard (space == .own || space == .ownPreviews), isPermitted(type, in: space) else { return [] }
         var names: Set<String> = [SyncSchema.idField, SyncSchema.formatField]
         for field in type.spec.fields where field.kind != .asset {
             names.insert(field.name)
