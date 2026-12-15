@@ -164,4 +164,44 @@ final class TranslationCacheKeyAndProtocolTests: XCTestCase {
             XCTAssertEqual(error, .languagePackNotInstalled(source: .german, target: .chineseSimplified))
         }
     }
+
+    func testCloudAITierEqualityHashingStorageKeyAndCodableNormalizationAgree() throws {
+        let tierA = TranslationEngineTier.cloudAI(modelID: "GPT-4o")
+        let tierB = TranslationEngineTier.cloudAI(modelID: "  gpt-4o  ")
+        XCTAssertEqual(tierA, tierB)
+        XCTAssertEqual(tierA.hashValue, tierB.hashValue)
+        XCTAssertEqual(tierA.cacheIdentifier, tierB.cacheIdentifier)
+
+        let keyA = TranslationCacheKey(
+            sourceText: "Heute waren wir am See.",
+            targetLanguage: .chineseSimplified,
+            engineTier: tierA
+        )
+        let keyB = TranslationCacheKey(
+            sourceText: "Heute waren wir am See.",
+            targetLanguage: .chineseSimplified,
+            engineTier: tierB
+        )
+        XCTAssertEqual(keyA, keyB)
+        XCTAssertEqual(keyA.hashValue, keyB.hashValue)
+        XCTAssertEqual(keyA.storageKey, keyB.storageKey)
+
+        var dict: [TranslationCacheKey: String] = [:]
+        dict[keyA] = "今天我们去了湖边。"
+        XCTAssertEqual(dict[keyB], "今天我们去了湖边。")
+
+        // Decoding raw JSON with uppercase/padded fields normalizes identically.
+        let rawJSON = """
+        {
+          "sourceTextSHA256": " \(keyA.sourceTextSHA256.uppercased()) ",
+          "targetLanguage": "zh-Hans",
+          "engineTier": {"cloudAI": {"modelID": "  GPT-4o  "}},
+          "glossaryHash": "  ",
+          "formatVersion": 1
+        }
+        """
+        let decoded = try JSONDecoder().decode(TranslationCacheKey.self, from: Data(rawJSON.utf8))
+        XCTAssertEqual(decoded, keyA)
+        XCTAssertEqual(decoded.storageKey, keyA.storageKey)
+    }
 }

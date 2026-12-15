@@ -142,15 +142,107 @@ final class GlossaryProtectorTests: XCTestCase {
 
     func testPlaceholderPrefixAvoidsCollisionWithLiteralSourceText() {
         let glossary = TranslationGlossary(personNames: ["Lukas"])
-        let text = "Note ⟪MT0⟫ from Lukas"
+        let text = "Note ⟪MT0⟫ and ⟪mt1⟫ from Lukas"
         let protected = GlossaryProtector.protect(text, glossary: glossary)
 
         XCTAssertEqual(protected.mappings.count, 1)
         XCTAssertNotEqual(protected.mappings[0].token, "⟪MT0⟫")
         XCTAssertTrue(protected.placeholderText.contains("⟪MT0⟫"))
+        XCTAssertTrue(protected.placeholderText.contains("⟪mt1⟫"))
 
         let restored = protected.restore(translatedText: protected.placeholderText)
         XCTAssertEqual(restored.status, .exact)
         XCTAssertEqual(restored.text, text)
+    }
+
+    func testJapaneseToChineseDoesNotLockJapaneseKanji() {
+        let text = "今日は東京で美味しいラーメンを食べました。"
+        let protectedWithSource = GlossaryProtector.protect(
+            text,
+            glossary: .empty,
+            sourceLanguage: .japanese,
+            targetLanguage: .chineseSimplified
+        )
+        XCTAssertTrue(protectedWithSource.spans.isEmpty)
+        XCTAssertEqual(protectedWithSource.placeholderText, text)
+
+        // Even when sourceLanguage is nil, Kana script prevents locking Japanese kanji.
+        let protectedWithoutSource = GlossaryProtector.protect(
+            text,
+            glossary: TranslationGlossary(personNames: ["Lukas"]),
+            sourceLanguage: nil,
+            targetLanguage: .chineseSimplified
+        )
+        XCTAssertTrue(protectedWithoutSource.spans.isEmpty)
+    }
+
+    func testInlineChinesePhrasePreservesEmbeddedGlossaryNicknameAndURLPrecedence() {
+        let glossary = TranslationGlossary(personNames: ["Lukas"], nicknames: ["小满"])
+        let text = "Mit 小满去吃饭 — https://example.com/Lukas"
+        let protected = GlossaryProtector.protect(
+            text,
+            glossary: glossary,
+            sourceLanguage: .german,
+            targetLanguage: .chineseSimplified
+        )
+
+        // "小满" stays a .nickname and appears in matchedGlossaryTerms (never swallowed
+        // by the longer .inlineTargetLanguage run), while "去吃饭" stays protected too.
+        XCTAssertEqual(protected.matchedGlossaryTerms, ["小满"])
+        XCTAssertTrue(protected.spans.contains { $0.kind == .nickname && $0.text == "小满" })
+        XCTAssertTrue(protected.spans.contains { $0.kind == .inlineTargetLanguage && $0.text == "去吃饭" })
+        // URL wins over person name "Lukas" inside URL path.
+        XCTAssertTrue(protected.spans.contains { $0.kind == .url && $0.text == "https://example.com/Lukas" })
+        XCTAssertFalse(protected.matchedGlossaryTerms.contains("Lukas"))
+    }
+
+    func testFullWidthBracketsStayOutsideProtectedURLSpan() {
+        let text = "看这个（https://example.com/trip）！"
+        let protected = GlossaryProtector.protect(text)
+
+        XCTAssertEqual(protected.spans.count, 1)
+        XCTAssertEqual(protected.spans[0].kind, .url)
+        XCTAssertEqual(protected.spans[0].text, "https://example.com/trip")
+    }
+
+    func testStrayHallucinatedPlaceholderTriggersCorruptionFallback() {
+        let glossary = TranslationGlossary(personNames: ["Lukas"])
+        let protected = GlossaryProtector.protect("Hallo Lukas", glossary: glossary)
+
+        let hallucinated = protected.restore(
+            translatedText: "你好 ⟪MT0⟫ ⟪MT99⟫",
+            fallback: "你好 Lukas"
+        )
+        XCTAssertFalse(hallucinated.isIntact)
+        XCTAssertEqual(hallucinated.text, "你好 Lukas")
+        XCTAssertFalse(hallucinated.text.contains("⟪"))
+    }
+
+    func testGlossaryFingerprintIsCaseAndOrderInsensitiveAndCodableNormalizes() throws {
+        let first = TranslationGlossary(
+            personNames: ["Lukas", "lukas", "Anna"],
+            nicknames: ["  小满  "]
+        )
+        let second = TranslationGlossary(
+            personNames: ["anna", "lukas", "Lukas"],
+            nicknames: ["小满"]
+        )
+        XCTAssertEqual(first.fingerprint, second.fingerprint)
+
+        // Decoding raw JSON with duplicates/whitespace normalizes cleanly.
+        let rawJSON = #"{"personNames":["  Lukas  ","lukas","Anna"],"nicknames":["小满",""],"privatePlaceAliases":[]}"#
+        let decoded = try JSONDecoder().decode(TranslationGlossary.self, from: Data(rawJSON.utf8))
+        XCTAssertEqual(decoded.personNames.count, 2)
+        XCTAssertEqual(decoded.nicknames, ["小满"])
+        XCTAssertEqual(decoded.fingerprint, first.fingerprint)
+    }
+
+    func testNonLatinAlphabeticWordBoundariesWorkForCyrillic() {
+        let glossary = TranslationGlossary(personNames: ["Анна"])
+        let text = "Аннабель и анна пришли вместе."
+        let protected = GlossaryProtector.protect(text, glossary: glossary)
+
+        XCTAssertEqual(protected.spans.map(\.text), ["анна"])
+        XCTAssertTrue(protected.placeholderText.contains("Аннабель"))
     }
 }

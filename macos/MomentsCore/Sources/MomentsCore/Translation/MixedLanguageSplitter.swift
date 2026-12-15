@@ -214,8 +214,8 @@ public enum MixedLanguageSplitter {
     ) -> [(text: String, action: TranslationSegment.Action)] {
         let ranges = normalizedSentenceRanges(in: paragraph, provider: sentenceRanges)
 
-        // Single sentence in paragraph: evaluate directly and chunk only if
-        // longer than `maxChunkLength`.
+        // Single sentence in paragraph: evaluate directly, keep surrounding
+        // whitespace in `.keepOriginal`, and chunk only if longer than `maxChunkLength`.
         if ranges.count <= 1 {
             let decision = LanguageDetectionRules.evaluate(
                 text: paragraph,
@@ -274,13 +274,17 @@ public enum MixedLanguageSplitter {
         }
 
         // Fast path: monolingual paragraph within the chunk budget -> translate
-        // as ONE segment to preserve cross-sentence pronouns and flow.
-        if translatableLanguages.count == 1,
-           !hasSameAsTargetSentence,
-           let uniformSource = translatableLanguages.first,
+        // as ONE segment (with outer whitespace kept original) to preserve
+        // cross-sentence pronouns and flow.
+        let uniformMonolingualSource: TranslationLanguage? =
+            (translatableLanguages.count == 1 && !hasSameAsTargetSentence)
+            ? translatableLanguages.first
+            : nil
+
+        if let uniformSource = uniformMonolingualSource,
            paragraph.count <= maxChunkLength
         {
-            return [(paragraph, .translate(sourceLanguage: uniformSource))]
+            return emitTrimmedTranslatable(paragraph, sourceLanguage: uniformSource)
         }
 
         // If every sentence had low confidence individually, fall back to a
@@ -303,7 +307,10 @@ public enum MixedLanguageSplitter {
 
         // Mixed-language or long paragraph: emit sentence-level pieces,
         // preserving exact gaps and packing consecutive same-language sentences
-        // up to `maxChunkLength`.
+        // up to `maxChunkLength`. In an oversized monolingual paragraph, let
+        // low-confidence short exclamations (such as "Super!") inherit the
+        // paragraph's uniform source language so >600-char paragraphs behave
+        // consistently with <=600-char paragraphs.
         var pieces: [(text: String, action: TranslationSegment.Action)] = []
         var cursor = paragraph.startIndex
 
@@ -318,6 +325,19 @@ public enum MixedLanguageSplitter {
             }
 
             switch sentence.decision {
+            case .skip(.lowConfidence):
+                if !trimmedSlice.core.isEmpty {
+                    if let uniformSource = uniformMonolingualSource {
+                        let chunked = chunkOversizedText(
+                            trimmedSlice.core,
+                            sourceLanguage: uniformSource,
+                            maxChunkLength: maxChunkLength
+                        )
+                        pieces.append(contentsOf: chunked)
+                    } else {
+                        pieces.append((trimmedSlice.core, .keepOriginal))
+                    }
+                }
             case .skip:
                 if !trimmedSlice.core.isEmpty {
                     pieces.append((trimmedSlice.core, .keepOriginal))
@@ -431,6 +451,7 @@ public enum MixedLanguageSplitter {
                 if isPeriod {
                     shouldBreak = !isDecimalDot(at: index, in: text)
                         && !isAbbreviationDot(at: index, sentenceStart: start, in: text)
+                        && !isGermanOrdinalDot(at: index, sentenceStart: start, end: end, in: text)
                         && (end == text.endIndex || text[end].isWhitespace || isCJKBoundary(after: end, in: text))
                 } else {
                     // CJK terminators (`。`, `！`, `？`) and `!`, `?`, `…` break
@@ -527,13 +548,31 @@ public enum MixedLanguageSplitter {
         return nonOverlapping
     }
 
+    private static func emitTrimmedTranslatable(
+        _ text: String,
+        sourceLanguage: TranslationLanguage
+    ) -> [(text: String, action: TranslationSegment.Action)] {
+        let trimmed = trimSurroundingWhitespace(text)
+        var pieces: [(text: String, action: TranslationSegment.Action)] = []
+        if !trimmed.leading.isEmpty {
+            pieces.append((trimmed.leading, .keepOriginal))
+        }
+        if !trimmed.core.isEmpty {
+            pieces.append((trimmed.core, .translate(sourceLanguage: sourceLanguage)))
+        }
+        if !trimmed.trailing.isEmpty {
+            pieces.append((trimmed.trailing, .keepOriginal))
+        }
+        return pieces
+    }
+
     private static func chunkOversizedText(
         _ text: String,
         sourceLanguage: TranslationLanguage,
         maxChunkLength: Int
     ) -> [(text: String, action: TranslationSegment.Action)] {
         guard text.count > maxChunkLength else {
-            return [(text, .translate(sourceLanguage: sourceLanguage))]
+            return emitTrimmedTranslatable(text, sourceLanguage: sourceLanguage)
         }
 
         var result: [(text: String, action: TranslationSegment.Action)] = []
@@ -542,7 +581,8 @@ public enum MixedLanguageSplitter {
         while remainingStart < text.endIndex {
             let remainingCount = text.distance(from: remainingStart, to: text.endIndex)
             if remainingCount <= maxChunkLength {
-                result.append((String(text[remainingStart..<text.endIndex]), .translate(sourceLanguage: sourceLanguage)))
+                let tail = String(text[remainingStart..<text.endIndex])
+                result.append(contentsOf: emitTrimmedTranslatable(tail, sourceLanguage: sourceLanguage))
                 break
             }
 
@@ -550,7 +590,7 @@ public enum MixedLanguageSplitter {
             let splitPoint = findPreferredSplitPoint(in: text, from: remainingStart, limit: hardLimit)
             let chunk = String(text[remainingStart..<splitPoint])
             if !chunk.isEmpty {
-                result.append((chunk, .translate(sourceLanguage: sourceLanguage)))
+                result.append(contentsOf: emitTrimmedTranslatable(chunk, sourceLanguage: sourceLanguage))
             }
             remainingStart = splitPoint
         }
@@ -660,6 +700,72 @@ public enum MixedLanguageSplitter {
         }
         return false
     }
+
+    /// Detects German ordinal numbers (such as `"Am 15. Dezember"` or
+    /// `"im 3. Stock"` or `"der 1. mai"`) so the period after digits does not
+    /// split a sentence in half.
+    private static func isGermanOrdinalDot(
+        at dotIndex: String.Index,
+        sentenceStart: String.Index,
+        end: String.Index,
+        in text: String
+    ) -> Bool {
+        guard dotIndex > sentenceStart, end < text.endIndex, text[end].isWhitespace else {
+            return false
+        }
+        // Check that the token immediately before `.` is 1–2 ASCII digits
+        // (day of month 1–31 or small ordinal), not a 4-digit year ending a sentence.
+        var tokenStart = dotIndex
+        while tokenStart > sentenceStart {
+            let prev = text.index(before: tokenStart)
+            if text[prev].isWhitespace || text[prev] == "(" {
+                break
+            }
+            tokenStart = prev
+        }
+        let token = text[tokenStart..<dotIndex]
+        guard (1...2).contains(token.count),
+              token.unicodeScalars.allSatisfy({ (0x30...0x39).contains($0.value) })
+        else {
+            return false
+        }
+
+        // Inspect the first word after whitespace.
+        var nextWordStart = end
+        while nextWordStart < text.endIndex && text[nextWordStart].isWhitespace {
+            nextWordStart = text.index(after: nextWordStart)
+        }
+        guard nextWordStart < text.endIndex else { return false }
+
+        var nextWordEnd = nextWordStart
+        while nextWordEnd < text.endIndex && text[nextWordEnd].isLetter {
+            nextWordEnd = text.index(after: nextWordEnd)
+        }
+        guard nextWordEnd > nextWordStart else { return false }
+
+        let nextWord = String(text[nextWordStart..<nextWordEnd])
+        if germanMonths.contains(nextWord.lowercased()) {
+            return true
+        }
+        // Lowercase continuation word (e.g. "am 15. war es schön").
+        if let firstChar = nextWord.first, firstChar.isLowercase {
+            return true
+        }
+        // Common German ordinal nouns/periods (e.g. "1. Tag", "2. Mal", "3. Stock").
+        if germanOrdinalFollowers.contains(nextWord.lowercased()) {
+            return true
+        }
+        return false
+    }
+
+    private static let germanMonths: Set<String> = [
+        "januar", "jänner", "februar", "märz", "april", "mai", "juni",
+        "juli", "august", "september", "oktober", "november", "dezember",
+    ]
+
+    private static let germanOrdinalFollowers: Set<String> = [
+        "tag", "mal", "stock", "etage", "platz", "reihe", "besuch", "abend", "morgen", "nacht",
+    ]
 
     private static let commonAbbreviations: Set<String> = [
         "dr", "mr", "mrs", "ms", "prof", "st", "vs", "etc", "eg", "ie",

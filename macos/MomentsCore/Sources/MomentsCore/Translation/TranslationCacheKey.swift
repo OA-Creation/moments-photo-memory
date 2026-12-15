@@ -33,6 +33,27 @@ public enum TranslationEngineTier: Equatable, Hashable, Sendable, Codable {
             return false
         }
     }
+
+    /// Returns a canonicalized copy (trimming and lowercasing `cloudAI` model IDs)
+    /// so equality, hashing, serialization, and `storageKey` always agree.
+    public var normalized: TranslationEngineTier {
+        switch self {
+        case .appleLowLatency:
+            return .appleLowLatency
+        case .appleHighFidelity:
+            return .appleHighFidelity
+        case .cloudAI(let modelID):
+            return .cloudAI(modelID: modelID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+        }
+    }
+
+    public static func == (lhs: TranslationEngineTier, rhs: TranslationEngineTier) -> Bool {
+        lhs.cacheIdentifier == rhs.cacheIdentifier
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(cacheIdentifier)
+    }
 }
 
 /// Content-addressed key for local translation cache entries:
@@ -82,10 +103,34 @@ public struct TranslationCacheKey: Equatable, Hashable, Sendable, Codable {
     ) {
         self.sourceTextSHA256 = sourceTextSHA256.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         self.targetLanguage = targetLanguage
-        self.engineTier = engineTier
+        self.engineTier = engineTier.normalized
         let trimmedGlossary = glossaryHash.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         self.glossaryHash = trimmedGlossary.isEmpty ? "none" : trimmedGlossary
         self.formatVersion = formatVersion
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case sourceTextSHA256
+        case targetLanguage
+        case engineTier
+        case glossaryHash
+        case formatVersion
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let sourceTextSHA256 = try container.decode(String.self, forKey: .sourceTextSHA256)
+        let targetLanguage = try container.decode(TranslationLanguage.self, forKey: .targetLanguage)
+        let engineTier = try container.decode(TranslationEngineTier.self, forKey: .engineTier)
+        let glossaryHash = try container.decodeIfPresent(String.self, forKey: .glossaryHash) ?? "none"
+        let formatVersion = try container.decodeIfPresent(Int.self, forKey: .formatVersion) ?? Self.currentFormatVersion
+        self.init(
+            sourceTextSHA256: sourceTextSHA256,
+            targetLanguage: targetLanguage,
+            engineTier: engineTier,
+            glossaryHash: glossaryHash,
+            formatVersion: formatVersion
+        )
     }
 
     /// Canonical string representation of all key dimensions.

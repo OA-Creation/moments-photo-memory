@@ -30,16 +30,34 @@ public struct TranslationGlossary: Equatable, Hashable, Sendable, Codable {
         personNames.isEmpty && nicknames.isEmpty && privatePlaceAliases.isEmpty
     }
 
-    /// Deterministic SHA-256 fingerprint of this glossary's canonical contents,
-    /// suitable for `TranslationCacheKey.glossaryHash`.
+    /// Deterministic case- and order-insensitive SHA-256 fingerprint of this
+    /// glossary's canonical contents, suitable for `TranslationCacheKey.glossaryHash`.
     public var fingerprint: String {
         guard !isEmpty else { return "none" }
         let payload = [
-            "p:" + personNames.joined(separator: "\u{1F}"),
-            "n:" + nicknames.joined(separator: "\u{1F}"),
-            "a:" + privatePlaceAliases.joined(separator: "\u{1F}"),
+            "p:" + personNames.map { $0.lowercased() }.sorted().joined(separator: "\u{1F}"),
+            "n:" + nicknames.map { $0.lowercased() }.sorted().joined(separator: "\u{1F}"),
+            "a:" + privatePlaceAliases.map { $0.lowercased() }.sorted().joined(separator: "\u{1F}"),
         ].joined(separator: "\u{1E}")
         return FilmHash.sha256Hex(Data(payload.utf8))
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case personNames
+        case nicknames
+        case privatePlaceAliases
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let personNames = try container.decodeIfPresent([String].self, forKey: .personNames) ?? []
+        let nicknames = try container.decodeIfPresent([String].self, forKey: .nicknames) ?? []
+        let privatePlaceAliases = try container.decodeIfPresent([String].self, forKey: .privatePlaceAliases) ?? []
+        self.init(
+            personNames: personNames,
+            nicknames: nicknames,
+            privatePlaceAliases: privatePlaceAliases
+        )
     }
 
     private static func normalize(_ items: [String]) -> [String] {
@@ -216,6 +234,12 @@ public struct ProtectedText: Equatable, Hashable, Sendable {
             for mapping in mappings {
                 restored = restored.replacingOccurrences(of: mapping.token, with: mapping.originalText)
             }
+            if let stray = Self.findStrayPlaceholderTokens(in: restored, mappings: mappings) {
+                return PlaceholderRestorationResult(
+                    text: fallback ?? originalText,
+                    status: .corrupted(missingTokens: [], duplicateTokens: stray)
+                )
+            }
             return PlaceholderRestorationResult(text: restored, status: .exact)
         }
 
@@ -250,6 +274,12 @@ public struct ProtectedText: Equatable, Hashable, Sendable {
                 var restored = translatedText
                 for match in sorted.reversed() {
                     restored.replaceSubrange(match.range, with: match.replacement)
+                }
+                if let stray = Self.findStrayPlaceholderTokens(in: restored, mappings: mappings) {
+                    return PlaceholderRestorationResult(
+                        text: fallback ?? originalText,
+                        status: .corrupted(missingTokens: [], duplicateTokens: stray)
+                    )
                 }
                 return PlaceholderRestorationResult(text: restored, status: .recovered)
             }
@@ -306,6 +336,34 @@ public struct ProtectedText: Equatable, Hashable, Sendable {
         }
         return ranges
     }
+
+    /// Scans `restoredText` for any hallucinated placeholder markers sharing our
+    /// prefix (e.g. `"⟪MT99⟫"`) that were not part of `mappings`.
+    private static func findStrayPlaceholderTokens(
+        in restoredText: String,
+        mappings: [PlaceholderMapping]
+    ) -> [String]? {
+        guard let firstToken = mappings.first?.token,
+              firstToken.hasPrefix("⟪"),
+              firstToken.hasSuffix("⟫")
+        else {
+            return nil
+        }
+        let inner = String(firstToken.dropFirst().dropLast())
+        let prefix = String(inner.prefix { !$0.isNumber })
+        guard !prefix.isEmpty else { return nil }
+
+        let escapedPrefix = NSRegularExpression.escapedPattern(for: prefix)
+        let pattern = "⟪\\s*" + escapedPrefix + "\\d+\\s*⟫"
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
+            return nil
+        }
+        let nsRange = NSRange(restoredText.startIndex..<restoredText.endIndex, in: restoredText)
+        let stray = regex.matches(in: restoredText, range: nsRange).compactMap { match -> String? in
+            Range(match.range, in: restoredText).map { String(restoredText[$0]) }
+        }
+        return stray.isEmpty ? nil : stray
+    }
 }
 
 /// Identifies and protects person names, nicknames, private place aliases,
@@ -322,16 +380,16 @@ public enum GlossaryProtector {
     ) -> [ProtectedSpan] {
         guard !text.isEmpty else { return [] }
 
-        var candidates: [(priority: Int, span: ProtectedSpan)] = []
-
-        // 1. URLs (highest priority so names inside URLs are not split).
-        for range in findURLRanges(in: text) {
-            candidates.append((0, ProtectedSpan(range: range, text: String(text[range]), kind: .url)))
+        // 1. URLs (Tier 0 — never split URLs or match names inside them).
+        let urlSpans = findURLRanges(in: text).map {
+            ProtectedSpan(range: $0, text: String(text[$0]), kind: .url)
         }
+        var accepted = resolveWithinTier(urlSpans.map { (0, $0) }, existing: [])
 
-        // 2. Glossary entries: person names, nicknames, private place aliases.
-        // Public cities and landmarks (München, Schloss Neuschwanstein) are
-        // intentionally excluded unless explicitly listed as a private alias.
+        // 2. Glossary entries (Tier 1): person names, nicknames, private place
+        // aliases. Public cities and landmarks (München, Schloss Neuschwanstein)
+        // are intentionally excluded unless explicitly listed as a private alias.
+        var glossaryCandidates: [(priority: Int, span: ProtectedSpan)] = []
         let termGroups: [(terms: [String], kind: ProtectedSpan.Kind, priority: Int)] = [
             (glossary.personNames, .personName, 1),
             (glossary.nicknames, .nickname, 2),
@@ -340,35 +398,53 @@ public enum GlossaryProtector {
         for group in termGroups {
             for term in group.terms {
                 for range in findGlossaryMatches(for: term, in: text) {
-                    candidates.append((
+                    glossaryCandidates.append((
                         group.priority,
                         ProtectedSpan(range: range, text: String(text[range]), kind: group.kind)
                     ))
                 }
             }
         }
+        accepted.append(contentsOf: resolveWithinTier(glossaryCandidates, existing: accepted))
 
-        // 3. Emoji runs (consecutive emoji grapheme clusters merged into one span).
-        for range in findEmojiRanges(in: text) {
-            candidates.append((4, ProtectedSpan(range: range, text: String(text[range]), kind: .emoji)))
+        // 3. Emoji runs (Tier 2).
+        let emojiCandidates = findEmojiRanges(in: text).map {
+            (4, ProtectedSpan(range: $0, text: String(text[$0]), kind: .emoji))
         }
+        accepted.append(contentsOf: resolveWithinTier(emojiCandidates, existing: accepted))
 
-        // 4. Inline target-language spans inside a different-script sentence
-        // (for example Hanzi "糖醋排骨" inside a German sentence when target is zh-Hans).
+        // 4. Inline target-language Hanzi spans inside a non-Chinese,
+        // non-Japanese sentence (e.g. "糖醋排骨" inside German when target is
+        // zh-Hans). Japanese source / Kana text is explicitly excluded so
+        // Japanese kanji are never locked on ja -> zh translation.
+        // Any portion overlapping a Tier 1 glossary span (e.g. "小满" inside
+        // "小满去吃饭") is carved out so the glossary span stays intact for
+        // `matchedGlossaryTerms` while surrounding Hanzi remain protected.
+        let script = LanguageDetectionRules.dominantScript(in: text)
+        let isExplicitNonCJKSource: Bool = {
+            guard let sourceLanguage else { return false }
+            return !sourceLanguage.isChinese && sourceLanguage.primaryCode != "ja"
+        }()
         if let targetLanguage,
            targetLanguage.isChinese,
            sourceLanguage?.isChinese != true,
-           LanguageDetectionRules.dominantScript(in: text) != .han
+           sourceLanguage?.primaryCode != "ja",
+           script != .kana,
+           (isExplicitNonCJKSource || script != .han)
         {
-            for range in findInlineHanRanges(in: text) {
-                candidates.append((
-                    5,
-                    ProtectedSpan(range: range, text: String(text[range]), kind: .inlineTargetLanguage)
-                ))
+            var inlineCandidates: [(priority: Int, span: ProtectedSpan)] = []
+            for hanRange in findInlineHanRanges(in: text) {
+                for carvedRange in subtractRanges(accepted.map(\.range), from: hanRange) {
+                    inlineCandidates.append((
+                        5,
+                        ProtectedSpan(range: carvedRange, text: String(text[carvedRange]), kind: .inlineTargetLanguage)
+                    ))
+                }
             }
+            accepted.append(contentsOf: resolveWithinTier(inlineCandidates, existing: accepted))
         }
 
-        return resolveOverlaps(candidates)
+        return accepted.sorted { $0.range.lowerBound < $1.range.lowerBound }
     }
 
     /// Produces a `ProtectedText` containing both exact `spans` (for
@@ -395,9 +471,10 @@ public enum GlossaryProtector {
             )
         }
 
-        // Choose a prefix that never collides with anything already in `text`.
+        // Choose a prefix that never collides (case-insensitively) with anything
+        // already in `text` so tolerant restoration cannot false-match literal text.
         var prefix = "MT"
-        while text.contains("⟪\(prefix)") {
+        while text.range(of: "⟪\(prefix)", options: [.caseInsensitive]) != nil {
             prefix += "X"
         }
 
@@ -444,23 +521,22 @@ public enum GlossaryProtector {
         let trimmed = term.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
 
-        let containsLatinOrDigit = trimmed.unicodeScalars.contains { scalar in
-            LanguageDetectionRules.isLatinScalar(scalar) || scalar.properties.numericType != nil
-        }
+        let requiresWordBoundaries = trimmed.unicodeScalars.contains { isWordBoundaryScalar($0) }
 
-        // Avoid 1-character Latin noise (such as "a" or "I") matching across sentences.
-        if containsLatinOrDigit && trimmed.count < 2 {
+        // Avoid 1-character alphabetic/digit noise (such as "a" or "I") matching
+        // across sentences.
+        if requiresWordBoundaries && trimmed.count < 2 {
             return []
         }
 
-        let compareOptions: String.CompareOptions = containsLatinOrDigit ? [.caseInsensitive] : []
+        let compareOptions: String.CompareOptions = requiresWordBoundaries ? [.caseInsensitive] : []
         var matches: [Range<String.Index>] = []
         var searchStart = text.startIndex
 
         while searchStart < text.endIndex,
               let range = text.range(of: trimmed, options: compareOptions, range: searchStart..<text.endIndex)
         {
-            if !containsLatinOrDigit || hasWordBoundaries(range, in: text) {
+            if !requiresWordBoundaries || hasWordBoundaries(range, in: text) {
                 matches.append(range)
                 searchStart = range.upperBound
             } else {
@@ -486,12 +562,24 @@ public enum GlossaryProtector {
     }
 
     private static func isWordCharacter(_ character: Character) -> Bool {
-        for scalar in character.unicodeScalars {
-            if LanguageDetectionRules.isLatinScalar(scalar) || scalar.properties.numericType != nil {
-                return true
-            }
+        character.unicodeScalars.contains { isWordBoundaryScalar($0) }
+    }
+
+    /// True for alphabetic scripts with word boundaries (Latin, Cyrillic,
+    /// Greek, etc.) and digits; false for unspaced CJK/Kana/Hangul/Thai scripts.
+    private static func isWordBoundaryScalar(_ scalar: Unicode.Scalar) -> Bool {
+        if scalar.properties.numericType != nil {
+            return true
         }
-        return false
+        guard scalar.properties.isAlphabetic else { return false }
+        let v = scalar.value
+        let isUnspacedScript = LanguageDetectionRules.isHanScalar(scalar)
+            || (0x3040...0x30FF).contains(v)
+            || (0x31F0...0x31FF).contains(v)
+            || (0xAC00...0xD7AF).contains(v)
+            || (0x1100...0x11FF).contains(v)
+            || (0x0E00...0x0E7F).contains(v)
+        return !isUnspacedScript
     }
 
     private static func findEmojiRanges(in text: String) -> [Range<String.Index>] {
@@ -517,8 +605,8 @@ public enum GlossaryProtector {
         return ranges
     }
 
-    private static func findURLRanges(in text: String) -> [Range<String.Index>] {
-        let pattern = #"(?:https?://|www\.)[^\s<>()\[\]\"'，。！？；：]+"#
+    static func findURLRanges(in text: String) -> [Range<String.Index>] {
+        let pattern = #"(?:https?://|www\.)[^\s<>()\[\]\"'，。！？；：（）“”‘’「」『』【】《》]+"#
         guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
             return []
         }
@@ -564,9 +652,12 @@ public enum GlossaryProtector {
         return ranges
     }
 
-    private static func resolveOverlaps(_ candidates: [(priority: Int, span: ProtectedSpan)]) -> [ProtectedSpan] {
-        // Prefer longer spans first, then higher priority (smaller number),
-        // then earlier position.
+    private static func resolveWithinTier(
+        _ candidates: [(priority: Int, span: ProtectedSpan)],
+        existing: [ProtectedSpan]
+    ) -> [ProtectedSpan] {
+        // Within a tier, prefer longer spans first (e.g. "Anna Maria" over
+        // "Anna"), then higher priority, then earlier position.
         let ordered = candidates.sorted { lhs, rhs in
             if lhs.span.text.count != rhs.span.text.count {
                 return lhs.span.text.count > rhs.span.text.count
@@ -579,14 +670,48 @@ public enum GlossaryProtector {
 
         var accepted: [ProtectedSpan] = []
         for candidate in ordered {
-            let overlaps = accepted.contains { existing in
-                candidate.span.range.lowerBound < existing.range.upperBound
-                    && existing.range.lowerBound < candidate.span.range.upperBound
+            let overlapsExisting = existing.contains { span in
+                candidate.span.range.lowerBound < span.range.upperBound
+                    && span.range.lowerBound < candidate.span.range.upperBound
             }
-            if !overlaps {
+            if overlapsExisting {
+                continue
+            }
+            let overlapsAccepted = accepted.contains { span in
+                candidate.span.range.lowerBound < span.range.upperBound
+                    && span.range.lowerBound < candidate.span.range.upperBound
+            }
+            if !overlapsAccepted {
                 accepted.append(candidate.span)
             }
         }
-        return accepted.sorted { $0.range.lowerBound < $1.range.lowerBound }
+        return accepted
+    }
+
+    /// Subtracts already-accepted ranges from `range`, returning any remaining
+    /// non-empty subranges in ascending order.
+    private static func subtractRanges(
+        _ excluded: [Range<String.Index>],
+        from range: Range<String.Index>
+    ) -> [Range<String.Index>] {
+        let overlapping = excluded
+            .filter { $0.lowerBound < range.upperBound && range.lowerBound < $0.upperBound }
+            .sorted { $0.lowerBound < $1.lowerBound }
+        guard !overlapping.isEmpty else { return [range] }
+
+        var pieces: [Range<String.Index>] = []
+        var cursor = range.lowerBound
+        for cut in overlapping {
+            if cursor < cut.lowerBound {
+                pieces.append(cursor..<cut.lowerBound)
+            }
+            if cut.upperBound > cursor {
+                cursor = cut.upperBound
+            }
+        }
+        if cursor < range.upperBound {
+            pieces.append(cursor..<range.upperBound)
+        }
+        return pieces
     }
 }

@@ -80,7 +80,9 @@ public struct TranslationLanguage: Equatable, Hashable, Sendable, Codable, Custo
         let trimmed = identifier.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
 
-        let cleaned = trimmed.replacingOccurrences(of: "_", with: "-")
+        // Strip ICU/Locale extensions such as "@calendar=gregorian".
+        let withoutExtensions = trimmed.split(separator: "@", maxSplits: 1).first.map(String.init) ?? trimmed
+        let cleaned = withoutExtensions.replacingOccurrences(of: "_", with: "-")
         let parts = cleaned.split(separator: "-").map(String.init)
         guard let firstPart = parts.first else { return nil }
 
@@ -97,11 +99,15 @@ public struct TranslationLanguage: Equatable, Hashable, Sendable, Codable, Custo
         let remaining = parts.dropFirst().map { $0.lowercased() }
 
         if primary == "zh" {
-            let isTraditional = remaining.contains("hant")
+            // BCP-47: explicit script subtag (`Hans` / `Hant`) takes precedence
+            // over regional subtags (`TW`, `HK`, `MO`, `CN`, `SG`).
+            if remaining.contains("hans") {
+                self = .chineseSimplified
+            } else if remaining.contains("hant")
                 || remaining.contains("tw")
                 || remaining.contains("hk")
                 || remaining.contains("mo")
-            if isTraditional {
+            {
                 self = .chineseTraditional
             } else {
                 self = .chineseSimplified

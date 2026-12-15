@@ -120,4 +120,29 @@ final class TargetLanguageResolverTests: XCTestCase {
             "zh-Hans-CN"
         )
     }
+
+    func testExplicitChineseScriptSubtagWinsOverRegionCodeAndStripsLocaleExtensions() {
+        // BCP-47: explicit Hans script must not be overridden by TW/HK/MO region.
+        XCTAssertEqual(TranslationLanguage(identifier: "zh-Hans-TW"), .chineseSimplified)
+        XCTAssertEqual(TranslationLanguage(identifier: "zh-Hans-HK"), .chineseSimplified)
+        XCTAssertEqual(TranslationLanguage(identifier: "zh-Hans-MO"), .chineseSimplified)
+        XCTAssertEqual(TranslationLanguage(identifier: "zh-Hans-TW@calendar=roc"), .chineseSimplified)
+
+        // Explicit Hant script must not be overridden by CN/SG region.
+        XCTAssertEqual(TranslationLanguage(identifier: "zh-Hant-CN"), .chineseTraditional)
+        XCTAssertEqual(TranslationLanguage(identifier: "zh-Hant-SG"), .chineseTraditional)
+        XCTAssertEqual(TranslationLanguage(identifier: "zh-TW"), .chineseTraditional)
+
+        // Locale extensions on non-Chinese tags are stripped cleanly.
+        XCTAssertEqual(TranslationLanguage(identifier: "en@calendar=gregorian"), .english)
+        XCTAssertEqual(TranslationLanguage(identifier: "en-GB@currency=GBP"), .englishUK)
+
+        let resolved = AppTargetLanguageResolver.resolve(
+            explicitAppLanguage: nil,
+            systemPreferredLanguages: ["zh-Hans-TW", "en-US"],
+            bundlePreferredLocalizations: ["en"]
+        )
+        XCTAssertEqual(resolved.language, .chineseSimplified)
+        XCTAssertEqual(resolved.source, .systemPreferredLanguage)
+    }
 }

@@ -74,6 +74,15 @@ struct NaturalLanguageDetector: LanguageDetecting, Sendable {
         authorPrior: AuthorLanguagePrior? = nil,
         treatChineseScriptsAsSame: Bool = true
     ) -> TranslationDecision {
+        // Short-circuit before invoking NLLanguageRecognizer on own automatic
+        // memories or non-translatable emoji/number/URL-only strings.
+        if trigger == .automatic && author == .own {
+            return .skip(.ownContentPreserved)
+        }
+        guard LanguageDetectionRules.hasTranslatableContent(text) else {
+            return .skip(.noTranslatableText)
+        }
+
         let hints = LanguageDetectionRules.defaultLanguageHints(
             targetLanguage: targetLanguage,
             authorPrior: authorPrior

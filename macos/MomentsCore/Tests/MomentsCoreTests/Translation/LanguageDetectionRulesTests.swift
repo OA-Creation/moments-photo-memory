@@ -240,5 +240,157 @@ final class LanguageDetectionRulesTests: XCTestCase {
         XCTAssertEqual(total, 1.0, accuracy: 0.0001)
         XCTAssertGreaterThan(hints[.german] ?? 0, hints[.english] ?? 0)
         XCTAssertGreaterThan(hints[.chineseSimplified] ?? 0, hints[.english] ?? 0)
+
+        // Every Apple-supported language gets a non-zero baseline so NLLanguageRecognizer
+        // never zeroes out 4th languages (French, Spanish, Japanese, Traditional Chinese, etc.).
+        for language in TranslationLanguage.appleSupportedLanguages where language != .englishUK {
+            XCTAssertGreaterThan(hints[language] ?? 0, 0, "Expected non-zero hint baseline for \(language)")
+        }
+        XCTAssertGreaterThan(hints[.french] ?? 0, 0)
+        XCTAssertGreaterThan(hints[.spanish] ?? 0, 0)
+        XCTAssertGreaterThan(hints[.japanese] ?? 0, 0)
+        XCTAssertGreaterThan(hints[.chineseTraditional] ?? 0, 0)
+    }
+
+    func testChineseVariantTablesAreDisjointAndSharedHanziStaySimplified() {
+        XCTAssertTrue(
+            LanguageDetectionRules.simplifiedOnlyCharacters.isDisjoint(
+                with: LanguageDetectionRules.traditionalOnlyCharacters
+            )
+        )
+        for shared in "雪窗街站票酸茶蒜油好喝的奶茶在外老".unicodeScalars {
+            XCTAssertFalse(
+                LanguageDetectionRules.traditionalOnlyCharacters.contains(shared),
+                "Shared Hanzi \(shared) must not appear in traditionalOnlyCharacters"
+            )
+            XCTAssertFalse(
+                LanguageDetectionRules.simplifiedOnlyCharacters.contains(shared),
+                "Shared Hanzi \(shared) must not appear in simplifiedOnlyCharacters"
+            )
+        }
+
+        // Simplified sentences containing shared Hanzi ("雪", "窗", "街", "茶") must
+        // resolve to zh-Hans (not zh-Hant) when translating to German or checking same-language.
+        for sample in ["窗外下雪了！", "在老街喝茶", "好喝的奶茶！"] {
+            let raw = LanguageDetectionResult(
+                dominant: .chineseSimplified,
+                hypotheses: [.chineseSimplified: 0.90]
+            )
+            let toGerman = LanguageDetectionRules.evaluate(
+                text: sample,
+                targetLanguage: .german,
+                author: .partner,
+                trigger: .automatic,
+                rawDetection: raw
+            )
+            XCTAssertEqual(toGerman.sourceLanguage, .chineseSimplified, "Expected zh-Hans for \(sample)")
+
+            let strictSame = LanguageDetectionRules.evaluate(
+                text: sample,
+                targetLanguage: .chineseSimplified,
+                author: .partner,
+                trigger: .automatic,
+                rawDetection: LanguageDetectionResult(
+                    dominant: .chineseTraditional,
+                    hypotheses: [.chineseTraditional: 0.55]
+                ),
+                treatChineseScriptsAsSame: false
+            )
+            XCTAssertEqual(
+                strictSame,
+                .skip(.sameAsTarget(.chineseSimplified)),
+                "Expected strict skip for \(sample)"
+            )
+        }
+    }
+
+    func testAuthorPriorDoesNotOverrideClearForeignShortPhraseOrEmptyDetection() {
+        let germanPrior = AuthorLanguagePrior(language: .german, confidence: 0.90, sampleCount: 10)
+        let clearEnglish = LanguageDetectionResult(
+            dominant: .english,
+            hypotheses: [.english: 0.62, .german: 0.05]
+        )
+
+        // When viewer reads English, partner's "Nice!" must skip as English rather than
+        // being overridden to German by the author prior.
+        let forEnglishViewer = LanguageDetectionRules.evaluate(
+            text: "Nice!",
+            targetLanguage: .english,
+            author: .partner,
+            trigger: .automatic,
+            rawDetection: clearEnglish,
+            authorPrior: germanPrior
+        )
+        XCTAssertEqual(forEnglishViewer, .skip(.sameAsTarget(.english)))
+
+        // When viewer reads Chinese, it translates from English (not German).
+        let forChineseViewer = LanguageDetectionRules.evaluate(
+            text: "Good morning!",
+            targetLanguage: .chineseSimplified,
+            author: .partner,
+            trigger: .automatic,
+            rawDetection: clearEnglish,
+            authorPrior: germanPrior
+        )
+        XCTAssertEqual(forChineseViewer.sourceLanguage, .english)
+
+        // Completely empty raw detection on a short Latin token does not blindly force translation.
+        let emptyDetection = LanguageDetectionRules.evaluate(
+            text: "OK",
+            targetLanguage: .chineseSimplified,
+            author: .partner,
+            trigger: .automatic,
+            rawDetection: .empty,
+            authorPrior: germanPrior
+        )
+        XCTAssertEqual(emptyDetection, .skip(.lowConfidence))
+    }
+
+    func testFullWidthBracketedAndAttachedURLsAreStrippedBeforeDetection() {
+        let bracketedURL = LanguageDetectionRules.evaluate(
+            text: "（https://example.com/trip）",
+            targetLanguage: .chineseSimplified,
+            author: .partner,
+            trigger: .automatic,
+            rawDetection: .empty
+        )
+        XCTAssertEqual(bracketedURL, .skip(.noTranslatableText))
+
+        let attachedURL = "看这个https://example.com/very/long/latin/path/munich"
+        XCTAssertEqual(LanguageDetectionRules.dominantScript(in: attachedURL), .han)
+        let attachedDecision = LanguageDetectionRules.evaluate(
+            text: attachedURL,
+            targetLanguage: .chineseSimplified,
+            author: .partner,
+            trigger: .automatic,
+            rawDetection: LanguageDetectionResult(dominant: .english, hypotheses: [.english: 0.80])
+        )
+        XCTAssertEqual(attachedDecision, .skip(.sameAsTarget(.chineseSimplified)))
+    }
+
+    func testPureKanjiJapaneseAndLongUnspacedTextShortness() {
+        let japaneseStrong = LanguageDetectionRules.evaluate(
+            text: "東京旅行",
+            targetLanguage: .chineseSimplified,
+            author: .partner,
+            trigger: .automatic,
+            rawDetection: LanguageDetectionResult(dominant: .japanese, hypotheses: [.japanese: 0.90])
+        )
+        XCTAssertEqual(japaneseStrong.sourceLanguage, .japanese)
+
+        let japanesePrior = AuthorLanguagePrior(language: .japanese, confidence: 0.90, sampleCount: 6)
+        let japaneseWithPrior = LanguageDetectionRules.evaluate(
+            text: "富士山",
+            targetLanguage: .chineseSimplified,
+            author: .partner,
+            trigger: .automatic,
+            rawDetection: LanguageDetectionResult(dominant: .japanese, hypotheses: [.japanese: 0.45, .chineseTraditional: 0.35]),
+            authorPrior: japanesePrior
+        )
+        XCTAssertEqual(japaneseWithPrior.sourceLanguage, .japanese)
+
+        // Long unspaced paragraph (> 60 non-whitespace chars) is not treated as short text.
+        let longUnspacedJapanese = String(repeating: "今日は東京で美味しいラーメンを食べました。", count: 5)
+        XCTAssertFalse(LanguageDetectionRules.isShortText(longUnspacedJapanese))
     }
 }

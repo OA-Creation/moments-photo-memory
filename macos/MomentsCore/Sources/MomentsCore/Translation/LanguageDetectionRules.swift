@@ -197,19 +197,31 @@ public enum LanguageDetectionRules {
     public static let shortTextWordLimit: Int = 3
 
     /// Default language hints to pass to `NLLanguageRecognizer` so Moments'
-    /// primary languages and the author's prior get sensible tie-breaking.
+    /// primary languages and the author's prior get sensible tie-breaking
+    /// without suppressing Apple's other supported languages to 0.000.
     public static func defaultLanguageHints(
         targetLanguage: TranslationLanguage,
         authorPrior: AuthorLanguagePrior? = nil,
         preferredLanguages: [TranslationLanguage] = [.german, .chineseSimplified, .english]
     ) -> [TranslationLanguage: Double] {
+        // `NLLanguageRecognizer.languageHints` zeroes out languages omitted from
+        // the dictionary. Seed every Apple-supported language with a gentle
+        // baseline first so 4th languages (French, Spanish, Japanese, etc.) are
+        // never suppressed.
         var weights: [TranslationLanguage: Double] = [:]
-        for language in preferredLanguages {
-            weights[language, default: 0] += 0.20
+        for language in TranslationLanguage.appleSupportedLanguages {
+            let key = language == .englishUK ? .english : language
+            weights[key] = 0.02
         }
-        weights[targetLanguage, default: 0] += 0.25
+        for language in preferredLanguages {
+            let key = language == .englishUK ? .english : language
+            weights[key, default: 0.02] += 0.10
+        }
+        let targetKey = targetLanguage == .englishUK ? .english : targetLanguage
+        weights[targetKey, default: 0.02] += 0.15
         if let authorPrior, authorPrior.isReliable {
-            weights[authorPrior.language, default: 0] += 0.35 * authorPrior.confidence
+            let priorKey = authorPrior.language == .englishUK ? .english : authorPrior.language
+            weights[priorKey, default: 0.02] += 0.25 * authorPrior.confidence
         }
         let total = weights.values.reduce(0, +)
         guard total > 0 else { return [:] }
@@ -240,9 +252,31 @@ public enum LanguageDetectionRules {
 
         let script = dominantScript(in: text)
 
-        // 3. Predominantly Hanzi (without Kana/Hangul) is reliably Chinese even
-        // when the detector returns low-confidence zh-Hant (e.g. "好吃到爆！").
+        // 3. Predominantly Hanzi (without Kana/Hangul) is normally Chinese even
+        // when the detector returns low-confidence zh-Hant (e.g. "好吃到爆！"),
+        // unless strong evidence (or a supported Japanese author prior) points
+        // to pure-Kanji Japanese such as "東京旅行".
         if script == .han {
+            let japaneseScore = probability(of: .japanese, in: rawDetection)
+            let isStrongJapanese = (rawDetection.topHypothesis?.language == .japanese
+                && (rawDetection.topHypothesis?.probability ?? 0) >= strongConfidenceThreshold)
+                || (authorPrior?.isReliable == true
+                    && authorPrior?.language == .japanese
+                    && japaneseScore >= 0.35)
+            if isStrongJapanese {
+                if TranslationLanguage.japanese.isSameLanguage(
+                    as: targetLanguage,
+                    treatChineseScriptsAsSame: treatChineseScriptsAsSame
+                ) {
+                    return .skip(.sameAsTarget(.japanese))
+                }
+                return .translate(
+                    source: .japanese,
+                    confidence: max(japaneseScore, 0.75),
+                    usedAuthorPrior: authorPrior?.language == .japanese && japaneseScore < strongConfidenceThreshold
+                )
+            }
+
             let rawChinese = (rawDetection.topHypothesis?.language).flatMap { $0.isChinese ? $0 : nil }
                 ?? (rawDetection.dominant?.isChinese == true ? rawDetection.dominant : nil)
                 ?? .chineseSimplified
@@ -287,22 +321,33 @@ public enum LanguageDetectionRules {
 
         // 5. Short-text or ambiguous detection stabilized by script-compatible
         // author prior (for example "Kaffee" -> de: 0.55, da: 0.08, sv: 0.06,
-        // or "Ja!" with very low raw confidence).
+        // or "Ja!" with low/ambiguous raw confidence). Never override clear
+        // evidence for a different language (e.g. "Nice!" with en: 0.62, de: 0.05)
+        // and never force translation when the detector produced zero signal.
         let shortText = isShortText(text)
         if let prior = authorPrior,
            prior.isReliable,
-           isScriptCompatible(prior.language, with: script)
+           isScriptCompatible(prior.language, with: script),
+           let top = rawTop
         {
             let priorRawScore = probability(of: prior.language, in: rawDetection)
-            let stronglyContradictedByOther: Bool = {
-                guard let top = rawTop else { return false }
+            let clearlyDifferentLanguage: Bool = {
                 if top.language.isSameLanguage(as: prior.language, treatChineseScriptsAsSame: treatChineseScriptsAsSame) {
                     return false
                 }
-                return top.probability >= 0.65 && (top.probability - priorRawScore) >= 0.30
+                if top.probability >= 0.55 && (top.probability - priorRawScore) >= 0.25 {
+                    return true
+                }
+                if top.language.isSameLanguage(as: targetLanguage, treatChineseScriptsAsSame: treatChineseScriptsAsSame),
+                   top.probability >= mediumConfidenceThreshold,
+                   rawDetection.topMargin >= clearMarginThreshold
+                {
+                    return true
+                }
+                return false
             }()
 
-            if !stronglyContradictedByOther && (shortText || priorRawScore >= 0.35) {
+            if !clearlyDifferentLanguage && (shortText || priorRawScore >= 0.35) {
                 if prior.language.isSameLanguage(as: targetLanguage, treatChineseScriptsAsSame: treatChineseScriptsAsSame) {
                     return .skip(.sameAsTarget(prior.language))
                 }
@@ -485,6 +530,12 @@ public enum LanguageDetectionRules {
         if nonWhitespaceCount <= shortTextCharacterLimit {
             return true
         }
+        // Only apply the word-count heuristic within a bounded character length
+        // so long unspaced scripts (Japanese, Thai, Chinese) are never treated
+        // as short text.
+        guard nonWhitespaceCount <= 60 else {
+            return false
+        }
         let words = stripped.split { $0.isWhitespace || $0.isNewline }
         return words.count <= shortTextWordLimit
     }
@@ -522,17 +573,21 @@ public enum LanguageDetectionRules {
     }
 
     /// Removes URL and email tokens so links do not count as translatable text
-    /// or skew script counts.
+    /// or skew script counts (including URLs wrapped in full-width Chinese
+    /// brackets or attached directly to Chinese text without spaces).
     private static func stripNonLinguisticTokens(_ text: String) -> String {
-        let tokens = text.split(omittingEmptySubsequences: false) { $0.isWhitespace || $0.isNewline }
+        var withoutURLs = text
+        let urlRanges = GlossaryProtector.findURLRanges(in: withoutURLs)
+        for range in urlRanges.reversed() {
+            withoutURLs.replaceSubrange(range, with: " ")
+        }
+
+        let trimCharacters = CharacterSet(charactersIn: "()[]<>\"'.,!?;:，。！？；：（）“”‘’「」『』【】《》")
+        let tokens = withoutURLs.split(omittingEmptySubsequences: false) { $0.isWhitespace || $0.isNewline }
         var kept: [Substring] = []
         kept.reserveCapacity(tokens.count)
         for token in tokens {
-            let trimmed = token.trimmingCharacters(in: CharacterSet(charactersIn: "()[]<>\"'.,!?;:，。！？；："))
-            let lower = trimmed.lowercased()
-            if lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower.hasPrefix("www.") {
-                continue
-            }
+            let trimmed = token.trimmingCharacters(in: trimCharacters)
             if trimmed.contains("@") && trimmed.contains(".") && !trimmed.hasPrefix("@") && !trimmed.hasSuffix(".") {
                 continue
             }
@@ -541,16 +596,18 @@ public enum LanguageDetectionRules {
         return kept.joined(separator: " ")
     }
 
-    /// High-frequency Simplified-only Hanzi used to disambiguate `zh-Hans` vs
-    /// `zh-Hant` when detectors guess wrong.
-    private static let simplifiedOnlyCharacters: Set<Unicode.Scalar> = Set(
-        "这说们国来时里么为学点电车书听欢乐饭馆热气觉买卖机场桥树谢爱亲宝从对会还让进过没开关头边远风雪云鱼鸟马龙门问间见现视语话读写画张纸笔灯窗楼层街飞铁站票钱币银贵轻长宽湿酸咸汤面饺锅盘壶茶苹樱柠萝葱蒜姜盐油酱"
+    /// High-frequency strictly Simplified-only Hanzi (never identical in
+    /// Traditional Chinese), used to disambiguate `zh-Hans` vs `zh-Hant`.
+    static let simplifiedOnlyCharacters: Set<Unicode.Scalar> = Set(
+        "这说们国来时为学点电车书听欢乐饭馆热气觉买卖机场桥树谢爱亲宝从对会还让进过没开关头边远风鱼鸟马龙门问间见现视语话读写画张纸笔灯楼层飞铁钱币银贵轻长宽湿汤饺锅盘壶苹樱柠萝葱盐酱体发万与给个经实当动无样种将应并处"
             .unicodeScalars
-    ).subtracting(traditionalOnlyCharacters)
+    )
 
-    /// High-frequency Traditional-only Hanzi.
-    private static let traditionalOnlyCharacters: Set<Unicode.Scalar> = Set(
-        "這說們國來時裡麼為學點電車書聽歡樂飯館熱氣覺買賣機場橋樹謝愛親寶從對會還讓進過沒開關頭邊遠風雪雲魚鳥馬龍門問間見現視語話讀寫畫張紙筆燈窗樓層街飛鐵站票錢幣銀貴輕長寬濕酸鹹湯麵餃鍋盤壺茶蘋櫻檸蘿蔥蒜薑鹽油醬體發後臺萬與給個經實當動無樣種將應還並於處點"
+    /// High-frequency strictly Traditional-only Hanzi (zero overlap with
+    /// `simplifiedOnlyCharacters` and excluding Simplified/Traditional-identical
+    /// characters such as `雪、窗、街、站、票、酸、茶、蒜、油`).
+    static let traditionalOnlyCharacters: Set<Unicode.Scalar> = Set(
+        "這說們國來時裡麼為學點電車書聽歡樂飯館熱氣覺買賣機場橋樹謝愛親寶從對會還讓進過沒開關頭邊遠風雲魚鳥馬龍門問間見現視語話讀寫畫張紙筆燈樓層飛鐵錢幣銀貴輕長寬濕鹹湯麵餃鍋盤壺蘋櫻檸蘿蔥薑鹽醬體發後臺萬與給個經實當動無樣種將應並於處"
             .unicodeScalars
     )
 }

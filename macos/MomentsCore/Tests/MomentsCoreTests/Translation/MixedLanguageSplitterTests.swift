@@ -137,4 +137,63 @@ final class MixedLanguageSplitterTests: XCTestCase {
         XCTAssertEqual(sentences[0], "Dr. Müller war z.B. um 10.5 Uhr auf https://example.com/a.b da.")
         XCTAssertEqual(sentences[1], "Danach gingen wir essen!")
     }
+
+    func testOversizedSingleClauseChunkingPreservesSpacesWhenEngineTrimsWhitespace() {
+        // Single long run-on sentence forced to split on whitespace boundaries.
+        let text = "Heute waren wir am See und es war sehr schön und wir haben lange über alles gesprochen und gelacht"
+        let plan = MixedLanguageSplitter.split(
+            text: text,
+            targetLanguage: .chineseSimplified,
+            author: .partner,
+            maxChunkLength: 40,
+            detect: fakeDetect
+        )
+
+        XCTAssertGreaterThan(plan.translatableSegments.count, 1)
+        // Every translatable chunk must have no leading or trailing whitespace
+        // so an engine that strips outer spaces never glues adjacent chunks together.
+        for seg in plan.translatableSegments {
+            XCTAssertEqual(seg.text, seg.text.trimmingCharacters(in: .whitespaces))
+        }
+
+        // Simulate a real NMT/LLM engine that trims outer whitespace from outputs.
+        var translations: [String: String] = [:]
+        for (index, seg) in plan.translatableSegments.enumerated() {
+            translations[seg.id] = "CHUNK\(index)".trimmingCharacters(in: .whitespaces)
+        }
+        let reassembled = plan.reassemble(translations: translations)
+        XCTAssertEqual(reassembled, (0..<plan.translatableSegments.count).map { "CHUNK\($0)" }.joined(separator: " "))
+        XCTAssertEqual(plan.reassemble(translations: [:]), text)
+    }
+
+    func testGermanOrdinalDatesDoNotSplitSentenceInDefaultSplitter() {
+        let text = "Am 15. Dezember waren wir in München. Im 3. Stock hatten wir eine tolle Aussicht!"
+        let ranges = MixedLanguageSplitter.defaultSentenceRanges(in: text)
+        let sentences = ranges.map { String(text[$0]) }
+
+        XCTAssertEqual(sentences.count, 2)
+        XCTAssertEqual(sentences[0], "Am 15. Dezember waren wir in München.")
+        XCTAssertEqual(sentences[1], "Im 3. Stock hatten wir eine tolle Aussicht!")
+    }
+
+    func testOversizedMonolingualParagraphInheritsSourceForLowConfidenceShortSentence() {
+        let baseSentence = "Heute waren wir am See und es war sehr schön."
+        let longText = baseSentence + " " + baseSentence + " Super! " + baseSentence
+        XCTAssertGreaterThan(longText.count, 100)
+
+        let plan = MixedLanguageSplitter.split(
+            text: longText,
+            targetLanguage: .chineseSimplified,
+            author: .partner,
+            maxChunkLength: 100,
+            detect: fakeDetect
+        )
+
+        // "Super!" produces .empty in fakeDetect (low confidence), yet in a
+        // monolingual German paragraph > maxChunkLength it inherits .german
+        // just as it does in <= maxChunkLength paragraphs.
+        let translatedJoined = plan.translatableSegments.map(\.text).joined(separator: " ")
+        XCTAssertTrue(translatedJoined.contains("Super!"))
+        XCTAssertEqual(plan.reassemble(translations: [:]), longText)
+    }
 }
