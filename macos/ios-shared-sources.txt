@@ -21,6 +21,7 @@ Models.swift
 NetworkStatus.swift
 ProbeStandIns.swift
 SchemaV10Frozen.swift
+SchemaV11Frozen.swift
 SchemaV7Frozen.swift
 SelectionModel.swift
 UnitTestHost.swift

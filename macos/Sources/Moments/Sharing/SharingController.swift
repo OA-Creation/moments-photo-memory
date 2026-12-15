@@ -2054,7 +2054,7 @@ final class SharingController {
                         )
                     )
                 }
-            case .ownPreviews:
+            case .ownPreviews, .circle:
                 break
             }
         }
@@ -2163,7 +2163,7 @@ final class SharingController {
                         switch space {
                         case .shared: self.sync = status
                         case .own: self.ownSync = status
-                        case .ownPreviews: break
+                        case .ownPreviews, .circle: break
                         }
                     }
                 }

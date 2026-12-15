@@ -40,10 +40,42 @@ public enum SharingScope: Equatable, Sendable, Codable {
 /// them, and only then, so a place the partner never sees a photo of is
 /// never shared.
 public enum SharingScopeResolver {
-    public static func includedKeys(scope: SharingScope, records: [SyncRecord]) -> Set<SyncRecordKey> {
+    /// Computes every record key belonging in `moments-shared`.
+    ///
+    /// - Parameters:
+    ///   - scope: Which chapters/trips are shared with the partner.
+    ///   - records: Candidate records from the local library.
+    ///   - sharedDailyMomentIDs: Explicit allowlist of `DailyMoment` IDs that
+    ///     belong to the couple `moments-shared` stream (as opposed to friend
+    ///     circles). Fail-closed (defaults to empty) so friend-circle daily
+    ///     moments can never be swept into `moments-shared`.
+    public static func includedKeys(
+        scope: SharingScope,
+        records: [SyncRecord],
+        sharedDailyMomentIDs: Set<String> = []
+    ) -> Set<SyncRecordKey> {
         let records = records.filter { $0.type.spaces.contains(.shared) }
+        func dailyKeys(in source: [SyncRecord]) -> Set<SyncRecordKey> {
+            guard !sharedDailyMomentIDs.isEmpty else { return [] }
+            var found = Set<SyncRecordKey>()
+            var momentIDs = Set<String>()
+            for record in source where record.type == .dailyMoment && sharedDailyMomentIDs.contains(record.id) {
+                found.insert(record.key)
+                momentIDs.insert(record.id)
+            }
+            for record in source where record.type == .dailyReply || record.type == .dailyReaction {
+                if let momentID = record.fields["dailyMomentID"]?.stringValue,
+                   momentIDs.contains(momentID) || sharedDailyMomentIDs.contains(momentID) {
+                    found.insert(record.key)
+                }
+            }
+            return found
+        }
         if case .wholeLibrary = scope {
-            return Set(records.map(\.key))
+            let nonDaily = records.filter {
+                $0.type != .dailyMoment && $0.type != .dailyReply && $0.type != .dailyReaction
+            }
+            return Set(nonDaily.map(\.key)).union(dailyKeys(in: records))
         }
         guard case .selectedTrips(let tripIDs) = scope else { return [] }
 
@@ -149,6 +181,10 @@ public enum SharingScopeResolver {
         for record in all(.memoryRevision) where isIn(ref(record, "memoryID"), writtenAbout) {
             included.insert(record.key)
         }
+        // Couple daily stream records live in `moments-shared` independently of
+        // shared trips, strictly filtered by `sharedDailyMomentIDs` so friend
+        // circle posts never cross into `moments-shared`.
+        included.formUnion(dailyKeys(in: records))
         return included
     }
 

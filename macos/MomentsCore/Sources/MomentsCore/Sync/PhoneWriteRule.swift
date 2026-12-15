@@ -51,30 +51,50 @@ public struct PhoneWriteRule {
         /// It must not hold the coordinator strongly: the coordinator holds
         /// the rule.
         case own(belongs: (SyncRecord) -> Bool)
+        /// A per-circle daily sharing zone (`moments-circle-<id>`). `id` is
+        /// the bare circle identifier (without the `moments-circle-` prefix),
+        /// and `belongs` confirms that a local daily record belongs to this
+        /// circle so records from other circles or the couple stream can never
+        /// leak across zones.
+        case circle(id: String, belongs: (SyncRecord) -> Bool)
 
         /// The sync space this rule guards.
         public var syncSpace: SyncSpace {
             switch self {
             case .shared: return .shared
             case .own: return .own
+            case .circle: return .circle
             }
         }
     }
 
     public let accounts: SyncAccountMap
     public let zone: Zone
+    /// Confirms that a daily record (`DailyMoment` / `DailyReply` /
+    /// `DailyReaction`) belongs to the couple `moments-shared` stream rather
+    /// than a friend circle. Fail-closed (`nil` rejects new daily records in
+    /// `.shared`) so friend-circle posts can never leak into `moments-shared`.
+    public let sharedDailyBelongs: ((SyncRecord) -> Bool)?
 
-    public init(accounts: SyncAccountMap, zone: Zone) {
+    public init(
+        accounts: SyncAccountMap,
+        zone: Zone,
+        sharedDailyBelongs: ((SyncRecord) -> Bool)? = nil
+    ) {
         self.accounts = accounts
         self.zone = zone
+        self.sharedDailyBelongs = sharedDailyBelongs
     }
 
     /// The order the phone considers records in: words on other words (a
-    /// comment, an earlier version) after the words they rest on, so both
-    /// go in the same pass.
+    /// comment, an earlier version, a daily reply or reaction) after the
+    /// record they rest on, so both go in the same pass.
     static func wordsFirst(_ a: SyncRecordKey, _ b: SyncRecordKey) -> Bool {
         func onWords(_ key: SyncRecordKey) -> Int {
-            key.type == .comment || key.type == .memoryRevision ? 1 : 0
+            switch key.type {
+            case .comment, .memoryRevision, .dailyReply, .dailyReaction: return 1
+            default: return 0
+            }
         }
         return (onWords(a), a) < (onWords(b), b)
     }
@@ -88,6 +108,19 @@ public struct PhoneWriteRule {
         }
     }
 
+    /// Explicit allowlist for daily-sharing writes originating on the phone
+    /// (the person's own `DailyMoment`, `DailyReply`, `DailyReaction`, or
+    /// `CircleMeta`). Keeps the phone's `reconcile` ban and library `MediaItem`
+    /// protection intact while allowing direct daily shares.
+    public func isPhoneDailyWrite(_ record: SyncRecord) -> Bool {
+        switch record.type {
+        case .circleMeta, .dailyMoment, .dailyReply, .dailyReaction:
+            return accounts.canEdit(record)
+        default:
+            return false
+        }
+    }
+
     /// Whether the phone may send `record` to the zone: a save of it, or,
     /// with the zone's copy, its deletion. A record the zone holds must be
     /// this person's there too, so a copy on the phone that lost its author
@@ -97,8 +130,29 @@ public struct PhoneWriteRule {
         guard isOwnWords(record) else { return false }
         if let held = zoneCopy.zoneRecord(for: record.key) { return isOwnWords(held) }
         switch zone {
-        case .own(let belongs): return belongs(record)
-        case .shared: return restsOnSharedRecord(record, in: zoneCopy)
+        case .own(let belongs):
+            return belongs(record)
+        case .shared:
+            if record.type == .dailyMoment {
+                return isPhoneDailyWrite(record) && (sharedDailyBelongs?(record) ?? false)
+            }
+            if record.type == .dailyReply || record.type == .dailyReaction {
+                guard isPhoneDailyWrite(record), sharedDailyBelongs?(record) ?? false else { return false }
+                return restsOnSharedRecord(record, in: zoneCopy)
+            }
+            return restsOnSharedRecord(record, in: zoneCopy)
+        case .circle(let circleID, let belongs):
+            guard isPhoneDailyWrite(record) else { return false }
+            switch record.type {
+            case .circleMeta:
+                return record.id == circleID && belongs(record)
+            case .dailyMoment:
+                return belongs(record)
+            case .dailyReply, .dailyReaction:
+                return belongs(record) && restsOnSharedRecord(record, in: zoneCopy)
+            default:
+                return false
+            }
         }
     }
 
@@ -231,8 +285,16 @@ public final class PhoneSyncWriter {
     /// places stay as they were until the next fetch.
     private var pass: PassZoneView?
 
-    public init(coordinator: SyncCoordinator, zone: PhoneWriteRule.Zone) {
-        let rule = PhoneWriteRule(accounts: coordinator.accounts, zone: zone)
+    public init(
+        coordinator: SyncCoordinator,
+        zone: PhoneWriteRule.Zone,
+        sharedDailyBelongs: ((SyncRecord) -> Bool)? = nil
+    ) {
+        let rule = PhoneWriteRule(
+            accounts: coordinator.accounts,
+            zone: zone,
+            sharedDailyBelongs: sharedDailyBelongs
+        )
         self.rule = rule
         self.coordinator = coordinator
         coordinator.isPhoneMode = true

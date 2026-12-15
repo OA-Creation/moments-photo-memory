@@ -110,15 +110,20 @@ public enum SyncRecordType: String, CaseIterable, Sendable, Codable {
     case peopleGroup = "PeopleGroup"
     case knownPlaceBook = "KnownPlaceBook"
     case faceObservation = "FaceObservation"
+    case circleMeta = "CircleMeta"
+    case dailyMoment = "DailyMoment"
+    case dailyReply = "DailyReply"
+    case dailyReaction = "DailyReaction"
 
     /// Parents go up before children so a partner never receives a child
     /// whose parent is still missing for long; deletes go the other way.
     public var uploadRank: Int {
         switch self {
-        case .place, .tag, .userGroup, .person, .knownPlaceBook: return 0
+        case .place, .tag, .userGroup, .person, .knownPlaceBook, .circleMeta: return 0
         case .trip, .peopleGroup: return 1
-        case .mediaItem: return 2
-        case .previewAsset, .memory, .mediaTag, .favorite, .placeOverride, .userGroupItem, .photoNote, .faceObservation: return 3
+        case .mediaItem, .dailyMoment: return 2
+        case .previewAsset, .memory, .mediaTag, .favorite, .placeOverride, .userGroupItem, .photoNote, .faceObservation,
+             .dailyReply, .dailyReaction: return 3
         case .memoryRevision, .placeNote, .collectionMemory, .comment: return 4
         }
     }
@@ -415,6 +420,69 @@ public enum SyncSchema {
                 SyncFieldSpec("updatedAt", .date, .stamp)
             ],
             ownership: .authored(field: "ownerAccountID"), stampField: "updatedAt", editorField: "ownerAccountID"
+        ),
+        // Circle-only metadata (`moments-circle-<uuid>`): never enters `.shared`
+        // or `.own`. Written exclusively by the circle owner (`ownerAccountID`),
+        // protecting circle name, icon, and member removal authority; non-owner
+        // display names arrive on each member's `DailyMoment`/`DailyReply`
+        // (`authorDisplayName`) and are folded into `memberNamesJSON` by the
+        // owner's devices.
+        .circleMeta: SyncTypeSpec(
+            fields: [
+                SyncFieldSpec("name", .string),
+                SyncFieldSpec("kindRaw", .string),
+                SyncFieldSpec("iconGlyph", .string),
+                SyncFieldSpec("ownerAccountID", .string, .immutable, account: true, nilMeansLocal: true),
+                SyncFieldSpec("memberNamesJSON", .string),
+                SyncFieldSpec("createdAt", .date, .immutable),
+                SyncFieldSpec("updatedAt", .date, .stamp)
+            ],
+            ownership: .authored(field: "ownerAccountID"), stampField: "updatedAt", editorField: "ownerAccountID"
+        ),
+        // Daily photo share in `.shared` (couple) or `.circle` (friends/group).
+        // Carries only scrubbed preview assets and coarse place names: never
+        // exact GPS coordinates, EXIF, person IDs, or face metadata.
+        .dailyMoment: SyncTypeSpec(
+            fields: [
+                SyncFieldSpec("authorAccountID", .string, .immutable, account: true, nilMeansLocal: true),
+                SyncFieldSpec("authorDisplayName", .string),
+                SyncFieldSpec("captureDate", .date),
+                SyncFieldSpec("createdAt", .date, .immutable),
+                SyncFieldSpec("updatedAt", .date, .stamp),
+                SyncFieldSpec("preview", .asset),
+                SyncFieldSpec("mediaKindRaw", .string),
+                SyncFieldSpec("motionClip", .asset),
+                SyncFieldSpec("originalContentHash", .string, .immutable),
+                SyncFieldSpec("placeName", .string),
+                SyncFieldSpec("remarkText", .string),
+                SyncFieldSpec("aiPlaceName", .string),
+                SyncFieldSpec("aiPlaceNote", .string),
+                SyncFieldSpec("deletedAt", .date)
+            ],
+            ownership: .authored(field: "authorAccountID"), stampField: "updatedAt", editorField: "authorAccountID"
+        ),
+        // Reply under a daily moment, or threaded reply to another daily reply.
+        .dailyReply: SyncTypeSpec(
+            fields: [
+                SyncFieldSpec("dailyMomentID", .reference, .immutable, target: .dailyMoment),
+                SyncFieldSpec("parentReplyID", .reference, .immutable, target: .dailyReply),
+                SyncFieldSpec("authorAccountID", .string, .immutable, account: true, nilMeansLocal: true),
+                SyncFieldSpec("authorDisplayName", .string),
+                SyncFieldSpec("text", .string),
+                SyncFieldSpec("createdAt", .date, .immutable),
+                SyncFieldSpec("updatedAt", .date, .stamp)
+            ],
+            ownership: .authored(field: "authorAccountID"), stampField: "updatedAt", editorField: "authorAccountID"
+        ),
+        // One reaction record per account per daily moment.
+        .dailyReaction: SyncTypeSpec(
+            fields: [
+                SyncFieldSpec("dailyMomentID", .reference, .immutable, target: .dailyMoment),
+                SyncFieldSpec("accountID", .string, .immutable, account: true),
+                SyncFieldSpec("isLiked", .bool),
+                SyncFieldSpec("changedAt", .date, .stamp)
+            ],
+            ownership: .perAccount(field: "accountID"), stampField: "changedAt", editorField: "accountID"
         )
     ]
 

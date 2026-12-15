@@ -31,14 +31,18 @@ public enum SyncSpace: String, Sendable, CaseIterable, Codable {
     /// a zone of its own, because the sync engine downloads every asset in a
     /// zone it syncs, and a phone should fetch these one at a time.
     case ownPreviews
+    /// A per-circle shared zone (`moments-circle-<uuid>`), in the circle
+    /// creator's private database (shared via a zone-wide `CKShare`).
+    /// Only daily-sharing record types (`CircleMeta`, `DailyMoment`,
+    /// `DailyReply`, `DailyReaction`) may ever enter this space.
+    case circle
 }
 
 extension SyncRecordType {
     /// Where records of this type may ever go. Every type answers here, with
-    /// no default, so a new type has to say where it may go: face types will
-    /// list `.own` only. ``OwnZoneScope`` and ``SyncWireNames`` follow it;
-    /// the shared zone's send path does not check it yet (AGENTS.md,
-    /// Privacy: package M2 adds that before any face type exists).
+    /// no default, so a new type has to say where it may go: face types list
+    /// `.own` only; library chapters, photos, memories, comments and people
+    /// never list `.circle`. ``OwnZoneScope`` and ``SyncWireNames`` follow it.
     public var spaces: Set<SyncSpace> {
         switch self {
         case .previewAsset:
@@ -48,6 +52,10 @@ extension SyncRecordType {
             return [.shared, .own]
         case .person, .peopleGroup, .knownPlaceBook, .faceObservation:
             return [.own]
+        case .circleMeta:
+            return [.circle]
+        case .dailyMoment, .dailyReply, .dailyReaction:
+            return [.shared, .circle]
         }
     }
 }
@@ -286,7 +294,7 @@ public struct OwnZoneScope: Sendable {
         case .memory, .memoryRevision, .favorite, .placeOverride, .photoNote, .placeNote, .collectionMemory, .comment,
              .person, .peopleGroup, .knownPlaceBook, .faceObservation:
             return accounts.canEdit(record)
-        case .place, .tag, .previewAsset:
+        case .place, .tag, .previewAsset, .circleMeta, .dailyMoment, .dailyReply, .dailyReaction:
             return false
         }
     }
@@ -322,7 +330,8 @@ public struct OwnZoneScope: Sendable {
             let types: [SyncRecordType] = Self.revisedTypes
             return [types.map { (type: SyncRecordType) -> SyncRecordKey in SyncRecordKey(type, id) }]
         case .mediaItem, .trip, .userGroup, .placeNote, .place, .tag, .previewAsset,
-             .person, .peopleGroup, .knownPlaceBook:
+             .person, .peopleGroup, .knownPlaceBook,
+             .circleMeta, .dailyMoment, .dailyReply, .dailyReaction:
             return []
         }
     }

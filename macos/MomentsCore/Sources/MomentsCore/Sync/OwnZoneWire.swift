@@ -26,15 +26,20 @@ public enum SyncWireNames {
     public static func recordTypeName(_ type: SyncRecordType, in space: SyncSpace) -> String? {
         guard type.spaces.contains(space) else { return nil }
         switch space {
-        case .shared: return type.rawValue
+        case .shared, .circle: return type.rawValue
         case .own, .ownPreviews: return ownPrefix + type.rawValue
         }
     }
 
     /// The type and space a CloudKit record type name stands for.
+    ///
+    /// Types that live in both `.shared` and `.circle` (daily records) carry
+    /// the same plain wire name and resolve to `.shared` here; callers that
+    /// already know the zone's space can use ``decode(recordTypeName:in:)``.
     public static func decode(recordTypeName name: String) -> (type: SyncRecordType, space: SyncSpace)? {
-        if let type = SyncRecordType(rawValue: name), type.spaces.contains(.shared) {
-            return (type, .shared)
+        if let type = SyncRecordType(rawValue: name) {
+            if type.spaces.contains(.shared) { return (type, .shared) }
+            if type.spaces.contains(.circle) { return (type, .circle) }
         }
         guard name.hasPrefix(ownPrefix), let type = SyncRecordType(rawValue: String(name.dropFirst(ownPrefix.count))) else {
             return nil
@@ -44,13 +49,28 @@ public enum SyncWireNames {
         return nil
     }
 
+    /// Decodes `name` only when it is a valid wire record type for `space`.
+    public static func decode(recordTypeName name: String, in space: SyncSpace) -> SyncRecordType? {
+        switch space {
+        case .shared, .circle:
+            guard let type = SyncRecordType(rawValue: name), type.spaces.contains(space) else { return nil }
+            return type
+        case .own, .ownPreviews:
+            guard name.hasPrefix(ownPrefix),
+                  let type = SyncRecordType(rawValue: String(name.dropFirst(ownPrefix.count))),
+                  type.spaces.contains(space) else { return nil }
+            return type
+        }
+    }
+
     /// The fields CloudKit encrypts on the device for `type` in `space`
-    /// (`CKRecord.encryptedValues`, `ENCRYPTED` types in the schema). In the
-    /// own zones that is every field except assets, which CloudKit encrypts
-    /// anyway, plus the wire-only Moments ID and sync format; in the shared
-    /// zone none.
+    /// (`CKRecord.encryptedValues`, `ENCRYPTED` types in the schema). Only
+    /// `.own` and `.ownPreviews` encrypt fields (every field except assets,
+    /// which CloudKit encrypts anyway, plus `mid` and `fmt`). Both `.shared`
+    /// and `.circle` use zone-wide `CKShare`, where CloudKit forbids
+    /// `ENCRYPTED` fields, so both return an empty set.
     public static func encryptedFields(_ type: SyncRecordType, in space: SyncSpace) -> Set<String> {
-        guard space != .shared, type.spaces.contains(space) else { return [] }
+        guard (space == .own || space == .ownPreviews), type.spaces.contains(space) else { return [] }
         var names: Set<String> = [SyncSchema.idField, SyncSchema.formatField]
         for field in type.spec.fields where field.kind != .asset {
             names.insert(field.name)
@@ -60,12 +80,15 @@ public enum SyncWireNames {
 }
 
 extension SyncSpace {
-    /// The CloudKit custom zone name for this space.
+    /// The CloudKit custom zone name for this space (for `.circle`, the prefix
+    /// shared by every circle zone; use `SyncStateStore.circleZoneName(for:)`
+    /// for a concrete circle zone).
     public var defaultZoneName: String {
         switch self {
         case .shared: return SyncStateStore.defaultZoneName
         case .own: return SyncStateStore.ownZoneName
         case .ownPreviews: return SyncStateStore.ownPreviewsZoneName
+        case .circle: return SyncStateStore.circleZonePrefix
         }
     }
 }

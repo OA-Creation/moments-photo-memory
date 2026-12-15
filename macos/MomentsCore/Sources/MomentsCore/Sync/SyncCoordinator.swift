@@ -107,6 +107,12 @@ public final class SyncCoordinator {
     /// ``updateSharedKeys(_:)``. Nil, as on the Mac: whatever the person may
     /// edit is sent.
     public var pushOnly: ((SyncRecord) -> Bool)?
+    /// Optional zone-membership predicate for standalone daily records
+    /// (`.dailyMoment` in `.shared` or `.circle`, `.circleMeta` in `.circle`)
+    /// when ``sharedKeys`` is active. Defaults to `nil` (fail-closed) so
+    /// friend-circle daily records can never join `moments-shared`, and vice
+    /// versa.
+    public var dailyBelongsToZone: ((SyncRecord) -> Bool)?
     /// Set by ``PhoneSyncWriter``: refuses ``reconcile(localRecords:)`` and
     /// ``updateSharedKeys(_:)``, treats deletions reaching
     /// ``localRecordDeleted(_:)`` as hand deletions (skipping `letGo`), leaves
@@ -347,7 +353,18 @@ public final class SyncCoordinator {
         guard var keys = sharedKeys else { return true }
         if keys.contains(record.key) { return true }
         let anchors = anchorKeys(of: record)
-        guard anchors.contains(where: { keys.contains($0) }) else { return false }
+        let joinsByDailyMembership: Bool = {
+            guard let dailyBelongsToZone else { return false }
+            switch record.type {
+            case .dailyMoment:
+                return (space == .shared || space == .circle) && dailyBelongsToZone(record)
+            case .circleMeta:
+                return space == .circle && dailyBelongsToZone(record)
+            default:
+                return false
+            }
+        }()
+        guard joinsByDailyMembership || anchors.contains(where: { keys.contains($0) }) else { return false }
         keys.insert(record.key)
         let pulledIn: [SyncRecordType] = [.place, .tag, .userGroup]
         for field in record.type.spec.references {
@@ -402,7 +419,8 @@ public final class SyncCoordinator {
         case .placeNote, .collectionMemory:
             if accounts.canEdit(record) { return nil }
             return up([.photoNote], "sourceNoteID")
-        case .place, .tag, .trip, .userGroup, .person, .peopleGroup, .knownPlaceBook:
+        case .place, .tag, .trip, .userGroup, .person, .peopleGroup, .knownPlaceBook,
+             .circleMeta, .dailyMoment, .dailyReply, .dailyReaction:
             return nil
         }
     }
@@ -1351,13 +1369,19 @@ public final class SyncCoordinator {
         case .comment:
             if let id = ref(record, "memoryID") { keys.append(SyncRecordKey(.memory, id)) }
             if let id = ref(record, "parentCommentID") { keys.append(SyncRecordKey(.comment, id)) }
+        case .dailyReply:
+            if let id = ref(record, "dailyMomentID") { keys.append(SyncRecordKey(.dailyMoment, id)) }
+            if let id = ref(record, "parentReplyID") { keys.append(SyncRecordKey(.dailyReply, id)) }
+        case .dailyReaction:
+            if let id = ref(record, "dailyMomentID") { keys.append(SyncRecordKey(.dailyMoment, id)) }
         case .memoryRevision:
             if let id = ref(record, "memoryID") {
                 keys += [SyncRecordType.memory, .photoNote, .placeNote, .collectionMemory, .comment].map { SyncRecordKey($0, id) }
             }
         case .placeNote, .collectionMemory:
             if !accounts.canEdit(record), let id = ref(record, "sourceNoteID") { keys.append(SyncRecordKey(.photoNote, id)) }
-        case .mediaItem, .place, .tag, .trip, .userGroup, .person, .peopleGroup, .knownPlaceBook:
+        case .mediaItem, .place, .tag, .trip, .userGroup, .person, .peopleGroup, .knownPlaceBook,
+             .circleMeta, .dailyMoment:
             break
         }
         return keys

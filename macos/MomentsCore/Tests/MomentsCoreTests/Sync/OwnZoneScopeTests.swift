@@ -367,7 +367,8 @@ final class OwnZoneScopeTests: XCTestCase {
     // MARK: CloudKit spelling
 
     func testOwnZoneRecordTypesAreSeparateAndEncrypted() {
-        var names = Set<String>()
+        var ownNames = Set<String>()
+        var namesBySpace: [SyncSpace: Set<String>] = [:]
         for type in SyncRecordType.allCases {
             for space in SyncSpace.allCases {
                 guard let name = SyncWireNames.recordTypeName(type, in: space) else {
@@ -375,17 +376,24 @@ final class OwnZoneScopeTests: XCTestCase {
                     XCTAssertTrue(SyncWireNames.encryptedFields(type, in: space).isEmpty)
                     continue
                 }
-                XCTAssertTrue(names.insert(name).inserted, "\(name) names one type in one space")
+                XCTAssertTrue(namesBySpace[space, default: []].insert(name).inserted, "\(name) names one type within \(space)")
                 XCTAssertNotNil(name.range(of: "^[A-Za-z][A-Za-z0-9_]*$", options: .regularExpression), name)
-                let decoded = SyncWireNames.decode(recordTypeName: name)
-                XCTAssertEqual(decoded?.type, type)
-                XCTAssertEqual(decoded?.space, space)
+                XCTAssertEqual(SyncWireNames.decode(recordTypeName: name, in: space), type)
                 let encrypted: Set<String> = SyncWireNames.encryptedFields(type, in: space)
-                if space == .shared {
-                    XCTAssertEqual(name, type.rawValue, "the shared zone keeps today's types")
-                    XCTAssertTrue(encrypted.isEmpty, "existing fields cannot be encrypted")
-                } else {
+                switch space {
+                case .shared, .circle:
+                    XCTAssertEqual(name, type.rawValue, "CKShare spaces (\(space)) keep plain record types without Own prefix")
+                    XCTAssertFalse(name.hasPrefix(SyncWireNames.ownPrefix))
+                    XCTAssertTrue(encrypted.isEmpty, "CKShare spaces (\(space)) cannot use encrypted fields")
+                    let decoded = SyncWireNames.decode(recordTypeName: name)
+                    XCTAssertEqual(decoded?.type, type)
+                    XCTAssertTrue(decoded?.space == .shared || decoded?.space == .circle)
+                case .own, .ownPreviews:
+                    XCTAssertTrue(ownNames.insert(name).inserted, "\(name) names one type in one own space globally")
                     XCTAssertTrue(name.hasPrefix(SyncWireNames.ownPrefix))
+                    let decoded = SyncWireNames.decode(recordTypeName: name)
+                    XCTAssertEqual(decoded?.type, type)
+                    XCTAssertEqual(decoded?.space, space)
                     let plain: [String] = type.spec.fields.filter { (field: SyncFieldSpec) -> Bool in field.kind != .asset }.map(\.name)
                     let wireOnly: Set<String> = [SyncSchema.idField, SyncSchema.formatField]
                     XCTAssertEqual(encrypted, Set(plain).union(wireOnly), "\(name): every field but assets")

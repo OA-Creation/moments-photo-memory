@@ -9,9 +9,10 @@ import SwiftData
 /// sends, so it needn't start that read. Own-zone callers opt into
 /// ``ownOnlyEntityNames`` via the space-aware overloads.
 enum SyncSaveFilter {
-    /// The shared-zone models `SyncModelCoding.allRecords(in:)` turns into
-    /// records (never includes people, faces or local decisions).
-    static let syncedEntityNames: Set<String> = [
+    /// The library models shared between `.shared` and `.own`
+    /// (`SyncModelCoding.allRecords(in:)` turns these into records; never
+    /// includes people, faces, daily circles or local decisions).
+    static let sharedLibraryEntityNames: Set<String> = [
         String(describing: Place.self),
         String(describing: Tag.self),
         String(describing: UserGroup.self),
@@ -29,6 +30,25 @@ enum SyncSaveFilter {
         String(describing: CollectionMemory.self)
     ]
 
+    /// Daily-stream models synced in `.shared` (couple) and `.circle`
+    /// (friends/group), never in `.own`.
+    static let dailySharedEntityNames: Set<String> = [
+        String(describing: DailyMoment.self),
+        String(describing: DailyReply.self),
+        String(describing: DailyReaction.self)
+    ]
+
+    /// Circle-only metadata model synced only in `.circle` (never `.shared` or
+    /// `.own`).
+    static let circleOnlyEntityNames: Set<String> = [
+        String(describing: DailyCircle.self)
+    ]
+
+    /// All shared-zone models `SyncModelCoding.allRecords(in:)` turns into
+    /// `.shared` records (never includes people, faces, `DailyCircle` or local
+    /// decisions).
+    static let syncedEntityNames: Set<String> = sharedLibraryEntityNames.union(dailySharedEntityNames)
+
     /// Own-zone-only models whose saves affect `.own` sync records (`Person`,
     /// `FaceObservation` and `LocalDecision` for relations, key faces, people
     /// groups and known places). Never includes `FaceScanRecord`.
@@ -40,11 +60,16 @@ enum SyncSaveFilter {
 
     static func entityNames(for spaces: Set<SyncSpace>) -> Set<String> {
         var names = Set<String>()
-        if spaces.contains(.shared) || spaces.contains(.own) {
+        if spaces.contains(.shared) {
             names.formUnion(syncedEntityNames)
         }
         if spaces.contains(.own) {
+            names.formUnion(sharedLibraryEntityNames)
             names.formUnion(ownOnlyEntityNames)
+        }
+        if spaces.contains(.circle) {
+            names.formUnion(dailySharedEntityNames)
+            names.formUnion(circleOnlyEntityNames)
         }
         return names
     }

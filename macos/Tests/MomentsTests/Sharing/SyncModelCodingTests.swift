@@ -103,6 +103,55 @@ final class SyncModelCodingTests: XCTestCase {
             value: LibraryDecisions.encode(book.encoded())!,
             updatedAt: t0
         )
+        let dailyCircle = DailyCircle(
+            id: "circle-1",
+            zoneName: SyncStateStore.circleZoneName(for: "circle-1"),
+            zoneOwnerName: ShareRoleDiscovery.defaultZoneOwnerName,
+            isSharedDatabase: false,
+            name: "Coffee Friends",
+            kind: .group,
+            iconGlyph: "cup.and.saucer",
+            ownerAccountID: SyncAccountMap.localAlias,
+            memberNamesJSON: #"{"local-me":"Me"}"#,
+            createdAt: t0,
+            updatedAt: t0,
+            lastSentAt: t0,
+            lastReadAt: t0
+        )
+        let dailyMoment = DailyMoment(
+            id: "dm-1",
+            circleID: SyncModelCoding.coupleCircleID,
+            authorAccountID: SyncAccountMap.localAlias,
+            authorDisplayName: "Me",
+            captureDate: t0,
+            createdAt: t0,
+            updatedAt: t0,
+            mediaKind: .photo,
+            originalContentHash: "daily-hash-1",
+            photosLocalIdentifier: "local-photos-id",
+            promotedMediaID: "m1",
+            promotedTripID: "t1",
+            placeName: "Synthetic Roastery",
+            remarkText: "Morning coffee",
+            aiPlaceName: "Roastery",
+            aiPlaceNote: "Sunny window"
+        )
+        let dailyReply = DailyReply(
+            id: "dr-1",
+            dailyMomentID: "dm-1",
+            parentReplyID: nil,
+            authorAccountID: SyncAccountMap.localAlias,
+            authorDisplayName: "Me",
+            text: "Looks cozy",
+            createdAt: t0,
+            updatedAt: t0
+        )
+        let dailyReaction = DailyReaction(
+            dailyMomentID: "dm-1",
+            accountID: SyncAccountMap.localAlias,
+            isLiked: true,
+            changedAt: t0
+        )
         context.insert(city)
         context.insert(spot)
         context.insert(trip)
@@ -127,6 +176,10 @@ final class SyncModelCodingTests: XCTestCase {
         context.insert(groupsDecision)
         context.insert(membersDecision)
         context.insert(knownPlaceDecision)
+        context.insert(dailyCircle)
+        context.insert(dailyMoment)
+        context.insert(dailyReply)
+        context.insert(dailyReaction)
         try context.save()
     }
 
@@ -483,5 +536,95 @@ final class SyncModelCodingTests: XCTestCase {
         herSync.reconcile(localRecords: try hers.allRecords())
         XCTAssertTrue(hisSync.pending.isEmpty, "received records are not sent back")
         XCTAssertTrue(herSync.pending.isEmpty)
+    }
+
+    func testDailyRecordsPreserveLocalOnlyFieldsAndApplyDeletions() throws {
+        let context: ModelContext = try makeContext()
+        let existingCircle = DailyCircle(
+            id: "circle-1",
+            zoneName: SyncStateStore.circleZoneName(for: "circle-1"),
+            zoneOwnerName: "_owner",
+            isSharedDatabase: true,
+            name: "Old Name",
+            ownerAccountID: ownerAccount,
+            createdAt: t0,
+            updatedAt: t0,
+            lastSentAt: t0.addingTimeInterval(30),
+            lastReadAt: t0.addingTimeInterval(45)
+        )
+        let existingMoment = DailyMoment(
+            id: "dm-1",
+            circleID: "circle-1",
+            authorAccountID: ownerAccount,
+            authorDisplayName: "Owner",
+            createdAt: t0,
+            updatedAt: t0,
+            photosLocalIdentifier: "keep-local-photo-id",
+            promotedMediaID: "keep-media-id",
+            promotedTripID: "keep-trip-id",
+            remarkText: "Old remark"
+        )
+        context.insert(existingCircle)
+        context.insert(existingMoment)
+        try context.save()
+
+        let receiver: SwiftDataSyncStore = store(context, account: partnerAccount, partner: ownerAccount)
+        receiver.apply(SyncRecord(type: .circleMeta, id: "circle-1", fields: [
+            "name": .string("Updated Name"),
+            "kindRaw": .string("group"),
+            "iconGlyph": .string("sparkles"),
+            "ownerAccountID": .string(ownerAccount),
+            "memberNamesJSON": .string(#"{"_owner":"Owner"}"#),
+            "createdAt": .date(t0),
+            "updatedAt": .date(t0.addingTimeInterval(60))
+        ]))
+        receiver.apply(SyncRecord(type: .dailyMoment, id: "dm-1", fields: [
+            "authorAccountID": .string(ownerAccount),
+            "authorDisplayName": .string("Owner"),
+            "createdAt": .date(t0),
+            "updatedAt": .date(t0.addingTimeInterval(60)),
+            "mediaKindRaw": .string("photo"),
+            "remarkText": .string("Updated remark")
+        ]))
+        receiver.apply(SyncRecord(type: .dailyReply, id: "dr-1", fields: [
+            "dailyMomentID": .reference("dm-1"),
+            "authorAccountID": .string(ownerAccount),
+            "authorDisplayName": .string("Owner"),
+            "text": .string("Reply"),
+            "createdAt": .date(t0),
+            "updatedAt": .date(t0)
+        ]))
+        receiver.apply(SyncRecord(type: .dailyReaction, id: "dm-1:\(ownerAccount)", fields: [
+            "dailyMomentID": .reference("dm-1"),
+            "accountID": .string(ownerAccount),
+            "isLiked": .bool(true),
+            "changedAt": .date(t0)
+        ]))
+        try receiver.save()
+
+        let updatedCircle = try XCTUnwrap(context.fetch(FetchDescriptor<DailyCircle>()).first)
+        XCTAssertEqual(updatedCircle.name, "Updated Name")
+        XCTAssertEqual(updatedCircle.zoneOwnerName, "_owner")
+        XCTAssertTrue(updatedCircle.isSharedDatabase)
+        XCTAssertEqual(updatedCircle.lastSentAt, t0.addingTimeInterval(30))
+        XCTAssertEqual(updatedCircle.lastReadAt, t0.addingTimeInterval(45))
+
+        let updatedMoment = try XCTUnwrap(context.fetch(FetchDescriptor<DailyMoment>()).first)
+        XCTAssertEqual(updatedMoment.remarkText, "Updated remark")
+        XCTAssertEqual(updatedMoment.circleID, "circle-1")
+        XCTAssertEqual(updatedMoment.photosLocalIdentifier, "keep-local-photo-id")
+        XCTAssertEqual(updatedMoment.promotedMediaID, "keep-media-id")
+        XCTAssertEqual(updatedMoment.promotedTripID, "keep-trip-id")
+
+        XCTAssertEqual(receiver.applyDeletion(SyncRecordKey(.dailyReaction, "dm-1:\(ownerAccount)")), [SyncRecordKey(.dailyReaction, "dm-1:\(ownerAccount)")])
+        XCTAssertEqual(receiver.applyDeletion(SyncRecordKey(.dailyReply, "dr-1")), [SyncRecordKey(.dailyReply, "dr-1")])
+        XCTAssertEqual(receiver.applyDeletion(SyncRecordKey(.dailyMoment, "dm-1")), [SyncRecordKey(.dailyMoment, "dm-1")])
+        XCTAssertEqual(receiver.applyDeletion(SyncRecordKey(.circleMeta, "circle-1")), [SyncRecordKey(.circleMeta, "circle-1")])
+        try receiver.save()
+
+        XCTAssertTrue(try context.fetch(FetchDescriptor<DailyCircle>()).isEmpty)
+        XCTAssertTrue(try context.fetch(FetchDescriptor<DailyMoment>()).isEmpty)
+        XCTAssertTrue(try context.fetch(FetchDescriptor<DailyReply>()).isEmpty)
+        XCTAssertTrue(try context.fetch(FetchDescriptor<DailyReaction>()).isEmpty)
     }
 }

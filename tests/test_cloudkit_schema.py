@@ -189,6 +189,23 @@ RECORD TYPE OwnTrip (
         waiting = MODULE.pending(MODULE.parse(MODULE.DEPLOYED.read_text()), MODULE.parse(MODULE.CKDB.read_text()))
         self.assertEqual(MODULE.main(["--release"]), 1 if waiting else 0)
 
+    def test_circle_types_emit_plaintext_without_own_copies(self):
+        types = MODULE.parse(MODULE.CKDB.read_text())
+        expected_circle_types = ("CircleMeta", "DailyMoment", "DailyReply", "DailyReaction")
+        for name in expected_circle_types:
+            self.assertIn(name, types, f"{name} must be emitted into CloudKitSchema.ckdb")
+            self.assertNotIn("Own" + name, types, f"{name} must never emit an encrypted Own* copy")
+            for field, kind in types[name].items():
+                self.assertFalse(
+                    kind.startswith("ENCRYPTED "),
+                    f"CKShare circle type {name}.{field} must never be ENCRYPTED (got {kind})",
+                )
+        for forbidden in ("latitude", "longitude", "personID", "embedding", "cropData"):
+            self.assertNotIn(forbidden, types["DailyMoment"])
+        # Confirm CircleMeta is emitted even though its only space is `.circle`.
+        self.assertEqual(types["CircleMeta"]["ownerAccountID"], "STRING")
+        self.assertEqual(types["DailyReaction"]["isLiked"], "INT64")
+
 
 if __name__ == "__main__":
     unittest.main()

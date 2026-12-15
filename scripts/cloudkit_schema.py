@@ -117,7 +117,7 @@ def record_types(swift: str, scope_swift: str | None = None, wire_swift: str | N
 
     types = {}
     for case, fields in specs:
-        if "shared" in spaces[case]:
+        if "shared" in spaces[case] or "circle" in spaces[case]:
             types[names[case]] = fields + [(id_field, "STRING"), (format_field, "INT64")]
     # The device list: not a library record, so no ID or format stamp.
     device_body = found(r'static let deviceFields: \[SyncFieldSpec\] = \[(.*?)\]', swift,

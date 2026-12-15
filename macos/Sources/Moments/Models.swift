@@ -1572,6 +1572,234 @@ public final class Comment {
     }
 }
 
+/// A daily sharing circle backed by a CloudKit zone (`moments-circle-<id>` for
+/// a friend or small group, or `moments-shared` for the two-person couple
+/// stream). Kept separate from chapters (`Trip` / `UserGroup`) so everyday
+/// photo shares never mix into curated trips.
+@Model
+public final class DailyCircle {
+    #Index<DailyCircle>([\.id], [\.zoneName])
+
+    public enum Kind: String, Codable, CaseIterable, Hashable, Sendable {
+        case direct
+        case group
+    }
+
+    public var id: String
+    /// CloudKit custom zone name (`moments-circle-<id>` or `moments-shared`).
+    public var zoneName: String
+    /// CloudKit zone owner name (`__defaultOwner__` or empty for private DB;
+    /// the creator's owner record name for a shared DB circle).
+    public var zoneOwnerName: String
+    /// `true` when this circle lives in the shared CloudKit database (invited
+    /// participant); `false` when owned in the private database.
+    public var isSharedDatabase: Bool
+    public var name: String
+    public var kindRaw: String
+    public var iconGlyph: String
+    public var ownerAccountID: String
+    /// JSON map (`accountID -> displayName`) reported by members so CloudKit's
+    /// anonymous user record IDs still render readable names.
+    public var memberNamesJSON: String
+    public var createdAt: Date
+    public var updatedAt: Date
+    /// Local-only timestamp of the most recent send to this circle, used to
+    /// order recipients and apply the 30-minute fallback policy.
+    public var lastSentAt: Date?
+    /// Local-only timestamp of when the user last viewed this circle's feed.
+    public var lastReadAt: Date?
+
+    public init(
+        id: String = UUID().uuidString,
+        zoneName: String = "",
+        zoneOwnerName: String = "",
+        isSharedDatabase: Bool = false,
+        name: String,
+        kind: Kind = .group,
+        iconGlyph: String = "",
+        ownerAccountID: String = MomentsAccount.localID,
+        memberNamesJSON: String = "{}",
+        createdAt: Date = .now,
+        updatedAt: Date = .now,
+        lastSentAt: Date? = nil,
+        lastReadAt: Date? = nil
+    ) {
+        self.id = id
+        self.zoneName = zoneName
+        self.zoneOwnerName = zoneOwnerName
+        self.isSharedDatabase = isSharedDatabase
+        self.name = name
+        self.kindRaw = kind.rawValue
+        self.iconGlyph = iconGlyph
+        self.ownerAccountID = ownerAccountID
+        self.memberNamesJSON = memberNamesJSON
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.lastSentAt = lastSentAt
+        self.lastReadAt = lastReadAt
+    }
+
+    public var kind: Kind {
+        get { Kind(rawValue: kindRaw) ?? .group }
+        set { kindRaw = newValue.rawValue }
+    }
+}
+
+/// One photo shared into a daily stream (`moments-shared` or
+/// `moments-circle-<id>`). Carries only a scrubbed preview asset on disk (never
+/// exact coordinates, EXIF, or face/person IDs) and the author's original text.
+@Model
+public final class DailyMoment {
+    #Index<DailyMoment>([\.id], [\.circleID], [\.createdAt], [\.deletedAt])
+
+    public var id: String
+    /// Identifier of the circle (`DailyCircle.id`, or the couple shared marker
+    /// when living in `moments-shared`).
+    public var circleID: String
+    public var authorAccountID: String
+    public var authorDisplayName: String
+    public var captureDate: Date?
+    public var createdAt: Date
+    public var updatedAt: Date
+    public var mediaKindRaw: String
+    /// Content hash of the original photo so promoting to a chapter can attach
+    /// the local original when available.
+    public var originalContentHash: String?
+    /// Local-only Apple Photos identifier; never written to CloudKit.
+    public var photosLocalIdentifier: String?
+    /// Local-only ID of the `MediaItem` created or linked when promoted to a
+    /// chapter; never written to CloudKit.
+    public var promotedMediaID: String?
+    /// Local-only ID of the `Trip` / chapter this daily moment was promoted to;
+    /// never written to CloudKit.
+    public var promotedTripID: String?
+    /// Coarse-grained place name only (city, neighborhood or venue); exact
+    /// latitude/longitude are never stored or synced on daily moments.
+    public var placeName: String?
+    /// Author's original remark text (never overwritten with translations).
+    public var remarkText: String
+    public var aiPlaceName: String?
+    public var aiPlaceNote: String?
+    public var hasMotionClip: Bool
+    public var deletedAt: Date?
+
+    public init(
+        id: String = UUID().uuidString,
+        circleID: String,
+        authorAccountID: String = MomentsAccount.localID,
+        authorDisplayName: String = "",
+        captureDate: Date? = nil,
+        createdAt: Date = .now,
+        updatedAt: Date = .now,
+        mediaKind: MediaKind = .photo,
+        originalContentHash: String? = nil,
+        photosLocalIdentifier: String? = nil,
+        promotedMediaID: String? = nil,
+        promotedTripID: String? = nil,
+        placeName: String? = nil,
+        remarkText: String = "",
+        aiPlaceName: String? = nil,
+        aiPlaceNote: String? = nil,
+        hasMotionClip: Bool = false,
+        deletedAt: Date? = nil
+    ) {
+        self.id = id
+        self.circleID = circleID
+        self.authorAccountID = authorAccountID
+        self.authorDisplayName = authorDisplayName
+        self.captureDate = captureDate
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.mediaKindRaw = mediaKind.rawValue
+        self.originalContentHash = originalContentHash
+        self.photosLocalIdentifier = photosLocalIdentifier
+        self.promotedMediaID = promotedMediaID
+        self.promotedTripID = promotedTripID
+        self.placeName = placeName
+        self.remarkText = remarkText
+        self.aiPlaceName = aiPlaceName
+        self.aiPlaceNote = aiPlaceNote
+        self.hasMotionClip = hasMotionClip
+        self.deletedAt = deletedAt
+    }
+
+    public var mediaKind: MediaKind {
+        get { MediaKind(rawValue: mediaKindRaw) ?? .photo }
+        set { mediaKindRaw = newValue.rawValue }
+    }
+}
+
+/// A reply under a `DailyMoment`, or a threaded reply to another `DailyReply`.
+/// References parents by string ID, matching `Comment`.
+@Model
+public final class DailyReply {
+    #Index<DailyReply>([\.id], [\.dailyMomentID])
+
+    public var id: String
+    public var dailyMomentID: String
+    public var parentReplyID: String?
+    public var authorAccountID: String
+    public var authorDisplayName: String
+    public var text: String
+    public var createdAt: Date
+    public var updatedAt: Date
+
+    public init(
+        id: String = UUID().uuidString,
+        dailyMomentID: String,
+        parentReplyID: String? = nil,
+        authorAccountID: String = MomentsAccount.localID,
+        authorDisplayName: String = "",
+        text: String,
+        createdAt: Date = .now,
+        updatedAt: Date = .now
+    ) {
+        self.id = id
+        self.dailyMomentID = dailyMomentID
+        self.parentReplyID = parentReplyID
+        self.authorAccountID = authorAccountID
+        self.authorDisplayName = authorDisplayName
+        self.text = text
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+}
+
+/// One person's like/heart reaction on a `DailyMoment` (`perAccount` record).
+@Model
+public final class DailyReaction {
+    #Index<DailyReaction>([\.id], [\.dailyMomentID])
+
+    public var id: String
+    public var dailyMomentID: String
+    public var accountID: String
+    public var isLiked: Bool
+    public var changedAt: Date
+
+    public init(
+        id: String? = nil,
+        dailyMomentID: String,
+        accountID: String = MomentsAccount.localID,
+        isLiked: Bool = true,
+        changedAt: Date = .now
+    ) {
+        self.id = id ?? Self.recordID(dailyMomentID: dailyMomentID, accountID: accountID)
+        self.dailyMomentID = dailyMomentID
+        self.accountID = accountID
+        self.isLiked = isLiked
+        self.changedAt = changedAt
+    }
+
+    public static func recordID(dailyMomentID: String, accountID: String) -> String {
+        "\(dailyMomentID):\(accountID)"
+    }
+
+    public static func lookup(dailyMomentID: String, accountID: String, in context: ModelContext) throws -> DailyReaction? {
+        let targetID = recordID(dailyMomentID: dailyMomentID, accountID: accountID)
+        return try context.fetch(FetchDescriptor<DailyReaction>(predicate: #Predicate { $0.id == targetID })).first
+    }
+}
+
 @Model
 public final class Place {
     #Index<Place>([\.id])
@@ -4341,45 +4569,22 @@ public enum SchemaV10: VersionedSchema {
     public static let models: [any PersistentModel.Type] = SchemaV9.models + [Comment.self]
 }
 
-/// Current live schema: V10 plus database indexes (`#Index`, macOS 15) on the
-/// ID columns and the columns the app filters by, so looking a row up by its
-/// ID no longer scans the whole table. No field changes, so the stage is
-/// lightweight; the migration builds the indexes.
-///
-/// An index alone does not change an entity's version checksum, so V10 and V11
-/// would look identical: SwiftData then rejects the plan ("Duplicate version
-/// checksums detected") and opens a V10 store as current without building the
-/// indexes. Each indexed entity's `id` therefore carries the hash modifier
-/// "v11-indexes" (never change it: V11 stores are identified by it), which
-/// changes the checksum and nothing in the stored data.
-public enum SchemaV11: VersionedSchema {
-    public static let versionIdentifier = Schema.Version(11, 0, 0)
-    public static let models: [any PersistentModel.Type] = [
-        MediaItem.self,
-        Memory.self,
-        MemoryRevision.self,
-        Place.self,
-        PlaceOverride.self,
-        Trip.self,
-        Tag.self,
-        MediaTag.self,
-        Favorite.self,
-        UserGroup.self,
-        UserGroupItem.self,
-        Person.self,
-        FaceObservation.self,
-        FaceScanRecord.self,
-        PhotoNote.self,
-        PlaceNote.self,
-        CollectionMemory.self,
-        ImportSource.self,
-        LocalDecision.self,
-        Comment.self
+/// Current live schema: V11 plus the four daily-sharing entities (`DailyCircle`,
+/// `DailyMoment`, `DailyReply`, `DailyReaction`). Only standalone tables are
+/// added and none of the 20 V11 entities change, so the stage is lightweight.
+/// Frozen `SchemaV11` lives in `SchemaV11Frozen.swift`.
+public enum SchemaV12: VersionedSchema {
+    public static let versionIdentifier = Schema.Version(12, 0, 0)
+    public static let models: [any PersistentModel.Type] = SchemaV11.models + [
+        DailyCircle.self,
+        DailyMoment.self,
+        DailyReply.self,
+        DailyReaction.self
     ]
 }
 
 public enum MomentsMigrationPlan: SchemaMigrationPlan {
-    public static let schemas: [any VersionedSchema.Type] = [SchemaV1.self, SchemaV2.self, SchemaV3.self, SchemaV4.self, SchemaV5.self, SchemaV6.self, SchemaV7.self, SchemaV8.self, SchemaV9.self, SchemaV10.self, SchemaV11.self]
+    public static let schemas: [any VersionedSchema.Type] = [SchemaV1.self, SchemaV2.self, SchemaV3.self, SchemaV4.self, SchemaV5.self, SchemaV6.self, SchemaV7.self, SchemaV8.self, SchemaV9.self, SchemaV10.self, SchemaV11.self, SchemaV12.self]
 
     /// Legacy v1 stores are handled by the launch-time safety gate below.
     /// Every later stage is lightweight: each version only adds tables,
@@ -4387,8 +4592,9 @@ public enum MomentsMigrationPlan: SchemaMigrationPlan {
     /// shapes the live classes no longer match are frozen as nested copies:
     /// V5 and V6 in this file, V7 in SchemaV7Frozen.swift, and the entities
     /// that gained indexes in V11 as V8 to V10 had them, in
-    /// SchemaV10Frozen.swift. V11 is the live, top-level classes. A new
-    /// version freezes the shapes it changes and adds a stage here.
+    /// SchemaV10Frozen.swift. V11 is frozen in SchemaV11Frozen.swift; V12 is
+    /// the live, top-level classes. A new version freezes the shapes it changes
+    /// and adds a stage here.
     public static let stages: [MigrationStage] = [
         .lightweight(fromVersion: SchemaV2.self, toVersion: SchemaV3.self),
         .lightweight(fromVersion: SchemaV3.self, toVersion: SchemaV4.self),
@@ -4398,7 +4604,8 @@ public enum MomentsMigrationPlan: SchemaMigrationPlan {
         .lightweight(fromVersion: SchemaV7.self, toVersion: SchemaV8.self),
         .lightweight(fromVersion: SchemaV8.self, toVersion: SchemaV9.self),
         .lightweight(fromVersion: SchemaV9.self, toVersion: SchemaV10.self),
-        .lightweight(fromVersion: SchemaV10.self, toVersion: SchemaV11.self)
+        .lightweight(fromVersion: SchemaV10.self, toVersion: SchemaV11.self),
+        .lightweight(fromVersion: SchemaV11.self, toVersion: SchemaV12.self)
     ]
 }
 
@@ -4524,7 +4731,7 @@ public enum MomentsPersistence {
         if inMemory {
             let configuration = ModelConfiguration(isStoredInMemoryOnly: true)
             return try ModelContainer(
-                for: Schema(versionedSchema: SchemaV11.self),
+                for: Schema(versionedSchema: SchemaV12.self),
                 migrationPlan: MomentsMigrationPlan.self,
                 configurations: configuration
             )
@@ -4548,12 +4755,12 @@ public enum MomentsPersistence {
 
         let configuration = ModelConfiguration(
             "Moments",
-            schema: Schema(versionedSchema: SchemaV11.self),
+            schema: Schema(versionedSchema: SchemaV12.self),
             url: storeURL,
             cloudKitDatabase: .none
         )
         return try ModelContainer(
-            for: Schema(versionedSchema: SchemaV11.self),
+            for: Schema(versionedSchema: SchemaV12.self),
             migrationPlan: MomentsMigrationPlan.self,
             configurations: configuration
         )
@@ -4726,6 +4933,26 @@ public enum MomentsPersistence {
         )
         return try ModelContainer(
             for: Schema(versionedSchema: SchemaV10.self),
+            configurations: configuration
+        )
+    }
+
+    /// Creates a V11 store (before the V12 daily-sharing tables) for the
+    /// V11 -> V12 migration test. Production stores are opened through
+    /// ``makeContainer``.
+    public static func makeV11Container(url: URL) throws -> ModelContainer {
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        let configuration = ModelConfiguration(
+            "Moments-v11",
+            schema: Schema(versionedSchema: SchemaV11.self),
+            url: url,
+            cloudKitDatabase: .none
+        )
+        return try ModelContainer(
+            for: Schema(versionedSchema: SchemaV11.self),
             configurations: configuration
         )
     }

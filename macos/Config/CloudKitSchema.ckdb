@@ -349,6 +349,94 @@ RECORD TYPE Comment (
     GRANT READ TO "_world"
 );
 
+RECORD TYPE CircleMeta (
+    "___createTime" TIMESTAMP,
+    "___createdBy" REFERENCE,
+    "___etag" STRING,
+    "___modTime" TIMESTAMP,
+    "___modifiedBy" REFERENCE,
+    "___recordID" REFERENCE QUERYABLE,
+    "name" STRING,
+    "kindRaw" STRING,
+    "iconGlyph" STRING,
+    "ownerAccountID" STRING,
+    "memberNamesJSON" STRING,
+    "createdAt" TIMESTAMP,
+    "updatedAt" TIMESTAMP,
+    "mid" STRING,
+    "fmt" INT64,
+    GRANT WRITE TO "_creator",
+    GRANT CREATE TO "_icloud",
+    GRANT READ TO "_world"
+);
+
+RECORD TYPE DailyMoment (
+    "___createTime" TIMESTAMP,
+    "___createdBy" REFERENCE,
+    "___etag" STRING,
+    "___modTime" TIMESTAMP,
+    "___modifiedBy" REFERENCE,
+    "___recordID" REFERENCE QUERYABLE,
+    "authorAccountID" STRING,
+    "authorDisplayName" STRING,
+    "captureDate" TIMESTAMP,
+    "createdAt" TIMESTAMP,
+    "updatedAt" TIMESTAMP,
+    "preview" ASSET,
+    "mediaKindRaw" STRING,
+    "motionClip" ASSET,
+    "originalContentHash" STRING,
+    "placeName" STRING,
+    "remarkText" STRING,
+    "aiPlaceName" STRING,
+    "aiPlaceNote" STRING,
+    "deletedAt" TIMESTAMP,
+    "mid" STRING,
+    "fmt" INT64,
+    GRANT WRITE TO "_creator",
+    GRANT CREATE TO "_icloud",
+    GRANT READ TO "_world"
+);
+
+RECORD TYPE DailyReply (
+    "___createTime" TIMESTAMP,
+    "___createdBy" REFERENCE,
+    "___etag" STRING,
+    "___modTime" TIMESTAMP,
+    "___modifiedBy" REFERENCE,
+    "___recordID" REFERENCE QUERYABLE,
+    "dailyMomentID" STRING,
+    "parentReplyID" STRING,
+    "authorAccountID" STRING,
+    "authorDisplayName" STRING,
+    "text" STRING,
+    "createdAt" TIMESTAMP,
+    "updatedAt" TIMESTAMP,
+    "mid" STRING,
+    "fmt" INT64,
+    GRANT WRITE TO "_creator",
+    GRANT CREATE TO "_icloud",
+    GRANT READ TO "_world"
+);
+
+RECORD TYPE DailyReaction (
+    "___createTime" TIMESTAMP,
+    "___createdBy" REFERENCE,
+    "___etag" STRING,
+    "___modTime" TIMESTAMP,
+    "___modifiedBy" REFERENCE,
+    "___recordID" REFERENCE QUERYABLE,
+    "dailyMomentID" STRING,
+    "accountID" STRING,
+    "isLiked" INT64,
+    "changedAt" TIMESTAMP,
+    "mid" STRING,
+    "fmt" INT64,
+    GRANT WRITE TO "_creator",
+    GRANT CREATE TO "_icloud",
+    GRANT READ TO "_world"
+);
+
 RECORD TYPE SyncDevice (
     "___createTime" TIMESTAMP,
     "___createdBy" REFERENCE,

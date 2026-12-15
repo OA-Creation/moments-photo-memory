@@ -19,6 +19,10 @@ enum SyncModelCoding {
     /// their iPhone).
     static let sharedSourceRaw = "shared"
 
+    /// Canonical `DailyMoment.circleID` marker for couple daily moments synced
+    /// through `moments-shared` (as opposed to a friend circle's `DailyCircle.id`).
+    static let coupleCircleID = SyncStateStore.defaultZoneName
+
     /// Whether `item` came from a sync zone (no local original here; uses the
     /// shared preview).
     static func isFromZone(_ item: MediaItem) -> Bool {
@@ -306,6 +310,61 @@ enum SyncModelCoding {
         record.set("ownerAccountID", SyncAccountMap.localAlias)
         record.set("createdAt", face.createdAt)
         record.set("updatedAt", face.updatedAt)
+        return record
+    }
+
+    /// Encodes circle metadata for `.circle` (`moments-circle-<id>`). Local
+    /// zone routing and read/send timestamps stay on this device.
+    static func record(_ circle: DailyCircle) -> SyncRecord {
+        var record = SyncRecord(type: .circleMeta, id: circle.id)
+        record.set("name", circle.name)
+        record.set("kindRaw", circle.kindRaw)
+        record.set("iconGlyph", circle.iconGlyph)
+        record.set("ownerAccountID", circle.ownerAccountID)
+        record.set("memberNamesJSON", circle.memberNamesJSON)
+        record.set("createdAt", circle.createdAt)
+        record.set("updatedAt", circle.updatedAt)
+        return record
+    }
+
+    /// Encodes a daily moment for `.shared` or `.circle`. Local-only fields
+    /// (`circleID`, `photosLocalIdentifier`, `promotedMediaID`, `promotedTripID`)
+    /// never leave this device; preview/motion assets attach separately.
+    static func record(_ moment: DailyMoment) -> SyncRecord {
+        var record = SyncRecord(type: .dailyMoment, id: moment.id)
+        record.set("authorAccountID", moment.authorAccountID)
+        record.set("authorDisplayName", moment.authorDisplayName)
+        record.set("captureDate", moment.captureDate)
+        record.set("createdAt", moment.createdAt)
+        record.set("updatedAt", moment.updatedAt)
+        record.set("mediaKindRaw", moment.mediaKindRaw)
+        record.set("originalContentHash", moment.originalContentHash)
+        record.set("placeName", moment.placeName)
+        record.set("remarkText", moment.remarkText)
+        record.set("aiPlaceName", moment.aiPlaceName)
+        record.set("aiPlaceNote", moment.aiPlaceNote)
+        record.set("deletedAt", moment.deletedAt)
+        return record
+    }
+
+    static func record(_ reply: DailyReply) -> SyncRecord {
+        var record = SyncRecord(type: .dailyReply, id: reply.id)
+        record.setReference("dailyMomentID", reply.dailyMomentID)
+        record.setReference("parentReplyID", reply.parentReplyID)
+        record.set("authorAccountID", reply.authorAccountID)
+        record.set("authorDisplayName", reply.authorDisplayName)
+        record.set("text", reply.text)
+        record.set("createdAt", reply.createdAt)
+        record.set("updatedAt", reply.updatedAt)
+        return record
+    }
+
+    static func record(_ reaction: DailyReaction) -> SyncRecord {
+        var record = SyncRecord(type: .dailyReaction, id: reaction.id)
+        record.setReference("dailyMomentID", reaction.dailyMomentID)
+        record.set("accountID", reaction.accountID)
+        record.set("isLiked", reaction.isLiked)
+        record.set("changedAt", reaction.changedAt)
         return record
     }
 
@@ -607,6 +666,10 @@ enum SyncModelCoding {
         records += decisions.peopleGroups
         if let book = decisions.knownPlaceBook { records.append(book) }
         records += try context.fetch(FetchDescriptor<FaceObservation>()).map { record($0) }
+        records += try context.fetch(FetchDescriptor<DailyCircle>()).map { record($0) }
+        records += try context.fetch(FetchDescriptor<DailyMoment>()).map { record($0) }
+        records += try context.fetch(FetchDescriptor<DailyReply>()).map { record($0) }
+        records += try context.fetch(FetchDescriptor<DailyReaction>()).map { record($0) }
         return records
     }
 
@@ -641,7 +704,16 @@ enum SyncModelCoding {
             return try decisionSnapshot(in: context).knownPlaceBook
         case .faceObservation:
             return try find(FaceObservation.self, #Predicate { $0.id == id }, in: context).map { record($0) }
-        case .previewAsset: return nil
+        case .circleMeta:
+            return try find(DailyCircle.self, #Predicate { $0.id == id }, in: context).map { record($0) }
+        case .dailyMoment:
+            return try find(DailyMoment.self, #Predicate { $0.id == id }, in: context).map { record($0) }
+        case .dailyReply:
+            return try find(DailyReply.self, #Predicate { $0.id == id }, in: context).map { record($0) }
+        case .dailyReaction:
+            return try find(DailyReaction.self, #Predicate { $0.id == id }, in: context).map { record($0) }
+        case .previewAsset:
+            return nil
         }
     }
 

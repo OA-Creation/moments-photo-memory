@@ -212,13 +212,16 @@ extension SyncRecord {
             return string("placeID").map { [SyncRecordKey(.place, $0)] } ?? []
         case .comment:
             return string("memoryID").map { [SyncRecordKey(.memory, $0)] } ?? []
+        case .dailyReply, .dailyReaction:
+            return string("dailyMomentID").map { [SyncRecordKey(.dailyMoment, $0)] } ?? []
         case .memoryRevision:
             let types: [SyncRecordType] = [.memory, .photoNote, .placeNote, .collectionMemory, .comment]
             return string("memoryID").map { (value: String) -> [SyncRecordKey] in
                 types.map { SyncRecordKey($0, value) }
             } ?? []
         case .place, .tag, .trip, .userGroup, .placeNote, .collectionMemory,
-             .person, .peopleGroup, .knownPlaceBook:
+             .person, .peopleGroup, .knownPlaceBook,
+             .circleMeta, .dailyMoment:
             return []
         }
     }

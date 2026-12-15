@@ -40,7 +40,8 @@ final class SyncLibrarySnapshot {
     static let typeOrder: [SyncRecordType] = [
         .place, .tag, .userGroup, .trip, .mediaItem, .memory, .memoryRevision, .comment,
         .mediaTag, .favorite, .placeOverride, .userGroupItem, .photoNote, .placeNote, .collectionMemory,
-        .person, .peopleGroup, .knownPlaceBook, .faceObservation
+        .person, .peopleGroup, .knownPlaceBook, .faceObservation,
+        .circleMeta, .dailyMoment, .dailyReply, .dailyReaction
     ]
 
     /// Deleting one of these can change rows a save does not name (a photo's
@@ -182,6 +183,10 @@ final class SyncLibrarySnapshot {
             SyncModelCoding.record(person, relation: decisions.relations[person.id], keyFaceID: decisions.keyFaces[person.id])
         }
         add(.faceObservation, try context.fetch(FetchDescriptor<FaceObservation>())) { SyncModelCoding.record($0) }
+        add(.circleMeta, try context.fetch(FetchDescriptor<DailyCircle>())) { SyncModelCoding.record($0) }
+        add(.dailyMoment, try context.fetch(FetchDescriptor<DailyMoment>())) { SyncModelCoding.record($0) }
+        add(.dailyReply, try context.fetch(FetchDescriptor<DailyReply>())) { SyncModelCoding.record($0) }
+        add(.dailyReaction, try context.fetch(FetchDescriptor<DailyReaction>())) { SyncModelCoding.record($0) }
         var freshDecisions: [SyncRecordType: [String: SyncRecord]] = [:]
         if !decisions.peopleGroups.isEmpty {
             freshDecisions[.peopleGroup] = Dictionary(uniqueKeysWithValues: decisions.peopleGroups.map { ($0.id, $0) })
@@ -304,6 +309,10 @@ final class SyncLibrarySnapshot {
                     }
                 }
             case String(describing: FaceObservation.self): found = try reread(FaceObservation.self, .faceObservation, ids, in: context, touched: &touched) { SyncModelCoding.record($0) }
+            case String(describing: DailyCircle.self): found = try reread(DailyCircle.self, .circleMeta, ids, in: context, touched: &touched) { SyncModelCoding.record($0) }
+            case String(describing: DailyMoment.self): found = try reread(DailyMoment.self, .dailyMoment, ids, in: context, touched: &touched) { SyncModelCoding.record($0) }
+            case String(describing: DailyReply.self): found = try reread(DailyReply.self, .dailyReply, ids, in: context, touched: &touched) { SyncModelCoding.record($0) }
+            case String(describing: DailyReaction.self): found = try reread(DailyReaction.self, .dailyReaction, ids, in: context, touched: &touched) { SyncModelCoding.record($0) }
             case String(describing: LocalDecision.self): found = true
             default: found = true
             }
@@ -347,7 +356,8 @@ final class SyncLibrarySnapshot {
     }
 
     static func recordType(of entityName: String) -> SyncRecordType? {
-        SyncRecordType(rawValue: entityName)
+        if entityName == String(describing: DailyCircle.self) { return .circleMeta }
+        return SyncRecordType(rawValue: entityName)
     }
 
     private func reencodePeople(in context: ModelContext) throws {
@@ -498,6 +508,10 @@ final class SyncLibrarySnapshot {
                         SyncModelCoding.record($0, relation: relations[$0.id], keyFaceID: keyFaces[$0.id])
                     }
                 case String(describing: FaceObservation.self): fetched = try fetchRows(FaceObservation.self, ids, in: context) { SyncModelCoding.record($0) }
+                case String(describing: DailyCircle.self): fetched = try fetchRows(DailyCircle.self, ids, in: context) { SyncModelCoding.record($0) }
+                case String(describing: DailyMoment.self): fetched = try fetchRows(DailyMoment.self, ids, in: context) { SyncModelCoding.record($0) }
+                case String(describing: DailyReply.self): fetched = try fetchRows(DailyReply.self, ids, in: context) { SyncModelCoding.record($0) }
+                case String(describing: DailyReaction.self): fetched = try fetchRows(DailyReaction.self, ids, in: context) { SyncModelCoding.record($0) }
                 case String(describing: LocalDecision.self): fetched = []
                 default: fetched = []
                 }
