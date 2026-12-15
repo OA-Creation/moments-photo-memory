@@ -158,6 +158,8 @@ enum Motion {
     static let settle = Animation.easeOut(duration: MotionTiming.settle)
     static let fadeIn = Animation.easeOut(duration: MotionTiming.fadeIn)
     static let fadeOut = Animation.easeOut(duration: MotionTiming.fadeOut)
+    /// Quiet waiting breath (unloaded tile, AI organizing sparkle).
+    static let breath = Animation.easeOut(duration: MotionTiming.breath)
     /// How long a transient confirmation stays before it hides itself.
     static let confirmationLifetime: Duration = .seconds(MotionTiming.confirmationLifetime)
 

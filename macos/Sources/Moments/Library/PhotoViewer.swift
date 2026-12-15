@@ -203,7 +203,7 @@ struct PhotoViewer: View {
 
     private var viewerShell: some View {
         ZStack {
-            // The window dims behind the card; a click there closes it.
+            // Transparent hit target around the card; a click there closes it.
             Color.clear
                 .contentShape(Rectangle())
                 .onTapGesture { close() }

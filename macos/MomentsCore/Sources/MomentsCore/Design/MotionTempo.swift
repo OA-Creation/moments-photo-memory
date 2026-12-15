@@ -93,6 +93,9 @@ public enum MotionTiming {
     public static let fadeOut: Double = 0.12
     /// The short fade used for focus, hover and tone changes.
     public static let settle: Double = 0.16
+    /// Half-cycle of a quiet waiting breath (unloaded tile, AI organizing sparkle),
+    /// decoupled from `MotionStep.open` so fast open transitions never speed up pulsing.
+    public static let breath: Double = 0.9
 
     /// How far something travels as it enters, in points.
     public static let entryOffset: Double = 6

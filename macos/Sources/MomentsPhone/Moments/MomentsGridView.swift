@@ -312,6 +312,7 @@ final class MomentsGridController: UIViewController,
             return
         }
         let isFirst: Bool = inputs == nil
+        let reduceMotionChanged: Bool = !isFirst && inputs?.reduceMotion != next.reduceMotion
         let selectionModeChanged: Bool = isSelecting != next.isSelecting
         let selectionSetChanged: Bool = selectedPhotoIDs != next.selectedPhotoIDs
         inputs = next
@@ -374,6 +375,11 @@ final class MomentsGridController: UIViewController,
             syncCollectionViewSelection()
         } else if selectionModeChanged || selectionSetChanged {
             refreshVisibleSelectionState(refreshHeaders: selectionModeChanged)
+        }
+        if reduceMotionChanged {
+            for cell in collectionView.visibleCells.compactMap({ $0 as? MomentsPhotoCell }) {
+                cell.tile.setReduceMotion(next.reduceMotion)
+            }
         }
         if !isFirst, next.tier != tier, !pinch.isActive {
             show(tier: next.tier, keeping: anchorAtViewportMiddle())
