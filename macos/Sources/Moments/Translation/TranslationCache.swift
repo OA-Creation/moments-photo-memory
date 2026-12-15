@@ -135,6 +135,8 @@ struct TranslationLibraryIdentity: Equatable, Sendable {
 ///   backups (`LibraryBackup.makeBackup`) and marked `isExcludedFromBackup`
 ///   for system/iCloud device backups.
 final class TranslationCache: @unchecked Sendable {
+    /// Shared local translation cache across coordinator, sync pre-warm, and notifications.
+    static let shared = TranslationCache()
     static let folderName = "TranslationCache"
     static let databaseFileName = "translations.sqlite"
 

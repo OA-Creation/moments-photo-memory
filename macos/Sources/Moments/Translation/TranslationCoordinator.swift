@@ -196,7 +196,7 @@ final class TranslationCoordinator {
 
     init(
         engine: any TranslationEngine,
-        cache: TranslationCache = TranslationCache(),
+        cache: TranslationCache = .shared,
         detector: any LanguageDetecting = NaturalLanguageDetector(),
         settingsDefaults: UserDefaults = TranslationSettings.store,
         targetLanguageProvider: @escaping @Sendable () -> TranslationLanguage = {
