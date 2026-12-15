@@ -11,20 +11,27 @@ final class T5StubEngine: TranslationEngine, @unchecked Sendable {
     let providerDisplayName: String
     var availabilityStatus: TranslationAvailability
     var delay: Duration
-    var batchCallCount = 0
-    var receivedBatches: [[TranslationRequest]] = []
-    var ranOnMainThreadFlags: [Bool] = []
+    private var _batchCallCount = 0
+    private var _receivedBatches: [[TranslationRequest]] = []
+    private var _ranOnMainThreadFlags: [Bool] = []
     var translateText: (String) -> String
+    var customBatchHandler: ((Int, [TranslationRequest]) async throws -> [TranslationResult])?
+
+    var batchCallCount: Int { lock.lock(); defer { lock.unlock() }; return _batchCallCount }
+    var receivedBatches: [[TranslationRequest]] { lock.lock(); defer { lock.unlock() }; return _receivedBatches }
+    var ranOnMainThreadFlags: [Bool] { lock.lock(); defer { lock.unlock() }; return _ranOnMainThreadFlags }
 
     init(
         tier: TranslationEngineTier = .appleHighFidelity,
         providerDisplayName: String = "Apple",
         availabilityStatus: TranslationAvailability = .installed,
         delay: Duration = .zero,
-        translateText: @escaping (String) -> String = { "译:\($0)" }
+        translateText: @escaping (String) -> String = { "译:\($0)" },
+        customBatchHandler: ((Int, [TranslationRequest]) async throws -> [TranslationResult])? = nil
     ) {
         self.engineTier = tier; self.providerDisplayName = providerDisplayName
-        self.availabilityStatus = availabilityStatus; self.delay = delay; self.translateText = translateText
+        self.availabilityStatus = availabilityStatus; self.delay = delay
+        self.translateText = translateText; self.customBatchHandler = customBatchHandler
     }
 
     func availability(from source: TranslationLanguage, to target: TranslationLanguage) async -> TranslationAvailability { lock.lock(); defer { lock.unlock() }; return availabilityStatus }
@@ -32,9 +39,13 @@ final class T5StubEngine: TranslationEngine, @unchecked Sendable {
 
     func translateBatch(_ requests: [TranslationRequest]) async throws -> [TranslationResult] {
         lock.lock()
-        batchCallCount += 1; receivedBatches.append(requests); ranOnMainThreadFlags.append(Thread.isMainThread)
-        let sleepDuration = delay; let fn = translateText
+        _batchCallCount += 1
+        let callIndex = _batchCallCount
+        _receivedBatches.append(requests)
+        _ranOnMainThreadFlags.append(Thread.isMainThread)
+        let sleepDuration = delay; let fn = translateText; let handler = customBatchHandler
         lock.unlock()
+        if let handler { return try await handler(callIndex, requests) }
         if sleepDuration > .zero { try await Task.sleep(for: sleepDuration) }
         return requests.map { TranslationResult(id: $0.id, translatedText: fn($0.text), sourceLanguage: $0.sourceLanguage, targetLanguage: $0.targetLanguage, engineTier: engineTier, providerDisplayName: providerDisplayName) }
     }
@@ -42,13 +53,16 @@ final class T5StubEngine: TranslationEngine, @unchecked Sendable {
 
 final class T5FakeAppleBackend: AppleTranslationBackend, @unchecked Sendable {
     private let lock = NSLock()
-    let supportsDirectBackgroundSession = true
+    let supportsDirectBackgroundSession: Bool
     let supportsHighFidelityStrategy = true
     let supportsNativeSkipsTranslation = false
     var availabilityStatus: TranslationAvailability
     var directCallCount = 0
 
-    init(availabilityStatus: TranslationAvailability = .installed) { self.availabilityStatus = availabilityStatus }
+    init(availabilityStatus: TranslationAvailability = .installed, supportsDirectBackgroundSession: Bool = true) {
+        self.availabilityStatus = availabilityStatus
+        self.supportsDirectBackgroundSession = supportsDirectBackgroundSession
+    }
 
     func availability(from source: TranslationLanguage, to target: TranslationLanguage, preferHighFidelity: Bool) async -> TranslationAvailability {
         lock.lock(); defer { lock.unlock() }
@@ -222,5 +236,76 @@ final class TranslationSyncBridgeTests: XCTestCase {
         XCTAssertTrue(translated.contains("Lukas") && translated.contains("Hanna"))
         XCTAssertFalse(translated.contains("WRONG-LUKAS") || translated.contains("WRONG-HANNA"))
         XCTAssertTrue(translated.contains("慕尼黑"))
+    }
+
+    func testNotificationTimeoutJoinsInFlightPrewarmWithoutCancellingIt() async {
+        let engine = T5StubEngine(delay: .milliseconds(180)) { _ in "湖边日落非常温柔。" }
+        let (bridge, cache) = makeBridge(engine: engine)
+        let text = "Der Sonnenuntergang am See war heute besonders warm."
+        let arrival = SyncArrival(kind: .memory, recordID: "m-shared", memoryID: "m-shared", text: text)
+
+        let prewarmTask = Task { await bridge.prewarm(arrivals: [arrival], defaults: defaults, waitForTransition: false) }
+        try? await Task.sleep(for: .milliseconds(30))
+
+        // Notification hits timeout while joining prewarm's in-flight slot: returns nil without cancelling prewarm.
+        let timedOut = await bridge.translateForNotification(text: text, id: "m-shared", timeout: .milliseconds(40))
+        XCTAssertNil(timedOut)
+
+        let outcome = await prewarmTask.value
+        XCTAssertEqual(outcome.translatedCount, 1)
+        XCTAssertEqual(outcome.translationsByID["m-shared"], "湖边日落非常温柔。")
+        XCTAssertEqual(engine.batchCallCount, 1)
+        XCTAssertEqual(cache.count, 1)
+
+        // Next notification hits L0 cache immediately with zero extra engine calls.
+        let cached = await bridge.translateForNotification(text: text, id: "m-shared", timeout: .seconds(1))
+        XCTAssertEqual(cached, "湖边日落非常温柔。")
+        XCTAssertEqual(engine.batchCallCount, 1)
+    }
+
+    func testEnqueuePrewarmRegistersAndCleansUpWithoutLeakingTasks() async {
+        let engine = T5StubEngine()
+        let (bridge, cache) = makeBridge(engine: engine)
+
+        for idx in 0..<30 {
+            let arrival = SyncArrival(
+                kind: .memory,
+                recordID: "m-rapid-\(idx)",
+                memoryID: "m-rapid-\(idx)",
+                text: "Heute war ein ruhiger Tag am Meer Nummer \(idx)."
+            )
+            bridge.enqueuePrewarm(arrivals: [arrival], defaults: defaults)
+        }
+
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while bridge.pendingPrewarmTaskCount > 0 && ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(bridge.pendingPrewarmTaskCount, 0)
+        XCTAssertEqual(cache.count, 30)
+    }
+
+    func testEngineUnavailableOnMacOS15SkipsSilentlyWithoutErrorLog() async {
+        let macOS15Backend = T5FakeAppleBackend(availabilityStatus: .installed, supportsDirectBackgroundSession: false)
+        let (bridge, cache) = makeBridge(
+            engine: AppleTranslationEngine(preferHighFidelity: true, hostBridge: nil, backend: macOS15Backend)
+        )
+        let beforeErrorCount = MomentsLog.journal.recent.filter {
+            $0.name == "translation-sync-prewarm-failed" || $0.name == "translation-notification-failed"
+        }.count
+
+        let arrival = SyncArrival(kind: .memory, recordID: "m-mac15", memoryID: "m-mac15", text: "Wir treffen uns morgen früh am Bahnhof.")
+        let prewarmOutcome = await bridge.prewarm(arrivals: [arrival], defaults: defaults, waitForTransition: false)
+        let notificationResult = await bridge.translateForNotification(text: arrival.text, id: arrival.recordID, timeout: .seconds(1))
+
+        let afterErrorCount = MomentsLog.journal.recent.filter {
+            $0.name == "translation-sync-prewarm-failed" || $0.name == "translation-notification-failed"
+        }.count
+        XCTAssertEqual(prewarmOutcome.translatedCount, 0)
+        XCTAssertEqual(prewarmOutcome.failedCount, 0)
+        XCTAssertEqual(prewarmOutcome.skippedCount, 1)
+        XCTAssertNil(notificationResult)
+        XCTAssertEqual(cache.count, 0)
+        XCTAssertEqual(afterErrorCount, beforeErrorCount)
     }
 }

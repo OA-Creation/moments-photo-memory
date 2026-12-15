@@ -132,4 +132,76 @@ final class PartnerNotifierTranslationTests: XCTestCase {
         XCTAssertTrue(shortened.hasSuffix("…"))
         XCTAssertFalse(shortened.contains("\n"))
     }
+
+    func testConcurrentSameTextNoticesShareSingleInFlightTranslation() async {
+        let engine = T5StubEngine(delay: .milliseconds(60)) { _ in "非常感谢，真好看！" }
+        let bridge = makeBridge(engine: engine)
+        let text = "Vielen Dank, das sieht wirklich wunderschön aus!"
+        let notices: [SyncArrivalNotices.Notice] = [
+            .single(SyncArrival(kind: .comment, recordID: "com-dup-1", memoryID: "mem-1", text: text)),
+            .single(SyncArrival(kind: .comment, recordID: "com-dup-2", memoryID: "mem-2", text: text)),
+        ]
+
+        let contents = await PartnerNotifier.prepareContents(
+            for: notices, partner: "Sam", defaults: defaults, timeout: .seconds(1), bridge: bridge
+        )
+        XCTAssertEqual(contents.count, 2)
+        XCTAssertEqual(contents[0].body, "非常感谢，真好看！")
+        XCTAssertEqual(contents[1].body, "非常感谢，真好看！")
+        XCTAssertEqual(engine.batchCallCount, 1)
+        XCTAssertEqual(engine.ranOnMainThreadFlags, [false])
+    }
+
+    func testTimeoutFallbackFollowedByPrewarmRetriesAndPopulatesCache() async {
+        defaults.set("Sam", forKey: AuthorNames.partnerNameKey)
+        let text = "Heute Abend kochen wir zusammen Pasta am Meer."
+        let unwindLock = NSLock()
+        var firstCallUnwound = false
+        var secondCallSawFirstUnwound = false
+        let engine = T5StubEngine(customBatchHandler: { callIndex, requests in
+            if callIndex == 1 {
+                // Simulate an engine call that takes longer than the notification
+                // timeout and unwinds cancellation asynchronously so the in-flight
+                // slot is still registered when prewarm immediately starts.
+                do {
+                    try await Task.sleep(for: .seconds(2))
+                } catch {
+                    await Task.detached { try? await Task.sleep(for: .milliseconds(40)) }.value
+                    unwindLock.lock(); firstCallUnwound = true; unwindLock.unlock()
+                    throw error
+                }
+            }
+            unwindLock.lock(); secondCallSawFirstUnwound = firstCallUnwound; unwindLock.unlock()
+            return requests.map {
+                TranslationResult(
+                    id: $0.id, translatedText: "今晚我们一起在海边做意面。",
+                    sourceLanguage: $0.sourceLanguage, targetLanguage: $0.targetLanguage,
+                    engineTier: .appleHighFidelity, providerDisplayName: "Apple"
+                )
+            }
+        })
+        let bridge = makeBridge(engine: engine)
+        let arrival = SyncArrival(kind: .memory, recordID: "mem-retry", memoryID: "mem-retry", text: text)
+
+        let fallback = await PartnerNotifier.translatedBody(
+            for: text, id: arrival.recordID, author: .partner, partnerName: "Sam",
+            defaults: defaults, timeout: .milliseconds(50), bridge: bridge
+        )
+        XCTAssertEqual(fallback, text)
+
+        // Immediately trigger prewarm (mirroring PartnerNotifier.post after prepareContents).
+        let outcome = await bridge.prewarm(arrivals: [arrival], defaults: defaults, waitForTransition: false)
+        XCTAssertEqual(outcome.translatedCount, 1)
+        XCTAssertEqual(outcome.translationsByID[arrival.recordID], "今晚我们一起在海边做意面。")
+        XCTAssertEqual(engine.batchCallCount, 2)
+        XCTAssertTrue(secondCallSawFirstUnwound)
+
+        // Next notification hits L0 cache immediately.
+        let cached = await PartnerNotifier.translatedBody(
+            for: text, id: arrival.recordID, author: .partner, partnerName: "Sam",
+            defaults: defaults, timeout: .seconds(1), bridge: bridge
+        )
+        XCTAssertEqual(cached, "今晚我们一起在海边做意面。")
+        XCTAssertEqual(engine.batchCallCount, 2)
+    }
 }

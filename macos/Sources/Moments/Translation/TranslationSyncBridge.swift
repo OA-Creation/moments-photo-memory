@@ -35,7 +35,13 @@ final class TranslationSyncBridge: @unchecked Sendable {
     private let stateLock = NSLock()
     private var baseGlossary: TranslationGlossary
     private var pendingPrewarmTasks: [UUID: Task<Void, Never>] = [:]
-    private var inFlightLookupKeys: Set<String> = []
+    private var inFlightSlots: [String: SyncBridgeInFlightSlot] = [:]
+
+    var pendingPrewarmTaskCount: Int {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return pendingPrewarmTasks.count
+    }
 
     init(
         engine: any TranslationEngine = AppleTranslationEngine(preferHighFidelity: true, hostBridge: nil),
@@ -93,12 +99,12 @@ final class TranslationSyncBridge: @unchecked Sendable {
         guard !inputs.isEmpty else { return }
 
         let taskID = UUID()
+        stateLock.lock()
         let task = Task.detached(priority: .utility) { [weak self] in
             defer { self?.removePendingTask(id: taskID) }
             guard let self else { return }
             _ = await self.prewarm(inputs, waitForTransition: true)
         }
-        stateLock.lock()
         pendingPrewarmTasks[taskID] = task
         stateLock.unlock()
     }
@@ -180,12 +186,20 @@ final class TranslationSyncBridge: @unchecked Sendable {
 
     // MARK: - Shared Off-Main Batch Execution
 
+    private enum InFlightClaim {
+        case owner(SyncBridgeInFlightSlot)
+        case waiter(SyncBridgeInFlightSlot)
+    }
+
     private func executeBatchOffMain(
         _ items: [TranslationItemInput],
         target: TranslationLanguage,
-        logTag: StaticString
+        logTag: StaticString,
+        remainingRetries: Int = 2
     ) async -> PrewarmOutcome {
         struct PlannedGroup {
+            let lookupKey: String
+            let slot: SyncBridgeInFlightSlot
             let representative: TranslationItemInput
             let plan: TranslationPlan
             let requestIDBySegmentID: [String: String]
@@ -195,16 +209,14 @@ final class TranslationSyncBridge: @unchecked Sendable {
         var outcome = PrewarmOutcome()
         var plannedGroups: [PlannedGroup] = []
         var groupIndexByKey: [String: Int] = [:]
-        var claimedKeys: [String] = []
+        var awaitedExisting: [(item: TranslationItemInput, slot: SyncBridgeInFlightSlot)] = []
         var requestsBySource: [TranslationLanguage: [TranslationRequest]] = [:]
         var sourceOrder: [TranslationLanguage] = []
         let now = clock()
 
         defer {
-            if !claimedKeys.isEmpty {
-                stateLock.lock()
-                for key in claimedKeys { inFlightLookupKeys.remove(key) }
-                stateLock.unlock()
+            for group in plannedGroups {
+                finishInFlightSlot(group.slot, for: group.lookupKey, outcome: .cancelled)
             }
         }
 
@@ -219,12 +231,23 @@ final class TranslationSyncBridge: @unchecked Sendable {
             }
             let key = "\(TranslationCacheKey.hashText(item.text))|\(target.canonicalCode)|\(item.glossary.fingerprint)"
             if let existing = groupIndexByKey[key] { plannedGroups[existing].memberIDs.append(item.id); continue }
+            if let existingSlot = existingInFlightSlot(for: key) {
+                awaitedExisting.append((item, existingSlot))
+                continue
+            }
             let plan = MixedLanguageSplitter.split(
                 text: item.text, targetLanguage: target, author: .partner,
                 trigger: .automatic, authorPrior: item.authorPrior, detector: detector
             )
-            guard plan.needsTranslation, claimInFlightKey(key) else { outcome.skippedCount += 1; continue }
-            claimedKeys.append(key)
+            guard plan.needsTranslation else { outcome.skippedCount += 1; continue }
+            let slot: SyncBridgeInFlightSlot
+            switch claimOrJoinInFlightSlot(for: key) {
+            case .owner(let claimed):
+                slot = claimed
+            case .waiter(let existingSlot):
+                awaitedExisting.append((item, existingSlot))
+                continue
+            }
 
             let groupIndex = plannedGroups.count
             var requestIDBySegmentID: [String: String] = [:]
@@ -237,60 +260,146 @@ final class TranslationSyncBridge: @unchecked Sendable {
                     TranslationRequest(id: requestID, text: segment.text, sourceLanguage: source, targetLanguage: target, glossary: item.glossary)
                 )
             }
-            plannedGroups.append(PlannedGroup(representative: item, plan: plan, requestIDBySegmentID: requestIDBySegmentID, memberIDs: [item.id]))
+            plannedGroups.append(
+                PlannedGroup(
+                    lookupKey: key,
+                    slot: slot,
+                    representative: item,
+                    plan: plan,
+                    requestIDBySegmentID: requestIDBySegmentID,
+                    memberIDs: [item.id]
+                )
+            )
             groupIndexByKey[key] = groupIndex
         }
-        guard !plannedGroups.isEmpty else { return outcome }
 
-        var availabilityBySource: [TranslationLanguage: TranslationAvailability] = [:]
-        var translatedByRequestID: [String: TranslationResult] = [:]
-        var failedSources: Set<TranslationLanguage> = []
-        for source in sourceOrder {
-            guard !Task.isCancelled else { return outcome }
-            let status = await engine.availability(from: source, to: target)
-            availabilityBySource[source] = status
-            guard status == .installed, let batch = requestsBySource[source], !batch.isEmpty else { continue }
-            do {
-                for result in try await engine.translateBatch(batch) { translatedByRequestID[result.id] = result }
-            } catch TranslationEngineError.languagePackNotInstalled { availabilityBySource[source] = .supported }
-            catch TranslationEngineError.unsupportedLanguagePair { availabilityBySource[source] = .unsupported }
-            catch TranslationEngineError.cancelled, is CancellationError { return outcome }
-            catch { MomentsLog.error(.app, logTag, error: error); failedSources.insert(source) }
-        }
-        guard !Task.isCancelled else { return outcome }
-
-        let storeTime = clock()
-        for group in plannedGroups {
-            let sources = Self.orderedSourceLanguages(in: group.plan)
-            if sources.contains(where: { availabilityBySource[$0] == .supported }) { outcome.missingPackCount += group.memberIDs.count; continue }
-            if sources.contains(where: { availabilityBySource[$0] == .unsupported }) { outcome.skippedCount += group.memberIDs.count; continue }
-            if sources.contains(where: { failedSources.contains($0) }) { outcome.failedCount += group.memberIDs.count; continue }
-
-            var segmentTranslations: [String: String] = [:]
-            var primarySource: TranslationLanguage?
-            var tier = engine.engineTier
-            var providerName = engine.providerDisplayName
-            let expected = group.plan.translatableSegments
-            var allPresent = !expected.isEmpty
-            for segment in expected {
-                guard let reqID = group.requestIDBySegmentID[segment.id], let res = translatedByRequestID[reqID] else { allPresent = false; break }
-                segmentTranslations[segment.id] = res.translatedText
-                if primarySource == nil { primarySource = res.sourceLanguage; tier = res.engineTier; providerName = res.providerDisplayName }
+        if !plannedGroups.isEmpty {
+            var availabilityBySource: [TranslationLanguage: TranslationAvailability] = [:]
+            var translatedByRequestID: [String: TranslationResult] = [:]
+            var failedSources: Set<TranslationLanguage> = []
+            for source in sourceOrder {
+                guard !Task.isCancelled else { return outcome }
+                let status = await engine.availability(from: source, to: target)
+                availabilityBySource[source] = status
+                guard status == .installed, let batch = requestsBySource[source], !batch.isEmpty else { continue }
+                do {
+                    for result in try await engine.translateBatch(batch) { translatedByRequestID[result.id] = result }
+                } catch TranslationEngineError.languagePackNotInstalled { availabilityBySource[source] = .supported }
+                catch TranslationEngineError.unsupportedLanguagePair { availabilityBySource[source] = .unsupported }
+                catch TranslationEngineError.engineUnavailable { availabilityBySource[source] = .unsupported }
+                catch TranslationEngineError.cancelled, is CancellationError { return outcome }
+                catch { MomentsLog.error(.app, logTag, error: error); failedSources.insert(source) }
             }
-            guard allPresent, let resolvedSource = primarySource else { outcome.failedCount += group.memberIDs.count; continue }
-            let reassembled = group.plan.reassemble(translations: segmentTranslations)
-            let result = TranslationResult(
-                id: group.representative.id, translatedText: reassembled, sourceLanguage: resolvedSource,
-                targetLanguage: target, engineTier: tier, providerDisplayName: providerName
+            guard !Task.isCancelled else { return outcome }
+
+            let storeTime = clock()
+            for group in plannedGroups {
+                let sources = Self.orderedSourceLanguages(in: group.plan)
+                if sources.contains(where: { availabilityBySource[$0] == .supported }) {
+                    outcome.missingPackCount += group.memberIDs.count
+                    finishInFlightSlot(group.slot, for: group.lookupKey, outcome: .missingPack)
+                    continue
+                }
+                if sources.contains(where: { availabilityBySource[$0] == .unsupported }) {
+                    outcome.skippedCount += group.memberIDs.count
+                    finishInFlightSlot(group.slot, for: group.lookupKey, outcome: .skipped)
+                    continue
+                }
+                if sources.contains(where: { failedSources.contains($0) }) {
+                    outcome.failedCount += group.memberIDs.count
+                    finishInFlightSlot(group.slot, for: group.lookupKey, outcome: .failed)
+                    continue
+                }
+
+                var segmentTranslations: [String: String] = [:]
+                var primarySource: TranslationLanguage?
+                var tier = engine.engineTier
+                var providerName = engine.providerDisplayName
+                let expected = group.plan.translatableSegments
+                var allPresent = !expected.isEmpty
+                for segment in expected {
+                    guard let reqID = group.requestIDBySegmentID[segment.id], let res = translatedByRequestID[reqID] else { allPresent = false; break }
+                    segmentTranslations[segment.id] = res.translatedText
+                    if primarySource == nil { primarySource = res.sourceLanguage; tier = res.engineTier; providerName = res.providerDisplayName }
+                }
+                guard allPresent, let resolvedSource = primarySource else {
+                    outcome.failedCount += group.memberIDs.count
+                    finishInFlightSlot(group.slot, for: group.lookupKey, outcome: .failed)
+                    continue
+                }
+                let reassembled = group.plan.reassemble(translations: segmentTranslations)
+                let result = TranslationResult(
+                    id: group.representative.id, translatedText: reassembled, sourceLanguage: resolvedSource,
+                    targetLanguage: target, engineTier: tier, providerDisplayName: providerName
+                )
+                cache.store(result: result, sourceText: group.representative.text, glossary: group.representative.glossary, now: storeTime)
+                finishInFlightSlot(group.slot, for: group.lookupKey, outcome: .translated(reassembled))
+                outcome.translatedCount += group.memberIDs.count
+                for memberID in group.memberIDs { outcome.translationsByID[memberID] = reassembled }
+            }
+        }
+
+        var retryItems: [TranslationItemInput] = []
+        for (item, existingSlot) in awaitedExisting {
+            guard !Task.isCancelled else { return outcome }
+            switch await existingSlot.wait() {
+            case .translated(let text):
+                outcome.cacheHitCount += 1
+                outcome.translationsByID[item.id] = text
+            case .missingPack:
+                outcome.missingPackCount += 1
+            case .skipped:
+                outcome.skippedCount += 1
+            case .failed:
+                outcome.failedCount += 1
+            case .cancelled:
+                if !Task.isCancelled { retryItems.append(item) }
+            }
+        }
+
+        if !retryItems.isEmpty, !Task.isCancelled, remainingRetries > 0 {
+            let retried = await executeBatchOffMain(
+                retryItems,
+                target: target,
+                logTag: logTag,
+                remainingRetries: remainingRetries - 1
             )
-            cache.store(result: result, sourceText: group.representative.text, glossary: group.representative.glossary, now: storeTime)
-            outcome.translatedCount += group.memberIDs.count
-            for memberID in group.memberIDs { outcome.translationsByID[memberID] = reassembled }
+            outcome.translatedCount += retried.translatedCount
+            outcome.cacheHitCount += retried.cacheHitCount
+            outcome.skippedCount += retried.skippedCount
+            outcome.missingPackCount += retried.missingPackCount
+            outcome.failedCount += retried.failedCount
+            for (id, text) in retried.translationsByID { outcome.translationsByID[id] = text }
         }
         return outcome
     }
 
-    private func claimInFlightKey(_ key: String) -> Bool { stateLock.lock(); defer { stateLock.unlock() }; return inFlightLookupKeys.insert(key).inserted }
+    private func existingInFlightSlot(for key: String) -> SyncBridgeInFlightSlot? {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return inFlightSlots[key]
+    }
+
+    private func claimOrJoinInFlightSlot(for key: String) -> InFlightClaim {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        if let existing = inFlightSlots[key] {
+            return .waiter(existing)
+        }
+        let slot = SyncBridgeInFlightSlot()
+        inFlightSlots[key] = slot
+        return .owner(slot)
+    }
+
+    private func finishInFlightSlot(_ slot: SyncBridgeInFlightSlot, for key: String, outcome: InFlightOutcome) {
+        stateLock.lock()
+        if inFlightSlots[key]?.token == slot.token {
+            inFlightSlots.removeValue(forKey: key)
+        }
+        stateLock.unlock()
+        slot.resolve(outcome)
+    }
+
     private func removePendingTask(id: UUID) { stateLock.lock(); pendingPrewarmTasks.removeValue(forKey: id); stateLock.unlock() }
 
     private static func raceWithTimeout<T: Sendable>(_ timeout: Duration, operation: @escaping @Sendable () async -> T?) async -> T? {
@@ -306,6 +415,57 @@ final class TranslationSyncBridge: @unchecked Sendable {
             ordered.append(segment.sourceLanguage!)
         }
         return ordered
+    }
+}
+
+private enum InFlightOutcome: Sendable {
+    case translated(String)
+    case missingPack
+    case skipped
+    case failed
+    case cancelled
+}
+
+private final class SyncBridgeInFlightSlot: @unchecked Sendable {
+    private struct Protected {
+        var outcome: InFlightOutcome?
+        var waiters: [UUID: CheckedContinuation<InFlightOutcome, Never>] = [:]
+    }
+
+    let token = UUID()
+    private let lock = OSAllocatedUnfairLock(initialState: Protected())
+
+    func wait() async -> InFlightOutcome {
+        if let settled = lock.withLock({ $0.outcome }) { return settled }
+        if Task.isCancelled { return .cancelled }
+        let waiterID = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let immediate: InFlightOutcome? = lock.withLock { state in
+                    if let settled = state.outcome { return settled }
+                    if Task.isCancelled { return .cancelled }
+                    state.waiters[waiterID] = continuation
+                    return nil
+                }
+                if let immediate { continuation.resume(returning: immediate) }
+            }
+        } onCancel: {
+            let removed = self.lock.withLock { state -> CheckedContinuation<InFlightOutcome, Never>? in
+                state.waiters.removeValue(forKey: waiterID)
+            }
+            removed?.resume(returning: .cancelled)
+        }
+    }
+
+    func resolve(_ outcome: InFlightOutcome) {
+        let pending = lock.withLock { state -> [CheckedContinuation<InFlightOutcome, Never>] in
+            guard state.outcome == nil else { return [] }
+            state.outcome = outcome
+            let list = Array(state.waiters.values)
+            state.waiters.removeAll()
+            return list
+        }
+        for continuation in pending { continuation.resume(returning: outcome) }
     }
 }
 
