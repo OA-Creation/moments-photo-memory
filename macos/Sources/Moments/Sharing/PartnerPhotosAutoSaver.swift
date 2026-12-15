@@ -1469,6 +1469,10 @@ protocol PartnerPhotosLibraryClient: Sendable {
     func localIdentifiers(forCloudIdentifiers cloudIdentifiers: [String]) async -> [String: String]
     func cloudIdentifiers(forLocalIdentifiers localIdentifiers: [String]) async -> [String: String]
     func assetExists(localIdentifier: String) async -> Bool
+    /// Batch-checks which of `localIdentifiers` currently exist in Apple Photos
+    /// (chunked in 2,000-ID fetches in live PhotoKit so 5,000 bindings cost 3
+    /// fetches instead of 5,000 sequential XPC calls).
+    func existingAssetLocalIdentifiers(among localIdentifiers: [String]) async -> Set<String>
     /// Writes `payloads` into Apple Photos, registers each newly created
     /// `placeholder.localIdentifier` synchronously in `writeGuard` BEFORE the
     /// transaction returns, and adds the newly created placeholders to
@@ -1479,6 +1483,18 @@ protocol PartnerPhotosLibraryClient: Sendable {
         albumLocalIdentifier: String,
         writeGuard: PartnerPhotosWriteGuard
     ) async throws -> [String: String]
+}
+
+extension PartnerPhotosLibraryClient {
+    func existingAssetLocalIdentifiers(among localIdentifiers: [String]) async -> Set<String> {
+        var existing: Set<String> = []
+        for localID in Set(localIdentifiers) where !localID.isEmpty {
+            if await assetExists(localIdentifier: localID) {
+                existing.insert(localID)
+            }
+        }
+        return existing
+    }
 }
 
 struct LivePartnerPhotosLibraryClient: PartnerPhotosLibraryClient {
@@ -1526,6 +1542,21 @@ struct LivePartnerPhotosLibraryClient: PartnerPhotosLibraryClient {
     func assetExists(localIdentifier: String) async -> Bool {
         guard !localIdentifier.isEmpty else { return false }
         return PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil).firstObject != nil
+    }
+
+    func existingAssetLocalIdentifiers(among localIdentifiers: [String]) async -> Set<String> {
+        let unique = Array(Set(localIdentifiers.filter { !$0.isEmpty }))
+        guard !unique.isEmpty else { return [] }
+        var existing: Set<String> = []
+        existing.reserveCapacity(unique.count)
+        for start in stride(from: 0, to: unique.count, by: 2_000) {
+            let chunk = Array(unique[start..<min(start + 2_000, unique.count)])
+            let fetched = PHAsset.fetchAssets(withLocalIdentifiers: chunk, options: nil)
+            fetched.enumerateObjects { asset, _, _ in
+                existing.insert(asset.localIdentifier)
+            }
+        }
+        return existing
     }
 
     func writeBatch(
@@ -1674,6 +1705,9 @@ actor PartnerPhotosAutoSaver {
     private var scanTask: Task<Void, Never>?
     private var isProcessing = false
     private var pendingFreshMediaIDs: [String] = []
+    private var hasHydratedBindings = false
+    private var needsBindingHydrate = false
+    private var needsFullReconciliation = true
 
     init(
         libraryClient: any PartnerPhotosLibraryClient = LivePartnerPhotosLibraryClient(),
@@ -1714,6 +1748,9 @@ actor PartnerPhotosAutoSaver {
         self.container = container
         let context = ModelContext(container)
         bindingStore.hydrate(from: context)
+        hasHydratedBindings = true
+        needsBindingHydrate = false
+        needsFullReconciliation = true
         Task { @MainActor in
             PartnerPhotosAutoSaveController.shared.refreshFromStore()
         }
@@ -1731,6 +1768,8 @@ actor PartnerPhotosAutoSaver {
     /// Trigger when `.own` synced bindings arrive from the user's other device.
     func noteSyncedBindingsUpdated() {
         guard !Self.isAutomatedTestHost else { return }
+        needsBindingHydrate = true
+        needsFullReconciliation = true
         scheduleScanIfNeeded()
     }
 
@@ -1740,11 +1779,15 @@ actor PartnerPhotosAutoSaver {
         guard !Self.isAutomatedTestHost, !localIdentifiers.isEmpty else { return }
         let awaiting = bindingStore.awaitingICloudMediaIDs(now: now())
         guard !awaiting.isEmpty else { return }
+        needsFullReconciliation = true
         scheduleScanIfNeeded()
     }
 
-    func scheduleScanIfNeeded(forceImmediate: Bool = false) {
+    func scheduleScanIfNeeded(forceImmediate: Bool = false, requireFullReconciliation: Bool = false) {
         guard !Self.isAutomatedTestHost else { return }
+        if requireFullReconciliation || forceImmediate {
+            needsFullReconciliation = true
+        }
         guard scanTask == nil || forceImmediate else { return }
         if forceImmediate { scanTask?.cancel() }
         scanTask = Task(priority: .background) { [weak self] in
@@ -1785,13 +1828,27 @@ actor PartnerPhotosAutoSaver {
         await retryPendingCloudIDPromotions(in: context)
 
         // Separate items that already have a cross-device cloudIdentifier vs
-        // candidates that need local dedup / write.
+        // candidates that need local dedup / write. Batch-verify existing local
+        // asset IDs in 2,000-item chunks instead of issuing N sequential XPCs.
+        var localIDByMediaID: [String: String] = [:]
+        for item in items {
+            if let existingLocal = bindingStore.localIdentifier(for: item.mediaID), !existingLocal.isEmpty {
+                localIDByMediaID[item.mediaID] = existingLocal
+            }
+        }
+        let existingLocalIDs: Set<String>
+        if localIDByMediaID.isEmpty {
+            existingLocalIDs = []
+        } else {
+            existingLocalIDs = await libraryClient.existingAssetLocalIdentifiers(among: Array(localIDByMediaID.values))
+        }
+
         var cloudIDLookup: [String: String] = [:] // mediaID -> cloudID
         var needsEvaluation: [PartnerMediaDescriptor] = []
 
         for item in items {
-            if let existingLocal = bindingStore.localIdentifier(for: item.mediaID),
-               await libraryClient.assetExists(localIdentifier: existingLocal) {
+            if let existingLocal = localIDByMediaID[item.mediaID],
+               existingLocalIDs.contains(existingLocal) {
                 continue
             }
             if let synced = bindingStore.binding(for: item.mediaID), !synced.cloudIdentifier.isEmpty {
@@ -1916,7 +1973,9 @@ actor PartnerPhotosAutoSaver {
                 if Task.isCancelled { break }
                 let item = entry.descriptor
 
-                // Run 5-Lock Anti-Burst Dedup Gate
+                // Run 5-Lock Anti-Burst Dedup Gate (read preview JPEG once and
+                // reuse the bytes if `.saveNew` writes it to Apple Photos).
+                var cachedPreviewData: Data?
                 let decision: PartnerDedupDecision
                 if item.kind == .video, let motionURL = entry.motionURL {
                     decision = await PartnerPhotosDedupMatcher.evaluateVideo(
@@ -1925,13 +1984,17 @@ actor PartnerPhotosAutoSaver {
                         backend: dedupBackend
                     )
                 } else if let previewURL = entry.previewURL,
-                          let rawData = try? Data(contentsOf: previewURL),
-                          let refImage = Self.decodeCGImage(from: rawData) {
-                    decision = await PartnerPhotosDedupMatcher.evaluatePhoto(
-                        item: item,
-                        referenceImage: refImage,
-                        backend: dedupBackend
-                    )
+                          let rawData = try? Data(contentsOf: previewURL) {
+                    cachedPreviewData = rawData
+                    if let refImage = Self.decodeCGImage(from: rawData) {
+                        decision = await PartnerPhotosDedupMatcher.evaluatePhoto(
+                            item: item,
+                            referenceImage: refImage,
+                            backend: dedupBackend
+                        )
+                    } else {
+                        decision = .saveNew(reason: "preview-unreadable")
+                    }
                 } else {
                     decision = .saveNew(reason: "preview-unreadable")
                 }
@@ -1969,8 +2032,7 @@ actor PartnerPhotosAutoSaver {
                             mediaKindRaw: MediaKind.video.rawValue,
                             assetRevision: 2
                         ))
-                    } else if let previewURL = entry.previewURL,
-                              let jpegData = try? Data(contentsOf: previewURL),
+                    } else if let jpegData = cachedPreviewData ?? entry.previewURL.flatMap({ try? Data(contentsOf: $0) }),
                               !jpegData.isEmpty {
                         let withEXIF = PartnerPhotoEXIFWriter.injectCaptureDateEXIF(
                             into: jpegData,
@@ -2094,30 +2156,51 @@ actor PartnerPhotosAutoSaver {
         }
     }
 
-    private func runPendingScan(forceImmediate: Bool) async {
+    /// Processes either only `pendingFreshMediaIDs` (incremental fast path) or
+    /// the full partner library (startup, explicit "Save All Now", or synced
+    /// binding updates). Returns the number of partner items inspected.
+    @discardableResult
+    func runPendingScan(forceImmediate: Bool, bypassEnabledCheck: Bool = false) async -> Int {
         defer {
             scanTask = nil
             isProcessing = false
         }
-        guard !isProcessing else { return }
+        guard !isProcessing else { return 0 }
         isProcessing = true
 
-        let enabled = await MainActor.run { PartnerPhotosAutoSaveController.shared.isEnabled }
-        guard enabled || forceImmediate else { return }
-        guard let container else { return }
+        if !bypassEnabledCheck {
+            let enabled = await MainActor.run { PartnerPhotosAutoSaveController.shared.isEnabled }
+            guard enabled || forceImmediate else { return 0 }
+        }
+        guard let container else { return 0 }
 
         let context = ModelContext(container)
-        bindingStore.hydrate(from: context)
-        let sharedRaw = SyncModelCoding.sharedSourceRaw
-        let descriptor = FetchDescriptor<MediaItem>(
-            predicate: #Predicate<MediaItem> { $0.sourceRaw == sharedRaw && $0.deletedAt == nil }
-        )
-        let allShared: [MediaItem] = (try? context.fetch(descriptor)) ?? []
-        let partnerItems = allShared.filter { !SyncModelCoding.isOwnPhoto($0) }
+        if !hasHydratedBindings || needsBindingHydrate || forceImmediate {
+            bindingStore.hydrate(from: context)
+            hasHydratedBindings = true
+            needsBindingHydrate = false
+        }
 
-        // Prioritize freshly arrived items at the front of the queue.
         let freshSet = Set(pendingFreshMediaIDs)
         pendingFreshMediaIDs.removeAll()
+        let doFullScan = forceImmediate || needsFullReconciliation || freshSet.isEmpty
+        let sharedRaw = SyncModelCoding.sharedSourceRaw
+
+        let partnerItems: [MediaItem]
+        if doFullScan {
+            let descriptor = FetchDescriptor<MediaItem>(
+                predicate: #Predicate<MediaItem> { $0.sourceRaw == sharedRaw && $0.deletedAt == nil }
+            )
+            let allShared: [MediaItem] = (try? context.fetch(descriptor)) ?? []
+            partnerItems = allShared.filter { !SyncModelCoding.isOwnPhoto($0) }
+        } else {
+            let freshItems = ChunkedFetch.items(withIDs: freshSet, context: context)
+            partnerItems = freshItems.filter {
+                $0.sourceRaw == sharedRaw && $0.deletedAt == nil && !SyncModelCoding.isOwnPhoto($0)
+            }
+        }
+
+        // Prioritize freshly arrived items at the front of the queue.
         let ordered = partnerItems.sorted { lhs, rhs in
             let leftFresh = freshSet.contains(lhs.id)
             let rightFresh = freshSet.contains(rhs.id)
@@ -2125,9 +2208,25 @@ actor PartnerPhotosAutoSaver {
             return (rhs.effectiveCaptureDate ?? .distantPast) < (lhs.effectiveCaptureDate ?? .distantPast)
         }
         let descriptors = ordered.map(PartnerMediaDescriptor.init(item:))
-        _ = await processItems(descriptors, forceImmediate: forceImmediate, in: context)
-        await MainActor.run {
-            PartnerPhotosAutoSaveController.shared.refreshFromStore()
+        let summary = await processItems(descriptors, forceImmediate: forceImmediate, in: context)
+        if doFullScan {
+            // Only keep full reconciliation pending if items were deferred or
+            // awaiting iCloud Photos; otherwise future arrivals use the fresh fast path.
+            needsFullReconciliation = summary.deferredForConditions > 0 || summary.awaitingICloudPhotos > 0
+        }
+        if bindingStore === PartnerAssetBindingStore.shared {
+            await MainActor.run {
+                PartnerPhotosAutoSaveController.shared.refreshFromStore()
+            }
+        }
+        return descriptors.count
+    }
+
+    /// Test-only helper to seed fresh media IDs directly without triggering
+    /// the production `isAutomatedTestHost` guard.
+    func enqueueFreshMediaIDsForTesting(_ ids: [String]) {
+        for id in ids where !id.isEmpty && !pendingFreshMediaIDs.contains(id) {
+            pendingFreshMediaIDs.append(id)
         }
     }
 
@@ -2215,7 +2314,10 @@ final class PartnerPhotosAutoSaveController {
         LibraryDecisions.shared.set(enabled ? "true" : "false", forKey: CrossDeviceSyncKeys.partnerAutoSaveToPhotosKey)
         if enabled {
             Task {
-                await PartnerPhotosAutoSaver.shared.scheduleScanIfNeeded(forceImmediate: false)
+                await PartnerPhotosAutoSaver.shared.scheduleScanIfNeeded(
+                    forceImmediate: false,
+                    requireFullReconciliation: true
+                )
             }
         }
     }

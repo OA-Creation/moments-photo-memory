@@ -9,6 +9,7 @@ typealias ThumbnailImage = UIImage
 #endif
 import AVFoundation
 import CoreGraphics
+import Darwin
 import Foundation
 import ImageIO
 import MomentsCore
@@ -223,15 +224,70 @@ final class ThumbnailCache {
         fetchOwnPreview: { @Sendable mediaID in
             let transport = await MainActor.run { SharingController.current?.ownPreviewTransport }
             return await transport?.fetchPreview(mediaID: mediaID)
-        }
+        },
+        observeMemoryPressure: true
     )
     #else
-    static let shared = ThumbnailCache(directory: ThumbnailCache.defaultDirectory, photos: PhotoKitAssetSource.shared)
+    static let shared = ThumbnailCache(
+        directory: ThumbnailCache.defaultDirectory,
+        photos: PhotoKitAssetSource.shared,
+        observeMemoryPressure: true
+    )
     #endif
     /// Maximum disk budget for cached thumbnails before background LRU eviction
     /// trims the oldest-accessed files.
     nonisolated static let defaultDiskByteLimit: Int64 = 1_024 * 1_024 * 1_024
     nonisolated private static let writeCounter = OSAllocatedUnfairLock(initialState: 0)
+
+    /// Per-directory index of observed `<width>x<height>` disk thumbnail size
+    /// suffixes and approximate total disk bytes, avoiding 50k–100k-file
+    /// `contentsOfDirectory` scans on every single preview arrival or playback.
+    private struct DiskDirectoryIndex {
+        var sizeSuffixes: Set<String> = []
+        var hasScannedDirectory = false
+        var estimatedBytes: Int64?
+    }
+
+    nonisolated private static let diskIndex = OSAllocatedUnfairLock(initialState: [String: DiskDirectoryIndex]())
+
+    /// Computes platform-tiered in-memory `NSCache` limits so iPhone stays
+    /// safely below Jetsam limits while macOS retains its 200 MB headroom.
+    nonisolated static func memoryCacheLimits(
+        physicalMemoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory,
+        isMacOS: Bool = {
+            #if os(macOS)
+            return true
+            #else
+            return false
+            #endif
+        }()
+    ) -> (countLimit: Int, totalCostLimit: Int) {
+        if isMacOS {
+            return (countLimit: 600, totalCostLimit: 200 * 1024 * 1024)
+        }
+        let sixGiB: UInt64 = 6 * 1024 * 1024 * 1024
+        if physicalMemoryBytes <= sixGiB {
+            return (countLimit: 240, totalCostLimit: 64 * 1024 * 1024)
+        }
+        return (countLimit: 300, totalCostLimit: 80 * 1024 * 1024)
+    }
+
+    /// Thread-safe O(1) estimate of disk bytes currently stored in `directory`,
+    /// or `nil` when that directory has not been indexed yet.
+    nonisolated static func estimatedDiskBytes(in directory: URL) -> Int64? {
+        let key = directory.standardizedFileURL.path
+        return diskIndex.withLock { $0[key]?.estimatedBytes }
+    }
+
+    /// Updates the cached disk-bytes estimate after an external budget scan.
+    nonisolated static func recordEstimatedDiskBytes(_ bytes: Int64, in directory: URL) {
+        let key = directory.standardizedFileURL.path
+        diskIndex.withLock { map in
+            var entry = map[key] ?? DiskDirectoryIndex()
+            entry.estimatedBytes = max(0, bytes)
+            map[key] = entry
+        }
+    }
 
     private let directory: URL?
     private let photos: (any PhotosAssetSource)?
@@ -254,11 +310,21 @@ final class ThumbnailCache {
     private let decodeGate: OwnPreviewFetchGate
     private nonisolated let cache: NSCache<NSString, ThumbnailImage> = {
         let cache = NSCache<NSString, ThumbnailImage>()
-        cache.countLimit = 600
-        // Decoded bitmaps are about 1 MB each at Library size.
-        cache.totalCostLimit = 200 * 1024 * 1024
+        let limits = ThumbnailCache.memoryCacheLimits()
+        cache.countLimit = limits.countLimit
+        cache.totalCostLimit = limits.totalCostLimit
         return cache
     }()
+
+    /// Active memory limits on the underlying `NSCache` (exposed for tests).
+    var memoryCacheCountLimit: Int { cache.countLimit }
+    var memoryCacheTotalCostLimit: Int { cache.totalCostLimit }
+
+    #if os(macOS)
+    private nonisolated(unsafe) var memoryPressureSource: DispatchSourceMemoryPressure?
+    #else
+    private nonisolated(unsafe) var memoryWarningObserver: NSObjectProtocol?
+    #endif
 
     /// Lightweight side-index mapping each photo ID to the highest-resolution
     /// `NSCache` key recorded at the current edition. Holds no strong bitmap
@@ -277,7 +343,8 @@ final class ThumbnailCache {
         photos: (any PhotosAssetSource)?,
         fetchOwnPreview: (@Sendable (String) async -> URL?)? = nil,
         resolveCloudIdentifier: (@Sendable (String) async -> String?)? = nil,
-        maxConcurrentOwnPreviewFetches: Int = 6
+        maxConcurrentOwnPreviewFetches: Int = 6,
+        observeMemoryPressure: Bool = false
     ) {
         self.directory = directory
         self.photos = photos
@@ -287,6 +354,52 @@ final class ThumbnailCache {
         self.decodeGate = OwnPreviewFetchGate(limit: max(2, min(4, ProcessInfo.processInfo.activeProcessorCount / 2)))
         self.editions = ThumbnailEditions()
         if let directory { Self.prepare(directory) }
+        if observeMemoryPressure {
+            installMemoryPressureObserver()
+        }
+    }
+
+    deinit {
+        #if os(macOS)
+        memoryPressureSource?.cancel()
+        #else
+        if let memoryWarningObserver {
+            NotificationCenter.default.removeObserver(memoryWarningObserver)
+        }
+        #endif
+    }
+
+    private func installMemoryPressureObserver() {
+        #if os(macOS)
+        let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+        source.setEventHandler { [weak self] in
+            MainActor.assumeIsolated {
+                self?.handleMemoryPressure()
+            }
+        }
+        source.resume()
+        self.memoryPressureSource = source
+        #else
+        self.memoryWarningObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleMemoryPressure()
+            }
+        }
+        #endif
+    }
+
+    /// Actively releases decoded thumbnail bitmaps and rebuildable side caches
+    /// when the system reports memory pressure (iOS memory warning or macOS
+    /// warning/critical pressure). Disk cache stays intact.
+    func handleMemoryPressure() {
+        cache.removeAllObjects()
+        bestVariantByID.withLock { $0.removeAll(keepingCapacity: false) }
+        SharedPreviewProducer.clearDegradedFileCache()
+        SharedPreviewFiles.presence.clearCache()
     }
 
     #if DEBUG
@@ -1046,7 +1159,10 @@ final class ThumbnailCache {
         guard let destination = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else { return }
         CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.82] as CFDictionary)
         guard CGImageDestinationFinalize(destination) else { return }
-        guard (try? (data as Data).write(to: url, options: .atomic)) != nil else { return }
+        let bytes = data as Data
+        guard (try? bytes.write(to: url, options: .atomic)) != nil else { return }
+        let directory = url.deletingLastPathComponent()
+        recordWrittenFile(name: url.lastPathComponent, byteCount: Int64(bytes.count), in: directory)
         let shouldEvict = writeCounter.withLock { count -> Bool in
             count += 1
             if count >= 200 {
@@ -1056,23 +1172,56 @@ final class ThumbnailCache {
             return false
         }
         if shouldEvict {
-            let directory = url.deletingLastPathComponent()
             Task.detached(priority: .background) {
                 _ = Self.evictDiskCacheIfNeeded(in: directory, budget: MediaCacheBudget.current())
             }
         }
     }
 
+    nonisolated private static func sizeSuffix(fromFileName name: String) -> String? {
+        guard name.hasSuffix(".jpg") else { return nil }
+        let stem = name.dropLast(4)
+        guard let dash = stem.lastIndex(of: "-") else { return nil }
+        let suffix = stem[stem.index(after: dash)...]
+        guard !suffix.isEmpty else { return nil }
+        return String(suffix)
+    }
+
+    nonisolated private static func recordWrittenFile(name: String, byteCount: Int64, in directory: URL) {
+        let key = directory.standardizedFileURL.path
+        let suffix = sizeSuffix(fromFileName: name)
+        diskIndex.withLock { map in
+            var entry = map[key] ?? DiskDirectoryIndex()
+            if let suffix {
+                entry.sizeSuffixes.insert(suffix)
+            }
+            if let existing = entry.estimatedBytes {
+                entry.estimatedBytes = existing + max(0, byteCount)
+            }
+            map[key] = entry
+        }
+    }
+
     /// Drops the saved thumbnails of photos purged from Moments, at every size.
     func removeFiles(for ids: Set<String>) {
         guard let directory, !ids.isEmpty else { return }
-        let prefixes = ids.map { Self.fileName(for: $0) + "-" }
         Task.detached(priority: .utility) {
-            let manager = FileManager.default
-            guard let names = try? manager.contentsOfDirectory(atPath: directory.path) else { return }
-            for name in names where prefixes.contains(where: name.hasPrefix) {
-                try? manager.removeItem(at: directory.appending(path: name))
-            }
+            _ = Self.removeFiles(in: directory, redo: ids, ifSavedBefore: [:])
+        }
+    }
+
+    /// Evicts stale disk thumbnails and RAM side-index entries for `mediaIDs`
+    /// without bumping `editions` (used when the caller already bumps editions
+    /// right after decoding, avoiding duplicate invalidations).
+    func evictDiskThumbnailsOnly(for mediaIDs: Set<String>) async {
+        guard !mediaIDs.isEmpty else { return }
+        if let directory {
+            _ = await Task.detached(priority: .utility) {
+                Self.removeFiles(in: directory, redo: mediaIDs, ifSavedBefore: [:])
+            }.value
+        }
+        bestVariantByID.withLock { map in
+            for id in mediaIDs { map.removeValue(forKey: id) }
         }
     }
 
@@ -1107,15 +1256,60 @@ final class ThumbnailCache {
         #endif
     }
 
-    /// One read of the folder for the whole batch. Returns the photos whose
-    /// files were removed.
+    /// Removes disk thumbnails for `redo` and `ifSavedBefore`. Uses O(1) direct
+    /// path unlinking against the directory's indexed size buckets instead of
+    /// scanning 50k–100k filenames with `contentsOfDirectory`, falling back to a
+    /// single directory scan only to bootstrap an unindexed folder or handle
+    /// giant bulk purges.
     nonisolated static func removeFiles(in directory: URL, redo: Set<String>, ifSavedBefore: [String: Date]) -> Set<String> {
+        let allIDs = redo.union(ifSavedBefore.keys)
+        guard !allIDs.isEmpty else { return [] }
+
+        let dirKey = directory.standardizedFileURL.path
+        let indexSnapshot = diskIndex.withLock { $0[dirKey] }
         let manager = FileManager.default
+
+        if let indexSnapshot, indexSnapshot.hasScannedDirectory {
+            let suffixes = indexSnapshot.sizeSuffixes
+            if suffixes.isEmpty {
+                return []
+            }
+            if allIDs.count * suffixes.count <= 20_000 {
+                var removed = Set<String>()
+                let dirPath = directory.path
+                for id in allIDs {
+                    let prefix = fileName(for: id)
+                    let isRedo = redo.contains(id)
+                    let editedAt = isRedo ? nil : ifSavedBefore[id]
+                    for suffix in suffixes {
+                        let fullPath = "\(dirPath)/\(prefix)-\(suffix).jpg"
+                        if isRedo {
+                            if Darwin.unlink(fullPath) == 0 {
+                                removed.insert(id)
+                            }
+                        } else if let editedAt,
+                                  let savedAt = (try? manager.attributesOfItem(atPath: fullPath))?[.modificationDate] as? Date,
+                                  savedAt < editedAt {
+                            if Darwin.unlink(fullPath) == 0 {
+                                removed.insert(id)
+                            }
+                        }
+                    }
+                }
+                return removed
+            }
+        }
+
         guard let names = try? manager.contentsOfDirectory(atPath: directory.path) else { return [] }
         var idsByFileName: [String: String] = [:]
-        for id in redo.union(ifSavedBefore.keys) { idsByFileName[fileName(for: id)] = id }
+        idsByFileName.reserveCapacity(allIDs.count)
+        for id in allIDs { idsByFileName[fileName(for: id)] = id }
+        var discoveredSuffixes = Set<String>()
         var removed = Set<String>()
         for name in names {
+            if let suffix = sizeSuffix(fromFileName: name) {
+                discoveredSuffixes.insert(suffix)
+            }
             // "<file name>-<width>x<height>.jpg"; the size has no dash.
             guard let dash = name.lastIndex(of: "-"), let id = idsByFileName[String(name[..<dash])] else { continue }
             let url = directory.appending(path: name)
@@ -1124,8 +1318,15 @@ final class ThumbnailCache {
                       let savedAt = (try? manager.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date,
                       savedAt < editedAt else { continue }
             }
-            try? manager.removeItem(at: url)
-            removed.insert(id)
+            if Darwin.unlink(url.path) == 0 {
+                removed.insert(id)
+            }
+        }
+        diskIndex.withLock { map in
+            var entry = map[dirKey] ?? DiskDirectoryIndex()
+            entry.sizeSuffixes.formUnion(discoveredSuffixes)
+            entry.hasScannedDirectory = true
+            map[dirKey] = entry
         }
         return removed
     }
@@ -1180,25 +1381,38 @@ final class ThumbnailCache {
         var entries: [Entry] = []
         entries.reserveCapacity(urls.count)
         var totalBytes: Int64 = 0
+        var discoveredSuffixes = Set<String>()
         for url in urls {
             guard let values = try? url.resourceValues(forKeys: Set(keys)),
                   values.isRegularFile == true else { continue }
+            if let suffix = sizeSuffix(fromFileName: url.lastPathComponent) {
+                discoveredSuffixes.insert(suffix)
+            }
             let size = Int64(values.fileSize ?? 0)
             let lastUsed = values.contentAccessDate ?? values.contentModificationDate ?? .distantPast
             entries.append(Entry(url: url, bytes: size, lastUsed: lastUsed))
             totalBytes += size
         }
-        guard totalBytes > maxBytes else { return 0 }
-        entries.sort { lhs, rhs in
-            if lhs.lastUsed != rhs.lastUsed { return lhs.lastUsed < rhs.lastUsed }
-            return lhs.url.lastPathComponent < rhs.url.lastPathComponent
-        }
         var evicted = 0
-        for entry in entries where totalBytes > maxBytes {
-            if (try? manager.removeItem(at: entry.url)) != nil {
-                totalBytes -= entry.bytes
-                evicted += 1
+        if totalBytes > maxBytes {
+            entries.sort { lhs, rhs in
+                if lhs.lastUsed != rhs.lastUsed { return lhs.lastUsed < rhs.lastUsed }
+                return lhs.url.lastPathComponent < rhs.url.lastPathComponent
             }
+            for entry in entries where totalBytes > maxBytes {
+                if (try? manager.removeItem(at: entry.url)) != nil {
+                    totalBytes -= entry.bytes
+                    evicted += 1
+                }
+            }
+        }
+        let dirKey = directory.standardizedFileURL.path
+        diskIndex.withLock { map in
+            var entry = map[dirKey] ?? DiskDirectoryIndex()
+            entry.sizeSuffixes.formUnion(discoveredSuffixes)
+            entry.hasScannedDirectory = true
+            entry.estimatedBytes = max(0, totalBytes)
+            map[dirKey] = entry
         }
         return evicted
     }
@@ -1207,8 +1421,19 @@ final class ThumbnailCache {
     /// thumbnails (and stale iOS stand-ins once), and enforces the 1 GB disk
     /// LRU cap in the background.
     private static func prepare(_ directory: URL) {
+        let existedBefore = FileManager.default.fileExists(atPath: directory.path)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         Self.excludeFromBackup(directory)
+        let dirKey = directory.standardizedFileURL.path
+        if !existedBefore {
+            diskIndex.withLock { map in
+                var entry = map[dirKey] ?? DiskDirectoryIndex()
+                entry.hasScannedDirectory = true
+                entry.estimatedBytes = 0
+                map[dirKey] = entry
+            }
+            return
+        }
         #if os(iOS)
         let purgeSyncedStandIns: Bool = {
             guard directory == defaultDirectory else { return false }
@@ -1222,10 +1447,21 @@ final class ThumbnailCache {
         #endif
         Task.detached(priority: .utility) {
             let manager = FileManager.default
+            var discoveredSuffixes = Set<String>()
             if let names = try? manager.contentsOfDirectory(atPath: directory.path) {
-                for name in names where name.hasSuffix(".png") || (purgeSyncedStandIns && name.hasSuffix(".jpg")) {
-                    try? manager.removeItem(at: directory.appending(path: name))
+                for name in names {
+                    if name.hasSuffix(".png") || (purgeSyncedStandIns && name.hasSuffix(".jpg")) {
+                        try? manager.removeItem(at: directory.appending(path: name))
+                    } else if let suffix = Self.sizeSuffix(fromFileName: name) {
+                        discoveredSuffixes.insert(suffix)
+                    }
                 }
+            }
+            Self.diskIndex.withLock { map in
+                var entry = map[dirKey] ?? DiskDirectoryIndex()
+                entry.sizeSuffixes.formUnion(discoveredSuffixes)
+                entry.hasScannedDirectory = true
+                map[dirKey] = entry
             }
             Self.evictDiskCacheIfNeeded(in: directory, budget: MediaCacheBudget.current())
         }
@@ -1234,13 +1470,28 @@ final class ThumbnailCache {
 
 /// How many times each photo's look changed in Apple Photos while Moments
 /// was open. Cells read it, so the ones showing an edited photo load again.
+///
+/// Observation is sharded across 512 independent `@Observable` buckets rather
+/// than a single dictionary so bumping one arriving preview invalidates only
+/// the views matching that photo's bucket (~99.8% isolated) with zero heap
+/// allocations inside SwiftUI `View.body`.
 @MainActor
-@Observable
 final class ThumbnailEditions {
-    private(set) var counts: [String: Int] = [:]
+    @MainActor
+    @Observable
+    fileprivate final class Bucket {
+        var version = 0
+    }
+
+    private static let bucketCount = 512
+    private let buckets: [Bucket] = (0..<ThumbnailEditions.bucketCount).map { _ in Bucket() }
+    private var counts: [String: Int] = [:]
     private nonisolated let snapshot = OSAllocatedUnfairLock(initialState: [String: Int]())
 
-    func count(of id: String) -> Int { counts[id] ?? 0 }
+    func count(of id: String) -> Int {
+        _ = buckets[Self.bucketIndex(for: id)].version
+        return counts[id] ?? 0
+    }
 
     /// Thread-safe O(1) read of the current edition for nonisolated cache lookups.
     nonisolated func currentCount(of id: String) -> Int {
@@ -1249,10 +1500,33 @@ final class ThumbnailEditions {
 
     func bump(_ ids: Set<String>) {
         guard !ids.isEmpty else { return }
-        var next = counts
-        for id in ids { next[id, default: 0] += 1 }
-        counts = next
-        snapshot.withLock { $0 = next }
+        var touchedBuckets = Set<Int>()
+        touchedBuckets.reserveCapacity(min(ids.count, Self.bucketCount))
+        var updates: [(String, Int)] = []
+        updates.reserveCapacity(ids.count)
+        for id in ids {
+            let next = (counts[id] ?? 0) + 1
+            counts[id] = next
+            updates.append((id, next))
+            touchedBuckets.insert(Self.bucketIndex(for: id))
+        }
+        snapshot.withLock { map in
+            for (id, value) in updates {
+                map[id] = value
+            }
+        }
+        for idx in touchedBuckets {
+            buckets[idx].version &+= 1
+        }
+    }
+
+    private nonisolated static func bucketIndex(for id: String) -> Int {
+        var hash: UInt64 = 14_695_981_039_346_656_037
+        for byte in id.utf8 {
+            hash ^= UInt64(byte)
+            hash &*= 1_099_511_628_211
+        }
+        return Int(hash & UInt64(bucketCount - 1))
     }
 }
 

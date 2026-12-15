@@ -142,6 +142,11 @@ struct SharedPreviewFiles {
         folder.appending(path: SyncDigest.hex(mediaID) + "-" + SyncDigest.hex(String(mediaID.reversed())) + ".jpg")
     }
 
+    var isStandardFolder: Bool {
+        guard let standardFolder = Self.defaultFolder else { return false }
+        return folder.standardizedFileURL == standardFolder.standardizedFileURL
+    }
+
     func write(_ data: Data, mediaID: String) throws -> URL {
         if SharedPreview.isOnDemandMediaKey(mediaID) {
             return try OnDemandCloudMediaStore.storePayloadInCache(
@@ -150,18 +155,15 @@ struct SharedPreviewFiles {
                 in: onDemandMediaCacheFolder
             )
         }
-        defer { Self.presence.forget(mediaID: mediaID) }
+        let url = url(mediaID: mediaID)
+        defer {
+            Self.presence.forget(mediaID: mediaID)
+            SharedPreviewProducer.forgetDegradedCache(at: url)
+        }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         Self.excludeFromBackup(folder)
-        let url = url(mediaID: mediaID)
         try data.write(to: url, options: .atomic)
         Self.excludeFromBackup(url)
-        if let standardFolder = Self.defaultFolder,
-           folder.standardizedFileURL == standardFolder.standardizedFileURL {
-            Task { @MainActor in
-                await ThumbnailCache.shared.invalidatePreviews(for: [mediaID])
-            }
-        }
         return url
     }
 
@@ -175,8 +177,10 @@ struct SharedPreviewFiles {
             OnDemandCloudMediaStore.removeCachedPayload(forKey: mediaID, in: onDemandMediaCacheFolder)
             return
         }
-        try? FileManager.default.removeItem(at: url(mediaID: mediaID))
+        let fileURL = url(mediaID: mediaID)
+        try? FileManager.default.removeItem(at: fileURL)
         Self.presence.forget(mediaID: mediaID)
+        SharedPreviewProducer.forgetDegradedCache(at: fileURL)
     }
 
     func removeFiles(for mediaIDs: Set<String>) {
@@ -186,8 +190,10 @@ struct SharedPreviewFiles {
                 OnDemandCloudMediaStore.removeCachedPayload(forKey: mediaID, in: onDemandMediaCacheFolder)
                 continue
             }
-            try? FileManager.default.removeItem(at: url(mediaID: mediaID))
+            let fileURL = url(mediaID: mediaID)
+            try? FileManager.default.removeItem(at: fileURL)
             Self.presence.forget(mediaID: mediaID)
+            SharedPreviewProducer.forgetDegradedCache(at: fileURL)
         }
     }
 
@@ -211,7 +217,14 @@ final class PreviewPresence: Sendable {
         var validatedFound: [String: URL?] = [:]
         /// Bumped by every write and removal.
         var generation = 0
+        /// Bounded history of forgotten media IDs so incremental callers (such
+        /// as `CloudSyncEngine.reconcile`) can evict only changed previews.
+        var forgotLog: [(generation: Int, mediaID: String)] = []
+        /// Earliest generation still covered without gaps by `forgotLog`.
+        var logBaseGeneration = 0
     }
+
+    private static let maxForgotLogEntries = 4_096
 
     private let state = OSAllocatedUnfairLock(initialState: State())
 
@@ -271,6 +284,45 @@ final class PreviewPresence: Sendable {
             state.found.removeValue(forKey: mediaID)
             state.validatedFound.removeValue(forKey: mediaID)
             state.generation &+= 1
+            state.forgotLog.append((generation: state.generation, mediaID: mediaID))
+            if state.forgotLog.count > Self.maxForgotLogEntries {
+                let dropCount = state.forgotLog.count - (Self.maxForgotLogEntries / 2)
+                state.logBaseGeneration = state.forgotLog[dropCount - 1].generation
+                state.forgotLog.removeFirst(dropCount)
+            }
+        }
+    }
+
+    /// Returns the media IDs written or removed since `token` (updating `token`
+    /// to the latest generation), or `nil` when `token` is uninitialized or
+    /// predates the retained history window so the caller should re-verify.
+    func forgottenMediaIDs(since token: inout Int?) -> Set<String>? {
+        let currentToken = token
+        let (latest, result): (Int, Set<String>?) = state.withLock { state in
+            guard let since = currentToken else {
+                return (state.generation, nil)
+            }
+            if since == state.generation {
+                return (state.generation, [])
+            }
+            guard since >= state.logBaseGeneration && since < state.generation else {
+                return (state.generation, nil)
+            }
+            var changed = Set<String>()
+            for entry in state.forgotLog where entry.generation > since {
+                changed.insert(entry.mediaID)
+            }
+            return (state.generation, changed)
+        }
+        token = latest
+        return result
+    }
+
+    /// Drops cached URL lookups under memory pressure; entries rebuild lazily.
+    func clearCache() {
+        state.withLock { state in
+            state.found.removeAll(keepingCapacity: false)
+            state.validatedFound.removeAll(keepingCapacity: false)
         }
     }
 }

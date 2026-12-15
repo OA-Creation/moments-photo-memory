@@ -141,6 +141,13 @@ actor OwnPreviewTransport {
     /// Record names currently known to exist in `moments-own-previews`. Nil
     /// until the zone has been listed once.
     private var knownServerRecordNames: Set<String>?
+    /// Cached `mediaID -> keyed recordName` map so routine passes over 50k
+    /// photos avoid recomputing 50k HMAC-SHA256 digests every save.
+    private var recordNameByMediaID: [String: String] = [:]
+    /// Last desired set that completed a clean pass with zero remaining uploads,
+    /// errors, or backoff so unchanged saves exit in O(1).
+    private var lastCleanDesiredMediaIDs: Set<String>?
+    private var lastCleanPrunedStrays = false
     private var zoneEnsured = false
     private var isSyncing = false
     private var queuedSync: (desiredMediaIDs: Set<String>, sources: [SharedPreviewProducer.Source], pruneStrays: Bool)?
@@ -212,6 +219,9 @@ actor OwnPreviewTransport {
     /// `syncPreviews` re-reads `moments-own-previews` from CloudKit.
     func resetKnownServerState() {
         knownServerRecordNames = nil
+        recordNameByMediaID.removeAll(keepingCapacity: false)
+        lastCleanDesiredMediaIDs = nil
+        lastCleanPrunedStrays = false
         zoneEnsured = false
     }
 
@@ -296,7 +306,9 @@ actor OwnPreviewTransport {
                     }
                 )
                 guard decoded != nil, let writtenURL else { return nil }
-                await ThumbnailCache.shared.invalidatePreviews(for: [mediaID])
+                if previews.isStandardFolder {
+                    await ThumbnailCache.shared.evictDiskThumbnailsOnly(for: [mediaID])
+                }
                 return writtenURL
             } catch {
                 MomentsLog.error(.sharing, "own-preview-fetch-failed", error: error)
@@ -323,6 +335,14 @@ actor OwnPreviewTransport {
         if now() < retryNotBefore {
             return
         }
+        if knownServerRecordNames != nil,
+           sources.isEmpty,
+           lastCleanDesiredMediaIDs == desiredMediaIDs,
+           (!pruneStrays || lastCleanPrunedStrays) {
+            return
+        }
+        lastCleanDesiredMediaIDs = nil
+        lastCleanPrunedStrays = false
         let serverNames: Set<String>
         if let cached = knownServerRecordNames {
             serverNames = cached
@@ -340,7 +360,18 @@ actor OwnPreviewTransport {
         var desiredByRecordName: [String: String] = [:]
         desiredByRecordName.reserveCapacity(desiredMediaIDs.count)
         for mediaID in desiredMediaIDs {
-            desiredByRecordName[Self.recordName(mediaID: mediaID, key: nameKey)] = mediaID
+            let name: String
+            if let cached = recordNameByMediaID[mediaID] {
+                name = cached
+            } else {
+                let computed = Self.recordName(mediaID: mediaID, key: nameKey)
+                recordNameByMediaID[mediaID] = computed
+                name = computed
+            }
+            desiredByRecordName[name] = mediaID
+        }
+        if recordNameByMediaID.count > desiredMediaIDs.count + 4_096 {
+            recordNameByMediaID = recordNameByMediaID.filter { desiredMediaIDs.contains($0.key) }
         }
 
         var namesToUpload = desiredByRecordName.keys.filter { !serverNames.contains($0) }.sorted()
@@ -349,7 +380,7 @@ actor OwnPreviewTransport {
         }.sorted()
 
         let degradedServerSources = sources.filter { source in
-            let name = Self.recordName(mediaID: source.mediaID, key: nameKey)
+            let name = recordNameByMediaID[source.mediaID] ?? Self.recordName(mediaID: source.mediaID, key: nameKey)
             guard desiredByRecordName[name] != nil, serverNames.contains(name) else { return false }
             return SharedPreviewProducer.isDegradedPreviewFile(
                 at: previews.url(mediaID: source.mediaID),
@@ -366,91 +397,127 @@ actor OwnPreviewTransport {
                     originalWidth: source.pixelWidth,
                     originalHeight: source.pixelHeight
                 ) {
-                    namesToUpload.append(Self.recordName(mediaID: source.mediaID, key: nameKey))
+                    let name = recordNameByMediaID[source.mediaID] ?? Self.recordName(mediaID: source.mediaID, key: nameKey)
+                    namesToUpload.append(name)
                 }
             }
             namesToUpload.sort()
         }
 
-        if !namesToUpload.isEmpty, !storageHold.holds(now: now()), !(now() < retryNotBefore) {
-            if !zoneEnsured {
-                do {
-                    try await backend.ensureZone(zoneID)
-                    zoneEnsured = true
-                } catch {
-                    handleCloudError(error, label: "own-preview-zone-create-failed")
-                    return
-                }
-            }
-
-            let uploadMediaIDs = Set(namesToUpload.compactMap { desiredByRecordName[$0] })
-            let sourcesToProduce = sources.filter { source in
-                uploadMediaIDs.contains(source.mediaID)
-            }
-            if !sourcesToProduce.isEmpty {
-                _ = await SharedPreviewProducer.produce(sourcesToProduce, into: previews)
-            }
-
-            var recordsToUpload: [CKRecord] = []
-            recordsToUpload.reserveCapacity(min(uploadBatchSize, namesToUpload.count))
-
-            for name in namesToUpload {
-                if Task.isCancelled { return }
-                if storageHold.holds(now: now()) || now() < retryNotBefore { break }
-                guard let mediaID = desiredByRecordName[name] else { continue }
-                let fileURL = previews.url(mediaID: mediaID)
-                guard SharedPreviewFiles.isNonEmptyFile(at: fileURL),
-                      let data = try? Data(contentsOf: fileURL) else { continue }
-                let asset = SyncAssetRef(
-                    sha256: SharedPreview.sha256(data),
-                    byteCount: data.count,
-                    pixelWidth: 0,
-                    pixelHeight: 0
-                )
-                var syncRecord = SharedPreview.record(mediaID: mediaID, asset: asset, updatedAt: Date(timeIntervalSince1970: 0))
-                syncRecord.fields[SyncSchema.idField] = .string(syncRecord.id)
-                let stamped = SyncFormat.stamped(syncRecord, format: SyncFormat.current)
-                guard let ckRecord = CloudKitRecordCoding.ckRecord(
-                    from: stamped,
-                    space: .ownPreviews,
-                    recordName: name,
-                    zoneID: zoneID,
-                    systemFields: nil,
-                    assetFile: { _ in fileURL }
-                ) else { continue }
-                recordsToUpload.append(ckRecord)
-                if recordsToUpload.count >= uploadBatchSize {
-                    let shouldContinue = await uploadBatch(recordsToUpload)
-                    recordsToUpload.removeAll(keepingCapacity: true)
-                    if !shouldContinue { break }
-                }
-            }
-            if !recordsToUpload.isEmpty, !storageHold.holds(now: now()), !(now() < retryNotBefore) {
-                _ = await uploadBatch(recordsToUpload)
-            }
-        }
-
-        if pruneStrays, !strayNames.isEmpty, !(now() < retryNotBefore) {
-            for start in stride(from: 0, to: strayNames.count, by: deleteBatchSize) {
-                if Task.isCancelled || queuedSync != nil || now() < retryNotBefore { return }
-                let slice = strayNames[start..<min(start + deleteBatchSize, strayNames.count)]
-                let ids = slice.map { CKRecord.ID(recordName: $0, zoneID: zoneID) }
-                do {
-                    let result = try await backend.modifyRecordsDetailed(saving: [], deleting: ids)
-                    for id in result.deleted {
-                        knownServerRecordNames?.remove(id.recordName)
-                    }
-                    if !result.deleteErrors.isEmpty {
-                        if handleRecordErrors(Array(result.deleteErrors.values), label: "own-preview-delete-record-failed") {
-                            return
-                        }
-                    }
-                } catch {
-                    if handleCloudError(error, label: "own-preview-delete-failed", count: ids.count) {
+        var passClean = true
+        if !namesToUpload.isEmpty {
+            if storageHold.holds(now: now()) || now() < retryNotBefore {
+                passClean = false
+            } else {
+                if !zoneEnsured {
+                    do {
+                        try await backend.ensureZone(zoneID)
+                        zoneEnsured = true
+                    } catch {
+                        handleCloudError(error, label: "own-preview-zone-create-failed")
                         return
                     }
                 }
+
+                let uploadMediaIDs = Set(namesToUpload.compactMap { desiredByRecordName[$0] })
+                let sourcesToProduce = sources.filter { source in
+                    uploadMediaIDs.contains(source.mediaID)
+                }
+                if !sourcesToProduce.isEmpty {
+                    _ = await SharedPreviewProducer.produce(sourcesToProduce, into: previews)
+                }
+
+                var recordsToUpload: [CKRecord] = []
+                recordsToUpload.reserveCapacity(min(uploadBatchSize, namesToUpload.count))
+
+                for name in namesToUpload {
+                    if Task.isCancelled { return }
+                    if storageHold.holds(now: now()) || now() < retryNotBefore {
+                        passClean = false
+                        break
+                    }
+                    guard let mediaID = desiredByRecordName[name] else { continue }
+                    let fileURL = previews.url(mediaID: mediaID)
+                    guard SharedPreviewFiles.isNonEmptyFile(at: fileURL),
+                          let data = try? Data(contentsOf: fileURL) else {
+                        passClean = false
+                        continue
+                    }
+                    let asset = SyncAssetRef(
+                        sha256: SharedPreview.sha256(data),
+                        byteCount: data.count,
+                        pixelWidth: 0,
+                        pixelHeight: 0
+                    )
+                    var syncRecord = SharedPreview.record(mediaID: mediaID, asset: asset, updatedAt: Date(timeIntervalSince1970: 0))
+                    syncRecord.fields[SyncSchema.idField] = .string(syncRecord.id)
+                    let stamped = SyncFormat.stamped(syncRecord, format: SyncFormat.current)
+                    guard let ckRecord = CloudKitRecordCoding.ckRecord(
+                        from: stamped,
+                        space: .ownPreviews,
+                        recordName: name,
+                        zoneID: zoneID,
+                        systemFields: nil,
+                        assetFile: { _ in fileURL }
+                    ) else {
+                        passClean = false
+                        continue
+                    }
+                    recordsToUpload.append(ckRecord)
+                    if recordsToUpload.count >= uploadBatchSize {
+                        let shouldContinue = await uploadBatch(recordsToUpload)
+                        recordsToUpload.removeAll(keepingCapacity: true)
+                        if !shouldContinue {
+                            passClean = false
+                            break
+                        }
+                    }
+                }
+                if !recordsToUpload.isEmpty {
+                    if storageHold.holds(now: now()) || now() < retryNotBefore {
+                        passClean = false
+                    } else if !(await uploadBatch(recordsToUpload)) {
+                        passClean = false
+                    }
+                }
             }
+        }
+
+        if pruneStrays, !strayNames.isEmpty {
+            if now() < retryNotBefore {
+                passClean = false
+            } else {
+                for start in stride(from: 0, to: strayNames.count, by: deleteBatchSize) {
+                    if Task.isCancelled || queuedSync != nil || now() < retryNotBefore { return }
+                    let slice = strayNames[start..<min(start + deleteBatchSize, strayNames.count)]
+                    let ids = slice.map { CKRecord.ID(recordName: $0, zoneID: zoneID) }
+                    do {
+                        let result = try await backend.modifyRecordsDetailed(saving: [], deleting: ids)
+                        for id in result.deleted {
+                            knownServerRecordNames?.remove(id.recordName)
+                        }
+                        if !result.deleteErrors.isEmpty {
+                            passClean = false
+                            if handleRecordErrors(Array(result.deleteErrors.values), label: "own-preview-delete-record-failed") {
+                                return
+                            }
+                        }
+                    } catch {
+                        passClean = false
+                        if handleCloudError(error, label: "own-preview-delete-failed", count: ids.count) {
+                            return
+                        }
+                    }
+                }
+            }
+        }
+
+        if passClean,
+           knownServerRecordNames != nil,
+           !storageHold.holds(now: now()),
+           !(now() < retryNotBefore) {
+            lastCleanDesiredMediaIDs = desiredMediaIDs
+            lastCleanPrunedStrays = pruneStrays || strayNames.isEmpty
         }
     }
 
