@@ -86,8 +86,8 @@ def main():
         print('Every string has de and zh-Hans translations.')
         return 0
     print(f'::error::{len(problems)} strings are missing a de or zh-Hans translation. '
-          'Add them to macos/Sources/Moments/Resources/Localizable.xcstrings '
-          '(or the catalog named below).')
+          'Add new keys to their feature catalog under macos/Sources/Moments/Resources/ '
+          'with scripts/add_translations.py --table <Name> (or the catalog named below).')
     for entry in sorted(problems.values(), key=lambda e: (e['file'], e['id'])):
         print('MISSING ' + json.dumps(entry, ensure_ascii=False))
     return 1

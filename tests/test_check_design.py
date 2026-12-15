@@ -1154,6 +1154,75 @@ class PhoneCatalogTests(unittest.TestCase):
         self.assertIn("「Recent」不在字串表里", out)
         self.assertNotIn("「Chapters」", out)
 
+    def test_feature_catalogs_work_with_explicit_table_and_reject_mismatches(self):
+        self.fixture.write(MODULE.COPY_SPEC, CatalogTests.GUIDE)
+        entry_loc = {"localizations": {"de": {"stringUnit": {"value": "Fertig"}},
+                                       "zh-Hans": {"stringUnit": {"value": "完成"}}}}
+        entry_tr = {"localizations": {"de": {"stringUnit": {"value": "Übersetzen"}},
+                                      "zh-Hans": {"stringUnit": {"value": "翻译"}}}}
+        entry_set = {"localizations": {"de": {"stringUnit": {"value": "Sprache"}},
+                                       "zh-Hans": {"stringUnit": {"value": "语言"}}}}
+        self.fixture.write(APP + "Resources/Localizable.xcstrings",
+                           json.dumps({"sourceLanguage": "en", "strings": {"Done": entry_loc}}))
+        self.fixture.write(APP + "Resources/Translation.xcstrings",
+                           json.dumps({"sourceLanguage": "en", "strings": {"Translate": entry_tr}}))
+        self.fixture.write(APP + "Resources/Settings.xcstrings",
+                           json.dumps({"sourceLanguage": "en", "strings": {"Language": entry_set}}))
+        self.fixture.write(PHONE_PAGE, (
+            'Text("Done")\n'
+            'Text("Translate", tableName: "Translation")\n'
+            'let s1 = String(localized: "Translate", table: "Translation")\n'
+            'let s2 = String(localized: "Translate", table: L10nTable.translation)\n'
+            'Text("Language", tableName: L10nTable.settings)\n'
+            'let r = LocalizedStringResource("Translate", table: "Translation")\n'
+            'PhoneNotice("Done", symbol: "icloud", message: Text("Translate", tableName: "Translation"))\n'
+        ))
+        self.fixture.commit("uses feature catalogs cleanly")
+        code, out = self.fixture.run("--base", "main")
+        self.assertEqual(code, 0, out)
+
+        # Calling a feature-catalog key without tableName:/table: fails because SwiftUI
+        # looks in Localizable.xcstrings by default; wrong table also fails.
+        self.fixture.write(PHONE_PAGE, (
+            'Text("Translate")\n'
+            'Text("Done", tableName: "Translation")\n'
+            'let s = String(localized: "Missing key", table: L10nTable.settings)\n'
+        ))
+        self.fixture.commit("wrong or missing table")
+        code, out = self.fixture.run("--base", "main")
+        self.assertEqual(code, 1, out)
+        self.assertIn("「Translate」不在字串表里（Localizable.xcstrings）", out)
+        self.assertIn("「Done」不在字串表里（Translation.xcstrings）", out)
+        self.assertIn("「Missing key」不在字串表里（Settings.xcstrings）", out)
+        self.assertIn("--table Settings", out)
+
+    def test_feature_catalogs_are_checked_for_glossary_punctuation_and_languages(self):
+        self.fixture.write(MODULE.COPY_SPEC, CatalogTests.GUIDE)
+        bad_catalog = {
+            "sourceLanguage": "en",
+            "strings": {
+                "Only German": {
+                    "localizations": {
+                        "de": {"stringUnit": {"value": "Nur Deutsch"}},
+                    }
+                },
+                "Bad copy": {
+                    "localizations": {
+                        "de": {"stringUnit": {"value": "Kapitel"}},
+                        "zh-Hans": {"stringUnit": {"value": "这个章节有3张,照片"}},
+                    }
+                },
+            },
+        }
+        self.fixture.write(APP + "Resources/Translation.xcstrings", json.dumps(bad_catalog, ensure_ascii=False))
+        self.fixture.commit("bad entries in feature catalog")
+        code, out = self.fixture.run("--base", "main")
+        self.assertEqual(code, 1, out)
+        self.assertIn("Translation.xcstrings", out)
+        self.assertIn("[catalog-languages]", out)
+        self.assertIn("[glossary]", out)
+        self.assertIn("[copy-punctuation]", out)
+
 
 class PhoneBaselineTests(unittest.TestCase):
     def setUp(self):

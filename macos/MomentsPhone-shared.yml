@@ -21,6 +21,7 @@ targets:
       - path: Sources/Moments/Corrections/PlaceCorrections.swift
       - path: Sources/Moments/Decisions/LibraryDecisions.swift
       - path: Sources/Moments/Design/DateOrder.swift
+      - path: Sources/Moments/Design/L10nTable.swift
       - path: Sources/Moments/Design/Paper.swift
       - path: Sources/Moments/Design/PaperPlaneArtwork.swift
       - path: Sources/Moments/Design/PaperPlaneMark.swift

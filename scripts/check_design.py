@@ -86,8 +86,13 @@ PHONE_PLUMBING = (PHONE + 'App/', PHONE + 'Debug/')
 # PhoneNavigationSheet: an iPhone sheet whose rows push subpages (maple
 # 2026-12-12), docs/design/ui.md, iPhone shared components.
 SHEET_SHELLS = ('PaperSheet', 'PhoneSheet', 'PhoneNavigationSheet')
-# The table SwiftUI's Text("…") looks a key up in (one for both apps).
-STRINGS_TABLE = '/Localizable.xcstrings'
+# String Catalogs under Resources/ that SwiftUI Text/String(localized:) can look up
+# (Localizable is the default; per-feature tables like Translation, Recent, Review
+# and Settings are selected explicitly with table:/tableName:). InfoPlist holds
+# bundle metadata only.
+STRINGS_DIR = APP + 'Resources/'
+DEFAULT_STRINGS_TABLE = 'Localizable'
+EXCLUDED_STRINGS_TABLES = frozenset({'InfoPlist'})
 PAPER = DESIGN + 'Paper.swift'
 BASELINE = 'scripts/design_baseline.json'
 SHARED_LIST = 'macos/ios-shared-sources.txt'
@@ -988,16 +993,22 @@ FORMAT_SPEC = r'%(?:\d+\$)?(?:@|lld|ld|d|llu|lu|u|f|lf|\.\d+f|\.\d+lf)'
 HOLE = '\0'  # where an interpolation stood
 
 
-def literal_at(source: str, start: int) -> str | None:
+TABLE_ARG = re.compile(
+    r'\b(?:tableName|table)\s*:\s*(?:"([^"]+)"|L10nTable\.([A-Za-z_]\w*)(?:\.rawValue)?)'
+)
+
+
+def literal_span(source: str, start: int) -> tuple[str, int] | None:
     # The one-line plain string literal whose opening quote is at `start`,
-    # escapes resolved and each interpolation as HOLE; None for anything else.
+    # returning (text with escapes resolved and each interpolation as HOLE,
+    # index of closing quote); None for anything else.
     out, i, n = [], start + 1, len(source)
     while i < n:
         char = source[i]
         if char == '\n':
             return None
         if char == '"':
-            return ''.join(out)
+            return ''.join(out), i
         if char == '\\' and i + 1 < n:
             nxt = source[i + 1]
             if nxt == '(':
@@ -1016,6 +1027,42 @@ def literal_at(source: str, start: int) -> str | None:
     return None
 
 
+def literal_at(source: str, start: int) -> str | None:
+    span = literal_span(source, start)
+    return None if span is None else span[0]
+
+
+def call_table(source: str, code: str, call_start: int, quote: int, close_quote: int) -> str:
+    """Return the String Catalog table name for the call at `call_start`, or
+    DEFAULT_STRINGS_TABLE when no explicit `table:` / `tableName:` is given."""
+    open_paren = source.rfind('(', call_start, quote)
+    if open_paren < 0:
+        return DEFAULT_STRINGS_TABLE
+    depth = 1
+    tail_chars = []
+    for i in range(close_quote + 1, len(code)):
+        ch = code[i]
+        if ch == '(':
+            depth += 1
+            tail_chars.append(' ')
+        elif ch == ')':
+            depth -= 1
+            if depth == 0:
+                break
+            tail_chars.append(' ')
+        elif depth == 1:
+            tail_chars.append(source[i])
+        else:
+            tail_chars.append(' ')
+    match = TABLE_ARG.search(''.join(tail_chars))
+    if not match:
+        return DEFAULT_STRINGS_TABLE
+    if match.group(1):
+        return match.group(1)
+    member = match.group(2)
+    return member[0].upper() + member[1:]
+
+
 def in_catalog(text: str, keys: frozenset[str]) -> bool:
     """Whether the catalogs have `text` as a key; an interpolation matches
     the format specifier Xcode writes for it (%@, %lld…)."""
@@ -1028,6 +1075,7 @@ def in_catalog(text: str, keys: frozenset[str]) -> bool:
 def phone_copy(path, source, code, lines, allowed, keys) -> list[Finding]:
     """Text an iPhone file shows, written as a literal, that the String
     Catalogs do not have: everyone would see it in English."""
+    tables = keys if isinstance(keys, dict) else {DEFAULT_STRINGS_TABLE: frozenset(keys)}
     findings = []
     for match in SHOWN_TEXT.finditer(source):
         # Only calls in code: code_only blanks a call written in a comment
@@ -1035,17 +1083,33 @@ def phone_copy(path, source, code, lines, allowed, keys) -> list[Finding]:
         if not code[match.start()].strip():
             continue
         quote = match.end() - 1
-        text = literal_at(source, quote)
-        if text is None or not re.search(r'[^\W\d_]', text.replace(HOLE, '')) or in_catalog(text, keys):
+        span = literal_span(source, quote)
+        if span is None:
+            continue
+        text, close_quote = span
+        table = call_table(source, code, match.start(), quote, close_quote)
+        table_keys = tables.get(table, frozenset())
+        if not re.search(r'[^\W\d_]', text.replace(HOLE, '')) or in_catalog(text, table_keys):
             continue
         number = source.count('\n', 0, quote) + 1
         if 'phone-copy' in allowed.get(number, ()):
             continue
         shown = text.replace(HOLE, '\\(…)')
-        findings.append(Finding('phone-copy', path, number, lines[number - 1].strip(), (
-            f'「{shown}」不在字串表里，iPhone 上所有人都会看到英文。用 scripts/add_translations.py 把它加进 '
-            'macos/Sources/Moments/Resources/Localizable.xcstrings（英文是键，中文和德文一起加；叫法照 '
-            'docs/design/copy.md），Mac 已有的说法能用就复用。不给人看的字（测试标识）用 Text(verbatim:)。')))
+        if table == DEFAULT_STRINGS_TABLE:
+            hint = (
+                f'「{shown}」不在字串表里（Localizable.xcstrings），iPhone 上所有人都会看到英文。'
+                '新增字串用 scripts/add_translations.py --table <功能表> 加进对应功能字串表并在代码里传 '
+                'table:/tableName:，或复用 Localizable.xcstrings 里已有的键（英文是键，中文和德文一起加；'
+                '叫法照 docs/design/copy.md）。不给人看的字（测试标识）用 Text(verbatim:)。'
+            )
+        else:
+            hint = (
+                f'「{shown}」不在字串表里（{table}.xcstrings），iPhone 上所有人都会看到英文。'
+                f'用 scripts/add_translations.py --table {table} 把它加进 '
+                f'macos/Sources/Moments/Resources/{table}.xcstrings（英文是键，中文和德文一起加；'
+                '叫法照 docs/design/copy.md）。不给人看的字（测试标识）用 Text(verbatim:)。'
+            )
+        findings.append(Finding('phone-copy', path, number, lines[number - 1].strip(), hint))
     return findings
 
 
@@ -1169,15 +1233,19 @@ def glossary_removals(root: Path, base: str) -> list[str]:
         '`Glossary-removed: <maple 哪天怎么说的>`；不是有意删的，把这几行加回来。'))]
 
 
-def catalog_keys(root: Path, files: list[str]) -> frozenset[str]:
-    keys = set()
+def catalog_keys(root: Path, files: list[str]) -> dict[str, frozenset[str]]:
+    tables: dict[str, set[str]] = {}
     for path in files:
-        if path.endswith(STRINGS_TABLE):
+        if path.startswith(STRINGS_DIR) and path.endswith('.xcstrings'):
+            table = Path(path).stem
+            if table in EXCLUDED_STRINGS_TABLES:
+                continue
             try:
-                keys.update(json.loads((root / path).read_text(encoding='utf-8')).get('strings', {}))
+                entries = json.loads((root / path).read_text(encoding='utf-8')).get('strings', {})
             except json.JSONDecodeError:
-                pass  # reported as catalog-json
-    return frozenset(keys)
+                continue  # reported as catalog-json
+            tables.setdefault(table, set()).update(entries)
+    return {name: frozenset(keys) for name, keys in tables.items()}
 
 
 def scan(root: Path) -> list[Finding]:
@@ -1185,7 +1253,7 @@ def scan(root: Path) -> list[Finding]:
     shared = shared_files(root)
     findings = []
     guide, loaded = None, False
-    keys = catalog_keys(root, files) if any(p.startswith(PHONE) for p in files) else frozenset()
+    keys = catalog_keys(root, files) if any(p.startswith(PHONE) for p in files) else {}
     for path in files:
         if path.endswith('.swift') and path.startswith((APP, CORE, PHONE)):
             source = (root / path).read_text(encoding='utf-8')

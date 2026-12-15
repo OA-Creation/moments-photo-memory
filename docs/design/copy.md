@@ -2,7 +2,7 @@
 
 现行的文案设计规范。改任何用户看得到的字（按钮、标题、提示、说明、App 名、权限说明）之前先读这份。仓库的流程规则仍只在 `AGENTS.md`。
 
-`scripts/check_design.py` 在每个 PR 和 `main` 上（`guard.yml`，约 1 秒）读三个字串表，按第 6 节的术语表和中文标点规则检查。术语表和例外表就是这份文档里的两张表，检查直接读它们，所以文档和检查不会对不上。
+`scripts/check_design.py` 在每个 PR 和 `main` 上（`guard.yml`，约 1 秒）读所有字串表，按第 6 节的术语表和中文标点规则检查。术语表和例外表就是这份文档里的两张表，检查直接读它们，所以文档和检查不会对不上。
 
 ## 1. 谁定
 
@@ -12,11 +12,17 @@
 
 ## 2. 三种语言怎么放
 
-- **英文是键。** 代码里写英文原文（`String(localized: "…")`、`Text("…")`），这句英文就是字串表里的键。界面文字不在代码里写中文或德文；只有用来认文件名、地名的匹配词可以（比如认截屏文件名的「截屏」）。
-- **中文（简体）和德文都必须有。** 用 `scripts/add_translations.py` 加：一行一条，`键<TAB>中文<TAB>德文`；有单复数的另给一份 JSON。它按 Xcode 自己的格式往表尾追加，不动别的条目，别的分支同时加字串也好合并。
-- **三个字串表：** `macos/Sources/Moments/Resources/Localizable.xcstrings`（几乎全部）、`macos/Sources/Moments/Resources/PhotosLocalizable.xcstrings`（从「照片」App 导入的那几句）、`macos/Sources/Moments/Resources/InfoPlist.xcstrings`（App 名和照片权限说明）。
+- **英文是键。** 代码里写英文原文（存量键 `String(localized: "…")`、`Text("…")`；新键传功能表名，如 `String(localized: "…", table: "Translation")`、`Text("…", tableName: "Translation")`），这句英文就是字串表里的键。界面文字不在代码里写中文或德文；只有用来认文件名、地名的匹配词可以（比如认截屏文件名的「截屏」）。
+- **表名请写字面量。** `String(localized:table:)`、`Text(_:tableName:)`、`LocalizedStringResource(_:table:)` 的表名参数必须直接写字符串字面量（如 `"Translation"`），不要传变量或常量，否则 Xcode 编译时的字串抽取会落回 `Localizable.xcstrings`；动态查表和单测可用 `macos/Sources/Moments/Design/L10nTable.swift` 里的表名枚举。
+- **中文（简体）和德文都必须有。** 用 `scripts/add_translations.py --table <表名> TSV [PLURALS_JSON]` 加进对应功能表（不传 `--table` 时仍支持 `CATALOG TSV [PLURALS_JSON]` 旧用法）：一行一条，`键<TAB>中文<TAB>德文`；有单复数的另给一份 JSON。脚本按 Xcode 自己的格式、按键名排序（不区分大小写）插进对应位置，不动别的条目，别的分支同时加字串也不冲突。
+- **按功能拆表（已有键不搬家，新键进功能表）：** 所有已有键继续留在 `macos/Sources/Moments/Resources/Localizable.xcstrings`，不迁移；以后新增的界面字串按功能放进同一 `macos/Sources/Moments/Resources/` 目录下的功能表（Mac 与 iPhone 两个 target 共用打包）：
+  - `macos/Sources/Moments/Resources/Translation.xcstrings`（表名 `Translation`：翻译相关）
+  - `macos/Sources/Moments/Resources/Recent.xcstrings`（表名 `Recent`：最近页与动态相关）
+  - `macos/Sources/Moments/Resources/Review.xcstrings`（表名 `Review`：回顾与审阅相关）
+  - `macos/Sources/Moments/Resources/Settings.xcstrings`（表名 `Settings`：设置项相关）
+  - 其余存量表：`macos/Sources/Moments/Resources/Localizable.xcstrings`（存量共用键，复用时不搬家）、`macos/Sources/Moments/Resources/PhotosLocalizable.xcstrings`（从「照片」App 导入的那几句）、`macos/Sources/Moments/Resources/InfoPlist.xcstrings`（App 名和照片权限说明）。
 - 纯数字、符号、只给开发看的字，在字串表里标 `shouldTranslate: false`。
-- **两道检查：** `scripts/check_design.py`（每个 PR，秒级）查字串表里缺中文或德文的条目；`scripts/check_localization.py`（`macos.yml`，在 Mac 上）从代码重新导出一遍，抓写进了代码、却没进字串表的字。
+- **两道检查：** `scripts/check_design.py`（每个 PR，秒级）检查所有 `.xcstrings` 字串表里缺中文或德文、术语和中文标点，也检查 iPhone 视图引用的键是否存在于对应表里；`scripts/check_localization.py`（`macos.yml`，在 Mac 上）从代码重新导出一遍，抓写进了代码、却没进对应字串表的字。
 
 ## 3. 怎么写
 

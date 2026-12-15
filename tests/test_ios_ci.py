@@ -36,6 +36,10 @@ class TouchesIPhoneTests(unittest.TestCase):
                      'macos/project.yml', 'macos/ios-shared-sources.txt',
                      'macos/Config/MomentsPhone.xcconfig',
                      'macos/Sources/Moments/Resources/Localizable.xcstrings',
+                     'macos/Sources/Moments/Resources/Recent.xcstrings',
+                     'macos/Sources/Moments/Resources/Review.xcstrings',
+                     'macos/Sources/Moments/Resources/Settings.xcstrings',
+                     'macos/Sources/Moments/Resources/Translation.xcstrings',
                      'demo/sample-data.json',
                      '.github/workflows/ios.yml', 'scripts/ios_ci.py']:
             self.assertTrue(self.check([name]), name)
