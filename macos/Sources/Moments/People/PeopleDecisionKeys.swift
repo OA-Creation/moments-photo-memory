@@ -16,4 +16,5 @@ enum PeopleDecisionKeys {
     static let groupingVersion = "moments.people.groupingVersion"
     static let relations = "moments.people.relations"
     static let relationsInferred = "moments.people.relationsInferred"
+    static let recipientBindings = "moments.people.recipientBindings"
 }
