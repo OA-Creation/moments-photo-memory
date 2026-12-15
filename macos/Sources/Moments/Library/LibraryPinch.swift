@@ -24,7 +24,7 @@ extension View {
     }
 }
 
-private struct LibraryPinch: ViewModifier {
+struct LibraryPinch: ViewModifier {
     @Environment(SelectionModel.self) private var selection
     @Environment(LibraryStore.self) private var store
     @Environment(PhotoNoteService.self) private var noteService
@@ -48,6 +48,15 @@ private struct LibraryPinch: ViewModifier {
         var size: CGSize
         var top: CGFloat
         var bottom: CGFloat
+    }
+
+    private var effectiveReduceMotion: Bool {
+        #if DEBUG
+        let args = ProcessInfo.processInfo.arguments
+        if args.contains("-MomentsUITestReduceMotion") { return true }
+        if args.contains("-MomentsUITestForceMotion") { return false }
+        #endif
+        return reduceMotion || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     }
 
     func body(content: Content) -> some View {
@@ -78,6 +87,12 @@ private struct LibraryPinch: ViewModifier {
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
                 driver.handleGestureCancelledIfNeeded(environment: makeEnvironment())
             }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didHideNotification)) { _ in
+                driver.handleGestureCancelledIfNeeded(environment: makeEnvironment())
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)) { _ in
+                driver.handleGestureCancelledIfNeeded(environment: makeEnvironment())
+            }
             .onAppear {
                 let currentDriver = driver
                 currentDriver.updateEnvironment(makeEnvironment())
@@ -102,15 +117,18 @@ private struct LibraryPinch: ViewModifier {
     }
 
     private func makeEnvironment() -> LibraryPinchDriver.Environment {
-        LibraryPinchDriver.Environment(
+        let scrollProxy = proxy
+        let makeScrollID = scrollID
+        return LibraryPinchDriver.Environment(
             state: state,
             selection: selection,
             store: store,
             noteService: noteService,
             geometry: geometry,
-            proxy: proxy,
-            scrollID: scrollID,
-            reduceMotion: reduceMotion,
+            scrollTo: { id, anchor in
+                scrollProxy.scrollTo(makeScrollID(id), anchor: anchor)
+            },
+            reduceMotion: effectiveReduceMotion,
             chosenColumns: {
                 if let live = state.chosenGridColumns, live > 0 { return live }
                 let stored = UserDefaults.standard.integer(forKey: LibraryThumbnailSize.storageKey)
@@ -135,7 +153,7 @@ private struct LibraryPinch: ViewModifier {
 /// Always-mounted non-interactive AppKit host overlaid strictly on the Library
 /// `ScrollView` (never the whole window), holding the hidden/shown
 /// `LibraryPinchCanvasView` and anchoring `CADisplayLink` cleanly.
-private struct LibraryPinchCanvasHost: NSViewRepresentable {
+struct LibraryPinchCanvasHost: NSViewRepresentable {
     let driver: LibraryPinchDriver
     let environment: LibraryPinchDriver.Environment
 
@@ -153,6 +171,7 @@ private struct LibraryPinchCanvasHost: NSViewRepresentable {
         let canvas = LibraryPinchCanvasView()
         var onBoundsSizeChanged: ((CGSize) -> Void)?
         var onLayoutOrWindow: (() -> Void)?
+        var onWindowChanged: ((NSWindow?) -> Void)?
         private var lastReportedSize: CGSize = .zero
 
         override init(frame frameRect: NSRect) {
@@ -186,6 +205,7 @@ private struct LibraryPinchCanvasHost: NSViewRepresentable {
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
+            onWindowChanged?(window)
             onLayoutOrWindow?()
             if let scale = window?.backingScaleFactor {
                 canvas.renderer.warmUp(scale: scale)
@@ -198,19 +218,24 @@ private struct LibraryPinchCanvasHost: NSViewRepresentable {
 /// Library `NSScrollView` so trackpad pinches work reliably regardless of
 /// SwiftUI focus state (`isFocused` after clicking a photo) or responder
 /// transitions, while staying strictly scoped to the grid's scroll view.
-private final class LibraryPinchGestureRecognizer: NSGestureRecognizer {
+final class LibraryPinchGestureRecognizer: NSGestureRecognizer {
     var shouldBeginHandler: (() -> Bool)?
     var onChanged: ((_ magnification: Double, _ locationInWindow: CGPoint) -> Void)?
     var onEnded: (() -> Void)?
+    var onCancelled: (() -> Void)?
 
     private var cumulativeDelta: Double = 0
     private var startLocationInWindow: CGPoint = .zero
-    private var isActive = false
+    private(set) var isActive = false
 
     override func reset() {
+        let wasActive = isActive
         super.reset()
         cumulativeDelta = 0
         isActive = false
+        if wasActive {
+            onCancelled?()
+        }
     }
 
     func cancelIfActive() {
@@ -229,8 +254,13 @@ private final class LibraryPinchGestureRecognizer: NSGestureRecognizer {
         if event.phase.contains(.cancelled) {
             if isActive {
                 isActive = false
+                cumulativeDelta = 0
                 state = .cancelled
-                onEnded?()
+                if let onCancelled {
+                    onCancelled()
+                } else {
+                    onEnded?()
+                }
             } else {
                 state = .failed
             }
@@ -239,6 +269,7 @@ private final class LibraryPinchGestureRecognizer: NSGestureRecognizer {
         if event.phase.contains(.ended) {
             if isActive {
                 isActive = false
+                cumulativeDelta = 0
                 state = .ended
                 onEnded?()
             } else {
@@ -261,6 +292,40 @@ private final class LibraryPinchGestureRecognizer: NSGestureRecognizer {
         cumulativeDelta += Double(event.magnification)
         state = .changed
         onChanged?(max(0.01, 1.0 + cumulativeDelta), startLocationInWindow)
+    }
+}
+
+/// Step selection under macOS Reduce Motion: never continuously scales the
+/// grid; instead switches cleanly to a new column step once fingers cross the
+/// geometric midpoint plus a small hysteresis band (and settles directly on
+/// `LibraryPinchZoom.restingStep` on lift).
+enum LibraryPinchReduceMotionPolicy {
+    static let stepHysteresis: Double = 1.02
+
+    nonisolated static func stepDuringGesture(
+        fingerWidth: Double,
+        current: Int,
+        steps: [Int],
+        gridWidth: Double
+    ) -> Int {
+        guard fingerWidth.isFinite, fingerWidth > 0, gridWidth > 0 else { return current }
+        let sorted = Array(Set(steps)).sorted()
+        guard !sorted.isEmpty else { return current }
+        guard let nearest = LibraryPinchZoom.restingStep(
+            forWidth: fingerWidth,
+            steps: sorted,
+            gridWidth: gridWidth
+        ) else { return current }
+        guard nearest != current else { return current }
+        guard sorted.contains(current) else { return nearest }
+        let currentW = LibraryPinchZoom.photoWidth(columns: current, gridWidth: gridWidth)
+        let nextW = LibraryPinchZoom.photoWidth(columns: nearest, gridWidth: gridWidth)
+        let midpoint = sqrt(currentW * nextW)
+        if nearest < current {
+            return fingerWidth >= midpoint * stepHysteresis ? nearest : current
+        } else {
+            return fingerWidth <= midpoint / stepHysteresis ? nearest : current
+        }
     }
 }
 
@@ -290,15 +355,14 @@ enum LibraryPinchScrollFilter {
 /// visible-viewport-first inside the settle glide before revealing immediately
 /// and finishing any offscreen prefetch rows in the background.
 @MainActor
-private final class LibraryPinchDriver: ObservableObject {
+final class LibraryPinchDriver: ObservableObject {
     struct Environment {
         let state: LibraryViewState
         let selection: SelectionModel
         let store: LibraryStore
         let noteService: PhotoNoteService
         let geometry: LibraryPinch.ScrollReading
-        let proxy: ScrollViewProxy
-        let scrollID: (String) -> String
+        let scrollTo: (String, UnitPoint) -> Void
         let reduceMotion: Bool
         let chosenColumns: () -> Int
         let setChosenColumns: (Int) -> Void
@@ -313,9 +377,15 @@ private final class LibraryPinchDriver: ObservableObject {
     private struct Session {
         var startColumns: Int
         var startWidth: Double
+        /// Virtual photo width requested by fingers (`LibraryPinchZoom.fingerWidth`),
+        /// tracked even when Reduce Motion locks visual `drawnWidth == laidOutWidth`.
+        var fingerWidth: Double
         var anchor: LibraryPinchAnchor
         var photoID: String
         var pointer: CGPoint
+        /// Pointer currently positioning `activeSheet` (equals `pointer` in normal
+        /// motion; vertically clamped to resting bounds under Reduce Motion).
+        var displayedPointer: CGPoint
         var context: LibraryPinchCanvasContext
         var layoutsByKey: [LayoutCacheKey: LibraryPinchWindowLayout] = [:]
         var didPreparePreDehydration = false
@@ -323,6 +393,8 @@ private final class LibraryPinchDriver: ObservableObject {
 
     private struct OutgoingFade {
         var photoWidth: Double
+        var pointer: CGPoint?
+        var lockedScaleOne: Bool
         var startedAt: CFTimeInterval
         var duration: Double
     }
@@ -378,6 +450,8 @@ private final class LibraryPinchDriver: ObservableObject {
     private weak var hostView: LibraryPinchCanvasHost.HostView?
     private weak var hiddenDocumentView: NSView?
     private weak var recognizedScrollView: NSScrollView?
+    private weak var observedWindow: NSWindow?
+    private nonisolated(unsafe) var windowObservers: [NSObjectProtocol] = []
     private var pinchRecognizer: LibraryPinchGestureRecognizer?
     private var recognizerDelegate: RecognizerDelegate?
     private var environment: Environment?
@@ -387,16 +461,26 @@ private final class LibraryPinchDriver: ObservableObject {
     private var outgoingFade: OutgoingFade?
     private var backgroundHydration: BackgroundHydration?
 
-    private var activeColumns: Int = LibraryThumbnailSize.defaultColumns
-    private var laidOutWidth: Double = 1
-    private var drawnWidth: Double = 1
+    private(set) var activeColumns: Int = LibraryThumbnailSize.defaultColumns
+    private(set) var laidOutWidth: Double = 1
+    private(set) var drawnWidth: Double = 1
     private var lastCrossfadeAt: CFTimeInterval = 0
+
+    /// Fallback timeout when a trackpad pinch stops delivering events without
+    /// ever sending `.ended` or `.cancelled` (e.g. abnormal lift, Bluetooth
+    /// disconnect, or system gesture hijack). Overridable in unit tests.
+    var abnormalLiftTimeout: TimeInterval = 2.0
+    var hasActiveSession: Bool { session != nil }
+    var hasActiveSettle: Bool { settle != nil }
+    var hasActiveOutgoingFade: Bool { outgoingFade != nil }
+    var activeOutgoingFadeDuration: Double? { outgoingFade?.duration }
 
     private nonisolated(unsafe) var displayLink: CADisplayLink?
     private var linkTarget: LinkTarget?
     private var prewarmTask: Task<Void, Never>?
     private var prewarmTargetCompact: Bool?
     private nonisolated(unsafe) var settleEventMonitor: Any?
+    private nonisolated(unsafe) var abnormalLiftTimer: Timer?
     /// One-shot monitor consuming the matching `.leftMouseDragged`/`.leftMouseUp`
     /// of a click whose `.leftMouseDown` was already handled directly during
     /// settle interrupt, so SwiftUI's `DragGesture(minimumDistance: 0)` never
@@ -404,6 +488,10 @@ private final class LibraryPinchDriver: ObservableObject {
     private nonisolated(unsafe) var consumedClickMonitor: Any?
 
     deinit {
+        for observer in windowObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        abnormalLiftTimer?.invalidate()
         if let monitor = settleEventMonitor {
             NSEvent.removeMonitor(monitor)
         }
@@ -433,7 +521,68 @@ private final class LibraryPinchDriver: ObservableObject {
         host.onLayoutOrWindow = { [weak self] in
             self?.ensureGestureRecognizerIfNeeded()
         }
+        host.onWindowChanged = { [weak self] newWindow in
+            self?.handleHostWindowChanged(newWindow)
+        }
+        handleHostWindowChanged(host.window)
         ensureGestureRecognizerIfNeeded()
+    }
+
+    private func handleHostWindowChanged(_ window: NSWindow?) {
+        if observedWindow === window { return }
+        removeWindowObservers()
+        if window == nil {
+            handleGestureCancelledIfNeeded()
+            if let env = environment {
+                finishBackgroundHydrationImmediately(environment: env)
+            }
+            return
+        }
+        guard let window else { return }
+        observedWindow = window
+        let names: [Notification.Name] = [
+            NSWindow.didResignKeyNotification,
+            NSWindow.didResignMainNotification,
+            NSWindow.willBeginSheetNotification,
+            NSWindow.willMiniaturizeNotification,
+            NSWindow.willCloseNotification
+        ]
+        windowObservers = names.map { name in
+            NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.handleGestureCancelledIfNeeded()
+                }
+            }
+        }
+    }
+
+    private func removeWindowObservers() {
+        for observer in windowObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        windowObservers.removeAll(keepingCapacity: false)
+        observedWindow = nil
+    }
+
+    private func armAbnormalLiftWatchdog() {
+        cancelAbnormalLiftWatchdog()
+        guard abnormalLiftTimeout > 0 else { return }
+        let timer = Timer(timeInterval: abnormalLiftTimeout, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.abnormalLiftTimer = nil
+                if self.session != nil, self.settle == nil {
+                    self.handleGestureCancelledIfNeeded()
+                }
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        abnormalLiftTimer = timer
+    }
+
+    private func cancelAbnormalLiftWatchdog() {
+        abnormalLiftTimer?.invalidate()
+        abnormalLiftTimer = nil
     }
 
     func ensureGestureRecognizerIfNeeded() {
@@ -452,6 +601,9 @@ private final class LibraryPinchDriver: ObservableObject {
         recognizer.onEnded = { [weak self] in
             self?.handleMagnifyEnded()
         }
+        recognizer.onCancelled = { [weak self] in
+            self?.handleGestureCancelledIfNeeded()
+        }
         scrollView.addGestureRecognizer(recognizer)
         recognizedScrollView = scrollView
         pinchRecognizer = recognizer
@@ -468,8 +620,12 @@ private final class LibraryPinchDriver: ObservableObject {
     }
 
     fileprivate func canBeginPinchGesture() -> Bool {
-        guard let env = environment else { return false }
-        return env.selection.viewerRequest == nil && !env.state.marquee.isDragging
+        guard let env = environment, let window = hostView?.window else { return false }
+        return window.isKeyWindow
+            && window.attachedSheet == nil
+            && NSApp.isActive
+            && env.selection.viewerRequest == nil
+            && !env.state.marquee.isDragging
     }
 
     private func handleMagnifyChanged(magnification: Double, windowPoint: CGPoint) {
@@ -483,42 +639,82 @@ private final class LibraryPinchDriver: ObservableObject {
         ended(environment: env)
     }
 
-    func teardown(state: LibraryViewState, detachRecognizer: Bool = true) {
-        pinchRecognizer?.cancelIfActive()
-        if detachRecognizer {
-            detachGestureRecognizer()
-        }
+    private func resetActiveResources() {
         removeSettleEventMonitor()
         removeConsumedClickMonitor()
         stopDisplayLink()
         cancelPrewarm()
         backgroundHydration = nil
-        if let activeSettle = settle, state.chosenGridColumns == activeSettle.targetColumns {
-            environment?.persistChosenColumns(activeSettle.targetColumns)
-        }
-        state.endPinchHydration()
-        state.pinchPreviewColumns = nil
-        state.isCanvasPinching = false
         restoreHiddenDocumentView()
         hostView?.canvas.end()
         session = nil
         settle = nil
         outgoingFade = nil
-        if detachRecognizer {
-            environment = nil
-        }
+        drawnWidth = laidOutWidth
         #if DEBUG
         _ = frameClock.stop()
         _ = PinchScaleWatch.stop()
         debug.canvasActive = "0"
         debug.setScale(1.0, force: true)
+        debug.publishScaleRange()
         #endif
     }
 
-    func handleGestureCancelledIfNeeded(environment env: Environment) {
+    func teardown(state: LibraryViewState, detachRecognizer: Bool = true) {
         pinchRecognizer?.cancelIfActive()
-        guard session != nil, settle == nil else { return }
-        ended(environment: env)
+        cancelAbnormalLiftWatchdog()
+        if detachRecognizer {
+            detachGestureRecognizer()
+            removeWindowObservers()
+        }
+        if let activeSettle = settle,
+           state.gridColumns == activeSettle.targetColumns || state.chosenGridColumns == activeSettle.targetColumns {
+            let legalTarget = LibraryThumbnailSize.shown(chosen: activeSettle.targetColumns, windowWidth: state.windowWidth).columns
+            if state.gridColumns != legalTarget {
+                var instant = Transaction(); instant.disablesAnimations = true
+                withTransaction(instant) { state.gridColumns = legalTarget }
+            }
+            environment?.persistChosenColumns(legalTarget)
+        }
+        ensureLegalGridColumns(state: state)
+        state.endPinchHydration()
+        state.pinchPreviewColumns = nil
+        state.isCanvasPinching = false
+        activeColumns = state.gridColumns
+        resetActiveResources()
+        if detachRecognizer { environment = nil }
+    }
+
+    private func ensureLegalGridColumns(state: LibraryViewState) {
+        let legal = LibraryThumbnailSize.shown(chosen: state.gridColumns, windowWidth: state.windowWidth).columns
+        if state.gridColumns != legal {
+            var instant = Transaction(); instant.disablesAnimations = true
+            withTransaction(instant) { state.gridColumns = legal }
+        }
+        if let chosen = state.chosenGridColumns {
+            let legalChosen = LibraryThumbnailSize.shown(chosen: chosen, windowWidth: state.windowWidth).columns
+            if legalChosen != chosen { environment?.persistChosenColumns(legalChosen) }
+        }
+    }
+
+    func handleGestureCancelledIfNeeded(environment env: Environment? = nil) {
+        let resolvedEnv = env ?? environment
+        pinchRecognizer?.cancelIfActive()
+        cancelAbnormalLiftWatchdog()
+        guard session != nil || settle != nil else { return }
+        guard let resolvedEnv else {
+            resetActiveResources()
+            return
+        }
+        if settle == nil, session != nil {
+            ended(environment: resolvedEnv)
+        }
+        if let hostView, settle != nil {
+            _ = interruptSettleForImmediateInteraction(in: hostView, environment: resolvedEnv)
+        } else {
+            ensureLegalGridColumns(state: resolvedEnv.state)
+            teardown(state: resolvedEnv.state, detachRecognizer: false)
+        }
     }
 
     func interruptForExternalInteraction() {
@@ -570,7 +766,8 @@ private final class LibraryPinchDriver: ObservableObject {
             gridWidth: currentSession.context.gridWidth
         )
         let startScaleRatio = currentSession.startWidth / max(oldStartStepWidth, 1e-6)
-        let currentScaleRatio = drawnWidth / max(laidOutWidth, 1e-6)
+        let fingerRatio = currentSession.fingerWidth / max(oldStartStepWidth, 1e-6)
+        let currentScaleRatio = env.reduceMotion ? 1.0 : (drawnWidth / max(laidOutWidth, 1e-6))
 
         currentSession.context = currentSession.context.withGridWidth(newGridWidth, renderer: hostView.canvas.renderer)
         currentSession.layoutsByKey.removeAll(keepingCapacity: false)
@@ -580,6 +777,7 @@ private final class LibraryPinchDriver: ObservableObject {
         )
         let newStartStepWidth = LibraryPinchZoom.photoWidth(columns: currentSession.startColumns, gridWidth: newGridWidth)
         currentSession.startWidth = newStartStepWidth * startScaleRatio
+        currentSession.fingerWidth = newStartStepWidth * fingerRatio
 
         let rebuiltLayout = layout(for: activeColumns, session: &currentSession, in: hostView, environment: env, gridWidth: newGridWidth)
         // When the library is scrolled to the top (or the live SwiftUI grid has
@@ -599,17 +797,23 @@ private final class LibraryPinchDriver: ObservableObject {
             let topAlignedY = Double(originNow.y) + currentScaleRatio * (Double(rebuiltLayout.anchorPoint.y) - topY)
             currentSession.pointer.y = CGFloat(topAlignedY)
         }
+        currentSession.displayedPointer = env.reduceMotion
+            ? Self.clampedPointer(for: rebuiltLayout, wanted: currentSession.pointer, in: hostView, environment: env)
+            : currentSession.pointer
         laidOutWidth = rebuiltLayout.photoWidth
-        drawnWidth = laidOutWidth * currentScaleRatio
+        drawnWidth = env.reduceMotion ? laidOutWidth : (laidOutWidth * currentScaleRatio)
         outgoingFade = nil
         session = currentSession
 
         hostView.canvas.begin(
             layout: rebuiltLayout,
             scale: currentScaleRatio,
-            pointer: currentSession.pointer,
+            pointer: currentSession.displayedPointer,
             context: currentSession.context
         )
+        #if DEBUG
+        debug.recordScale(currentScaleRatio)
+        #endif
     }
 
     // MARK: Gesture entry points
@@ -626,6 +830,7 @@ private final class LibraryPinchDriver: ObservableObject {
             guard begin(at: startLocation, in: hostView, environment: env, gridWidth: gridWidth) else { return }
         }
         guard var session else { return }
+        armAbnormalLiftWatchdog()
 
         if abs(gridWidth - session.context.gridWidth) > 0.5 {
             handleHostSizeChanged(hostView.bounds.size)
@@ -640,7 +845,8 @@ private final class LibraryPinchDriver: ObservableObject {
             steps: steps,
             gridWidth: gridWidth
         )
-        drawnWidth = width
+        session.fingerWidth = width
+        drawnWidth = env.reduceMotion ? laidOutWidth : width
 
         // Prewarm the destination thumbnail size outward from the anchor once
         // the pinch moves past a ±2% deadband, staying active across 5↔6 tier
@@ -659,13 +865,24 @@ private final class LibraryPinchDriver: ObservableObject {
         #if DEBUG
         frameClock.markPhase("changed")
         #endif
-        let next = LibraryPinchZoom.layoutStep(
-            forWidth: width,
-            current: activeColumns,
-            steps: steps,
-            gridWidth: gridWidth
-        )
-        if next != activeColumns {
+        let next: Int
+        if env.reduceMotion {
+            next = LibraryPinchReduceMotionPolicy.stepDuringGesture(
+                fingerWidth: width,
+                current: activeColumns,
+                steps: steps,
+                gridWidth: gridWidth
+            )
+        } else {
+            next = LibraryPinchZoom.layoutStep(
+                forWidth: width,
+                current: activeColumns,
+                steps: steps,
+                gridWidth: gridWidth
+            )
+        }
+        let didCrossfade = next != activeColumns
+        if didCrossfade {
             #if DEBUG
             frameClock.markPhase("crossfade-\(activeColumns)-to-\(next)")
             #endif
@@ -678,7 +895,10 @@ private final class LibraryPinchDriver: ObservableObject {
             }
             self.session = session
         } else {
-            redrawCanvas(in: hostView, session: session, now: CACurrentMediaTime(), renderDeferredFooters: false)
+            self.session = session
+            if !env.reduceMotion || outgoingFade != nil || hostView.canvas.hasPendingVisibleFooters {
+                redrawCanvas(in: hostView, session: session, now: CACurrentMediaTime(), renderDeferredFooters: false)
+            }
             if hostView.canvas.hasPendingVisibleFooters {
                 ensureDisplayLink(on: hostView)
             }
@@ -686,13 +906,19 @@ private final class LibraryPinchDriver: ObservableObject {
 
         #if DEBUG
         let scale = drawnWidth / max(laidOutWidth, 1e-6)
-        debug.setScale(scale, force: next != activeColumns)
+        debug.recordScale(scale)
+        debug.setScale(scale, force: didCrossfade)
         #endif
     }
 
     func ended(environment env: Environment) {
         self.environment = env
-        guard let session, let hostView else { return }
+        cancelAbnormalLiftWatchdog()
+        guard let session else { return }
+        guard let hostView else {
+            teardown(state: env.state, detachRecognizer: false)
+            return
+        }
         let gridWidth = Self.gridWidth(for: env.geometry, environment: env, hostView: hostView)
         guard gridWidth > 0 else {
             finishSettle(in: hostView, environment: env, startBackgroundTail: false)
@@ -700,7 +926,9 @@ private final class LibraryPinchDriver: ObservableObject {
         }
 
         let steps = LibraryThumbnailSize.steps(windowWidth: env.state.windowWidth)
-        let resting = LibraryPinchZoom.restingStep(forWidth: drawnWidth, steps: steps, gridWidth: gridWidth) ?? activeColumns
+        let targetWidth = env.reduceMotion ? session.fingerWidth : drawnWidth
+        let rawResting = LibraryPinchZoom.restingStep(forWidth: targetWidth, steps: steps, gridWidth: gridWidth) ?? activeColumns
+        let resting = LibraryThumbnailSize.shown(chosen: rawResting, windowWidth: env.state.windowWidth).columns
         let restingWidth = LibraryPinchZoom.photoWidth(columns: resting, gridWidth: gridWidth)
 
         #if DEBUG
@@ -714,14 +942,7 @@ private final class LibraryPinchDriver: ObservableObject {
         self.session = mutableSession
 
         let viewportHeight = max(Double(hostView.bounds.height), Double(env.geometry.size.height), 400)
-        let visibleTopInset = Self.visibleTopInset(in: hostView, environment: env)
-        let clampedY = restingLayout.clampedRestingPointerY(
-            wantedY: mutableSession.pointer.y,
-            viewportHeight: viewportHeight,
-            insetTop: visibleTopInset,
-            insetBottom: Double(env.geometry.insets.bottom)
-        )
-        let toPointer = CGPoint(x: mutableSession.pointer.x, y: clampedY)
+        let toPointer = Self.clampedPointer(for: restingLayout, wanted: mutableSession.pointer, in: hostView, environment: env)
 
         let pendingSparser = resting < activeColumns && !env.reduceMotion
         if !pendingSparser, resting != activeColumns {
@@ -788,14 +1009,20 @@ private final class LibraryPinchDriver: ObservableObject {
             initialCommitPhase = needsGlide ? .calibrateAnchor : .done
         }
 
+        if env.reduceMotion {
+            drawnWidth = restingWidth
+            mutableSession.displayedPointer = toPointer
+            self.session = mutableSession
+        }
+
         let glideDuration: Double = needsGlide ? LibraryPinchCrossfadeCurve.duration : 0
         settle = Settle(
             sourceColumns: realColumns,
             targetColumns: resting,
             targetLayout: restingLayout,
-            fromDrawn: drawnWidth,
+            fromDrawn: env.reduceMotion ? restingWidth : drawnWidth,
             toDrawn: restingWidth,
-            fromPointer: mutableSession.pointer,
+            fromPointer: env.reduceMotion ? toPointer : mutableSession.pointer,
             toPointer: toPointer,
             startedAt: CACurrentMediaTime(),
             duration: glideDuration,
@@ -818,6 +1045,23 @@ private final class LibraryPinchDriver: ObservableObject {
 
         installSettleEventMonitor()
         ensureDisplayLink(on: hostView)
+    }
+
+    private static func clampedPointer(
+        for layout: LibraryPinchWindowLayout,
+        wanted: CGPoint,
+        in hostView: NSView,
+        environment env: Environment
+    ) -> CGPoint {
+        let viewportHeight = max(Double(hostView.bounds.height), Double(env.geometry.size.height), 400)
+        let visibleTopInset = Self.visibleTopInset(in: hostView, environment: env)
+        let clampedY = layout.clampedRestingPointerY(
+            wantedY: Double(wanted.y),
+            viewportHeight: viewportHeight,
+            insetTop: visibleTopInset,
+            insetBottom: Double(env.geometry.insets.bottom)
+        )
+        return CGPoint(x: wanted.x, y: CGFloat(clampedY))
     }
 
     // MARK: Begin & layout building
@@ -853,17 +1097,19 @@ private final class LibraryPinchDriver: ObservableObject {
             outgoingFade = nil
 
             let viewportWidth = Self.contentViewportWidth(for: env.geometry, environment: env, hostView: hostView)
-            let currentScale = drawnWidth / max(laidOutWidth, 1e-6)
-            let preservedDrawn = drawnWidth
+            let currentScale = env.reduceMotion ? 1.0 : (drawnWidth / max(laidOutWidth, 1e-6))
+            let startColumns = activeColumns
+            let preservedDrawn = env.reduceMotion
+                ? LibraryPinchZoom.photoWidth(columns: startColumns, gridWidth: gridWidth)
+                : drawnWidth
             let activeLayout = hostView.canvas.activeLayout ?? activeSettle.targetLayout
             let visualAnchor = activeLayout.visualAnchor(
                 atViewportPoint: location,
                 scale: currentScale,
-                pointer: existing.pointer,
+                pointer: existing.displayedPointer,
                 viewportWidth: viewportWidth
             ) ?? existing.anchor
             let photoID = Self.photoID(for: visualAnchor, in: snapshot) ?? existing.photoID
-            let startColumns = activeColumns
 
             let context = abs(existing.context.gridWidth - gridWidth) > 0.5
                 ? existing.context.withGridWidth(gridWidth, renderer: hostView.canvas.renderer)
@@ -872,24 +1118,32 @@ private final class LibraryPinchDriver: ObservableObject {
             var resumed = Session(
                 startColumns: startColumns,
                 startWidth: preservedDrawn,
+                fingerWidth: preservedDrawn,
                 anchor: visualAnchor,
                 photoID: photoID,
                 pointer: location,
+                displayedPointer: location,
                 context: context,
                 didPreparePreDehydration: existing.didPreparePreDehydration
             )
             let resumedLayout = layout(for: startColumns, session: &resumed, in: hostView, environment: env, gridWidth: gridWidth)
-            let preservedScale = preservedDrawn / max(resumedLayout.photoWidth, 1e-6)
+            let preservedScale = env.reduceMotion ? 1.0 : (preservedDrawn / max(resumedLayout.photoWidth, 1e-6))
+            if env.reduceMotion {
+                resumed.displayedPointer = Self.clampedPointer(for: resumedLayout, wanted: location, in: hostView, environment: env)
+            }
             session = resumed
             laidOutWidth = resumedLayout.photoWidth
-            drawnWidth = preservedDrawn
+            drawnWidth = env.reduceMotion ? resumedLayout.photoWidth : preservedDrawn
             env.state.isCanvasPinching = true
             env.state.pinchPreviewColumns = startColumns
             hideDocumentViewIfPossible(environment: env)
-            hostView.canvas.begin(layout: resumedLayout, scale: preservedScale, pointer: location, context: resumed.context)
+            hostView.canvas.begin(layout: resumedLayout, scale: preservedScale, pointer: resumed.displayedPointer, context: resumed.context)
+            installSettleEventMonitor()
+            armAbnormalLiftWatchdog()
             #if DEBUG
             frameClock.markPhase("begin-resume-\(startColumns)")
             debug.canvasActive = "1"
+            debug.recordScale(preservedScale)
             debug.setScale(preservedScale, force: true)
             #endif
             return true
@@ -976,9 +1230,11 @@ private final class LibraryPinchDriver: ObservableObject {
         var newSession = Session(
             startColumns: startColumns,
             startWidth: startWidth,
+            fingerWidth: startWidth,
             anchor: resolvedAnchor,
             photoID: anchorPhotoID,
             pointer: calibratedPointer,
+            displayedPointer: calibratedPointer,
             context: context
         )
         let startLayout = layout(for: startColumns, session: &newSession, in: hostView, environment: env, gridWidth: gridWidth)
@@ -986,13 +1242,14 @@ private final class LibraryPinchDriver: ObservableObject {
         session = newSession
         activeColumns = startColumns
         laidOutWidth = startLayout.photoWidth
-        drawnWidth = startWidth
+        drawnWidth = startLayout.photoWidth
         outgoingFade = nil
 
         env.state.isCanvasPinching = true
         env.state.pinchPreviewColumns = startColumns
 
         #if DEBUG
+        debug.resetScaleRange()
         frameClock.markPhase("begin-\(startColumns)")
         if ProcessInfo.processInfo.arguments.contains("-MomentsUITestPinchSamples") {
             let clip = env.state.marquee.anchorView?.enclosingScrollView?.contentView
@@ -1018,9 +1275,12 @@ private final class LibraryPinchDriver: ObservableObject {
 
         hostView.canvas.begin(layout: startLayout, scale: 1.0, pointer: calibratedPointer, context: context)
         hideDocumentViewIfPossible(environment: env)
+        installSettleEventMonitor()
+        armAbnormalLiftWatchdog()
 
         #if DEBUG
         debug.canvasActive = "1"
+        debug.recordScale(1.0)
         debug.setScale(1.0, force: true)
         #endif
         return true
@@ -1093,30 +1353,56 @@ private final class LibraryPinchDriver: ObservableObject {
         gridWidth: Double
     ) {
         let oldPhotoWidth = laidOutWidth
+        let oldDisplayedPointer = session.displayedPointer
         let nextLayout = layout(for: nextColumns, session: &session, in: hostView, environment: env, gridWidth: gridWidth)
-        let nextScale = drawnWidth / max(nextLayout.photoWidth, 1e-6)
-        let oldScale = drawnWidth / max(oldPhotoWidth, 1e-6)
+        let nextScale: Double
+        let oldScale: Double
+        let nextPointer: CGPoint
+        let outgoingPointer: CGPoint?
+        let fadeDuration: Double
+        if env.reduceMotion {
+            nextScale = 1.0
+            oldScale = 1.0
+            nextPointer = Self.clampedPointer(for: nextLayout, wanted: session.pointer, in: hostView, environment: env)
+            outgoingPointer = oldDisplayedPointer
+            fadeDuration = MotionTiming.fadeIn
+        } else {
+            nextScale = drawnWidth / max(nextLayout.photoWidth, 1e-6)
+            oldScale = drawnWidth / max(oldPhotoWidth, 1e-6)
+            nextPointer = session.pointer
+            outgoingPointer = nil
+            fadeDuration = LibraryPinchCrossfadeCurve.duration
+        }
+        session.displayedPointer = nextPointer
 
         hostView.canvas.crossfade(
             to: nextLayout,
             activeScale: nextScale,
             outgoingScale: oldScale,
-            pointer: session.pointer,
+            pointer: nextPointer,
+            outgoingPointer: outgoingPointer,
             context: session.context
         )
 
         activeColumns = nextColumns
         laidOutWidth = nextLayout.photoWidth
+        if env.reduceMotion {
+            drawnWidth = nextLayout.photoWidth
+        }
         let now = CACurrentMediaTime()
         lastCrossfadeAt = now
         outgoingFade = OutgoingFade(
             photoWidth: oldPhotoWidth,
+            pointer: outgoingPointer,
+            lockedScaleOne: env.reduceMotion,
             startedAt: now,
-            duration: LibraryPinchCrossfadeCurve.duration
+            duration: fadeDuration
         )
         env.state.pinchPreviewColumns = nextColumns
         #if DEBUG
         PinchCrossfade.count += 1
+        debug.recordScale(nextScale)
+        debug.recordScale(oldScale)
         #endif
         ensureDisplayLink(on: hostView)
     }
@@ -1131,19 +1417,26 @@ private final class LibraryPinchDriver: ObservableObject {
         let activeScale = drawnWidth / max(laidOutWidth, 1e-6)
         var outScale: Double? = nil
         var outOpacity: Float = 0
+        var outPointer: CGPoint? = nil
         if let fade = outgoingFade {
             let elapsed = now - fade.startedAt
             if LibraryPinchCrossfadeCurve.isDone(elapsed: elapsed, duration: fade.duration) {
                 outgoingFade = nil
             } else {
-                outScale = drawnWidth / max(fade.photoWidth, 1e-6)
+                outScale = fade.lockedScaleOne ? 1.0 : (drawnWidth / max(fade.photoWidth, 1e-6))
                 outOpacity = Float(LibraryPinchCrossfadeCurve.outgoingOpacity(elapsed: elapsed, duration: fade.duration))
+                outPointer = fade.pointer
             }
         }
+        #if DEBUG
+        debug.recordScale(activeScale)
+        if let outScale { debug.recordScale(outScale) }
+        #endif
         return hostView.canvas.update(
             activeScale: activeScale,
             outgoingScale: outScale,
-            pointer: session.pointer,
+            pointer: session.displayedPointer,
+            outgoingPointer: outPointer,
             outgoingOpacity: outOpacity,
             context: session.context,
             renderDeferredFooters: renderDeferredFooters
@@ -1207,9 +1500,30 @@ private final class LibraryPinchDriver: ObservableObject {
     /// Returns `true` when the event was handled directly and should be
     /// consumed, `false` to pass the event through unchanged.
     private func handleSettleInteractionEvent(_ event: NSEvent) -> Bool {
-        guard let currentSettle = settle, let currentSession = session,
-              let hostView, let env = environment else { return false }
+        guard let hostView, let env = environment else { return false }
         guard let window = hostView.window, event.window === window else { return false }
+
+        // While a pinch session is active (or if an abnormal trackpad lift
+        // dropped `.ended`), ignore `.scrollWheel` noise from simultaneous
+        // two-finger motion, but let any mouse click or keypress cleanly end
+        // and flush the pinch immediately so the canvas never locks the grid.
+        if settle == nil {
+            guard session != nil else { return false }
+            guard event.type != .scrollWheel else { return false }
+            if event.type != .keyDown {
+                let localPoint = hostView.convert(event.locationInWindow, from: nil)
+                guard hostView.bounds.contains(localPoint) else {
+                    handleGestureCancelledIfNeeded(environment: env)
+                    return false
+                }
+            }
+            pinchRecognizer?.cancelIfActive()
+            cancelAbnormalLiftWatchdog()
+            ended(environment: env)
+            guard settle != nil else { return false }
+        }
+
+        guard let currentSettle = settle, let currentSession = session else { return false }
 
         if event.type == .scrollWheel {
             guard LibraryPinchScrollFilter.shouldInterruptSettle(
@@ -1230,7 +1544,7 @@ private final class LibraryPinchDriver: ObservableObject {
                 if let hitTile = activeLayout.tile(
                     atViewportPoint: localPoint,
                     scale: currentScale,
-                    pointer: currentSession.pointer,
+                    pointer: currentSession.displayedPointer,
                     viewportWidth: activeLayout.viewportWidth
                 ) {
                     hitPhotoID = Self.photoID(for: LibraryPinchAnchor(section: hitTile.section, item: hitTile.item, fraction: .zero), in: currentSession.context.snapshot)
@@ -1655,11 +1969,18 @@ private final class LibraryPinchDriver: ObservableObject {
         //    has reached its resting frame with no active crossfade or pending
         //    visible footers, skip redundant Core Animation commits.
         let eased = 1 - (1 - rawT) * (1 - rawT)
-        drawnWidth = currentSettle.fromDrawn + (currentSettle.toDrawn - currentSettle.fromDrawn) * eased
-        currentSession.pointer = CGPoint(
-            x: currentSettle.fromPointer.x + (currentSettle.toPointer.x - currentSettle.fromPointer.x) * eased,
-            y: currentSettle.fromPointer.y + (currentSettle.toPointer.y - currentSettle.fromPointer.y) * eased
-        )
+        if env.reduceMotion {
+            drawnWidth = laidOutWidth
+            currentSession.pointer = currentSettle.toPointer
+            currentSession.displayedPointer = currentSettle.toPointer
+        } else {
+            drawnWidth = currentSettle.fromDrawn + (currentSettle.toDrawn - currentSettle.fromDrawn) * eased
+            currentSession.pointer = CGPoint(
+                x: currentSettle.fromPointer.x + (currentSettle.toPointer.x - currentSettle.fromPointer.x) * eased,
+                y: currentSettle.fromPointer.y + (currentSettle.toPointer.y - currentSettle.fromPointer.y) * eased
+            )
+            currentSession.displayedPointer = currentSession.pointer
+        }
 
         if runSparserCrossfadeThisTick {
             currentSettle.didPerformSparserCrossfade = true
@@ -1742,6 +2063,7 @@ private final class LibraryPinchDriver: ObservableObject {
         backgroundColumns: Int = LibraryThumbnailSize.defaultColumns
     ) {
         removeSettleEventMonitor()
+        cancelAbnormalLiftWatchdog()
         cancelPrewarm()
 
         #if DEBUG
@@ -1759,7 +2081,7 @@ private final class LibraryPinchDriver: ObservableObject {
         outgoingFade = nil
         drawnWidth = laidOutWidth
 
-        if startBackgroundTail && env.state.hasDehydratedPinchGates {
+        if startBackgroundTail && hostView.window != nil && env.state.hasDehydratedPinchGates {
             backgroundHydration = BackgroundHydration(targetColumns: backgroundColumns)
             ensureDisplayLink(on: hostView)
         } else {
@@ -1772,6 +2094,7 @@ private final class LibraryPinchDriver: ObservableObject {
         #if DEBUG
         debug.canvasActive = "0"
         debug.setScale(1.0, force: true)
+        debug.publishScaleRange()
         frameClock.stop(after: MotionTiming.settle) { [weak self] frame, busy, worstFramePhase, worstBusyPhase in
             guard let self else { return }
             self.debug.report = String(
@@ -1877,7 +2200,7 @@ private final class LibraryPinchDriver: ObservableObject {
             photoHeight: height,
             fractionInPhoto: fractionY
         )
-        env.proxy.scrollTo(env.scrollID(targetID), anchor: UnitPoint(x: 0.5, y: y))
+        env.scrollTo(targetID, UnitPoint(x: 0.5, y: y))
     }
 
     private func prewarmThumbnailsIfNeeded(
@@ -2058,10 +2381,13 @@ private final class LibraryPinchDriver: ObservableObject {
 @Observable
 final class PinchDebugState {
     var scaleText: String = "1.000"
+    var scaleRange: String = "1.000 1.000"
     var report: String = "0 0.0 0.0 nan 0"
     var geomLog: String = ""
     var canvasActive: String = "0"
     @ObservationIgnored private var lastPublishedScale: Double = 1.0
+    @ObservationIgnored private var sessionMinScale: Double = 1.0
+    @ObservationIgnored private var sessionMaxScale: Double = 1.0
 
     func setScale(_ scale: Double, force: Bool = false) {
         guard force || abs(scale - lastPublishedScale) >= 0.005 else { return }
@@ -2069,6 +2395,27 @@ final class PinchDebugState {
         let formatted = String(format: "%.3f", scale)
         if scaleText != formatted {
             scaleText = formatted
+        }
+    }
+
+    func resetScaleRange() {
+        sessionMinScale = 1.0
+        sessionMaxScale = 1.0
+        if scaleRange != "1.000 1.000" {
+            scaleRange = "1.000 1.000"
+        }
+    }
+
+    func recordScale(_ scale: Double) {
+        guard scale.isFinite else { return }
+        if scale < sessionMinScale { sessionMinScale = scale }
+        if scale > sessionMaxScale { sessionMaxScale = scale }
+    }
+
+    func publishScaleRange() {
+        let formatted = String(format: "%.3f %.3f", sessionMinScale, sessionMaxScale)
+        if scaleRange != formatted {
+            scaleRange = formatted
         }
     }
 }
@@ -2084,6 +2431,12 @@ private struct PinchDebugOverlay: View {
                 .allowsHitTesting(false)
                 .accessibilityValue(debug.scaleText)
                 .accessibilityIdentifier("debug.libraryPinchScale")
+            Text(verbatim: debug.scaleRange)
+                .font(.system(size: 1)) // design-allow: font-size 给测试读的隐形文字
+                .foregroundStyle(.clear)
+                .allowsHitTesting(false)
+                .accessibilityValue(debug.scaleRange)
+                .accessibilityIdentifier("debug.libraryPinchScaleRange")
             Text(verbatim: debug.report)
                 .font(.system(size: 1)) // design-allow: font-size 给测试读的隐形文字
                 .foregroundStyle(.clear)

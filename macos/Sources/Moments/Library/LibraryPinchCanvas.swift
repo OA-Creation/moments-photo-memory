@@ -2169,6 +2169,7 @@ final class LibraryPinchCanvasView: NSView {
         activeScale: Double,
         outgoingScale: Double,
         pointer: CGPoint,
+        outgoingPointer: CGPoint? = nil,
         context: LibraryPinchCanvasContext
     ) {
         CATransaction.begin()
@@ -2180,7 +2181,7 @@ final class LibraryPinchCanvasView: NSView {
         outgoingSheet.clearPendingFooters()
         outgoingSheet.updateTransform(
             scale: outgoingScale,
-            pointer: pointer,
+            pointer: outgoingPointer ?? pointer,
             viewport: bounds.size,
             opacity: 1,
             context: nil,
@@ -2204,6 +2205,7 @@ final class LibraryPinchCanvasView: NSView {
         activeScale: Double,
         outgoingScale: Double?,
         pointer: CGPoint,
+        outgoingPointer: CGPoint? = nil,
         outgoingOpacity: Float,
         context: LibraryPinchCanvasContext?,
         renderDeferredFooters: Bool = true
@@ -2222,7 +2224,7 @@ final class LibraryPinchCanvasView: NSView {
         if let outgoingScale, outgoingOpacity > 0.001 {
             outgoingSheet.updateTransform(
                 scale: outgoingScale,
-                pointer: pointer,
+                pointer: outgoingPointer ?? pointer,
                 viewport: bounds.size,
                 opacity: outgoingOpacity,
                 context: nil,
