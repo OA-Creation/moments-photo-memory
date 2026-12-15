@@ -162,10 +162,11 @@ actor OnDemandCloudMediaStore {
     private struct StaticBudgetThrottleState {
         var bytesWritten: Int64 = 0
         var lastCheckAt: Date = .distantPast
+        var lastBudgetLimit: Int64?
         var inFlight = false
     }
 
-    nonisolated private static let staticBudgetThrottle = OSAllocatedUnfairLock(initialState: StaticBudgetThrottleState())
+    nonisolated private static let staticBudgetThrottle = OSAllocatedUnfairLock(initialState: [String: StaticBudgetThrottleState]())
 
     let cacheFolder: URL
     private let thumbnailCacheFolder: URL?
@@ -286,23 +287,38 @@ actor OnDemandCloudMediaStore {
         try? manager.setAttributes([.modificationDate: now], ofItemAtPath: target.path)
         let budget = MediaCacheBudget.current(in: defaults)
         if let limit = budget.byteLimit {
+            let folderKey = folder.standardizedFileURL.path
             let threshold = max(1, Int64(Double(limit) * budgetCheckByteThresholdFraction))
-            let shouldSweep = staticBudgetThrottle.withLock { state -> Bool in
+            let shouldSweep = staticBudgetThrottle.withLock { map -> Bool in
+                var state = map[folderKey] ?? StaticBudgetThrottleState()
+                if let previousLimit = state.lastBudgetLimit, limit < previousLimit {
+                    state.lastCheckAt = .distantPast
+                }
+                state.lastBudgetLimit = limit
                 state.bytesWritten += Int64(data.count)
-                guard !state.inFlight else { return false }
+                guard !state.inFlight else {
+                    map[folderKey] = state
+                    return false
+                }
                 let elapsed = now.timeIntervalSince(state.lastCheckAt)
                 guard state.bytesWritten >= threshold || elapsed >= budgetCheckMinInterval else {
+                    map[folderKey] = state
                     return false
                 }
                 state.bytesWritten = 0
                 state.lastCheckAt = now
                 state.inFlight = true
+                map[folderKey] = state
                 return true
             }
             if shouldSweep {
                 let pinnedPath = target.path
                 Task.detached(priority: .background) {
-                    defer { staticBudgetThrottle.withLock { $0.inFlight = false } }
+                    defer {
+                        staticBudgetThrottle.withLock { map in
+                            map[folderKey]?.inFlight = false
+                        }
+                    }
                     _ = Self.enforceBudgetIfLikelyOverLimit(
                         in: folder,
                         thumbnailCacheFolder: thumbnailCacheFolder,
@@ -734,6 +750,7 @@ actor OnDemandCloudMediaStore {
         let keys: Set<URLResourceKey> = [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey, .contentAccessDateKey]
         var entries: [MediaCacheBudget.Entry] = []
         var urlsByPath: [String: URL] = [:]
+        var byteCountByPath: [String: Int64] = [:]
         var thumbBytesScanned: Int64 = 0
 
         for directory in directories {
@@ -760,19 +777,18 @@ actor OnDemandCloudMediaStore {
                 }
                 entries.append(MediaCacheBudget.Entry(id: url.path, byteCount: size, lastAccessedAt: lastUsed))
                 urlsByPath[url.path] = url
+                byteCountByPath[url.path] = size
             }
         }
 
         let plan = MediaCacheBudget.evictionPlan(entries: entries, budget: budget, pinnedIDs: pinnedPaths)
         var evictedThumbBytes: Int64 = 0
         for path in plan.evictedIDs {
-            if let url = urlsByPath[path] {
-                if let standardizedThumbPath,
-                   url.deletingLastPathComponent().standardizedFileURL.path == standardizedThumbPath,
-                   let evictedSize = Self.fileByteSize(at: url) {
-                    evictedThumbBytes += evictedSize
-                }
-                try? manager.removeItem(at: url)
+            guard let url = urlsByPath[path] else { continue }
+            if (try? manager.removeItem(at: url)) != nil,
+               let standardizedThumbPath,
+               url.deletingLastPathComponent().standardizedFileURL.path == standardizedThumbPath {
+                evictedThumbBytes += byteCountByPath[path] ?? 0
             }
         }
         if let thumb = thumbnailCacheFolder {

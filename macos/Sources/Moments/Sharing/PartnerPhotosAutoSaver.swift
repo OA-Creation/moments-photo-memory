@@ -1668,6 +1668,9 @@ struct PartnerAutoSaveBatchSummary: Equatable, Sendable {
     var savedNew = 0
     var skippedUnsupported = 0
     var deferredForConditions = 0
+    var permissionDenied = false
+    var hadWriteFailure = false
+    var wasCancelled = false
 }
 
 actor PartnerPhotosAutoSaver {
@@ -1708,6 +1711,7 @@ actor PartnerPhotosAutoSaver {
     private var hasHydratedBindings = false
     private var needsBindingHydrate = false
     private var needsFullReconciliation = true
+    private var pendingForceImmediate = false
 
     init(
         libraryClient: any PartnerPhotosLibraryClient = LivePartnerPhotosLibraryClient(),
@@ -1758,9 +1762,18 @@ actor PartnerPhotosAutoSaver {
 
     /// Lightweight trigger when a partner preview or motion clip lands on disk.
     func noteMediaAvailable(mediaID: String) {
-        guard !Self.isAutomatedTestHost, !mediaID.isEmpty else { return }
-        if !pendingFreshMediaIDs.contains(mediaID) {
-            pendingFreshMediaIDs.append(mediaID)
+        guard !mediaID.isEmpty else { return }
+        noteMediaAvailable(mediaIDs: [mediaID])
+    }
+
+    /// Batched trigger called after `CloudSyncEngine.saveLocal()` commits new
+    /// partner photo rows, previews, or motion clips.
+    func noteMediaAvailable(mediaIDs: Set<String>) {
+        guard !Self.isAutomatedTestHost, !mediaIDs.isEmpty else { return }
+        for mediaID in mediaIDs where !mediaID.isEmpty {
+            if !pendingFreshMediaIDs.contains(mediaID) {
+                pendingFreshMediaIDs.append(mediaID)
+            }
         }
         scheduleScanIfNeeded()
     }
@@ -1788,8 +1801,19 @@ actor PartnerPhotosAutoSaver {
         if requireFullReconciliation || forceImmediate {
             needsFullReconciliation = true
         }
-        guard scanTask == nil || forceImmediate else { return }
-        if forceImmediate { scanTask?.cancel() }
+        if forceImmediate {
+            pendingForceImmediate = true
+        }
+        if let existingTask = scanTask {
+            guard forceImmediate else { return }
+            existingTask.cancel()
+            scanTask = Task(priority: .background) { [weak self] in
+                await existingTask.value
+                guard let self else { return }
+                await self.runPendingScan(forceImmediate: true)
+            }
+            return
+        }
         scanTask = Task(priority: .background) { [weak self] in
             guard let self else { return }
             await self.runPendingScan(forceImmediate: forceImmediate)
@@ -1821,7 +1845,10 @@ actor PartnerPhotosAutoSaver {
     ) async -> PartnerAutoSaveBatchSummary {
         var summary = PartnerAutoSaveBatchSummary()
         let permission = libraryClient.permissionState()
-        guard permission.canWrite else { return summary }
+        guard permission.canWrite else {
+            summary.permissionDenied = true
+            return summary
+        }
         guard !items.isEmpty else { return summary }
 
         // First retry any offline pending PHCloudIdentifier promotions.
@@ -1947,7 +1974,10 @@ actor PartnerPhotosAutoSaver {
 
         var remainingCount = actionable.count
         for batchStart in stride(from: 0, to: actionable.count, by: Self.historicalBatchSize) {
-            if Task.isCancelled { break }
+            if Task.isCancelled {
+                summary.wasCancelled = true
+                break
+            }
             if isHistoricalBackfill && !forceImmediate && batchStart > 0 {
                 let conditions = conditionProvider()
                 if !conditions.allowsHistoricalBackfill {
@@ -1970,7 +2000,10 @@ actor PartnerPhotosAutoSaver {
             var toWrite: [PartnerPhotoWritePayload] = []
 
             for entry in slice {
-                if Task.isCancelled { break }
+                if Task.isCancelled {
+                    summary.wasCancelled = true
+                    break
+                }
                 let item = entry.descriptor
 
                 // Run 5-Lock Anti-Burst Dedup Gate (read preview JPEG once and
@@ -2089,6 +2122,7 @@ actor PartnerPhotosAutoSaver {
                         summary.savedNew += 1
                     }
                 } catch {
+                    summary.hadWriteFailure = true
                     MomentsLog.error(.sharing, "partner-photos-write-batch-failed", error: error)
                 }
             }
@@ -2158,68 +2192,101 @@ actor PartnerPhotosAutoSaver {
 
     /// Processes either only `pendingFreshMediaIDs` (incremental fast path) or
     /// the full partner library (startup, explicit "Save All Now", or synced
-    /// binding updates). Returns the number of partner items inspected.
+    /// binding updates), draining any arrivals queued while a pass is in flight.
+    /// Returns the total number of partner items inspected.
     @discardableResult
     func runPendingScan(forceImmediate: Bool, bypassEnabledCheck: Bool = false) async -> Int {
-        defer {
-            scanTask = nil
-            isProcessing = false
-        }
         guard !isProcessing else { return 0 }
         isProcessing = true
-
-        if !bypassEnabledCheck {
-            let enabled = await MainActor.run { PartnerPhotosAutoSaveController.shared.isEnabled }
-            guard enabled || forceImmediate else { return 0 }
-        }
-        guard let container else { return 0 }
-
-        let context = ModelContext(container)
-        if !hasHydratedBindings || needsBindingHydrate || forceImmediate {
-            bindingStore.hydrate(from: context)
-            hasHydratedBindings = true
-            needsBindingHydrate = false
+        defer {
+            isProcessing = false
+            scanTask = nil
         }
 
-        let freshSet = Set(pendingFreshMediaIDs)
-        pendingFreshMediaIDs.removeAll()
-        let doFullScan = forceImmediate || needsFullReconciliation || freshSet.isEmpty
+        if forceImmediate {
+            pendingForceImmediate = true
+        }
+        var totalInspected = 0
         let sharedRaw = SyncModelCoding.sharedSourceRaw
 
-        let partnerItems: [MediaItem]
-        if doFullScan {
-            let descriptor = FetchDescriptor<MediaItem>(
-                predicate: #Predicate<MediaItem> { $0.sourceRaw == sharedRaw && $0.deletedAt == nil }
-            )
-            let allShared: [MediaItem] = (try? context.fetch(descriptor)) ?? []
-            partnerItems = allShared.filter { !SyncModelCoding.isOwnPhoto($0) }
-        } else {
-            let freshItems = ChunkedFetch.items(withIDs: freshSet, context: context)
-            partnerItems = freshItems.filter {
-                $0.sourceRaw == sharedRaw && $0.deletedAt == nil && !SyncModelCoding.isOwnPhoto($0)
-            }
-        }
+        while !Task.isCancelled {
+            let passForceImmediate = pendingForceImmediate
+            pendingForceImmediate = false
 
-        // Prioritize freshly arrived items at the front of the queue.
-        let ordered = partnerItems.sorted { lhs, rhs in
-            let leftFresh = freshSet.contains(lhs.id)
-            let rightFresh = freshSet.contains(rhs.id)
-            if leftFresh != rightFresh { return leftFresh && !rightFresh }
-            return (rhs.effectiveCaptureDate ?? .distantPast) < (lhs.effectiveCaptureDate ?? .distantPast)
-        }
-        let descriptors = ordered.map(PartnerMediaDescriptor.init(item:))
-        let summary = await processItems(descriptors, forceImmediate: forceImmediate, in: context)
-        if doFullScan {
-            // Only keep full reconciliation pending if items were deferred or
-            // awaiting iCloud Photos; otherwise future arrivals use the fresh fast path.
-            needsFullReconciliation = summary.deferredForConditions > 0 || summary.awaitingICloudPhotos > 0
-        }
-        if bindingStore === PartnerAssetBindingStore.shared {
-            await MainActor.run {
-                PartnerPhotosAutoSaveController.shared.refreshFromStore()
+            if !bypassEnabledCheck {
+                let enabled = await MainActor.run { PartnerPhotosAutoSaveController.shared.isEnabled }
+                guard enabled || passForceImmediate else { break }
+            }
+            guard let container else { break }
+
+            let doFullScan = passForceImmediate || needsFullReconciliation
+            let freshSet = Set(pendingFreshMediaIDs)
+            pendingFreshMediaIDs.removeAll()
+
+            // Skip work cleanly when full reconciliation is already complete and
+            // no fresh partner photo arrived (e.g. text-only shared updates).
+            if !doFullScan && freshSet.isEmpty {
+                break
+            }
+
+            let context = ModelContext(container)
+            if !hasHydratedBindings || needsBindingHydrate || passForceImmediate {
+                bindingStore.hydrate(from: context)
+                hasHydratedBindings = true
+                needsBindingHydrate = false
+            }
+
+            let partnerItems: [MediaItem]
+            if doFullScan {
+                let descriptor = FetchDescriptor<MediaItem>(
+                    predicate: #Predicate<MediaItem> { $0.sourceRaw == sharedRaw && $0.deletedAt == nil }
+                )
+                let allShared: [MediaItem] = (try? context.fetch(descriptor)) ?? []
+                partnerItems = allShared.filter { !SyncModelCoding.isOwnPhoto($0) }
+            } else {
+                let freshItems = ChunkedFetch.items(withIDs: freshSet, context: context)
+                partnerItems = freshItems.filter {
+                    $0.sourceRaw == sharedRaw && $0.deletedAt == nil && !SyncModelCoding.isOwnPhoto($0)
+                }
+            }
+
+            // Prioritize freshly arrived items at the front of the queue.
+            let ordered = partnerItems.sorted { lhs, rhs in
+                let leftFresh = freshSet.contains(lhs.id)
+                let rightFresh = freshSet.contains(rhs.id)
+                if leftFresh != rightFresh { return leftFresh && !rightFresh }
+                return (rhs.effectiveCaptureDate ?? .distantPast) < (lhs.effectiveCaptureDate ?? .distantPast)
+            }
+            let descriptors = ordered.map(PartnerMediaDescriptor.init(item:))
+            totalInspected += descriptors.count
+            let summary = await processItems(descriptors, forceImmediate: passForceImmediate, in: context)
+            if doFullScan {
+                let completedCleanly = !summary.permissionDenied
+                    && !summary.hadWriteFailure
+                    && !summary.wasCancelled
+                    && !Task.isCancelled
+                    && summary.deferredForConditions == 0
+                    && summary.awaitingICloudPhotos == 0
+                needsFullReconciliation = !completedCleanly
+            }
+            if bindingStore === PartnerAssetBindingStore.shared {
+                await MainActor.run {
+                    PartnerPhotosAutoSaveController.shared.refreshFromStore()
+                }
+            }
+
+            // Continue draining if fresh items or another force/full request arrived
+            // while this pass was suspended.
+            if pendingFreshMediaIDs.isEmpty && !pendingForceImmediate && (!needsFullReconciliation || doFullScan) {
+                break
             }
         }
-        return descriptors.count
+        return totalInspected
+    }
+
+    /// Exposes `needsFullReconciliation` for deterministic regression tests.
+    var needsFullReconciliationForTesting: Bool {
+        needsFullReconciliation
     }
 
     /// Test-only helper to seed fresh media IDs directly without triggering

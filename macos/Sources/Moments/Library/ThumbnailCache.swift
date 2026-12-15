@@ -385,7 +385,7 @@ final class ThumbnailCache {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor [weak self] in
+            MainActor.assumeIsolated {
                 self?.handleMemoryPressure()
             }
         }
@@ -969,6 +969,7 @@ final class ThumbnailCache {
                 // next on-demand fetch or retry pulls fresh bytes from CloudKit.
                 try? FileManager.default.removeItem(at: preview)
                 SharedPreviewFiles.presence.forget(mediaID: source.id)
+                SharedPreviewProducer.forgetDegradedCache(at: preview)
             }
         }
         if let made {
@@ -1160,9 +1161,12 @@ final class ThumbnailCache {
         CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.82] as CFDictionary)
         guard CGImageDestinationFinalize(destination) else { return }
         let bytes = data as Data
-        guard (try? bytes.write(to: url, options: .atomic)) != nil else { return }
         let directory = url.deletingLastPathComponent()
-        recordWrittenFile(name: url.lastPathComponent, byteCount: Int64(bytes.count), in: directory)
+        // Register the size suffix BEFORE writing atomically so a concurrent
+        // `removeFiles` / `invalidatePreviews` can never miss a brand-new size tier.
+        registerSizeSuffix(fromFileName: url.lastPathComponent, in: directory)
+        guard (try? bytes.write(to: url, options: .atomic)) != nil else { return }
+        recordWrittenBytes(Int64(bytes.count), in: directory)
         let shouldEvict = writeCounter.withLock { count -> Bool in
             count += 1
             if count >= 200 {
@@ -1187,17 +1191,34 @@ final class ThumbnailCache {
         return String(suffix)
     }
 
-    nonisolated private static func recordWrittenFile(name: String, byteCount: Int64, in directory: URL) {
+    nonisolated private static func registerSizeSuffix(fromFileName name: String, in directory: URL) {
+        guard let suffix = sizeSuffix(fromFileName: name) else { return }
         let key = directory.standardizedFileURL.path
-        let suffix = sizeSuffix(fromFileName: name)
         diskIndex.withLock { map in
             var entry = map[key] ?? DiskDirectoryIndex()
-            if let suffix {
-                entry.sizeSuffixes.insert(suffix)
-            }
+            entry.sizeSuffixes.insert(suffix)
+            map[key] = entry
+        }
+    }
+
+    nonisolated private static func recordWrittenBytes(_ byteCount: Int64, in directory: URL) {
+        guard byteCount > 0 else { return }
+        let key = directory.standardizedFileURL.path
+        diskIndex.withLock { map in
+            var entry = map[key] ?? DiskDirectoryIndex()
             if let existing = entry.estimatedBytes {
-                entry.estimatedBytes = existing + max(0, byteCount)
+                entry.estimatedBytes = existing + byteCount
             }
+            map[key] = entry
+        }
+    }
+
+    nonisolated private static func recordRemovedBytes(_ byteCount: Int64, in directory: URL) {
+        guard byteCount > 0 else { return }
+        let key = directory.standardizedFileURL.path
+        diskIndex.withLock { map in
+            guard var entry = map[key], let existing = entry.estimatedBytes else { return }
+            entry.estimatedBytes = max(0, existing - byteCount)
             map[key] = entry
         }
     }
@@ -1207,21 +1228,6 @@ final class ThumbnailCache {
         guard let directory, !ids.isEmpty else { return }
         Task.detached(priority: .utility) {
             _ = Self.removeFiles(in: directory, redo: ids, ifSavedBefore: [:])
-        }
-    }
-
-    /// Evicts stale disk thumbnails and RAM side-index entries for `mediaIDs`
-    /// without bumping `editions` (used when the caller already bumps editions
-    /// right after decoding, avoiding duplicate invalidations).
-    func evictDiskThumbnailsOnly(for mediaIDs: Set<String>) async {
-        guard !mediaIDs.isEmpty else { return }
-        if let directory {
-            _ = await Task.detached(priority: .utility) {
-                Self.removeFiles(in: directory, redo: mediaIDs, ifSavedBefore: [:])
-            }.value
-        }
-        bestVariantByID.withLock { map in
-            for id in mediaIDs { map.removeValue(forKey: id) }
         }
     }
 
@@ -1276,6 +1282,7 @@ final class ThumbnailCache {
             }
             if allIDs.count * suffixes.count <= 20_000 {
                 var removed = Set<String>()
+                var removedBytes: Int64 = 0
                 let dirPath = directory.path
                 for id in allIDs {
                     let prefix = fileName(for: id)
@@ -1283,18 +1290,24 @@ final class ThumbnailCache {
                     let editedAt = isRedo ? nil : ifSavedBefore[id]
                     for suffix in suffixes {
                         let fullPath = "\(dirPath)/\(prefix)-\(suffix).jpg"
-                        if isRedo {
-                            if Darwin.unlink(fullPath) == 0 {
-                                removed.insert(id)
-                            }
-                        } else if let editedAt,
-                                  let savedAt = (try? manager.attributesOfItem(atPath: fullPath))?[.modificationDate] as? Date,
-                                  savedAt < editedAt {
-                            if Darwin.unlink(fullPath) == 0 {
-                                removed.insert(id)
-                            }
+                        var st = Darwin.stat()
+                        guard Darwin.lstat(fullPath, &st) == 0 else { continue }
+                        if !isRedo {
+                            guard let editedAt else { continue }
+                            let savedAt = Date(
+                                timeIntervalSince1970: Double(st.st_mtimespec.tv_sec)
+                                    + Double(st.st_mtimespec.tv_nsec) / 1_000_000_000.0
+                            )
+                            guard savedAt < editedAt else { continue }
+                        }
+                        if Darwin.unlink(fullPath) == 0 {
+                            removed.insert(id)
+                            removedBytes += max(0, Int64(st.st_size))
                         }
                     }
+                }
+                if removedBytes > 0 {
+                    recordRemovedBytes(removedBytes, in: directory)
                 }
                 return removed
             }
@@ -1306,6 +1319,7 @@ final class ThumbnailCache {
         for id in allIDs { idsByFileName[fileName(for: id)] = id }
         var discoveredSuffixes = Set<String>()
         var removed = Set<String>()
+        var removedBytes: Int64 = 0
         for name in names {
             if let suffix = sizeSuffix(fromFileName: name) {
                 discoveredSuffixes.insert(suffix)
@@ -1313,19 +1327,30 @@ final class ThumbnailCache {
             // "<file name>-<width>x<height>.jpg"; the size has no dash.
             guard let dash = name.lastIndex(of: "-"), let id = idsByFileName[String(name[..<dash])] else { continue }
             let url = directory.appending(path: name)
+            var st = Darwin.stat()
+            let hasStat = Darwin.lstat(url.path, &st) == 0
             if !redo.contains(id) {
-                guard let editedAt = ifSavedBefore[id],
-                      let savedAt = (try? manager.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date,
-                      savedAt < editedAt else { continue }
+                guard let editedAt = ifSavedBefore[id], hasStat else { continue }
+                let savedAt = Date(
+                    timeIntervalSince1970: Double(st.st_mtimespec.tv_sec)
+                        + Double(st.st_mtimespec.tv_nsec) / 1_000_000_000.0
+                )
+                guard savedAt < editedAt else { continue }
             }
             if Darwin.unlink(url.path) == 0 {
                 removed.insert(id)
+                if hasStat {
+                    removedBytes += max(0, Int64(st.st_size))
+                }
             }
         }
         diskIndex.withLock { map in
             var entry = map[dirKey] ?? DiskDirectoryIndex()
             entry.sizeSuffixes.formUnion(discoveredSuffixes)
             entry.hasScannedDirectory = true
+            if let existing = entry.estimatedBytes, removedBytes > 0 {
+                entry.estimatedBytes = max(0, existing - removedBytes)
+            }
             map[dirKey] = entry
         }
         return removed

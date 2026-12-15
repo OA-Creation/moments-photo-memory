@@ -236,11 +236,14 @@ final class PreviewPresence: Sendable {
         guard let files = files() else { return nil }
         let url = files.url(mediaID: mediaID)
         let found: URL?
+        var evictedCorrupt = false
         if FileManager.default.fileExists(atPath: url.path) {
             if SharedPreviewFiles.isNonEmptyFile(at: url) {
                 found = url
             } else {
                 try? FileManager.default.removeItem(at: url)
+                SharedPreviewProducer.forgetDegradedCache(at: url)
+                evictedCorrupt = true
                 found = nil
             }
         } else {
@@ -249,7 +252,15 @@ final class PreviewPresence: Sendable {
         // A preview written or removed while the disk was asked may have
         // made this answer old: keep it only when nothing changed meanwhile.
         state.withLock { state in
-            if state.generation == generation { state.found[mediaID] = .some(found) }
+            if state.generation == generation {
+                state.found[mediaID] = .some(found)
+                if evictedCorrupt {
+                    state.validatedFound.removeValue(forKey: mediaID)
+                }
+            }
+            if evictedCorrupt {
+                Self.appendForgotLog(&state, mediaID: mediaID)
+            }
         }
         return found
     }
@@ -263,18 +274,29 @@ final class PreviewPresence: Sendable {
         guard let files = files() else { return nil }
         let url = files.url(mediaID: mediaID)
         let found: URL?
+        var evictedCorrupt = false
         if FileManager.default.fileExists(atPath: url.path) {
             if SharedPreviewFiles.isReadableImageFile(at: url) {
                 found = url
             } else {
                 try? FileManager.default.removeItem(at: url)
+                SharedPreviewProducer.forgetDegradedCache(at: url)
+                evictedCorrupt = true
                 found = nil
             }
         } else {
             found = nil
         }
         state.withLock { state in
-            if state.generation == generation { state.validatedFound[mediaID] = .some(found) }
+            if state.generation == generation {
+                state.validatedFound[mediaID] = .some(found)
+                if evictedCorrupt {
+                    state.found.removeValue(forKey: mediaID)
+                }
+            }
+            if evictedCorrupt {
+                Self.appendForgotLog(&state, mediaID: mediaID)
+            }
         }
         return found
     }
@@ -283,13 +305,17 @@ final class PreviewPresence: Sendable {
         state.withLock { state in
             state.found.removeValue(forKey: mediaID)
             state.validatedFound.removeValue(forKey: mediaID)
-            state.generation &+= 1
-            state.forgotLog.append((generation: state.generation, mediaID: mediaID))
-            if state.forgotLog.count > Self.maxForgotLogEntries {
-                let dropCount = state.forgotLog.count - (Self.maxForgotLogEntries / 2)
-                state.logBaseGeneration = state.forgotLog[dropCount - 1].generation
-                state.forgotLog.removeFirst(dropCount)
-            }
+            Self.appendForgotLog(&state, mediaID: mediaID)
+        }
+    }
+
+    private static func appendForgotLog(_ state: inout State, mediaID: String) {
+        state.generation &+= 1
+        state.forgotLog.append((generation: state.generation, mediaID: mediaID))
+        if state.forgotLog.count > Self.maxForgotLogEntries {
+            let dropCount = state.forgotLog.count - (Self.maxForgotLogEntries / 2)
+            state.logBaseGeneration = state.forgotLog[dropCount - 1].generation
+            state.forgotLog.removeFirst(dropCount)
         }
     }
 

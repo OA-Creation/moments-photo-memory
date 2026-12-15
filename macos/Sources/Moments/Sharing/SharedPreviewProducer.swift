@@ -109,7 +109,7 @@ enum SharedPreviewProducer {
     /// Drops any cached inspection entry for `url` when the preview file is
     /// overwritten or deleted.
     static func forgetDegradedCache(at url: URL) {
-        let path = url.path
+        let path = url.standardizedFileURL.path
         degradedFileCache.withLock { $0.removeValue(forKey: path) }
     }
 
@@ -128,7 +128,7 @@ enum SharedPreviewProducer {
     /// `(size, mtime)` cache, and a 5-byte JPEG SOI/EOI fast path for files
     /// `>= 24 KB` before ever invoking ImageIO.
     static func previewFileStatus(at url: URL, originalWidth: Int, originalHeight: Int) -> PreviewFileStatus {
-        let path = url.path
+        let path = url.standardizedFileURL.path
         let attributes: [FileAttributeKey: Any]
         do {
             attributes = try FileManager.default.attributesOfItem(atPath: path)
@@ -468,6 +468,8 @@ enum SharedPreviewProducer {
     private final class PairedVideoChunkWriter: @unchecked Sendable {
         private struct State {
             var handle: FileHandle?
+            var writing = false
+            var closeRequested = false
             var failed = false
             var wroteAny = false
         }
@@ -479,34 +481,58 @@ enum SharedPreviewProducer {
         }
 
         func append(_ data: Data) {
-            state.withLock { box in
-                guard !box.failed, let handle = box.handle else { return }
-                do {
-                    try handle.write(contentsOf: data)
-                    if !data.isEmpty { box.wroteAny = true }
-                } catch {
-                    box.failed = true
-                }
+            let handle: FileHandle? = state.withLock { box in
+                guard !box.failed, !box.closeRequested, let h = box.handle else { return nil }
+                box.writing = true
+                return h
             }
+            guard let handle else { return }
+            var writeFailed = false
+            do {
+                try handle.write(contentsOf: data)
+            } catch {
+                writeFailed = true
+            }
+            let handleToClose: FileHandle? = state.withLock { box in
+                box.writing = false
+                if writeFailed {
+                    box.failed = true
+                } else if !data.isEmpty {
+                    box.wroteAny = true
+                }
+                if box.closeRequested, let pending = box.handle {
+                    box.handle = nil
+                    return pending
+                }
+                return nil
+            }
+            try? handleToClose?.close()
         }
 
         func finish() -> Bool {
-            state.withLock { box in
-                if let handle = box.handle {
-                    try? handle.close()
+            let (handleToClose, ok): (FileHandle?, Bool) = state.withLock { box in
+                box.closeRequested = true
+                let toClose: FileHandle?
+                if !box.writing, let pending = box.handle {
                     box.handle = nil
+                    toClose = pending
+                } else {
+                    toClose = nil
                 }
-                return !box.failed && box.wroteAny
+                return (toClose, !box.failed && box.wroteAny)
             }
+            try? handleToClose?.close()
+            return ok
         }
 
         func close() {
-            state.withLock { box in
-                if let handle = box.handle {
-                    try? handle.close()
-                    box.handle = nil
-                }
+            let handleToClose: FileHandle? = state.withLock { box in
+                box.closeRequested = true
+                guard !box.writing, let pending = box.handle else { return nil }
+                box.handle = nil
+                return pending
             }
+            try? handleToClose?.close()
         }
     }
 

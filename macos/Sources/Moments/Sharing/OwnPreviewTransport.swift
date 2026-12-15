@@ -137,6 +137,7 @@ actor OwnPreviewTransport {
     private let uploadBatchSize: Int
     private let deleteBatchSize: Int
     private let now: @Sendable () -> Date
+    private let invalidatePreview: @Sendable (String) async -> Void
 
     /// Record names currently known to exist in `moments-own-previews`. Nil
     /// until the zone has been listed once.
@@ -173,6 +174,8 @@ actor OwnPreviewTransport {
     func tryNow() {
         storageHold.tryNow()
         retryNotBefore = .distantPast
+        lastCleanDesiredMediaIDs = nil
+        lastCleanPrunedStrays = false
     }
 
     init(
@@ -180,7 +183,8 @@ actor OwnPreviewTransport {
         zoneID: CKRecordZone.ID,
         nameKey: Data,
         previews: SharedPreviewFiles,
-        now: @escaping @Sendable () -> Date = { .now }
+        now: @escaping @Sendable () -> Date = { .now },
+        invalidatePreview: (@Sendable (String) async -> Void)? = nil
     ) {
         self.zoneID = zoneID
         self.nameKey = nameKey
@@ -189,6 +193,9 @@ actor OwnPreviewTransport {
         self.uploadBatchSize = Self.defaultUploadBatchSize
         self.deleteBatchSize = Self.defaultDeleteBatchSize
         self.now = now
+        self.invalidatePreview = invalidatePreview ?? { mediaID in
+            await ThumbnailCache.shared.invalidatePreviews(for: [mediaID])
+        }
     }
 
     init(
@@ -198,7 +205,8 @@ actor OwnPreviewTransport {
         previews: SharedPreviewFiles,
         uploadBatchSize: Int = OwnPreviewTransport.defaultUploadBatchSize,
         deleteBatchSize: Int = OwnPreviewTransport.defaultDeleteBatchSize,
-        now: @escaping @Sendable () -> Date = { .now }
+        now: @escaping @Sendable () -> Date = { .now },
+        invalidatePreview: (@Sendable (String) async -> Void)? = nil
     ) {
         self.zoneID = zoneID
         self.nameKey = nameKey
@@ -207,6 +215,9 @@ actor OwnPreviewTransport {
         self.uploadBatchSize = max(1, uploadBatchSize)
         self.deleteBatchSize = max(1, deleteBatchSize)
         self.now = now
+        self.invalidatePreview = invalidatePreview ?? { mediaID in
+            await ThumbnailCache.shared.invalidatePreviews(for: [mediaID])
+        }
     }
 
     /// Deterministic keyed CloudKit record name for `mediaID` in
@@ -279,6 +290,7 @@ actor OwnPreviewTransport {
         let recordID = CKRecord.ID(recordName: recordName, zoneID: zoneID)
         let backend = self.backend
         let previews = self.previews
+        let invalidatePreview = self.invalidatePreview
         let task = Task<URL?, Never> {
             do {
                 guard let ckRecord = try await backend.fetchRecord(with: recordID) else {
@@ -306,9 +318,7 @@ actor OwnPreviewTransport {
                     }
                 )
                 guard decoded != nil, let writtenURL else { return nil }
-                if previews.isStandardFolder {
-                    await ThumbnailCache.shared.evictDiskThumbnailsOnly(for: [mediaID])
-                }
+                await invalidatePreview(mediaID)
                 return writtenURL
             } catch {
                 MomentsLog.error(.sharing, "own-preview-fetch-failed", error: error)
@@ -465,19 +475,20 @@ actor OwnPreviewTransport {
                     }
                     recordsToUpload.append(ckRecord)
                     if recordsToUpload.count >= uploadBatchSize {
-                        let shouldContinue = await uploadBatch(recordsToUpload)
+                        let outcome = await uploadBatch(recordsToUpload)
                         recordsToUpload.removeAll(keepingCapacity: true)
-                        if !shouldContinue {
-                            passClean = false
-                            break
-                        }
+                        if outcome.hadErrors { passClean = false }
+                        if !outcome.shouldContinue { break }
                     }
                 }
                 if !recordsToUpload.isEmpty {
                     if storageHold.holds(now: now()) || now() < retryNotBefore {
                         passClean = false
-                    } else if !(await uploadBatch(recordsToUpload)) {
-                        passClean = false
+                    } else {
+                        let outcome = await uploadBatch(recordsToUpload)
+                        if outcome.hadErrors || !outcome.shouldContinue {
+                            passClean = false
+                        }
                     }
                 }
             }
@@ -513,16 +524,21 @@ actor OwnPreviewTransport {
         }
 
         if passClean,
-           knownServerRecordNames != nil,
+           let confirmedServerNames = knownServerRecordNames,
            !storageHold.holds(now: now()),
-           !(now() < retryNotBefore) {
+           !(now() < retryNotBefore),
+           namesToUpload.allSatisfy({ confirmedServerNames.contains($0) }) {
             lastCleanDesiredMediaIDs = desiredMediaIDs
             lastCleanPrunedStrays = pruneStrays || strayNames.isEmpty
         }
     }
 
-    @discardableResult
-    private func uploadBatch(_ records: [CKRecord]) async -> Bool {
+    private struct UploadBatchOutcome {
+        let shouldContinue: Bool
+        let hadErrors: Bool
+    }
+
+    private func uploadBatch(_ records: [CKRecord]) async -> UploadBatchOutcome {
         do {
             let result = try await backend.modifyRecordsDetailed(saving: records, deleting: [])
             for id in result.saved {
@@ -533,18 +549,19 @@ actor OwnPreviewTransport {
             }
             if !result.saveErrors.isEmpty {
                 let halted = handleRecordErrors(Array(result.saveErrors.values), label: "own-preview-upload-record-failed")
-                return !halted
+                return UploadBatchOutcome(shouldContinue: !halted, hadErrors: true)
             }
             if !result.saved.isEmpty {
                 storageHold.saved()
             }
-            return true
+            let incomplete = result.saved.count < records.count
+            return UploadBatchOutcome(shouldContinue: true, hadErrors: incomplete)
         } catch {
             for record in records {
                 knownServerRecordNames?.remove(record.recordID.recordName)
             }
             let halted = handleCloudError(error, label: "own-preview-upload-failed", count: records.count)
-            return !halted
+            return UploadBatchOutcome(shouldContinue: !halted, hadErrors: true)
         }
     }
 

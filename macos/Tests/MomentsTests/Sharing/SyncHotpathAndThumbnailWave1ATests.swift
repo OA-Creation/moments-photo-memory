@@ -136,8 +136,12 @@ final class SyncHotpathAndThumbnailWave1ATests: XCTestCase {
             try dummyBytes.write(to: file)
         }
         let thumbCache = ThumbnailCache(directory: thumbDir, photos: nil)
-        // Wait briefly for the one-time startup directory index pass to complete.
-        try await Task.sleep(for: .milliseconds(300))
+        // Wait deterministically for the one-time startup directory index pass to complete.
+        let indexDeadline = ContinuousClock.now + .seconds(5)
+        while ThumbnailCache.estimatedDiskBytes(in: thumbDir) == nil && ContinuousClock.now < indexDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertNotNil(ThumbnailCache.estimatedDiskBytes(in: thumbDir), "startup directory index must complete before benchmark")
 
         let s02InvalidateStart = ContinuousClock.now
         for i in 0..<50 {
@@ -532,6 +536,274 @@ final class SyncHotpathAndThumbnailWave1ATests: XCTestCase {
         XCTAssertEqual(freshInspected, 1, "incremental fast path must inspect only the newly arrived partner item, not all 200 historical items")
     }
 
+    // MARK: - Review PR #611 Blocking Findings Regression Tests (B1–B5)
+
+    func testReviewB1OwnPreviewNonHaltingUploadErrorRetriesOnNextPass() async throws {
+        let key = Data(repeating: 0x61, count: 32)
+        let zoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownPreviewsZoneName, ownerName: CKCurrentUserDefaultName)
+        let previews = SharedPreviewFiles(folder: folder.appending(path: "b1-previews", directoryHint: .isDirectory))
+        let jpeg = try makeNoisyJPEGData(width: 400, height: 300)
+        _ = try previews.write(jpeg, mediaID: "m-b1-a")
+        _ = try previews.write(jpeg, mediaID: "m-b1-b")
+
+        // Case A: Whole-batch non-halting CKError(.networkFailure) must NOT mark pass clean.
+        let backendA = ReviewB1OwnPreviewBackend()
+        backendA.failNextBatchError = CKError(.networkFailure)
+        let transportA = OwnPreviewTransport(
+            backend: backendA,
+            zoneID: zoneID,
+            nameKey: key,
+            previews: previews,
+            invalidatePreview: { _ in }
+        )
+        await transportA.syncPreviews(desiredMediaIDs: ["m-b1-a", "m-b1-b"], sources: [], pruneStrays: false)
+        XCTAssertEqual(backendA.savedRecordNames.count, 0)
+        XCTAssertEqual(backendA.modifyCalls, 1)
+
+        // Second pass with identical desiredMediaIDs and empty sources MUST retry instead of early-exiting.
+        await transportA.syncPreviews(desiredMediaIDs: ["m-b1-a", "m-b1-b"], sources: [], pruneStrays: false)
+        XCTAssertEqual(backendA.savedRecordNames.count, 2, "failed previews must retry on next pass after networkFailure")
+        XCTAssertEqual(backendA.modifyCalls, 2)
+
+        // Third pass with everything saved is genuinely clean and skips modify.
+        await transportA.syncPreviews(desiredMediaIDs: ["m-b1-a", "m-b1-b"], sources: [], pruneStrays: false)
+        XCTAssertEqual(backendA.modifyCalls, 2)
+
+        // Case B: Per-record non-halting saveErrors on 1 of 2 records must NOT mark pass clean.
+        let backendB = ReviewB1OwnPreviewBackend()
+        let failName = OwnPreviewTransport.recordName(mediaID: "m-b1-b", key: key)
+        backendB.failNextPerRecordErrors = [failName: CKError(.internalError)]
+        let transportB = OwnPreviewTransport(
+            backend: backendB,
+            zoneID: zoneID,
+            nameKey: key,
+            previews: previews,
+            invalidatePreview: { _ in }
+        )
+        await transportB.syncPreviews(desiredMediaIDs: ["m-b1-a", "m-b1-b"], sources: [], pruneStrays: false)
+        XCTAssertEqual(backendB.savedRecordNames.count, 1)
+        XCTAssertFalse(backendB.savedRecordNames.contains(failName))
+
+        // Retry with identical desiredMediaIDs and empty sources must upload the failed record.
+        await transportB.syncPreviews(desiredMediaIDs: ["m-b1-a", "m-b1-b"], sources: [], pruneStrays: false)
+        XCTAssertEqual(backendB.savedRecordNames.count, 2, "per-record saveErrors must retry on next pass")
+        XCTAssertTrue(backendB.savedRecordNames.contains(failName))
+
+        // tryNow() clears clean state so an explicit Sync Now re-checks cleanly.
+        await transportB.tryNow()
+        await transportB.syncPreviews(desiredMediaIDs: ["m-b1-a", "m-b1-b"], sources: [], pruneStrays: false)
+        XCTAssertEqual(backendB.savedRecordNames.count, 2)
+    }
+
+    @MainActor
+    func testReviewB2PartnerAutoSaverPermissionWriteFailureConcurrentDrainAndSkipEmptyFullScan() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(container)
+        let ctx = container.mainContext
+
+        let previews = SharedPreviewFiles(folder: folder.appending(path: "b2-previews", directoryHint: .isDirectory))
+        let bindingStore = PartnerAssetBindingStore(localCacheURL: folder.appending(path: "b2-bindings.json"))
+        let writeGuard = PartnerPhotosWriteGuard()
+        let fakeLibrary = BenchPartnerLibraryClient()
+
+        let item1 = MediaItem(id: "p-b2-1", captureDate: t0, width: 400, height: 300, title: "", updatedAt: t0)
+        item1.sourceRaw = SyncModelCoding.sharedSourceRaw
+        item1.ownerAccountID = "_synthetic-partner"
+        ctx.insert(item1)
+        try ctx.save()
+        _ = try previews.write(try makeNoisyJPEGData(width: 400, height: 300), mediaID: "p-b2-1")
+
+        let saver = PartnerPhotosAutoSaver(
+            libraryClient: fakeLibrary,
+            dedupBackend: BenchDedupBackend(),
+            albumClient: BenchAlbumClient(),
+            bindingStore: bindingStore,
+            writeGuard: writeGuard,
+            previewURLProvider: { mediaID in previews.url(mediaID: mediaID) },
+            batchYieldNanoseconds: 0,
+            now: { self.t0 }
+        )
+        await saver.configure(container: container)
+
+        // 1. Permission denied must keep needsFullReconciliation == true.
+        fakeLibrary.setPermission(.denied)
+        _ = await saver.runPendingScan(forceImmediate: false, bypassEnabledCheck: true)
+        let needsAfterDenied = await saver.needsFullReconciliationForTesting
+        XCTAssertTrue(needsAfterDenied, "denied permission must not clear needsFullReconciliation")
+
+        // 2. writeBatch failure must keep needsFullReconciliation == true.
+        fakeLibrary.setPermission(.authorized)
+        fakeLibrary.setFailNextWrite(true)
+        _ = await saver.runPendingScan(forceImmediate: false, bypassEnabledCheck: true)
+        let needsAfterFail = await saver.needsFullReconciliationForTesting
+        XCTAssertTrue(needsAfterFail, "writeBatch failure must not clear needsFullReconciliation")
+
+        // 3. Successful full reconciliation clears needsFullReconciliation.
+        fakeLibrary.setFailNextWrite(false)
+        let fullCount = await saver.runPendingScan(forceImmediate: false, bypassEnabledCheck: true)
+        XCTAssertEqual(fullCount, 1)
+        let needsAfterSuccess = await saver.needsFullReconciliationForTesting
+        XCTAssertFalse(needsAfterSuccess)
+
+        // 4. Empty freshSet after clean full reconciliation must NOT fall back to full scan.
+        let emptyRunInspected = await saver.runPendingScan(forceImmediate: false, bypassEnabledCheck: true)
+        XCTAssertEqual(emptyRunInspected, 0, "empty freshSet with needsFullReconciliation == false must not fall back to full scan")
+
+        // 5. Concurrent arrival during in-flight writeBatch is drained by the loop without getting stranded.
+        let item2 = MediaItem(id: "p-b2-2", captureDate: t0.addingTimeInterval(10), width: 400, height: 300, title: "", updatedAt: t0)
+        item2.sourceRaw = SyncModelCoding.sharedSourceRaw
+        item2.ownerAccountID = "_synthetic-partner"
+        let item3 = MediaItem(id: "p-b2-3", captureDate: t0.addingTimeInterval(20), width: 400, height: 300, title: "", updatedAt: t0)
+        item3.sourceRaw = SyncModelCoding.sharedSourceRaw
+        item3.ownerAccountID = "_synthetic-partner"
+        ctx.insert(item2)
+        ctx.insert(item3)
+        try ctx.save()
+        _ = try previews.write(try makeNoisyJPEGData(width: 400, height: 300), mediaID: "p-b2-2")
+        _ = try previews.write(try makeNoisyJPEGData(width: 400, height: 300), mediaID: "p-b2-3")
+
+        fakeLibrary.setOnFirstWrite { [saver] in
+            await saver.enqueueFreshMediaIDsForTesting(["p-b2-3"])
+        }
+        await saver.enqueueFreshMediaIDsForTesting(["p-b2-2"])
+        let drainedCount = await saver.runPendingScan(forceImmediate: false, bypassEnabledCheck: true)
+        XCTAssertEqual(drainedCount, 2, "concurrently enqueued p-b2-3 must be drained in the same scan loop")
+        XCTAssertNotNil(bindingStore.localIdentifier(for: "p-b2-2"))
+        XCTAssertNotNil(bindingStore.localIdentifier(for: "p-b2-3"))
+    }
+
+    @MainActor
+    func testReviewB3OwnPreviewFetchInvalidatesNSCacheAndBumpsEditions() async throws {
+        let key = Data(repeating: 0x63, count: 32)
+        let zoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownPreviewsZoneName, ownerName: CKCurrentUserDefaultName)
+        let macPreviews = SharedPreviewFiles(folder: folder.appending(path: "b3-mac", directoryHint: .isDirectory))
+        let phonePreviews = SharedPreviewFiles(folder: folder.appending(path: "b3-phone", directoryHint: .isDirectory))
+        let thumbDir = folder.appending(path: "b3-thumbs", directoryHint: .isDirectory)
+        let cache = ThumbnailCache(directory: thumbDir, photos: nil)
+
+        let mediaID = "m-b3-stale"
+        let oldJPEG = try makeNoisyJPEGData(width: 120, height: 90)
+        let oldFile = folder.appending(path: "b3-old.jpg")
+        try oldJPEG.write(to: oldFile)
+        let bookmark = Data(OriginalMediaBookmark.pathFallbackPrefix.utf8) + Data(oldFile.path.utf8)
+        let seeded = await cache.image(for: ThumbnailSource(id: mediaID, bookmark: bookmark), width: 240, height: 180)
+        XCTAssertNotNil(seeded)
+        XCTAssertNotNil(cache.cachedImage(for: mediaID, width: 240, height: 180))
+        let editionBefore = cache.editions.count(of: mediaID)
+
+        // Upload sharp preview to mock CloudKit, then directly invoke fetchPreview (like PhotoViewer).
+        let sharpJPEG = try makeNoisyJPEGData(width: 800, height: 600)
+        _ = try macPreviews.write(sharpJPEG, mediaID: mediaID)
+        let backend = ReviewB1OwnPreviewBackend()
+        let macTransport = OwnPreviewTransport(
+            backend: backend,
+            zoneID: zoneID,
+            nameKey: key,
+            previews: macPreviews,
+            invalidatePreview: { _ in }
+        )
+        await macTransport.syncPreviews(desiredMediaIDs: [mediaID], sources: [], pruneStrays: false)
+
+        let receiverTransport = OwnPreviewTransport(
+            backend: backend,
+            zoneID: zoneID,
+            nameKey: key,
+            previews: phonePreviews,
+            invalidatePreview: { id in
+                await cache.invalidatePreviews(for: [id])
+            }
+        )
+        let fetchedURL = await receiverTransport.fetchPreview(mediaID: mediaID)
+        XCTAssertNotNil(fetchedURL)
+        XCTAssertEqual(cache.editions.count(of: mediaID), editionBefore + 1, "fetchPreview must bump editions to wake mounted cells")
+        XCTAssertNil(cache.cachedImage(for: mediaID, width: 240, height: 180), "stale RAM bitmap must no longer be served after fetchPreview")
+    }
+
+    @MainActor
+    func testReviewB4DeletedMediaPIDAndValidatedURLCorruptEvictionReconcileSafely() async throws {
+        let previews = SharedPreviewFiles(folder: folder.appending(path: "b4-previews", directoryHint: .isDirectory))
+        let largeValid = try makeNoisyJPEGData(width: 1024, height: 768)
+
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(container)
+        let ctx = container.mainContext
+        let trip = Trip(id: "t-b4", name: "B4 Trip", updatedAt: t0)
+        let itemDeleted = MediaItem(id: "m-b4-deleted", captureDate: t0, width: 4032, height: 3024, title: "", trip: trip, updatedAt: t0)
+        let itemCorrupt = MediaItem(id: "m-b4-corrupt", captureDate: t0, width: 4032, height: 3024, title: "", trip: trip, updatedAt: t0)
+        itemDeleted.ownerAccountID = MomentsAccount.localID
+        itemCorrupt.ownerAccountID = MomentsAccount.localID
+        ctx.insert(trip)
+        ctx.insert(itemDeleted)
+        ctx.insert(itemCorrupt)
+        try ctx.save()
+
+        let deletedPID = itemDeleted.persistentModelID
+        _ = try previews.write(largeValid, mediaID: "m-b4-deleted")
+
+        // Craft a >= 24 KB file with valid JPEG SOI (FF D8 FF) and EOI (FF D9)
+        // but corrupted interior bytes so 5-byte fast check marks .valid while
+        // ImageIO validatedURL detects corruption and removes it.
+        var fakeJPEG = Data([0xFF, 0xD8, 0xFF, 0xE0])
+        fakeJPEG.append(Data(repeating: 0x42, count: 32_000))
+        fakeJPEG.append(Data([0xFF, 0xD9]))
+        _ = try previews.write(fakeJPEG, mediaID: "m-b4-corrupt")
+
+        let key = Data(repeating: 0x64, count: 32)
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: container,
+            scope: .privateDatabase,
+            zones: [
+                CloudSyncEngine.ZoneRegistration(
+                    space: .own,
+                    zoneID: CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName),
+                    stateFolder: folder.appending(path: "b4-own", directoryHint: .isDirectory),
+                    recordNameKey: key
+                )
+            ],
+            excludedZoneIDs: [CKRecordZone.ID(zoneName: SyncStateStore.ownPreviewsZoneName, ownerName: CKCurrentUserDefaultName)],
+            accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: nil),
+            previews: previews
+        )
+
+        // First reconcile populates verifiedPreviewReadyMediaIDs (including m-b4-corrupt via 5-byte SOI/EOI).
+        let first = await engine.reconcile(sharingScope: nil)
+        XCTAssertTrue(first.ownPreviewSources.isEmpty)
+
+        // Part A: Delete itemDeleted from SwiftData, then pass its stale PID in localChanges.saved -> must NOT fault-crash!
+        ctx.delete(itemDeleted)
+        try ctx.save()
+        let staleSavedChanges = SyncLocalChanges(saved: [deletedPID], deleted: [], isKnown: true)
+        let afterStalePID = await engine.reconcile(sharingScope: nil, localChanges: staleSavedChanges)
+        XCTAssertTrue(afterStalePID.ownPreviewSources.isEmpty)
+
+        // Part B: PreviewPresence.validatedURL catches the corrupt body, deletes the file, and logs to forgotLog.
+        let validated = SharedPreviewFiles.presence.validatedURL(mediaID: "m-b4-corrupt", in: previews)
+        XCTAssertNil(validated)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: previews.url(mediaID: "m-b4-corrupt").path))
+
+        // Next reconcile MUST notice the forgotLog eviction and re-queue m-b4-corrupt for preview generation.
+        let afterEvict = await engine.reconcile(sharingScope: nil)
+        XCTAssertEqual(afterEvict.ownPreviewSources.map(\.mediaID), ["m-b4-corrupt"], "corrupt preview evicted by validatedURL must not stay stuck in verifiedPreviewReadyMediaIDs")
+    }
+
+    @MainActor
+    func testReviewB5NewSizeTierRegisteredAndDeletedWithEstimatedBytesDecremented() async throws {
+        let dir = folder.appending(path: "b5-new-size", directoryHint: .isDirectory)
+        let cache = ThumbnailCache(directory: dir, photos: nil)
+        let sample = folder.appending(path: "b5-sample.jpg")
+        try makeNoisyJPEGData(width: 400, height: 300).write(to: sample)
+        let bookmark = Data(OriginalMediaBookmark.pathFallbackPrefix.utf8) + Data(sample.path.utf8)
+
+        let loaded = await cache.image(for: ThumbnailSource(id: "b5-item", bookmark: bookmark), width: 333, height: 222)
+        XCTAssertNotNil(loaded)
+        let bytesAfterWrite = try XCTUnwrap(ThumbnailCache.estimatedDiskBytes(in: dir))
+        XCTAssertGreaterThan(bytesAfterWrite, 0)
+
+        await cache.invalidatePreviews(for: ["b5-item"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appending(path: "b5-item-333x222.jpg").path))
+        XCTAssertEqual(ThumbnailCache.estimatedDiskBytes(in: dir), 0, "removeFiles must decrement estimatedDiskBytes on unlink")
+    }
+
     // MARK: - Helpers
 
     private func durationMs(_ duration: Duration) -> Double {
@@ -575,6 +847,9 @@ private final class BenchPartnerLibraryClient: PartnerPhotosLibraryClient, @unch
     private var existing: Set<String> = []
     private var _singleExistsCalls = 0
     private var _batchExistsCalls = 0
+    private var _permission: PartnerPhotosPermissionState = .authorized
+    private var _failNextWrite = false
+    private var _onFirstWrite: (@Sendable () async -> Void)?
 
     var singleExistsCalls: Int { lock.withLock { _singleExistsCalls } }
     var batchExistsCalls: Int { lock.withLock { _batchExistsCalls } }
@@ -583,8 +858,20 @@ private final class BenchPartnerLibraryClient: PartnerPhotosLibraryClient, @unch
         lock.withLock { _ = existing.insert(id) }
     }
 
-    func permissionState() -> PartnerPhotosPermissionState { .authorized }
-    func requestReadWritePermission() async -> PartnerPhotosPermissionState { .authorized }
+    func setPermission(_ state: PartnerPhotosPermissionState) {
+        lock.withLock { _permission = state }
+    }
+
+    func setFailNextWrite(_ fail: Bool) {
+        lock.withLock { _failNextWrite = fail }
+    }
+
+    func setOnFirstWrite(_ handler: (@Sendable () async -> Void)?) {
+        lock.withLock { _onFirstWrite = handler }
+    }
+
+    func permissionState() -> PartnerPhotosPermissionState { lock.withLock { _permission } }
+    func requestReadWritePermission() async -> PartnerPhotosPermissionState { lock.withLock { _permission } }
     func localIdentifiers(forCloudIdentifiers cloudIdentifiers: [String]) async -> [String: String] { [:] }
     func cloudIdentifiers(forLocalIdentifiers localIdentifiers: [String]) async -> [String: String] { [:] }
 
@@ -607,6 +894,18 @@ private final class BenchPartnerLibraryClient: PartnerPhotosLibraryClient, @unch
         albumLocalIdentifier: String,
         writeGuard: PartnerPhotosWriteGuard
     ) async throws -> [String: String] {
+        let (shouldFail, hook): (Bool, (@Sendable () async -> Void)?) = lock.withLock {
+            let f = _failNextWrite
+            let h = _onFirstWrite
+            _onFirstWrite = nil
+            return (f, h)
+        }
+        if let hook {
+            await hook()
+        }
+        if shouldFail {
+            throw NSError(domain: "Wave1ATest", code: 500, userInfo: [NSLocalizedDescriptionKey: "Simulated writeBatch failure"])
+        }
         var result: [String: String] = [:]
         for payload in payloads {
             let localID = "written-\(payload.mediaID)"
@@ -615,6 +914,60 @@ private final class BenchPartnerLibraryClient: PartnerPhotosLibraryClient, @unch
             result[payload.mediaID] = localID
         }
         return result
+    }
+}
+
+private final class ReviewB1OwnPreviewBackend: OwnPreviewCloudBackend, @unchecked Sendable {
+    private let lock = NSLock()
+    private var records: [CKRecord.ID: CKRecord] = [:]
+    private var _modifyCalls = 0
+    var failNextBatchError: (any Error)?
+    var failNextPerRecordErrors: [String: any Error] = [:]
+
+    var modifyCalls: Int { lock.withLock { _modifyCalls } }
+    var savedRecordNames: Set<String> { lock.withLock { Set(records.keys.map(\.recordName)) } }
+
+    func ensureZone(_ zoneID: CKRecordZone.ID) async throws {}
+
+    func listPresentRecordNames(in zoneID: CKRecordZone.ID) async throws -> Set<String> {
+        lock.withLock { Set(records.keys.filter { $0.zoneID == zoneID }.map(\.recordName)) }
+    }
+
+    func modifyRecords(saving: [CKRecord], deleting: [CKRecord.ID]) async throws -> (saved: Set<CKRecord.ID>, deleted: Set<CKRecord.ID>) {
+        let outcome = try await modifyRecordsDetailed(saving: saving, deleting: deleting)
+        return (outcome.saved, outcome.deleted)
+    }
+
+    func modifyRecordsDetailed(saving: [CKRecord], deleting: [CKRecord.ID]) async throws -> OwnPreviewModifyOutcome {
+        try lock.withLock {
+            _modifyCalls += 1
+            if let error = failNextBatchError {
+                failNextBatchError = nil
+                throw error
+            }
+            let injected = failNextPerRecordErrors
+            failNextPerRecordErrors = [:]
+            var saved = Set<CKRecord.ID>()
+            var saveErrors: [CKRecord.ID: any Error] = [:]
+            for record in saving {
+                if let err = injected[record.recordID.recordName] {
+                    saveErrors[record.recordID] = err
+                } else {
+                    records[record.recordID] = record
+                    saved.insert(record.recordID)
+                }
+            }
+            var deleted = Set<CKRecord.ID>()
+            for id in deleting {
+                records.removeValue(forKey: id)
+                deleted.insert(id)
+            }
+            return OwnPreviewModifyOutcome(saved: saved, deleted: deleted, saveErrors: saveErrors, deleteErrors: [:])
+        }
+    }
+
+    func fetchRecord(with id: CKRecord.ID) async throws -> CKRecord? {
+        lock.withLock { records[id] }
     }
 }
 
