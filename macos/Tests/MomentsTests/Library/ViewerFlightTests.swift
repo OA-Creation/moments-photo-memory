@@ -168,4 +168,68 @@ final class ViewerFlightTests: XCTestCase {
         XCTAssertNil(flight.shot)
         XCTAssertFalse(flight.hidesViewerPhoto)
     }
+
+    func testFlightSpecHasNoShadow() throws {
+        let flight = makeFlight()
+        flight.setCell("a", frame: cell)
+        flight.open("a", reduceMotion: false)
+        flight.photoMoved(photo, by: viewer)
+        let shot = try XCTUnwrap(flight.shot)
+        let spec = ViewerFlightLayer.spec(for: shot)
+        XCTAssertFalse(spec.showsShadow)
+        XCTAssertEqual(spec.shadowOpacity, 0)
+        XCTAssertEqual(spec.shadowRadius, 0)
+        XCTAssertEqual(spec.shadowOffset, .zero)
+    }
+
+    func testCloseCurrentRetiresActiveViewerAndFliesBack() throws {
+        let flight = makeFlight()
+        flight.setCell("a", frame: cell)
+        flight.open("a", reduceMotion: false)
+        flight.photoMoved(photo, by: viewer)
+        flight.land(try XCTUnwrap(flight.shot).id, closing: false)
+
+        flight.closeCurrent("a", into: "a", image: nil, reduceMotion: false, isZoomed: false)
+        let back = try XCTUnwrap(flight.shot)
+        XCTAssertTrue(back.isClosing)
+        XCTAssertEqual(back.from, photo)
+        XCTAssertEqual(back.to, cell)
+        flight.land(back.id, closing: true)
+
+        // The retired viewer's late frame reports must be ignored on the next open.
+        flight.photoMoved(CGRect(x: 0, y: 0, width: 10, height: 10), by: viewer)
+        flight.open("a", reduceMotion: false)
+        XCTAssertNil(flight.shot?.to)
+    }
+
+    func testDoubleClickOnZoomScrollViewInvokesCloseWithoutZooming() throws {
+        let scrollView = PhotoZoomScrollView()
+        scrollView.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        scrollView.setFittedSize(CGSize(width: 400, height: 300))
+        var closedZoomStates: [Bool] = []
+        scrollView.onDoubleClick = { closedZoomStates.append($0) }
+
+        let doubleClick = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDown,
+            location: NSPoint(x: 300, y: 200),
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            eventNumber: 1,
+            clickCount: 2,
+            pressure: 1
+        ))
+
+        // At fit: double click closes and keeps magnification at 1x.
+        scrollView.mouseDown(with: doubleClick)
+        XCTAssertEqual(closedZoomStates, [false])
+        XCTAssertEqual(scrollView.magnification, 1, accuracy: 0.001)
+
+        // While zoomed: double click still closes rather than resetting zoom.
+        scrollView.zoom(to: 2.0, at: CGPoint(x: 200, y: 150), animated: false)
+        scrollView.mouseDown(with: doubleClick)
+        XCTAssertEqual(closedZoomStates, [false, true])
+        XCTAssertEqual(scrollView.magnification, 2.0, accuracy: 0.001)
+    }
 }

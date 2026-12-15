@@ -236,7 +236,10 @@ final class MacUnifiedHeroCompositorM1Tests: XCTestCase {
         let toRect = CGRect(x: 0, y: 0, width: 100, height: 100)
         let openAnim = MacHeroCompositorView.springRect(keyPath: "bounds", from: fromRect, to: toRect, step: .open)
         let closeAnim = MacHeroCompositorView.springRect(keyPath: "bounds", from: fromRect, to: toRect, step: .close)
-        XCTAssertGreaterThan(openAnim.duration, closeAnim.duration, "Mac open spring (0.38s) must settle slower than close spring (0.28s)")
+        XCTAssertEqual(openAnim.perceptualDuration, MotionStep.open.tempo(on: .mac)!.duration, accuracy: 1e-6)
+        XCTAssertEqual(closeAnim.perceptualDuration, MotionStep.close.tempo(on: .mac)!.duration, accuracy: 1e-6)
+        XCTAssertGreaterThan(openAnim.perceptualDuration, closeAnim.perceptualDuration, "Mac open spring (0.24s) must be slower than close spring (0.21s)")
+        XCTAssertLessThan(openAnim.stiffness, closeAnim.stiffness, "Mac open spring must be softer than close spring")
 
         let openFromValue = try XCTUnwrap(openAnim.fromValue as? NSValue, "springRect must box CGRect as NSValue, never _SwiftValue")
         let openToValue = try XCTUnwrap(openAnim.toValue as? NSValue, "springRect must box CGRect as NSValue, never _SwiftValue")

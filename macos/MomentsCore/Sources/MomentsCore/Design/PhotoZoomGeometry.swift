@@ -13,7 +13,8 @@ import CoreGraphics
 public enum PhotoZoomGeometry {
     /// The most the photo is magnified (500%).
     public static let maximumScale: Double = 5
-    /// A double click zooms to this, at the click.
+    /// Fallback 2× zoom factor used when `Z` toggles actual pixels on an
+    /// already-full-resolution photo (kept for `ViewerZoomShortcut`).
     public static let doubleClickScale: Double = 2
     /// A pinch that ends below this goes back to fit.
     public static let fitSnapScale: Double = 1.03
@@ -53,12 +54,6 @@ public enum PhotoZoomGeometry {
     /// just above it.
     public static func settledScale(afterPinch scale: Double) -> Double {
         scale < fitSnapScale ? 1 : clampedScale(scale)
-    }
-
-    /// The double click: zoom in to `doubleClickScale` at the click, or back
-    /// to fit when already zoomed.
-    public static func doubleClickTarget(from scale: Double) -> Double {
-        scale > zoomedThreshold ? 1 : doubleClickScale
     }
 
     /// The scale as read out by VoiceOver and the interface tests ("250%").
