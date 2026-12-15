@@ -136,6 +136,9 @@ targets:
       - path: Sources/Moments/Resources/PhotosLocalizable.xcstrings
       - path: Sources/Moments/Resources/WorldOutline.bin
         buildPhase: resources
+      # On-device SFace face embedding model for bound-person matching on iPhone
+      # (same pinned package as the Mac app; bytes untouched, zero embeddings leave device).
+      - path: Sources/Moments/People/SFace.mlpackage
     dependencies:
       - package: MomentsCore
     settings:
