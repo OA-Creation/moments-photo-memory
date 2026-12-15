@@ -1,0 +1,441 @@
+import Foundation
+import MomentsCore
+import SwiftData
+import XCTest
+@testable import Moments
+
+/// S2 step 1 high-risk isolation tests for ``DailyCirclesFlag`` and
+/// ``SharingController/routeAndAccept(_:metadata:dailyCirclesEnabled:acceptCloudShare:refreshAccountAfterAccept:rebuildAndSync:)``:
+/// - `DailyCirclesFlag` defaults to off and supports isolated overrides.
+/// - `moments-shared` follows the existing two-person couple share path.
+/// - `moments-circle-*` is refused with a gentle prompt when the flag is off,
+///   and routed only to the no-op circle hook when the flag is on — never
+///   overwriting or clearing an existing couple share.
+/// - Forged prefixes, whitespace variants, own zones, and nested reserved names
+///   are unconditionally refused regardless of flag state.
+@MainActor
+final class AcceptPrefixIsolationTests: XCTestCase {
+    private var folder: URL!
+    private var containers: [ModelContainer] = []
+    private let t0 = Date(timeIntervalSince1970: 1_767_225_600)
+
+    override func setUpWithError() throws {
+        folder = FileManager.default.temporaryDirectory
+            .appending(path: "AcceptPrefixIsolationTests-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    }
+
+    override func tearDown() {
+        containers.removeAll()
+        try? FileManager.default.removeItem(at: folder)
+        super.tearDown()
+    }
+
+    // MARK: - DailyCirclesFlag
+
+    func testDailyCirclesFlagDefaultsOffAndSupportsIsolatedOverrides() throws {
+        let suiteName = "AcceptPrefixIsolationTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        XCTAssertFalse(DailyCirclesFlag.isEnabled, "dailyCircles must default off")
+        XCTAssertFalse(DailyCirclesFlag.isEnabled(in: defaults), "unset key must default off")
+
+        DailyCirclesFlag.setEnabled(true, in: defaults)
+        XCTAssertTrue(DailyCirclesFlag.isEnabled(in: defaults))
+
+        DailyCirclesFlag.setEnabled(false, in: defaults)
+        XCTAssertFalse(DailyCirclesFlag.isEnabled(in: defaults))
+
+        // Launch arguments arrive as string values ("YES"/"NO") in UserDefaults.
+        defaults.set("YES", forKey: DailyCirclesFlag.defaultsKey)
+        XCTAssertTrue(DailyCirclesFlag.isEnabled(in: defaults))
+        defaults.set("NO", forKey: DailyCirclesFlag.defaultsKey)
+        XCTAssertFalse(DailyCirclesFlag.isEnabled(in: defaults))
+
+        DailyCirclesFlag.setEnabled(nil, in: defaults)
+        XCTAssertFalse(DailyCirclesFlag.isEnabled(in: defaults))
+    }
+
+    // MARK: - Partner share acceptance (moments-shared)
+
+    func testPartnerSharedInvitationAcceptedNormallyWhenFlagOffAndFlagOn() async throws {
+        for flagEnabled in [false, true] {
+            let container = try MomentsPersistence.makeContainer(inMemory: true)
+            containers.append(container)
+            let storeFolder = folder.appending(path: "partner-accept-\(flagEnabled)", directoryHint: .isDirectory)
+            let settingsStore = try SyncStateStore(folder: storeFolder)
+
+            let controller = SharingController(phonePushOnly: false)
+            controller.testConfigureAccountSwitchState(
+                container: container,
+                accountID: "acct-me",
+                settingsStore: settingsStore,
+                settings: SyncStateStore.Settings()
+            )
+            XCTAssertEqual(controller.phase, .notShared)
+
+            var cloudAcceptCalls = 0
+            var refreshCalls = 0
+            var rebuildFolders: [URL] = []
+            let invitation = SharingController.IncomingInvitation(
+                zoneName: SyncStateStore.defaultZoneName,
+                zoneOwnerName: "owner-zone-partner",
+                ownerAccountID: "acct-partner",
+                sharingSince: t0
+            )
+
+            let outcome = await controller.routeAndAccept(
+                invitation,
+                dailyCirclesEnabled: flagEnabled,
+                acceptCloudShare: { cloudAcceptCalls += 1 },
+                refreshAccountAfterAccept: { refreshCalls += 1 },
+                rebuildAndSync: { rebuildFolders.append($0) }
+            )
+
+            XCTAssertEqual(outcome, .acceptedPartnerShare)
+            XCTAssertEqual(cloudAcceptCalls, 1)
+            XCTAssertEqual(refreshCalls, 1)
+            XCTAssertEqual(rebuildFolders, [storeFolder])
+            XCTAssertEqual(controller.phase, .shared(isOwner: false))
+            XCTAssertNil(controller.joining)
+
+            let snapshot = controller.testSettingsSnapshot
+            XCTAssertEqual(snapshot.role, .participant)
+            XCTAssertEqual(snapshot.zoneOwnerName, "owner-zone-partner")
+            XCTAssertEqual(snapshot.partnerAccountID, "acct-partner")
+            XCTAssertEqual(snapshot.sharingSince, t0)
+
+            let persisted = settingsStore.loadSettings()
+            XCTAssertEqual(persisted.role, .participant)
+            XCTAssertEqual(persisted.zoneOwnerName, "owner-zone-partner")
+            XCTAssertEqual(persisted.partnerAccountID, "acct-partner")
+            XCTAssertEqual(persisted.sharingSince, t0)
+        }
+    }
+
+    func testPartnerSharedInvitationFailureRecordsErrorWithoutMutatingSettings() async throws {
+        struct StubAcceptError: LocalizedError {
+            var errorDescription: String? { "iCloud unavailable" }
+        }
+
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(container)
+        let storeFolder = folder.appending(path: "partner-accept-failure", directoryHint: .isDirectory)
+        let settingsStore = try SyncStateStore(folder: storeFolder)
+
+        let controller = SharingController(phonePushOnly: false)
+        controller.testConfigureAccountSwitchState(
+            container: container,
+            accountID: "acct-me",
+            settingsStore: settingsStore,
+            settings: SyncStateStore.Settings()
+        )
+
+        let invitation = SharingController.IncomingInvitation(
+            zoneName: SyncStateStore.defaultZoneName,
+            zoneOwnerName: "owner-zone-partner",
+            ownerAccountID: "acct-partner",
+            sharingSince: t0
+        )
+
+        let outcome = await controller.routeAndAccept(
+            invitation,
+            dailyCirclesEnabled: false,
+            acceptCloudShare: { throw StubAcceptError() },
+            refreshAccountAfterAccept: { XCTFail("refresh must not run after cloud.accept throws") },
+            rebuildAndSync: { _ in XCTFail("rebuild must not run after cloud.accept throws") }
+        )
+
+        XCTAssertEqual(outcome, .failedPartnerShare)
+        XCTAssertEqual(controller.phase, .notShared)
+        XCTAssertEqual(controller.testSettingsSnapshot.role, .none)
+        XCTAssertEqual(controller.joining, .failed("iCloud unavailable"))
+        XCTAssertEqual(controller.lastError, "iCloud unavailable")
+    }
+
+    // MARK: - Circle invitation isolation (moments-circle-*)
+
+    func testCircleInvitationRefusedWithGentleMessageWhenFlagOffAndLeavesOwnerShareUntouched() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(container)
+        let context = ModelContext(container)
+        let existingTrip = Trip(id: "trip-paris", name: "Paris", startDate: t0, endDate: t0, updatedAt: t0)
+        context.insert(existingTrip)
+        try context.save()
+
+        let storeFolder = folder.appending(path: "circle-refused-owner", directoryHint: .isDirectory)
+        let settingsStore = try SyncStateStore(folder: storeFolder)
+        let originalSettings = SyncStateStore.Settings(
+            scope: .selectedTrips(["trip-paris"]),
+            partnerAccountID: "acct-partner",
+            zoneName: SyncStateStore.defaultZoneName,
+            role: .owner,
+            zoneOwnerName: "acct-me",
+            sharingSince: t0
+        )
+        try settingsStore.saveSettings(originalSettings)
+
+        let controller = SharingController(phonePushOnly: false)
+        controller.testConfigureAccountSwitchState(
+            container: container,
+            accountID: "acct-me",
+            settingsStore: settingsStore,
+            settings: originalSettings
+        )
+        XCTAssertEqual(controller.phase, .shared(isOwner: true))
+
+        var cloudAcceptCalls = 0
+        var refreshCalls = 0
+        var rebuildCalls = 0
+
+        let circleInvite = SharingController.IncomingInvitation(
+            zoneName: "moments-circle-weekend-friends",
+            zoneOwnerName: "acct-friend",
+            ownerAccountID: "acct-friend",
+            sharingSince: t0.addingTimeInterval(3600)
+        )
+
+        // Uses default dailyCirclesEnabled (DailyCirclesFlag.isEnabled == false).
+        let outcome = await controller.routeAndAccept(
+            circleInvite,
+            acceptCloudShare: { cloudAcceptCalls += 1 },
+            refreshAccountAfterAccept: { refreshCalls += 1 },
+            rebuildAndSync: { _ in rebuildCalls += 1 }
+        )
+
+        XCTAssertEqual(outcome, .refusedCircleFlagOff(circleID: "weekend-friends"))
+        XCTAssertEqual(cloudAcceptCalls, 0, "must refuse before calling CKContainer.accept")
+        XCTAssertEqual(refreshCalls, 0)
+        XCTAssertEqual(rebuildCalls, 0)
+
+        // Gentle user-visible refusal recorded.
+        guard case .failed(let message) = controller.joining else {
+            return XCTFail("expected joining to hold a gentle refusal message, got \(String(describing: controller.joining))")
+        }
+        let nonEmptyMessage = try XCTUnwrap(message)
+        XCTAssertFalse(nonEmptyMessage.isEmpty)
+        XCTAssertEqual(controller.lastError, nonEmptyMessage)
+        XCTAssertEqual(controller.lastErrorCode, "Sharing/circleUnavailable")
+
+        // Existing owner couple share is completely untouched in memory, on disk, and in SwiftData.
+        XCTAssertEqual(controller.phase, .shared(isOwner: true))
+        XCTAssertEqual(controller.testSettingsSnapshot, originalSettings)
+        XCTAssertEqual(settingsStore.loadSettings(), originalSettings)
+        let tripsAfter = try ModelContext(container).fetch(FetchDescriptor<Trip>())
+        XCTAssertEqual(tripsAfter.map(\.id), ["trip-paris"])
+    }
+
+    func testCircleInvitationRefusedWhenFlagOffLeavesParticipantShareAndReceivedMediaUntouched() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(container)
+        let context = ModelContext(container)
+        let partnerTrip = Trip(id: "trip-partner", name: "Lisbon", startDate: t0, endDate: t0, updatedAt: t0)
+        let partnerItem = MediaItem(
+            id: "media-partner-1",
+            captureDate: t0,
+            kind: .photo,
+            width: 800,
+            height: 600,
+            source: .file,
+            tripID: partnerTrip.id,
+            trip: partnerTrip,
+            updatedAt: t0
+        )
+        partnerItem.sourceRaw = SyncModelCoding.sharedSourceRaw
+        partnerItem.ownerAccountID = "acct-partner-owner"
+        context.insert(partnerTrip)
+        context.insert(partnerItem)
+        try context.save()
+
+        let storeFolder = folder.appending(path: "circle-refused-participant", directoryHint: .isDirectory)
+        let settingsStore = try SyncStateStore(folder: storeFolder)
+        let originalSettings = SyncStateStore.Settings(
+            scope: .selectedTrips([]),
+            partnerAccountID: "acct-partner-owner",
+            zoneName: SyncStateStore.defaultZoneName,
+            role: .participant,
+            zoneOwnerName: "owner-zone-love",
+            sharingSince: t0
+        )
+        try settingsStore.saveSettings(originalSettings)
+
+        let controller = SharingController(phonePushOnly: false)
+        controller.testConfigureAccountSwitchState(
+            container: container,
+            accountID: "acct-me",
+            settingsStore: settingsStore,
+            settings: originalSettings
+        )
+        XCTAssertEqual(controller.phase, .shared(isOwner: false))
+
+        var cloudAcceptCalls = 0
+        let circleInvite = SharingController.IncomingInvitation(
+            zoneName: "moments-circle-coffee-club",
+            zoneOwnerName: "acct-friend",
+            ownerAccountID: "acct-friend",
+            sharingSince: t0.addingTimeInterval(600)
+        )
+
+        let outcome = await controller.routeAndAccept(
+            circleInvite,
+            dailyCirclesEnabled: false,
+            acceptCloudShare: { cloudAcceptCalls += 1 },
+            refreshAccountAfterAccept: { XCTFail("must not run account check for refused circle invite") },
+            rebuildAndSync: { _ in XCTFail("must not rebuild engines for refused circle invite") }
+        )
+
+        XCTAssertEqual(outcome, .refusedCircleFlagOff(circleID: "coffee-club"))
+        XCTAssertEqual(cloudAcceptCalls, 0)
+        XCTAssertEqual(controller.phase, .shared(isOwner: false))
+        XCTAssertEqual(controller.testSettingsSnapshot, originalSettings)
+        XCTAssertEqual(settingsStore.loadSettings(), originalSettings)
+
+        // Received partner records must never be cleared by a circle invitation.
+        let verify = ModelContext(container)
+        XCTAssertEqual(try verify.fetch(FetchDescriptor<Trip>()).map(\.id), ["trip-partner"])
+        XCTAssertEqual(try verify.fetch(FetchDescriptor<MediaItem>()).map(\.id), ["media-partner-1"])
+    }
+
+    func testCircleInvitationRoutesToNoOpHookWhenFlagOnWithoutTouchingPartnerShare() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(container)
+        let storeFolder = folder.appending(path: "circle-hook-flag-on", directoryHint: .isDirectory)
+        let settingsStore = try SyncStateStore(folder: storeFolder)
+        let originalSettings = SyncStateStore.Settings(
+            scope: .selectedTrips(["trip-shared"]),
+            partnerAccountID: "acct-partner",
+            zoneName: SyncStateStore.defaultZoneName,
+            role: .owner,
+            zoneOwnerName: "acct-me",
+            sharingSince: t0
+        )
+        try settingsStore.saveSettings(originalSettings)
+
+        let controller = SharingController(phonePushOnly: false)
+        controller.testConfigureAccountSwitchState(
+            container: container,
+            accountID: "acct-me",
+            settingsStore: settingsStore,
+            settings: originalSettings
+        )
+
+        var cloudAcceptCalls = 0
+        let circleInvite = SharingController.IncomingInvitation(
+            zoneName: "moments-circle-friends-42",
+            zoneOwnerName: "acct-friend",
+            ownerAccountID: "acct-friend",
+            sharingSince: t0.addingTimeInterval(1200)
+        )
+
+        let outcome = await controller.routeAndAccept(
+            circleInvite,
+            dailyCirclesEnabled: true,
+            acceptCloudShare: { cloudAcceptCalls += 1 },
+            refreshAccountAfterAccept: { XCTFail("couple share refresh must not run for circle invite") },
+            rebuildAndSync: { _ in XCTFail("couple share rebuild must not run for circle invite") }
+        )
+
+        XCTAssertEqual(
+            outcome,
+            .routedToCircleHook(circleID: "friends-42", zoneName: "moments-circle-friends-42")
+        )
+        XCTAssertEqual(cloudAcceptCalls, 0, "step-1 circle hook is a no-op and must not call partner accept")
+        XCTAssertEqual(controller.phase, .shared(isOwner: true))
+        XCTAssertEqual(controller.testSettingsSnapshot, originalSettings)
+        XCTAssertEqual(settingsStore.loadSettings(), originalSettings)
+        XCTAssertNil(controller.joining, "no-op circle hook must not leave joining stuck in progress or failed")
+        XCTAssertNil(controller.lastError)
+    }
+
+    // MARK: - Forged prefixes and nested reserved zone names
+
+    func testForgedPrefixesAndNestedReservedZoneNamesAreAlwaysRefusedRegardlessOfFlag() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(container)
+        let storeFolder = folder.appending(path: "forged-zones", directoryHint: .isDirectory)
+        let settingsStore = try SyncStateStore(folder: storeFolder)
+        let originalSettings = SyncStateStore.Settings(
+            scope: .selectedTrips(["trip-keep"]),
+            partnerAccountID: "acct-partner",
+            zoneName: SyncStateStore.defaultZoneName,
+            role: .owner,
+            zoneOwnerName: "acct-me",
+            sharingSince: t0
+        )
+        try settingsStore.saveSettings(originalSettings)
+
+        let rejectedZones: [String] = [
+            // Own and system zones
+            SyncStateStore.ownZoneName,
+            SyncStateStore.ownPreviewsZoneName,
+            "_defaultZone",
+            "",
+            "other-app-zone",
+            // Forged couple-share prefixes / whitespace / casing
+            "moments-shared-evil",
+            "moments-shared ",
+            " moments-shared",
+            "MOMENTS-SHARED",
+            "Moments-Shared",
+            // Malformed or forged circle prefixes
+            "moments-circle",
+            "moments-circle-",
+            "moments-circle-   ",
+            "moments-circle-bad id",
+            "moments-circle-bad\nid",
+            "moments-circle- leading",
+            "moments-circle-trailing ",
+            "Moments-Circle-friends",
+            // Nested reserved zone names inside circle prefix
+            "moments-circle-moments-shared",
+            "moments-circle-moments-own",
+            "moments-circle-moments-own-previews",
+            "moments-circle-moments-circle-nested"
+        ]
+
+        for flagEnabled in [false, true] {
+            for zoneName in rejectedZones {
+                let controller = SharingController(phonePushOnly: false)
+                controller.testConfigureAccountSwitchState(
+                    container: container,
+                    accountID: "acct-me",
+                    settingsStore: settingsStore,
+                    settings: originalSettings
+                )
+
+                var cloudAcceptCalls = 0
+                let invitation = SharingController.IncomingInvitation(
+                    zoneName: zoneName,
+                    zoneOwnerName: "acct-attacker",
+                    ownerAccountID: "acct-attacker",
+                    sharingSince: t0.addingTimeInterval(900)
+                )
+
+                let outcome = await controller.routeAndAccept(
+                    invitation,
+                    dailyCirclesEnabled: flagEnabled,
+                    acceptCloudShare: { cloudAcceptCalls += 1 },
+                    refreshAccountAfterAccept: { XCTFail("must not run account check for rejected zone \(zoneName)") },
+                    rebuildAndSync: { _ in XCTFail("must not rebuild engines for rejected zone \(zoneName)") }
+                )
+
+                XCTAssertEqual(
+                    outcome,
+                    .refusedUnknownZone(zoneName: zoneName),
+                    "zone \(zoneName.debugDescription) must be refused when flag=\(flagEnabled)"
+                )
+                XCTAssertEqual(cloudAcceptCalls, 0, "zone \(zoneName.debugDescription) must never call cloud.accept")
+                XCTAssertEqual(controller.phase, .shared(isOwner: true))
+                XCTAssertEqual(controller.testSettingsSnapshot, originalSettings)
+                XCTAssertEqual(settingsStore.loadSettings(), originalSettings)
+                XCTAssertEqual(controller.lastErrorCode, "Sharing/unknownInvitationZone")
+                if case .failed(let message) = controller.joining {
+                    XCTAssertFalse((message ?? "").isEmpty)
+                } else {
+                    XCTFail("expected .failed joining for rejected zone \(zoneName.debugDescription)")
+                }
+            }
+        }
+    }
+}

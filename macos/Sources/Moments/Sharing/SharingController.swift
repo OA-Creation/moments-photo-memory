@@ -1486,24 +1486,140 @@ final class SharingController {
         return gone.contains(code)
     }
 
-    /// The partner opened the invitation link. Accepts it and starts syncing
-    /// the shared zone.
+    /// Extracted fields from an incoming CloudKit share invitation so
+    /// `accept(_:)` and unit tests exercise the exact same zone-prefix routing
+    /// and couple-share isolation logic without needing a live `CKShare.Metadata`.
+    struct IncomingInvitation: Sendable {
+        let zoneName: String
+        let zoneOwnerName: String
+        let ownerAccountID: String?
+        let sharingSince: Date?
+
+        init(
+            zoneName: String,
+            zoneOwnerName: String,
+            ownerAccountID: String? = nil,
+            sharingSince: Date? = nil
+        ) {
+            self.zoneName = zoneName
+            self.zoneOwnerName = zoneOwnerName
+            self.ownerAccountID = ownerAccountID
+            self.sharingSince = sharingSince
+        }
+
+        init(_ metadata: CKShare.Metadata) {
+            self.zoneName = metadata.share.recordID.zoneID.zoneName
+            self.zoneOwnerName = metadata.share.recordID.zoneID.ownerName
+            self.ownerAccountID = metadata.ownerIdentity.userRecordID?.recordName
+            self.sharingSince = metadata.share.creationDate
+        }
+    }
+
+    /// Outcome of routing an incoming share invitation strictly by its CloudKit
+    /// zone name prefix (``CircleZoneDiscovery/routeInvitation(zoneName:)``).
+    enum AcceptRouteOutcome: Equatable, Sendable {
+        /// `moments-shared`: ran the two-person couple share acceptance path.
+        case acceptedPartnerShare
+        /// `moments-shared`: couple share acceptance failed (see `joining` / `lastError`).
+        case failedPartnerShare
+        /// `moments-circle-*` while ``DailyCirclesFlag/isEnabled`` is off:
+        /// refused before touching CloudKit or existing couple share state.
+        case refusedCircleFlagOff(circleID: String)
+        /// `moments-circle-*` while ``DailyCirclesFlag/isEnabled`` is on:
+        /// handed to the circle invitation hook without touching couple share state.
+        case routedToCircleHook(circleID: String, zoneName: String)
+        /// Any unrecognized, malformed, forged, or reserved zone name:
+        /// refused before touching CloudKit or existing couple share state.
+        case refusedUnknownZone(zoneName: String)
+    }
+
+    /// The partner opened an invitation link. Routes strictly by CloudKit zone
+    /// name prefix so only `moments-shared` enters the couple-share path, while
+    /// `moments-circle-*` and any other prefix can never overwrite an existing
+    /// couple share.
     func accept(_ metadata: CKShare.Metadata) async {
         guard let cloud else { return }
+        _ = await routeAndAccept(
+            IncomingInvitation(metadata),
+            metadata: metadata,
+            dailyCirclesEnabled: DailyCirclesFlag.isEnabled,
+            acceptCloudShare: {
+                _ = try await cloud.accept(metadata)
+            },
+            refreshAccountAfterAccept: {
+                _ = await self.performAccountCheck(depth: .fetchUserID, readZoneIfKept: false, allowWhilePaused: true)
+            },
+            rebuildAndSync: { folder in
+                try await self.rebuildEngines(folder: folder)
+                self.scheduleSync(after: 0)
+            }
+        )
+    }
+
+    @discardableResult
+    func routeAndAccept(
+        _ invitation: IncomingInvitation,
+        metadata: CKShare.Metadata? = nil,
+        dailyCirclesEnabled: Bool = DailyCirclesFlag.isEnabled,
+        acceptCloudShare: @MainActor () async throws -> Void,
+        refreshAccountAfterAccept: @MainActor () async -> Void,
+        rebuildAndSync: @MainActor (URL) async throws -> Void
+    ) async -> AcceptRouteOutcome {
+        switch CircleZoneDiscovery.routeInvitation(zoneName: invitation.zoneName) {
+        case .partnerShared:
+            return await acceptPartnerShare(
+                invitation,
+                metadata: metadata,
+                acceptCloudShare: acceptCloudShare,
+                refreshAccountAfterAccept: refreshAccountAfterAccept,
+                rebuildAndSync: rebuildAndSync
+            )
+
+        case .circle(let circleID, let zoneName):
+            guard dailyCirclesEnabled else {
+                refuseInvitation(
+                    message: String(localized: "This circle invitation isn't available in this version of Moments yet."),
+                    logEvent: "accept-circle-refused-flag-off",
+                    diagnosticCode: "Sharing/circleUnavailable"
+                )
+                return .refusedCircleFlagOff(circleID: circleID)
+            }
+            await handleCircleInvitationHook(circleID: circleID, zoneName: zoneName, metadata: metadata)
+            return .routedToCircleHook(circleID: circleID, zoneName: zoneName)
+
+        case .unknown(let zoneName):
+            refuseInvitation(
+                message: String(localized: "This invitation link can't be opened by Moments."),
+                logEvent: "accept-unknown-zone-refused",
+                diagnosticCode: "Sharing/unknownInvitationZone"
+            )
+            return .refusedUnknownZone(zoneName: zoneName)
+        }
+    }
+
+    private func acceptPartnerShare(
+        _ invitation: IncomingInvitation,
+        metadata: CKShare.Metadata?,
+        acceptCloudShare: @MainActor () async throws -> Void,
+        refreshAccountAfterAccept: @MainActor () async -> Void,
+        rebuildAndSync: @MainActor (URL) async throws -> Void
+    ) async -> AcceptRouteOutcome {
         accountCheckQueue.pause()
         defer { resumeAccountChecks() }
         await runningAccountCheck?.value
-        lastInvitation = metadata
+        if let metadata {
+            lastInvitation = metadata
+        }
         joining = .inProgress
         do {
-            _ = try await cloud.accept(metadata)
-            _ = await performAccountCheck(depth: .fetchUserID, readZoneIfKept: false, allowWhilePaused: true)
+            try await acceptCloudShare()
+            await refreshAccountAfterAccept()
             guard let store = settingsStore, let accounts else {
                 joining = .failed(lastError)
-                return
+                return .failedPartnerShare
             }
-            let newZoneOwner = metadata.share.recordID.zoneID.ownerName
-            let newSharingSince = metadata.share.creationDate
+            let newZoneOwner = invitation.zoneOwnerName
+            let newSharingSince = invitation.sharingSince
             await resetStaleParticipantStateIfNeeded(
                 store: store,
                 newZoneOwnerName: newZoneOwner,
@@ -1511,18 +1627,47 @@ final class SharingController {
             )
             settings.role = .participant
             settings.zoneOwnerName = newZoneOwner
-            settings.partnerAccountID = metadata.ownerIdentity.userRecordID?.recordName
+            settings.partnerAccountID = invitation.ownerAccountID
             settings.sharingSince = newSharingSince
             try store.saveSettings(settings)
             self.accounts = SyncAccountMap(currentAccountID: accounts.currentAccountID, partnerAccountID: settings.partnerAccountID)
             phase = .shared(isOwner: false)
-            try await rebuildEngines(folder: store.folder)
-            scheduleSync(after: 0)
+            try await rebuildAndSync(store.folder)
             joining = nil
+            return .acceptedPartnerShare
         } catch {
             noteFailure(error)
             joining = .failed(error.localizedDescription)
+            return .failedPartnerShare
         }
+    }
+
+    /// Entry point for accepting a daily-circle invitation (`moments-circle-*`)
+    /// when ``DailyCirclesFlag/isEnabled`` is on. Subsequent S2 steps replace
+    /// this no-op hook with real circle acceptance without ever touching the
+    /// couple `moments-shared` settings or phase.
+    private func handleCircleInvitationHook(circleID: String, zoneName: String, metadata: CKShare.Metadata?) async {
+        _ = (circleID, zoneName, metadata)
+        MomentsLog.notice(.sharing, "accept-circle-hook-noop")
+    }
+
+    /// Records a gentle user-visible refusal for an unsupported or unrecognized
+    /// invitation without touching CloudKit, `lastInvitation`, or any couple
+    /// share settings or phase.
+    private func refuseInvitation(
+        message: String,
+        logEvent: StaticString,
+        diagnosticCode: String
+    ) {
+        exitProblem = nil
+        lastError = message
+        lastErrorCode = diagnosticCode
+        lastErrorFromAccountCheck = false
+        #if DEBUG
+        labLastFailure = nil
+        #endif
+        joining = .failed(message)
+        MomentsLog.notice(.sharing, logEvent)
     }
 
     /// Opens the same invitation again after joining failed.

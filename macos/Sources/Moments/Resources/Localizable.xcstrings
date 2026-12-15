@@ -26208,6 +26208,28 @@
         }
       }
     },
+    "This circle invitation isn't available in this version of Moments yet." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Einladungen für kleine Kreise werden in dieser Version von Moments noch nicht unterstützt."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This circle invitation isn't available in this version of Moments yet."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这个版本的 Moments 暂时还不支持加入小群邀请。"
+          }
+        }
+      }
+    },
     "This copy of Moments is not signed for iCloud. Install the signed version to share with your partner." : {
       "localizations" : {
         "de" : {
@@ -26314,6 +26336,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "这个文件夹不是 Moments 的备份。"
+          }
+        }
+      }
+    },
+    "This invitation link can't be opened by Moments." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieser Einladungslink kann von Moments nicht geöffnet werden."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This invitation link can't be opened by Moments."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moments 无法打开这个邀请链接。"
           }
         }
       }
