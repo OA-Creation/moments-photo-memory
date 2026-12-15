@@ -36,7 +36,10 @@ public enum OrganizeRetry {
     /// minute, five, thirty, then two hours (or starting at five minutes
     /// for a rolling plan period quota).
     public static func pause(after failure: AIFailure, tries: Int) -> Double {
-        if let asked = failure.retryAfter { return min(max(asked, 1), 3600) }
+        if let asked = failure.retryAfter {
+            let floor: Double = failure.kind == .periodQuotaExhausted ? periodQuotaCooldown : 1
+            return min(max(asked, floor), 3600)
+        }
         let steps: [Double]
         if failure.kind == .periodQuotaExhausted {
             steps = [periodQuotaCooldown, 900, 1800, 7200]

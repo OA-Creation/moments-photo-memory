@@ -463,16 +463,26 @@ struct ServiceErrorWords: Equatable {
         let codeTokens = Set(code.split { !($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" || $0 == ".") }.map(String.init))
         let message = (message ?? "").lowercased()
         func says(_ words: [String], _ text: String) -> Bool { words.contains { text.contains($0) } }
+        let text = code + " " + message
+        let looksLikeAuthFailure = says([
+            "invalid_api_key", "invalidapikey", "api key", "api_key", "apikey", "invalid key",
+            "authentication", "unauthorized", "token", "无效的令牌", "令牌已过期", "令牌无效", "认证", "鉴权",
+        ], text)
         var signs = Signs()
-        let isSpendCapCode = says(["spend_limit", "billing_hard_limit"], code)
-        if !codeTokens.isDisjoint(with: Self.periodQuotaExactCodes) || says(Self.periodQuotaCodes, code) {
+        let isSpendCapCode = says(["spend_limit", "billing_hard_limit", "freetieronly", "free_tier_only"], code)
+        if codeTokens.contains("1002") && looksLikeAuthFailure {
+            // Zhipu code 1002 is auth/token failure; MiniMax 1002 without auth wording is rate limit.
+            signs.key = true
+        } else if isSpendCapCode {
+            signs.reason = .quota
+        } else if !codeTokens.isDisjoint(with: Self.periodQuotaExactCodes) || says(Self.periodQuotaCodes, code) {
             signs.reason = .periodQuota
         } else if !codeTokens.isDisjoint(with: Self.balanceExactCodes) {
             signs.reason = .balance
         } else if !codeTokens.isDisjoint(with: Self.paceExactCodes) {
             signs.reason = .pace
         } else if says(Self.quotaCodes, code) {
-            signs.reason = (!isSpendCapCode && says(Self.periodQuotaPhrases, message)) ? .periodQuota : .quota
+            signs.reason = says(Self.periodQuotaPhrases, message) ? .periodQuota : .quota
         } else if says(Self.balanceCodes, code) {
             signs.reason = .balance
         } else if says(Self.paceCodes, code) || type?.lowercased() == "requests" || type?.lowercased() == "tokens" {
@@ -486,8 +496,8 @@ struct ServiceErrorWords: Equatable {
         } else if says(Self.balancePhrases, message) {
             signs.reason = .balance
         }
-        let text = code + " " + message
-        signs.key = !codeTokens.isDisjoint(with: Self.keyExactCodes)
+        signs.key = signs.key
+            || !codeTokens.isDisjoint(with: Self.keyExactCodes)
             || says(["invalid_api_key", "invalidapikey", "api key", "api_key", "apikey", "invalid key", "authentication", "unauthorized", "无效的令牌", "令牌已过期"], text)
         // A gateway's "该令牌无权使用模型" too.
         signs.permission = says(["permission", "not have access", "access to this model", "not allowed to use", "missing scopes", "无权", "权限"], text)
@@ -506,7 +516,7 @@ struct ServiceErrorWords: Equatable {
         "1304", "2056", "2057", "2058", "2059", "2060", "2061", "2062", "17",
     ]
     /// Exact numeric vendor codes for short rate / concurrency limits:
-    /// Zhipu 1302/1303/1305, MiniMax 1002/2045, Baidu Qianfan 18/19/336501/336502.
+    /// Zhipu 1302/1303/1305, MiniMax 1002 (non-auth) / 2045, Baidu Qianfan 18/19/336501/336502.
     static let paceExactCodes: Set<String> = [
         "1302", "1303", "1305", "1002", "2045", "18", "19", "336501", "336502",
     ]
@@ -514,17 +524,20 @@ struct ServiceErrorWords: Equatable {
     /// Zhipu 1113, MiniMax 1008.
     static let balanceExactCodes: Set<String> = ["1113", "1008"]
     /// Exact numeric vendor codes for invalid or expired API keys:
-    /// Zhipu 1000–1004, MiniMax 1004/2049, Baidu Qianfan 110/111.
+    /// Zhipu 1000/1001/1003/1004 (1002 handled with auth wording above),
+    /// MiniMax 1004/2049, Baidu Qianfan 110/111.
     static let keyExactCodes: Set<String> = ["1000", "1001", "1003", "1004", "2049", "110", "111"]
     static let periodQuotaCodes = [
         "period_quota", "window_quota", "rolling_quota", "daily_quota", "weekly_quota",
-        "monthly_quota", "plan_quota", "allocationquota",
+        "monthly_quota", "plan_quota", "throttling.allocationquota",
     ]
     /// Codes for a used-up allowance: OpenAI's, Anthropic's spend cap
-    /// (`enforced_spend_limit_reached`), new-api and one-api gateways'.
+    /// (`enforced_spend_limit_reached`), Bailian `AllocationQuota.FreeTierOnly`,
+    /// new-api and one-api gateways'.
     static let quotaCodes = [
         "insufficient_quota", "insufficient_user_quota", "pre_consume_token_quota_failed", "quota_exceeded",
         "exceeded_current_quota_error", "billing_hard_limit", "spend_limit", "usage_limit",
+        "freetieronly", "free_tier_only",
     ]
     static let balanceCodes = [
         "insufficient_balance", "credit_balance", "insufficient_funds", "billing_not_active",
@@ -569,6 +582,7 @@ struct ServiceErrorWords: Equatable {
         }
         let keyShapes: [(pattern: String, replacement: String)] = [
             (#"\bsk-[A-Za-z0-9_*\-]{3,}"#, "sk-•••"),
+            (#"\bAIza[A-Za-z0-9_\-]{10,}"#, "AIza•••"),
             (#"\b(?:tp-|bce-v3/)[A-Za-z0-9_*/\-]{6,}"#, "•••"),
             (#"[A-Za-z0-9_\-]*\*{4,}[A-Za-z0-9_\-]*"#, "•••"),
         ]

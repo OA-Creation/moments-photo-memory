@@ -181,4 +181,60 @@ final class AIProviderCatalogTests: XCTestCase {
         XCTAssertNil(AIProviderCatalog.detectPreset(fromAPIKey: "random-token-value"))
         XCTAssertNil(AIProviderCatalog.detectPreset(fromAPIKey: "   "))
     }
+
+    func testPastePlanRequiresConfirmationForUnselectedSharedPrefixAndPreservesCustomURL() {
+        // Shared prefixes without a preselected matching provider MUST require confirmation
+        // (never auto-bind or send to a default third-party domain).
+        for rawKey in ["sk-sp-test123", "sk-cp-test123", "tp-test123", "bce-v3/ALTAK-test"] {
+            let action = AIProviderCatalog.planPastedKey(rawKey, currentBaseURL: "", currentPresetID: nil)
+            guard case .confirmSharedPrefix(let match) = action else {
+                return XCTFail("Expected confirmation for unselected shared prefix \(rawKey), got \(String(describing: action))")
+            }
+            XCTAssertTrue(match.requiresConfirmation)
+            XCTAssertFalse(match.matchedCurrentSelection)
+        }
+
+        // Switching from a non-matching preset (e.g. OpenAI) when pasting `sk-sp-` also requires confirmation.
+        let fromOpenAI = AIProviderCatalog.planPastedKey(
+            "sk-sp-test123",
+            currentBaseURL: "https://api.openai.com/v1",
+            currentPresetID: "openai-api"
+        )
+        guard case .confirmSharedPrefix(let spMatch) = fromOpenAI else {
+            return XCTFail("Expected confirmation when pasting sk-sp- under OpenAI preset")
+        }
+        XCTAssertTrue(spMatch.requiresConfirmation)
+
+        // When the person ALREADY selected a matching candidate, apply it without extra prompt.
+        let preselectedTencent = AIProviderCatalog.planPastedKey(
+            "sk-sp-test123",
+            currentBaseURL: "https://api.lkeap.cloud.tencent.com/coding/v3",
+            currentPresetID: "tencent-coding"
+        )
+        XCTAssertEqual(preselectedTencent, .applyPreset(AIProviderCatalog.preset(id: "tencent-coding")!))
+
+        let preselectedMiniMaxIntl = AIProviderCatalog.planPastedKey(
+            "sk-cp-test123",
+            currentBaseURL: "https://api.minimax.io/v1",
+            currentPresetID: "minimax-intl"
+        )
+        XCTAssertEqual(preselectedMiniMaxIntl, .applyPreset(AIProviderCatalog.preset(id: "minimax-intl")!))
+
+        // Unambiguous prefix with empty address applies directly.
+        let anthropic = AIProviderCatalog.planPastedKey("sk-ant-test123", currentBaseURL: "", currentPresetID: nil)
+        XCTAssertEqual(anthropic, .applyPreset(AIProviderCatalog.preset(id: "anthropic-api")!))
+
+        // Manually typed custom gateway URL is NEVER overwritten on paste.
+        for key in ["sk-proj-test123", "sk-ant-test123", "sk-sp-test123", "AIzaSyTest12345"] {
+            XCTAssertEqual(
+                AIProviderCatalog.planPastedKey(
+                    key,
+                    currentBaseURL: "https://my-gateway.example.com/v1",
+                    currentPresetID: nil
+                ),
+                .keepCurrentAddress,
+                "Custom gateway URL must not be overwritten when pasting \(key)"
+            )
+        }
+    }
 }

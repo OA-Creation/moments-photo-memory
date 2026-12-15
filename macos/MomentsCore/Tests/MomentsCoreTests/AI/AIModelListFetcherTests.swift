@@ -56,8 +56,51 @@ final class AIModelListFetcherTests: XCTestCase {
             AIModelListFetcher.modelsURL(from: "https://coding.dashscope.aliyuncs.com/v1/models")?.absoluteString,
             "https://coding.dashscope.aliyuncs.com/v1/models"
         )
+        // Loopback http:// is allowed; query/fragment are stripped cleanly.
+        XCTAssertEqual(
+            AIModelListFetcher.modelsURL(from: "http://127.0.0.1:8080/v1")?.absoluteString,
+            "http://127.0.0.1:8080/v1/models"
+        )
+        XCTAssertEqual(
+            AIModelListFetcher.modelsURL(from: "http://localhost:11434/v1")?.absoluteString,
+            "http://localhost:11434/v1/models"
+        )
+        XCTAssertEqual(
+            AIModelListFetcher.modelsURL(from: "https://example.com/v1?foo=bar#frag")?.absoluteString,
+            "https://example.com/v1/models"
+        )
+        // Invalid schemes, missing host, and `/models` suffix bypasses are rejected.
         XCTAssertNil(AIModelListFetcher.modelsURL(from: ""))
         XCTAssertNil(AIModelListFetcher.modelsURL(from: "not-a-url"))
+        XCTAssertNil(AIModelListFetcher.modelsURL(from: "file:///etc/models"))
+        XCTAssertNil(AIModelListFetcher.modelsURL(from: "ftp://evil.com/models"))
+        XCTAssertNil(AIModelListFetcher.modelsURL(from: "/v1/models"))
+        // Non-loopback http:// is rejected at the package boundary.
+        XCTAssertNil(AIModelListFetcher.modelsURL(from: "http://example.com/v1"))
+        XCTAssertNil(AIModelListFetcher.modelsURL(from: "http://api.anthropic.com/v1"))
+    }
+
+    func testRequestRejectsNonLocalHTTPAndNonHTTPSchemes() {
+        let remoteHTTP = AIModelListFetcher.request(baseURL: "http://example.com/v1", apiKey: "fake-key")
+        if case .failure(let failure) = remoteHTTP {
+            XCTAssertEqual(failure.kind, .insecureAddress)
+        } else {
+            XCTFail("Expected .insecureAddress for non-local http://")
+        }
+
+        let anthropicHTTP = AIModelListFetcher.request(baseURL: "http://api.anthropic.com/v1", apiKey: "sk-ant-test")
+        if case .failure(let failure) = anthropicHTTP {
+            XCTAssertEqual(failure.kind, .insecureAddress)
+        } else {
+            XCTFail("Expected .insecureAddress for http:// Anthropic")
+        }
+
+        let fileModels = AIModelListFetcher.request(baseURL: "file:///etc/models", apiKey: "fake-key")
+        if case .failure(let failure) = fileModels {
+            XCTAssertEqual(failure.kind, .notSetUp)
+        } else {
+            XCTFail("Expected .notSetUp for file:///etc/models")
+        }
     }
 
     func testRequestHeadersForOpenAICompatibleAndAnthropic() throws {
@@ -99,6 +142,11 @@ final class AIModelListFetcherTests: XCTestCase {
             { "id": "dall-e-3" },
             { "id": "omni-moderation-latest" },
             { "id": "bge-reranker-large" },
+            { "id": "gpt-3.5-turbo-instruct" },
+            { "id": "gpt-4o-realtime-preview" },
+            { "id": "gpt-4o-transcribe" },
+            { "id": "gpt-4o-audio-preview" },
+            { "id": "gpt-4o-search-preview" },
             { "id": "glm-4.6" }
           ]
         }
@@ -187,6 +235,45 @@ final class AIModelListFetcherTests: XCTestCase {
             XCTFail("Expected HTTP 401 to throw AIFailure")
         } catch let failure as AIFailure {
             XCTAssertEqual(failure.kind, .badKey)
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+    }
+
+    func testFetchRedactsAPIKeyInHTTP200ErrorAndBaseRespBodies() async {
+        let url = URL(string: "https://ark.cn-beijing.volces.com/api/v3/models")!
+        let ok = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        let customUUIDKey = "ark-uuid-secret-987654"
+        do {
+            _ = try await AIModelListFetcher.fetch(
+                baseURL: "https://ark.cn-beijing.volces.com/api/v3",
+                apiKey: customUUIDKey
+            ) { _ in
+                (Data(#"{"error":{"code":"AuthenticationError","message":"Invalid key \#(customUUIDKey) rejected"}}"#.utf8), ok)
+            }
+            XCTFail("Expected HTTP 200 error body to throw AIFailure")
+        } catch let failure as AIFailure {
+            XCTAssertFalse(failure.detail.contains(customUUIDKey), "API key must be redacted from HTTP 200 error detail: \(failure.detail)")
+            XCTAssertTrue(failure.detail.contains("•••"))
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+
+        // MiniMax HTTP 200 base_resp error envelope with echoed key is also caught and redacted.
+        let miniMaxURL = URL(string: "https://api.minimaxi.com/v1/models")!
+        let miniMaxOK = HTTPURLResponse(url: miniMaxURL, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        let geminiKey = "AIzaSyTestSecretKey99"
+        do {
+            _ = try await AIModelListFetcher.fetch(
+                baseURL: "https://api.minimaxi.com/v1",
+                apiKey: geminiKey
+            ) { _ in
+                (Data(#"{"base_resp":{"status_code":2049,"status_msg":"invalid api key \#(geminiKey)"}}"#.utf8), miniMaxOK)
+            }
+            XCTFail("Expected MiniMax HTTP 200 base_resp error to throw AIFailure")
+        } catch let failure as AIFailure {
+            XCTAssertEqual(failure.kind, .badKey)
+            XCTAssertFalse(failure.detail.contains("TestSecretKey99"), "API key must be redacted from base_resp detail: \(failure.detail)")
         } catch {
             XCTFail("Unexpected error: \(error)")
         }

@@ -28,37 +28,60 @@ public enum AIModelListFetcher {
     public static let anthropicModelsURL = URL(string: "https://api.anthropic.com/v1/models")!
     public static let defaultTimeout: TimeInterval = 15
 
-    /// Derives the models-listing URL from a configured base address.
-    public static func modelsURL(from address: String) -> URL? {
-        var base = address.trimmingCharacters(in: .whitespacesAndNewlines)
-        while base.hasSuffix("/") { base.removeLast() }
-        guard !base.isEmpty else { return nil }
+    /// True for loopback hosts allowed to use plain `http://` (matching ATS / `AIService`).
+    public static func isLoopbackHost(_ host: String) -> Bool {
+        switch host.lowercased() {
+        case "localhost", "127.0.0.1", "::1", "[::1]":
+            return true
+        default:
+            return false
+        }
+    }
 
-        if AIService.isAnthropic(base) {
-            return anthropicModelsURL
+    /// Derives and validates the models-listing URL from a configured base address:
+    /// requires `https://` (or `http://` strictly to loopback), a non-empty host,
+    /// strips query/fragment components, and normalizes `/chat/completions` / `/messages`.
+    public static func modelsURL(from address: String) -> URL? {
+        try? validatedModelsURL(from: address).get()
+    }
+
+    private static func validatedModelsURL(from address: String) -> Result<URL, AIFailure> {
+        let trimmed = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              var components = URLComponents(string: trimmed),
+              let scheme = components.scheme?.lowercased(),
+              scheme == "https" || scheme == "http",
+              let host = components.host?.lowercased(), !host.isEmpty else {
+            return .failure(AIFailure(.notSetUp, detail: "no address"))
         }
 
-        for suffix in ["/chat/completions", "/messages"] where base.lowercased().hasSuffix(suffix) {
-            base = String(base.dropLast(suffix.count))
-            while base.hasSuffix("/") { base.removeLast() }
+        if scheme == "http", !isLoopbackHost(host) {
+            return .failure(AIFailure(.insecureAddress, detail: "http:// requires localhost"))
+        }
+
+        if AIService.isAnthropic(trimmed) {
+            return .success(anthropicModelsURL)
+        }
+
+        var path = components.path
+        while path.hasSuffix("/") { path.removeLast() }
+        for suffix in ["/chat/completions", "/messages"] where path.lowercased().hasSuffix(suffix) {
+            path = String(path.dropLast(suffix.count))
+            while path.hasSuffix("/") { path.removeLast() }
             break
         }
-
-        if base.lowercased().hasSuffix("/models") {
-            return URL(string: base)
+        if path.isEmpty {
+            path = "/v1/models"
+        } else if !path.lowercased().hasSuffix("/models") {
+            path += "/models"
         }
-
-        guard let parsed = URL(string: base),
-              let scheme = parsed.scheme?.lowercased(),
-              scheme == "https" || scheme == "http",
-              let host = parsed.host, !host.isEmpty else {
-            return nil
+        components.path = path
+        components.query = nil
+        components.fragment = nil
+        guard let url = components.url else {
+            return .failure(AIFailure(.notSetUp, detail: "no address"))
         }
-
-        if parsed.path.isEmpty || parsed.path == "/" {
-            return URL(string: base + "/v1/models")
-        }
-        return URL(string: base + "/models")
+        return .success(url)
     }
 
     /// Builds an authenticated `GET` request for the provider's model list.
@@ -71,8 +94,12 @@ public enum AIModelListFetcher {
         guard !trimmedKey.isEmpty else {
             return .failure(AIFailure(.notSetUp, detail: "no key"))
         }
-        guard let url = modelsURL(from: baseURL) else {
-            return .failure(AIFailure(.notSetUp, detail: "no address"))
+        let url: URL
+        switch validatedModelsURL(from: baseURL) {
+        case .success(let valid):
+            url = valid
+        case .failure(let failure):
+            return .failure(failure)
         }
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
@@ -113,7 +140,7 @@ public enum AIModelListFetcher {
             throw AIFailure.http(status: status, headers: headers, body: data, key: apiKey, now: now)
         }
         cacheReasoningMetadata(from: data, baseURL: baseURL)
-        return try parseModels(data: data, baseURL: baseURL, status: status)
+        return try parseModels(data: data, baseURL: baseURL, status: status, apiKey: apiKey)
     }
 
     /// Parses OpenAI / Anthropic / OpenRouter (`{ "data": [...] }`) and
@@ -121,10 +148,12 @@ public enum AIModelListFetcher {
     public static func parseModels(
         data: Data,
         baseURL: String = "",
-        status: Int? = nil
+        status: Int? = nil,
+        apiKey: String? = nil
     ) throws -> [AIModelOption] {
         guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
-            throw AIFailure.badAnswer("Model list is not a JSON object", answer: data, status: status)
+            let redacted = ServiceErrorWords.shortened(String(decoding: data.prefix(8_192), as: UTF8.self), key: apiKey)
+            throw AIFailure.badAnswer("Model list is not a JSON object", answer: redacted, status: status)
         }
 
         let rawItems: [[String: Any]]
@@ -133,9 +162,14 @@ public enum AIModelListFetcher {
         } else if let modelItems = root["models"] as? [[String: Any]] {
             rawItems = modelItems
         } else if root["error"] != nil {
-            throw AIFailure.http(status: status ?? 400, body: data)
+            throw errorIn200Body(data: data, status: status, apiKey: apiKey)
+        } else if let baseResp = root["base_resp"] as? [String: Any],
+                  let code = baseResp["status_code"],
+                  String(describing: code) != "0" {
+            throw errorIn200Body(data: data, status: status, apiKey: apiKey)
         } else {
-            throw AIFailure.badAnswer("Model list has no data array", answer: data, status: status)
+            let redacted = ServiceErrorWords.shortened(String(decoding: data.prefix(8_192), as: UTF8.self), key: apiKey)
+            throw AIFailure.badAnswer("Model list has no data array", answer: redacted, status: status)
         }
 
         var seen: Set<String> = []
@@ -170,6 +204,34 @@ public enum AIModelListFetcher {
             options.sort { $0.id.localizedCaseInsensitiveCompare($1.id) == .orderedAscending }
         }
         return options
+    }
+
+    /// Classifies an error envelope returned inside an HTTP 200 payload the same
+    /// way `AIService.unreadable` does, always redacting `apiKey`.
+    private static func errorIn200Body(data: Data, status: Int?, apiKey: String?) -> AIFailure {
+        let effectiveStatus = status ?? 200
+        let words = ServiceErrorWords.read(data)
+        var failure = AIFailure(
+            .badAnswer,
+            status: effectiveStatus,
+            detail: words.detail(status: effectiveStatus, key: apiKey)
+        )
+        let said = words.signs
+        switch said.reason {
+        case .periodQuota: failure.kind = .periodQuotaExhausted
+        case .quota: failure.kind = .quotaUsedUp
+        case .balance: failure.kind = .noBalance
+        case .pace: failure.kind = .rateLimited
+        case nil:
+            if said.key {
+                failure.kind = .badKey
+            } else if said.permission {
+                failure.kind = .forbidden
+            } else if said.modelMissing {
+                failure.kind = .modelNotFound
+            }
+        }
+        return failure
     }
 
     /// Opportunistically extracts Level-1 reasoning metadata from `/models` payloads
@@ -210,6 +272,12 @@ public enum AIModelListFetcher {
             "gpt-image-",
             "text-to-speech",
             "speech-to-text",
+            "-instruct",
+            "realtime",
+            "transcribe",
+            "audio-preview",
+            "-audio",
+            "search-preview",
         ]
         return excludedSubstrings.contains { lower.contains($0) }
     }

@@ -68,15 +68,42 @@ public struct AIKeyPrefixMatch: Equatable, Sendable {
     public var primary: AIProviderPreset
     /// Every preset that uses this prefix (`count > 1` for shared prefixes such as `sk-sp-`).
     public var candidates: [AIProviderPreset]
+    /// True when the person had already selected one of `candidates` before pasting.
+    public var matchedCurrentSelection: Bool
 
     /// True when multiple presets share the same prefix and the person may want to confirm.
     public var isAmbiguous: Bool { candidates.count > 1 }
 
-    public init(prefix: String, primary: AIProviderPreset, candidates: [AIProviderPreset]) {
+    /// True when multiple presets share this prefix and the person has NOT yet
+    /// chosen one of them: never write to Keychain or send the key until confirmed.
+    public var requiresConfirmation: Bool { isAmbiguous && !matchedCurrentSelection }
+
+    public init(
+        prefix: String,
+        primary: AIProviderPreset,
+        candidates: [AIProviderPreset],
+        matchedCurrentSelection: Bool = false
+    ) {
         self.prefix = prefix
         self.primary = primary
         self.candidates = candidates
+        self.matchedCurrentSelection = matchedCurrentSelection
     }
+}
+
+/// Safe decision for handling a key pasted via `PasteButton` (Item 25 privacy guard).
+public enum AIKeyPasteAction: Equatable, Sendable {
+    /// Apply `preset` (unambiguous prefix or already-selected matching preset),
+    /// bind & save the key to `preset.baseURL`, and fetch its model list.
+    case applyPreset(AIProviderPreset)
+    /// Ambiguous shared prefix (`sk-sp-`, `sk-cp-`, `tp-`, `bce-v3/`) without a
+    /// matching preselected provider: hold the key in memory only, do NOT write
+    /// to Keychain, do NOT change `baseURL`, and do NOT send any network request
+    /// until the person explicitly confirms a provider from `match.candidates`.
+    case confirmSharedPrefix(AIKeyPrefixMatch)
+    /// Keep the current address untouched (e.g. generic `sk-` key, unknown key,
+    /// or user already entered a custom non-preset gateway URL).
+    case keepCurrentAddress
 }
 
 /// Moments' own self-contained catalog of domestic (China) and international
@@ -566,14 +593,52 @@ public enum AIProviderCatalog {
             let candidates = rule.presetIDs.compactMap { byID[$0] }
             guard let first = candidates.first else { continue }
             let primary: AIProviderPreset
+            let matchedCurrent: Bool
             if let currentID = currentPresetID?.trimmingCharacters(in: .whitespacesAndNewlines),
                let matchingCurrent = candidates.first(where: { $0.id == currentID }) {
                 primary = matchingCurrent
+                matchedCurrent = true
             } else {
                 primary = first
+                matchedCurrent = false
             }
-            return AIKeyPrefixMatch(prefix: rule.prefix, primary: primary, candidates: candidates)
+            return AIKeyPrefixMatch(
+                prefix: rule.prefix,
+                primary: primary,
+                candidates: candidates,
+                matchedCurrentSelection: matchedCurrent
+            )
         }
         return nil
+    }
+
+    /// Computes the safe action when a person pastes `rawKey`:
+    /// - Preserves any manually typed custom (non-preset) `currentBaseURL`.
+    /// - Requires explicit provider confirmation for shared-prefix keys when the
+    ///   person has not already selected one of the matching presets (never writes
+    ///   to Keychain or sends the key to a guessed third-party domain).
+    /// - Applies unambiguous prefixes (or an already-selected matching preset).
+    public static func planPastedKey(
+        _ rawKey: String,
+        currentBaseURL: String,
+        currentPresetID: String?
+    ) -> AIKeyPasteAction? {
+        let trimmedKey = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedKey.isEmpty else { return nil }
+
+        let trimmedBase = currentBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedCurrent = resolvePreset(presetID: currentPresetID, baseURL: trimmedBase)
+        if !trimmedBase.isEmpty, resolvedCurrent == nil {
+            // The person explicitly entered a custom gateway address: never overwrite it.
+            return .keepCurrentAddress
+        }
+
+        guard let match = detectPreset(fromAPIKey: trimmedKey, currentPresetID: resolvedCurrent?.id) else {
+            return .keepCurrentAddress
+        }
+        if match.requiresConfirmation {
+            return .confirmSharedPrefix(match)
+        }
+        return .applyPreset(match.primary)
     }
 }

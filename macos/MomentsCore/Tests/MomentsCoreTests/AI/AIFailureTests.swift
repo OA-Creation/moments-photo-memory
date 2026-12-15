@@ -354,17 +354,25 @@ final class AIFailureTests: XCTestCase {
         // Exact numeric code matching must not false-match substrings like "1700".
         XCTAssertEqual(kind(400, openAI("Invalid parameter", code: "1700")), .badRequest)
 
-        // Alibaba Bailian / Coding Plan rolling window phrases vs short 429 vs invalid key.
+        // Alibaba Bailian / Coding Plan rolling window phrases vs FreeTierOnly vs short 429 vs invalid key.
         XCTAssertEqual(kind(429, openAI("已达每 5 小时调用上限，请等额度重置后再试", code: "Throttling.AllocationQuota")), .periodQuotaExhausted)
+        XCTAssertEqual(kind(403, openAI("The free tier of the model has been exhausted.", code: "AllocationQuota.FreeTierOnly")), .quotaUsedUp)
         XCTAssertEqual(kind(429, openAI("Requests rate limit exceeded", code: "Throttling.RateQuota")), .rateLimited)
         XCTAssertEqual(kind(429, openAI("You have reached your weekly quota limit. Please wait for reset.")), .periodQuotaExhausted)
         XCTAssertEqual(kind(401, openAI("Invalid API-key provided.", code: "InvalidApiKey")), .badKey)
 
-        // Plan key prefixes (`tp-`, `bce-v3/`) are redacted from error details.
+        // Code 1002: Zhipu HTTP 400 auth failure -> .badKey; MiniMax rate limit -> .rateLimited.
+        XCTAssertEqual(kind(400, openAI("认证失败，无效的令牌", code: "1002")), .badKey)
+        XCTAssertEqual(kind(429, json(["base_resp": ["status_code": 1002, "status_msg": "rate limit exceeded"]])), .rateLimited)
+
+        // Plan & vendor key prefixes (`tp-`, `bce-v3/`, `AIza`) are redacted from error details.
         let tpRedacted = AIFailure.http(status: 401, body: openAI("Invalid key tp-abcdef123456"))
         XCTAssertFalse(tpRedacted.detail.contains("abcdef123456"))
         let bceRedacted = AIFailure.http(status: 401, body: openAI("Invalid key bce-v3/ALTAK-123456/secret"))
         XCTAssertFalse(bceRedacted.detail.contains("ALTAK-123456"))
+        let geminiRedacted = AIFailure.http(status: 400, body: openAI("API key not valid: AIzaSyTestKey123456"))
+        XCTAssertFalse(geminiRedacted.detail.contains("TestKey123456"))
+        XCTAssertTrue(geminiRedacted.detail.contains("AIza•••"))
     }
 
     func testLogsCarryOnlyTheCode() {

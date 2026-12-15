@@ -39,7 +39,10 @@ struct PhoneAIModelSheet: View {
     @State private var fetchedModels: [AIModelOption] = []
     @State private var modelFetchState: ModelFetchState = .idle
     @State private var manualModelEntry = false
-    @State private var sharedPrefixHint = false
+    /// Unconfirmed shared-prefix key pasted via `PasteButton` (`sk-sp-`, `sk-cp-`, `tp-`, `bce-v3/`):
+    /// held only in memory until the person confirms which provider it belongs to.
+    @State private var pendingSharedPrefixMatch: AIKeyPrefixMatch?
+    @State private var pendingSharedPrefixKey: String?
 
     private enum ConnectionStatus: Equatable {
         case idle
@@ -71,8 +74,14 @@ struct PhoneAIModelSheet: View {
         )
     }
 
+    private var awaitingSharedPrefixConfirmation: Bool {
+        pendingSharedPrefixMatch != nil
+    }
+
     private var canFetchModels: Bool {
-        Self.looksLikeAddress(baseURL) && !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !awaitingSharedPrefixConfirmation
+            && Self.looksLikeAddress(baseURL)
+            && !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     var body: some View {
@@ -119,13 +128,16 @@ struct PhoneAIModelSheet: View {
         }
         .task(id: "\(baseURL)|\(apiKey)") {
             guard engine == .cloud,
+                  !awaitingSharedPrefixConfirmation,
                   keyEdited,
                   canFetchModels,
                   model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   fetchedModels.isEmpty,
                   modelFetchState == .idle else { return }
             do { try await Task.sleep(for: .milliseconds(800)) } catch { return }
-            guard model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, canFetchModels else { return }
+            guard !awaitingSharedPrefixConfirmation,
+                  model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  canFetchModels else { return }
             storeKey()
             startModelFetch()
         }
@@ -156,6 +168,7 @@ struct PhoneAIModelSheet: View {
         }
         .onChange(of: engineRaw) {
             stopTest()
+            stopModelFetch()
             if engine == .onDevice, AppleOnDeviceOrganizer.unavailableReason() == nil {
                 AISettings.noteSetupWorks()
             }
@@ -274,9 +287,11 @@ struct PhoneAIModelSheet: View {
                         get: { apiKey },
                         set: { (typed: String) in
                             guard typed != apiKey else { return }
+                            stopModelFetch()
+                            pendingSharedPrefixMatch = nil
+                            pendingSharedPrefixKey = nil
                             apiKey = typed
                             keyEdited = true
-                            sharedPrefixHint = false
                             markEdited()
                         }
                     ))
@@ -303,6 +318,11 @@ struct PhoneAIModelSheet: View {
                     .tint(Paper.accent)
                     .accessibilityIdentifier("settings.ai-paste-key")
                 }
+            }
+
+            if let pendingMatch = pendingSharedPrefixMatch {
+                rowDivider
+                sharedPrefixConfirmRow(pendingMatch)
             }
 
             rowDivider
@@ -358,16 +378,36 @@ struct PhoneAIModelSheet: View {
                             .foregroundStyle(Paper.muted)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-
-                    if sharedPrefixHint {
-                        Text("This key prefix is shared by several plans. Confirm the provider above if needed.")
-                            .font(.caption)
-                            .foregroundStyle(Paper.muted)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
                 }
             }
         }
+    }
+
+    private func sharedPrefixConfirmRow(_ match: AIKeyPrefixMatch) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Choose which provider this key belongs to before saving or connecting.")
+                .font(.caption)
+                .foregroundStyle(Paper.muted)
+                .fixedSize(horizontal: false, vertical: true)
+
+            ForEach(match.candidates) { candidate in
+                Button {
+                    confirmSharedPrefixPreset(candidate)
+                } label: {
+                    Text(verbatim: candidate.localizedDisplayTitle)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Paper.accent)
+                        .frame(maxWidth: .infinity, minHeight: PhoneMetrics.control, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("settings.ai-confirm-preset.\(candidate.id)")
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("settings.ai-shared-prefix-confirm")
     }
 
     private var modelNameRow: some View {
@@ -407,6 +447,14 @@ struct PhoneAIModelSheet: View {
                             .font(.footnote.weight(.medium))
                             .foregroundStyle(Paper.muted)
                             .accessibilityIdentifier("settings.ai-manual-model")
+                    }
+
+                    if case .failed(let message) = modelFetchState {
+                        Text(verbatim: message)
+                            .font(.caption)
+                            .foregroundStyle(Paper.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("settings.ai-model-fetch-error")
                     }
                 } else {
                     TextField("Model name", text: edited($model, as: .model), prompt: Text(verbatim: "model-name"))
@@ -609,10 +657,14 @@ struct PhoneAIModelSheet: View {
                 guard typed != binding.wrappedValue else { return }
                 // Item 25: changing to another host empties the key box so the
                 // saved key can never go to a different domain.
-                if field == .address, AIKeyGuard.changesHost(from: binding.wrappedValue, to: typed) {
-                    apiKey = AIKeyGuard.keyShown(kept: keptKey, keyHost: keptHost, address: typed)
-                    keyEdited = false
+                if field == .address {
                     resetFetchedModels()
+                    pendingSharedPrefixMatch = nil
+                    pendingSharedPrefixKey = nil
+                    if AIKeyGuard.changesHost(from: binding.wrappedValue, to: typed) {
+                        apiKey = AIKeyGuard.keyShown(kept: keptKey, keyHost: keptHost, address: typed)
+                        keyEdited = false
+                    }
                 }
                 binding.wrappedValue = typed
                 if field == .address {
@@ -623,7 +675,6 @@ struct PhoneAIModelSheet: View {
                         presetID = ""
                         providerID = ""
                     }
-                    sharedPrefixHint = false
                 }
                 markEdited()
             }
@@ -637,19 +688,38 @@ struct PhoneAIModelSheet: View {
                 if nextID.isEmpty {
                     presetID = ""
                     providerID = ""
-                    sharedPrefixHint = false
+                    pendingSharedPrefixMatch = nil
+                    pendingSharedPrefixKey = nil
+                    if !baseURL.isEmpty {
+                        let anotherHost = AIKeyGuard.changesHost(from: baseURL, to: "")
+                        resetFetchedModels()
+                        if anotherHost {
+                            apiKey = AIKeyGuard.keyShown(kept: keptKey, keyHost: keptHost, address: "")
+                            keyEdited = false
+                            model = ""
+                        }
+                        baseURL = ""
+                        markEdited()
+                    }
                     return
                 }
                 guard let preset = AIProviderCatalog.preset(id: nextID) else { return }
+                if let pending = pendingSharedPrefixMatch,
+                   pending.candidates.contains(where: { $0.id == preset.id }) {
+                    confirmSharedPrefixPreset(preset)
+                    return
+                }
+                pendingSharedPrefixMatch = nil
+                pendingSharedPrefixKey = nil
                 let anotherHost = AIKeyGuard.changesHost(from: baseURL, to: preset.baseURL)
                 presetID = preset.id
                 providerID = preset.providerID
-                sharedPrefixHint = false
                 if baseURL != preset.baseURL {
+                    resetFetchedModels()
                     if anotherHost {
                         apiKey = AIKeyGuard.keyShown(kept: keptKey, keyHost: keptHost, address: preset.baseURL)
                         keyEdited = false
-                        resetFetchedModels()
+                        model = ""
                     }
                     baseURL = preset.baseURL
                     markEdited()
@@ -686,24 +756,70 @@ struct PhoneAIModelSheet: View {
     }
 
     private func handlePastedKey(_ items: [String]) {
-        guard let raw = items.first?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+        guard let raw = items.first?.trimmingCharacters(in: .whitespacesAndNewlines),
+              let action = AIProviderCatalog.planPastedKey(
+                  raw,
+                  currentBaseURL: baseURL,
+                  currentPresetID: selectedPreset?.id
+              ) else {
             return
         }
-        if let match = AIProviderCatalog.detectPreset(fromAPIKey: raw, currentPresetID: selectedPreset?.id) {
-            let preset = match.primary
+        switch action {
+        case .confirmSharedPrefix(let match):
+            // Never save to Keychain or send to a guessed third-party domain before confirmation.
+            stopTest()
+            stopModelFetch()
+            pendingSharedPrefixMatch = match
+            pendingSharedPrefixKey = raw
+            apiKey = raw
+            keyEdited = false
+        case .applyPreset(let preset):
+            pendingSharedPrefixMatch = nil
+            pendingSharedPrefixKey = nil
             let anotherHost = AIKeyGuard.changesHost(from: baseURL, to: preset.baseURL)
             presetID = preset.id
             providerID = preset.providerID
-            sharedPrefixHint = match.isAmbiguous
             if baseURL != preset.baseURL {
-                if anotherHost { resetFetchedModels() }
+                resetFetchedModels()
+                if anotherHost { model = "" }
                 baseURL = preset.baseURL
                 markEdited()
             }
-        } else {
-            sharedPrefixHint = false
+            apiKey = raw
+            keyEdited = true
+            markEdited()
+            storeKey()
+            if canFetchModels {
+                startModelFetch()
+            }
+        case .keepCurrentAddress:
+            pendingSharedPrefixMatch = nil
+            pendingSharedPrefixKey = nil
+            stopModelFetch()
+            apiKey = raw
+            keyEdited = true
+            markEdited()
+            storeKey()
+            if canFetchModels {
+                startModelFetch()
+            }
         }
-        apiKey = raw
+    }
+
+    private func confirmSharedPrefixPreset(_ preset: AIProviderPreset) {
+        let confirmedKey = pendingSharedPrefixKey ?? apiKey
+        pendingSharedPrefixMatch = nil
+        pendingSharedPrefixKey = nil
+        let anotherHost = AIKeyGuard.changesHost(from: baseURL, to: preset.baseURL)
+        presetID = preset.id
+        providerID = preset.providerID
+        if baseURL != preset.baseURL {
+            resetFetchedModels()
+            if anotherHost { model = "" }
+            baseURL = preset.baseURL
+            markEdited()
+        }
+        apiKey = confirmedKey
         keyEdited = true
         markEdited()
         storeKey()
@@ -723,7 +839,11 @@ struct PhoneAIModelSheet: View {
                 let models = try await AIModelListFetcher.fetch(baseURL: targetBaseURL, apiKey: targetKey) { request in
                     try await AIConnection.testing.data(for: request)
                 }
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled,
+                      engine == .cloud,
+                      !awaitingSharedPrefixConfirmation,
+                      baseURL.trimmingCharacters(in: .whitespacesAndNewlines) == targetBaseURL,
+                      apiKey.trimmingCharacters(in: .whitespacesAndNewlines) == targetKey else { return }
                 fetchedModels = models
                 modelFetchState = .idle
                 if !models.isEmpty {
@@ -745,7 +865,11 @@ struct PhoneAIModelSheet: View {
             } catch is CancellationError {
                 return
             } catch {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled,
+                      engine == .cloud,
+                      !awaitingSharedPrefixConfirmation,
+                      baseURL.trimmingCharacters(in: .whitespacesAndNewlines) == targetBaseURL,
+                      apiKey.trimmingCharacters(in: .whitespacesAndNewlines) == targetKey else { return }
                 let failure = (try? AIFailure.reading(error)) ?? AIFailure(.other)
                 let message: String
                 switch failure.kind {
@@ -779,7 +903,7 @@ struct PhoneAIModelSheet: View {
     }
 
     private func storeKey() {
-        guard keyEdited else { return }
+        guard keyEdited, !awaitingSharedPrefixConfirmation else { return }
         if apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
            AIKeyGuard.keyShown(kept: keptKey, keyHost: keptHost, address: baseURL).isEmpty {
             keyEdited = false
@@ -843,6 +967,10 @@ struct PhoneAIModelSheet: View {
     }
 
     private func testClicked() {
+        guard !awaitingSharedPrefixConfirmation else {
+            status = .incomplete
+            return
+        }
         storeKey()
         AISettings.syncMetadataToKeychain(
             address: baseURL,

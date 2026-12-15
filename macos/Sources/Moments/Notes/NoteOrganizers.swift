@@ -1,3 +1,4 @@
+// high-risk: keeps synced AI setup and Keychain credentials across Mac and iPhone
 import Foundation
 import MomentsCore
 import Security
@@ -613,7 +614,7 @@ extension AIProviderTermsNotice {
     public var localizedMessage: String {
         switch self {
         case .codingPlanPersonalUse:
-            return String(localized: "Provider terms restrict this plan to personal interactive tools. Moments sends a single request only when you organize a memory.")
+            return String(localized: "Provider terms limit this plan to personal use in interactive tools. Moments organizes a memory after you finish writing it, and after you open Chapters or import photos it automatically judges chapter types and picks covers, retrying later if something fails. If you are unsure this fits the terms, use a pay-as-you-go API instead.")
         case .periodQuotaWindow:
             return String(localized: "This plan uses a rolling quota window (for example 5-hour or weekly). When it runs out, Moments waits for it to reset.")
         }

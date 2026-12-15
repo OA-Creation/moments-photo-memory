@@ -158,6 +158,62 @@ final class MomentsAIStatusUITests: XCTestCase {
         XCTAssertEqual(service.requestCount(), asked + 2)
     }
 
+    func testProviderCustomSwitchSharedPrefixConfirmAndModelPicker() throws {
+        let service = try XCTUnwrap(self.service)
+        let port = service.port
+        openSettings()
+
+        // 1. Switch Provider to a preset, then back to Custom -> must stay on Custom (not snap back).
+        let provider = try XCTUnwrap(find("settings.ai-provider"), "Provider picker is missing")
+        let address = try XCTUnwrap(find("settings.ai-address"), "Address field is missing")
+        reveal(provider)
+        provider.click()
+        let openAIMenuItem = app.menuItems.matching(NSPredicate(format: "title CONTAINS %@", "OpenAI")).firstMatch
+        XCTAssertTrue(openAIMenuItem.waitForExistence(timeout: 5), "OpenAI preset menu item missing")
+        openAIMenuItem.click()
+        XCTAssertEqual(address.value as? String, "https://api.openai.com/v1")
+
+        provider.click()
+        let customMenuItem = app.menuItems["Custom"].firstMatch
+        XCTAssertTrue(customMenuItem.waitForExistence(timeout: 5), "Custom menu item missing")
+        customMenuItem.click()
+        XCTAssertEqual(address.value as? String ?? "", "", "Switching back to Custom must clear preset address and not snap back")
+
+        // 2. Pasting a shared-prefix key (`sk-sp-`) shows confirmation, does not set a guessed URL, and sends nothing.
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString("sk-sp-test123", forType: .string)
+        let pasteButton = try XCTUnwrap(find("settings.ai-paste-key"), "PasteButton is missing")
+        reveal(pasteButton)
+        pasteButton.click()
+        XCTAssertTrue(
+            app.descendants(matching: .any).matching(identifier: "settings.ai-shared-prefix-confirm").firstMatch.waitForExistence(timeout: 5),
+            "Pasting sk-sp- without a preselected provider must show confirmation"
+        )
+        XCTAssertEqual(address.value as? String ?? "", "", "Unconfirmed sk-sp- must not populate a default third-party URL")
+        settle(2)
+        XCTAssertEqual(service.requestCount(), 0, "Unconfirmed shared-prefix paste must send no chat requests")
+        XCTAssertEqual(service.modelListRequestCount(), 0, "Unconfirmed shared-prefix paste must send no model-list requests")
+
+        // 3. Model list fetch switches to Picker, and Enter manually returns to TextField.
+        replace(address, with: "http://127.0.0.1:\(port)/v1")
+        let key = try XCTUnwrap(find("settings.ai-key"), "API key field is missing")
+        reveal(key)
+        key.click()
+        key.typeText("test-key-0000")
+        let fetchButton = try XCTUnwrap(find("settings.ai-fetch-models"), "Fetch models button is missing")
+        reveal(fetchButton)
+        fetchButton.click()
+        XCTAssertTrue(
+            app.descendants(matching: .any).matching(identifier: "settings.ai-model-picker").firstMatch.waitForExistence(timeout: 10),
+            "Model Picker did not appear after fetching /v1/models"
+        )
+        XCTAssertGreaterThanOrEqual(service.modelListRequestCount(), 1)
+        let manualButton = try XCTUnwrap(find("settings.ai-manual-model"), "Enter manually button is missing")
+        reveal(manualButton)
+        manualButton.click()
+        XCTAssertNotNil(find("settings.ai-model", timeout: 5), "Manual entry TextField did not reappear")
+    }
+
     private func clickTestConnection(file: StaticString = #filePath, line: UInt = #line) {
         guard let test = find("settings.ai-test") else {
             XCTFail("Settings has no Test connection", file: file, line: line)
@@ -367,8 +423,10 @@ final class FakeAIService: @unchecked Sendable {
     /// What "paced" saw: questions, at once now and at most, turned down,
     /// and answers by the question's words (one chapter, one question).
     private var paced = Paced()
-    /// Every request that reached the service.
+    /// Every chat request that reached the service (excludes `GET /v1/models`).
     private var requests = 0
+    /// Every `GET .../models` request that reached the service.
+    private var modelListRequests = 0
     private(set) var port: UInt16 = 0
 
     struct Paced {
@@ -402,9 +460,14 @@ final class FakeAIService: @unchecked Sendable {
         queue.sync { chapterAnswers }
     }
 
-    /// How many requests reached the service, whatever they asked.
+    /// How many chat requests reached the service (excludes `GET /v1/models`).
     func requestCount() -> Int {
         queue.sync { requests }
+    }
+
+    /// How many `GET .../models` requests reached the service.
+    func modelListRequestCount() -> Int {
+        queue.sync { modelListRequests }
     }
 
     init() throws {
@@ -447,7 +510,11 @@ final class FakeAIService: @unchecked Sendable {
             var buffer: Data = buffer
             if let data { buffer.append(data) }
             if let request = Self.request(in: buffer) {
-                self.answer(request.question, key: request.key, on: connection)
+                if request.method == "GET", request.path.hasSuffix("/models") {
+                    self.answerModels(on: connection)
+                } else {
+                    self.answer(request.question, key: request.key, on: connection)
+                }
             } else if isComplete || error != nil {
                 connection.cancel()
             } else {
@@ -456,14 +523,18 @@ final class FakeAIService: @unchecked Sendable {
         }
     }
 
-    /// The JSON body of a whole request and the key it was sent with
-    /// (`Authorization: Bearer`), once all of it has come.
-    private static func request(in buffer: Data) -> (question: [String: Any], key: String)? {
+    /// The HTTP method, path, JSON body and key (`Authorization: Bearer`) once complete.
+    private static func request(in buffer: Data) -> (method: String, path: String, question: [String: Any], key: String)? {
         guard let end = buffer.range(of: Data("\r\n\r\n".utf8)) else { return nil }
         let head = String(decoding: buffer[..<end.lowerBound], as: UTF8.self)
+        let lines = head.components(separatedBy: "\r\n")
+        let requestLineParts = (lines.first ?? "").split(separator: " ")
+        let method = requestLineParts.first.map(String.init)?.uppercased() ?? "POST"
+        let rawPath = requestLineParts.dropFirst().first.map(String.init) ?? ""
+        let path = rawPath.split(separator: "?").first.map(String.init) ?? rawPath
         var length = 0
         var key = ""
-        for line in head.components(separatedBy: "\r\n") {
+        for line in lines.dropFirst() {
             let parts: [String] = line.components(separatedBy: ":")
             guard parts.count >= 2 else { continue }
             let value: String = parts.dropFirst().joined(separator: ":").trimmingCharacters(in: .whitespaces)
@@ -476,7 +547,20 @@ final class FakeAIService: @unchecked Sendable {
         let body = Data(buffer[end.upperBound...])
         guard body.count >= length else { return nil }
         let question: [String: Any] = ((try? JSONSerialization.jsonObject(with: body.prefix(length))) as? [String: Any]) ?? [:]
-        return (question, key)
+        return (method, path, question, key)
+    }
+
+    private func answerModels(on connection: NWConnection) {
+        modelListRequests += 1
+        let payload: [String: Any] = [
+            "object": "list",
+            "data": [
+                ["id": "ok"],
+                ["id": "model-b"],
+            ],
+        ]
+        let body = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data()
+        send(Reply(status: 200, reason: "OK", body: body), on: connection)
     }
 
     private func answer(_ question: [String: Any], key: String, on connection: NWConnection) {

@@ -7206,6 +7206,28 @@
         }
       }
     },
+    "Choose which provider this key belongs to before saving or connecting." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wähle zuerst den Anbieter für diesen Schlüssel, bevor gespeichert oder verbunden wird."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose which provider this key belongs to before saving or connecting."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请先确认该密钥对应的服务商，再保存或连接。"
+          }
+        }
+      }
+    },
     "Chooses from the built-in kinds and the ones you typed." : {
       "localizations" : {
         "de" : {
@@ -19709,24 +19731,24 @@
         }
       }
     },
-    "Provider terms restrict this plan to personal interactive tools. Moments sends a single request only when you organize a memory." : {
+    "Provider terms limit this plan to personal use in interactive tools. Moments organizes a memory after you finish writing it, and after you open Chapters or import photos it automatically judges chapter types and picks covers, retrying later if something fails. If you are unsure this fits the terms, use a pay-as-you-go API instead." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Laut Anbieterbedingungen ist dieser Tarif auf persönliche interaktive Tools beschränkt. Moments sendet nur eine einzelne Anfrage, wenn du eine Erinnerung ordnest."
+            "value" : "Die Anbieterbedingungen beschränken diesen Tarif auf die persönliche Nutzung in interaktiven Tools. Moments ordnet eine Erinnerung, nachdem du sie geschrieben hast, und bewertet nach dem Öffnen von Kapitel oder dem Importieren von Fotos automatisch Kapiteltypen und wählt Titelbilder aus, mit späterem erneutem Versuch bei Fehlern. Wenn du unsicher bist, ob das zu den Bedingungen passt, nutze stattdessen eine nutzungsbasierte API."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Provider terms restrict this plan to personal interactive tools. Moments sends a single request only when you organize a memory."
+            "value" : "Provider terms limit this plan to personal use in interactive tools. Moments organizes a memory after you finish writing it, and after you open Chapters or import photos it automatically judges chapter types and picks covers, retrying later if something fails. If you are unsure this fits the terms, use a pay-as-you-go API instead."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "服务商条款写明该套餐仅限个人交互式工具使用。Moments 仅在你整理回忆时发起单次请求。"
+            "value" : "服务商条款规定此套餐仅限个人在交互工具中使用。Moments 会在你写完回忆后整理它，并在你打开篇章或导入照片后自动判断篇章类型、挑选封面，失败时稍后自动重试。如担心不符合条款，请改用按量计费的 API。"
           }
         }
       }
@@ -26404,28 +26426,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "这个密钥没有用这个模型的权限，到服务商网站检查密钥的权限。"
-          }
-        }
-      }
-    },
-    "This key prefix is shared by several plans. Confirm the provider above if needed." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Dieses Schlüsselpräfix wird von mehreren Tarifen genutzt. Prüfe bei Bedarf den Anbieter oben."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "This key prefix is shared by several plans. Confirm the provider above if needed."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "该密钥前缀被多个套餐共用，如有需要请在上方确认对应的服务商。"
           }
         }
       }

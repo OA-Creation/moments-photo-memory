@@ -70,7 +70,10 @@ struct AISettingsSections: View {
     @State private var fetchedModels: [AIModelOption] = []
     @State private var modelFetchState: ModelFetchState = .idle
     @State private var manualModelEntry = false
-    @State private var sharedPrefixHint = false
+    /// Unconfirmed shared-prefix key pasted via `PasteButton` (`sk-sp-`, `sk-cp-`, `tp-`, `bce-v3/`):
+    /// held only in memory until the person confirms which provider it belongs to.
+    @State private var pendingSharedPrefixMatch: AIKeyPrefixMatch?
+    @State private var pendingSharedPrefixKey: String?
     /// Tests started here, to tell a check that waited out typing from a
     /// test clicked meanwhile.
     @State private var testsStarted = 0
@@ -127,8 +130,14 @@ struct AISettingsSections: View {
         )
     }
 
+    private var awaitingSharedPrefixConfirmation: Bool {
+        pendingSharedPrefixMatch != nil
+    }
+
     private var canFetchModels: Bool {
-        Self.looksLikeAddress(baseURL) && !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !awaitingSharedPrefixConfirmation
+            && Self.looksLikeAddress(baseURL)
+            && !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     var body: some View {
@@ -189,9 +198,12 @@ struct AISettingsSections: View {
                         Text(String(localized: "Custom")).tag(AIEngine.cloud.rawValue)
                     }
                     .pickerStyle(.segmented)
-                    // Another model: a test of the custom one stops, even with
-                    // the first row out of sight.
-                    .onChange(of: engineRaw) { stopTest() }
+                    // Another model: a test or model fetch of the custom one stops,
+                    // even with the first row out of sight.
+                    .onChange(of: engineRaw) {
+                        stopTest()
+                        stopModelFetch()
+                    }
                     .accessibilityIdentifier("settings.ai-engine")
                 }
                 switch presentation.effectiveEngine {
@@ -236,12 +248,6 @@ struct AISettingsSections: View {
                                     .foregroundStyle(Paper.muted)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
-                            if sharedPrefixHint {
-                                Text(String(localized: "This key prefix is shared by several plans. Confirm the provider above if needed."))
-                                    .font(.caption)
-                                    .foregroundStyle(Paper.muted)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
@@ -254,9 +260,11 @@ struct AISettingsSections: View {
                                 set: { (typed: String) in
                                     // Focus writes back the same key: not a change.
                                     guard typed != apiKey else { return }
+                                    stopModelFetch()
+                                    pendingSharedPrefixMatch = nil
+                                    pendingSharedPrefixKey = nil
                                     apiKey = typed
                                     keyEdited = true
-                                    sharedPrefixHint = false
                                     markEdited(.key)
                                 }
                             ))
@@ -289,6 +297,26 @@ struct AISettingsSections: View {
                             .accessibilityIdentifier("settings.ai-paste-key")
                         }
                     }
+                    if let pendingMatch = pendingSharedPrefixMatch {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(String(localized: "Choose which provider this key belongs to before saving or connecting."))
+                                .font(.caption)
+                                .foregroundStyle(Paper.muted)
+                                .fixedSize(horizontal: false, vertical: true)
+                            ForEach(pendingMatch.candidates) { candidate in
+                                Button(candidate.localizedDisplayTitle) {
+                                    confirmSharedPrefixPreset(candidate)
+                                }
+                                .buttonStyle(.link)
+                                .foregroundStyle(Paper.accent)
+                                .font(.callout)
+                                .accessibilityIdentifier("settings.ai-confirm-preset.\(candidate.id)")
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityElement(children: .contain)
+                        .accessibilityIdentifier("settings.ai-shared-prefix-confirm")
+                    }
                     if !fetchedModels.isEmpty, !manualModelEntry {
                         Picker(String(localized: "Model name"), selection: modelPickerBinding) {
                             if model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -301,23 +329,32 @@ struct AISettingsSections: View {
                             }
                         }
                         .accessibilityIdentifier("settings.ai-model-picker")
-                        HStack(spacing: 12) {
-                            if modelFetchState == .loading {
-                                WaitingLine(text: String(localized: "Fetching models…"))
-                                    .font(.callout)
-                            } else {
-                                Button(String(localized: "Refresh models")) { startModelFetch() }
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 12) {
+                                if modelFetchState == .loading {
+                                    WaitingLine(text: String(localized: "Fetching models…"))
+                                        .font(.callout)
+                                } else {
+                                    Button(String(localized: "Refresh models")) { startModelFetch() }
+                                        .buttonStyle(.link)
+                                        .foregroundStyle(Paper.accent)
+                                        .font(.callout)
+                                        .disabled(!canFetchModels)
+                                        .accessibilityIdentifier("settings.ai-fetch-models")
+                                }
+                                Button(String(localized: "Enter manually")) { manualModelEntry = true }
                                     .buttonStyle(.link)
-                                    .foregroundStyle(Paper.accent)
+                                    .foregroundStyle(Paper.muted)
                                     .font(.callout)
-                                    .disabled(!canFetchModels)
-                                    .accessibilityIdentifier("settings.ai-fetch-models")
+                                    .accessibilityIdentifier("settings.ai-manual-model")
                             }
-                            Button(String(localized: "Enter manually")) { manualModelEntry = true }
-                                .buttonStyle(.link)
-                                .foregroundStyle(Paper.muted)
-                                .font(.callout)
-                                .accessibilityIdentifier("settings.ai-manual-model")
+                            if case .failed(let message) = modelFetchState {
+                                Text(message)
+                                    .font(.caption)
+                                    .foregroundStyle(Paper.muted)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .accessibilityIdentifier("settings.ai-model-fetch-error")
+                            }
                         }
                     } else {
                         TextField(String(localized: "Model name"), text: edited($model, as: .model), prompt: Text(verbatim: "model-name"))
@@ -412,10 +449,14 @@ struct AISettingsSections: View {
             // the key typed for this one: the box empties, and a key typed
             // in it but not kept yet goes with it (12-05 review, item 25).
             let anotherHost: Bool = field == .address && AIKeyGuard.changesHost(from: binding.wrappedValue, to: typed)
-            if anotherHost {
-                apiKey = AIKeyGuard.keyShown(kept: keptKey, keyHost: keptHost, address: typed)
-                keyEdited = false
+            if field == .address {
                 resetFetchedModels()
+                pendingSharedPrefixMatch = nil
+                pendingSharedPrefixKey = nil
+                if anotherHost {
+                    apiKey = AIKeyGuard.keyShown(kept: keptKey, keyHost: keptHost, address: typed)
+                    keyEdited = false
+                }
             }
             binding.wrappedValue = typed
             if field == .address {
@@ -426,7 +467,6 @@ struct AISettingsSections: View {
                     presetID = ""
                     providerID = ""
                 }
-                sharedPrefixHint = false
             }
             markEdited(field, toAnotherHost: anotherHost)
         })
@@ -439,19 +479,38 @@ struct AISettingsSections: View {
                 if nextID.isEmpty {
                     presetID = ""
                     providerID = ""
-                    sharedPrefixHint = false
+                    pendingSharedPrefixMatch = nil
+                    pendingSharedPrefixKey = nil
+                    if !baseURL.isEmpty {
+                        let anotherHost = AIKeyGuard.changesHost(from: baseURL, to: "")
+                        resetFetchedModels()
+                        if anotherHost {
+                            apiKey = AIKeyGuard.keyShown(kept: keptKey, keyHost: keptHost, address: "")
+                            keyEdited = false
+                            model = ""
+                        }
+                        baseURL = ""
+                        markEdited(.address, toAnotherHost: anotherHost)
+                    }
                     return
                 }
                 guard let preset = AIProviderCatalog.preset(id: nextID) else { return }
+                if let pending = pendingSharedPrefixMatch,
+                   pending.candidates.contains(where: { $0.id == preset.id }) {
+                    confirmSharedPrefixPreset(preset)
+                    return
+                }
+                pendingSharedPrefixMatch = nil
+                pendingSharedPrefixKey = nil
                 let anotherHost = AIKeyGuard.changesHost(from: baseURL, to: preset.baseURL)
                 presetID = preset.id
                 providerID = preset.providerID
-                sharedPrefixHint = false
                 if baseURL != preset.baseURL {
+                    resetFetchedModels()
                     if anotherHost {
                         apiKey = AIKeyGuard.keyShown(kept: keptKey, keyHost: keptHost, address: preset.baseURL)
                         keyEdited = false
-                        resetFetchedModels()
+                        model = ""
                     }
                     baseURL = preset.baseURL
                     markEdited(.address, toAnotherHost: anotherHost)
@@ -488,24 +547,70 @@ struct AISettingsSections: View {
     }
 
     private func handlePastedKey(_ items: [String]) {
-        guard let raw = items.first?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+        guard let raw = items.first?.trimmingCharacters(in: .whitespacesAndNewlines),
+              let action = AIProviderCatalog.planPastedKey(
+                  raw,
+                  currentBaseURL: baseURL,
+                  currentPresetID: selectedPreset?.id
+              ) else {
             return
         }
-        if let match = AIProviderCatalog.detectPreset(fromAPIKey: raw, currentPresetID: selectedPreset?.id) {
-            let preset = match.primary
+        switch action {
+        case .confirmSharedPrefix(let match):
+            // Never save to Keychain or send to a guessed third-party domain before confirmation.
+            stopTest()
+            stopModelFetch()
+            pendingSharedPrefixMatch = match
+            pendingSharedPrefixKey = raw
+            apiKey = raw
+            keyEdited = false
+        case .applyPreset(let preset):
+            pendingSharedPrefixMatch = nil
+            pendingSharedPrefixKey = nil
             let anotherHost = AIKeyGuard.changesHost(from: baseURL, to: preset.baseURL)
             presetID = preset.id
             providerID = preset.providerID
-            sharedPrefixHint = match.isAmbiguous
             if baseURL != preset.baseURL {
-                if anotherHost { resetFetchedModels() }
+                resetFetchedModels()
+                if anotherHost { model = "" }
                 baseURL = preset.baseURL
                 markEdited(.address, toAnotherHost: anotherHost)
             }
-        } else {
-            sharedPrefixHint = false
+            apiKey = raw
+            keyEdited = true
+            markEdited(.key)
+            storeKey()
+            if canFetchModels {
+                startModelFetch()
+            }
+        case .keepCurrentAddress:
+            pendingSharedPrefixMatch = nil
+            pendingSharedPrefixKey = nil
+            stopModelFetch()
+            apiKey = raw
+            keyEdited = true
+            markEdited(.key)
+            storeKey()
+            if canFetchModels {
+                startModelFetch()
+            }
         }
-        apiKey = raw
+    }
+
+    private func confirmSharedPrefixPreset(_ preset: AIProviderPreset) {
+        let confirmedKey = pendingSharedPrefixKey ?? apiKey
+        pendingSharedPrefixMatch = nil
+        pendingSharedPrefixKey = nil
+        let anotherHost = AIKeyGuard.changesHost(from: baseURL, to: preset.baseURL)
+        presetID = preset.id
+        providerID = preset.providerID
+        if baseURL != preset.baseURL {
+            resetFetchedModels()
+            if anotherHost { model = "" }
+            baseURL = preset.baseURL
+            markEdited(.address, toAnotherHost: anotherHost)
+        }
+        apiKey = confirmedKey
         keyEdited = true
         markEdited(.key)
         storeKey()
@@ -525,7 +630,11 @@ struct AISettingsSections: View {
                 let models = try await AIModelListFetcher.fetch(baseURL: targetBaseURL, apiKey: targetKey) { request in
                     try await AIConnection.testing.data(for: request)
                 }
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled,
+                      presentation.effectiveEngine == .cloud,
+                      !awaitingSharedPrefixConfirmation,
+                      baseURL.trimmingCharacters(in: .whitespacesAndNewlines) == targetBaseURL,
+                      apiKey.trimmingCharacters(in: .whitespacesAndNewlines) == targetKey else { return }
                 fetchedModels = models
                 modelFetchState = .idle
                 if !models.isEmpty {
@@ -547,7 +656,11 @@ struct AISettingsSections: View {
             } catch is CancellationError {
                 return
             } catch {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled,
+                      presentation.effectiveEngine == .cloud,
+                      !awaitingSharedPrefixConfirmation,
+                      baseURL.trimmingCharacters(in: .whitespacesAndNewlines) == targetBaseURL,
+                      apiKey.trimmingCharacters(in: .whitespacesAndNewlines) == targetKey else { return }
                 let failure = (try? AIFailure.reading(error)) ?? AIFailure(.other)
                 let message: String
                 switch failure.kind {
@@ -625,7 +738,7 @@ struct AISettingsSections: View {
     }
 
     private func storeKey() {
-        guard keyEdited else { return }
+        guard keyEdited, !awaitingSharedPrefixConfirmation else { return }
         // A box left empty that showed no key clears none: the key kept is
         // another host's, out of sight.
         if apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -687,6 +800,7 @@ struct AISettingsSections: View {
         // found), or one's progress or result is on show with nothing
         // edited since (the first row came back into sight): left be.
         guard testsStarted == testsBefore, testRun == nil else { return }
+        guard !awaitingSharedPrefixConfirmation else { return }
         // Turning AI on or choosing the custom model is a change too: a
         // setup already filled in is tested, and words kept from failed
         // tries go once it answers. Its key is still with the host it was
@@ -732,6 +846,10 @@ struct AISettingsSections: View {
 
     /// Test connection: asks the model now, with the setup as it is here.
     private func testClicked() {
+        guard !awaitingSharedPrefixConfirmation else {
+            status = .incomplete
+            return
+        }
         storeKey()
         AISettings.syncMetadataToKeychain(
             address: baseURL,
