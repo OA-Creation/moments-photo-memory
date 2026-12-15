@@ -321,6 +321,8 @@ public actor AIThrottle {
         switch failure.kind {
         case .rateLimited, .overloaded:
             return .slowDown(wait: failure.retryAfter)
+        case .periodQuotaExhausted:
+            return .slowDown(wait: max(failure.retryAfter ?? OrganizeRetry.periodQuotaCooldown, OrganizeRetry.periodQuotaCooldown))
         case .notSetUp, .badKey, .noBalance, .quotaUsedUp, .regionNotServed, .forbidden, .modelNotFound,
              .addressNotFound, .insecureAddress, .cannotConnect, .offline:
             return .setupTrouble

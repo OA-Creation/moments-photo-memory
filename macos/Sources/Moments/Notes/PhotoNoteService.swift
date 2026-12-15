@@ -283,7 +283,7 @@ final class PhotoNoteService {
         switch failure.kind {
         case .notSetUp, .unavailable, .offline, .cannotConnect, .timedOut, .insecureAddress:
             return true
-        case .badKey, .noBalance, .quotaUsedUp, .regionNotServed, .forbidden, .modelNotFound, .addressNotFound,
+        case .badKey, .noBalance, .quotaUsedUp, .periodQuotaExhausted, .regionNotServed, .forbidden, .modelNotFound, .addressNotFound,
              .badRequest, .badAnswer, .refused, .rateLimited, .serverError, .overloaded, .other:
             return false
         }

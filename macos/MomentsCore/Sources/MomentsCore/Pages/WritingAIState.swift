@@ -202,6 +202,7 @@ public enum WritingAIStateLayout {
         case .badKey: return "wrong API key"
         case .noBalance: return "out of credit"
         case .quotaUsedUp: return "quota used up"
+        case .periodQuotaExhausted: return "plan quota cooling down"
         case .regionNotServed: return "regional limit"
         case .forbidden: return "key not allowed to use this model"
         case .modelNotFound: return "no such model"

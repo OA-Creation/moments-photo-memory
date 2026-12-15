@@ -18,6 +18,8 @@ extension AIFailure {
             return String(localized: "This account is out of credit. Moments carries on by itself after you top it up.")
         case .quotaUsedUp:
             return String(localized: "This account's quota is used up. Moments carries on by itself after you top it up or use another key.")
+        case .periodQuotaExhausted:
+            return String(localized: "This plan's quota for the current window is used up. Wait for it to reset, and Moments will try again later.")
         case .regionNotServed:
             return String(localized: "The service doesn't accept requests from this network (a regional limit). Turn on a proxy or use another service.")
         case .forbidden:

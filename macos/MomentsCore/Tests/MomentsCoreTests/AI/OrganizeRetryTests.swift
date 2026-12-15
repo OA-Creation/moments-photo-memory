@@ -11,7 +11,7 @@ final class OrganizeRetryTests: XCTestCase {
             switch kind {
             case .refused:
                 XCTAssertEqual(plan, .declined, "\(kind)")
-            case .offline, .timedOut, .rateLimited, .serverError, .overloaded:
+            case .offline, .timedOut, .rateLimited, .periodQuotaExhausted, .serverError, .overloaded:
                 XCTAssertEqual(plan, .later, "\(kind)")
             default:
                 XCTAssertEqual(plan, .hold, "\(kind)")
@@ -35,6 +35,11 @@ final class OrganizeRetryTests: XCTestCase {
         XCTAssertEqual(OrganizeRetry.pause(after: AIFailure(.rateLimited, status: 429, retryAfter: 20), tries: 3), 20)
         XCTAssertEqual(OrganizeRetry.pause(after: AIFailure(.rateLimited, status: 429, retryAfter: 0.2), tries: 1), 1)
         XCTAssertEqual(OrganizeRetry.pause(after: AIFailure(.overloaded, status: 529, retryAfter: 86_400), tries: 1), 3600)
+        // Rolling plan period quota cools down for at least 5 minutes, even if retryAfter is short.
+        XCTAssertEqual(OrganizeRetry.pause(after: AIFailure(.periodQuotaExhausted, status: 429), tries: 1), 300)
+        XCTAssertEqual(OrganizeRetry.pause(after: AIFailure(.periodQuotaExhausted, status: 429), tries: 2), 900)
+        XCTAssertEqual(OrganizeRetry.pause(after: AIFailure(.periodQuotaExhausted, status: 429, retryAfter: 5), tries: 1), 300)
+        XCTAssertEqual(OrganizeRetry.pause(after: AIFailure(.periodQuotaExhausted, status: 429, retryAfter: 600), tries: 1), 600)
     }
 
     func testTriesWhileOnlyThePersonCanPutItRightSlowDownToEverySixHours() {

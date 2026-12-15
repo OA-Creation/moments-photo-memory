@@ -271,13 +271,14 @@ public enum AIService {
         if String(decoding: body, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return AIFailure(.overloaded, status: status, model: endpoint.model, detail: "The answer was empty")
         }
-        guard object["error"] != nil else {
+        guard object["error"] != nil || object["base_resp"] != nil else {
             return .badAnswer("No text in the answer", answer: body, status: status, model: endpoint.model)
         }
         let words = ServiceErrorWords.read(body)
         var failure = AIFailure(.badAnswer, status: status, model: endpoint.model, detail: words.detail(status: status, key: endpoint.apiKey))
         let said = words.signs
         switch said.reason {
+        case .periodQuota: failure.kind = .periodQuotaExhausted
         case .quota: failure.kind = .quotaUsedUp
         case .balance: failure.kind = .noBalance
         case .pace: failure.kind = .rateLimited

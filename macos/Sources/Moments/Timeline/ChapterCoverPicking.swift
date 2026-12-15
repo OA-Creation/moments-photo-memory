@@ -176,7 +176,7 @@ enum ChapterCoverAI {
         case .notSetUp, .unavailable, .badKey, .forbidden, .regionNotServed, .addressNotFound, .badRequest,
              .insecureAddress:
             return .refused
-        case .noBalance, .quotaUsedUp, .cannotConnect, .offline, .timedOut, .rateLimited, .serverError,
+        case .noBalance, .quotaUsedUp, .periodQuotaExhausted, .cannotConnect, .offline, .timedOut, .rateLimited, .serverError,
              .overloaded, .other:
             return .later
         }

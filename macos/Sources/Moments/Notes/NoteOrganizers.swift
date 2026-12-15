@@ -1,3 +1,4 @@
+// high-risk: keeps synced AI setup and Keychain credentials across Mac and iPhone
 import Foundation
 import MomentsCore
 import Security
@@ -54,6 +55,10 @@ public struct AISettings: Equatable, Sendable {
     public static let providerKey = "moments.ai.cloudProvider"
     public static let modelKey = "moments.ai.cloudModel"
     public static let baseURLKey = "moments.ai.cloudBaseURL"
+    /// Optional built-in catalog vendor identifier (e.g. `"dashscope"`, `"openai"`).
+    public static let providerIDKey = "moments.ai.providerID"
+    /// Optional built-in catalog plan / endpoint preset identifier (e.g. `"dashscope-coding-cn"`).
+    public static let presetIDKey = "moments.ai.presetID"
     /// Stored reasoning effort override (`""` for automatic recommended default,
     /// or `none`, `enabled`, `low`, `medium`, `high`).
     public static let reasoningEffortKey = "moments.ai.reasoningEffort"
@@ -127,11 +132,25 @@ public struct AISettings: Equatable, Sendable {
     public var provider: CloudProvider = .claude
     public var model: String = ""
     public var baseURL: String = ""
+    /// Optional built-in catalog vendor identifier (`""` for custom endpoints).
+    public var providerID: String = ""
+    /// Optional built-in catalog preset identifier (`""` for custom endpoints).
+    public var presetID: String = ""
     /// Stored reasoning effort preference (`""` means automatic recommended tier).
     public var reasoningEffort: String = ""
     /// The host the custom model's key was typed for, "" when it was typed
     /// before any address (`AIKeyGuard.fits`).
     public var keyHost: String?
+
+    /// Resolves the matching catalog preset (from stored ID or backward-compatible
+    /// base URL lookup), or `nil` when using a custom address.
+    public var resolvedPreset: AIProviderPreset? {
+        AIProviderCatalog.resolvePreset(
+            providerID: providerID.isEmpty ? nil : providerID,
+            presetID: presetID.isEmpty ? nil : presetID,
+            baseURL: baseURL
+        )
+    }
 
     public init() {}
 
@@ -210,6 +229,8 @@ public struct AISettings: Equatable, Sendable {
         forAddress address: String,
         model: String,
         reasoningEffort: String? = nil,
+        providerID: String? = nil,
+        presetID: String? = nil,
         defaults: UserDefaults = AISettings.store,
         backend: (any AIKeychainBackend)? = nil
     ) -> Bool {
@@ -220,6 +241,13 @@ public struct AISettings: Equatable, Sendable {
         let trimmedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
         let effectiveEffort = (reasoningEffort ?? defaults.string(forKey: reasoningEffortKey) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedPreset = AIProviderCatalog.resolvePreset(
+            providerID: providerID ?? defaults.string(forKey: providerIDKey),
+            presetID: presetID ?? defaults.string(forKey: presetIDKey),
+            baseURL: trimmedAddress
+        )
+        let effectiveProviderID = resolvedPreset?.providerID
+        let effectivePresetID = resolvedPreset?.id
         if trimmedKey.isEmpty {
             guard AIKeychain.deleteSyncedSetup(backend: backend) else {
                 restoreKeyHost(beforeHost, in: defaults)
@@ -235,7 +263,9 @@ public struct AISettings: Equatable, Sendable {
             model: trimmedModel,
             apiKey: trimmedKey,
             keyHost: tie,
-            reasoningEffort: effectiveEffort.isEmpty ? nil : effectiveEffort
+            reasoningEffort: effectiveEffort.isEmpty ? nil : effectiveEffort,
+            providerID: effectiveProviderID,
+            presetID: effectivePresetID
         )
         let saveOutcome = AIKeychain.saveSyncedSetup(setup, backend: backend)
         switch saveOutcome {
@@ -257,14 +287,16 @@ public struct AISettings: Equatable, Sendable {
         }
     }
 
-    /// Updates the synced Keychain item's address, model name and reasoning effort
-    /// when the person edited them on the *same* host the saved key belongs to.
-    /// Never pairs a saved key with a different host (item 25).
+    /// Updates the synced Keychain item's address, model name, preset metadata
+    /// and reasoning effort when the person edited them on the *same* host the
+    /// saved key belongs to. Never pairs a saved key with a different host (item 25).
     @discardableResult
     public static func syncMetadataToKeychain(
         address: String,
         model: String,
         reasoningEffort: String? = nil,
+        providerID: String? = nil,
+        presetID: String? = nil,
         defaults: UserDefaults = AISettings.store,
         backend: (any AIKeychainBackend)? = nil
     ) -> Bool {
@@ -274,6 +306,13 @@ public struct AISettings: Equatable, Sendable {
         let trimmedEffort = (reasoningEffort ?? defaults.string(forKey: reasoningEffortKey) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedEffort: String? = trimmedEffort.isEmpty ? nil : trimmedEffort
+        let resolvedPreset = AIProviderCatalog.resolvePreset(
+            providerID: providerID ?? defaults.string(forKey: providerIDKey),
+            presetID: presetID ?? defaults.string(forKey: presetIDKey),
+            baseURL: trimmedAddress
+        )
+        let normalizedProviderID = resolvedPreset?.providerID
+        let normalizedPresetID = resolvedPreset?.id
         guard AIKeyGuard.fits(keyHost: keptHost, address: trimmedAddress) else { return false }
         let effectiveHost = keptHost ?? AIKeyGuard.tie(for: trimmedAddress)
         switch AIKeychain.lookupSyncedSetupWithOrigin(backend: backend) {
@@ -283,7 +322,9 @@ public struct AISettings: Equatable, Sendable {
             if existing.baseURL == trimmedAddress,
                existing.model == trimmedModel,
                existing.keyHost == effectiveHost,
-               (existing.reasoningEffort ?? "") == trimmedEffort {
+               (existing.reasoningEffort ?? "") == trimmedEffort,
+               existing.providerID == normalizedProviderID,
+               existing.presetID == normalizedPresetID {
                 return true
             }
             let updated = SyncedAISetup(
@@ -291,7 +332,9 @@ public struct AISettings: Equatable, Sendable {
                 model: trimmedModel,
                 apiKey: existing.apiKey,
                 keyHost: effectiveHost,
-                reasoningEffort: normalizedEffort
+                reasoningEffort: normalizedEffort,
+                providerID: normalizedProviderID,
+                presetID: normalizedPresetID
             )
             let saved = AIKeychain.saveSyncedSetup(updated, backend: backend)
             guard saved != .failed else { return false }
@@ -303,7 +346,9 @@ public struct AISettings: Equatable, Sendable {
                 model: trimmedModel,
                 apiKey: existing.apiKey,
                 keyHost: effectiveHost,
-                reasoningEffort: normalizedEffort
+                reasoningEffort: normalizedEffort,
+                providerID: normalizedProviderID,
+                presetID: normalizedPresetID
             )
             let saved = AIKeychain.saveSyncedSetup(updated, backend: backend)
             guard saved != .failed else { return false }
@@ -322,7 +367,9 @@ public struct AISettings: Equatable, Sendable {
                 model: trimmedModel,
                 apiKey: legacyKey,
                 keyHost: effectiveHost,
-                reasoningEffort: normalizedEffort
+                reasoningEffort: normalizedEffort,
+                providerID: normalizedProviderID,
+                presetID: normalizedPresetID
             )
             let saved = AIKeychain.saveSyncedSetup(migrated, backend: backend)
             guard saved != .failed else { return false }
@@ -400,12 +447,21 @@ public struct AISettings: Equatable, Sendable {
                 let matchesAddress = AIKeyGuard.isFor(keyHost: keyHost, address: baseURL)
                 let storedEffort = (defaults.string(forKey: reasoningEffortKey) ?? "")
                     .trimmingCharacters(in: .whitespacesAndNewlines)
+                let migratedPreset = matchesAddress
+                    ? AIProviderCatalog.resolvePreset(
+                        providerID: defaults.string(forKey: providerIDKey),
+                        presetID: defaults.string(forKey: presetIDKey),
+                        baseURL: baseURL
+                    )
+                    : nil
                 let migrated = SyncedAISetup(
                     baseURL: matchesAddress ? baseURL : "",
                     model: matchesAddress ? model : "",
                     apiKey: legacyKey,
                     keyHost: keyHost,
-                    reasoningEffort: (matchesAddress && !storedEffort.isEmpty) ? storedEffort : nil
+                    reasoningEffort: (matchesAddress && !storedEffort.isEmpty) ? storedEffort : nil,
+                    providerID: migratedPreset?.providerID,
+                    presetID: migratedPreset?.id
                 )
                 switch AIKeychain.saveSyncedSetup(migrated, allowLocalFallback: false, backend: backend) {
                 case .savedSynced:
@@ -427,6 +483,9 @@ public struct AISettings: Equatable, Sendable {
         defaults.set(synced.baseURL, forKey: baseURLKey)
         defaults.set(synced.model, forKey: modelKey)
         defaults.set(synced.reasoningEffort ?? "", forKey: reasoningEffortKey)
+        let resolvedPreset = synced.resolvedPreset
+        defaults.set(resolvedPreset?.providerID ?? synced.providerID ?? "", forKey: providerIDKey)
+        defaults.set(resolvedPreset?.id ?? synced.presetID ?? "", forKey: presetIDKey)
         defaults.set(synced.keyHost, forKey: keyHostKey)
         defaults.set(CloudProvider.openAICompatible.rawValue, forKey: providerKey)
         if defaults.object(forKey: engineKey) == nil, synced.keyFitsAddress, !synced.model.isEmpty {
@@ -467,6 +526,8 @@ public struct AISettings: Equatable, Sendable {
         settings.provider = defaults.string(forKey: providerKey).flatMap(CloudProvider.init(rawValue:)) ?? .claude
         settings.model = defaults.string(forKey: modelKey) ?? ""
         settings.baseURL = defaults.string(forKey: baseURLKey) ?? ""
+        settings.providerID = defaults.string(forKey: providerIDKey) ?? ""
+        settings.presetID = defaults.string(forKey: presetIDKey) ?? ""
         settings.reasoningEffort = defaults.string(forKey: reasoningEffortKey) ?? ""
         settings.keyHost = defaults.string(forKey: keyHostKey)
         return settings
@@ -494,6 +555,72 @@ public struct AISettings: Equatable, Sendable {
     }
 }
 
+extension AIProviderPreset {
+    /// Localized vendor name from the shared String Catalog.
+    public var localizedProviderName: String {
+        switch providerID {
+        case "dashscope": return String(localized: "Alibaba Bailian")
+        case "volcengine-ark": return String(localized: "Volcengine Ark")
+        case "zhipu": return String(localized: "Zhipu GLM")
+        case "kimi": return String(localized: "Kimi")
+        case "minimax": return String(localized: "MiniMax")
+        case "tencent": return String(localized: "Tencent Cloud")
+        case "qianfan": return String(localized: "Baidu Qianfan")
+        case "mimo": return String(localized: "Xiaomi MiMo")
+        case "openai": return String(localized: "OpenAI")
+        case "anthropic": return String(localized: "Anthropic")
+        case "gemini": return String(localized: "Google Gemini")
+        case "openrouter": return String(localized: "OpenRouter")
+        case "deepseek": return String(localized: "DeepSeek")
+        default: return providerNameKey
+        }
+    }
+
+    /// Localized plan / endpoint name from the shared String Catalog.
+    public var localizedPlanName: String {
+        switch planNameKey {
+        case "Pay-as-you-go API": return String(localized: "Pay-as-you-go API")
+        case "Coding Plan (China)": return String(localized: "Coding Plan (China)")
+        case "Coding Plan (International)": return String(localized: "Coding Plan (International)")
+        case "Token Plan (China)": return String(localized: "Token Plan (China)")
+        case "Coding Plan": return String(localized: "Coding Plan")
+        case "GLM Coding Plan": return String(localized: "GLM Coding Plan")
+        case "Open Platform (China)": return String(localized: "Open Platform (China)")
+        case "Open Platform (International)": return String(localized: "Open Platform (International)")
+        case "Kimi Code": return String(localized: "Kimi Code")
+        case "China (Pay-as-you-go / M Plan)": return String(localized: "China (Pay-as-you-go / M Plan)")
+        case "International (Pay-as-you-go / M Plan)": return String(localized: "International (Pay-as-you-go / M Plan)")
+        case "Hunyuan Pay-as-you-go": return String(localized: "Hunyuan Pay-as-you-go")
+        case "LKEAP Pay-as-you-go": return String(localized: "LKEAP Pay-as-you-go")
+        case "TokenHub Coding Plan": return String(localized: "TokenHub Coding Plan")
+        case "Token Plan (Personal)": return String(localized: "Token Plan (Personal)")
+        case "Token Plan (Team)": return String(localized: "Token Plan (Team)")
+        case "Token Plan (Singapore)": return String(localized: "Token Plan (Singapore)")
+        case "Token Plan (Europe)": return String(localized: "Token Plan (Europe)")
+        case "Official API": return String(localized: "Official API")
+        case "OpenAI-compatible API": return String(localized: "OpenAI-compatible API")
+        default: return planNameKey
+        }
+    }
+
+    /// Combined label shown in the Provider & Plan picker.
+    public var localizedDisplayTitle: String {
+        "\(localizedProviderName) · \(localizedPlanName)"
+    }
+}
+
+extension AIProviderTermsNotice {
+    /// Honest one-line plan-terms explanation shown under applicable presets.
+    public var localizedMessage: String {
+        switch self {
+        case .codingPlanPersonalUse:
+            return String(localized: "Provider terms limit this plan to personal use in interactive tools. Moments organizes a memory after you finish writing it, and after you open Chapters or import photos it automatically judges chapter types and picks covers, retrying later if something fails. If you are unsure this fits the terms, use a pay-as-you-go API instead.")
+        case .periodQuotaWindow:
+            return String(localized: "This plan uses a rolling quota window (for example 5-hour or weekly). When it runs out, Moments waits for it to reset.")
+        }
+    }
+}
+
 /// The custom AI setup kept together in one iCloud-synchronizable Keychain
 /// item so the address, model name, API key and key-host tie travel together
 /// between a person's Mac and iPhone without changing CloudKit records.
@@ -510,6 +637,12 @@ public struct SyncedAISetup: Codable, Equatable, Sendable {
     /// Optional reasoning effort override (`nil` means automatic recommended tier).
     /// Existing keychain payloads without this key decode cleanly as `nil`.
     public var reasoningEffort: String?
+    /// Optional catalog vendor identifier (e.g. `"dashscope"`, `"openai"`).
+    /// Existing keychain payloads without this key decode cleanly as `nil`.
+    public var providerID: String?
+    /// Optional catalog preset identifier (e.g. `"dashscope-coding-cn"`).
+    /// Existing keychain payloads without this key decode cleanly as `nil`.
+    public var presetID: String?
 
     public init(
         baseURL: String,
@@ -517,7 +650,9 @@ public struct SyncedAISetup: Codable, Equatable, Sendable {
         apiKey: String,
         keyHost: String? = nil,
         revision: String = UUID().uuidString,
-        reasoningEffort: String? = nil
+        reasoningEffort: String? = nil,
+        providerID: String? = nil,
+        presetID: String? = nil
     ) {
         self.version = Self.currentVersion
         self.revision = revision
@@ -527,12 +662,23 @@ public struct SyncedAISetup: Codable, Equatable, Sendable {
         self.keyHost = keyHost ?? AIKeyGuard.tie(for: self.baseURL)
         let trimmedEffort = reasoningEffort?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         self.reasoningEffort = trimmedEffort.isEmpty ? nil : trimmedEffort
+        let trimmedProvider = providerID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self.providerID = trimmedProvider.isEmpty ? nil : trimmedProvider
+        let trimmedPreset = presetID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self.presetID = trimmedPreset.isEmpty ? nil : trimmedPreset
     }
 
     /// True only when the key is non-empty and tied to `baseURL`'s own host
     /// (item 25: the key goes nowhere else).
     public var keyFitsAddress: Bool {
         !apiKey.isEmpty && AIKeyGuard.fits(keyHost: keyHost, address: baseURL)
+    }
+
+    /// Resolves this synced setup's catalog preset (using stored `presetID`
+    /// when valid, otherwise falling back to `baseURL` matching for older
+    /// records; `nil` for custom endpoints).
+    public var resolvedPreset: AIProviderPreset? {
+        AIProviderCatalog.resolvePreset(providerID: providerID, presetID: presetID, baseURL: baseURL)
     }
 }
 
@@ -992,19 +1138,41 @@ public struct AppleOnDeviceOrganizer: NoteOrganizing {
             case .available:
                 return nil
             case .unavailable(.appleIntelligenceNotEnabled):
+                #if os(iOS)
+                return String(localized: "Turn on Apple Intelligence in Settings to use the on-device model.")
+                #else
                 return String(localized: "Turn on Apple Intelligence in System Settings to use the on-device model.")
+                #endif
             case .unavailable(.modelNotReady):
                 return String(localized: "The on-device model is still downloading. Try again later.")
             case .unavailable(.deviceNotEligible):
-                // Also what a Mac reports where Apple Intelligence isn't
-                // offered yet, such as Macs sold in mainland China.
+                // Also what a device reports where Apple Intelligence isn't
+                // offered yet, such as devices sold in mainland China.
+                #if os(iOS)
+                return String(localized: "Not available yet for this iPhone's region or model. Use a cloud model for now.")
+                #else
                 return String(localized: "Not available yet for this Mac's region or model. Use a cloud model for now.")
+                #endif
             case .unavailable:
+                #if os(iOS)
+                return String(localized: "Not available on this iPhone right now. Use a cloud model for now.")
+                #else
                 return String(localized: "Not available on this Mac right now. Use a cloud model for now.")
+                #endif
             }
         }
         #endif
+        return unsupportedOSReason()
+    }
+
+    /// Localized explanation when the OS version predates Apple Intelligence
+    /// (`macOS 26` on Mac, `iOS 26` on iPhone).
+    public static func unsupportedOSReason() -> String {
+        #if os(iOS)
+        return String(localized: "The on-device model needs iOS 26 or later with Apple Intelligence.")
+        #else
         return String(localized: "The on-device model needs macOS 26 or later with Apple Intelligence.")
+        #endif
     }
 
     public func organize(_ context: NoteOrganizerContext) async throws -> NoteOrganizerResult {
@@ -1026,7 +1194,7 @@ public struct AppleOnDeviceOrganizer: NoteOrganizing {
             )
         }
         #endif
-        throw AIFailure(.unavailable, detail: String(localized: "The on-device model needs macOS 26 or later with Apple Intelligence."))
+        throw AIFailure(.unavailable, detail: Self.unsupportedOSReason())
     }
 }
 

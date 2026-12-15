@@ -260,6 +260,88 @@ final class AIKeychainSyncTests: XCTestCase {
             "Refused keychain write leaves the previous host tie untouched"
         )
     }
+
+    func testSyncedAISetupDecodesLegacyV1PayloadAndMapsByBaseURLOrCustom() throws {
+        // Legacy v1 keychain payload written before providerID / presetID existed.
+        let legacyBailianJSON = Data("""
+        {
+          "version": 1,
+          "revision": "rev-legacy-1",
+          "baseURL": "https://coding.dashscope.aliyuncs.com/v1",
+          "model": "qwen3-coder-plus",
+          "apiKey": "sk-sp-legacy",
+          "keyHost": "coding.dashscope.aliyuncs.com"
+        }
+        """.utf8)
+        let decodedBailian = try JSONDecoder().decode(SyncedAISetup.self, from: legacyBailianJSON)
+        XCTAssertNil(decodedBailian.providerID)
+        XCTAssertNil(decodedBailian.presetID)
+        XCTAssertEqual(decodedBailian.resolvedPreset?.id, "dashscope-coding-cn")
+        XCTAssertEqual(decodedBailian.resolvedPreset?.providerID, "dashscope")
+
+        // Unknown self-hosted URL decodes cleanly and resolves as custom (`nil`).
+        let legacyCustomJSON = Data("""
+        {
+          "version": 1,
+          "revision": "rev-legacy-2",
+          "baseURL": "https://gateway.example.com/v1",
+          "model": "custom-llm",
+          "apiKey": "fake-custom-key",
+          "keyHost": "gateway.example.com"
+        }
+        """.utf8)
+        let decodedCustom = try JSONDecoder().decode(SyncedAISetup.self, from: legacyCustomJSON)
+        XCTAssertNil(decodedCustom.resolvedPreset)
+
+        // Applying the legacy synced setup populates providerID / presetID automatically.
+        let backend = MockKeychainBackend()
+        let defaults = try makeDefaults()
+        XCTAssertEqual(AIKeychain.saveSyncedSetup(decodedBailian, backend: backend), .savedSynced)
+        let loaded = AISettings.loadSynced(from: defaults, backend: backend)
+        XCTAssertEqual(loaded.providerID, "dashscope")
+        XCTAssertEqual(loaded.presetID, "dashscope-coding-cn")
+        XCTAssertEqual(loaded.resolvedPreset?.id, "dashscope-coding-cn")
+    }
+
+    func testKeepKeyStoresPresetMetadataAndClearsItWhenBaseURLChangesToCustom() throws {
+        let backend = MockKeychainBackend()
+        let defaults = try makeDefaults()
+        XCTAssertTrue(
+            AISettings.keepKey(
+                "sk-kimi-test12",
+                forAddress: "https://api.kimi.com/coding/v1",
+                model: "kimi-for-coding",
+                providerID: "kimi",
+                presetID: "kimi-code",
+                defaults: defaults,
+                backend: backend
+            )
+        )
+        let saved = try XCTUnwrap(AIKeychain.lookupSyncedSetup(backend: backend))
+        XCTAssertEqual(saved.providerID, "kimi")
+        XCTAssertEqual(saved.presetID, "kimi-code")
+
+        // Editing to a custom URL on a new key clears preset metadata instead of keeping stale IDs.
+        XCTAssertTrue(
+            AISettings.keepKey(
+                "fake-custom-key",
+                forAddress: "https://private.example.com/v1",
+                model: "my-model",
+                providerID: "kimi",
+                presetID: "kimi-code",
+                defaults: defaults,
+                backend: backend
+            )
+        )
+        let custom = try XCTUnwrap(AIKeychain.lookupSyncedSetup(backend: backend))
+        XCTAssertNil(custom.providerID)
+        XCTAssertNil(custom.presetID)
+        XCTAssertNil(custom.resolvedPreset)
+    }
+
+    func testMacOnDeviceUnsupportedOSReasonNamesMacOS26() {
+        XCTAssertTrue(AppleOnDeviceOrganizer.unsupportedOSReason().contains("macOS 26"))
+    }
 }
 
 private extension AIKeychain.Lookup {

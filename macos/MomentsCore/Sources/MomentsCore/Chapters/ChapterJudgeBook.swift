@@ -121,7 +121,7 @@ public struct ModelMiss: Codable, Equatable, Sendable {
     /// for the setup's. A refusal is the chapter's own, however many there are.
     public static func holdsUpThePass(_ failure: AIFailure, after previous: AIFailure? = nil) -> Bool {
         switch failure.kind {
-        case .notSetUp, .unavailable, .badKey, .noBalance, .quotaUsedUp, .regionNotServed, .forbidden,
+        case .notSetUp, .unavailable, .badKey, .noBalance, .quotaUsedUp, .periodQuotaExhausted, .regionNotServed, .forbidden,
              .modelNotFound, .addressNotFound, .insecureAddress, .cannotConnect, .offline, .timedOut,
              .rateLimited, .serverError, .overloaded:
             return true
