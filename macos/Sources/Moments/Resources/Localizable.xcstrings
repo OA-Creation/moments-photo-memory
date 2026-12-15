@@ -14668,6 +14668,28 @@
         }
       }
     },
+    "Moments can't join circles in this version yet." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diese Version von Moments kann Kreisen noch nicht beitreten."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moments can't join circles in this version yet."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这个版本的 Moments 还不能加入小圈子。"
+          }
+        }
+      }
+    },
     "Moments can't see your photos" : {
       "localizations" : {
         "de" : {
@@ -26336,6 +26358,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "这个文件夹不是 Moments 的备份。"
+          }
+        }
+      }
+    },
+    "This invitation link can't be opened by Moments." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieser Einladungslink kann von Moments nicht geöffnet werden."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This invitation link can't be opened by Moments."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moments 无法打开这个邀请链接。"
           }
         }
       }
