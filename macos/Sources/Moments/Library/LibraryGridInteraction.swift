@@ -22,13 +22,29 @@ extension View {
 
 private struct LibraryGridColumnsReporter: ViewModifier {
     let state: LibraryViewState
-    @AppStorage(LibraryThumbnailSize.storageKey) private var chosen = LibraryThumbnailSize.defaultColumns
 
     func body(content: Content) -> some View {
-        let columns = LibraryThumbnailSize.shown(chosen: chosen, windowWidth: state.windowWidth).columns
-        content.onChange(of: columns, initial: true) { _, columns in
-            if state.gridColumns != columns { state.gridColumns = columns }
+        content.background {
+            LibraryGridColumnsObserver(state: state)
         }
+    }
+}
+
+/// Zero-size observer holding `@AppStorage` for the chosen column count so
+/// zoom changes never re-evaluate the scroll content modifier chain.
+private struct LibraryGridColumnsObserver: View {
+    let state: LibraryViewState
+    @AppStorage(LibraryThumbnailSize.storageKey) private var chosen = LibraryThumbnailSize.defaultColumns
+
+    var body: some View {
+        let columns = LibraryThumbnailSize.shown(chosen: chosen, windowWidth: state.windowWidth).columns
+        Color.clear
+            .frame(width: 0, height: 0)
+            .accessibilityHidden(true)
+            .onChange(of: columns, initial: true) { _, columns in
+                if state.gridColumns != columns { state.gridColumns = columns }
+                state.marquee.layoutChanged()
+            }
     }
 }
 

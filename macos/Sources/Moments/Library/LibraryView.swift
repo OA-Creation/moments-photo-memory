@@ -179,6 +179,42 @@ extension LibraryKeyedRows where Row == PlaceNote {
         let notes: [PlaceNote] = (try? context.fetch(FetchDescriptor<PlaceNote>())) ?? []
         return LibraryKeyedRows<PlaceNote>(placeNotes: notes)
     }
+
+    /// Groups non-empty place notes by normalized place key once so every
+    /// print cell resolves its place description in O(1).
+    @MainActor
+    static func indexedByKey(_ notes: [PlaceNote]) -> [String: [PlaceNote]] {
+        var grouped: [String: [PlaceNote]] = [:]
+        for note in notes where !note.text.isEmpty {
+            grouped[note.placeKey, default: []].append(note)
+        }
+        return grouped
+    }
+}
+
+/// Reply counts per memory ID, kept in `LibraryRowsWatcher` so print cells
+/// never mount per-cell SwiftData `@Query<Comment>` controllers while zooming
+/// or scrolling.
+struct LibraryCommentCounts: Equatable {
+    let key: Int
+    let countsByMemoryID: [String: Int]
+
+    @MainActor
+    init(comments: [Comment]) {
+        var counts: [String: Int] = [:]
+        counts.reserveCapacity(comments.count)
+        for comment in comments {
+            counts[comment.memoryID, default: 0] += 1
+        }
+        var hasher = Hasher()
+        hasher.combine(counts.count)
+        for id in counts.keys.sorted() {
+            hasher.combine(id)
+            hasher.combine(counts[id] ?? 0)
+        }
+        self.key = hasher.finalize()
+        self.countsByMemoryID = counts
+    }
 }
 
 /// Snapshot of the last displayed Library grid kept on `LibraryViewState`
@@ -214,6 +250,7 @@ struct LibraryRowsWatcher: View {
     @Query(filter: #Predicate<UserGroup> { $0.kindRaw == "stack" }, sort: \UserGroup.id) private var stackRecords: [UserGroup]
     @Query(sort: \Person.name) private var people: [Person]
     @Query private var placeNotes: [PlaceNote]
+    @Query private var comments: [Comment]
 
     var body: some View {
         let names = LibraryTripNames(trips: trips)
@@ -221,6 +258,7 @@ struct LibraryRowsWatcher: View {
         let records = LibraryKeyedRows<UserGroup>(stackRecords: stackRecords)
         let peopleRows = LibraryKeyedRows<Person>(people: people)
         let placeNoteRows = LibraryKeyedRows<PlaceNote>(placeNotes: placeNotes)
+        let commentCounts = LibraryCommentCounts(comments: comments)
         Color.clear
             .frame(width: 0, height: 0)
             .accessibilityHidden(true)
@@ -237,7 +275,13 @@ struct LibraryRowsWatcher: View {
                 if state.people != rows { state.people = rows }
             }
             .onChange(of: placeNoteRows, initial: true) { _, rows in
-                if state.placeNotes != rows { state.placeNotes = rows }
+                if state.placeNotes != rows {
+                    state.placeNotes = rows
+                    state.placeNotesByKey = LibraryKeyedRows<PlaceNote>.indexedByKey(rows.rows)
+                }
+            }
+            .onChange(of: commentCounts, initial: true) { _, counts in
+                if state.commentCounts != counts { state.commentCounts = counts }
             }
             // The state outlives windows. While none is open nothing keeps
             // these, and rows deleted meanwhile (by sync) must not be read
@@ -250,7 +294,11 @@ struct LibraryRowsWatcher: View {
                 if state.sectionMemories == nil { state.sectionMemories = sectionMemories }
                 if state.stackRecords == nil { state.stackRecords = records }
                 if state.people == nil { state.people = peopleRows }
-                if state.placeNotes == nil { state.placeNotes = placeNoteRows }
+                if state.placeNotes == nil {
+                    state.placeNotes = placeNoteRows
+                    state.placeNotesByKey = LibraryKeyedRows<PlaceNote>.indexedByKey(placeNoteRows.rows)
+                }
+                if state.commentCounts == nil { state.commentCounts = commentCounts }
             }
             .onDisappear {
                 state.rowsWatcherCount = max(state.rowsWatcherCount - 1, 0)
@@ -260,6 +308,8 @@ struct LibraryRowsWatcher: View {
                 state.stackRecords = nil
                 state.people = nil
                 state.placeNotes = nil
+                state.placeNotesByKey = [:]
+                state.commentCounts = nil
                 state.lastDisplayedRegroup = nil
                 state.lastPublishedIDsKey = nil
             }
@@ -933,7 +983,7 @@ struct LibraryView: View {
                             state: state,
                             stackCounts: cachedStackCounts,
                             memories: cachedSectionMemories[section.id] ?? [],
-                            placeNotes: placeNotes,
+                            placeNotesByKey: state.placeNotes != nil ? state.placeNotesByKey : LibraryKeyedRows<PlaceNote>.indexedByKey(placeNotes),
                             dayKeys: cachedSectionDayKeys[section.id] ?? []
                         )
                     }
@@ -949,6 +999,8 @@ struct LibraryView: View {
                         }
                     }
                 }
+                // One shared date-editor popover for whichever time button was clicked.
+                .libraryDateEditorPopover(state: state, itemByID: cachedItemByID)
                 .reportsLibraryGridColumns(to: state)
                 .scrollTargetLayout()
                 .padding(.horizontal, PaperMetrics.screenInset)
@@ -968,7 +1020,7 @@ struct LibraryView: View {
                 // nil (a section's photos at the top), which did the same;
                 // the last heading is where the Library opens again.
                 id: Binding(get: { state.topSectionScrollID }, set: { id in
-                    guard let id, !state.marquee.isDragging, state.topSectionScrollID != id else { return }
+                    guard let id, !state.marquee.isDragging, !state.isPinching, state.topSectionScrollID != id else { return }
                     state.topSectionScrollID = id
                     // Where all photos were left, for the way back from a
                     // person's or a place's photos. Ignore the stale frame
@@ -2551,16 +2603,9 @@ private struct LibrarySectionView: View {
     /// The section's memories and the place notes its photos show, matched and
     /// queried once by the page instead of by every section.
     var memories: [CollectionMemory] = []
-    var placeNotes: [PlaceNote] = []
+    var placeNotesByKey: [String: [PlaceNote]] = [:]
     /// The days its photos are on, each the photo's own day (`PhotoNoteDay`).
     var dayKeys: Set<String> = []
-
-    /// Set by the scroll content (reportsLibraryGridColumns) from the chosen
-    /// photos per row; the window's size changes it only when it is too
-    /// narrow for that many.
-    private var columnCount: Int { max(1, state.gridColumns) }
-
-    private var size: LibraryThumbnailSize { LibraryThumbnailSize(columns: columnCount) }
 
     @Environment(SelectionModel.self) private var selection
 
@@ -2573,11 +2618,8 @@ private struct LibrarySectionView: View {
     }
 
     /// The heading and the section's grid are children of the Library's lazy
-    /// stack. The grid has a fixed number of equal columns, set by − and +,
-    /// so when the window or the sidebar changes size the photos grow and
-    /// shrink instead of jumping to another column count, like Photos.
-    /// (One HStack per row instead of a grid scrolled with several times
-    /// more stalls on 2,000 photos.)
+    /// stack. The grid reads `state.gridColumns` in `LibrarySectionGrid` so a
+    /// zoom step change never rebuilds section headers.
     var body: some View {
         #if DEBUG
         // How often SwiftUI asks for it, per probe phase.
@@ -2645,25 +2687,13 @@ private struct LibrarySectionView: View {
         }
         .padding(.bottom, 12)
         .id(LibraryScrollTarget.section(section.id))
-        #if DEBUG
-        .modifier(ResizeProbeGridWidth(columns: columnCount))
-        #endif
 
-        LazyVGrid(columns: gridColumns, alignment: .leading, spacing: size.rowSpacing) {
-            ForEach(items, id: \.id) { item in
-                LibraryPhotoCell(item: item, state: state, placeNotes: placeNotes, isCompact: size.isCompact, stackCount: stackCounts[item.id] ?? 1, probeToken: pageProbePhaseToken)
-                    // Plays only inside the slide after a delete.
-                    .transition(LibraryRemoval.cellTransition)
-            }
-        }
-        .viewerZoomSourceGrid()
-        .padding(.bottom, LibrarySectionView.sectionSpacing)
-    }
-
-    /// A fixed number of equal columns, so when the space changes the
-    /// photos grow and shrink with it instead of reflowing.
-    private var gridColumns: [GridItem] {
-        Array(repeating: GridItem(.flexible(), spacing: size.spacing, alignment: .top), count: columnCount)
+        LibrarySectionGrid(
+            items: items,
+            state: state,
+            stackCounts: stackCounts,
+            placeNotesByKey: placeNotesByKey
+        )
     }
 
     /// Space between one section's grid and the next heading.
@@ -2685,18 +2715,79 @@ private struct LibrarySectionView: View {
     }
 }
 
+/// Owns the `state.gridColumns` dependency for a section's grid so pinch and
+/// slider zoom changes update only the grid without re-evaluating headers.
+private struct LibrarySectionGrid: View {
+    @Environment(SelectionModel.self) private var selection
+    @Environment(LibraryStore.self) private var store
+    @Environment(PhotoNoteService.self) private var noteService
+    let items: [MediaItem]
+    let state: LibraryViewState
+    let stackCounts: [String: Int]
+    let placeNotesByKey: [String: [PlaceNote]]
+
+    private var columnCount: Int { max(1, state.gridColumns) }
+    private var size: LibraryThumbnailSize { LibraryThumbnailSize(columns: columnCount) }
+
+    private var gridColumns: [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: size.spacing, alignment: .top), count: columnCount)
+    }
+
+    var body: some View {
+        let isPinching = state.isPinching
+        let thumbnailCompact = size.isCompact || (isPinching && state.pinchFrozenCompactThumbnails == true)
+        let hasActiveOrganizing = !noteService.runningNoteIDs.isEmpty
+        let hasActiveReminders = !noteService.reminders.isEmpty
+        let hasPlaceFixes = !noteService.placeFixes.isEmpty
+        LazyVGrid(columns: gridColumns, alignment: .leading, spacing: size.rowSpacing) {
+            ForEach(items, id: \.id) { item in
+                LibraryPhotoCell(
+                    item: item,
+                    state: state,
+                    placeNotesByKey: placeNotesByKey,
+                    isCompact: size.isCompact,
+                    thumbnailCompact: thumbnailCompact,
+                    isPinching: isPinching,
+                    isOrganizing: hasActiveOrganizing && noteService.isOrganizing(item),
+                    hasNotOrganizedReminder: hasActiveReminders && noteService.reminder(for: item) != nil,
+                    hasAIPlaceFix: hasPlaceFixes && noteService.placeFix(for: item) != nil,
+                    onPlaceClick: { name in PlaceClue.showPhotos(at: name, store: store, selection: selection) },
+                    stackCount: stackCounts[item.id] ?? 1,
+                    probeToken: pageProbePhaseToken
+                )
+                // Plays only inside the slide after a delete.
+                .transition(LibraryRemoval.cellTransition)
+            }
+        }
+        #if DEBUG
+        .modifier(ResizeProbeGridWidth(columns: columnCount))
+        #endif
+        .viewerZoomSourceGrid()
+        .padding(.bottom, LibrarySectionView.sectionSpacing)
+    }
+}
+
 /// One photo in the grid. Its body never reads the selection: the parts
 /// that show it (frame, marks, menu, accessibility) are small views and
 /// modifiers of their own, so a rubber-band drag that selects a row redraws
 /// those, not every photo on screen.
-private struct LibraryPhotoCell: View {
+struct LibraryPhotoCell: View {
     @Environment(SelectionModel.self) private var selection
     let item: MediaItem
     let state: LibraryViewState
-    var placeNotes: [PlaceNote] = []
+    var placeNotesByKey: [String: [PlaceNote]] = [:]
     /// The smallest zoom levels: a dense grid of photos only; place, memory
     /// and note are read and written in the large viewer.
     var isCompact = false
+    /// Thumbnail request tier (280×280 vs 560×420), frozen during active pinch
+    /// so crossing 6↔5 never cancels/restarts dozens of `.task`s in one frame.
+    var thumbnailCompact = false
+    /// True while a trackpad pinch is actively resizing or settling the grid.
+    var isPinching = false
+    var isOrganizing = false
+    var hasNotOrganizedReminder = false
+    var hasAIPlaceFix = false
+    var onPlaceClick: (String) -> Void = { _ in }
     /// More than one: the cell is a burst, shown as a stack with its cover.
     var stackCount = 1
     /// The page probe phase this cell was built in (DEBUG only).
@@ -2715,7 +2806,13 @@ private struct LibraryPhotoCell: View {
                     // One thumbnail in the dense grid and as a print, so when
                     // a pinch crosses from one to the other the picture stays
                     // and only its frame and mat change.
-                    ThumbnailView(item: item, width: isCompact ? 280 : 560, height: isCompact ? 280 : 420, probeToken: probeToken)
+                    ThumbnailView(
+                        item: item,
+                        width: thumbnailCompact ? 280 : 560,
+                        height: thumbnailCompact ? 280 : 420,
+                        probeToken: probeToken,
+                        preferBestCached: !isCompact && thumbnailCompact
+                    )
                         .aspectRatio(isCompact ? 1 : 1.33, contentMode: .fit)
                         .viewerZoomSource(item.id)
                         .padding(isCompact ? 0 : 5)
@@ -2766,14 +2863,29 @@ private struct LibraryPhotoCell: View {
                     }
                 }
 
-                LibraryPhotoMarks(itemID: item.id, isCompact: isCompact)
+                LibraryPhotoMarks(itemID: item.id, isCompact: isCompact, isPinching: isPinching)
             }
 
             if !isCompact {
-                PhotoPlaceLine(item: item, placeNotes: placeNotes)
-                // The other person's memories, then the one ruled line where
-                // your own is written and changed.
-                PhotoMemories(item: item, state: state)
+                if isPinching {
+                    PinchPrintFooter(
+                        item: item,
+                        state: state,
+                        placeNotesByKey: placeNotesByKey,
+                        hasAIPlaceFix: hasAIPlaceFix,
+                        hasNotOrganizedReminder: hasNotOrganizedReminder
+                    )
+                } else {
+                    PhotoPlaceLine(item: item, state: state, placeNotesByKey: placeNotesByKey, onPlaceClick: onPlaceClick)
+                    // The other person's memories, then the one ruled line where
+                    // your own is written and changed.
+                    PhotoMemories(
+                        item: item,
+                        state: state,
+                        isOrganizing: isOrganizing,
+                        hasNotOrganizedReminder: hasNotOrganizedReminder
+                    )
+                }
             }
         }
         // No hover handler here. With one on every lazily built photo, a
@@ -2817,12 +2929,220 @@ private struct LibraryPhotoCell: View {
     }
 }
 
+/// Visually identical, non-interactive print-cell footer used only while a
+/// trackpad pinch is actively crossing zoom tiers (`state.isPinching == true`).
+/// Avoids constructing dozens of `Button`, `.help` tooltip/tracking-area, and
+/// accessibility subgraphs across all materialized 6-column cells on the 6→5
+/// crossfade frame, while preserving identical content, line count, and height
+/// (including partner memories, correction badges, place notes, revisions, and
+/// reply counts) so settling back to interactive controls never shifts layout.
+private struct PinchPrintFooter: View {
+    let item: MediaItem
+    let state: LibraryViewState
+    var placeNotesByKey: [String: [PlaceNote]] = [:]
+    var hasAIPlaceFix = false
+    var hasNotOrganizedReminder = false
+
+    var body: some View {
+        let name = item.namedPlace
+        let captureDate = item.effectiveCaptureDate
+        if name != nil || captureDate != nil {
+            let overrideName = item.placeOverrideName?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let originalPlace: String? = if let overrideName, !overrideName.isEmpty,
+                let original = item.place.flatMap(PlaceDisplayName.resolvedName(of:)),
+                original != overrideName {
+                original
+            } else {
+                nil
+            }
+            let hasPlaceDescription = name.map {
+                !placeNotesByKey.isEmpty && !(placeNotesByKey[PlaceNote.key(for: $0)] ?? []).isEmpty
+            } ?? false
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                if let name {
+                    Text(name)
+                        .foregroundStyle(LibraryPalette.ink)
+                        .lineLimit(1)
+                }
+                if let captureDate {
+                    Text(PhotoDateEditor.timeText(captureDate, in: item.captureTimeZone))
+                        .foregroundStyle(LibraryPalette.muted)
+                }
+                if let originalPlace {
+                    if hasAIPlaceFix {
+                        HStack(spacing: 4) {
+                            Image(systemName: "sparkles")
+                            Text(String(localized: "AI · was \(originalPlace)"))
+                                .lineLimit(1)
+                            Text(String(localized: "Undo"))
+                                .underline()
+                        }
+                        .font(.caption)
+                        .foregroundStyle(LibraryPalette.muted)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .background(Capsule().fill(LibraryPalette.well))
+                    } else {
+                        Text(String(localized: "Corrected, was \(originalPlace)"))
+                            .foregroundStyle(LibraryPalette.muted)
+                            .lineLimit(1)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1)
+                            .background(Capsule().fill(LibraryPalette.well))
+                    }
+                }
+                if hasPlaceDescription {
+                    Image(systemName: "text.quote")
+                        .foregroundStyle(LibraryPalette.accent)
+                }
+            }
+            .font(.caption)
+        }
+
+        let allMemories = item.memories
+        let own: Memory? = if allMemories.isEmpty {
+            nil
+        } else if allMemories.count == 1, allMemories[0].isOwn {
+            allMemories[0]
+        } else {
+            allMemories.filter(\.isOwn).max { $0.updatedAt < $1.updatedAt }
+        }
+        let ownID = own?.id
+        let others: [Memory] = if allMemories.isEmpty || (allMemories.count == 1 && allMemories[0].isOwn) {
+            []
+        } else {
+            allMemories
+                .filter { $0.id != ownID && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+                .sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
+        }
+
+        if others.isEmpty {
+            let hasByline = own.map { !$0.revisions.isEmpty } ?? false
+            let commentCount = own.flatMap { state.commentCounts?.countsByMemoryID[$0.id] } ?? 0
+            if !hasByline && !hasNotOrganizedReminder && commentCount == 0 {
+                ownMemoryLine(own: own)
+            } else {
+                VStack(alignment: .leading, spacing: 2) {
+                    if let own, hasByline {
+                        staticByline(hasRevisions: true, showsName: false, name: "")
+                    }
+                    ownMemoryLine(own: own)
+                    if hasNotOrganizedReminder {
+                        AINotOrganizedLine(item: item)
+                    }
+                    if commentCount > 0 {
+                        staticReplyCount(commentCount)
+                    }
+                }
+            }
+        } else {
+            let showsNames = others.contains { !$0.isOwn }
+            let myName = showsNames ? (UserDefaults.standard.string(forKey: AuthorNames.myNameKey) ?? "") : ""
+            let partnerName = showsNames ? (UserDefaults.standard.string(forKey: AuthorNames.partnerNameKey) ?? "") : ""
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(others, id: \.id) { memory in
+                    VStack(alignment: .leading, spacing: 2) {
+                        let authorLabel = showsNames ? AuthorNames.label(isOwn: memory.isOwn, myName: myName, partnerName: partnerName) : ""
+                        staticByline(hasRevisions: !memory.revisions.isEmpty, showsName: showsNames, name: authorLabel)
+                        Text(memory.text)
+                            .font(.system(.body, design: .serif))
+                            .foregroundStyle(LibraryPalette.ink)
+                            .lineLimit(MemoryEditor.gridLines)
+                            .truncationMode(.tail)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        if let count = state.commentCounts?.countsByMemoryID[memory.id], count > 0 {
+                            staticReplyCount(count)
+                        }
+                    }
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    let myLabel = showsNames ? AuthorNames.label(isOwn: true, myName: myName, partnerName: partnerName) : ""
+                    if let own {
+                        staticByline(hasRevisions: !own.revisions.isEmpty, showsName: showsNames, name: myLabel)
+                    } else if showsNames {
+                        Text(myLabel)
+                            .font(.caption)
+                            .foregroundStyle(LibraryPalette.accent)
+                            .lineLimit(1)
+                    }
+                    ownMemoryLine(own: own)
+                    if hasNotOrganizedReminder {
+                        AINotOrganizedLine(item: item)
+                    }
+                    if let own, let count = state.commentCounts?.countsByMemoryID[own.id], count > 0 {
+                        staticReplyCount(count)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func ownMemoryLine(own: Memory?) -> some View {
+        let draft = GridMemoryLine.displayedText(itemID: item.id, storedText: own?.text, drafts: state.memoryDrafts)
+        let isFloatingHere = state.floatingMemoryItemID == item.id
+        let sized = isFloatingHere ? (state.floatingMemoryLayoutText ?? draft) : draft
+        Group {
+            if isFloatingHere {
+                Text(verbatim: sized.isEmpty ? " " : sized)
+                    .lineLimit(MemoryEditor.gridLines)
+                    .opacity(0)
+            } else if draft.isEmpty {
+                Text(String(localized: "Write a memory…"))
+                    .foregroundStyle(LibraryPalette.muted.opacity(0.65))
+                    .lineLimit(1)
+            } else {
+                Text(verbatim: draft)
+                    .foregroundStyle(LibraryPalette.ink)
+                    .lineLimit(MemoryEditor.gridLines)
+            }
+        }
+        .font(.system(.body, design: .serif))
+        .truncationMode(.tail)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .padding(.vertical, 4)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(LibraryPalette.rule)
+                .frame(height: 1)
+                .opacity(isFloatingHere ? 0 : 1)
+        }
+    }
+
+    @ViewBuilder
+    private func staticByline(hasRevisions: Bool, showsName: Bool, name: String) -> some View {
+        if showsName || hasRevisions {
+            HStack(spacing: 8) {
+                if showsName {
+                    Text(name)
+                        .font(.caption)
+                        .foregroundStyle(LibraryPalette.accent)
+                        .lineLimit(1)
+                }
+                if hasRevisions {
+                    Text(String(localized: "Earlier versions"))
+                        .foregroundStyle(Paper.accent)
+                        .font(.caption)
+                }
+            }
+        }
+    }
+
+    private func staticReplyCount(_ count: Int) -> some View {
+        Text(String(localized: "\(count) replies"))
+            .foregroundStyle(Paper.accent)
+            .font(.caption)
+    }
+}
+
 /// The select circle over a photo.
 private struct LibraryPhotoMarks: View {
     @Environment(SelectionModel.self) private var selection
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let itemID: String
     let isCompact: Bool
+    var isPinching = false
 
     var body: some View {
         #if DEBUG
@@ -2833,19 +3153,29 @@ private struct LibraryPhotoMarks: View {
         // The dense grid is photos only: the circle shows on selected ones.
         // Command-click and the rubber band select there, as in the Finder.
         if !isCompact || isSelected {
-            Button {
-                selection.click(itemID, command: true)
-            } label: {
-                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+            if isPinching && !isSelected {
+                Image(systemName: "circle")
                     .font(isCompact ? .body : .title3)
                     .symbolRenderingMode(.palette)
                     .foregroundStyle(.white, Paper.shadow.opacity(0.45))
                     .shadow(color: Paper.shadow.opacity(0.35), radius: 2)
-                    .animation(Motion.animation(Motion.quick, reduceMotion: reduceMotion), value: isSelected)
+                    .padding(isCompact ? 6 : 11)
+                    .allowsHitTesting(false)
+            } else {
+                Button {
+                    selection.click(itemID, command: true)
+                } label: {
+                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                        .font(isCompact ? .body : .title3)
+                        .symbolRenderingMode(.palette)
+                        .foregroundStyle(.white, Paper.shadow.opacity(0.45))
+                        .shadow(color: Paper.shadow.opacity(0.35), radius: 2)
+                        .animation(Motion.animation(Motion.quick, reduceMotion: reduceMotion), value: isSelected)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(String(localized: "Select"))
+                .padding(isCompact ? 6 : 11)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(String(localized: "Select"))
-            .padding(isCompact ? 6 : 11)
         }
     }
 }
@@ -2973,11 +3303,18 @@ struct PhotoMemories: View {
     let state: LibraryViewState
     /// The viewer's column: a box of several lines instead of a ruled line.
     var isLarge = false
+    /// Supplied by `LibrarySectionGrid` so idle grid cells avoid per-cell
+    /// `@Environment(PhotoNoteService.self)` subscriptions.
+    var isOrganizing: Bool? = nil
+    var hasNotOrganizedReminder: Bool? = nil
 
     var body: some View {
-        let own = item.ownMemory
+        let allMemories = item.memories
+        let own = allMemories.filter(\.isOwn).max { $0.updatedAt < $1.updatedAt }
         let ownID = own?.id
-        let others = item.writtenMemories.filter { $0.id != ownID }
+        let others: [Memory] = allMemories.isEmpty ? [] : allMemories
+            .filter { $0.id != ownID && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
         if others.isEmpty {
             ownSection(own: own, showsNames: false)
         } else {
@@ -2987,21 +3324,45 @@ struct PhotoMemories: View {
 
     @ViewBuilder
     private func ownSection(own: Memory?, showsNames: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            if let own {
-                MemoryByline(memory: own, showsName: showsNames, name: "")
-            }
-            if isLarge {
+        if isLarge {
+            VStack(alignment: .leading, spacing: 2) {
+                if let own {
+                    MemoryByline(memory: own, showsName: showsNames, name: "")
+                }
                 MemoryEditor(item: item, state: state, isLarge: true)
-            } else {
-                GridMemoryLine(item: item, state: state, storedText: own?.text)
+                // Why the AI couldn't organize what was written here, once
+                // for each reason (12-05 review, item 5).
+                AINotOrganizedLine(item: item)
+                if let own {
+                    MemoryComments(memory: own, isLarge: true)
+                        .padding(.leading, 12)
+                }
             }
-            // Why the AI couldn't organize what was written here, once
-            // for each reason (12-05 review, item 5).
-            AINotOrganizedLine(item: item)
-            if let own {
-                MemoryComments(memory: own, isLarge: isLarge)
-                    .padding(.leading, isLarge ? 12 : 0)
+        } else {
+            let hasByline = own.map { showsNames || !$0.revisions.isEmpty } ?? false
+            let watchedCounts = state.commentCounts
+            let commentCount = own.map { watchedCounts?.countsByMemoryID[$0.id] ?? 0 } ?? 0
+            let needsFallbackComments = own != nil && watchedCounts == nil
+            let showReminder = hasNotOrganizedReminder ?? false
+            if !hasByline && !showReminder && commentCount == 0 && !needsFallbackComments {
+                GridMemoryLine(item: item, state: state, ownMemory: own, isOrganizing: isOrganizing ?? false)
+            } else {
+                VStack(alignment: .leading, spacing: 2) {
+                    if let own, hasByline {
+                        MemoryByline(memory: own, showsName: showsNames, name: "")
+                    }
+                    GridMemoryLine(item: item, state: state, ownMemory: own, isOrganizing: isOrganizing ?? false)
+                    if showReminder || hasNotOrganizedReminder == nil {
+                        AINotOrganizedLine(item: item)
+                    }
+                    if let own {
+                        if commentCount > 0 {
+                            MemoryCommentsPopoverButton(memory: own, count: commentCount)
+                        } else if needsFallbackComments {
+                            MemoryComments(memory: own, isLarge: false)
+                        }
+                    }
+                }
             }
         }
     }
@@ -3045,7 +3406,7 @@ private struct PhotoMemoriesWithOthers: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityIdentifier("library.memory.other.\(memory.id)")
                     // Comments grow right under the memory (issue #28).
-                    MemoryComments(memory: memory, isLarge: isLarge)
+                    gridOrLargeComments(memory)
                         .padding(.leading, isLarge ? 12 : 0)
                 }
             }
@@ -3061,16 +3422,29 @@ private struct PhotoMemoriesWithOthers: View {
                 if isLarge {
                     MemoryEditor(item: item, state: state, isLarge: true)
                 } else {
-                    GridMemoryLine(item: item, state: state, storedText: own?.text)
+                    GridMemoryLine(item: item, state: state, ownMemory: own)
                 }
                 // Why the AI couldn't organize what was written here, once
                 // for each reason (12-05 review, item 5).
                 AINotOrganizedLine(item: item)
                 if let own {
-                    MemoryComments(memory: own, isLarge: isLarge)
+                    gridOrLargeComments(own)
                         .padding(.leading, isLarge ? 12 : 0)
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func gridOrLargeComments(_ memory: Memory) -> some View {
+        if isLarge {
+            MemoryComments(memory: memory, isLarge: true)
+        } else if let watchedCounts = state.commentCounts {
+            if let count = watchedCounts.countsByMemoryID[memory.id], count > 0 {
+                MemoryCommentsPopoverButton(memory: memory, count: count)
+            }
+        } else {
+            MemoryComments(memory: memory, isLarge: false)
         }
     }
 
@@ -3099,22 +3473,22 @@ private struct FloatingMemoryAnchorModifier: ViewModifier {
 
 /// Lightweight read-only ruled line under a grid photo. Avoids instantiating a
 /// `MemoryEditor` (AppKit `NSTextField` / AutoLayout / `@FocusState` / save
-/// tasks) for every cell entering the viewport during scrolling; clicking the
-/// line lazily mounts the floating `MemoryEditor` card in its place.
+/// tasks), per-cell `@State`, or per-cell `@Environment` observers for every
+/// cell entering the viewport during zooming or scrolling; clicking the line
+/// lazily mounts the floating `MemoryEditor` card in its place.
 struct GridMemoryLine: View {
-    @Environment(PhotoNoteService.self) private var service
     let item: MediaItem
     let state: LibraryViewState
-    let storedText: String?
-    /// Frozen while the floating card is open, so the photos below never shift
-    /// while typing; the row takes its new height once typing ends.
-    @State private var layoutText: String?
+    var ownMemory: Memory? = nil
+    var storedText: String? = nil
+    var isOrganizing = false
 
     /// Activates the floating `MemoryEditor` for `item` and returns the frozen
     /// text used to hold the row height steady while editing.
     @discardableResult
     static func activateEditing(for item: MediaItem, in state: LibraryViewState) -> String {
         let draft = state.draft(for: item)
+        state.floatingMemoryLayoutText = draft
         state.memoryLineFocusedID = item.id
         state.focusedMemoryItemID = item.id
         state.floatingMemoryItemID = item.id
@@ -3129,9 +3503,9 @@ struct GridMemoryLine: View {
     }
 
     var body: some View {
-        let draft = Self.displayedText(itemID: item.id, storedText: storedText, drafts: state.memoryDrafts)
+        let draft = Self.displayedText(itemID: item.id, storedText: ownMemory?.text ?? storedText, drafts: state.memoryDrafts)
         let isFloatingHere = state.floatingMemoryItemID == item.id
-        let sized = isFloatingHere ? (layoutText ?? draft) : draft
+        let sized = isFloatingHere ? (state.floatingMemoryLayoutText ?? draft) : draft
         Button(action: beginEditing) {
             Group {
                 if isFloatingHere {
@@ -3156,7 +3530,7 @@ struct GridMemoryLine: View {
         .buttonStyle(.plain)
         .modifier(FloatingMemoryAnchorModifier(itemID: item.id, isActive: isFloatingHere))
         .overlay(alignment: .topTrailing) {
-            if !isFloatingHere && service.isOrganizing(item) {
+            if !isFloatingHere && isOrganizing {
                 AIOrganizingMark()
                     .allowsHitTesting(false)
             }
@@ -3173,18 +3547,16 @@ struct GridMemoryLine: View {
                 .frame(height: 1)
                 .opacity(isFloatingHere ? 0 : 1)
         }
-        .onChange(of: isFloatingHere) { _, floating in
-            if !floating { layoutText = nil }
-        }
     }
 
     private func beginEditing() {
-        layoutText = Self.activateEditing(for: item, in: state)
+        _ = Self.activateEditing(for: item, in: state)
         let id = item.id
         let state = state
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
             guard state.floatingMemoryItemID == id, !state.floatingMemoryHasFocus else { return }
             state.floatingMemoryItemID = nil
+            state.floatingMemoryLayoutText = nil
             if state.memoryLineFocusedID == id { state.memoryLineFocusedID = nil }
             if state.focusedMemoryItemID == id { state.focusedMemoryItemID = nil }
         }
@@ -3461,6 +3833,7 @@ struct MemoryEditor: View {
                 }
                 if !focused, floats, state.floatingMemoryItemID == item.id {
                     state.floatingMemoryItemID = nil
+                    state.floatingMemoryLayoutText = nil
                 }
                 if focused {
                     state.focusedMemoryItemID = item.id
@@ -3480,6 +3853,7 @@ struct MemoryEditor: View {
                 guard !isFloatingHere else { return }
                 if floats, state.floatingMemoryItemID == item.id {
                     state.floatingMemoryItemID = nil
+                    state.floatingMemoryLayoutText = nil
                     state.floatingMemoryHasFocus = false
                     if state.memoryLineFocusedID == item.id { state.memoryLineFocusedID = nil }
                 }
@@ -3497,6 +3871,7 @@ struct MemoryEditor: View {
             guard state.floatingMemoryItemID == id, !state.floatingMemoryHasFocus,
                   state.memoryLineFocusedID != id else { return }
             state.floatingMemoryItemID = nil
+            state.floatingMemoryLayoutText = nil
             if state.focusedMemoryItemID == id { state.focusedMemoryItemID = nil }
         }
     }

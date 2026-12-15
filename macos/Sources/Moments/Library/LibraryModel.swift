@@ -722,6 +722,12 @@ final class LibraryViewState {
     /// Read only inside `regroup()` for search; never observed by `LibraryView.body`.
     @ObservationIgnored var people: LibraryKeyedRows<Person>?
     var placeNotes: LibraryKeyedRows<PlaceNote>?
+    /// Non-empty place notes grouped by normalized place key, updated alongside
+    /// `placeNotes` so every print cell looks up its place description in O(1).
+    var placeNotesByKey: [String: [PlaceNote]] = [:]
+    /// Reply counts per memory ID watched once by `LibraryRowsWatcher`, so grid
+    /// cells never mount per-cell SwiftData `@Query<Comment>` controllers.
+    var commentCounts: LibraryCommentCounts?
     /// Last displayed regroup snapshot kept across sidebar switches so
     /// returning to Library renders immediately on frame 1 when nothing moved.
     @ObservationIgnored var lastDisplayedRegroup: LibraryDisplayedRegroup?
@@ -751,6 +757,12 @@ final class LibraryViewState {
     var floatingMemoryItemID: String?
     /// The floating card's field has the keyboard.
     var floatingMemoryHasFocus = false
+    /// Frozen text for the single cell currently open in the floating memory
+    /// editor, kept once here instead of a `@State` on every grid cell.
+    var floatingMemoryLayoutText: String?
+    /// The photo whose time button opened the `PhotoDateEditor` popover,
+    /// kept once here so print cells mount zero per-cell `.popover` presenters.
+    var dateEditorItemID: String?
     /// The grid line whose (invisible) field has the keyboard, for the
     /// moment before its card takes it over.
     var memoryLineFocusedID: String?
@@ -785,6 +797,14 @@ final class LibraryViewState {
     }
     /// Columns in the Library grid: its rows and the up and down arrows.
     var gridColumns = LibraryThumbnailSize.defaultColumns
+    /// True while a trackpad pinch gesture is actively resizing or settling the
+    /// grid, so non-essential scroll-position writes and cold thumbnail
+    /// upgrades stay out of the way of crossfade frames.
+    var isPinching = false
+    /// Frozen compact/print thumbnail request tier while `isPinching` is true,
+    /// so crossing 6↔5 mid-pinch never cancels/restarts dozens of `.task`s
+    /// across materialized cells; updates to match `gridColumns` once settled.
+    var pinchFrozenCompactThumbnails: Bool? = nil
     /// The window's width, for how many photos per row it has room for.
     var windowWidth: CGFloat = 0
     /// Rubber-band selection on the grid; its rectangle redraws on its own.

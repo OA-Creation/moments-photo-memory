@@ -128,119 +128,225 @@ struct AIAddedMark: View {
     }
 }
 
+/// Anchor preference reporting the bounds of the single time button whose
+/// `PhotoDateEditor` popover is open, so print cells mount zero per-cell
+/// `.popover` presenters when zooming into print tiers.
+struct DateEditorAnchor: PreferenceKey {
+    struct Target {
+        let id: String
+        let bounds: Anchor<CGRect>
+    }
+
+    static let defaultValue: Target? = nil
+
+    static func reduce(value: inout Target?, nextValue: () -> Target?) {
+        value = value ?? nextValue()
+    }
+}
+
+private struct DateEditorAnchorModifier: ViewModifier {
+    let itemID: String
+    let isActive: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if isActive {
+            content.anchorPreference(key: DateEditorAnchor.self, value: .bounds) { bounds in
+                DateEditorAnchor.Target(id: itemID, bounds: bounds)
+            }
+        } else {
+            content
+        }
+    }
+}
+
+extension View {
+    /// Hosts the single `PhotoDateEditor` popover for the Library grid over
+    /// whichever time button was clicked (`state.dateEditorItemID`).
+    func libraryDateEditorPopover(state: LibraryViewState, itemByID: [String: MediaItem]) -> some View {
+        overlayPreferenceValue(DateEditorAnchor.self) { anchor in
+            GeometryReader { proxy in
+                let rect = anchor.map { proxy[$0.bounds] } ?? .zero
+                let activeItem = state.dateEditorItemID.flatMap { itemByID[$0] }
+                Color.clear
+                    .frame(width: max(rect.width, 1), height: max(rect.height, 1))
+                    .offset(x: rect.minX, y: rect.minY)
+                    .allowsHitTesting(false)
+                    .popover(
+                        isPresented: Binding(
+                            get: { anchor != nil && activeItem != nil },
+                            set: { if !$0 { state.dateEditorItemID = nil } }
+                        ),
+                        arrowEdge: .bottom
+                    ) {
+                        if let activeItem {
+                            PhotoDateEditor(items: [activeItem]) { state.dateEditorItemID = nil }
+                        }
+                    }
+            }
+        }
+    }
+}
+
 /// Place and time under a photo, with the place's description when one was written.
+/// Flat leaf-free layout for the common case (no per-cell `@Environment`, `@State`,
+/// or `.popover` presenter); rare badges and descriptions mount lazily.
 struct PhotoPlaceLine: View {
-    @Environment(SelectionModel.self) private var selection
-    @Environment(LibraryStore.self) private var store
-    @Environment(PhotoNoteService.self) private var notes
-    @Environment(\.modelContext) private var modelContext
     let item: MediaItem
-    let placeNotes: [PlaceNote]
-    @State private var showingDescription = false
-    @State private var showingDateEditor = false
+    let state: LibraryViewState
+    let placeNotesByKey: [String: [PlaceNote]]
+    let onPlaceClick: (String) -> Void
 
-    private var describing: [PlaceNote] {
-        guard let name = item.namedPlace else { return [] }
-        let key = PlaceNote.key(for: name)
-        return placeNotes.filter { $0.placeKey == key && !$0.text.isEmpty }
-    }
-
-    private var description: String? {
-        let texts = describing.map(\.text)
-        return texts.isEmpty ? nil : texts.joined(separator: "\n")
-    }
-
-    /// The note whose AI pass wrote this description, to undo it.
-    private var describedByNoteID: String? {
-        describing.filter { AuthorNames.isLocal($0.authorAccountID) }.compactMap(\.sourceNoteID).last
-    }
-
-    private var correctedFrom: String? {
-        guard let override = item.placeOverrideName?.trimmingCharacters(in: .whitespacesAndNewlines), !override.isEmpty,
-              let original = item.place.flatMap(PlaceDisplayName.resolvedName(of:)), original != override else { return nil }
-        return original
+    init(
+        item: MediaItem,
+        state: LibraryViewState,
+        placeNotesByKey: [String: [PlaceNote]],
+        onPlaceClick: @escaping (String) -> Void
+    ) {
+        self.item = item
+        self.state = state
+        self.placeNotesByKey = placeNotesByKey
+        self.onPlaceClick = onPlaceClick
     }
 
     var body: some View {
-        if item.namedPlace != nil || item.effectiveCaptureDate != nil {
+        let name = item.namedPlace
+        let captureDate = item.effectiveCaptureDate
+        if name != nil || captureDate != nil {
+            let overrideName = item.placeOverrideName?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let hasOverride = overrideName.map { !$0.isEmpty } ?? false
+            let describing: [PlaceNote] = if let name, !placeNotesByKey.isEmpty {
+                placeNotesByKey[PlaceNote.key(for: name)] ?? []
+            } else {
+                []
+            }
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                if let name = item.namedPlace {
-                    // The place shows the photos taken there, the time opens
-                    // the date editor.
-                    Button { PlaceClue.showPhotos(at: name, store: store, selection: selection) } label: {
-                        Group {
-                            // Just corrected by AI: the new name comes in like ink.
-                            // Not while the photo viewer covers the grid, or the
-                            // ink would dry where nobody sees it.
-                            if correctedFrom != nil, selection.viewerRequest == nil, let fix = notes.placeFix(for: item) {
-                                let key = PhotoNoteService.PlaceFix.revealKey(noteID: fix.noteID, mediaID: item.id)
-                                // A new correction is a new view, so it plays.
-                                InkRevealText(text: name, once: key).id(key)
-                            } else {
-                                Text(name)
-                            }
+                if let name {
+                    Button { onPlaceClick(name) } label: {
+                        if hasOverride {
+                            PhotoPlaceCorrectedText(item: item, name: name)
+                                .foregroundStyle(LibraryPalette.ink)
+                                .lineLimit(1)
+                        } else {
+                            Text(name)
+                                .foregroundStyle(LibraryPalette.ink)
+                                .lineLimit(1)
                         }
-                        .foregroundStyle(LibraryPalette.ink)
-                        .lineLimit(1)
                     }
                     .buttonStyle(.plain)
                     .help(String(localized: "Photos taken here"))
                     .accessibilityIdentifier("library.place.\(item.id)")
                 }
-                if let time = item.effectiveCaptureDate.map({ PhotoDateEditor.timeText($0, in: item.captureTimeZone) }) {
+                if let captureDate {
+                    let isEditingDate = state.dateEditorItemID == item.id
                     Button {
-                        showingDateEditor = true
+                        state.dateEditorItemID = item.id
                     } label: {
-                        Text(time)
+                        Text(PhotoDateEditor.timeText(captureDate, in: item.captureTimeZone))
                             .foregroundStyle(LibraryPalette.muted)
                     }
                     .buttonStyle(.plain)
                     .help(String(localized: "Adjust date and time"))
                     .accessibilityIdentifier("library.time.\(item.id)")
-                    .popover(isPresented: $showingDateEditor, arrowEdge: .bottom) {
-                        PhotoDateEditor(items: [item]) { showingDateEditor = false }
-                    }
+                    .modifier(DateEditorAnchorModifier(itemID: item.id, isActive: isEditingDate))
                 }
-                if let correctedFrom, let fix = notes.placeFix(for: item) {
-                    AIAddedMark(text: String(localized: "AI · was \(correctedFrom)")) {
-                        notes.undo(noteID: fix.noteID, context: modelContext)
-                    }
-                    .accessibilityIdentifier("library.place.ai.\(item.id)")
-                } else if let correctedFrom {
-                    Text(String(localized: "Corrected, was \(correctedFrom)"))
-                        .foregroundStyle(LibraryPalette.muted)
-                        .lineLimit(1)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1)
-                        .background(Capsule().fill(LibraryPalette.well))
+                if hasOverride, let overrideName {
+                    PhotoPlaceCorrectionBadge(item: item, overrideName: overrideName)
                 }
-                if let description {
-                    Button {
-                        showingDescription.toggle()
-                    } label: {
-                        Image(systemName: "text.quote")
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(LibraryPalette.accent)
-                    .accessibilityLabel(String(localized: "About this place"))
-                    .popover(isPresented: $showingDescription) {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text(description)
-                                .font(.system(.body, design: .serif))
-                                .fixedSize(horizontal: false, vertical: true)
-                            if let noteID = describedByNoteID {
-                                AIAddedMark {
-                                    showingDescription = false
-                                    notes.undo(noteID: noteID, context: modelContext)
-                                }
-                            }
-                        }
-                        .padding(14)
-                        .frame(maxWidth: 320, alignment: .leading)
-                    }
+                if !describing.isEmpty {
+                    PhotoPlaceDescriptionButton(describing: describing)
                 }
             }
             .font(.caption)
+        }
+    }
+}
+
+private struct PhotoPlaceCorrectedText: View {
+    @Environment(SelectionModel.self) private var selection
+    @Environment(PhotoNoteService.self) private var notes
+    let item: MediaItem
+    let name: String
+
+    var body: some View {
+        // Just corrected by AI: the new name comes in like ink.
+        // Not while the photo viewer covers the grid, or the
+        // ink would dry where nobody sees it.
+        if selection.viewerRequest == nil,
+           let original = item.place.flatMap(PlaceDisplayName.resolvedName(of:)),
+           original != name,
+           let fix = notes.placeFix(for: item) {
+            let key = PhotoNoteService.PlaceFix.revealKey(noteID: fix.noteID, mediaID: item.id)
+            // A new correction is a new view, so it plays.
+            InkRevealText(text: name, once: key).id(key)
+        } else {
+            Text(name)
+        }
+    }
+}
+
+private struct PhotoPlaceCorrectionBadge: View {
+    @Environment(PhotoNoteService.self) private var notes
+    @Environment(\.modelContext) private var modelContext
+    let item: MediaItem
+    let overrideName: String
+
+    var body: some View {
+        if let original = item.place.flatMap(PlaceDisplayName.resolvedName(of:)), original != overrideName {
+            if let fix = notes.placeFix(for: item) {
+                AIAddedMark(text: String(localized: "AI · was \(original)")) {
+                    notes.undo(noteID: fix.noteID, context: modelContext)
+                }
+                .accessibilityIdentifier("library.place.ai.\(item.id)")
+            } else {
+                Text(String(localized: "Corrected, was \(original)"))
+                    .foregroundStyle(LibraryPalette.muted)
+                    .lineLimit(1)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1)
+                    .background(Capsule().fill(LibraryPalette.well))
+            }
+        }
+    }
+}
+
+private struct PhotoPlaceDescriptionButton: View {
+    @Environment(PhotoNoteService.self) private var notes
+    @Environment(\.modelContext) private var modelContext
+    let describing: [PlaceNote]
+    @State private var showingDescription = false
+
+    private var descriptionText: String {
+        describing.map(\.text).joined(separator: "\n")
+    }
+
+    private var describedByNoteID: String? {
+        describing.filter { AuthorNames.isLocal($0.authorAccountID) }.compactMap(\.sourceNoteID).last
+    }
+
+    var body: some View {
+        Button {
+            showingDescription.toggle()
+        } label: {
+            Image(systemName: "text.quote")
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(LibraryPalette.accent)
+        .accessibilityLabel(String(localized: "About this place"))
+        .popover(isPresented: $showingDescription) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(descriptionText)
+                    .font(.system(.body, design: .serif))
+                    .fixedSize(horizontal: false, vertical: true)
+                if let noteID = describedByNoteID {
+                    AIAddedMark {
+                        showingDescription = false
+                        notes.undo(noteID: noteID, context: modelContext)
+                    }
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: 320, alignment: .leading)
         }
     }
 }

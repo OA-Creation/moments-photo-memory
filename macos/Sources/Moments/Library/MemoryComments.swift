@@ -299,7 +299,6 @@ struct MemoryComments: View {
     let memory: Memory
     var isLarge = false
     @Query private var comments: [Comment]
-    @State private var showsPopover = false
 
     init(memory: Memory, isLarge: Bool = false) {
         self.memory = memory
@@ -312,21 +311,40 @@ struct MemoryComments: View {
         if isLarge {
             CommentThreadList(memoryID: memory.id, comments: comments)
         } else if !comments.isEmpty {
-            Button(String(localized: "\(comments.count) replies")) { showsPopover = true }
-                .buttonStyle(.link)
-                .foregroundStyle(Paper.accent)
-                .font(.caption)
-                .accessibilityIdentifier("library.comments.count.\(memory.id)")
-                .popover(isPresented: $showsPopover, arrowEdge: .bottom) {
-                    ScrollView {
-                        CommentThreadList(memoryID: memory.id, comments: comments)
+            MemoryCommentsPopoverButton(memory: memory, count: comments.count, preloadedComments: comments)
+        }
+    }
+}
+
+/// Lightweight reply-count button for grid cells. When `preloadedComments` is
+/// nil (the Library grid path, fed by `LibraryRowsWatcher`'s shared count map),
+/// no SwiftData `@Query<Comment>` is created until the user opens the popover.
+struct MemoryCommentsPopoverButton: View {
+    let memory: Memory
+    let count: Int
+    var preloadedComments: [Comment]? = nil
+    @State private var showsPopover = false
+
+    var body: some View {
+        Button(String(localized: "\(count) replies")) { showsPopover = true }
+            .buttonStyle(.link)
+            .foregroundStyle(Paper.accent)
+            .font(.caption)
+            .accessibilityIdentifier("library.comments.count.\(memory.id)")
+            .popover(isPresented: $showsPopover, arrowEdge: .bottom) {
+                ScrollView {
+                    if let preloadedComments {
+                        CommentThreadList(memoryID: memory.id, comments: preloadedComments)
+                            .padding(16)
+                    } else {
+                        MemoryComments(memory: memory, isLarge: true)
                             .padding(16)
                     }
-                    .frame(width: 340)
-                    .frame(maxHeight: 420)
-                    .background(Paper.raised)
                 }
-        }
+                .frame(width: 340)
+                .frame(maxHeight: 420)
+                .background(Paper.raised)
+            }
     }
 }
 

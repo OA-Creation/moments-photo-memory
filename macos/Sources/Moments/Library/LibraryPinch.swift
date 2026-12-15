@@ -28,6 +28,7 @@ extension View {
 
 private struct LibraryPinch: ViewModifier {
     @Environment(SelectionModel.self) private var selection
+    @Environment(LibraryStore.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(LibraryThumbnailSize.storageKey) private var chosen = LibraryThumbnailSize.defaultColumns
     let state: LibraryViewState
@@ -57,6 +58,13 @@ private struct LibraryPinch: ViewModifier {
     @State private var settling: Settling?
     /// Fades what the grid showed into the next step.
     @StateObject private var crossfade = PinchCrossfade()
+    /// Low-priority pre-warm of 560×420 print thumbnails around the pointer
+    /// while spreading out of the compact grid, cancelled if the pinch turns
+    /// back or the page disappears.
+    @State private var printPrewarmTask: Task<Void, Never>?
+    /// Separates a final settling `step(to:)` frame from restoring interactive
+    /// print-cell controls so both never pile into one frame.
+    @State private var settleRestoreTask: Task<Void, Never>?
     #if DEBUG
     @StateObject private var frameClock = PinchFrameClock()
     /// The last pinch, for tests: cross-fades so far, its longest frame,
@@ -85,6 +93,7 @@ private struct LibraryPinch: ViewModifier {
         var offset: CGPoint = .zero
         var size: CGSize = .zero
         var insets = EdgeInsets()
+        var phase: ScrollPhase = .idle
     }
 
     private struct Geometry: Equatable {
@@ -104,6 +113,9 @@ private struct LibraryPinch: ViewModifier {
                 geometry.size = now.size
                 geometry.insets = EdgeInsets(top: now.top, leading: 0, bottom: now.bottom, trailing: 0)
             }
+            .onScrollPhaseChange { [geometry] _, phase in
+                geometry.phase = phase
+            }
             // Two effects: the correction for the layout's width, which
             // changes at once with the step, and the fingers' width, which
             // animates back when they lift. Scales about one point multiply.
@@ -119,6 +131,14 @@ private struct LibraryPinch: ViewModifier {
                     .onEnded { _ in ended() },
                 including: selection.viewerRequest == nil ? .all : .subviews
             )
+            .onDisappear {
+                printPrewarmTask?.cancel()
+                printPrewarmTask = nil
+                settleRestoreTask?.cancel()
+                settleRestoreTask = nil
+                state.pinchFrozenCompactThumbnails = nil
+                if state.isPinching { state.isPinching = false }
+            }
             #if DEBUG
             .background(alignment: .topLeading) {
                 // Tests read the scale here; people see the grid.
@@ -168,6 +188,14 @@ private struct LibraryPinch: ViewModifier {
             steps: steps, gridWidth: gridWidth
         )
         let current = shownColumns
+        if current > 5 {
+            if width > reference {
+                prewarmPrintThumbnailsIfNeeded(around: session.photoID)
+            } else if printPrewarmTask != nil {
+                printPrewarmTask?.cancel()
+                printPrewarmTask = nil
+            }
+        }
         let next = LibraryPinchZoom.layoutStep(forWidth: width, current: current, steps: steps, gridWidth: gridWidth)
         if next != current {
             step(to: next, session: session)
@@ -176,15 +204,65 @@ private struct LibraryPinch: ViewModifier {
         drawn = width
     }
 
+    /// Pre-decodes up to 16 print-size (560×420) thumbnails around the anchor
+    /// photo at `.utility` priority while spreading out of the compact grid,
+    /// so crossing 6→5 hits RAM immediately without a synchronous decode storm.
+    private func prewarmPrintThumbnailsIfNeeded(around anchorID: String?) {
+        guard printPrewarmTask == nil else { return }
+        let ordered = state.orderedItemIDs
+        guard !ordered.isEmpty else { return }
+        let center = anchorID.flatMap { ordered.firstIndex(of: $0) } ?? 0
+        let start = max(0, center - 8)
+        let end = min(ordered.count, start + 16)
+        var sources: [ThumbnailSource] = []
+        sources.reserveCapacity(end - start)
+        // Center outward so the photo directly under the fingers warms first.
+        var offset = 0
+        var seen = Set<Int>()
+        while sources.count < (end - start) {
+            for candidate in [center + offset, center - offset] where candidate >= start && candidate < end {
+                if seen.insert(candidate).inserted, let item = store.itemsByID[ordered[candidate]] {
+                    sources.append(ThumbnailSource(item: item))
+                }
+            }
+            offset += 1
+            if center - offset < start && center + offset >= end { break }
+        }
+        guard !sources.isEmpty else { return }
+        printPrewarmTask = ThumbnailCache.shared.prewarm(sources, width: 560, height: 420)
+    }
+
+    /// Brakes an ongoing momentum or animated scroll before anchoring a pinch
+    /// so the grid does not keep drifting under the fingers while zooming.
+    private func brakeScrollInertiaIfNeeded() {
+        guard geometry.phase == .decelerating || geometry.phase == .animating,
+              let scrollView = state.marquee.anchorView?.enclosingScrollView else { return }
+        let clip = scrollView.contentView
+        let insets = scrollView.contentInsets
+        let documentHeight = scrollView.documentView?.frame.height ?? 0
+        let minY = -insets.top
+        let maxY = max(minY, documentHeight - clip.bounds.height + insets.bottom)
+        let clampedY = min(max(clip.bounds.origin.y, minY), maxY)
+        clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: clampedY))
+        scrollView.reflectScrolledClipView(clip)
+    }
+
     private func begin(at location: CGPoint) {
+        brakeScrollInertiaIfNeeded()
         // The fingers came down again while the grid was still growing to
         // a sparser step: it takes that step now, and the new pinch starts
         // from it at the fingers' next move, once the scroll view has
         // caught up.
+        settleRestoreTask?.cancel()
+        settleRestoreTask = nil
         if let settling {
             self.settling = nil
             step(to: settling.columns, session: settling.session)
             return
+        }
+        if !state.isPinching {
+            state.pinchFrozenCompactThumbnails = shownColumns > 5
+            state.isPinching = true
         }
         let size = geometry.size
         let top = geometry.insets.top
@@ -279,9 +357,27 @@ private struct LibraryPinch: ViewModifier {
         } completion: {
             // A pinch may have begun again meanwhile; it took the step then.
             guard self.session == nil else { return }
+            let steppedOnSettle: Bool
             if let settling = self.settling, settling.id == settle.id {
                 self.settling = nil
                 step(to: settling.columns, session: settling.session)
+                steppedOnSettle = true
+            } else {
+                steppedOnSettle = false
+            }
+            printPrewarmTask?.cancel()
+            printPrewarmTask = nil
+            if steppedOnSettle {
+                settleRestoreTask?.cancel()
+                settleRestoreTask = Task {
+                    try? await Task.sleep(for: .milliseconds(40))
+                    guard !Task.isCancelled, self.session == nil, self.settling == nil else { return }
+                    state.pinchFrozenCompactThumbnails = nil
+                    if state.isPinching { state.isPinching = false }
+                }
+            } else if state.isPinching {
+                state.pinchFrozenCompactThumbnails = nil
+                state.isPinching = false
             }
             #if DEBUG
             // Measured on until the last change has been drawn and faded.
