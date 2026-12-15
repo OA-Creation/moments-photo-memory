@@ -154,6 +154,19 @@ actor OnDemandCloudMediaStore {
     }
 
     private static let uploadedFilmKeysDefaultsKey = "moments.ondemand.uploadedFilmKeys.v1"
+    /// Minimum interval between automatic background budget sweeps unless
+    /// cumulative writes cross `budgetCheckByteThresholdFraction` of the budget.
+    nonisolated static let budgetCheckMinInterval: TimeInterval = 300
+    nonisolated static let budgetCheckByteThresholdFraction: Double = 0.05
+
+    private struct StaticBudgetThrottleState {
+        var bytesWritten: Int64 = 0
+        var lastCheckAt: Date = .distantPast
+        var lastBudgetLimit: Int64?
+        var inFlight = false
+    }
+
+    nonisolated private static let staticBudgetThrottle = OSAllocatedUnfairLock(initialState: [String: StaticBudgetThrottleState]())
 
     let cacheFolder: URL
     private let thumbnailCacheFolder: URL?
@@ -169,6 +182,9 @@ actor OnDemandCloudMediaStore {
     private var sharedZoneID: CKRecordZone.ID?
 
     private var inFlightFetches: [String: Task<URL?, Never>] = [:]
+    private var bytesWrittenSinceBudgetCheck: Int64 = 0
+    private var lastBudgetCheckAt: Date = .distantPast
+    private var budgetTask: Task<Void, Never>?
 
     init(
         cacheFolder: URL = OnDemandCloudMediaStore.defaultCacheFolder,
@@ -269,12 +285,49 @@ actor OnDemandCloudMediaStore {
         try data.write(to: target, options: .atomic)
         excludeFromBackup(target)
         try? manager.setAttributes([.modificationDate: now], ofItemAtPath: target.path)
-        _ = enforceBudget(
-            in: folder,
-            thumbnailCacheFolder: thumbnailCacheFolder,
-            budget: MediaCacheBudget.current(in: defaults),
-            pinnedPaths: [target.path]
-        )
+        let budget = MediaCacheBudget.current(in: defaults)
+        if let limit = budget.byteLimit {
+            let folderKey = folder.standardizedFileURL.path
+            let threshold = max(1, Int64(Double(limit) * budgetCheckByteThresholdFraction))
+            let shouldSweep = staticBudgetThrottle.withLock { map -> Bool in
+                var state = map[folderKey] ?? StaticBudgetThrottleState()
+                if let previousLimit = state.lastBudgetLimit, limit < previousLimit {
+                    state.lastCheckAt = .distantPast
+                }
+                state.lastBudgetLimit = limit
+                state.bytesWritten += Int64(data.count)
+                guard !state.inFlight else {
+                    map[folderKey] = state
+                    return false
+                }
+                let elapsed = now.timeIntervalSince(state.lastCheckAt)
+                guard state.bytesWritten >= threshold || elapsed >= budgetCheckMinInterval else {
+                    map[folderKey] = state
+                    return false
+                }
+                state.bytesWritten = 0
+                state.lastCheckAt = now
+                state.inFlight = true
+                map[folderKey] = state
+                return true
+            }
+            if shouldSweep {
+                let pinnedPath = target.path
+                Task.detached(priority: .background) {
+                    defer {
+                        staticBudgetThrottle.withLock { map in
+                            map[folderKey]?.inFlight = false
+                        }
+                    }
+                    _ = Self.enforceBudgetIfLikelyOverLimit(
+                        in: folder,
+                        thumbnailCacheFolder: thumbnailCacheFolder,
+                        budget: budget,
+                        pinnedPaths: [pinnedPath]
+                    )
+                }
+            }
+        }
         return target
     }
 
@@ -322,7 +375,10 @@ actor OnDemandCloudMediaStore {
             zoneID: sharedZoneID,
             recordName: OnDemandCloudMediaKey.sharedRecordName(logicalKey: logicalKey)
         )
-        _ = enforceCacheBudget(pinnedKeys: [logicalKey])
+        scheduleBudgetEnforcementIfNeeded(
+            writtenBytes: Self.fileByteSize(at: exported) ?? 0,
+            pinnedKeys: [logicalKey]
+        )
         return exported
     }
 
@@ -350,7 +406,10 @@ actor OnDemandCloudMediaStore {
             zoneID: sharedZoneID,
             recordName: OnDemandCloudMediaKey.sharedRecordName(logicalKey: logicalKey)
         )
-        _ = enforceCacheBudget(pinnedKeys: [logicalKey])
+        scheduleBudgetEnforcementIfNeeded(
+            writtenBytes: Self.fileByteSize(at: exported) ?? 0,
+            pinnedKeys: [logicalKey]
+        )
         return exported
     }
 
@@ -593,6 +652,80 @@ actor OnDemandCloudMediaStore {
         )
     }
 
+    /// Throttled, background-priority budget check triggered after writing an
+    /// on-demand clip so playback URLs return immediately without synchronously
+    /// scanning 50k–100k thumbnail files.
+    private func scheduleBudgetEnforcementIfNeeded(writtenBytes: Int64, pinnedKeys: Set<String>) {
+        let activeBudget = MediaCacheBudget.current(in: defaults)
+        guard let limit = activeBudget.byteLimit else { return }
+        bytesWrittenSinceBudgetCheck += max(0, writtenBytes)
+        let threshold = max(1, Int64(Double(limit) * Self.budgetCheckByteThresholdFraction))
+        let currentNow = now()
+        let elapsed = currentNow.timeIntervalSince(lastBudgetCheckAt)
+        guard budgetTask == nil,
+              bytesWrittenSinceBudgetCheck >= threshold || elapsed >= Self.budgetCheckMinInterval else {
+            return
+        }
+        bytesWrittenSinceBudgetCheck = 0
+        lastBudgetCheckAt = currentNow
+        let cacheFolder = self.cacheFolder
+        let thumbnailCacheFolder = self.thumbnailCacheFolder
+        let pinnedPaths = Set(pinnedKeys.map { cachedFileURL(forKey: $0).path })
+        budgetTask = Task.detached(priority: .background) { [weak self] in
+            _ = Self.enforceBudgetIfLikelyOverLimit(
+                in: cacheFolder,
+                thumbnailCacheFolder: thumbnailCacheFolder,
+                budget: activeBudget,
+                pinnedPaths: pinnedPaths
+            )
+            await self?.clearBudgetTask()
+        }
+    }
+
+    private func clearBudgetTask() {
+        budgetTask = nil
+    }
+
+    /// Uses `ThumbnailCache`'s O(1) tracked disk-bytes ledger to skip scanning
+    /// a 100k-file `Thumbnails/` directory when combined usage is safely below
+    /// `budget`. Falls back to full `enforceBudget` when over limit or unknown.
+    @discardableResult
+    nonisolated static func enforceBudgetIfLikelyOverLimit(
+        in cacheFolder: URL,
+        thumbnailCacheFolder: URL?,
+        budget: MediaCacheBudget,
+        pinnedPaths: Set<String> = []
+    ) -> MediaCacheBudget.EvictionPlan {
+        guard let limit = budget.byteLimit else {
+            return MediaCacheBudget.EvictionPlan(evictedIDs: [], reclaimedBytes: 0, remainingBytes: 0, initialBytes: 0)
+        }
+        let onDemandBytes = directoryByteSize(cacheFolder)
+        if let thumbFolder = thumbnailCacheFolder,
+           let thumbEstimate = ThumbnailCache.estimatedDiskBytes(in: thumbFolder),
+           onDemandBytes + thumbEstimate <= limit {
+            return MediaCacheBudget.EvictionPlan(
+                evictedIDs: [],
+                reclaimedBytes: 0,
+                remainingBytes: onDemandBytes + thumbEstimate,
+                initialBytes: onDemandBytes + thumbEstimate
+            )
+        }
+        if thumbnailCacheFolder == nil, onDemandBytes <= limit {
+            return MediaCacheBudget.EvictionPlan(
+                evictedIDs: [],
+                reclaimedBytes: 0,
+                remainingBytes: onDemandBytes,
+                initialBytes: onDemandBytes
+            )
+        }
+        return enforceBudget(
+            in: cacheFolder,
+            thumbnailCacheFolder: thumbnailCacheFolder,
+            budget: budget,
+            pinnedPaths: pinnedPaths
+        )
+    }
+
     /// Pure disk-eviction runner usable from both actor methods and static
     /// cache writers. Evicts oldest-accessed files across `cacheFolder` and
     /// `thumbnailCacheFolder` when total usage exceeds `budget`.
@@ -603,8 +736,12 @@ actor OnDemandCloudMediaStore {
         budget: MediaCacheBudget,
         pinnedPaths: Set<String> = []
     ) -> MediaCacheBudget.EvictionPlan {
+        guard budget.byteLimit != nil else {
+            return MediaCacheBudget.EvictionPlan(evictedIDs: [], reclaimedBytes: 0, remainingBytes: 0, initialBytes: 0)
+        }
         let manager = FileManager.default
         var directories = [cacheFolder]
+        let standardizedThumbPath = thumbnailCacheFolder?.standardizedFileURL.path
         if let thumb = thumbnailCacheFolder,
            thumb.standardizedFileURL != cacheFolder.standardizedFileURL {
             directories.append(thumb)
@@ -613,6 +750,8 @@ actor OnDemandCloudMediaStore {
         let keys: Set<URLResourceKey> = [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey, .contentAccessDateKey]
         var entries: [MediaCacheBudget.Entry] = []
         var urlsByPath: [String: URL] = [:]
+        var byteCountByPath: [String: Int64] = [:]
+        var thumbBytesScanned: Int64 = 0
 
         for directory in directories {
             guard manager.fileExists(atPath: directory.path) else { continue }
@@ -622,10 +761,12 @@ actor OnDemandCloudMediaStore {
                 includingPropertiesForKeys: Array(keys),
                 options: [.skipsHiddenFiles]
             ) else { continue }
+            let isThumbDir = standardizedThumbPath != nil && directory.standardizedFileURL.path == standardizedThumbPath
             for url in urls {
                 guard let values = try? url.resourceValues(forKeys: keys),
                       values.isRegularFile == true else { continue }
                 let size = Int64(values.fileSize ?? 0)
+                if isThumbDir { thumbBytesScanned += size }
                 // Prefer contentModificationDate (updated on every on-demand
                 // cache hit) and fall back to contentAccessDate for thumbnails.
                 let lastUsed: Date
@@ -636,14 +777,22 @@ actor OnDemandCloudMediaStore {
                 }
                 entries.append(MediaCacheBudget.Entry(id: url.path, byteCount: size, lastAccessedAt: lastUsed))
                 urlsByPath[url.path] = url
+                byteCountByPath[url.path] = size
             }
         }
 
         let plan = MediaCacheBudget.evictionPlan(entries: entries, budget: budget, pinnedIDs: pinnedPaths)
+        var evictedThumbBytes: Int64 = 0
         for path in plan.evictedIDs {
-            if let url = urlsByPath[path] {
-                try? manager.removeItem(at: url)
+            guard let url = urlsByPath[path] else { continue }
+            if (try? manager.removeItem(at: url)) != nil,
+               let standardizedThumbPath,
+               url.deletingLastPathComponent().standardizedFileURL.path == standardizedThumbPath {
+                evictedThumbBytes += byteCountByPath[path] ?? 0
             }
+        }
+        if let thumb = thumbnailCacheFolder {
+            ThumbnailCache.recordEstimatedDiskBytes(max(0, thumbBytesScanned - evictedThumbBytes), in: thumb)
         }
         return plan
     }
@@ -797,7 +946,10 @@ actor OnDemandCloudMediaStore {
                 }
                 Self.excludeFromBackup(destination)
                 touchAccessTimestamp(at: destination)
-                _ = enforceCacheBudget(pinnedKeys: [logicalKey])
+                scheduleBudgetEnforcementIfNeeded(
+                    writtenBytes: Self.fileByteSize(at: destination) ?? 0,
+                    pinnedKeys: [logicalKey]
+                )
                 return destination
             } catch {
                 MomentsLog.error(.sharing, "ondemand-media-fetch-failed", error: error)

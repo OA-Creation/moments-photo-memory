@@ -1,8 +1,10 @@
 // high-risk: sharing: makes the preview file for each shared photo
 import AVFoundation
 import CoreGraphics
+import Darwin
 import Foundation
 import ImageIO
+import os
 @preconcurrency import Photos
 
 /// Makes the preview file for each shared photo this Mac owns. Only what is
@@ -83,33 +85,150 @@ enum SharedPreviewProducer {
         return made
     }
 
+    /// Result of inspecting an on-disk preview JPEG in a single stat pass.
+    enum PreviewFileStatus: Equatable, Sendable {
+        case missing
+        case valid
+        case degraded
+    }
+
+    private struct DegradedCacheEntry: Sendable {
+        let byteSize: Int
+        let modified: Date?
+        let isDegraded: Bool
+        /// Original dimensions checked when `byteSize < fastValidByteThreshold`;
+        /// unused for larger files whose validity does not depend on originals.
+        let originalWidth: Int
+        let originalHeight: Int
+    }
+
+    private static let fastValidByteThreshold = 24_000
+    private static let maxDegradedCacheEntries = 60_000
+    private static let degradedFileCache = OSAllocatedUnfairLock(initialState: [String: DegradedCacheEntry]())
+
+    /// Drops any cached inspection entry for `url` when the preview file is
+    /// overwritten or deleted.
+    static func forgetDegradedCache(at url: URL) {
+        let path = url.standardizedFileURL.path
+        degradedFileCache.withLock { $0.removeValue(forKey: path) }
+    }
+
+    /// Releases cached preview-file inspection entries (called under memory pressure).
+    static func clearDegradedFileCache() {
+        degradedFileCache.withLock { $0.removeAll(keepingCapacity: false) }
+    }
+
     /// Returns true if an existing on-disk preview JPEG is 0-byte, unreadable/
     /// corrupt, or a degraded micro-thumbnail for a higher-resolution photo.
     static func isDegradedPreviewFile(at url: URL, originalWidth: Int, originalHeight: Int) -> Bool {
-        guard FileManager.default.fileExists(atPath: url.path) else {
-            return false
+        previewFileStatus(at: url, originalWidth: originalWidth, originalHeight: originalHeight) == .degraded
+    }
+
+    /// Inspects an on-disk preview file using a single `stat`, an in-memory
+    /// `(size, mtime)` cache, and a 5-byte JPEG SOI/EOI fast path for files
+    /// `>= 24 KB` before ever invoking ImageIO.
+    static func previewFileStatus(at url: URL, originalWidth: Int, originalHeight: Int) -> PreviewFileStatus {
+        let path = url.standardizedFileURL.path
+        let attributes: [FileAttributeKey: Any]
+        do {
+            attributes = try FileManager.default.attributesOfItem(atPath: path)
+        } catch {
+            if !FileManager.default.fileExists(atPath: path) {
+                degradedFileCache.withLock { $0.removeValue(forKey: path) }
+                return .missing
+            }
+            return .degraded
         }
-        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
-              let byteSize = (attributes[.size] as? NSNumber)?.intValue,
-              byteSize > 0 else {
-            return true
+        guard let byteSize = (attributes[.size] as? NSNumber)?.intValue, byteSize > 0 else {
+            return .degraded
         }
-        guard let imageSource = CGImageSourceCreateWithURL(url as CFURL, nil), // design-allow: image-decode 仅读取已有预览尺寸元数据，识别并替换过往写入的低清或损坏缩略图
-              let properties = CGImageSourceCopyPropertiesAtIndex(imageSource, 0, nil) as? [CFString: Any],
-              let width = properties[kCGImagePropertyPixelWidth] as? Int,
-              let height = properties[kCGImagePropertyPixelHeight] as? Int,
-              width > 0, height > 0 else {
-            return true
+        let modified = attributes[.modificationDate] as? Date
+        let isLargeFile = byteSize >= fastValidByteThreshold
+
+        if let cached = degradedFileCache.withLock({ $0[path] }),
+           cached.byteSize == byteSize,
+           cached.modified == modified,
+           isLargeFile || (cached.originalWidth == originalWidth && cached.originalHeight == originalHeight) {
+            return cached.isDegraded ? .degraded : .valid
         }
-        guard byteSize < 24_000 else {
-            return false
+
+        // Fast path for >= 24 KB files: verify JPEG SOI (`FF D8 FF`) and EOI
+        // (`FF D9`) with two tiny pread() calls instead of opening ImageIO.
+        // Non-JPEG or corrupt files (e.g. 32 KB of 0x5A) fall through to ImageIO
+        // so corrupt payloads are still rejected accurately.
+        if isLargeFile, hasValidJPEGSignature(path: path, byteSize: byteSize) {
+            storeDegradedCache(
+                path: path,
+                entry: DegradedCacheEntry(
+                    byteSize: byteSize,
+                    modified: modified,
+                    isDegraded: false,
+                    originalWidth: 0,
+                    originalHeight: 0
+                )
+            )
+            return .valid
         }
-        return !isUsablePreview(
-            pixelWidth: width,
-            pixelHeight: height,
-            originalWidth: originalWidth,
-            originalHeight: originalHeight
+
+        let isDegraded: Bool
+        if let imageSource = CGImageSourceCreateWithURL(url as CFURL, nil), // design-allow: image-decode 仅读取已有预览尺寸元数据，识别并替换过往写入的低清或损坏缩略图
+           let properties = CGImageSourceCopyPropertiesAtIndex(imageSource, 0, nil) as? [CFString: Any],
+           let width = properties[kCGImagePropertyPixelWidth] as? Int,
+           let height = properties[kCGImagePropertyPixelHeight] as? Int,
+           width > 0, height > 0 {
+            if isLargeFile {
+                isDegraded = false
+            } else {
+                isDegraded = !isUsablePreview(
+                    pixelWidth: width,
+                    pixelHeight: height,
+                    originalWidth: originalWidth,
+                    originalHeight: originalHeight
+                )
+            }
+        } else {
+            isDegraded = true
+        }
+
+        storeDegradedCache(
+            path: path,
+            entry: DegradedCacheEntry(
+                byteSize: byteSize,
+                modified: modified,
+                isDegraded: isDegraded,
+                originalWidth: isLargeFile ? 0 : originalWidth,
+                originalHeight: isLargeFile ? 0 : originalHeight
+            )
         )
+        return isDegraded ? .degraded : .valid
+    }
+
+    private static func storeDegradedCache(path: String, entry: DegradedCacheEntry) {
+        degradedFileCache.withLock { cache in
+            if cache.count >= maxDegradedCacheEntries, cache[path] == nil {
+                cache.removeAll(keepingCapacity: true)
+            }
+            cache[path] = entry
+        }
+    }
+
+    private static func hasValidJPEGSignature(path: String, byteSize: Int) -> Bool {
+        guard byteSize >= 5 else { return false }
+        let fd = Darwin.open(path, O_RDONLY)
+        guard fd >= 0 else { return false }
+        defer { Darwin.close(fd) }
+        var header: (UInt8, UInt8, UInt8) = (0, 0, 0)
+        let headerRead = withUnsafeMutableBytes(of: &header) { buf in
+            Darwin.pread(fd, buf.baseAddress, 3, 0)
+        }
+        guard headerRead == 3, header.0 == 0xFF, header.1 == 0xD8, header.2 == 0xFF else {
+            return false
+        }
+        var trailer: (UInt8, UInt8) = (0, 0)
+        let trailerRead = withUnsafeMutableBytes(of: &trailer) { buf in
+            Darwin.pread(fd, buf.baseAddress, 2, off_t(byteSize - 2))
+        }
+        return trailerRead == 2 && trailer.0 == 0xFF && trailer.1 == 0xD9
     }
 
     private static func loadImage(_ source: Source) async -> CGImage? {
@@ -312,11 +431,32 @@ enum SharedPreviewProducer {
 
         let options = PHAssetResourceRequestOptions()
         options.isNetworkAccessAllowed = false
-        let wrote: Bool = await withCheckedContinuation { continuation in
-            PHAssetResourceManager.default().writeData(for: pairedVideo, toFile: tempRawURL, options: options) { error in
-                continuation.resume(returning: error == nil)
-            }
+        guard FileManager.default.createFile(atPath: tempRawURL.path, contents: nil),
+              let handle = try? FileHandle(forWritingTo: tempRawURL) else {
+            return nil
         }
+        let writer = PairedVideoChunkWriter(handle: handle)
+        defer { writer.close() }
+        let wrote: Bool = await awaitCancellablePhotoKitRequest(
+            fallback: false,
+            start: { complete in
+                PHAssetResourceManager.default().requestData(
+                    for: pairedVideo,
+                    options: options,
+                    dataReceivedHandler: { chunk in
+                        writer.append(chunk)
+                    },
+                    completionHandler: { error in
+                        let ok = writer.finish() && error == nil
+                        complete(ok)
+                    }
+                )
+            },
+            cancel: { requestID in
+                PHAssetResourceManager.default().cancelDataRequest(requestID)
+                writer.close()
+            }
+        )
         guard wrote else { return nil }
         return await exportCompressedMotionClip(
             fromFileURL: tempRawURL,
@@ -325,14 +465,171 @@ enum SharedPreviewProducer {
         )
     }
 
+    private final class PairedVideoChunkWriter: @unchecked Sendable {
+        private struct State {
+            var handle: FileHandle?
+            var writing = false
+            var closeRequested = false
+            var failed = false
+            var wroteAny = false
+        }
+
+        private let state: OSAllocatedUnfairLock<State>
+
+        init(handle: FileHandle) {
+            self.state = OSAllocatedUnfairLock(initialState: State(handle: handle))
+        }
+
+        func append(_ data: Data) {
+            let handle: FileHandle? = state.withLock { box in
+                guard !box.failed, !box.closeRequested, let h = box.handle else { return nil }
+                box.writing = true
+                return h
+            }
+            guard let handle else { return }
+            var writeFailed = false
+            do {
+                try handle.write(contentsOf: data)
+            } catch {
+                writeFailed = true
+            }
+            let handleToClose: FileHandle? = state.withLock { box in
+                box.writing = false
+                if writeFailed {
+                    box.failed = true
+                } else if !data.isEmpty {
+                    box.wroteAny = true
+                }
+                if box.closeRequested, let pending = box.handle {
+                    box.handle = nil
+                    return pending
+                }
+                return nil
+            }
+            try? handleToClose?.close()
+        }
+
+        func finish() -> Bool {
+            let (handleToClose, ok): (FileHandle?, Bool) = state.withLock { box in
+                box.closeRequested = true
+                let toClose: FileHandle?
+                if !box.writing, let pending = box.handle {
+                    box.handle = nil
+                    toClose = pending
+                } else {
+                    toClose = nil
+                }
+                return (toClose, !box.failed && box.wroteAny)
+            }
+            try? handleToClose?.close()
+            return ok
+        }
+
+        func close() {
+            let handleToClose: FileHandle? = state.withLock { box in
+                box.closeRequested = true
+                guard !box.writing, let pending = box.handle else { return nil }
+                box.handle = nil
+                return pending
+            }
+            try? handleToClose?.close()
+        }
+    }
+
+    private struct UncheckedSendableBox<Value>: @unchecked Sendable {
+        let value: Value
+    }
+
+    private struct CancellablePhotoKitRequestState<RequestID, Value> {
+        var continuation: CheckedContinuation<Value, Never>?
+        var requestID: RequestID?
+        var cancelled = false
+        var completed = false
+        var finished = false
+    }
+
     private static func requestLocalVideoAsset(for asset: PHAsset) async -> AVAsset? {
         let options = PHVideoRequestOptions()
         options.isNetworkAccessAllowed = false
         options.deliveryMode = .highQualityFormat
-        return await withCheckedContinuation { continuation in
-            PHImageManager.default().requestAVAsset(forVideo: asset, options: options) { avAsset, _, _ in
-                continuation.resume(returning: avAsset)
+        let boxed: UncheckedSendableBox<AVAsset?> = await awaitCancellablePhotoKitRequest(
+            fallback: UncheckedSendableBox(value: nil),
+            start: { complete in
+                PHImageManager.default().requestAVAsset(forVideo: asset, options: options) { avAsset, _, _ in
+                    complete(UncheckedSendableBox(value: avAsset))
+                }
+            },
+            cancel: { requestID in
+                PHImageManager.default().cancelImageRequest(requestID)
             }
+        )
+        return boxed.value
+    }
+
+    /// Guards a PhotoKit callback-based request so the continuation resumes at
+    /// most once (even if PhotoKit fires its completion handler twice) and task
+    /// cancellation immediately cancels the underlying PhotoKit request ID.
+    static func awaitCancellablePhotoKitRequest<RequestID: Sendable, Value: Sendable>(
+        fallback: Value,
+        start: @escaping @Sendable (@escaping @Sendable (Value) -> Void) -> RequestID,
+        cancel: @escaping @Sendable (RequestID) -> Void
+    ) async -> Value {
+        let state = OSAllocatedUnfairLock(initialState: CancellablePhotoKitRequestState<RequestID, Value>())
+
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let shouldCancelImmediately = state.withLock { box -> Bool in
+                    if box.cancelled {
+                        box.finished = true
+                        return true
+                    }
+                    box.continuation = continuation
+                    return false
+                }
+                if shouldCancelImmediately {
+                    continuation.resume(returning: fallback)
+                    return
+                }
+                let id = start { value in
+                    let pending = state.withLock { box -> CheckedContinuation<Value, Never>? in
+                        guard !box.finished else { return nil }
+                        box.finished = true
+                        box.completed = true
+                        let cont = box.continuation
+                        box.continuation = nil
+                        return cont
+                    }
+                    pending?.resume(returning: value)
+                }
+                let cancelNow: (RequestID, CheckedContinuation<Value, Never>?)? = state.withLock { box in
+                    box.requestID = id
+                    guard box.cancelled, !box.completed else { return nil }
+                    if !box.finished {
+                        box.finished = true
+                        let pending = box.continuation
+                        box.continuation = nil
+                        return (id, pending)
+                    }
+                    return (id, nil)
+                }
+                if let (cancelID, pending) = cancelNow {
+                    cancel(cancelID)
+                    pending?.resume(returning: fallback)
+                }
+            }
+        } onCancel: {
+            let action: (RequestID?, CheckedContinuation<Value, Never>?) = state.withLock { box in
+                box.cancelled = true
+                guard !box.finished else { return (nil, nil) }
+                box.finished = true
+                let pending = box.continuation
+                box.continuation = nil
+                return (box.requestID, pending)
+            }
+            if let id = action.0 {
+                cancel(id)
+            }
+            action.1?.resume(returning: fallback)
         }
     }
 }
