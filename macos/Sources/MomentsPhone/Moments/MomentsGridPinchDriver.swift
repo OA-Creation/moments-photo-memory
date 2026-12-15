@@ -29,6 +29,9 @@ import UIKit
 @MainActor
 final class MomentsGridPinchRecognizer: UIPinchGestureRecognizer {
     weak var viewportView: UIView?
+    /// Invoked when the last live touch leaves the grid so transient multi-touch
+    /// handoff rollback baselines never outlive a completed gesture.
+    var onAllTouchesEnded: (() -> Void)?
     private var activeTouches: [UITouch] = []
     /// Two-finger midpoint in `view` (content) coordinates when the second
     /// finger landed while the gesture was still `.possible`.
@@ -86,6 +89,9 @@ final class MomentsGridPinchRecognizer: UIPinchGestureRecognizer {
             lastSpanChangeTimestamp = nil
             liftTimestamp = nil
         }
+        if activeTouches.isEmpty {
+            onAllTouchesEnded?()
+        }
         super.touchesEnded(touches, with: event)
     }
 
@@ -99,6 +105,9 @@ final class MomentsGridPinchRecognizer: UIPinchGestureRecognizer {
             lastSpan = nil
             lastSpanChangeTimestamp = nil
             liftTimestamp = nil
+        }
+        if activeTouches.isEmpty {
+            onAllTouchesEnded?()
         }
         super.touchesCancelled(touches, with: event)
     }
@@ -234,6 +243,9 @@ final class MomentsGridPinchDriver: NSObject, UIGestureRecognizerDelegate {
         pinch.delaysTouchesBegan = false
         pinch.delaysTouchesEnded = false
         pinch.delegate = self
+        pinch.onAllTouchesEnded = { [weak self] in
+            self?.controller?.clearGestureRollbackBaselines()
+        }
         collectionView.addGestureRecognizer(pinch)
         recognizer = pinch
     }
@@ -718,7 +730,11 @@ final class MomentsGridDrawing: UIView {
                 } else {
                     header = spareHeaders.popLast() ?? makeHeader()
                     let text = controller.headerTitle(section: section)
-                    header.configure(title: text.title, subtitle: text.subtitle, showsDisclosure: text.opensChapter)
+                    header.configure(
+                        title: text.title,
+                        subtitle: text.subtitle,
+                        showsDisclosure: text.opensChapter && !controller.isSelecting
+                    )
                     header.isHidden = false
                     headers[section] = header
                 }

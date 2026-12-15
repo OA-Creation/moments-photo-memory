@@ -106,7 +106,10 @@ final class MomentsGridSelectionDriver: NSObject, UIGestureRecognizerDelegate {
     private(set) var panRecognizer: MomentsGridSlideSelectPanRecognizer?
     private var session: MomentsGridDragSelectionSession?
     private var lastAppliedSelection: Set<String>?
-    private var lastCompletedDrag: (endedAt: CFTimeInterval, baselineSelection: Set<String>)?
+    /// Baseline captured ONLY when an active slide-select drag is interrupted
+    /// mid-touch while multiple fingers remain on screen (never after a normal
+    /// finger lift).
+    private var interruptedDragBaseline: (at: CFTimeInterval, baselineSelection: Set<String>)?
     private var lastMultiTouchCancelAt: CFTimeInterval = -.infinity
     private var lastTouchViewportPoint: CGPoint?
     private var displayLink: CADisplayLink?
@@ -163,7 +166,7 @@ final class MomentsGridSelectionDriver: NSObject, UIGestureRecognizerDelegate {
         stopAutoScroll()
         session = nil
         lastAppliedSelection = nil
-        lastCompletedDrag = nil
+        interruptedDragBaseline = nil
         lastTouchViewportPoint = nil
         isDragging = false
         if let pan = panRecognizer, pan.state == .began || pan.state == .changed {
@@ -171,24 +174,26 @@ final class MomentsGridSelectionDriver: NSObject, UIGestureRecognizerDelegate {
             pan.isEnabled = isSelecting
         }
         if wasDragging {
-            controller?.notifySlideDragStateChanged(false)
+            controller?.notifySlideDragStateChanged()
         }
     }
 
-    /// Clears the recent-drag rollback snapshot once an explicit user action
-    /// (tap, button, or external selection update) commits after a drag.
+    /// Clears any interrupted-drag handoff baseline once fingers lift or an
+    /// explicit user/external selection change commits.
     func clearRecentDragRollback() {
-        lastCompletedDrag = nil
+        interruptedDragBaseline = nil
     }
 
-    /// Returns the true pre-drag baseline if a one-finger drag is currently in
-    /// flight or ended within the pinch-handoff window.
+    /// Returns the pre-drag baseline only while a one-finger drag is still in
+    /// flight or was just interrupted while multiple fingers remain on screen.
     func currentOrRecentBaselineSelection() -> Set<String>? {
         if let activeBaseline = session?.baselineSelection {
             return activeBaseline
         }
-        if let recent = lastCompletedDrag, CACurrentMediaTime() - recent.endedAt < 0.45 {
-            return recent.baselineSelection
+        if let interrupted = interruptedDragBaseline,
+           controller?.pinch.hasMultipleLiveTouches == true,
+           CACurrentMediaTime() - interrupted.at < 0.25 {
+            return interrupted.baselineSelection
         }
         return nil
     }
@@ -198,12 +203,13 @@ final class MomentsGridSelectionDriver: NSObject, UIGestureRecognizerDelegate {
     /// pre-drag `baselineSelection` so no stray tile remains toggled.
     func cancelActiveDragAndRevertSelection() {
         let wasDragging: Bool = isDragging
-        let now: CFTimeInterval = CACurrentMediaTime()
         let baselineToRestore: Set<String>?
         if let activeBaseline = session?.baselineSelection {
             baselineToRestore = activeBaseline
-        } else if let recent = lastCompletedDrag, now - recent.endedAt < 0.35 {
-            baselineToRestore = recent.baselineSelection
+        } else if let interrupted = interruptedDragBaseline,
+                  controller?.pinch.hasMultipleLiveTouches == true,
+                  CACurrentMediaTime() - interrupted.at < 0.25 {
+            baselineToRestore = interrupted.baselineSelection
         } else {
             baselineToRestore = nil
         }
@@ -211,7 +217,7 @@ final class MomentsGridSelectionDriver: NSObject, UIGestureRecognizerDelegate {
         stopAutoScroll()
         session = nil
         lastAppliedSelection = nil
-        lastCompletedDrag = nil
+        interruptedDragBaseline = nil
         lastTouchViewportPoint = nil
         isDragging = false
         if let pan = panRecognizer, pan.state == .began || pan.state == .changed {
@@ -225,7 +231,7 @@ final class MomentsGridSelectionDriver: NSObject, UIGestureRecognizerDelegate {
             currentController.applySelectionFromDriver(baseline.intersection(valid))
         }
         if wasDragging {
-            currentController?.notifySlideDragStateChanged(false)
+            currentController?.notifySlideDragStateChanged()
         }
     }
 
@@ -270,8 +276,10 @@ final class MomentsGridSelectionDriver: NSObject, UIGestureRecognizerDelegate {
             )
         case .changed:
             updateSlideSelection(atContentPoint: contentPoint, viewportPoint: viewportPoint)
-        case .ended, .cancelled, .failed:
-            endSlideSelection()
+        case .ended:
+            endSlideSelection(preserveInterruptedBaseline: false)
+        case .cancelled, .failed:
+            endSlideSelection(preserveInterruptedBaseline: controller.pinch.hasMultipleLiveTouches)
         default:
             break
         }
@@ -290,7 +298,8 @@ final class MomentsGridSelectionDriver: NSObject, UIGestureRecognizerDelegate {
         guard let controller, isSelecting else { return }
         let liveViewport: CGPoint = currentViewportPoint ?? viewportPoint
         isDragging = true
-        controller.notifySlideDragStateChanged(true)
+        interruptedDragBaseline = nil
+        controller.notifySlideDragStateChanged()
         lastTouchViewportPoint = liveViewport
         session = nil
         lastAppliedSelection = controller.selectedPhotoIDs
@@ -310,10 +319,14 @@ final class MomentsGridSelectionDriver: NSObject, UIGestureRecognizerDelegate {
     }
 
     /// Finishes the current drag-selection pass and stops any edge auto-scroll.
-    func endSlideSelection() {
+    /// A normal finger lift (`preserveInterruptedBaseline == false`) commits the
+    /// selection permanently with no post-lift rollback window.
+    func endSlideSelection(preserveInterruptedBaseline: Bool = false) {
         let wasDragging: Bool = isDragging
-        if let activeBaseline = session?.baselineSelection {
-            lastCompletedDrag = (CACurrentMediaTime(), activeBaseline)
+        if preserveInterruptedBaseline, let activeBaseline = session?.baselineSelection {
+            interruptedDragBaseline = (CACurrentMediaTime(), activeBaseline)
+        } else {
+            interruptedDragBaseline = nil
         }
         stopAutoScroll()
         session = nil
@@ -321,7 +334,7 @@ final class MomentsGridSelectionDriver: NSObject, UIGestureRecognizerDelegate {
         lastTouchViewportPoint = nil
         isDragging = false
         if wasDragging {
-            controller?.notifySlideDragStateChanged(false)
+            controller?.notifySlideDragStateChanged()
         }
     }
 

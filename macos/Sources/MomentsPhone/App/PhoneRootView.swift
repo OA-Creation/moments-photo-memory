@@ -162,7 +162,10 @@ private struct PhoneSessionView: View {
         let partnerName: String = AuthorNames.label(isOwn: false, myName: "", partnerName: storedPartnerName)
         let _ = session.people.revision
         let partnerFace: Image? = session.people.partnerAvatarImage()
-        let bottomInset: CGFloat = PhonePartnerToastLayout.bottomClearance(tabBarHidden: isActiveRouteHidingTabBar)
+        let bottomInset: CGFloat = max(
+            PhonePartnerToastLayout.bottomClearance(tabBarHidden: isActiveRouteHidingTabBar),
+            isMomentsSelectionActive ? MomentsSelectionBar.reservedHeight : 0
+        )
 
         return TabView(selection: $router.tab) {
             ForEach(PhoneTab.allCases) { (entry: PhoneTab) in

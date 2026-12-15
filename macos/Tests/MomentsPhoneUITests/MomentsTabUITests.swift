@@ -974,5 +974,27 @@ final class MomentsTabUITests: PhoneUITestCase {
         settle(0.85)
         XCTAssertEqual(grid.value as? String, "3", "staggered pinch while selecting was blocked by slide-select")
         XCTAssertEqual(selectedCount(), 0, "staggered pinch left stray selected photos behind")
+
+        // R2-M1: A completed one-finger slide-select (finger lifted) followed
+        // 0.15 s later by a two-finger pinch 3 -> 5 must preserve all 3 selected photos.
+        let r2RowTiles: [CGRect] = snapshotVisibleTileFrames()
+        XCTAssertGreaterThanOrEqual(r2RowTiles.count, 3)
+        let dragSteps = 12 // 0.20 s
+        let r2DragPoints: [CGPoint] = (0...dragSteps).map { idx in
+            let t = CGFloat(idx) / CGFloat(dragSteps)
+            return CGPoint(
+                x: r2RowTiles[0].midX + (r2RowTiles[2].midX - r2RowTiles[0].midX) * t,
+                y: r2RowTiles[0].midY
+            )
+        }
+        let r2PinchStart: TimeInterval = Double(dragSteps) / 60.0 + 0.15
+        try PhoneTouchSynth.playFingers(
+            [r2DragPoints, setupF1, setupF2],
+            starts: [0, r2PinchStart, r2PinchStart],
+            step: 1.0 / 60.0
+        )
+        settle(0.75)
+        XCTAssertEqual(grid.value as? String, "5", "pinch 0.15 s after slide-select did not reach 5 columns")
+        XCTAssertEqual(selectedCount(), 3, "pinch 0.15 s after lifting slide-select wiped out the 3 selected photos")
     }
 }

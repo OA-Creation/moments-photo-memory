@@ -842,7 +842,7 @@ final class MomentsGridViewTests: XCTestCase {
         controller.pinch.pinchEnded(velocity: 0)
 
         // Two-finger system multi-select that transiently selects tiles right
-        // before a pinch takes over also reverts cleanly to baseline.
+        // before a pinch takes over (while fingers are still down) reverts cleanly.
         let controller2 = try makeGrid(sectionSizes: [60], tier: .fiveColumns)
         var next2 = try XCTUnwrap(controller2.inputs)
         next2.isSelecting = true
@@ -854,14 +854,87 @@ final class MomentsGridViewTests: XCTestCase {
         controller2.collectionView(controller2.collectionView, didBeginMultipleSelectionInteractionAt: p1Path)
         controller2.collectionView(controller2.collectionView, didSelectItemAt: p1Path)
         controller2.collectionView(controller2.collectionView, didSelectItemAt: p2Path)
-        controller2.collectionViewDidEndMultipleSelectionInteraction(controller2.collectionView)
         XCTAssertEqual(controller2.selectedPhotoIDs, ["s0-1", "s0-2", "s0-4"])
 
         let f0b: CGRect = controller2.layout.geometry.itemFrame(section: 0, item: 0)
         let p0b = CGPoint(x: f0b.midX, y: f0b.midY)
         controller2.pinch.pinchBegan(at: p0b, fingers: p0b, initialScale: 1.0)
         XCTAssertEqual(controller2.selectedPhotoIDs, ["s0-4"], "pinch takeover must revert transient two-finger multi-select picks")
+        controller2.collectionViewDidEndMultipleSelectionInteraction(controller2.collectionView)
         controller2.pinch.pinchEnded(velocity: 0)
+    }
+
+    /// R2-M1 & R2-S3 regression: once a one-finger slide-select, Select All, or
+    /// two-finger system multi-select finishes cleanly (fingers lifted), an
+    /// immediate pinch must never roll back the committed selection. System
+    /// two-finger multi-select also reports drag state via `onSlideDragChange`.
+    func testCompletedSlideSelectSelectAllAndSystemMultiSelectSurviveImmediatePinch() throws {
+        // 1. Completed slide-select (finger lifted) followed immediately by pinch.
+        let c1 = try makeGrid(sectionSizes: [30], tier: .threeColumns)
+        var in1 = try XCTUnwrap(c1.inputs)
+        in1.isSelecting = true
+        c1.update(in1)
+        c1.collectionView.layoutIfNeeded()
+        let f0: CGRect = c1.layout.geometry.itemFrame(section: 0, item: 0)
+        let f2: CGRect = c1.layout.geometry.itemFrame(section: 0, item: 2)
+        let p0 = CGPoint(x: f0.midX, y: f0.midY)
+        let p2 = CGPoint(x: f2.midX, y: f2.midY)
+        c1.selectionDriver.beginSlideSelection(atContentPoint: p0, viewportPoint: p0)
+        c1.selectionDriver.updateSlideSelection(atContentPoint: p2, viewportPoint: p2)
+        c1.selectionDriver.endSlideSelection()
+        XCTAssertEqual(c1.selectedPhotoIDs, ["s0-0", "s0-1", "s0-2"])
+
+        c1.pinch.pinchBegan(at: p0, fingers: p0, initialScale: 0.65)
+        c1.pinch.pinchEnded(velocity: 0)
+        XCTAssertEqual(
+            c1.selectedPhotoIDs,
+            ["s0-0", "s0-1", "s0-2"],
+            "completed slide-select must never be rolled back by a subsequent pinch"
+        )
+
+        // 2. Slide-select -> external Select All -> immediate pinch keeps all 30.
+        let c2 = try makeGrid(sectionSizes: [30], tier: .threeColumns)
+        var in2 = try XCTUnwrap(c2.inputs)
+        in2.isSelecting = true
+        c2.update(in2)
+        c2.collectionView.layoutIfNeeded()
+        c2.selectionDriver.beginSlideSelection(atContentPoint: p0, viewportPoint: p0)
+        c2.selectionDriver.endSlideSelection(preserveInterruptedBaseline: true)
+        let all30: Set<String> = Set((0..<30).map { "s0-\($0)" })
+        in2.selectedPhotoIDs = all30
+        c2.update(in2)
+        c2.pinch.pinchBegan(at: p0, fingers: p0, initialScale: 0.65)
+        c2.pinch.pinchEnded(velocity: 0)
+        XCTAssertEqual(
+            c2.selectedPhotoIDs,
+            all30,
+            "external Select All must clear any prior rollback state before pinching"
+        )
+
+        // 3. Completed two-finger system multi-select (fingers lifted) followed
+        // immediately by pinch keeps all 4 tiles and reports drag state cleanly.
+        let c3 = try makeGrid(sectionSizes: [30], tier: .threeColumns)
+        var dragStates: [Bool] = []
+        var in3 = try XCTUnwrap(c3.inputs)
+        in3.isSelecting = true
+        in3.onSlideDragChange = { dragStates.append($0) }
+        c3.update(in3)
+        c3.collectionView.layoutIfNeeded()
+        c3.collectionView(c3.collectionView, didBeginMultipleSelectionInteractionAt: IndexPath(item: 0, section: 0))
+        for item in 0..<4 {
+            c3.collectionView(c3.collectionView, didSelectItemAt: IndexPath(item: item, section: 0))
+        }
+        c3.collectionViewDidEndMultipleSelectionInteraction(c3.collectionView)
+        XCTAssertEqual(dragStates, [true, false], "two-finger multi-select must report drag state for Show Selected stability")
+        XCTAssertEqual(c3.selectedPhotoIDs, ["s0-0", "s0-1", "s0-2", "s0-3"])
+
+        c3.pinch.pinchBegan(at: p0, fingers: p0, initialScale: 0.65)
+        c3.pinch.pinchEnded(velocity: 0)
+        XCTAssertEqual(
+            c3.selectedPhotoIDs,
+            ["s0-0", "s0-1", "s0-2", "s0-3"],
+            "completed two-finger multi-select must survive an immediate pinch"
+        )
     }
 
     /// S4 & S6 regression: selection mode hides section-header button traits,

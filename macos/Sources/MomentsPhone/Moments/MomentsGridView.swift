@@ -309,9 +309,17 @@ final class MomentsGridController: UIViewController,
         selectionDriver.isSelecting = next.isSelecting
         collectionView.allowsMultipleSelection = next.isSelecting
         if !next.isSelecting {
+            let wasSystemMultiSelect: Bool = isInSystemMultiSelect
             isInSystemMultiSelect = false
             systemMultiSelectBaseline = nil
             lastSystemMultiSelectRollback = nil
+            if wasSystemMultiSelect {
+                notifySlideDragStateChanged()
+            }
+        } else if selectionSetChanged {
+            // An external selection change (e.g. Select All / Deselect All)
+            // commits immediately and invalidates any prior handoff rollback.
+            clearGestureRollbackBaselines()
         }
         if abs(collectionView.contentInset.bottom - next.bottomSelectionInset) > 0.5 {
             collectionView.contentInset.bottom = next.bottomSelectionInset
@@ -564,8 +572,13 @@ final class MomentsGridController: UIViewController,
         return cell
     }
 
-    func notifySlideDragStateChanged(_ dragging: Bool) {
-        inputs?.onSlideDragChange(dragging)
+    func notifySlideDragStateChanged() {
+        inputs?.onSlideDragChange(selectionDriver.isDragging || isInSystemMultiSelect)
+    }
+
+    func clearGestureRollbackBaselines() {
+        selectionDriver.clearRecentDragRollback()
+        lastSystemMultiSelectRollback = nil
     }
 
     /// Applies a selection update produced by `MomentsGridSelectionDriver`
@@ -773,24 +786,37 @@ final class MomentsGridController: UIViewController,
         systemMultiSelectBaseline = trueBaseline
         lastSystemMultiSelectRollback = nil
         selectionDriver.cancelActiveDrag()
+        notifySlideDragStateChanged()
     }
 
     func collectionViewDidEndMultipleSelectionInteraction(_ collectionView: UICollectionView) {
+        let wasSystemMultiSelect: Bool = isInSystemMultiSelect
         isInSystemMultiSelect = false
-        if let baseline = systemMultiSelectBaseline {
+        // Only retain a rollback baseline when UIKit aborted multi-select while
+        // two live fingers are still on screen transitioning into a grid pinch.
+        // Normal finger lift commits the selection with zero rollback window.
+        if pinch.hasMultipleLiveTouches, let baseline = systemMultiSelectBaseline {
             lastSystemMultiSelectRollback = (CACurrentMediaTime(), baseline)
+        } else {
+            lastSystemMultiSelectRollback = nil
         }
         systemMultiSelectBaseline = nil
+        if wasSystemMultiSelect {
+            notifySlideDragStateChanged()
+        }
     }
 
     /// Reverts any tiles UIKit's built-in two-finger multi-select transiently
     /// touched right before a grid pinch took over.
     func cancelSystemMultiSelectAndRevertIfNeeded() {
+        let wasSystemMultiSelect: Bool = isInSystemMultiSelect
         let now: CFTimeInterval = CACurrentMediaTime()
         let baselineToRestore: Set<String>?
         if isInSystemMultiSelect, let activeBaseline = systemMultiSelectBaseline {
             baselineToRestore = activeBaseline
-        } else if let recent = lastSystemMultiSelectRollback, now - recent.endedAt < 0.45 {
+        } else if let recent = lastSystemMultiSelectRollback,
+                  pinch.hasMultipleLiveTouches,
+                  now - recent.endedAt < 0.25 {
             baselineToRestore = recent.baseline
         } else {
             baselineToRestore = nil
@@ -806,6 +832,9 @@ final class MomentsGridController: UIViewController,
                 refreshVisibleSelectionState()
                 inputs?.onSelectionChange(restored)
             }
+        }
+        if wasSystemMultiSelect {
+            notifySlideDragStateChanged()
         }
     }
 

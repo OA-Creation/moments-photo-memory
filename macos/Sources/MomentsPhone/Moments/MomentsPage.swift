@@ -38,6 +38,7 @@ struct MomentsPage: View {
     @State private var sharePayload: MomentsSharePayload?
     @State private var isPreparingShare = false
     @State private var shareTask: Task<Void, Never>?
+    @State private var activeShareToken: UUID?
     @State private var activeShareTempDir: URL?
 
     init() {
@@ -575,6 +576,7 @@ struct MomentsPage: View {
     }
 
     private func cancelSharePreparation() {
+        activeShareToken = nil
         shareTask?.cancel()
         shareTask = nil
         isPreparingShare = false
@@ -582,7 +584,14 @@ struct MomentsPage: View {
         cleanupShareTempDirectory()
     }
 
-    private func cleanupShareTempDirectory() {
+    private func cleanupShareTempDirectory(matching expectedDir: URL? = nil) {
+        if let expectedDir {
+            try? FileManager.default.removeItem(at: expectedDir)
+            if activeShareTempDir == expectedDir {
+                activeShareTempDir = nil
+            }
+            return
+        }
         guard let dir = activeShareTempDir else { return }
         activeShareTempDir = nil
         try? FileManager.default.removeItem(at: dir)
@@ -602,6 +611,8 @@ struct MomentsPage: View {
         guard !photoIDs.isEmpty, !isPreparingShare else { return }
         cleanupShareTempDirectory()
         isPreparingShare = true
+        let token = UUID()
+        activeShareToken = token
         let targetLongEdge: Int = MomentsShareExporter.targetLongEdge(
             photoCount: photoIDs.count,
             displayScale: displayScale
@@ -611,19 +622,21 @@ struct MomentsPage: View {
         activeShareTempDir = tempDir
         shareTask = Task { @MainActor in
             defer {
-                isPreparingShare = false
-                shareTask = nil
+                if activeShareToken == token {
+                    isPreparingShare = false
+                    shareTask = nil
+                }
             }
             let fileURLs: [URL] = await MomentsShareExporter.exportFiles(
                 photoIDs: photoIDs,
                 directory: tempDir,
-                isStillActive: { isSelecting }
+                isStillActive: { isSelecting && activeShareToken == token }
             ) { id in
                 let fallback: UIImage? = thumbnails.bestCachedImage(for: id)
                 return await thumbnails.image(for: id, longEdgePixels: targetLongEdge) ?? fallback
             }
-            guard !Task.isCancelled, isSelecting, !fileURLs.isEmpty else {
-                cleanupShareTempDirectory()
+            guard !Task.isCancelled, isSelecting, activeShareToken == token, !fileURLs.isEmpty else {
+                cleanupShareTempDirectory(matching: tempDir)
                 return
             }
             sharePayload = MomentsSharePayload(fileURLs: fileURLs, tempDirectory: tempDir)

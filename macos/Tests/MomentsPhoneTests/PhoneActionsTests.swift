@@ -320,6 +320,73 @@ final class PhoneActionsTests: XCTestCase {
         XCTAssertTrue(session.actions.isFavorite(photoID: "D0030"))
     }
 
+    /// R2-M2 regression: after a failed favorite save on `mainContext`, saving
+    /// an unrelated background `ModelContext` on the same container must NOT
+    /// drain `pendingRetryFavoriteKeys` or emit `onLocalSave` before `mainContext`
+    /// actually persists; once `retryFailed()` writes to SQLite, `onLocalSave`
+    /// fires exactly once (and a redundant retry does not duplicate it).
+    func testBackgroundContextSaveDoesNotPrematurelyDrainPendingRetryFavorites() async throws {
+        var saveEvents: [(saved: Set<SyncRecordKey>, deleted: Set<SyncRecordKey>)] = []
+        let session: PhoneSession = try PhoneSession.openInMemory(
+            scenario: .threeChapters,
+            onLocalSave: { saved, deleted in
+                saveEvents.append((saved, deleted))
+            }
+        )
+        defer {
+            SaveProblems.guard.injectFailure = nil
+            SaveProblems.guard.retryFailed()
+            SaveProblems.shared.refresh()
+        }
+
+        let injectedError = NSError(domain: NSCocoaErrorDomain, code: 134030)
+        let revBefore: Int = session.actions.favoritesRevision
+        SaveProblems.guard.injectFailure = { _ in injectedError }
+        XCTAssertFalse(session.actions.setFavorites(true, for: ["D0030"]))
+        XCTAssertTrue(session.container.mainContext.hasChanges)
+        XCTAssertEqual(saveEvents.count, 0)
+        XCTAssertEqual(session.actions.favoritesRevision, revBefore)
+
+        // Clear failure injection and save an unrelated background context on the same container.
+        SaveProblems.guard.injectFailure = nil
+        let bgContext = ModelContext(session.container)
+        bgContext.insert(LocalDecision(key: "r2m2.bg.probe", value: Data([1])))
+        try bgContext.save()
+
+        // Main context still has unsaved Favorite changes; sync must NOT have fired yet.
+        XCTAssertTrue(session.container.mainContext.hasChanges)
+        let readerBeforeRetry = ModelContext(session.container)
+        let persistedBefore: Favorite? = try Favorite.lookup(
+            mediaID: "D0030",
+            accountID: MomentsAccount.localID,
+            in: readerBeforeRetry
+        )
+        XCTAssertNil(persistedBefore, "failed favorite must still be unpersisted in SQLite after unrelated bg save")
+        XCTAssertEqual(saveEvents.count, 0, "background ModelContext save must not prematurely emit onLocalSave")
+        XCTAssertEqual(session.actions.favoritesRevision, revBefore)
+
+        // Now retry persists mainContext to SQLite and flushes onLocalSave exactly once.
+        XCTAssertTrue(SaveProblems.guard.retryFailed())
+        XCTAssertFalse(session.container.mainContext.hasChanges)
+        let readerAfterRetry = ModelContext(session.container)
+        let persistedAfter: Favorite? = try Favorite.lookup(
+            mediaID: "D0030",
+            accountID: MomentsAccount.localID,
+            in: readerAfterRetry
+        )
+        XCTAssertEqual(persistedAfter?.isFavorite, true)
+        XCTAssertEqual(saveEvents.count, 1, "retry persist must emit onLocalSave once")
+        XCTAssertEqual(
+            saveEvents[0].saved,
+            [SyncRecordKey(.favorite, Favorite.recordID(mediaID: "D0030", accountID: MomentsAccount.localID))]
+        )
+        XCTAssertEqual(session.actions.favoritesRevision, revBefore + 1)
+
+        // Second retry is a no-op with zero duplicate sync notifications.
+        XCTAssertTrue(SaveProblems.guard.retryFailed())
+        XCTAssertEqual(saveEvents.count, 1)
+    }
+
     // MARK: Helpers
 
     private func ownMemory(for photoID: String, in session: PhoneSession) throws -> Memory? {
