@@ -56,6 +56,10 @@ targets:
       - path: Sources/Moments/Resources/Localizable.xcstrings
       - path: Sources/Moments/Resources/InfoPlist.xcstrings
       - path: Sources/Moments/Resources/PhotosLocalizable.xcstrings
+      - path: Sources/Moments/Resources/Recent.xcstrings
+      - path: Sources/Moments/Resources/Review.xcstrings
+      - path: Sources/Moments/Resources/Settings.xcstrings
+      - path: Sources/Moments/Resources/Translation.xcstrings
     settings:
       base:
         INFOPLIST_KEY_CFBundleDisplayName: Moments
@@ -134,6 +138,10 @@ targets:
       - path: Sources/Moments/Assets.xcassets
       - path: Sources/Moments/Resources/Localizable.xcstrings
       - path: Sources/Moments/Resources/PhotosLocalizable.xcstrings
+      - path: Sources/Moments/Resources/Recent.xcstrings
+      - path: Sources/Moments/Resources/Review.xcstrings
+      - path: Sources/Moments/Resources/Settings.xcstrings
+      - path: Sources/Moments/Resources/Translation.xcstrings
       - path: Sources/Moments/Resources/WorldOutline.bin
         buildPhase: resources
     dependencies:

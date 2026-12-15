@@ -30,6 +30,15 @@ class PublishedFilesTest(unittest.TestCase):
         self.assertNotIn('outside-source-allowlist', inspect('docs/release-notes/0.11.0.md', b'# Notes\n'))
         self.assertIn('outside-source-allowlist', inspect('docs/release-notes/0.11.0.png', b'png'))
 
+    def test_feature_string_catalogs_are_allowed_and_scanned(self):
+        inspect = check_privacy.inspect
+        for name in ('Translation', 'Recent', 'Review', 'Settings'):
+            path = f'macos/Sources/Moments/Resources/{name}.xcstrings'
+            with self.subTest(path=path):
+                self.assertEqual(inspect(path, b'{"sourceLanguage":"en","strings":{},"version":"1.0"}\n'), [])
+                self.assertIn('absolute-user-path', inspect(path, b'{"strings":{"k":"/' + b'Users/' + b'alice/pic"}}\n'))
+                self.assertIn('credential', inspect(path, b'{"strings":{"k":"gh' + b'p_' + b'A' * 25 + b'"}}\n'))
+
     def test_the_first_web_prototype_is_gone_from_the_allowlist(self):
         for name in ['src/page.js', 'src/page.html', 'vendor/leaflet/leaflet.js', 'tests/check-model.mjs']:
             with self.subTest(name=name):

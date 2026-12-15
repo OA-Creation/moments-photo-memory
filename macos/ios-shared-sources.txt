@@ -40,6 +40,7 @@ Decisions/LibraryDecisions.swift
 
 # Design
 Design/DateOrder.swift
+Design/L10nTable.swift
 Design/Paper.swift
 Design/PaperPlaneArtwork.swift
 Design/PaperPlaneMark.swift
