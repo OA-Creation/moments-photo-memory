@@ -804,6 +804,274 @@ final class SyncHotpathAndThumbnailWave1ATests: XCTestCase {
         XCTAssertEqual(ThumbnailCache.estimatedDiskBytes(in: dir), 0, "removeFiles must decrement estimatedDiskBytes on unlink")
     }
 
+    // MARK: - Review PR #611 Round 2 Regression Tests (R2-B1 – R2-B3)
+
+    @MainActor
+    func testReviewR2B1IncrementalFailureAndConditionDeferralFlipNeedsFullReconciliation() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(container)
+        let ctx = container.mainContext
+
+        let previews = SharedPreviewFiles(folder: folder.appending(path: "r2b1-previews", directoryHint: .isDirectory))
+        let bindingStore = PartnerAssetBindingStore(localCacheURL: folder.appending(path: "r2b1-bindings.json"))
+        let writeGuard = PartnerPhotosWriteGuard()
+        let fakeLibrary = BenchPartnerLibraryClient()
+        let jpeg = try makeNoisyJPEGData(width: 400, height: 300)
+
+        let allowBackfill = OSAllocatedUnfairLock(initialState: true)
+        let saver = PartnerPhotosAutoSaver(
+            libraryClient: fakeLibrary,
+            dedupBackend: BenchDedupBackend(),
+            albumClient: BenchAlbumClient(),
+            bindingStore: bindingStore,
+            writeGuard: writeGuard,
+            conditionProvider: {
+                let ok = allowBackfill.withLock { $0 }
+                return PartnerAutoSaveConditions(isExpensive: !ok, isConstrained: false, isLowPowerMode: false)
+            },
+            previewURLProvider: { mediaID in previews.url(mediaID: mediaID) },
+            batchYieldNanoseconds: 0,
+            now: { self.t0 }
+        )
+        await saver.configure(container: container)
+
+        // Complete initial full reconciliation cleanly so subsequent arrivals take the incremental path.
+        _ = await saver.runPendingScan(forceImmediate: false, bypassEnabledCheck: true)
+        let initialNeeds = await saver.needsFullReconciliationForTesting
+        XCTAssertFalse(initialNeeds)
+
+        // Case A: Incremental writeBatch failure must flip needsFullReconciliation back to true without spinning.
+        let failID = "p-r2b1-fail"
+        let failItem = MediaItem(id: failID, captureDate: t0, width: 400, height: 300, title: "", updatedAt: t0)
+        failItem.sourceRaw = SyncModelCoding.sharedSourceRaw
+        failItem.ownerAccountID = "_synthetic-partner"
+        ctx.insert(failItem)
+        try ctx.save()
+        _ = try previews.write(jpeg, mediaID: failID)
+
+        fakeLibrary.setFailNextWrite(true)
+        await saver.enqueueFreshMediaIDsForTesting([failID])
+        let incInspected = await saver.runPendingScan(forceImmediate: false, bypassEnabledCheck: true)
+        XCTAssertEqual(incInspected, 1)
+        XCTAssertNil(bindingStore.localIdentifier(for: failID))
+        let needsAfterIncFail = await saver.needsFullReconciliationForTesting
+        XCTAssertTrue(needsAfterIncFail, "incremental writeBatch failure must flip needsFullReconciliation back to true")
+
+        // Next scan (even with empty pendingFreshMediaIDs) recovers and saves failID once writeBatch succeeds.
+        fakeLibrary.setFailNextWrite(false)
+        let recoveredInspected = await saver.runPendingScan(forceImmediate: false, bypassEnabledCheck: true)
+        XCTAssertGreaterThanOrEqual(recoveredInspected, 1)
+        XCTAssertNotNil(bindingStore.localIdentifier(for: failID), "failed incremental photo must be saved on recovery scan")
+        let needsAfterRecovery = await saver.needsFullReconciliationForTesting
+        XCTAssertFalse(needsAfterRecovery)
+
+        // Case B: Incremental >20 arrival deferred under expensive network flips needsFullReconciliation back to true.
+        var deferredIDs: [String] = []
+        for i in 0..<22 {
+            let id = "p-r2b1-defer-\(i)"
+            let item = MediaItem(id: id, captureDate: t0.addingTimeInterval(Double(i + 1)), width: 400, height: 300, title: "", updatedAt: t0)
+            item.sourceRaw = SyncModelCoding.sharedSourceRaw
+            item.ownerAccountID = "_synthetic-partner"
+            ctx.insert(item)
+            _ = try previews.write(jpeg, mediaID: id)
+            deferredIDs.append(id)
+        }
+        try ctx.save()
+
+        allowBackfill.withLock { $0 = false }
+        await saver.enqueueFreshMediaIDsForTesting(deferredIDs)
+        _ = await saver.runPendingScan(forceImmediate: false, bypassEnabledCheck: true)
+        XCTAssertNil(bindingStore.localIdentifier(for: deferredIDs[0]))
+        let needsAfterDefer = await saver.needsFullReconciliationForTesting
+        XCTAssertTrue(needsAfterDefer, "incremental deferral for cellular/low-power must flip needsFullReconciliation back to true")
+
+        // Once Wi-Fi returns, next scan (with empty pendingFreshMediaIDs) saves all 22 deferred photos.
+        allowBackfill.withLock { $0 = true }
+        _ = await saver.runPendingScan(forceImmediate: false, bypassEnabledCheck: true)
+        for id in deferredIDs {
+            XCTAssertNotNil(bindingStore.localIdentifier(for: id), "deferred incremental photo \(id) must be saved once conditions allow")
+        }
+        let needsAfterWifi = await saver.needsFullReconciliationForTesting
+        XCTAssertFalse(needsAfterWifi)
+    }
+
+    @MainActor
+    func testReviewR2B2ConcurrentFullReconciliationRequestDuringFullScanIsDrained() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(container)
+        let ctx = container.mainContext
+
+        let previews = SharedPreviewFiles(folder: folder.appending(path: "r2b2-previews", directoryHint: .isDirectory))
+        let bindingStore = PartnerAssetBindingStore(localCacheURL: folder.appending(path: "r2b2-bindings.json"))
+        let writeGuard = PartnerPhotosWriteGuard()
+        let fakeLibrary = BenchPartnerLibraryClient()
+        let jpeg = try makeNoisyJPEGData(width: 400, height: 300)
+
+        let item1 = MediaItem(id: "p-r2b2-1", captureDate: t0, width: 400, height: 300, title: "", updatedAt: t0)
+        item1.sourceRaw = SyncModelCoding.sharedSourceRaw
+        item1.ownerAccountID = "_synthetic-partner"
+        ctx.insert(item1)
+        try ctx.save()
+        _ = try previews.write(jpeg, mediaID: "p-r2b2-1")
+        _ = try previews.write(jpeg, mediaID: "p-r2b2-2")
+
+        let saver = PartnerPhotosAutoSaver(
+            libraryClient: fakeLibrary,
+            dedupBackend: BenchDedupBackend(),
+            albumClient: BenchAlbumClient(),
+            bindingStore: bindingStore,
+            writeGuard: writeGuard,
+            previewURLProvider: { mediaID in previews.url(mediaID: mediaID) },
+            batchYieldNanoseconds: 0,
+            now: { self.t0 }
+        )
+        await saver.configure(container: container)
+
+        // While Pass 1 (doFullScan == true) is suspended in writeBatch, insert item2 and
+        // trigger a concurrent full reconciliation request (simulating noteSyncedBindingsUpdated).
+        let capturedContainer = container
+        let capturedT0 = t0
+        fakeLibrary.setOnFirstWrite { [saver] in
+            let bgCtx = ModelContext(capturedContainer)
+            let item2 = MediaItem(id: "p-r2b2-2", captureDate: capturedT0.addingTimeInterval(30), width: 400, height: 300, title: "", updatedAt: capturedT0)
+            item2.sourceRaw = SyncModelCoding.sharedSourceRaw
+            item2.ownerAccountID = "_synthetic-partner"
+            bgCtx.insert(item2)
+            try? bgCtx.save()
+            await saver.requestFullReconciliationForTesting(rehydrateBindings: true)
+        }
+
+        let inspected = await saver.runPendingScan(forceImmediate: false, bypassEnabledCheck: true)
+        XCTAssertGreaterThanOrEqual(inspected, 3, "Pass 1 (1 item) + drained Pass 2 full scan (2 items) must both execute")
+        XCTAssertNotNil(bindingStore.localIdentifier(for: "p-r2b2-1"))
+        XCTAssertNotNil(bindingStore.localIdentifier(for: "p-r2b2-2"), "concurrent full reconciliation request during doFullScan must not be swallowed")
+        let needsAfterDrain = await saver.needsFullReconciliationForTesting
+        XCTAssertFalse(needsAfterDrain)
+    }
+
+    @MainActor
+    func testReviewR2B3ForceImmediateChainedScanTaskTrackingAndConcurrentSaveAllNow() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(container)
+        let ctx = container.mainContext
+
+        let previews = SharedPreviewFiles(folder: folder.appending(path: "r2b3-previews", directoryHint: .isDirectory))
+        let bindingStore = PartnerAssetBindingStore(localCacheURL: folder.appending(path: "r2b3-bindings.json"))
+        let writeGuard = PartnerPhotosWriteGuard()
+        let fakeLibrary = BenchPartnerLibraryClient()
+        let jpeg = try makeNoisyJPEGData(width: 400, height: 300)
+
+        for i in 0..<2 {
+            let id = "p-r2b3-\(i)"
+            let item = MediaItem(id: id, captureDate: t0.addingTimeInterval(Double(i)), width: 400, height: 300, title: "", updatedAt: t0)
+            item.sourceRaw = SyncModelCoding.sharedSourceRaw
+            item.ownerAccountID = "_synthetic-partner"
+            ctx.insert(item)
+            _ = try previews.write(jpeg, mediaID: id)
+        }
+        try ctx.save()
+
+        let saver = PartnerPhotosAutoSaver(
+            libraryClient: fakeLibrary,
+            dedupBackend: BenchDedupBackend(),
+            albumClient: BenchAlbumClient(),
+            bindingStore: bindingStore,
+            writeGuard: writeGuard,
+            previewURLProvider: { mediaID in previews.url(mediaID: mediaID) },
+            batchYieldNanoseconds: 0,
+            now: { self.t0 }
+        )
+        await saver.configure(container: container)
+
+        // Part A: Chained forceImmediate task must NOT have its scanTask reference wiped by Task 1's defer.
+        let enteredWrite1 = OSAllocatedUnfairLock(initialState: false)
+        let releaseWrite1 = OSAllocatedUnfairLock(initialState: false)
+        let enteredWrite2 = OSAllocatedUnfairLock(initialState: false)
+        let releaseWrite2 = OSAllocatedUnfairLock(initialState: false)
+
+        fakeLibrary.setOnFirstWrite {
+            enteredWrite1.withLock { $0 = true }
+            while !releaseWrite1.withLock({ $0 }) {
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+        }
+
+        let task1 = await saver.scheduleScanForTesting(forceImmediate: false, bypassEnabledCheck: true)
+        while !enteredWrite1.withLock({ $0 }) {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+
+        // Insert a third photo before launching chained Task 2 so Task 2 has work to write.
+        let item2 = MediaItem(id: "p-r2b3-2", captureDate: t0.addingTimeInterval(20), width: 400, height: 300, title: "", updatedAt: t0)
+        item2.sourceRaw = SyncModelCoding.sharedSourceRaw
+        item2.ownerAccountID = "_synthetic-partner"
+        ctx.insert(item2)
+        try ctx.save()
+        _ = try previews.write(jpeg, mediaID: "p-r2b3-2")
+
+        fakeLibrary.setOnFirstWrite {
+            enteredWrite2.withLock { $0 = true }
+            while !releaseWrite2.withLock({ $0 }) {
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+        }
+
+        let task2 = await saver.scheduleScanForTesting(forceImmediate: true, bypassEnabledCheck: true)
+        // Let Task 1 finish and run its defer while Task 2 is paused inside its own writeBatch.
+        releaseWrite1.withLock { $0 = true }
+        _ = await task1.value
+        while !enteredWrite2.withLock({ $0 }) {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+
+        let trackedWhileTask2Active = await saver.hasActiveScanTaskForTesting
+        XCTAssertTrue(trackedWhileTask2Active, "old cancelled task defer must NOT clear newer chained scanTask")
+        releaseWrite2.withLock { $0 = true }
+        _ = await task2.value
+        let trackedAfterTask2Done = await saver.hasActiveScanTaskForTesting
+        XCTAssertFalse(trackedAfterTask2Done, "scanTask must clear once the owning task completes")
+        XCTAssertNotNil(bindingStore.localIdentifier(for: "p-r2b3-2"))
+
+        // Part B: Concurrent saveAllNow() while an in-flight scan is running must NOT be silently dropped.
+        let item3 = MediaItem(id: "p-r2b3-3", captureDate: t0.addingTimeInterval(30), width: 400, height: 300, title: "", updatedAt: t0)
+        let item4 = MediaItem(id: "p-r2b3-4", captureDate: t0.addingTimeInterval(40), width: 400, height: 300, title: "", updatedAt: t0)
+        item3.sourceRaw = SyncModelCoding.sharedSourceRaw
+        item3.ownerAccountID = "_synthetic-partner"
+        item4.sourceRaw = SyncModelCoding.sharedSourceRaw
+        item4.ownerAccountID = "_synthetic-partner"
+        ctx.insert(item3)
+        ctx.insert(item4)
+        try ctx.save()
+        _ = try previews.write(jpeg, mediaID: "p-r2b3-3")
+        _ = try previews.write(jpeg, mediaID: "p-r2b3-4")
+
+        let enteredBg = OSAllocatedUnfairLock(initialState: false)
+        let releaseBg = OSAllocatedUnfairLock(initialState: false)
+        fakeLibrary.setOnFirstWrite {
+            enteredBg.withLock { $0 = true }
+            while !releaseBg.withLock({ $0 }) {
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+        }
+
+        await saver.enqueueFreshMediaIDsForTesting(["p-r2b3-3"])
+        let bgScan = Task { await saver.runPendingScan(forceImmediate: false, bypassEnabledCheck: true) }
+        while !enteredBg.withLock({ $0 }) {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+
+        // Invoke saveAllNow() concurrently while bgScan is mid-flight (isProcessing == true).
+        // item4 was NOT enqueued in pendingFreshMediaIDs, so only saveAllNow()'s forced full scan will find it.
+        let saveAllTask = Task { await saver.saveAllNow() }
+        try await Task.sleep(for: .milliseconds(15))
+        releaseBg.withLock { $0 = true }
+        _ = await bgScan.value
+        await saveAllTask.value
+
+        XCTAssertNotNil(bindingStore.localIdentifier(for: "p-r2b3-3"))
+        XCTAssertNotNil(bindingStore.localIdentifier(for: "p-r2b3-4"), "saveAllNow() during an active scan must not be silently dropped")
+    }
+
     // MARK: - Helpers
 
     private func durationMs(_ duration: Duration) -> Double {

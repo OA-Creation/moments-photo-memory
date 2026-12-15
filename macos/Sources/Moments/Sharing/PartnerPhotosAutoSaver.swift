@@ -1705,12 +1705,15 @@ actor PartnerPhotosAutoSaver {
     private let now: @Sendable () -> Date
 
     private var container: ModelContainer?
-    private var scanTask: Task<Void, Never>?
+    private var scanTask: Task<Int, Never>?
+    private var scanTaskToken: UInt64 = 0
     private var isProcessing = false
-    private var pendingFreshMediaIDs: [String] = []
+    private var activeRunWaiters: [CheckedContinuation<Void, Never>] = []
+    private var pendingFreshMediaIDs: Set<String> = []
     private var hasHydratedBindings = false
     private var needsBindingHydrate = false
     private var needsFullReconciliation = true
+    private var fullReconciliationVersion: UInt64 = 0
     private var pendingForceImmediate = false
 
     init(
@@ -1748,13 +1751,21 @@ actor PartnerPhotosAutoSaver {
         self.now = now
     }
 
+    private func markFullReconciliationRequested(rehydrateBindings: Bool = false) {
+        if rehydrateBindings {
+            needsBindingHydrate = true
+        }
+        needsFullReconciliation = true
+        fullReconciliationVersion &+= 1
+    }
+
     func configure(container: ModelContainer) {
         self.container = container
         let context = ModelContext(container)
         bindingStore.hydrate(from: context)
         hasHydratedBindings = true
         needsBindingHydrate = false
-        needsFullReconciliation = true
+        markFullReconciliationRequested()
         Task { @MainActor in
             PartnerPhotosAutoSaveController.shared.refreshFromStore()
         }
@@ -1771,9 +1782,7 @@ actor PartnerPhotosAutoSaver {
     func noteMediaAvailable(mediaIDs: Set<String>) {
         guard !Self.isAutomatedTestHost, !mediaIDs.isEmpty else { return }
         for mediaID in mediaIDs where !mediaID.isEmpty {
-            if !pendingFreshMediaIDs.contains(mediaID) {
-                pendingFreshMediaIDs.append(mediaID)
-            }
+            pendingFreshMediaIDs.insert(mediaID)
         }
         scheduleScanIfNeeded()
     }
@@ -1781,8 +1790,7 @@ actor PartnerPhotosAutoSaver {
     /// Trigger when `.own` synced bindings arrive from the user's other device.
     func noteSyncedBindingsUpdated() {
         guard !Self.isAutomatedTestHost else { return }
-        needsBindingHydrate = true
-        needsFullReconciliation = true
+        markFullReconciliationRequested(rehydrateBindings: true)
         scheduleScanIfNeeded()
     }
 
@@ -1792,37 +1800,83 @@ actor PartnerPhotosAutoSaver {
         guard !Self.isAutomatedTestHost, !localIdentifiers.isEmpty else { return }
         let awaiting = bindingStore.awaitingICloudMediaIDs(now: now())
         guard !awaiting.isEmpty else { return }
-        needsFullReconciliation = true
+        markFullReconciliationRequested()
         scheduleScanIfNeeded()
     }
 
     func scheduleScanIfNeeded(forceImmediate: Bool = false, requireFullReconciliation: Bool = false) {
         guard !Self.isAutomatedTestHost else { return }
+        _ = enqueueScanTask(
+            forceImmediate: forceImmediate,
+            requireFullReconciliation: requireFullReconciliation,
+            bypassEnabledCheck: false
+        )
+    }
+
+    /// Schedules or chains a single-flight background scan task owned by a
+    /// monotonic `scanTaskToken` so an older cancelled task's `defer` can never
+    /// wipe a newer chained task's `scanTask` reference.
+    @discardableResult
+    private func enqueueScanTask(
+        forceImmediate: Bool,
+        requireFullReconciliation: Bool = false,
+        bypassEnabledCheck: Bool = false
+    ) -> Task<Int, Never> {
         if requireFullReconciliation || forceImmediate {
-            needsFullReconciliation = true
+            markFullReconciliationRequested()
         }
         if forceImmediate {
             pendingForceImmediate = true
         }
         if let existingTask = scanTask {
-            guard forceImmediate else { return }
+            guard forceImmediate else { return existingTask }
             existingTask.cancel()
-            scanTask = Task(priority: .background) { [weak self] in
-                await existingTask.value
-                guard let self else { return }
-                await self.runPendingScan(forceImmediate: true)
+            scanTaskToken &+= 1
+            let token = scanTaskToken
+            let chained = Task<Int, Never>(priority: .background) { [weak self] in
+                _ = await existingTask.value
+                guard let self else { return 0 }
+                return await self.runPendingScan(
+                    forceImmediate: true,
+                    bypassEnabledCheck: bypassEnabledCheck,
+                    taskToken: token
+                )
             }
-            return
+            scanTask = chained
+            return chained
         }
-        scanTask = Task(priority: .background) { [weak self] in
-            guard let self else { return }
-            await self.runPendingScan(forceImmediate: forceImmediate)
+        scanTaskToken &+= 1
+        let token = scanTaskToken
+        let task = Task<Int, Never>(priority: .background) { [weak self] in
+            guard let self else { return 0 }
+            if await self.isScanRunning() {
+                await self.waitForCurrentRunToFinish()
+            }
+            return await self.runPendingScan(
+                forceImmediate: forceImmediate,
+                bypassEnabledCheck: bypassEnabledCheck,
+                taskToken: token
+            )
+        }
+        scanTask = task
+        return task
+    }
+
+    private func isScanRunning() -> Bool {
+        isProcessing
+    }
+
+    private func waitForCurrentRunToFinish() async {
+        guard isProcessing else { return }
+        await withCheckedContinuation { continuation in
+            activeRunWaiters.append(continuation)
         }
     }
 
     /// Explicit user tap on "Save All Now": requests permission once if
     /// `.notDetermined`, then bypasses Wi-Fi/Low-Power throttling to save all
-    /// remaining partner items.
+    /// remaining partner items (cancelling/chaining behind any in-flight scan
+    /// so an explicit tap is never silently dropped).
     func saveAllNow() async {
         var permission = libraryClient.permissionState()
         if permission == .notDetermined {
@@ -1832,7 +1886,12 @@ actor PartnerPhotosAutoSaver {
             }
         }
         guard permission.canWrite else { return }
-        await runPendingScan(forceImmediate: true)
+        let task = enqueueScanTask(
+            forceImmediate: true,
+            requireFullReconciliation: true,
+            bypassEnabledCheck: false
+        )
+        _ = await task.value
     }
 
     /// Processes a concrete list of partner items (used by both live background
@@ -2195,17 +2254,29 @@ actor PartnerPhotosAutoSaver {
     /// binding updates), draining any arrivals queued while a pass is in flight.
     /// Returns the total number of partner items inspected.
     @discardableResult
-    func runPendingScan(forceImmediate: Bool, bypassEnabledCheck: Bool = false) async -> Int {
+    func runPendingScan(
+        forceImmediate: Bool,
+        bypassEnabledCheck: Bool = false,
+        taskToken: UInt64? = nil
+    ) async -> Int {
+        if forceImmediate {
+            pendingForceImmediate = true
+            markFullReconciliationRequested()
+        }
         guard !isProcessing else { return 0 }
         isProcessing = true
         defer {
             isProcessing = false
-            scanTask = nil
+            if let taskToken, scanTaskToken == taskToken {
+                scanTask = nil
+            }
+            let waiters = activeRunWaiters
+            activeRunWaiters.removeAll()
+            for waiter in waiters {
+                waiter.resume()
+            }
         }
 
-        if forceImmediate {
-            pendingForceImmediate = true
-        }
         var totalInspected = 0
         let sharedRaw = SyncModelCoding.sharedSourceRaw
 
@@ -2215,12 +2286,16 @@ actor PartnerPhotosAutoSaver {
 
             if !bypassEnabledCheck {
                 let enabled = await MainActor.run { PartnerPhotosAutoSaveController.shared.isEnabled }
-                guard enabled || passForceImmediate else { break }
+                guard enabled || passForceImmediate else {
+                    pendingFreshMediaIDs.removeAll()
+                    break
+                }
             }
             guard let container else { break }
 
+            let passFullVersion = fullReconciliationVersion
             let doFullScan = passForceImmediate || needsFullReconciliation
-            let freshSet = Set(pendingFreshMediaIDs)
+            let freshSet = pendingFreshMediaIDs
             pendingFreshMediaIDs.removeAll()
 
             // Skip work cleanly when full reconciliation is already complete and
@@ -2260,14 +2335,22 @@ actor PartnerPhotosAutoSaver {
             let descriptors = ordered.map(PartnerMediaDescriptor.init(item:))
             totalInspected += descriptors.count
             let summary = await processItems(descriptors, forceImmediate: passForceImmediate, in: context)
-            if doFullScan {
-                let completedCleanly = !summary.permissionDenied
-                    && !summary.hadWriteFailure
-                    && !summary.wasCancelled
-                    && !Task.isCancelled
-                    && summary.deferredForConditions == 0
-                    && summary.awaitingICloudPhotos == 0
-                needsFullReconciliation = !completedCleanly
+            let completedCleanly = !summary.permissionDenied
+                && !summary.hadWriteFailure
+                && !summary.wasCancelled
+                && !Task.isCancelled
+                && summary.deferredForConditions == 0
+                && summary.awaitingICloudPhotos == 0
+            if !completedCleanly {
+                // Flip back to full reconciliation for BOTH full and incremental
+                // paths without bumping `fullReconciliationVersion` (prevents hot
+                // spinning while denied/offline/deferred, while ensuring retry on
+                // the next eligible trigger).
+                needsFullReconciliation = true
+            } else if doFullScan && fullReconciliationVersion == passFullVersion {
+                // Only clear full reconciliation when no newer full request
+                // arrived while this pass was suspended.
+                needsFullReconciliation = false
             }
             if bindingStore === PartnerAssetBindingStore.shared {
                 await MainActor.run {
@@ -2275,9 +2358,10 @@ actor PartnerPhotosAutoSaver {
                 }
             }
 
-            // Continue draining if fresh items or another force/full request arrived
-            // while this pass was suspended.
-            if pendingFreshMediaIDs.isEmpty && !pendingForceImmediate && (!needsFullReconciliation || doFullScan) {
+            // Continue draining if fresh items, a forced run, or a newer full
+            // reconciliation request arrived while this pass was suspended.
+            let hasNewFullRequest = fullReconciliationVersion != passFullVersion
+            if pendingFreshMediaIDs.isEmpty && !pendingForceImmediate && !hasNewFullRequest {
                 break
             }
         }
@@ -2289,12 +2373,39 @@ actor PartnerPhotosAutoSaver {
         needsFullReconciliation
     }
 
+    /// Exposes whether a tracked `scanTask` is active for concurrency tests.
+    var hasActiveScanTaskForTesting: Bool {
+        scanTask != nil
+    }
+
     /// Test-only helper to seed fresh media IDs directly without triggering
     /// the production `isAutomatedTestHost` guard.
     func enqueueFreshMediaIDsForTesting(_ ids: [String]) {
-        for id in ids where !id.isEmpty && !pendingFreshMediaIDs.contains(id) {
-            pendingFreshMediaIDs.append(id)
+        for id in ids where !id.isEmpty {
+            pendingFreshMediaIDs.insert(id)
         }
+    }
+
+    /// Test-only helper simulating `noteSyncedBindingsUpdated()` /
+    /// `notifyPhotosLibraryInserted(_:)` without tripping `isAutomatedTestHost`.
+    func requestFullReconciliationForTesting(rehydrateBindings: Bool = false) {
+        markFullReconciliationRequested(rehydrateBindings: rehydrateBindings)
+    }
+
+    /// Test-only helper exercising `enqueueScanTask` (including `forceImmediate`
+    /// cancellation/chaining and `scanTaskToken` ownership) without tripping
+    /// `isAutomatedTestHost`.
+    @discardableResult
+    func scheduleScanForTesting(
+        forceImmediate: Bool,
+        requireFullReconciliation: Bool = false,
+        bypassEnabledCheck: Bool = true
+    ) -> Task<Int, Never> {
+        enqueueScanTask(
+            forceImmediate: forceImmediate,
+            requireFullReconciliation: requireFullReconciliation,
+            bypassEnabledCheck: bypassEnabledCheck
+        )
     }
 
     private static func decodeCGImage(from data: Data) -> CGImage? {
