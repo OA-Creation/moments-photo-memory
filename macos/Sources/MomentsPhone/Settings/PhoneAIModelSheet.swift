@@ -97,11 +97,21 @@ struct PhoneAIModelSheet: View {
                     connectionTestSection
                 }
 
-                Text("Only the words you write, dates and place names are sent, never photos. Your words are never changed.")
-                    .font(.footnote)
-                    .foregroundStyle(Paper.muted)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 4)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Only the words you write, dates and place names are sent, never photos. Your words are never changed.")
+                        .font(.footnote)
+                        .foregroundStyle(Paper.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    if engine == .cloud {
+                        Text("Refining a translation with AI runs only when you choose it, sending only that text, the language and how you address each other, surrounding replies on the same photo, a general place name and any kept names that appear in it — never photos, GPS coordinates or your people list.")
+                            .font(.footnote)
+                            .foregroundStyle(Paper.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("settings.ai-translation-privacy")
+                    }
+                }
+                .padding(.horizontal, 4)
             }
         } leading: {
             ZStack {

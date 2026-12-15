@@ -773,6 +773,83 @@ final class TranslationCoordinator {
         }
     }
 
+    // MARK: - Single-Item Cloud AI Refinement
+
+    /// Runs an explicit, user-initiated single-item Cloud AI refinement and,
+    /// ONLY when the cloud engine and `AITranslationGuard` accept the output,
+    /// writes it into `TranslationCache` under `.cloudAI` via `storeOverride`.
+    ///
+    /// Never runs in background batches and never overwrites an existing cached
+    /// translation when the request fails or the guard rejects the output.
+    @discardableResult
+    func refineWithCloudAI(
+        _ input: TranslationItemInput,
+        context: TranslationContext? = nil,
+        using cloudEngine: any TranslationEngine = CloudAITranslationEngine(),
+        targetLanguage overrideTarget: TranslationLanguage? = nil,
+        sourceLanguage overrideSource: TranslationLanguage? = nil
+    ) async throws -> TranslationResult {
+        guard LanguageDetectionRules.hasTranslatableContent(input.text) else {
+            throw TranslationEngineError.emptyInput
+        }
+        let target = overrideTarget ?? targetLanguage
+        let source: TranslationLanguage
+        if let overrideSource {
+            guard !overrideSource.isSameLanguage(as: target) else {
+                throw TranslationEngineError.unsupportedLanguagePair(source: overrideSource, target: target)
+            }
+            source = overrideSource
+        } else {
+            let plan = MixedLanguageSplitter.split(
+                text: input.text,
+                targetLanguage: target,
+                author: input.author,
+                trigger: .manual,
+                authorPrior: input.authorPrior,
+                detector: detector
+            )
+            if let firstForeign = plan.translatableSegments.first?.sourceLanguage {
+                source = firstForeign
+            } else {
+                let hints = LanguageDetectionRules.defaultLanguageHints(
+                    targetLanguage: target,
+                    authorPrior: input.authorPrior
+                )
+                let raw = detector.detectLanguage(in: input.text, hints: hints)
+                let decision = LanguageDetectionRules.evaluate(
+                    text: input.text,
+                    targetLanguage: target,
+                    author: input.author,
+                    trigger: .manual,
+                    rawDetection: raw,
+                    authorPrior: input.authorPrior
+                )
+                switch decision {
+                case .translate(let detected, _, _):
+                    source = detected
+                case .skip(.sameAsTarget):
+                    throw TranslationEngineError.unsupportedLanguagePair(source: target, target: target)
+                case .skip(.noTranslatableText):
+                    throw TranslationEngineError.emptyInput
+                case .skip(.lowConfidence), .skip(.ownContentPreserved):
+                    throw TranslationEngineError.unableToIdentifyLanguage
+                }
+            }
+        }
+
+        let request = TranslationRequest(
+            id: input.id,
+            text: input.text,
+            sourceLanguage: source,
+            targetLanguage: target,
+            glossary: input.glossary,
+            context: context
+        )
+        let refined = try await cloudEngine.translate(request)
+        storeOverride(refined, forSourceText: input.text, glossary: input.glossary)
+        return refined
+    }
+
     // MARK: - Override & Cache Lifecycle
 
     /// Stores a refined translation (such as a single-item Cloud AI override

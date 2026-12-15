@@ -123,16 +123,26 @@ public enum AIService {
     /// gets the plain request unless adaptive reasoning effort is specified.
     /// OpenAI-compatible services get the plain chat request plus any
     /// provider-appropriate reasoning parameters when configured.
-    public static func body(_ question: AIQuestion, for endpoint: AIEndpoint) -> [String: Any] {
-        bodyWithReasoningStatus(question, for: endpoint, stripReasoning: false).body
+    public static func body(_ question: AIQuestion, for endpoint: AIEndpoint, temperature: Double? = nil) -> [String: Any] {
+        bodyWithReasoningStatus(
+            question,
+            for: endpoint,
+            temperature: temperature,
+            stripReasoning: false,
+            stripTemperature: false
+        ).body
     }
 
     private static func bodyWithReasoningStatus(
         _ question: AIQuestion,
         for endpoint: AIEndpoint,
-        stripReasoning: Bool
-    ) -> (body: [String: Any], injectedReasoning: Bool) {
+        temperature: Double?,
+        stripReasoning: Bool,
+        stripTemperature: Bool
+    ) -> (body: [String: Any], injectedReasoning: Bool, injectedTemperature: Bool) {
         let shouldStrip = stripReasoning || AIReasoning.isReasoningRejected(url: endpoint.url, model: endpoint.model)
+        let shouldStripTemperature = stripTemperature || AIReasoning.isTemperatureRejected(url: endpoint.url, model: endpoint.model)
+        let modelCategory = AIReasoning.capability(baseURL: endpoint.url.absoluteString, model: endpoint.model).category
         switch endpoint.style {
         case .anthropic:
             var outputConfig: [String: Any] = [:]
@@ -165,7 +175,16 @@ public enum AIService {
                 }
             }
             if !outputConfig.isEmpty { body["output_config"] = outputConfig }
-            return (body, injected)
+            var injectedTemperature = false
+            if let temperature,
+               !shouldStripTemperature,
+               body["thinking"] == nil,
+               modelCategory != .pureReasoning,
+               modelCategory != .fixedReasoning {
+                body["temperature"] = temperature
+                injectedTemperature = true
+            }
+            return (body, injected, injectedTemperature)
         case .openAICompatible:
             var body: [String: Any] = [
                 "model": endpoint.model,
@@ -183,19 +202,35 @@ public enum AIService {
                     model: endpoint.model
                 )
             }
-            return (body, injected)
+            var injectedTemperature = false
+            if let temperature,
+               !shouldStripTemperature,
+               modelCategory != .pureReasoning,
+               modelCategory != .fixedReasoning {
+                body["temperature"] = temperature
+                injectedTemperature = true
+            }
+            return (body, injected, injectedTemperature)
         }
     }
 
-    public static func request(_ question: AIQuestion, for endpoint: AIEndpoint) -> URLRequest {
-        requestWithReasoningStatus(question, for: endpoint, stripReasoning: false).request
+    public static func request(_ question: AIQuestion, for endpoint: AIEndpoint, temperature: Double? = nil) -> URLRequest {
+        requestWithReasoningStatus(
+            question,
+            for: endpoint,
+            temperature: temperature,
+            stripReasoning: false,
+            stripTemperature: false
+        ).request
     }
 
     private static func requestWithReasoningStatus(
         _ question: AIQuestion,
         for endpoint: AIEndpoint,
-        stripReasoning: Bool
-    ) -> (request: URLRequest, injectedReasoning: Bool) {
+        temperature: Double?,
+        stripReasoning: Bool,
+        stripTemperature: Bool
+    ) -> (request: URLRequest, injectedReasoning: Bool, injectedTemperature: Bool) {
         var request = URLRequest(url: endpoint.url)
         request.httpMethod = "POST"
         request.timeoutInterval = question.timeout
@@ -211,9 +246,15 @@ public enum AIService {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.setValue("Bearer \(endpoint.apiKey)", forHTTPHeaderField: "Authorization")
         }
-        let built = bodyWithReasoningStatus(question, for: endpoint, stripReasoning: stripReasoning)
+        let built = bodyWithReasoningStatus(
+            question,
+            for: endpoint,
+            temperature: temperature,
+            stripReasoning: stripReasoning,
+            stripTemperature: stripTemperature
+        )
         request.httpBody = try? JSONSerialization.data(withJSONObject: built.body)
-        return (request, built.injectedReasoning)
+        return (request, built.injectedReasoning, built.injectedTemperature)
     }
 
     /// The model's text from a service's answer, or the failure it reports.
@@ -300,16 +341,37 @@ public enum AIService {
     public static func ask(
         _ question: AIQuestion,
         of endpoint: AIEndpoint,
+        temperature: Double? = nil,
         send: (URLRequest) async throws -> (Data, URLResponse)
     ) async throws -> String {
-        let built = requestWithReasoningStatus(question, for: endpoint, stripReasoning: false)
+        let built = requestWithReasoningStatus(
+            question,
+            for: endpoint,
+            temperature: temperature,
+            stripReasoning: false,
+            stripTemperature: false
+        )
         let first = try await perform(built.request, send: send)
-        if built.injectedReasoning,
-           (first.status == 400 || first.status == 422),
-           AIReasoning.looksLikeReasoningRejection(String(decoding: first.data, as: UTF8.self)) {
-            AIReasoning.markReasoningRejected(url: endpoint.url, model: endpoint.model)
-            let stripped = requestWithReasoningStatus(question, for: endpoint, stripReasoning: true).request
-            return try await answer(to: stripped, of: endpoint, send: send)
+        if first.status == 400 || first.status == 422 {
+            let responseText = String(decoding: first.data, as: UTF8.self)
+            let rejectedReasoning = built.injectedReasoning && AIReasoning.looksLikeReasoningRejection(responseText)
+            let rejectedTemperature = built.injectedTemperature && AIReasoning.looksLikeTemperatureRejection(responseText)
+            if rejectedReasoning || rejectedTemperature {
+                if rejectedReasoning {
+                    AIReasoning.markReasoningRejected(url: endpoint.url, model: endpoint.model)
+                }
+                if rejectedTemperature {
+                    AIReasoning.markTemperatureRejected(url: endpoint.url, model: endpoint.model)
+                }
+                let stripped = requestWithReasoningStatus(
+                    question,
+                    for: endpoint,
+                    temperature: temperature,
+                    stripReasoning: rejectedReasoning,
+                    stripTemperature: rejectedTemperature
+                ).request
+                return try await answer(to: stripped, of: endpoint, send: send)
+            }
         }
         return try text(status: first.status, headers: first.headers, body: first.data, endpoint: endpoint)
     }

@@ -201,7 +201,7 @@ so a test never changes the Mac's real AI setup.
 | `macos/Sources/Moments/Sharing` | Two-person sharing over CloudKit: the sync engine per database and its direct read of the zone (Sync now, coming to the front), record coding, applying what arrives, previews sent to the partner, the Sharing settings page, notifications, the sharing lab's remote |
 | `macos/Sources/Moments/Stacks` | Bursts of near-identical photos shown as one stack |
 | `macos/Sources/Moments/Timeline` | The Chapters page and its cards, trip grouping and edits, chapter kinds and judging, long stays, events, route maps, building the page ahead of time |
-| `macos/Sources/Moments/Translation` | On-device language detection (`NaturalLanguageDetector`), Apple `Translation` offline engine and root session host (`AppleTranslationEngine`, `TranslationSessionHost`), rebuildable local cache (`TranslationCache`), L0/L1 coordinator (`TranslationCoordinator`), and Language-section toggle (`TranslationSettings`), shared with the iPhone app |
+| `macos/Sources/Moments/Translation` | On-device language detection (`NaturalLanguageDetector`), Apple `Translation` offline engine and root session host (`AppleTranslationEngine`, `TranslationSessionHost`), single-item user-triggered cloud AI refinement (`CloudAITranslationEngine`), rebuildable local cache (`TranslationCache`), L0/L1 coordinator (`TranslationCoordinator`), and Language-section toggle (`TranslationSettings`), shared with the iPhone app |
 <!-- end directories -->
 
 ## Directories of the iPhone app
@@ -252,7 +252,7 @@ screens from here together with the shared app files listed in
 | `macos/MomentsCore/Sources/MomentsCore/SharingLab` | The mailbox the sharing lab and the app talk through |
 | `macos/MomentsCore/Sources/MomentsCore/Stacks` | Which photos form a burst |
 | `macos/MomentsCore/Sources/MomentsCore/Sync` | The sync model: record schema, records, merge rules, the coordinator, the pending queue, engine state, what is shared, joining the partner's photos, what each person's own zone holds and how it is spelled in CloudKit, the order of leaving or ending a share, an in-memory server for tests |
-| `macos/MomentsCore/Sources/MomentsCore/Translation` | Translation pure logic: target-language resolution, language-detection guards, mixed-language splitting, glossary and emoji protection, cache keys, and the translation engine protocol |
+| `macos/MomentsCore/Sources/MomentsCore/Translation` | Translation pure logic: target-language resolution, language-detection guards, mixed-language splitting, glossary and emoji protection, cache keys, translation engine protocol, strict cloud AI prompt (`AITranslationPrompt`), and output integrity guard (`AITranslationGuard`) |
 <!-- end directories -->
 
 ## Top-level folders
