@@ -330,4 +330,30 @@ final class WritingPageStateTests: XCTestCase {
             velocityX: -400, velocityY: 0, isRightToLeft: false, hasMultiplePages: false
         ))
     }
+
+    // MARK: Autosave debounce & commit-on-leave rules
+
+    func testAutosaveDraftPauseIsWithinOneToTwoSeconds() {
+        XCTAssertGreaterThanOrEqual(WritingAutosavePolicy.draftPauseSeconds, 1.0)
+        XCTAssertLessThanOrEqual(WritingAutosavePolicy.draftPauseSeconds, 2.0)
+        XCTAssertEqual(WritingAutosavePolicy.draftPauseMilliseconds, 1_200)
+    }
+
+    func testCommitActionSkipsUnchangedDetectsClearedAndSendsOnlyChangedWords() {
+        XCTAssertEqual(WritingCommitAction.resolve(from: "", to: ""), .unchanged)
+        XCTAssertEqual(WritingCommitAction.resolve(from: "Harbor walk", to: "  Harbor walk \n "), .unchanged)
+        XCTAssertEqual(WritingCommitAction.resolve(from: "Harbor walk", to: "   \n"), .cleared)
+        XCTAssertEqual(
+            WritingCommitAction.resolve(from: "", to: "  Evening tea by the pier. "),
+            .sendToAI(addedWords: "Evening tea by the pier.")
+        )
+        XCTAssertEqual(
+            WritingCommitAction.resolve(from: "Evening tea", to: "Evening tea\nWarm breeze."),
+            .sendToAI(addedWords: "Warm breeze.")
+        )
+        XCTAssertEqual(
+            WritingCommitAction.resolve(from: "Old harbor", to: "New lakeside"),
+            .sendToAI(addedWords: "New lakeside")
+        )
+    }
 }

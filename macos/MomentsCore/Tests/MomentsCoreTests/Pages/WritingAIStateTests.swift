@@ -172,4 +172,63 @@ final class WritingAIStateTests: XCTestCase {
         XCTAssertEqual(WritingAIMotion.placeNameTransition(isUndo: true, reduceMotion: false), .immediate)
         XCTAssertEqual(WritingAIMotion.placeNameTransition(isUndo: true, reduceMotion: true), .immediate)
     }
+
+    // MARK: Compact AI status mark & iPhone failure reason mapping
+
+    func testStatusMarkTransitionsSendingOrganizedFailedAndHiddenWhenAIDisabled() {
+        let offline = AIFailure(.offline)
+        let badKey = AIFailure(.badKey, status: 401)
+
+        XCTAssertEqual(
+            WritingAIStateLayout.statusMark(aiEnabled: false, isOrganizing: true, organizedCount: 1, failure: badKey),
+            .hidden
+        )
+        XCTAssertEqual(
+            WritingAIStateLayout.statusMark(aiEnabled: true, isOrganizing: false, organizedCount: 0, failure: nil),
+            .hidden
+        )
+        // In-flight sending supersedes prior failure or organized checkmark.
+        XCTAssertEqual(
+            WritingAIStateLayout.statusMark(aiEnabled: true, isOrganizing: true, organizedCount: 2, failure: offline),
+            .sending
+        )
+        XCTAssertEqual(
+            WritingAIStateLayout.statusMark(aiEnabled: true, isOrganizing: false, organizedCount: 2, failure: offline),
+            .failed(WritingAIStateLayout.failureReason(for: offline))
+        )
+        XCTAssertEqual(
+            WritingAIStateLayout.statusMark(aiEnabled: true, isOrganizing: false, organizedCount: 2, failure: nil),
+            .organized(count: 2)
+        )
+    }
+
+    func testPhoneFailureReasonMappingCoversOfflineQuotaBadKeyAndNeverMentionsMac() {
+        let offline = WritingAIStateLayout.failureReason(for: AIFailure(.offline))
+        XCTAssertEqual(offline.kind, .offline)
+        XCTAssertTrue(offline.waitsForNetwork)
+        XCTAssertTrue(offline.fixesItself)
+        XCTAssertEqual(offline.reasonKey, "No connection · will retry")
+
+        let quota = WritingAIStateLayout.failureReason(for: AIFailure(.quotaUsedUp, status: 429))
+        XCTAssertFalse(quota.waitsForNetwork)
+        XCTAssertFalse(quota.fixesItself)
+        XCTAssertEqual(quota.reasonKey, "quota used up")
+
+        let balance = WritingAIStateLayout.failureReason(for: AIFailure(.noBalance, status: 402))
+        XCTAssertFalse(balance.fixesItself)
+        XCTAssertEqual(balance.reasonKey, "out of credit")
+
+        let badKey = WritingAIStateLayout.failureReason(for: AIFailure(.badKey, status: 401))
+        XCTAssertFalse(badKey.fixesItself)
+        XCTAssertEqual(badKey.reasonKey, "wrong API key")
+
+        for kind in AIFailure.Kind.allCases {
+            let reason = WritingAIStateLayout.failureReason(for: AIFailure(kind))
+            XCTAssertFalse(reason.reasonKey.isEmpty, "every failure kind must map to a reason key: \(kind)")
+            XCTAssertFalse(
+                reason.reasonKey.localizedCaseInsensitiveContains("mac"),
+                "iPhone failure reason must not mention Mac for \(kind): \(reason.reasonKey)"
+            )
+        }
+    }
 }

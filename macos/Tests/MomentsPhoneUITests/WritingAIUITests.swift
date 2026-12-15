@@ -23,13 +23,14 @@ final class WritingAIUITests: PhoneUITestCase {
 
         own.tap()
         let editor = expect("writing.editor", "tapping own memory should open the typing editor")
+        XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "writing.done").firstMatch.exists, "Done button must not exist")
         editor.tap()
         editor.typeText(" Updated line.")
-        expect("writing.done", "typing mode should show Done").tap()
+        app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.28)).tap()
 
-        _ = expect("writing.panel.reading", "tapping Done should return to reading mode")
+        _ = expect("writing.panel.reading", "tapping blank space should auto-save and return to reading mode")
         let updatedOwn = expect("writing.memory.opened", "own memory should still be visible after editing")
-        XCTAssertTrue(updatedOwn.label.contains("Updated line."), "own words must remain intact after Done, got: \(updatedOwn.label)")
+        XCTAssertTrue(updatedOwn.label.contains("Updated line."), "own words must remain intact after leaving, got: \(updatedOwn.label)")
     }
 
     func testUnwrittenPhotoInThirdChapterSettlesWithPlaceHeaderAndOwnWords() {
@@ -37,12 +38,13 @@ final class WritingAIUITests: PhoneUITestCase {
 
         let editor = expect("writing.editor", "opening an unwritten photo should enter typing mode")
         _ = expect("writing.place", "place header should show in typing mode")
+        XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "writing.done").firstMatch.exists, "Done button must not exist")
         editor.tap()
         editor.typeText("Synthetic sunset by the bridge.")
-        expect("writing.done", "typing mode should show Done").tap()
+        app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.28)).tap()
 
-        _ = expect("writing.panel.reading", "finishing should settle into reading mode")
-        let own = expect("writing.memory.own", "finished own memory should appear in reading mode")
+        _ = expect("writing.panel.reading", "leaving input should settle into reading mode")
+        let own = expect("writing.memory.own", "saved own memory should appear in reading mode")
         XCTAssertTrue(own.label.contains("Synthetic sunset by the bridge."), "saved words should display verbatim, got: \(own.label)")
     }
 

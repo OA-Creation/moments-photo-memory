@@ -535,3 +535,42 @@ public enum WritingComposerMetrics {
         return result
     }
 }
+
+/// Pure rules for Apple Notes–style debounced draft saving and leave-triggered
+/// AI organizing on the iPhone photo writing page (no explicit "Done" button).
+public enum WritingAutosavePolicy {
+    /// Pause while typing (1.2 s, within 1–2 s) before auto-saving the local
+    /// draft without calling AI yet.
+    public static let draftPauseMilliseconds: Int = 1_200
+    public static let draftPauseSeconds: Double = Double(draftPauseMilliseconds) / 1_000.0
+}
+
+/// What leaving the editor should ask AI to do, comparing the sitting's
+/// starting text against the final text after trimming surrounding whitespace.
+public enum WritingCommitAction: Equatable, Sendable {
+    /// Trimmed text did not change: never fire a duplicate AI request.
+    case unchanged
+    /// Text was cleared to blank: drop stale pending AI notes and do not call AI.
+    case cleared
+    /// Text changed and is non-empty: send the newly added (or rewritten) words to AI.
+    case sendToAI(addedWords: String)
+
+    public static func resolve(from before: String, to after: String) -> WritingCommitAction {
+        let beforeTrimmed: String = before.trimmingCharacters(in: .whitespacesAndNewlines)
+        let afterTrimmed: String = after.trimmingCharacters(in: .whitespacesAndNewlines)
+        if beforeTrimmed == afterTrimmed {
+            return .unchanged
+        }
+        if afterTrimmed.isEmpty {
+            return .cleared
+        }
+        if !beforeTrimmed.isEmpty, afterTrimmed.hasPrefix(beforeTrimmed) {
+            let suffix: String = String(afterTrimmed.dropFirst(beforeTrimmed.count))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !suffix.isEmpty {
+                return .sendToAI(addedWords: suffix)
+            }
+        }
+        return .sendToAI(addedWords: afterTrimmed)
+    }
+}

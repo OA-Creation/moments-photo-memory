@@ -364,7 +364,7 @@ struct WritingPage: View {
             configureIfNeeded(photo: shelf.photo(id: canonical))
             syncZoomSessionState()
         }
-        .onChange(of: isEditorFocused) { (_: Bool, focused: Bool) in
+        .onChange(of: isEditorFocused) { (wasFocused: Bool, focused: Bool) in
             if focused {
                 if isChromeHidden {
                     isChromeHidden = false
@@ -373,6 +373,8 @@ struct WritingPage: View {
                     isPhotoZoomed = false
                     zoomResetToken += 1
                 }
+            } else if wasFocused && !isShowingExpandedEditor {
+                commitWritingIfNeeded(settleToReading: true)
             }
             syncZoomSessionState()
         }
@@ -388,7 +390,10 @@ struct WritingPage: View {
         .onChange(of: presentingVersions != nil) {
             syncZoomSessionState()
         }
-        .onChange(of: isShowingExpandedEditor) {
+        .onChange(of: isShowingExpandedEditor) { (wasShowing: Bool, isShowing: Bool) in
+            if wasShowing && !isShowing {
+                commitWritingIfNeeded(settleToReading: true)
+            }
             syncZoomSessionState()
         }
         .onDisappear {
@@ -397,9 +402,17 @@ struct WritingPage: View {
             actions.leaveWriting(for: ownWritingTargetID)
         }
         .onChange(of: scenePhase) { (_: ScenePhase, phase: ScenePhase) in
-            if phase != .active {
+            switch phase {
+            case .inactive:
                 videoController.pause()
                 actions.saveDraft(for: ownWritingTargetID)
+            case .background:
+                videoController.pause()
+                commitForBackground()
+            case .active:
+                break
+            @unknown default:
+                break
             }
         }
         .onChange(of: actions.draftSavedCount[writingTargetID] ?? 0) { (old: Int, new: Int) in
@@ -420,14 +433,8 @@ struct WritingPage: View {
             EarlierVersionsSheet(history: history)
         }
         .sheet(isPresented: $isShowingExpandedEditor) {
-            WritingExpandedComposerSheet(
-                text: draftBinding,
-                onDone: {
-                    isShowingExpandedEditor = false
-                    finishWriting()
-                }
-            )
-            .presentationDetents([.large])
+            WritingExpandedComposerSheet(text: draftBinding)
+                .presentationDetents([.large])
         }
     }
 
@@ -746,26 +753,18 @@ struct WritingPage: View {
 
     @ViewBuilder
     private func trailingControl(isFavorite: Bool) -> some View {
-        switch mode {
-        case .typing:
-            PhoneGlassButton("Done", glass: .prominent) {
-                finishWriting()
-            }
-            .accessibilityIdentifier("writing.done")
-        case .reading:
-            let favoriteKey: LocalizedStringKey = isFavorite ? "Unfavorite" : "Favorite"
-            PhoneGlassButton(
-                favoriteKey,
-                symbol: isFavorite ? "heart.fill" : "heart",
-                glass: .regular,
-                iconOnly: true
-            ) {
-                toggleFavorite()
-            }
-            .scaleEffect(favoritePulse && !reduceMotion ? 1.15 : 1)
-            .accessibilityIdentifier("writing.favorite")
-            .accessibilityAddTraits(isFavorite ? .isSelected : [])
+        let favoriteKey: LocalizedStringKey = isFavorite ? "Unfavorite" : "Favorite"
+        PhoneGlassButton(
+            favoriteKey,
+            symbol: isFavorite ? "heart.fill" : "heart",
+            glass: .regular,
+            iconOnly: true
+        ) {
+            toggleFavorite()
         }
+        .scaleEffect(favoritePulse && !reduceMotion ? 1.15 : 1)
+        .accessibilityIdentifier("writing.favorite")
+        .accessibilityAddTraits(isFavorite ? .isSelected : [])
     }
 
     // MARK: Floating Bottom Overlay (Claude 1→6 Line Capsule & Reading Card)
@@ -810,14 +809,19 @@ struct WritingPage: View {
             correctedFromOverride: supplementary.correctedFrom,
             description: supplementary.placeDescription
         )
-        let aiBadge: WritingAIStatusBadge = WritingAIStateLayout.statusBadge(
-            aiEnabled: aiEnabled,
-            isOrganizing: actions.isOrganizingMemory(for: writingTargetID) || actions.isOrganizingMemory(for: currentID),
-            placeState: placeState
+        let isOrganizing: Bool = actions.isOrganizingMemory(for: writingTargetID) || actions.isOrganizingMemory(for: currentID)
+        let aiFailure: AIFailure? = actions.aiFailure(for: writingTargetID) ?? actions.aiFailure(for: currentID)
+        let aiOrganizedCount: Int = max(
+            actions.aiOrganizedCount(for: writingTargetID),
+            actions.aiOrganizedCount(for: currentID)
         )
-        let aiReminder: WritingAIReminderPresentation? = WritingAIStateLayout.reminder(
+        let aiLastOrganizedAt: Date? = actions.aiLastOrganizedAt(for: writingTargetID)
+            ?? actions.aiLastOrganizedAt(for: currentID)
+        let aiStatusMark: WritingAIStatusMarkState = WritingAIStateLayout.statusMark(
             aiEnabled: aiEnabled,
-            failure: actions.organizeReminder(for: writingTargetID) ?? actions.organizeReminder(for: currentID)
+            isOrganizing: isOrganizing,
+            organizedCount: aiOrganizedCount,
+            failure: aiFailure
         )
         let dateText: String = photo.date?.formatted(.dateTime.month(.abbreviated).day().hour().minute()) ?? ""
         let arrival: CommentsNotificationArrival? = mode == .reading
@@ -835,6 +839,8 @@ struct WritingPage: View {
                 claudeFloatingComposerCapsule(
                     placeState: placeState,
                     dateText: dateText,
+                    aiStatusMark: aiStatusMark,
+                    aiLastOrganizedAt: aiLastOrganizedAt,
                     availableOverlayHeight: availableOverlayHeight
                 )
             case .reading:
@@ -843,8 +849,8 @@ struct WritingPage: View {
                     dateText: dateText,
                     memories: memories,
                     arrival: arrival,
-                    aiBadge: aiBadge,
-                    aiReminder: aiReminder,
+                    aiStatusMark: aiStatusMark,
+                    aiLastOrganizedAt: aiLastOrganizedAt,
                     versionsByMemoryID: supplementary.versionsByMemoryID,
                     screenHeight: screenHeight
                 )
@@ -853,7 +859,7 @@ struct WritingPage: View {
         .task(id: CommentsArrivalResolver.taskKey(photoID: currentID, arrival: arrival)) {
             await focusNotificationArrivalIfNeeded(arrival)
         }
-        .animation(skipNextPlaceAnimation ? nil : (reduceMotion ? Motion.fadeIn : Motion.move), value: aiBadge)
+        .animation(skipNextPlaceAnimation ? nil : Motion.fadeIn, value: aiStatusMark)
         .animation(skipNextPlaceAnimation ? nil : Motion.fadeIn, value: placeState.displayedPlace)
     }
 
@@ -878,6 +884,8 @@ struct WritingPage: View {
     private func claudeFloatingComposerCapsule(
         placeState: WritingPlaceBannerState,
         dateText: String,
+        aiStatusMark: WritingAIStatusMarkState,
+        aiLastOrganizedAt: Date?,
         availableOverlayHeight: CGFloat
     ) -> some View {
         let capsuleShape = RoundedRectangle(cornerRadius: PhoneRadius.group, style: .continuous)
@@ -916,11 +924,16 @@ struct WritingPage: View {
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("writing.draftSaved")
                     .transition(.opacity)
+                } else {
+                    WritingAIStatusMark(
+                        state: aiStatusMark,
+                        lastOrganizedAt: aiLastOrganizedAt
+                    )
                 }
 
                 Button {
-                    isEditorFocused = false
                     isShowingExpandedEditor = true
+                    isEditorFocused = false
                 } label: {
                     Image(systemName: "arrow.up.left.and.arrow.down.right")
                         .font(.caption.weight(.semibold))
@@ -958,6 +971,14 @@ struct WritingPage: View {
                     )
                     .allowsHitTesting(false)
                 )
+
+            if case .failed(let reason) = aiStatusMark {
+                WritingAIFailureRow(
+                    reason: reason,
+                    onRetry: retryAI,
+                    onOpenSettings: { router.showSettings() }
+                )
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -1016,8 +1037,8 @@ struct WritingPage: View {
         dateText: String,
         memories: [WritingMemoryItem],
         arrival: CommentsNotificationArrival?,
-        aiBadge: WritingAIStatusBadge,
-        aiReminder: WritingAIReminderPresentation?,
+        aiStatusMark: WritingAIStatusMarkState,
+        aiLastOrganizedAt: Date?,
         versionsByMemoryID: [String: WritingMemoryVersionHistory],
         screenHeight: CGFloat
     ) -> some View {
@@ -1050,8 +1071,8 @@ struct WritingPage: View {
             readingStack(
                 memories: memories,
                 arrival: arrival,
-                aiBadge: aiBadge,
-                aiReminder: aiReminder,
+                aiStatusMark: aiStatusMark,
+                aiLastOrganizedAt: aiLastOrganizedAt,
                 versionsByMemoryID: versionsByMemoryID
             )
         }
@@ -1076,8 +1097,8 @@ struct WritingPage: View {
     private func readingStack(
         memories: [WritingMemoryItem],
         arrival: CommentsNotificationArrival?,
-        aiBadge: WritingAIStatusBadge,
-        aiReminder: WritingAIReminderPresentation?,
+        aiStatusMark: WritingAIStatusMarkState,
+        aiLastOrganizedAt: Date?,
         versionsByMemoryID: [String: WritingMemoryVersionHistory]
     ) -> some View {
         let hasOwn: Bool = memories.contains(where: \.isOwn)
@@ -1094,7 +1115,9 @@ struct WritingPage: View {
                         memoryRow(
                             item,
                             arrival: arrival?.memoryID == item.memoryID ? arrival : nil,
-                            history: versionsByMemoryID[item.memoryID]
+                            history: versionsByMemoryID[item.memoryID],
+                            aiStatusMark: item.isOwn ? aiStatusMark : .hidden,
+                            aiLastOrganizedAt: item.isOwn ? aiLastOrganizedAt : nil
                         )
                     }
                 }
@@ -1120,15 +1143,13 @@ struct WritingPage: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("writing.prompt")
-            }
 
-            if case .organizing = aiBadge {
-                WritingAIOrganizingBadge(badgeNamespace: aiBadgeNamespace)
-            }
-
-            if let aiReminder {
-                WritingAIReminderLine(reminder: aiReminder) {
-                    router.showSettings()
+                if case .failed(let reason) = aiStatusMark {
+                    WritingAIFailureRow(
+                        reason: reason,
+                        onRetry: retryAI,
+                        onOpenSettings: { router.showSettings() }
+                    )
                 }
             }
         }
@@ -1139,18 +1160,36 @@ struct WritingPage: View {
     private func memoryRow(
         _ item: WritingMemoryItem,
         arrival: CommentsNotificationArrival?,
-        history: WritingMemoryVersionHistory?
+        history: WritingMemoryVersionHistory?,
+        aiStatusMark: WritingAIStatusMarkState,
+        aiLastOrganizedAt: Date?
     ) -> some View {
         let identifier: String = item.isOpened
             ? "writing.memory.opened"
             : (item.isOwn ? "writing.memory.own" : "writing.memory.partner")
         let authorRow = ViewThatFits(in: .horizontal) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
+            HStack(alignment: .center, spacing: 6) {
                 authorNameAndDot(item: item, arrival: arrival)
                 earlierVersionsButton(item: item, history: history)
+                Spacer(minLength: 4)
+                if item.isOwn {
+                    WritingAIStatusMark(
+                        state: aiStatusMark,
+                        lastOrganizedAt: aiLastOrganizedAt
+                    )
+                }
             }
             VStack(alignment: .leading, spacing: 2) {
-                authorNameAndDot(item: item, arrival: arrival)
+                HStack(alignment: .center, spacing: 6) {
+                    authorNameAndDot(item: item, arrival: arrival)
+                    Spacer(minLength: 4)
+                    if item.isOwn {
+                        WritingAIStatusMark(
+                            state: aiStatusMark,
+                            lastOrganizedAt: aiLastOrganizedAt
+                        )
+                    }
+                }
                 earlierVersionsButton(item: item, history: history)
             }
         }
@@ -1175,6 +1214,15 @@ struct WritingPage: View {
                         startEditing()
                     }
                     .accessibilityIdentifier(identifier)
+
+                    if case .failed(let reason) = aiStatusMark {
+                        WritingAIFailureRow(
+                            reason: reason,
+                            onRetry: retryAI,
+                            onOpenSettings: { router.showSettings() }
+                        )
+                        .padding(.top, 2)
+                    }
                 } else {
                     Text(item.text)
                         .font(PaperType.memory)
@@ -1436,19 +1484,59 @@ struct WritingPage: View {
         }
     }
 
-    private func finishWriting() {
+    private func commitWritingIfNeeded(settleToReading: Bool) {
         let writingTargetID: String = ownWritingTargetID
-        let saved: Bool = actions.finishWriting(for: writingTargetID)
+        let hadEdits: Bool = actions.hasUncommittedEdits(for: writingTargetID)
+        let saved: Bool = actions.leaveWriting(for: writingTargetID)
         guard saved else { return }
-        isEditorFocused = false
-        withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) {
-            mode = .reading
+        draftHasUnsavedEdits = false
+
+        let finishedNow: Int = actions.memoryFinishedCount[writingTargetID] ?? 0
+        let didCommitChangedText: Bool = finishedNow > lastFinishedCount
+        if didCommitChangedText {
+            lastFinishedCount = finishedNow
         }
+
+        guard settleToReading else { return }
+        let currentPhoto: TimelineItemSnapshot? = shelf.photo(id: activePhotoID)
+        let hasOwnNow: Bool = !actions.memoryText(for: writingTargetID)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .isEmpty
+        let hasPartnerNow: Bool = currentPhoto?.memories.contains {
+            !$0.isOwn && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        } ?? false
+        if hasOwnNow || hasPartnerNow || (mode == .typing && hadEdits && !hasOwnNow) {
+            if mode != .reading {
+                withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) {
+                    mode = .reading
+                }
+            }
+            if didCommitChangedText && hasOwnNow {
+                sentPlaneTrigger += 1
+            }
+        }
+    }
+
+    private func commitForBackground() {
+        let writingTargetID: String = ownWritingTargetID
+        let saved: Bool = actions.commitForBackground(for: writingTargetID)
+        guard saved else { return }
+        draftHasUnsavedEdits = false
         let finishedNow: Int = actions.memoryFinishedCount[writingTargetID] ?? 0
         if finishedNow > lastFinishedCount {
             lastFinishedCount = finishedNow
-            sentPlaneTrigger += 1
         }
+        let hasOwnNow: Bool = !actions.memoryText(for: writingTargetID)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .isEmpty
+        if mode == .typing && hasOwnNow {
+            isEditorFocused = false
+            mode = .reading
+        }
+    }
+
+    private func retryAI() {
+        _ = actions.retryOrganizing(for: ownWritingTargetID)
     }
 
     private func toggleFavorite() {
@@ -1481,6 +1569,10 @@ struct WritingPage: View {
     private func handleBackdropSingleTap() {
         if isEditorFocused {
             isEditorFocused = false
+            return
+        }
+        if mode == .typing && actions.hasUncommittedEdits(for: ownWritingTargetID) {
+            commitWritingIfNeeded(settleToReading: true)
             return
         }
         let willHide: Bool = !isChromeHidden
@@ -1646,10 +1738,10 @@ private struct WritingLeadingEdgePopLane: UIViewRepresentable {
 
 /// Optional full-screen warm-paper sheet launched from the Claude-style floating
 /// capsule's expand button (`writing.composer.expand`) for long multi-paragraph
-/// reflections, bound directly to the same live draft.
+/// reflections, bound directly to the same live draft. Closing the sheet
+/// automatically saves and triggers AI organizing without a Done button.
 private struct WritingExpandedComposerSheet: View {
     @Binding var text: String
-    let onDone: () -> Void
 
     @Environment(\.dismiss) private var dismiss
     @FocusState private var isFocused: Bool
@@ -1683,10 +1775,7 @@ private struct WritingExpandedComposerSheet: View {
             }
             .accessibilityIdentifier("writing.expanded.close")
         } trailing: {
-            PhoneGlassButton("Done", glass: .prominent) {
-                onDone()
-            }
-            .accessibilityIdentifier("writing.expanded.done")
+            EmptyView()
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("writing.expanded.sheet")

@@ -55,6 +55,42 @@ public enum WritingAIStatusBadge: Equatable, Sendable {
     case settled(noteID: String, correctedFrom: String?)
 }
 
+/// Concise iPhone failure reason for the unobtrusive AI status mark beside the
+/// memory area (never mentions Mac, highlights offline auto-retry, quota, and
+/// invalid key clearly).
+public struct WritingAIFailureReason: Equatable, Sendable {
+    public let kind: AIFailure.Kind
+    /// True when the request is queued offline and retries automatically when
+    /// connectivity returns.
+    public let waitsForNetwork: Bool
+    /// True when the failure resolves on its own without changing Settings.
+    public let fixesItself: Bool
+    /// Exact English localization key in `Localizable.xcstrings`.
+    public let reasonKey: String
+
+    public init(
+        kind: AIFailure.Kind,
+        waitsForNetwork: Bool,
+        fixesItself: Bool,
+        reasonKey: String
+    ) {
+        self.kind = kind
+        self.waitsForNetwork = waitsForNetwork
+        self.fixesItself = fixesItself
+        self.reasonKey = reasonKey
+    }
+}
+
+/// Compact, unobtrusive status mark placed beside the iPhone photo memory area:
+/// sending spinner, fading organized checkmark, or exclamation mark + clear
+/// failure reason + "Retry".
+public enum WritingAIStatusMarkState: Equatable, Sendable {
+    case hidden
+    case sending
+    case organized(count: Int)
+    case failed(WritingAIFailureReason)
+}
+
 /// How an unorganized-memory failure renders under a photo on iPhone, using
 /// the same wording and waiting-vs-problem split as the Mac (`AINotOrganizedLine`).
 public struct WritingAIReminderPresentation: Equatable, Sendable {
@@ -191,6 +227,50 @@ public enum WritingAIStateLayout {
             fixesItself: failure.fixesItself,
             shortReasonKey: shortReasonKey(for: failure.kind)
         )
+    }
+
+    /// Maps an `AIFailure` to the concise iPhone failure reason shown beside
+    /// the photo memory area (with explicit offline auto-retry, quota, and bad
+    /// key phrasing, never mentioning Mac).
+    public static func failureReason(for failure: AIFailure) -> WritingAIFailureReason {
+        WritingAIFailureReason(
+            kind: failure.kind,
+            waitsForNetwork: failure.kind == .offline,
+            fixesItself: failure.fixesItself,
+            reasonKey: phoneFailureReasonKey(for: failure.kind)
+        )
+    }
+
+    /// Resolves the compact AI status mark beside the iPhone memory area:
+    /// - Hidden whenever AI is turned off in Settings.
+    /// - `.sending` while an AI pass is in flight (overrides prior failure or checkmark).
+    /// - `.failed` when the most recent pass failed or queued offline.
+    /// - `.organized(count:)` when at least one pass completed cleanly.
+    public static func statusMark(
+        aiEnabled: Bool,
+        isOrganizing: Bool,
+        organizedCount: Int,
+        failure: AIFailure?
+    ) -> WritingAIStatusMarkState {
+        guard aiEnabled else { return .hidden }
+        if isOrganizing { return .sending }
+        if let failure { return .failed(failureReason(for: failure)) }
+        if organizedCount > 0 { return .organized(count: organizedCount) }
+        return .hidden
+    }
+
+    /// Exact English catalog key for iPhone's concise failure reason per
+    /// `AIFailure.Kind` (never references Mac).
+    public static func phoneFailureReasonKey(for kind: AIFailure.Kind) -> String {
+        switch kind {
+        case .offline: return "No connection · will retry"
+        case .unavailable: return "the model couldn't answer"
+        case .notSetUp, .badKey, .noBalance, .quotaUsedUp, .regionNotServed, .forbidden,
+             .modelNotFound, .addressNotFound, .badRequest, .badAnswer, .refused,
+             .insecureAddress, .cannotConnect, .timedOut, .rateLimited, .serverError,
+             .overloaded, .other:
+            return shortReasonKey(for: kind)
+        }
     }
 
     /// Exact English catalog key for each `AIFailure.Kind`, matching the Mac's

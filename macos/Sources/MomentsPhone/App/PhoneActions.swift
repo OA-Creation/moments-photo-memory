@@ -3,6 +3,7 @@ import MomentsCore
 import Observation
 @preconcurrency import Photos
 import SwiftData
+import UIKit
 
 /// One reply under a memory, as plain values for iPhone pages (which never
 /// read SwiftData models directly).
@@ -190,9 +191,9 @@ struct PhoneRecentMediaIndex: Equatable, Sendable {
 @MainActor
 @Observable
 final class PhoneActions {
-    /// Debounce pause before a typed memory draft saves to SwiftData,
-    /// matching the Mac's `MemoryEditor`.
-    static let defaultAutosaveDelay: Duration = .milliseconds(550)
+    /// Debounce pause before a typed memory draft saves to SwiftData (1.2 s,
+    /// Apple Notes feel — drafts save locally without firing AI until leaving).
+    static let defaultAutosaveDelay: Duration = .milliseconds(WritingAutosavePolicy.draftPauseMilliseconds)
     /// `UserDefaults` key storing unsent comment/reply drafts across app
     /// background termination.
     static let commentDraftsDefaultsKey = "moments.phone.commentDrafts.v1"
@@ -412,6 +413,11 @@ final class PhoneActions {
         writingSessions[photoID] != nil
     }
 
+    /// True while a sitting has edits not yet committed for `photoID`.
+    func hasUncommittedEdits(for photoID: String) -> Bool {
+        writingSessions[photoID]?.wasEdited == true
+    }
+
     /// Whether AI is currently reading newly written words for `photoID`.
     func isOrganizingMemory(for photoID: String) -> Bool {
         guard let item = liveItem(id: photoID) else { return false }
@@ -423,6 +429,33 @@ final class PhoneActions {
     func organizeReminder(for photoID: String) -> AIFailure? {
         guard let item = liveItem(id: photoID) else { return nil }
         return notes.reminder(for: item)
+    }
+
+    /// Most recent organize failure on `photoID` (including offline queued
+    /// notes) for the compact iPhone status mark + "Retry" action.
+    func aiFailure(for photoID: String) -> AIFailure? {
+        guard let item = liveItem(id: photoID) else { return nil }
+        return notes.lastFailure(for: item)
+    }
+
+    /// Count of completed AI organize passes on `photoID` during this session.
+    func aiOrganizedCount(for photoID: String) -> Int {
+        guard let item = liveItem(id: photoID) else { return 0 }
+        return notes.organizedCount(for: item)
+    }
+
+    /// Timestamp of the latest completed AI organize pass on `photoID`.
+    func aiLastOrganizedAt(for photoID: String) -> Date? {
+        guard let item = liveItem(id: photoID) else { return nil }
+        return notes.lastOrganizedAt(for: item)
+    }
+
+    /// Retries a failed or offline-queued AI organize pass for `photoID`
+    /// immediately in the background without blocking the UI.
+    @discardableResult
+    func retryOrganizing(for photoID: String) -> Bool {
+        guard let item = liveItem(id: photoID) else { return false }
+        return notes.retry(for: item, context: context)
     }
 
     /// The AI place fix still showing on `photoID`, if any.
@@ -607,10 +640,12 @@ final class PhoneActions {
         return saved
     }
 
-    /// Called when the writing view disappears (switching tabs, pushing or
-    /// popping back): drops an unedited sitting cleanly so no empty draft
-    /// hides memories synced later, or saves any edited draft locally while
-    /// keeping the sitting alive so returning resumes cleanly.
+    /// Called whenever the person leaves the photo editor (tapping blank space,
+    /// pulling down or navigating back, switching to another photo, closing the
+    /// expanded editor, or backgrounding the app): drops an unedited sitting
+    /// cleanly so no empty draft hides memories synced later, preserves words
+    /// in RAM if the photo was remotely soft-deleted, or commits the memory
+    /// locally and triggers AI organizing in the background when text changed.
     @discardableResult
     func leaveWriting(for photoID: String) -> Bool {
         if let session = writingSessions[photoID], !session.wasEdited {
@@ -629,12 +664,42 @@ final class PhoneActions {
             }
             return false
         }
-        return saveDraft(for: photoID)
+        return finishWriting(for: photoID)
     }
 
-    /// Finishes writing on `photoID` ("Done"): cancels any pending pause
-    /// timer, saves the memory locally (succeeds offline too), ends the
-    /// sitting, and hands newly added words to the shared `PhotoNoteService`.
+    /// Commits any edited memory when the app enters the background: saves
+    /// locally, fires AI organizing in the background when text changed, and
+    /// requests a short UIKit background execution window so iOS gives the
+    /// network call time to finish cleanly.
+    @discardableResult
+    func commitForBackground(for photoID: String) -> Bool {
+        let saved: Bool = leaveWriting(for: photoID)
+        guard isOrganizingMemory(for: photoID) else { return saved }
+        var taskID: UIBackgroundTaskIdentifier = .invalid
+        taskID = UIApplication.shared.beginBackgroundTask(withName: "MomentsAIOrganize") {
+            if taskID != .invalid {
+                UIApplication.shared.endBackgroundTask(taskID)
+                taskID = .invalid
+            }
+        }
+        guard taskID != .invalid else { return saved }
+        Task { @MainActor [weak self] in
+            let deadline: ContinuousClock.Instant = ContinuousClock.now + .seconds(20)
+            while ContinuousClock.now < deadline, self?.isOrganizingMemory(for: photoID) == true {
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            if taskID != .invalid {
+                UIApplication.shared.endBackgroundTask(taskID)
+                taskID = .invalid
+            }
+        }
+        return saved
+    }
+
+    /// Commits writing on `photoID`: cancels any pending pause timer, saves the
+    /// memory locally (succeeds offline too), ends the sitting, and hands newly
+    /// added words to the shared `PhotoNoteService` in the background only when
+    /// the trimmed text actually changed.
     @discardableResult
     func finishWriting(for photoID: String) -> Bool {
         writingSessions[photoID]?.saveTask?.cancel()
@@ -648,12 +713,18 @@ final class PhoneActions {
         }
         let before: String = session.textAtStart
         writingSessions.removeValue(forKey: photoID)
-        let beforeTrimmed: String = before.trimmingCharacters(in: .whitespacesAndNewlines)
-        let afterTrimmed: String = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if beforeTrimmed != afterTrimmed {
+        switch WritingCommitAction.resolve(from: before, to: text) {
+        case .unchanged:
+            break
+        case .cleared:
             memoryFinishedCount[photoID, default: 0] += 1
             if let item = liveItem(id: photoID) {
-                notes.organize(PhotoNoteService.addedWords(from: before, to: text), for: item, context: context)
+                notes.organize("", for: item, context: context)
+            }
+        case .sendToAI(let addedWords):
+            memoryFinishedCount[photoID, default: 0] += 1
+            if let item = liveItem(id: photoID) {
+                notes.organize(addedWords, for: item, context: context)
             }
         }
         return true

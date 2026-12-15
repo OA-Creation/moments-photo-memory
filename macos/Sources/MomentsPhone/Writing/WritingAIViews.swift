@@ -425,3 +425,154 @@ struct WritingAIReminderLine: View {
         }
     }
 }
+
+/// Unobtrusive compact status mark placed beside the iPhone photo memory area:
+/// - `.sending`: small inline spinner (`WaitingLine`)
+/// - `.organized`: sage-green checkmark that pops in and fades out after 2.5 s
+/// Failures render in `WritingAIFailureRow` so the clear reason and Retry button
+/// have room to breathe without crowding the author line.
+struct WritingAIStatusMark: View {
+    let state: WritingAIStatusMarkState
+    let lastOrganizedAt: Date?
+
+    @State private var checkmarkVisible = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var organizedTrigger: Int {
+        if case .organized(let count) = state { return count }
+        return 0
+    }
+
+    var body: some View {
+        Group {
+            switch state {
+            case .sending:
+                WaitingLine()
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Text("Sending…"))
+                    .accessibilityIdentifier("writing.ai.status.sending")
+                    .transition(.opacity)
+            case .organized:
+                if checkmarkVisible {
+                    HStack(spacing: 4) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .accessibilityHidden(true)
+                        Text("Organized")
+                    }
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Paper.positive)
+                    .fixedSize()
+                    .scaleEffect(checkmarkVisible || reduceMotion ? 1 : 0.6)
+                    .transition(.opacity)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("writing.ai.status.organized")
+                }
+            case .failed, .hidden:
+                EmptyView()
+            }
+        }
+        .task(id: organizedTrigger) {
+            guard organizedTrigger > 0 else {
+                checkmarkVisible = false
+                return
+            }
+            if let lastOrganizedAt,
+               Date().timeIntervalSince(lastOrganizedAt) >= MotionTiming.confirmationLifetime {
+                checkmarkVisible = false
+                return
+            }
+            withAnimation(Motion.animation(Motion.pop, reduceMotion: reduceMotion)) {
+                checkmarkVisible = true
+            }
+            try? await Task.sleep(for: Motion.confirmationLifetime)
+            guard !Task.isCancelled else { return }
+            withAnimation(Motion.animation(Motion.fadeOut, reduceMotion: reduceMotion)) {
+                checkmarkVisible = false
+            }
+        }
+    }
+}
+
+/// Compact failure line beside the iPhone memory area: small exclamation mark,
+/// concise localized reason (offline + auto-retry, quota used up, wrong API
+/// key, etc.), and a "Retry" button (plus "Go to Settings" when settings need
+/// attention).
+struct WritingAIFailureRow: View {
+    let reason: WritingAIFailureReason
+    let onRetry: () -> Void
+    let onOpenSettings: () -> Void
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                reasonLabel(lineLimit: 1)
+                actionButtons
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                reasonLabel(lineLimit: 2)
+                actionButtons
+            }
+        }
+        .font(.caption)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("writing.ai.status.failed")
+        .transition(.opacity)
+    }
+
+    private func reasonLabel(lineLimit: Int) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
+            Image(systemName: "exclamationmark.circle.fill")
+                .foregroundStyle(Paper.accent)
+                .accessibilityHidden(true)
+            Text(Self.localizedReason(for: reason.kind))
+                .foregroundStyle(Paper.muted)
+                .lineLimit(lineLimit)
+                .fixedSize(horizontal: false, vertical: lineLimit > 1)
+                .accessibilityIdentifier("writing.ai.status.reason")
+        }
+    }
+
+    private var actionButtons: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Button("Retry", action: onRetry)
+                .buttonStyle(.plain)
+                .underline()
+                .font(.caption.weight(.medium))
+                .foregroundStyle(Paper.accent)
+                .lineLimit(1)
+                .fixedSize()
+                .padding(.vertical, 4)
+                .contentShape(Rectangle())
+                .accessibilityIdentifier("writing.ai.retry")
+
+            if !reason.fixesItself {
+                Button("Go to Settings", action: onOpenSettings)
+                    .buttonStyle(.plain)
+                    .underline()
+                    .foregroundStyle(Paper.muted)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .padding(.vertical, 4)
+                    .contentShape(Rectangle())
+                    .accessibilityIdentifier("writing.ai.reminder.settings")
+            }
+        }
+    }
+
+    /// Maps every `AIFailure.Kind` to a concise iPhone-friendly localized
+    /// reason without referencing Mac.
+    static func localizedReason(for kind: AIFailure.Kind) -> String {
+        switch kind {
+        case .offline:
+            return String(localized: "No connection · will retry")
+        case .unavailable:
+            return String(localized: "the model couldn't answer")
+        case .notSetUp, .badKey, .noBalance, .quotaUsedUp, .regionNotServed, .forbidden,
+             .modelNotFound, .addressNotFound, .badRequest, .badAnswer, .refused,
+             .insecureAddress, .cannotConnect, .timedOut, .rateLimited, .serverError,
+             .overloaded, .other:
+            return WritingAIReminderLine.localizedShortReason(for: kind)
+        }
+    }
+}

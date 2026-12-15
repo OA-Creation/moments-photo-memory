@@ -15,15 +15,12 @@ final class WritingTourUITests: PhoneTourCase {
             _ = find("writing.draftSaved", timeout: 5)
             shot("02", "点照片直接打字")
 
-            if let done = find("writing.done") {
-                done.tap()
-                shot("03", "点完成后落底", when: "writing.panel.reading", else: "点完成后没切回阅读面板")
-            } else {
-                missing("03", "点完成后落底", "打字状态没找到完成按钮")
-            }
+            let blankArea = app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.28))
+            blankArea.tap()
+            shot("03", "离开输入框后落底", when: "writing.panel.reading", else: "点空白处离开后没切回阅读面板")
         } else {
             missing("02", "点照片直接打字", "打开未写回忆的照片后没进入打字状态")
-            missing("03", "点完成后落底", "因为没进入打字状态，无法点完成")
+            missing("03", "离开输入框后落底", "因为没进入打字状态，无法离开输入框")
         }
 
         relaunch(scenario: "offline", open: "memory/demo-memory-D0029-me")

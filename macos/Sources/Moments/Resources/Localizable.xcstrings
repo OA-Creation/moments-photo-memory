@@ -15824,6 +15824,28 @@
         }
       }
     },
+    "No connection · will retry" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keine Verbindung · wird online wiederholt"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No connection · will retry"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有网络 · 联网后自动重试"
+          }
+        }
+      }
+    },
     "No geotagged photos" : {
       "localizations" : {
         "de" : {
@@ -18111,6 +18133,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "AI 整理回忆"
+          }
+        }
+      }
+    },
+    "Organized" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Geordnet"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Organized"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已整理"
           }
         }
       }

@@ -43,6 +43,7 @@ Design/Paper.swift
 Design/PaperPlaneArtwork.swift
 Design/PaperPlaneMark.swift
 Design/TransitionFreezeGate.swift
+Design/WaitingLine.swift
 
 # Diagnostics
 Diagnostics/MomentsLog.swift
