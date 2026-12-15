@@ -901,6 +901,14 @@ public enum AIReasoning {
         return rejectionReasonTerms.contains { lowered.contains($0) }
     }
 
+    /// True when an HTTP 400/422 body indicates the provider rejected an
+    /// injected `temperature` parameter (for example on reasoning-only models).
+    public static func looksLikeTemperatureRejection(_ responseText: String) -> Bool {
+        let lowered = responseText.lowercased()
+        guard lowered.contains("temperature") else { return false }
+        return rejectionReasonTerms.contains { lowered.contains($0) }
+    }
+
     public static func isReasoningRejected(url: URL, model: String) -> Bool {
         let key = CacheKey(baseURL: normalizeBaseURL(url.absoluteString), model: normalizeModelID(model))
         return state.isRejected(key)

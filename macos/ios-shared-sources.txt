@@ -175,6 +175,7 @@ Timeline/WorldOutline.swift
 
 # Translation
 Translation/AppleTranslationEngine.swift
+Translation/CloudAITranslationEngine.swift
 Translation/NaturalLanguageDetector.swift
 Translation/TranslationCache.swift
 Translation/TranslationCoordinator.swift
