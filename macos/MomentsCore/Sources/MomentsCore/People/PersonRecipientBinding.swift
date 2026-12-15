@@ -81,6 +81,7 @@ public struct PersonBindingResolution: Equatable, Sendable {
     public let degradedFromAutoSend: Bool
     public let partnerAutoSendEligibleAlone: Bool
     public let hasUnboundNonPartnerPerson: Bool
+    public let hasNonPartnerBoundToPartner: Bool
 
     public init(
         matchedPersonIDs: [String],
@@ -88,7 +89,8 @@ public struct PersonBindingResolution: Equatable, Sendable {
         deliveryMode: PersonBindingDeliveryMode,
         degradedFromAutoSend: Bool,
         partnerAutoSendEligibleAlone: Bool = false,
-        hasUnboundNonPartnerPerson: Bool = false
+        hasUnboundNonPartnerPerson: Bool = false,
+        hasNonPartnerBoundToPartner: Bool = false
     ) {
         self.matchedPersonIDs = matchedPersonIDs
         self.targets = targets
@@ -96,6 +98,7 @@ public struct PersonBindingResolution: Equatable, Sendable {
         self.degradedFromAutoSend = degradedFromAutoSend
         self.partnerAutoSendEligibleAlone = partnerAutoSendEligibleAlone
         self.hasUnboundNonPartnerPerson = hasUnboundNonPartnerPerson
+        self.hasNonPartnerBoundToPartner = hasNonPartnerBoundToPartner
     }
 
     public static let empty = PersonBindingResolution(
@@ -110,8 +113,12 @@ public struct PersonBindingResolution: Equatable, Sendable {
     /// Re-evaluates after removing one pre-selected target chip (e.g. tapping `✕`).
     public func afterRemoving(target: PersonRecipientTarget) -> PersonBindingResolution {
         let remaining = targets.filter { $0 != target }
+        guard remaining.count != targets.count else { return self }
         guard !remaining.isEmpty else { return .empty }
-        let canAutoSend = remaining == [.partner] && partnerAutoSendEligibleAlone && !hasUnboundNonPartnerPerson
+        let canAutoSend = remaining == [.partner]
+            && partnerAutoSendEligibleAlone
+            && !hasUnboundNonPartnerPerson
+            && !hasNonPartnerBoundToPartner
         let stillDegraded = !canAutoSend && partnerAutoSendEligibleAlone && remaining.contains(.partner)
         return PersonBindingResolution(
             matchedPersonIDs: matchedPersonIDs,
@@ -119,7 +126,8 @@ public struct PersonBindingResolution: Equatable, Sendable {
             deliveryMode: canAutoSend ? .partnerAutoSendEligible : .preselectConfirm,
             degradedFromAutoSend: stillDegraded,
             partnerAutoSendEligibleAlone: partnerAutoSendEligibleAlone,
-            hasUnboundNonPartnerPerson: hasUnboundNonPartnerPerson
+            hasUnboundNonPartnerPerson: hasUnboundNonPartnerPerson,
+            hasNonPartnerBoundToPartner: hasNonPartnerBoundToPartner
         )
     }
 }
@@ -246,6 +254,7 @@ public struct PersonRecipientBindings: Equatable, Sendable {
 
         var matched: [PersonRecipientBinding] = []
         var hasNonPartnerBound = false
+        var hasNonPartnerBoundToPartner = false
         var hasUnboundNonPartner = false
         var partnerAutoSend = false
 
@@ -261,6 +270,7 @@ public struct PersonRecipientBindings: Equatable, Sendable {
                     if binding.target != .partner { hasNonPartnerBound = true }
                 } else {
                     hasNonPartnerBound = true
+                    if binding.target == .partner { hasNonPartnerBoundToPartner = true }
                 }
             } else if rel?.role != .partner {
                 hasUnboundNonPartner = true
@@ -283,7 +293,8 @@ public struct PersonRecipientBindings: Equatable, Sendable {
             deliveryMode: (partnerAutoSend && !hasOtherParty) ? .partnerAutoSendEligible : .preselectConfirm,
             degradedFromAutoSend: partnerAutoSend && hasOtherParty,
             partnerAutoSendEligibleAlone: partnerAutoSend,
-            hasUnboundNonPartnerPerson: hasUnboundNonPartner
+            hasUnboundNonPartnerPerson: hasUnboundNonPartner,
+            hasNonPartnerBoundToPartner: hasNonPartnerBoundToPartner
         )
     }
 }
@@ -313,8 +324,10 @@ public struct RecipientAutoSelectionState: Equatable, Sendable {
     }
 
     public mutating func removeAutomaticTarget(_ target: PersonRecipientTarget) {
-        guard !hasManualSelection, let current = resolution else { return }
+        guard let current = resolution else { return }
         let updated = current.afterRemoving(target: target)
+        guard updated != current else { return }
+        hasManualSelection = true
         resolution = updated.isEmpty ? nil : updated
         activeTargets = updated.targets
     }
