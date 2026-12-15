@@ -16,6 +16,7 @@
 - **表名请写字面量。** `String(localized:table:)`、`Text(_:tableName:)`、`LocalizedStringResource(_:table:)` 的表名参数必须直接写字符串字面量（如 `"Translation"`），不要传变量或常量，否则 Xcode 编译时的字串抽取会落回 `Localizable.xcstrings`；动态查表和单测可用 `macos/Sources/Moments/Design/L10nTable.swift` 里的表名枚举。
 - **中文（简体）和德文都必须有。** 用 `scripts/add_translations.py --table <表名> TSV [PLURALS_JSON]` 加进对应功能表（不传 `--table` 时仍支持 `CATALOG TSV [PLURALS_JSON]` 旧用法）：一行一条，`键<TAB>中文<TAB>德文`；有单复数的另给一份 JSON。脚本按 Xcode 自己的格式、按键名排序（不区分大小写）插进对应位置，不动别的条目，别的分支同时加字串也不冲突。
 - **按功能拆表（已有键不搬家，新键进功能表）：** 所有已有键继续留在 `macos/Sources/Moments/Resources/Localizable.xcstrings`，不迁移；以后新增的界面字串按功能放进同一 `macos/Sources/Moments/Resources/` 目录下的功能表（Mac 与 iPhone 两个 target 共用打包）：
+  - `macos/Sources/Moments/Resources/MainWindow.xcstrings`（表名 `MainWindow`：Mac 主窗菜单栏、工具栏与导航壳相关）
   - `macos/Sources/Moments/Resources/Translation.xcstrings`（表名 `Translation`：翻译相关）
   - `macos/Sources/Moments/Resources/Recent.xcstrings`（表名 `Recent`：最近页与动态相关）
   - `macos/Sources/Moments/Resources/Review.xcstrings`（表名 `Review`：回顾与审阅相关）

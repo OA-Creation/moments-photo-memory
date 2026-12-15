@@ -36,6 +36,8 @@ struct MomentsApp: App {
     /// switch in Settings › About.
     @State private var updates = AppUpdates.makeForApp()
     @State private var viewerCommands = ViewerCommands()
+    @State private var libraryZoomCommands = LibraryZoomCommands()
+    @State private var shownDiagnostics: MenuDiagnosticsReport?
 
     #if DEBUG
     private var isUITestSmallWindow: Bool {
@@ -399,6 +401,7 @@ struct MomentsApp: App {
                     .environment(photosImportController)
                     .environment(sharing)
                     .environment(viewerCommands)
+                    .environment(libraryZoomCommands)
                     .onAppear {
                         sharing.configure(container: modelContainer)
                         importController.configure(container: modelContainer)
@@ -505,6 +508,9 @@ struct MomentsApp: App {
             }
         }
         .modifier(BackupRestoreAlert())
+        .sheet(item: $shownDiagnostics) { shown in
+            SendDiagnosticsSheet(report: shown.report)
+        }
         .preferredColorScheme(.light)
     }
 
@@ -682,6 +688,14 @@ struct MomentsApp: App {
                 Button("Import from Apple Photos…") { showingPhotosImport = true }
                     .keyboardShortcut("p", modifiers: [.command, .shift])
             }
+            CommandGroup(after: .textEditing) {
+                Divider()
+                Button(String(localized: "Find…", table: "MainWindow")) {
+                    WindowSearchFocus.focusSearchField()
+                }
+                .keyboardShortcut("f", modifiers: .command)
+                .disabled(modelContainer == nil || viewerCommands.isOpen || selection.page == .recentlyDeleted)
+            }
             CommandMenu("Image") {
                 Button("Close Viewer") {
                     viewerCommands.close?()
@@ -696,6 +710,40 @@ struct MomentsApp: App {
                 .disabled(!viewerCommands.canFavorite)
             }
             CommandGroup(before: .sidebar) {
+                Button(String(localized: "page.moments", defaultValue: "Moments")) {
+                    NotificationCenter.default.post(name: .momentsSelectSidebarPage, object: SidebarDestination.library)
+                }
+                .keyboardShortcut("1", modifiers: .command)
+                .disabled(modelContainer == nil)
+
+                Button(String(localized: "Chapters")) {
+                    NotificationCenter.default.post(name: .momentsSelectSidebarPage, object: SidebarDestination.trips)
+                }
+                .keyboardShortcut("2", modifiers: .command)
+                .disabled(modelContainer == nil)
+
+                Button(String(localized: "Recently Deleted")) {
+                    NotificationCenter.default.post(name: .momentsSelectSidebarPage, object: SidebarDestination.recentlyDeleted)
+                }
+                .keyboardShortcut("3", modifiers: .command)
+                .disabled(modelContainer == nil)
+
+                Divider()
+
+                Button(String(localized: "Zoom In", table: "MainWindow")) {
+                    libraryZoomCommands.zoomIn?()
+                }
+                .keyboardShortcut("+", modifiers: .command)
+                .disabled(viewerCommands.isOpen || !libraryZoomCommands.canZoomIn)
+
+                Button(String(localized: "Zoom Out", table: "MainWindow")) {
+                    libraryZoomCommands.zoomOut?()
+                }
+                .keyboardShortcut("-", modifiers: .command)
+                .disabled(viewerCommands.isOpen || !libraryZoomCommands.canZoomOut)
+
+                Divider()
+
                 Button("Zoom") {
                     viewerCommands.toggleZoom?()
                 }
@@ -715,6 +763,13 @@ struct MomentsApp: App {
                 .disabled(!viewerCommands.canToggleThumbnails)
 
                 Divider()
+            }
+            CommandGroup(after: .help) {
+                Button(String(localized: "Send Diagnostics…")) {
+                    shownDiagnostics = MenuDiagnosticsReport(
+                        report: DiagnosticsExport.report(context: modelContainer?.mainContext, sync: sharing.diagnostics)
+                    )
+                }
             }
             CheckForUpdatesCommand(updates: updates)
         }
@@ -736,5 +791,54 @@ struct MomentsApp: App {
             .preferredColorScheme(.light)
         }
         .windowResizability(.contentSize)
+    }
+}
+
+private struct MenuDiagnosticsReport: Identifiable {
+    let id = UUID()
+    let report: DiagnosticsReport
+}
+
+extension Notification.Name {
+    static let momentsSelectSidebarPage = Notification.Name("Moments.SelectSidebarPage")
+}
+
+/// Focuses the key window's toolbar search field for Edit › Find… (⌘F).
+@MainActor
+enum WindowSearchFocus {
+    @discardableResult
+    static func focusSearchField(in window: NSWindow? = NSApp.keyWindow) -> Bool {
+        guard let window else { return false }
+        if let items = window.toolbar?.items {
+            for item in items {
+                if let searchItem = item as? NSSearchToolbarItem {
+                    searchItem.beginSearchInteraction()
+                    return true
+                }
+                if let field = findSearchField(in: item.view) {
+                    window.makeFirstResponder(field)
+                    return true
+                }
+            }
+        }
+        if let root = window.contentView?.superview,
+           let field = findSearchField(in: root) {
+            window.makeFirstResponder(field)
+            return true
+        }
+        return false
+    }
+
+    private static func findSearchField(in view: NSView?) -> NSSearchField? {
+        guard let view else { return nil }
+        if let field = view as? NSSearchField, !field.isHiddenOrHasHiddenAncestor {
+            return field
+        }
+        for subview in view.subviews {
+            if let found = findSearchField(in: subview) {
+                return found
+            }
+        }
+        return nil
     }
 }

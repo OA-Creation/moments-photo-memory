@@ -322,4 +322,125 @@ final class TrailingMenuTests: XCTestCase {
         let children = container.accessibilityChildren() ?? []
         XCTAssertFalse(children.isEmpty, "AXPopover container must expose hosted SwiftUI children")
     }
+
+    // MARK: - Destructive Styling & SF Symbol Icons
+
+    func testMakeMenuStylesDestructiveItemsRedAndAttachesSystemImages() {
+        let menu = TrailingMenuPresenter.makeMenu(from: [
+            .action(title: "Rename…", systemImage: "pencil", identifier: "item.rename") {},
+            .action(
+                title: "Delete Chapter…",
+                isDestructive: true,
+                systemImage: "trash",
+                identifier: "item.delete"
+            ) {},
+            .action(
+                title: "Disabled Delete",
+                isEnabled: false,
+                isDestructive: true,
+                identifier: "item.deleteDisabled"
+            ) {},
+            .submenu(
+                title: "More",
+                items: [.action(title: "Sub") {}],
+                systemImage: "ellipsis.circle",
+                identifier: "item.sub"
+            ),
+        ])
+
+        XCTAssertEqual(menu.items.count, 4)
+
+        let normalItem = menu.items[0]
+        XCTAssertNil(normalItem.attributedTitle)
+        XCTAssertNotNil(normalItem.image)
+        XCTAssertTrue(normalItem.image?.isTemplate == true)
+
+        let destructiveItem = menu.items[1]
+        XCTAssertEqual(destructiveItem.attributedTitle?.string, "Delete Chapter…")
+        let destructiveColor = destructiveItem.attributedTitle?.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
+        XCTAssertEqual(destructiveColor, NSColor.systemRed)
+        XCTAssertNotNil(destructiveItem.image)
+
+        let disabledDestructiveItem = menu.items[2]
+        XCTAssertFalse(disabledDestructiveItem.isEnabled)
+        let disabledColor = disabledDestructiveItem.attributedTitle?.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
+        XCTAssertEqual(disabledColor, NSColor.systemRed.withAlphaComponent(0.45))
+
+        let submenuItem = menu.items[3]
+        XCTAssertNotNil(submenuItem.image)
+        XCTAssertTrue(submenuItem.image?.isTemplate == true)
+    }
+
+    // MARK: - Window Search Focus, Zoom Commands & Joining Share Visibility
+
+    func testWindowSearchFocusFindsVisibleSearchFieldAndSkipsHidden() {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        let hiddenField = NSSearchField(frame: NSRect(x: 10, y: 10, width: 120, height: 24))
+        hiddenField.isHidden = true
+        window.contentView?.addSubview(hiddenField)
+        XCTAssertFalse(WindowSearchFocus.focusSearchField(in: window))
+
+        let visibleField = NSSearchField(frame: NSRect(x: 10, y: 50, width: 160, height: 24))
+        window.contentView?.addSubview(visibleField)
+        XCTAssertTrue(WindowSearchFocus.focusSearchField(in: window))
+    }
+
+    func testJoiningShareRowVisibilityOnEmptyVsExistingLibrary() {
+        XCTAssertTrue(JoiningShareRow.shouldShow(joining: .inProgress, phase: .notShared, waitsAfterJoined: false))
+        XCTAssertTrue(JoiningShareRow.shouldShow(joining: .failed("offline"), phase: .notShared, waitsAfterJoined: false))
+        XCTAssertFalse(
+            JoiningShareRow.shouldShow(joining: nil, phase: .shared(isOwner: false), waitsAfterJoined: false),
+            "An existing library already joined as partner must not keep showing the joining progress row"
+        )
+        XCTAssertTrue(
+            JoiningShareRow.shouldShow(joining: nil, phase: .shared(isOwner: false), waitsAfterJoined: true),
+            "An empty library waits after joining until the first shared photos arrive"
+        )
+        XCTAssertFalse(JoiningShareRow.shouldShow(joining: nil, phase: .shared(isOwner: true), waitsAfterJoined: true))
+    }
+
+    func testLibraryZoomCommandsResetClearsHandlers() {
+        let commands = LibraryZoomCommands()
+        commands.canZoomIn = true
+        commands.canZoomOut = true
+        commands.zoomIn = {}
+        commands.zoomOut = {}
+
+        commands.reset()
+        XCTAssertFalse(commands.canZoomIn)
+        XCTAssertFalse(commands.canZoomOut)
+        XCTAssertNil(commands.zoomIn)
+        XCTAssertNil(commands.zoomOut)
+    }
+
+    func testMainWindowStringTableResolvesAllFiveKeysInThreeLanguages() throws {
+        let appBundle = Bundle.main
+        let expected: [(key: String, zh: String, de: String)] = [
+            ("Find…", "查找…", "Suchen…"),
+            ("Larger thumbnails", "放大缩略图", "Größere Miniaturen"),
+            ("Smaller thumbnails", "缩小缩略图", "Kleinere Miniaturen"),
+            ("Zoom In", "放大", "Vergrößern"),
+            ("Zoom Out", "缩小", "Verkleinern"),
+        ]
+        for (lang, pick): (String, ((key: String, zh: String, de: String)) -> String) in [
+            ("en", { $0.key }),
+            ("zh-Hans", { $0.zh }),
+            ("de", { $0.de }),
+        ] {
+            let lprojPath = try XCTUnwrap(appBundle.path(forResource: lang, ofType: "lproj"), "Missing \(lang).lproj")
+            let langBundle = try XCTUnwrap(Bundle(path: lprojPath))
+            for entry in expected {
+                XCTAssertEqual(
+                    L10nTable.mainWindow.localized(entry.key, bundle: langBundle),
+                    pick(entry),
+                    "MainWindow[\(lang)] mismatch for \(entry.key)"
+                )
+            }
+        }
+    }
 }
