@@ -308,6 +308,45 @@ enum PhoneMediaViewerGesturePolicy {
 
 // MARK: - Native Video Player (AVFoundation + PhotoKit)
 
+// design-allow: phone-data 按局部标识在后台线程解析 PHAsset，避免阻塞主线程
+typealias PhoneMediaAssetFetcher = @Sendable (String) async -> PHAsset?
+
+enum PhoneMediaAssetLookup {
+    // design-allow: phone-data 默认通过 Task.detached 在后台线程查询 PHAsset
+    static let system: PhoneMediaAssetFetcher = { (localIdentifier: String) in
+        await Task.detached(priority: .userInitiated) {
+            // design-allow: phone-data 仅按局部标识读取已解析的本地媒体 PHAsset 用于播放
+            PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil).firstObject
+        }.value
+    }
+}
+
+/// Pure clamping, progress, and timestamp rules for the compact iPhone video
+/// scrubber so playback scrubbing math stays deterministic in unit tests.
+enum PhoneVideoScrubbingPolicy {
+    static func clampedTime(_ seconds: Double, duration: Double) -> Double {
+        guard seconds.isFinite, duration.isFinite, duration > 0 else { return 0 }
+        return min(max(0, seconds), duration)
+    }
+
+    static func progress(currentTime: Double, duration: Double) -> Double {
+        guard duration.isFinite, duration > 0 else { return 0 }
+        return clampedTime(currentTime, duration: duration) / duration
+    }
+
+    static func formattedTimestamp(_ seconds: Double) -> String {
+        let clamped: Double = seconds.isFinite ? max(0, seconds) : 0
+        let totalSeconds = Int(clamped.rounded(.down))
+        let hours: Int = totalSeconds / 3_600
+        let minutes: Int = (totalSeconds % 3_600) / 60
+        let remaining: Int = totalSeconds % 60
+        if hours > 0 {
+            return String(format: "%d:%02d:%02d", hours, minutes, remaining)
+        }
+        return String(format: "%d:%02d", minutes, remaining)
+    }
+}
+
 @MainActor
 @Observable
 final class PhoneVideoPlaybackController {
@@ -316,17 +355,28 @@ final class PhoneVideoPlaybackController {
     private(set) var isLoading = false
     private(set) var isDownloadingFromICloud = false
     private(set) var hasEnded = false
+    private(set) var currentTime: Double = 0
+    private(set) var duration: Double = 0
+    private(set) var isScrubbing = false
     /// Owner mandate: default sound ON (`isMuted = false`).
     private(set) var isMuted: Bool = PhoneMediaAudioSessionController.defaultIsMuted
 
     @ObservationIgnored private let audioSession: PhoneMediaAudioSessionController
+    @ObservationIgnored private let fetchAsset: PhoneMediaAssetFetcher
     @ObservationIgnored private var activeLocalIdentifier: String?
+    @ObservationIgnored private var assetFetchTask: Task<Void, Never>?
     // design-allow: phone-data 跟踪进行中的 PhotoKit 视频流请求 ID 以便切图时取消
     @ObservationIgnored private var requestID: PHImageRequestID = PHInvalidImageRequestID
     @ObservationIgnored private var endObserver: NSObjectProtocol?
+    @ObservationIgnored private var timeObserver: Any?
+    @ObservationIgnored private var wasPlayingBeforeScrub = false
 
-    init(audioSession: PhoneMediaAudioSessionController? = nil) {
+    init(
+        audioSession: PhoneMediaAudioSessionController? = nil,
+        fetchAsset: @escaping PhoneMediaAssetFetcher = PhoneMediaAssetLookup.system
+    ) {
         self.audioSession = audioSession ?? .shared
+        self.fetchAsset = fetchAsset
     }
 
     func loadAndPlay(localIdentifier: String) {
@@ -342,12 +392,21 @@ final class PhoneVideoPlaybackController {
         isDownloadingFromICloud = false
         hasEnded = false
 
-        // design-allow: phone-data 仅按局部标识读取已解析的本地视频 PHAsset 用于播放
-        guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil).firstObject else {
-            isLoading = false
-            return
+        let fetcher: PhoneMediaAssetFetcher = fetchAsset
+        assetFetchTask = Task { @MainActor [weak self] in
+            let asset = await fetcher(localIdentifier)
+            guard let self, !Task.isCancelled, self.activeLocalIdentifier == localIdentifier else { return }
+            self.assetFetchTask = nil
+            guard let asset else {
+                self.isLoading = false
+                return
+            }
+            self.requestVideoItem(for: asset, localIdentifier: localIdentifier)
         }
+    }
 
+    // design-allow: phone-data 使用后台已解析的 PHAsset 向 PHImageManager 发起视频流请求
+    private func requestVideoItem(for asset: PHAsset, localIdentifier: String) {
         // design-allow: phone-data 配置本地/iCloud 视频播放请求选项
         let options = PHVideoRequestOptions()
         options.isNetworkAccessAllowed = true
@@ -382,8 +441,40 @@ final class PhoneVideoPlaybackController {
         } else {
             if hasEnded {
                 player.seek(to: .zero)
+                currentTime = 0
                 hasEnded = false
             }
+            resume()
+        }
+    }
+
+    func beginScrubbing() {
+        guard !isScrubbing else { return }
+        wasPlayingBeforeScrub = isPlaying
+        isScrubbing = true
+        if isPlaying {
+            pause()
+        }
+    }
+
+    func scrub(to seconds: Double, fallbackDuration: Double = 0) {
+        let effectiveDuration: Double = duration > 0 ? duration : fallbackDuration
+        let clamped: Double = PhoneVideoScrubbingPolicy.clampedTime(seconds, duration: effectiveDuration)
+        currentTime = clamped
+        if effectiveDuration > 0 && clamped < max(0, effectiveDuration - 0.1) {
+            hasEnded = false
+        }
+        guard let player else { return }
+        let target = CMTime(seconds: clamped, preferredTimescale: 600)
+        player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    func endScrubbing(at seconds: Double, fallbackDuration: Double = 0) {
+        scrub(to: seconds, fallbackDuration: fallbackDuration)
+        let shouldResume: Bool = wasPlayingBeforeScrub && !hasEnded
+        isScrubbing = false
+        wasPlayingBeforeScrub = false
+        if shouldResume {
             resume()
         }
     }
@@ -403,12 +494,18 @@ final class PhoneVideoPlaybackController {
     }
 
     func stop() {
+        assetFetchTask?.cancel()
+        assetFetchTask = nil
         // design-allow: phone-data 取消未完成的 PhotoKit 视频请求避免后台泄漏
         if requestID != PHInvalidImageRequestID {
             // design-allow: phone-data 通过 PHImageManager 取消视频请求
             PHImageManager.default().cancelImageRequest(requestID)
             // design-allow: phone-data 重置请求 ID
             requestID = PHInvalidImageRequestID
+        }
+        if let timeObserver, let player {
+            player.removeTimeObserver(timeObserver)
+            self.timeObserver = nil
         }
         if let endObserver {
             NotificationCenter.default.removeObserver(endObserver)
@@ -422,6 +519,10 @@ final class PhoneVideoPlaybackController {
         isLoading = false
         isDownloadingFromICloud = false
         hasEnded = false
+        currentTime = 0
+        duration = 0
+        isScrubbing = false
+        wasPlayingBeforeScrub = false
         audioSession.deactivateIfNeeded()
     }
 
@@ -438,6 +539,25 @@ final class PhoneVideoPlaybackController {
         newPlayer.isMuted = isMuted
         newPlayer.actionAtItemEnd = .pause
         player = newPlayer
+        let initialDuration: Double = item.duration.seconds
+        if initialDuration.isFinite && initialDuration > 0 {
+            duration = initialDuration
+        }
+        currentTime = 0
+        let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
+        timeObserver = newPlayer.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] (time: CMTime) in
+            Task { @MainActor [weak self] in
+                guard let self, !self.isScrubbing else { return }
+                let itemDuration: Double = self.player?.currentItem?.duration.seconds ?? 0
+                if itemDuration.isFinite && itemDuration > 0 {
+                    self.duration = itemDuration
+                }
+                let seconds: Double = time.seconds
+                if seconds.isFinite && seconds >= 0 {
+                    self.currentTime = self.duration > 0 ? min(seconds, self.duration) : seconds
+                }
+            }
+        }
         endObserver = NotificationCenter.default.addObserver(
             forName: .AVPlayerItemDidPlayToEndTime,
             object: item,
@@ -447,6 +567,9 @@ final class PhoneVideoPlaybackController {
                 guard let self else { return }
                 self.isPlaying = false
                 self.hasEnded = true
+                if self.duration > 0 {
+                    self.currentTime = self.duration
+                }
                 self.audioSession.deactivateIfNeeded()
             }
         }
@@ -491,9 +614,15 @@ final class PhoneLivePhotoLoader {
     private(set) var livePhoto: PHLivePhoto?
     private(set) var isLoading = false
 
+    @ObservationIgnored private let fetchAsset: PhoneMediaAssetFetcher
     @ObservationIgnored private var activeLocalIdentifier: String?
+    @ObservationIgnored private var assetFetchTask: Task<Void, Never>?
     // design-allow: phone-data 跟踪进行中的 Live Photo 请求 ID 以便切图时取消
     @ObservationIgnored private var requestID: PHImageRequestID = PHInvalidImageRequestID
+
+    init(fetchAsset: @escaping PhoneMediaAssetFetcher = PhoneMediaAssetLookup.system) {
+        self.fetchAsset = fetchAsset
+    }
 
     func load(localIdentifier: String, targetSize: CGSize) {
         guard activeLocalIdentifier != localIdentifier || livePhoto == nil else { return }
@@ -501,12 +630,21 @@ final class PhoneLivePhotoLoader {
         activeLocalIdentifier = localIdentifier
         isLoading = true
 
-        // design-allow: phone-data 按局部标识获取本地 Live Photo PHAsset
-        guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil).firstObject else {
-            isLoading = false
-            return
+        let fetcher: PhoneMediaAssetFetcher = fetchAsset
+        assetFetchTask = Task { @MainActor [weak self] in
+            let asset = await fetcher(localIdentifier)
+            guard let self, !Task.isCancelled, self.activeLocalIdentifier == localIdentifier else { return }
+            self.assetFetchTask = nil
+            guard let asset else {
+                self.isLoading = false
+                return
+            }
+            self.requestLivePhoto(for: asset, localIdentifier: localIdentifier, targetSize: targetSize)
         }
+    }
 
+    // design-allow: phone-data 使用后台已解析的 PHAsset 请求原生 PHLivePhoto 实例
+    private func requestLivePhoto(for asset: PHAsset, localIdentifier: String, targetSize: CGSize) {
         // design-allow: phone-data 配置 Live Photo 加载请求选项
         let options = PHLivePhotoRequestOptions()
         options.isNetworkAccessAllowed = true
@@ -536,6 +674,8 @@ final class PhoneLivePhotoLoader {
     }
 
     func stop() {
+        assetFetchTask?.cancel()
+        assetFetchTask = nil
         // design-allow: phone-data 取消未完成的 Live Photo 请求
         if requestID != PHInvalidImageRequestID {
             // design-allow: phone-data 通过 PHImageManager 取消 Live Photo 请求
@@ -632,24 +772,27 @@ struct PhoneVideoPreviewOnlyPill: View {
     var glass: PhoneGlass = .regular
 
     var body: some View {
-        let label = String(localized: "Preview frame")
-        PhoneGlassChip(label, symbol: "film", glass: glass, size: .small)
+        PhoneGlassChip(String(localized: "Preview frame"), symbol: "film", glass: glass, size: .small)
             .accessibilityIdentifier("writing.video.previewOnly")
     }
 }
 
 /// Interactive `[◎ LIVE]` glass pill for Live Photos: tapping plays the full
-/// Live Photo in addition to standard press-and-hold playback.
+/// Live Photo in addition to standard press-and-hold playback. Visual height
+/// stays compact while preserving a full 44pt touch target and respecting
+/// Reduce Motion.
 struct PhoneLivePhotoBadgeButton: View {
     let isPlaying: Bool
     var glass: PhoneGlass = .regular
     let action: () -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
         Button(action: action) {
             HStack(spacing: 4) {
                 Image(systemName: "livephoto")
-                    .symbolEffect(.pulse, isActive: isPlaying)
+                    .symbolEffect(.pulse, isActive: isPlaying && !reduceMotion)
                     .accessibilityHidden(true)
                 Text(verbatim: "LIVE")
                     .font(.caption2.weight(.semibold))
@@ -658,6 +801,8 @@ struct PhoneLivePhotoBadgeButton: View {
             .padding(.horizontal, 10)
             .frame(minHeight: PhoneMetrics.smallChip)
             .glassEffect(glass.glass(interactive: true), in: Capsule())
+            .frame(minWidth: PhoneMetrics.control, minHeight: PhoneMetrics.control)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(String(localized: "Live Photos"))
@@ -666,50 +811,115 @@ struct PhoneLivePhotoBadgeButton: View {
 }
 
 /// Compact floating playback & audio controls for native video playback on
-/// `WritingPage` (play/pause + speaker mute/unmute toggle + optional duration).
+/// `WritingPage` (play/pause + speaker mute/unmute toggle + compact scrubbing
+/// progress capsule grouped inside `GlassEffectContainer`).
 struct PhoneVideoControlsBar: View {
     let isPlaying: Bool
     let isMuted: Bool
     let durationText: String?
+    var currentTime: Double = 0
+    var duration: Double = 0
     let onTogglePlayPause: () -> Void
     let onToggleMute: () -> Void
+    var onBeginScrubbing: (() -> Void)? = nil
+    var onScrub: ((Double) -> Void)? = nil
+    var onEndScrubbing: ((Double) -> Void)? = nil
+
+    @State private var isDraggingScrubber = false
+    @State private var scrubTime: Double = 0
 
     var body: some View {
-        let pauseLabel = String(localized: "Pause")
-        let muteLabel = isMuted
-            ? String(localized: "Unmute")
-            : String(localized: "Mute")
+        let pauseLabel: String = String(localized: "Pause")
+        let muteLabel: String = isMuted ? String(localized: "Unmute") : String(localized: "Mute")
+        let resolvedDuration: Double = duration.isFinite && duration > 0 ? duration : 0
+        let activeTime: Double = PhoneVideoScrubbingPolicy.clampedTime(
+            isDraggingScrubber ? scrubTime : currentTime,
+            duration: resolvedDuration
+        )
 
-        HStack(spacing: 8) {
-            PhoneGlassButton(
-                isPlaying ? pauseLabel : String(localized: "Play"),
-                symbol: isPlaying ? "pause.fill" : "play.fill",
-                glass: .onPhoto,
-                iconOnly: true,
-                action: onTogglePlayPause
-            )
-            .accessibilityIdentifier("writing.video.playPause")
+        GlassEffectContainer(spacing: 8) {
+            HStack(spacing: 8) {
+                PhoneGlassButton(
+                    isPlaying ? pauseLabel : String(localized: "Play"),
+                    symbol: isPlaying ? "pause.fill" : "play.fill",
+                    glass: .onPhoto,
+                    iconOnly: true,
+                    action: onTogglePlayPause
+                )
+                .accessibilityIdentifier("writing.video.playPause")
 
-            PhoneGlassButton(
-                muteLabel,
-                symbol: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
-                glass: .onPhoto,
-                iconOnly: true,
-                action: onToggleMute
-            )
-            .accessibilityIdentifier("writing.video.mute")
+                PhoneGlassButton(
+                    muteLabel,
+                    symbol: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
+                    glass: .onPhoto,
+                    iconOnly: true,
+                    action: onToggleMute
+                )
+                .accessibilityIdentifier("writing.video.mute")
 
-            if let durationText {
-                Text(verbatim: durationText)
-                    .font(.caption.weight(.medium))
-                    .monospacedDigit()
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 10)
-                    .frame(minHeight: PhoneMetrics.smallChip)
-                    .glassEffect(PhoneGlass.onPhoto.glass(interactive: false), in: Capsule())
-                    .accessibilityHidden(true)
+                if resolvedDuration > 0, let onScrub {
+                    scrubberCapsule(
+                        activeTime: activeTime,
+                        totalDuration: resolvedDuration,
+                        onScrub: onScrub
+                    )
+                } else if let durationText {
+                    Text(verbatim: durationText)
+                        .font(.caption.weight(.medium))
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: PhoneMetrics.smallChip)
+                        .glassEffect(PhoneGlass.onPhoto.glass(interactive: false), in: Capsule())
+                        .accessibilityHidden(true)
+                }
             }
         }
+    }
+
+    private func scrubberCapsule(
+        activeTime: Double,
+        totalDuration: Double,
+        onScrub: @escaping (Double) -> Void
+    ) -> some View {
+        let valueBinding = Binding<Double>(
+            get: { activeTime },
+            set: { (updated: Double) in
+                scrubTime = updated
+                onScrub(updated)
+            }
+        )
+        return HStack(spacing: 8) {
+            Text(verbatim: PhoneVideoScrubbingPolicy.formattedTimestamp(activeTime))
+                .font(.caption2.weight(.medium))
+                .monospacedDigit()
+                .foregroundStyle(.white)
+                .accessibilityHidden(true)
+
+            Slider(value: valueBinding, in: 0...totalDuration) { (editing: Bool) in
+                if editing {
+                    scrubTime = activeTime
+                    isDraggingScrubber = true
+                    onBeginScrubbing?()
+                } else {
+                    isDraggingScrubber = false
+                    onEndScrubbing?(scrubTime)
+                }
+            }
+            .tint(.white)
+            .frame(minWidth: 96, maxWidth: 168)
+            .accessibilityLabel("Playback position")
+            .accessibilityIdentifier("writing.video.scrubber")
+
+            Text(verbatim: durationText ?? PhoneVideoScrubbingPolicy.formattedTimestamp(totalDuration))
+                .font(.caption2.weight(.medium))
+                .monospacedDigit()
+                .foregroundStyle(Color.white.opacity(0.85))
+                .accessibilityHidden(true)
+        }
+        .padding(.horizontal, 12)
+        .frame(minHeight: PhoneMetrics.control)
+        .glassEffect(PhoneGlass.onPhoto.glass(interactive: true), in: Capsule())
     }
 }
 

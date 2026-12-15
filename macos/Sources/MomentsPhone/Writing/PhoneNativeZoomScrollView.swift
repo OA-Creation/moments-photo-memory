@@ -1092,7 +1092,12 @@ final class PhonePhotoPagerCell: UICollectionViewCell {
         let nextLoadKey = "\(photoID)-\(targetLongEdge)-\(edition)"
         let ramImage: UIImage? = thumbnails.bestCachedImage(for: photoID)
 
-        if let cachedSharp = thumbnails.cachedImage(for: photoID, longEdgePixels: targetLongEdge) {
+        if let cachedSharp = Self.cachedSharpImage(
+            for: photoID,
+            targetLongEdge: targetLongEdge,
+            ramFallback: ramImage,
+            thumbnails: thumbnails
+        ) {
             sharpPhotoID = photoID
             sharpImage = cachedSharp
             sharpVisible = true
@@ -1167,7 +1172,12 @@ final class PhonePhotoPagerCell: UICollectionViewCell {
             ? thumbnails.displayAspectRatio(for: photoID, shelfAspectRatio: knownAspectRatio)
             : nil
 
-        if let cachedSharp = thumbnails.cachedImage(for: photoID, longEdgePixels: targetLongEdge) {
+        if let cachedSharp = Self.cachedSharpImage(
+            for: photoID,
+            targetLongEdge: targetLongEdge,
+            ramFallback: ramThumbnail,
+            thumbnails: thumbnails
+        ) {
             sharpPhotoID = photoID
             sharpImage = cachedSharp
             sharpVisible = true
@@ -1189,8 +1199,13 @@ final class PhonePhotoPagerCell: UICollectionViewCell {
             return
         }
 
-        await TransitionFreezeGate.shared.waitUntilSettled()
-        guard !Task.isCancelled, self.photoID == photoID else { return }
+        if PhoneHighResLoadPolicy.shouldDeferDecodeBehindTransition(
+            isActivePage: isActivePage,
+            hasRAMThumbnail: hadRAMThumbnail
+        ) {
+            await TransitionFreezeGate.shared.waitUntilSettled()
+            guard !Task.isCancelled, self.photoID == photoID else { return }
+        }
 
         guard let loaded: UIImage = await thumbnails.image(for: photoID, longEdgePixels: targetLongEdge) else {
             return
@@ -1202,7 +1217,12 @@ final class PhonePhotoPagerCell: UICollectionViewCell {
             Self.reportAspectRatio(of: loaded, to: onAspectRatioChange)
         }
 
-        if hadRAMThumbnail && !reduceMotion {
+        if PhoneHighResLoadPolicy.shouldWaitForTransitionBeforeReveal(
+            hasRAMThumbnail: hadRAMThumbnail,
+            reduceMotion: reduceMotion
+        ) {
+            await TransitionFreezeGate.shared.waitUntilSettled()
+            guard !Task.isCancelled, self.photoID == photoID else { return }
             let parts = startedAt.duration(to: .now).components
             let elapsed: Double = Double(parts.seconds) + Double(parts.attoseconds) / 1e18
             let wait: Double = WritingPageLayout.sharpRevealDelay(elapsed: elapsed)
@@ -1239,6 +1259,27 @@ final class PhonePhotoPagerCell: UICollectionViewCell {
         let brightness: Double? = await Self.samplePlaneRegionBrightness(of: image)
         guard !Task.isCancelled, isActivePage, self.photoID == photoID else { return }
         onBrightnessChange(brightness)
+    }
+
+    private static func cachedSharpImage(
+        for photoID: String,
+        targetLongEdge: Int,
+        ramFallback: UIImage?,
+        thumbnails: PhoneThumbnails
+    ) -> UIImage? {
+        if let exact = thumbnails.cachedImage(for: photoID, longEdgePixels: targetLongEdge) {
+            return exact
+        }
+        if let ramFallback,
+           let cgImage = ramFallback.cgImage,
+           PhoneHighResLoadPolicy.isAlreadySharpEnough(
+               pixelWidth: cgImage.width,
+               pixelHeight: cgImage.height,
+               targetLongEdge: targetLongEdge
+           ) {
+            return ramFallback
+        }
+        return nil
     }
 
     private static func reportAspectRatio(of image: UIImage, to callback: (Double) -> Void) {
@@ -1282,5 +1323,38 @@ final class PhonePhotoPagerCell: UICollectionViewCell {
             context.draw(source, in: CGRect(x: 0, y: 0, width: side, height: side))
             return WritingPageLayout.meanLuminance(rgbaBytes: bytes)
         }.value
+    }
+}
+
+/// Pure scheduling rules for full-screen high-resolution decoding in
+/// `PhonePhotoPagerCell` (S-16 / tech #11):
+/// - Any already-resident bitmap whose pixel long edge meets `targetLongEdge`
+///   mounts on frame 0 without waiting on `TransitionFreezeGate`.
+/// - Active pages begin off-main-thread decoding immediately so I/O and JPEG
+///   decode overlap the opening transition, gating only the main-thread swap
+///   when a RAM preview is already visible.
+/// - Offscreen neighbor pages still defer decoding behind active transitions.
+enum PhoneHighResLoadPolicy {
+    static func isAlreadySharpEnough(
+        pixelWidth: Int,
+        pixelHeight: Int,
+        targetLongEdge: Int
+    ) -> Bool {
+        guard targetLongEdge > 0, pixelWidth > 0, pixelHeight > 0 else { return false }
+        return max(pixelWidth, pixelHeight) >= targetLongEdge
+    }
+
+    static func shouldDeferDecodeBehindTransition(
+        isActivePage: Bool,
+        hasRAMThumbnail: Bool
+    ) -> Bool {
+        !isActivePage
+    }
+
+    static func shouldWaitForTransitionBeforeReveal(
+        hasRAMThumbnail: Bool,
+        reduceMotion: Bool
+    ) -> Bool {
+        hasRAMThumbnail && !reduceMotion
     }
 }
