@@ -1,4 +1,7 @@
+import Foundation
+#if canImport(CoreGraphics)
 import CoreGraphics
+#endif
 import MomentsCore
 import XCTest
 
@@ -66,10 +69,10 @@ final class LibraryPinchGeometryTests: XCTestCase {
         XCTAssertEqual(row1.count, 4)
         let expectedRow0Height = layout.thumbnailHeight + LibraryPinchWindowLayout.printFooterTopGap + 110
         XCTAssertEqual(row0[0].rowHeight, expectedRow0Height, accuracy: 1e-6)
-        XCTAssertEqual(row1[0].thumbnailFrame.minY, expectedRow0Height + layout.rowSpacing, accuracy: 1e-6)
+        XCTAssertEqual(Double(row1[0].thumbnailFrame.minY), expectedRow0Height + layout.rowSpacing, accuracy: 1e-6)
         // Top-aligned thumbnails in row 0 all share minY = 0 even with different footer heights.
         for tile in row0 {
-            XCTAssertEqual(tile.thumbnailFrame.minY, 0, accuracy: 1e-6)
+            XCTAssertEqual(Double(tile.thumbnailFrame.minY), 0, accuracy: 1e-6)
         }
     }
 
@@ -95,16 +98,16 @@ final class LibraryPinchGeometryTests: XCTestCase {
         XCTAssertTrue(layout.reachedBottom)
         XCTAssertEqual(layout.headers.count, 2)
         // Section 1 header sits directly above anchor row (y = 0).
-        XCTAssertEqual(layout.headers[1].frame.maxY, 0, accuracy: 1e-6)
-        XCTAssertEqual(layout.headers[1].frame.minY, -50, accuracy: 1e-6)
+        XCTAssertEqual(Double(layout.headers[1].frame.maxY), 0, accuracy: 1e-6)
+        XCTAssertEqual(Double(layout.headers[1].frame.minY), -50, accuracy: 1e-6)
         // Section 0 single row sits sectionSpacing (34) above section 1 header.
         let sec0Tiles = layout.tiles.filter { $0.section == 0 }
         XCTAssertEqual(sec0Tiles.count, 3)
-        XCTAssertEqual(sec0Tiles[0].thumbnailFrame.maxY, -50 - 34, accuracy: 1e-6)
+        XCTAssertEqual(Double(sec0Tiles[0].thumbnailFrame.maxY), -50 - 34, accuracy: 1e-6)
         // Section 0 header sits directly above section 0 row.
-        XCTAssertEqual(layout.headers[0].frame.maxY, sec0Tiles[0].thumbnailFrame.minY, accuracy: 1e-6)
+        XCTAssertEqual(Double(layout.headers[0].frame.maxY), Double(sec0Tiles[0].thumbnailFrame.minY), accuracy: 1e-6)
         // Top of content includes people strip (100) + topPadding (24).
-        XCTAssertEqual(layout.contentTopY!, layout.headers[0].frame.minY - 124, accuracy: 1e-6)
+        XCTAssertEqual(layout.contentTopY!, Double(layout.headers[0].frame.minY) - 124, accuracy: 1e-6)
         // Bottom of content includes sectionSpacing (34) + bottomPadding (24).
         XCTAssertEqual(layout.contentBottomY!, layout.thumbnailHeight + 34 + 24, accuracy: 1e-6)
     }
@@ -126,15 +129,15 @@ final class LibraryPinchGeometryTests: XCTestCase {
         for scale in [1.0, 1.05, 1.18, 1.40] {
             for pointerX in [40.0, 500.0, viewportWidth - 40.0] {
                 let origin = layout.layerOrigin(scale: scale, pointer: CGPoint(x: pointerX, y: 350), viewportWidth: viewportWidth)
-                XCTAssertLessThanOrEqual(origin.x, 1e-6, "Exposed left empty edge at scale=\(scale), pointerX=\(pointerX)")
-                XCTAssertGreaterThanOrEqual(origin.x + scale * viewportWidth, viewportWidth - 1e-6, "Exposed right empty edge at scale=\(scale), pointerX=\(pointerX)")
+                XCTAssertLessThanOrEqual(Double(origin.x), 1e-6, "Exposed left empty edge at scale=\(scale), pointerX=\(pointerX)")
+                XCTAssertGreaterThanOrEqual(Double(origin.x) + scale * viewportWidth, viewportWidth - 1e-6, "Exposed right empty edge at scale=\(scale), pointerX=\(pointerX)")
                 // Anchor Y stays glued to pointer.y.
-                XCTAssertEqual(origin.y + scale * layout.anchorPoint.y, 350, accuracy: 1e-6)
+                XCTAssertEqual(Double(origin.y) + scale * Double(layout.anchorPoint.y), 350, accuracy: 1e-6)
             }
         }
         // At scale 1.0, origin.x is exactly 0 (flush with real SwiftUI grid).
         let atRest = layout.layerOrigin(scale: 1.0, pointer: CGPoint(x: 900, y: 350), viewportWidth: viewportWidth)
-        XCTAssertEqual(atRest.x, 0, accuracy: 1e-9)
+        XCTAssertEqual(Double(atRest.x), 0, accuracy: 1e-9)
     }
 
     func testRestingPointerYClampsAtTopAndBottomAndPinsShortLibraryToTop() {
@@ -150,7 +153,7 @@ final class LibraryPinchGeometryTests: XCTestCase {
         )
         // Entire short library fits inside an 800 pt viewport -> pinned to top.
         let pinnedY = shortLayout.clampedRestingPointerY(wantedY: 500, viewportHeight: 800, insetTop: 0, insetBottom: 0)
-        XCTAssertEqual(pinnedY, shortLayout.anchorPoint.y - shortLayout.contentTopY!, accuracy: 1e-6)
+        XCTAssertEqual(pinnedY, Double(shortLayout.anchorPoint.y) - shortLayout.contentTopY!, accuracy: 1e-6)
 
         // Tall library near top clamps so contentTopY never drops below insetTop.
         let tallSections = [LibraryPinchSectionSpec(photoCount: 200, headerHeight: 38)]
@@ -163,7 +166,7 @@ final class LibraryPinchGeometryTests: XCTestCase {
             maxDownDistance: 800
         )
         let topClamped = topLayout.clampedRestingPointerY(wantedY: 500, viewportHeight: 800, insetTop: 0, insetBottom: 0)
-        XCTAssertEqual(topClamped, topLayout.anchorPoint.y - topLayout.contentTopY!, accuracy: 1e-6)
+        XCTAssertEqual(topClamped, Double(topLayout.anchorPoint.y) - topLayout.contentTopY!, accuracy: 1e-6)
     }
 
     func testVisualAnchorRoundTripsForInterruptedSettle() {
@@ -182,14 +185,14 @@ final class LibraryPinchGeometryTests: XCTestCase {
         let origin = layout.layerOrigin(scale: scale, pointer: pointer, viewportWidth: layout.viewportWidth)
         let targetTile = layout.tiles.first { $0.item == 12 }!
         let vpPoint = CGPoint(
-            x: origin.x + scale * (targetTile.thumbnailFrame.minX + 0.3 * targetTile.thumbnailFrame.width),
-            y: origin.y + scale * (targetTile.thumbnailFrame.minY + 0.7 * targetTile.thumbnailFrame.height)
+            x: Double(origin.x) + scale * (Double(targetTile.thumbnailFrame.minX) + 0.3 * Double(targetTile.thumbnailFrame.width)),
+            y: Double(origin.y) + scale * (Double(targetTile.thumbnailFrame.minY) + 0.7 * Double(targetTile.thumbnailFrame.height))
         )
         let picked = layout.visualAnchor(atViewportPoint: vpPoint, scale: scale, pointer: pointer, viewportWidth: layout.viewportWidth)
         XCTAssertEqual(picked?.section, 0)
         XCTAssertEqual(picked?.item, 12)
-        XCTAssertEqual(picked?.fraction.x ?? -1, 0.3, accuracy: 1e-6)
-        XCTAssertEqual(picked?.fraction.y ?? -1, 0.7, accuracy: 1e-6)
+        XCTAssertEqual(Double(picked?.fraction.x ?? -1), 0.3, accuracy: 1e-6)
+        XCTAssertEqual(Double(picked?.fraction.y ?? -1), 0.7, accuracy: 1e-6)
     }
 
     func testCrossfadeCurveMatchesMacMoveTempo() {
@@ -220,7 +223,7 @@ final class LibraryPinchGeometryTests: XCTestCase {
         XCTAssertFalse(layout.headers.isEmpty)
         XCTAssertLessThanOrEqual(measuredSections.count, 4, "Lazy header callback should visit only sections near anchor")
         for header in layout.headers {
-            XCTAssertEqual(header.frame.height, 48, accuracy: 1e-6)
+            XCTAssertEqual(Double(header.frame.height), 48, accuracy: 1e-6)
         }
     }
 
