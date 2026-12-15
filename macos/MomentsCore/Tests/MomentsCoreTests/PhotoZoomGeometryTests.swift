@@ -98,8 +98,6 @@ final class PhotoZoomGeometryTests: XCTestCase {
         XCTAssertEqual(PhotoZoomGeometry.clampedScale(0.2), 1)
         XCTAssertEqual(PhotoZoomGeometry.settledScale(afterPinch: 1.02), 1)
         XCTAssertEqual(PhotoZoomGeometry.settledScale(afterPinch: 2.4), 2.4)
-        XCTAssertEqual(PhotoZoomGeometry.doubleClickTarget(from: 1), 2)
-        XCTAssertEqual(PhotoZoomGeometry.doubleClickTarget(from: 2.6), 1)
         XCTAssertEqual(PhotoZoomGeometry.percent(2.5), "250%")
         XCTAssertEqual(PhotoZoomGeometry.percent(1), "100%")
     }

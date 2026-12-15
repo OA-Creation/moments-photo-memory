@@ -287,7 +287,14 @@ final class MomentsUITests: XCTestCase {
     /// into it; it also flies when the photo double-clicked was already the
     /// selected one (the first click of the double click unselects it).
     func testViewerPhotoFliesOutOfItsCellAndBack() {
-        let app = launch(language: "en", extraArguments: ["-MomentsUITestForceMotion"])
+        var arguments: [String] = ["-MomentsUITestForceMotion"]
+        let environment: [String: String] = ProcessInfo.processInfo.environment
+        if environment["MOMENTS_MOTION_FRAMES"] == "1", let folder = environment["MOMENTS_FLASH_DIR"], folder.hasPrefix("/") {
+            let frames = URL(fileURLWithPath: folder).appending(path: "viewer-frames")
+            try? FileManager.default.removeItem(at: frames)
+            arguments += ["-MomentsUITestFlashDir", frames.path, "-MomentsUITestFlashKeepFrames"]
+        }
+        let app = launch(language: "en", extraArguments: arguments)
         let photos = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier BEGINSWITH %@", "library.photo."))
         let first = photos.element(boundBy: 0)
@@ -552,7 +559,7 @@ final class MomentsUITests: XCTestCase {
         waitForExpectations(timeout: launchTimeout)
         capture(app, named: "grid-02b-viewer-paged-evidence")
 
-        // ⌘= and the scroll wheel zoom in; a double click fits the photo again.
+        // ⌘= and ⌘-scroll zoom in; ⌘- fits the photo again (double click closes).
         let image = element(in: app, identifier: "viewer.image")
         XCTAssertEqual(image.value as? String, "100%")
         // The photo sits under the hover paging buttons' row, so point at it
@@ -563,15 +570,17 @@ final class MomentsUITests: XCTestCase {
         app.typeKey("=", modifierFlags: .command)
         expectation(for: zoomed, evaluatedWith: image)
         waitForExpectations(timeout: launchTimeout)
-        photoCentre.doubleClick()
+        app.typeKey("-", modifierFlags: .command)
         expectation(for: fitted, evaluatedWith: image)
         waitForExpectations(timeout: launchTimeout)
         XCUIElement.perform(withKeyModifiers: .command) { photoCentre.scroll(byDeltaX: 0, deltaY: 8) }
         expectation(for: zoomed, evaluatedWith: image)
         waitForExpectations(timeout: launchTimeout)
         capture(app, named: "grid-02c-viewer-zoomed-evidence")
-        pauseLongerThanADoubleClick()
-        photoCentre.doubleClick()
+        for _ in 0..<6 where (image.value as? String) != "100%" {
+            app.typeKey("-", modifierFlags: .command)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+        }
         expectation(for: fitted, evaluatedWith: image)
         waitForExpectations(timeout: launchTimeout)
 

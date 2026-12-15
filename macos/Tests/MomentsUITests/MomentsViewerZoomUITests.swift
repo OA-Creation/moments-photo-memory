@@ -3,8 +3,8 @@ import XCTest
 
 /// The viewer's photo in the system zoom container (maple 2026-12-12): a pinch
 /// keeps the point under the fingers, zooming back out stays centred, a double
-/// click zooms at the click and back, and at fit two fingers sideways turn the
-/// page while a zoomed photo pans instead.
+/// click closes back to the grid (aligned with Apple Photos), and at fit two
+/// fingers sideways turn the page while a zoomed photo pans instead.
 ///
 /// Pinches and two-finger scrolls are made inside the app by the DEBUG-only
 /// `UITestGestures` (`-MomentsUITestGestures`): XCUITest has no pinch on the
@@ -51,31 +51,33 @@ final class MomentsViewerZoomUITests: XCTestCase {
         capture(app, "viewer-zoom-02-back-to-fit")
     }
 
-    func testDoubleClickZoomsAtTheClickAndBackToFit() throws {
+    func testDoubleClickClosesTheViewer() throws {
         let app = launch()
+        let viewer = app.descendants(matching: .any).matching(identifier: "viewer").firstMatch
+        let trace = app.descendants(matching: .any).matching(identifier: "debug.viewerFlight").firstMatch
+        XCTAssertTrue(trace.waitForExistence(timeout: timeout))
+
+        // At fit: double click closes back to the grid and flies back into the cell.
         let image = openFirstPhoto(app)
-        let before = try state(app)
-        let point = before.screenPoint(photoX: 0.62, photoY: 0.45, in: image.frame)
-        let click = image.coordinate(withNormalizedOffset: CGVector(
-            dx: (point.x - image.frame.minX) / image.frame.width,
-            dy: (point.y - image.frame.minY) / image.frame.height))
+        XCTAssertEqual(image.value as? String, "100%")
+        let centre = image.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        centre.doubleClick()
+        XCTAssertTrue(viewer.waitForNonExistence(timeout: timeout), "A double click at fit did not close the viewer")
+        XCTAssertTrue(wait(for: trace, NSPredicate(format: "label CONTAINS %@", "close:landed")),
+                      "Double-click close at fit did not fly back to the grid: \(trace.label)")
+        XCTAssertTrue(trace.label.contains("close:flew "), "Expected close:flew in \(trace.label)")
+        capture(app, "viewer-zoom-03-double-click-closed")
 
-        click.doubleClick()
-        XCTAssertTrue(wait(for: image, value: "200%"), "A double click did not zoom to 200%: \(image.value ?? "-")")
-        settle(0.5)
-        let zoomed = try state(app)
-        let under = zoomed.photoPoint(at: point, in: image.frame)
-        XCTAssertEqual(under.x, 0.62, accuracy: 0.02, "The double click did not zoom at the click (across)")
-        XCTAssertEqual(under.y, 0.45, accuracy: 0.02, "The double click did not zoom at the click (up and down)")
-        capture(app, "viewer-zoom-03-double-clicked")
-
+        // While zoomed: double click also closes back to the grid.
         settle(NSEvent.doubleClickInterval + 0.3)
-        click.doubleClick()
-        XCTAssertTrue(wait(for: image, value: "100%"), "A second double click did not go back to fit")
-        settle(0.5)
-        let fitted = try state(app)
-        XCTAssertEqual(fitted.visible.midX, 0.5, accuracy: 0.002)
-        XCTAssertEqual(fitted.visible.midY, 0.5, accuracy: 0.002)
+        let zoomedImage = openFirstPhoto(app)
+        app.typeKey("=", modifierFlags: .command)
+        XCTAssertTrue(wait(for: zoomedImage, valueNot: "100%"), "⌘= did not zoom in")
+        settle(0.4)
+        let zoomedCentre = zoomedImage.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        zoomedCentre.doubleClick()
+        XCTAssertTrue(viewer.waitForNonExistence(timeout: timeout), "A double click while zoomed did not close the viewer")
+        capture(app, "viewer-zoom-03b-double-click-zoomed-closed")
     }
 
     func testTwoFingersSidewaysTurnThePageAtFitAndPanAZoomedPhoto() throws {

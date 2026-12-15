@@ -5,9 +5,12 @@ import SwiftUI
 /// The viewer's photo in the system zoom container (maple 2026-12-12): an
 /// `NSScrollView` with magnification does the pinch, the two-finger pan with
 /// its momentum and edge rubber-band, and ⌘-scroll; what is ours is where the
-/// photo sits (`PhotoZoomGeometry`), the double click and the mouse drag.
+/// photo sits (`PhotoZoomGeometry`), the double click (closes back to the grid,
+/// as in Photos) and the mouse drag.
 /// None of the continuous gestures goes through SwiftUI state.
 struct PhotoZoomView: NSViewRepresentable {
+    @Environment(SelectionModel.self) private var selection: SelectionModel?
+    @Environment(ViewerFlight.self) private var flight: ViewerFlight?
     let controller: PhotoZoomController
     let photoID: String
     let image: NSImage
@@ -22,6 +25,9 @@ struct PhotoZoomView: NSViewRepresentable {
     let onZoomStateChange: (PhotoZoomState) -> Void
     /// The mouse went down (true) or up (false) on the photo at fit.
     let onPressAtFit: (Bool) -> Void
+    /// Optional override for double-click dismissal; when omitted, closes the
+    /// active viewer directly via `ViewerFlight` and `SelectionModel`.
+    var onDoubleClickClose: (() -> Void)? = nil
 
     func makeNSView(context: Context) -> PhotoZoomScrollView {
         let scrollView = PhotoZoomScrollView()
@@ -38,6 +44,9 @@ struct PhotoZoomView: NSViewRepresentable {
     private func update(_ scrollView: PhotoZoomScrollView, animation: Animation?) {
         scrollView.onZoomStateChange = onZoomStateChange
         scrollView.onPressAtFit = onPressAtFit
+        scrollView.onDoubleClick = { isZoomed in
+            handleDoubleClick(isZoomed: isZoomed)
+        }
         scrollView.reduceMotion = reduceMotion
         scrollView.canPressForLivePhoto = canPressForLivePhoto
         scrollView.photoTitle = title
@@ -50,6 +59,17 @@ struct PhotoZoomView: NSViewRepresentable {
                               animated: animation != nil)
         scrollView.photo.isHidden = hidesPhoto
         scrollView.setFittedSize(fittedSize)
+    }
+
+    private func handleDoubleClick(isZoomed: Bool) {
+        if let onDoubleClickClose {
+            onDoubleClickClose()
+            return
+        }
+        guard let selection, selection.viewerRequest != nil, selection.pendingDeletion == nil else { return }
+        let cellID = selection.focusedItemID ?? photoID
+        flight?.closeCurrent(photoID, into: cellID, image: image, reduceMotion: reduceMotion, isZoomed: isZoomed)
+        selection.viewerRequest = nil
     }
 }
 
@@ -186,6 +206,7 @@ final class PhotoZoomScrollView: NSScrollView {
     var canPressForLivePhoto = false
     var onZoomStateChange: (PhotoZoomState) -> Void = { _ in }
     var onPressAtFit: (Bool) -> Void = { _ in }
+    var onDoubleClick: (Bool) -> Void = { _ in }
 
     private var clip: PhotoZoomClipView { contentView as! PhotoZoomClipView } // swiftlint:disable:this force_cast
     private var reportedState = PhotoZoomState.fit
@@ -355,8 +376,11 @@ final class PhotoZoomScrollView: NSScrollView {
     override func mouseDown(with event: NSEvent) {
         if event.clickCount == 2 {
             endPress()
-            let point = contentView.convert(event.locationInWindow, from: nil)
-            zoom(to: PhotoZoomGeometry.doubleClickTarget(from: Double(magnification)), at: point, animated: true)
+            if dragStart != nil {
+                dragStart = nil
+                NSCursor.pop()
+            }
+            onDoubleClick(magnification > PhotoZoomGeometry.zoomedThreshold)
             return
         }
         if magnification > PhotoZoomGeometry.zoomedThreshold {

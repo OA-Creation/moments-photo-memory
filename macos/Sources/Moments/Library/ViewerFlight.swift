@@ -226,6 +226,12 @@ final class ViewerFlight {
         expire(nextID)
     }
 
+    /// Closes whichever viewer last reported its photo frame (used when a child
+    /// view such as `PhotoZoomView` triggers dismissal directly).
+    func closeCurrent(_ itemID: String, into cellID: String, image: NSImage?, reduceMotion: Bool, isZoomed: Bool) {
+        close(itemID, into: cellID, by: photoViewer ?? UUID(), image: image, reduceMotion: reduceMotion, isZoomed: isZoomed)
+    }
+
     /// A closing photo whose animation never reports its end (a hidden
     /// window) does not stay drawn over the grid.
     private func expire(_ id: Int) {
@@ -317,6 +323,10 @@ struct ViewerFlightLayer: View {
     }
 
     private func makeSpec(for shot: ViewerFlight.Shot) -> MacHeroCardSpec {
+        Self.spec(for: shot, origin: origin)
+    }
+
+    static func spec(for shot: ViewerFlight.Shot, origin: CGPoint = .zero) -> MacHeroCardSpec {
         let localFrom = shot.from.offsetBy(dx: -origin.x, dy: -origin.y)
         let localTo = shot.effectiveTarget?.offsetBy(dx: -origin.x, dy: -origin.y)
         return MacHeroCardSpec(
@@ -334,10 +344,10 @@ struct ViewerFlightLayer: View {
             toCornerRadius: 0,
             toFocus: CoverFocus(x: 0.5, y: 0.5),
             step: shot.isClosing ? .close : .open,
-            showsShadow: true,
-            shadowOpacity: 0.12,
-            shadowRadius: 10,
-            shadowOffset: CGSize(width: 0, height: 4),
+            showsShadow: false,
+            shadowOpacity: 0,
+            shadowRadius: 0,
+            shadowOffset: .zero,
             backs: [],
             backsStepAsideOnStart: false,
             backsReturnDelay: 0,

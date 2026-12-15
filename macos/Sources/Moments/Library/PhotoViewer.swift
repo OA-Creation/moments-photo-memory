@@ -196,7 +196,7 @@ struct PhotoViewer: View {
     private var viewerShell: some View {
         ZStack {
             // The window dims behind the card; a click there closes it.
-            Paper.shadow.opacity(0.18)
+            Color.clear
                 .contentShape(Rectangle())
                 .onTapGesture { close() }
                 .accessibilityHidden(true)
