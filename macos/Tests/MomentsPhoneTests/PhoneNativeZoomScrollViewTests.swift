@@ -181,6 +181,202 @@ final class PhoneNativeZoomScrollViewTests: XCTestCase {
         XCTAssertTrue(scrollView.zoomContainerView.subviews.last === scrollView.sharpImageView)
     }
 
+    // MARK: Apple Photos parity (items #7 & #8)
+
+    func testDoubleTapScaleAndInterPageSpacingMatchApplePhotosMeasurements() {
+        XCTAssertEqual(PhoneMediaViewerGesturePolicy.doubleTapZoomScale, 2.0, accuracy: 0.001)
+        XCTAssertGreaterThanOrEqual(PhoneMediaViewerGesturePolicy.interPageSpacing, 38.0)
+        XCTAssertLessThanOrEqual(PhoneMediaViewerGesturePolicy.interPageSpacing, 40.0)
+        XCTAssertEqual(PhoneMediaViewerGesturePolicy.interPageSpacing, 40.0, accuracy: 0.001)
+
+        let (coordinator, scrollView, _) = makeContainer(image: image(width: 400, height: 300))
+        XCTAssertEqual(scrollView.accessibilityValue, "100%")
+        coordinator.toggleZoom(at: CGPoint(x: 200, y: 150), animated: false)
+        XCTAssertEqual(scrollView.zoomScale, 2.0, accuracy: 0.01)
+        XCTAssertEqual(scrollView.accessibilityValue, "200%")
+    }
+
+    func testPinchBelowFitDoesNotHideChromeAndRestoresChromeOnRelease() {
+        var beganCount = 0
+        var willZoomInCount = 0
+        var restoreCount = 0
+        let scrollView = PhoneZoomingScrollView(frame: CGRect(origin: .zero, size: viewport))
+        let coordinator = PhoneNativeZoomScrollView.Coordinator(
+            onZoomStateChange: { _ in },
+            onZoomGestureBegan: { beganCount += 1 },
+            onWillZoomIn: { willZoomInCount += 1 },
+            onPinchBelowFitRelease: { restoreCount += 1 },
+            onSingleTap: {}
+        )
+        scrollView.delegate = coordinator
+        coordinator.scrollView = scrollView
+        coordinator.configure(
+            photoID: "photo",
+            ramImage: image(width: 400, height: 300),
+            sharpImage: nil,
+            sharpVisible: false,
+            viewportSize: viewport,
+            animation: nil
+        )
+        scrollView.layoutIfNeeded()
+
+        // Simulate pinching below fit to 0.68x (Apple Photos rubber-band floor)
+        // and releasing back to 1.0x.
+        coordinator.scrollViewWillBeginZooming(scrollView, with: scrollView.zoomContainerView)
+        scrollView.minimumZoomScale = 0.5
+        scrollView.zoomScale = 0.68
+        coordinator.scrollViewDidZoom(scrollView)
+        scrollView.minimumZoomScale = PhoneMediaViewerGesturePolicy.minimumZoomScale
+        scrollView.zoomScale = 1.0
+        coordinator.scrollViewDidEndZooming(scrollView, with: scrollView.zoomContainerView, atScale: 1.0)
+        drainMain()
+
+        XCTAssertEqual(beganCount, 1, "pinch start should cancel any in-progress pull-down drag")
+        XCTAssertEqual(willZoomInCount, 0, "pinching below 1.0x must never hide chrome")
+        XCTAssertEqual(restoreCount, 1, "releasing after pinching below 0.92x should restore chrome from immersive mode")
+        XCTAssertEqual(scrollView.zoomScale, 1.0, accuracy: 0.001)
+    }
+
+    func testPinchZoomInHidesChromeAndReturningToFitWithoutUndershootKeepsImmersive() {
+        var willZoomInCount = 0
+        var restoreCount = 0
+        let scrollView = PhoneZoomingScrollView(frame: CGRect(origin: .zero, size: viewport))
+        let coordinator = PhoneNativeZoomScrollView.Coordinator(
+            onZoomStateChange: { _ in },
+            onZoomGestureBegan: {},
+            onWillZoomIn: { willZoomInCount += 1 },
+            onPinchBelowFitRelease: { restoreCount += 1 },
+            onSingleTap: {}
+        )
+        scrollView.delegate = coordinator
+        coordinator.scrollView = scrollView
+        coordinator.configure(
+            photoID: "photo",
+            ramImage: image(width: 400, height: 300),
+            sharpImage: nil,
+            sharpVisible: false,
+            viewportSize: viewport,
+            animation: nil
+        )
+        scrollView.layoutIfNeeded()
+
+        // Pinch in to 2.4x -> hides chrome.
+        coordinator.scrollViewWillBeginZooming(scrollView, with: scrollView.zoomContainerView)
+        scrollView.zoomScale = 2.4
+        coordinator.scrollViewDidZoom(scrollView)
+        coordinator.scrollViewDidEndZooming(scrollView, with: scrollView.zoomContainerView, atScale: 2.4)
+        drainMain()
+        XCTAssertEqual(willZoomInCount, 1)
+        XCTAssertEqual(restoreCount, 0)
+
+        // Pinch back to 1.0x without going below 0.92x -> keeps black immersive mode.
+        coordinator.scrollViewWillBeginZooming(scrollView, with: scrollView.zoomContainerView)
+        scrollView.zoomScale = 1.0
+        coordinator.scrollViewDidZoom(scrollView)
+        coordinator.scrollViewDidEndZooming(scrollView, with: scrollView.zoomContainerView, atScale: 1.0)
+        drainMain()
+        XCTAssertEqual(restoreCount, 0, "returning smoothly to 1.0x must keep immersive mode until single tap or below-fit pinch")
+    }
+
+    func testUIKitPagerLandsOnInitialPageHas40PtGapAndSwitchesAtMidpoint() throws {
+        let stride: CGFloat = PhoneMediaViewerGesturePolicy.pageStride(viewportWidth: viewport.width)
+        XCTAssertEqual(stride, viewport.width + 40.0, accuracy: 0.01)
+
+        // 40% drag stays on page 1; 51% drag switches immediately to page 2.
+        XCTAssertEqual(
+            PhoneMediaViewerGesturePolicy.activePageIndex(
+                contentOffsetX: stride * 1.40,
+                viewportWidth: viewport.width,
+                pageCount: 5
+            ),
+            1
+        )
+        XCTAssertEqual(
+            PhoneMediaViewerGesturePolicy.activePageIndex(
+                contentOffsetX: stride * 1.51,
+                viewportWidth: viewport.width,
+                pageCount: 5
+            ),
+            2
+        )
+        // RTL symmetry.
+        XCTAssertEqual(
+            PhoneMediaViewerGesturePolicy.pageOffsetX(
+                forIndex: 0,
+                viewportWidth: viewport.width,
+                pageCount: 5,
+                isRightToLeft: true
+            ),
+            stride * 4,
+            accuracy: 0.01
+        )
+        XCTAssertEqual(
+            PhoneMediaViewerGesturePolicy.activePageIndex(
+                contentOffsetX: stride * 2.49,
+                viewportWidth: viewport.width,
+                pageCount: 5,
+                isRightToLeft: true
+            ),
+            2
+        )
+        XCTAssertEqual(
+            PhoneMediaViewerGesturePolicy.activePageIndex(
+                contentOffsetX: stride * 3.49,
+                viewportWidth: viewport.width,
+                pageCount: 5,
+                isRightToLeft: true
+            ),
+            1
+        )
+
+        // Real UIKit pager container: lands on page index 2 on Frame 0 with
+        // exact 40pt inter-page gap between adjacent zoom scroll views.
+        let session = try PhoneSession.openInMemory(scenario: nil, startsStore: false)
+        let ids = ["p0", "p1", "p2", "p3", "p4"]
+        let container = PhonePhotoPagerContainerView(frame: CGRect(origin: .zero, size: viewport))
+        container.apply(PhonePhotoPagerConfiguration(
+            photoIDs: ids,
+            activePhotoID: "p2",
+            viewportSize: viewport,
+            displayScale: 3,
+            activeThumbnailEdition: 0,
+            isScrollEnabled: true,
+            isZoomEnabled: true,
+            reduceMotion: false,
+            resetZoomToken: 0,
+            isRightToLeft: false,
+            thumbnails: session.thumbnails,
+            activePlaybackOverlay: nil,
+            onActivePhotoIDChange: { _ in },
+            onBrightnessChange: { _ in },
+            onAspectRatioChange: { _, _ in },
+            onZoomStateChange: { _ in },
+            onZoomGestureBegan: {},
+            onWillZoomIn: {},
+            onPinchBelowFitRelease: {},
+            onSingleTap: {}
+        ))
+        container.layoutIfNeeded()
+        container.collectionView.layoutIfNeeded()
+
+        XCTAssertEqual(container.currentIndex, 2)
+        XCTAssertEqual(container.collectionView.contentOffset.x, stride * 2, accuracy: 0.5)
+        XCTAssertEqual(container.activeCell?.photoID, "p2")
+        XCTAssertEqual(container.collectionView.accessibilityValue, "3/5|gap=40")
+
+        // Scroll halfway between page 2 and page 3 and measure the real rendered
+        // gap between their PhoneZoomingScrollView frames in container coordinates.
+        container.collectionView.contentOffset = CGPoint(x: stride * 2.5, y: 0)
+        container.collectionView.layoutIfNeeded()
+        let cell2 = try XCTUnwrap(container.collectionView.cellForItem(at: IndexPath(item: 2, section: 0)) as? PhonePhotoPagerCell)
+        let cell3 = try XCTUnwrap(container.collectionView.cellForItem(at: IndexPath(item: 3, section: 0)) as? PhonePhotoPagerCell)
+        let frame2: CGRect = cell2.scrollView.convert(cell2.scrollView.bounds, to: container)
+        let frame3: CGRect = cell3.scrollView.convert(cell3.scrollView.bounds, to: container)
+        XCTAssertEqual(frame2.width, viewport.width, accuracy: 0.5)
+        XCTAssertEqual(frame3.width, viewport.width, accuracy: 0.5)
+        XCTAssertEqual(frame3.minX - frame2.maxX, 40.0, accuracy: 0.5, "adjacent pages must have a 40pt inter-page gap")
+    }
+
     // MARK: Helpers
 
     private final class Recorder {

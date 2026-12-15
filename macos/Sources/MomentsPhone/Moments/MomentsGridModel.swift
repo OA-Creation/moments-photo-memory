@@ -363,6 +363,57 @@ enum MomentsGridProjection {
         router.momentsPath.append(.photo(photoID, memoryID: nil))
     }
 
+    /// Ordered photo IDs matching the unfiltered Moments grid (sections
+    /// newest-first, photos newest-first within each section) so full-screen
+    /// paging opened from Moments steps across chapters in exact grid order.
+    @MainActor
+    static func allGridPhotoIDs(from shelf: ChapterShelf) -> [String] {
+        let rawSections: [MomentsSectionInput] = shelf.cards.compactMap { (card: ChapterCard) -> MomentsSectionInput? in
+            guard let chapter: TimelineTrip = shelf.chapter(id: card.id) else { return nil }
+            let isDailyLife: Bool = chapter.isUnsorted
+            let sectionChapterID: String? = isDailyLife ? nil : chapter.id
+            var entries: [MomentsPhotoEntry] = []
+            entries.reserveCapacity(chapter.itemCount)
+            for day in chapter.days {
+                for place in day.places {
+                    for item in place.items {
+                        entries.append(MomentsPhotoEntry(
+                            id: item.id,
+                            chapterID: sectionChapterID,
+                            chapterName: "",
+                            title: item.title,
+                            date: item.date,
+                            isVideo: item.kindRaw == MediaKind.video.rawValue,
+                            isFavorite: false,
+                            writers: nil,
+                            placeNames: [],
+                            memoryTexts: [],
+                            commentTexts: []
+                        ))
+                    }
+                }
+            }
+            guard !entries.isEmpty else { return nil }
+            return MomentsSectionInput(
+                id: chapter.id,
+                chapterID: sectionChapterID,
+                title: "",
+                startDate: card.startDate ?? chapter.startDate,
+                endDate: card.endDate ?? chapter.endDate,
+                isShared: card.isShared,
+                photos: entries
+            )
+        }
+        var seen = Set<String>()
+        var ordered: [String] = []
+        for section in sortSectionsNewestFirst(rawSections) {
+            for entry in sortPhotosNewestFirst(section.photos) where seen.insert(entry.id).inserted {
+                ordered.append(entry.id)
+            }
+        }
+        return ordered
+    }
+
     static func resolveWriters(from memories: [TimelineMemorySnippet]) -> PhoneWriters? {
         let hasOwn: Bool = memories.contains(where: \.isOwn)
         let hasPartner: Bool = memories.contains { (memory: TimelineMemorySnippet) -> Bool in !memory.isOwn }

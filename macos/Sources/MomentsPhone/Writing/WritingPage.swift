@@ -36,7 +36,8 @@ struct WritingPage: View {
     @Namespace private var aiBadgeNamespace
 
     @State private var currentPhotoID: String?
-    @State private var pagedPhotoID: String?
+    @State private var lockedPagingScope: WritingPagingScope?
+    @State private var momentsPhotoIDsCache = WritingMomentsPhotoIDsCache()
     @State private var mode: WritingPageMode = .reading
     @State private var configuredPhotoID: String?
     @State private var draftHasUnsavedEdits = false
@@ -83,7 +84,6 @@ struct WritingPage: View {
     init(photoID: String, memoryID: String?) {
         self.photoID = photoID
         self.memoryID = memoryID
-        _pagedPhotoID = State(initialValue: photoID)
     }
 
     private var activePhotoID: String {
@@ -108,6 +108,28 @@ struct WritingPage: View {
 
     private var isImmersiveFullscreen: Bool {
         mode == .reading && (isChromeHidden || isZoomed)
+    }
+
+    private var effectivePagingScope: WritingPagingScope {
+        lockedPagingScope ?? WritingPagingScope.resolve(tab: router.tab, path: router.rootPath)
+    }
+
+    private var pagingPhotoIDs: [String] {
+        switch effectivePagingScope {
+        case .momentsGrid:
+            let ids: [String] = momentsPhotoIDsCache.photoIDs(
+                revision: shelf.revision,
+                cardCount: shelf.cards.count
+            ) {
+                MomentsGridProjection.allGridPhotoIDs(from: shelf)
+            }
+            if ids.contains(activePhotoID) {
+                return ids
+            }
+            return chapterPhotoIDs
+        case .chapter:
+            return chapterPhotoIDs
+        }
     }
 
     private var chapterPhotoIDs: [String] {
@@ -142,7 +164,9 @@ struct WritingPage: View {
             ? max(0, 1 - Double(dragTranslationY) / PhotoDismissDrag.dismissDistance)
             : 1
         let fullscreen: Bool = isImmersiveFullscreen
-        let stageBackgroundTone: Color = fullscreen ? Paper.shadow : Paper.canvas
+        let stageBackgroundTone: Color = fullscreen ? Color.black : Paper.canvas
+        let activeIDs: [String] = pagingPhotoIDs
+        let activeThumbnailEdition: Int = thumbnails.edition(of: currentID)
         let fullViewport = WritingComposerMetrics.mediaViewportDimensions(
             screenWidth: Double(fixedWindowSize.width),
             screenHeight: Double(fixedWindowSize.height)
@@ -171,8 +195,9 @@ struct WritingPage: View {
                             if photo != nil {
                                 fixedViewportMediaStage(
                                     activeID: currentID,
+                                    photoIDs: activeIDs,
+                                    activeThumbnailEdition: activeThumbnailEdition,
                                     viewportSize: fullViewportSize,
-                                    backgroundTone: stageBackgroundTone,
                                     dragScale: dragScale
                                 )
                             } else if !shelf.isBuilt {
@@ -192,16 +217,16 @@ struct WritingPage: View {
                 .task(id: PhoneMediaPlaybackTaskKey.make(photoID: currentID, info: actions.mediaPlaybackInfo(for: currentID))) {
                     await resolveMediaPlayback(for: currentID, screenSize: fullViewportSize)
                 }
-                .task(id: "\(currentID)|\(chapterPhotoIDs.count)|\(quantizedLongEdge)") {
-                    await prewarmAdjacentPhotos(around: currentID, longEdgePixels: quantizedLongEdge)
+                .task(id: "\(currentID)|\(activeIDs.count)|\(quantizedLongEdge)") {
+                    await prewarmAdjacentPhotos(around: currentID, in: activeIDs, longEdgePixels: quantizedLongEdge)
                 }
 
             // Leading-edge interactive-pop lane (Item 106 M2c): sits as a
-            // sibling ABOVE the horizontal photo pager (`ScrollView(.horizontal)`)
+            // sibling ABOVE the horizontal photo pager (`PhonePhotoPagerView`)
             // and strictly between the top bar and bottom card so leading-edge
-            // back-swipes hit a view outside the horizontal `UIScrollView`
+            // back-swipes hit a view outside the horizontal `UICollectionView`
             // without ever overlapping `<` Back or bottom card controls.
-            if photo != nil, !isZoomed, !isEditorFocused, chapterPhotoIDs.count > 1 {
+            if photo != nil, !isZoomed, !isEditorFocused, activeIDs.count > 1 {
                 let topLaneInset: CGFloat = fixedSafeTop + PhoneMetrics.control + 20
                 let bottomLaneInset: CGFloat = min(220, fullViewportSize.height * 0.25)
                 let laneHeight: CGFloat = max(120, fullViewportSize.height - topLaneInset - bottomLaneInset)
@@ -296,16 +321,17 @@ struct WritingPage: View {
         }
         .toolbar(.hidden, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
+        .statusBarHidden(fullscreen)
         .phoneInteractivePopEnabled()
         .tint(Paper.accent)
         .phoneFeedback(.memorySent, trigger: sentPlaneTrigger)
         .phoneFeedback(.closeThreshold, crossed: crossedCloseThreshold)
         .onAppear {
             refreshWindowMetrics()
-            let canonical: String = activePhotoID
-            if pagedPhotoID != canonical {
-                pagedPhotoID = canonical
+            if lockedPagingScope == nil {
+                lockedPagingScope = WritingPagingScope.resolve(tab: router.tab, path: router.rootPath)
             }
+            let canonical: String = activePhotoID
             configureIfNeeded(photo: shelf.photo(id: canonical))
         }
         .onChange(of: photoID) { (_: String, updated: String) in
@@ -316,14 +342,7 @@ struct WritingPage: View {
         }
         .onChange(of: shelf.photo(id: activePhotoID)?.id) {
             let canonical: String = activePhotoID
-            if pagedPhotoID != canonical {
-                pagedPhotoID = canonical
-            }
             configureIfNeeded(photo: shelf.photo(id: canonical))
-        }
-        .onChange(of: pagedPhotoID) { (_: String?, settledID: String?) in
-            guard let settledID, settledID != activePhotoID else { return }
-            switchToPhoto(settledID)
         }
         .onDisappear {
             videoController.stop()
@@ -365,95 +384,96 @@ struct WritingPage: View {
         }
     }
 
-    // MARK: Fixed-Viewport 120Hz Media Stage & Pager
+    // MARK: Fixed-Viewport 120Hz Media Stage & UIKit Pager
 
-    @ViewBuilder
     private func fixedViewportMediaStage(
         activeID: String,
+        photoIDs: [String],
+        activeThumbnailEdition: Int,
         viewportSize: CGSize,
-        backgroundTone: Color,
         dragScale: CGFloat
     ) -> some View {
-        let ids: [String] = chapterPhotoIDs
-        if ids.count > 1 {
-            ScrollViewReader { (pagerProxy: ScrollViewProxy) in
-                ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(spacing: 0) {
-                        ForEach(ids, id: \.self) { (pageID: String) in
-                            mediaStageCell(
-                                pageID: pageID,
-                                isActive: pageID == activeID,
-                                viewportSize: viewportSize,
-                                backgroundTone: backgroundTone,
-                                dragScale: dragScale
-                            )
-                            .frame(width: viewportSize.width, height: viewportSize.height)
-                            .id(pageID)
-                        }
-                    }
-                    .scrollTargetLayout()
-                }
-                .scrollTargetBehavior(.paging)
-                .scrollPosition(id: $pagedPhotoID)
-                .scrollDisabled(isZoomed || isDraggingVertically || isEditorFocused)
-                .frame(width: viewportSize.width, height: viewportSize.height)
-                .onAppear {
-                    // Pages holding a UIKit zoom container keep the lazy pager
-                    // from always honouring its initial scroll position, so
-                    // land on the active page explicitly. Scrolling here, in
-                    // the same update, shows that page from the first frame.
-                    // design-allow: deferred-fix 懒分页器里有 UIKit 缩放容器时不认初始 scrollPosition；同步 scrollTo 逐帧验证第 1 帧已在当前页（#573），去掉会停在第 1 张。
-                    pagerProxy.scrollTo(activeID, anchor: .leading)
-                }
-            }
-        } else {
-            mediaStageCell(
-                pageID: activeID,
-                isActive: true,
-                viewportSize: viewportSize,
-                backgroundTone: backgroundTone,
-                dragScale: dragScale
-            )
-            .frame(width: viewportSize.width, height: viewportSize.height)
-        }
-    }
-
-    private func mediaStageCell(
-        pageID: String,
-        isActive: Bool,
-        viewportSize: CGSize,
-        backgroundTone: Color,
-        dragScale: CGFloat
-    ) -> some View {
-        let cellScale: CGFloat = isActive ? dragScale : 1
-        let cellOffsetY: CGFloat = isActive ? dragTranslationY : 0
-        let isTypingKeyboardUp: Bool = isActive && mode == .typing && isEditorFocused
+        let isTypingKeyboardUp: Bool = mode == .typing && isEditorFocused
         let topClearance: CGFloat = fixedSafeTop + PhoneMetrics.control + 16
         let typingPhotoOffsetY: CGFloat = isTypingKeyboardUp
             ? CGFloat(
                 WritingComposerMetrics.typingPhotoVerticalOffset(
                     windowWidth: Double(viewportSize.width),
                     windowHeight: Double(viewportSize.height),
-                    imageAspectRatio: resolvedAspectRatio(for: pageID),
+                    imageAspectRatio: resolvedAspectRatio(for: activeID),
                     topClearance: Double(topClearance)
                 )
             )
             : 0
 
         return ZStack {
-            mediaBackdrop(
-                pageID: pageID,
-                isActive: isActive,
-                screenSize: viewportSize,
-                backgroundTone: backgroundTone
+            PhonePhotoPagerView(
+                photoIDs: photoIDs,
+                activePhotoID: activeID,
+                viewportSize: viewportSize,
+                displayScale: displayScale,
+                activeThumbnailEdition: activeThumbnailEdition,
+                isScrollEnabled: !isZoomed && !isDraggingVertically && !isEditorFocused,
+                isZoomEnabled: mode == .reading,
+                reduceMotion: reduceMotion,
+                resetZoomToken: zoomResetToken,
+                isRightToLeft: layoutDirection == .rightToLeft,
+                thumbnails: thumbnails,
+                activePlaybackOverlay: playbackOverlay,
+                onActivePhotoIDChange: { (nextID: String) in
+                    switchToPhoto(nextID)
+                },
+                onBrightnessChange: { (brightness: Double?) in
+                    photoBrightness = brightness
+                },
+                onAspectRatioChange: { (pageID: String, ratio: Double) in
+                    if loadedAspectRatioByPhotoID[pageID] != ratio {
+                        loadedAspectRatioByPhotoID[pageID] = ratio
+                    }
+                },
+                onZoomStateChange: { (zoomed: Bool) in
+                    if isPhotoZoomed != zoomed {
+                        isPhotoZoomed = zoomed
+                    }
+                },
+                onZoomGestureBegan: {
+                    // A second finger turns a pull-down that just started into
+                    // a pinch without hiding chrome until the user zooms in.
+                    if isDraggingVertically || dragTranslationY != 0 {
+                        isDraggingVertically = false
+                        crossedCloseThreshold = false
+                        dragTranslationY = 0
+                    }
+                },
+                onWillZoomIn: {
+                    guard mode == .reading else { return }
+                    if isDraggingVertically || dragTranslationY != 0 {
+                        isDraggingVertically = false
+                        crossedCloseThreshold = false
+                        dragTranslationY = 0
+                    }
+                    guard !isChromeHidden else { return }
+                    withAnimation(Motion.animation(Motion.fadeOut, reduceMotion: reduceMotion)) {
+                        isChromeHidden = true
+                    }
+                },
+                onPinchBelowFitRelease: {
+                    guard mode == .reading, isChromeHidden else { return }
+                    withAnimation(Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion)) {
+                        isChromeHidden = false
+                    }
+                },
+                onSingleTap: {
+                    handleBackdropSingleTap()
+                }
             )
             .offset(y: typingPhotoOffsetY)
             .animation(Motion.animation(Motion.move, reduceMotion: reduceMotion), value: typingPhotoOffsetY)
-            .scaleEffect(cellScale)
-            .offset(y: cellOffsetY)
+            .scaleEffect(dragScale)
+            .offset(y: dragTranslationY)
             .gesture(verticalDismissGesture(containerSize: viewportSize))
 
-            if isActive, videoController.isLoading {
+            if videoController.isLoading {
                 WaitingIndicator(
                     explanation: videoController.isDownloadingFromICloud
                         ? String(localized: "Getting the original from iCloud")
@@ -463,57 +483,6 @@ struct WritingPage: View {
             }
         }
         .frame(width: viewportSize.width, height: viewportSize.height)
-    }
-
-    private func mediaBackdrop(
-        pageID: String,
-        isActive: Bool,
-        screenSize: CGSize,
-        backgroundTone: Color
-    ) -> some View {
-        WritingPhotoBackdrop(
-            photoID: pageID,
-            screenSize: screenSize,
-            backgroundTone: backgroundTone,
-            isActivePage: isActive,
-            isZoomEnabled: isActive && mode == .reading,
-            resetZoomToken: isActive ? zoomResetToken : 0,
-            overlay: isActive ? playbackOverlay : nil,
-            onBrightnessChange: { (brightness: Double?) in
-                if isActive {
-                    photoBrightness = brightness
-                }
-            },
-            onAspectRatioChange: { (ratio: Double) in
-                if loadedAspectRatioByPhotoID[pageID] != ratio {
-                    loadedAspectRatioByPhotoID[pageID] = ratio
-                }
-            },
-            onZoomStateChange: { (zoomed: Bool) in
-                guard isActive else { return }
-                if isPhotoZoomed != zoomed {
-                    isPhotoZoomed = zoomed
-                }
-            },
-            onWillZoomIn: {
-                guard isActive, mode == .reading else { return }
-                // A second finger turns a pull-down that just started into a
-                // pinch: the photo springs back into place and zooms instead.
-                if isDraggingVertically || dragTranslationY != 0 {
-                    isDraggingVertically = false
-                    crossedCloseThreshold = false
-                    dragTranslationY = 0
-                }
-                guard !isChromeHidden else { return }
-                withAnimation(Motion.animation(Motion.fadeOut, reduceMotion: reduceMotion)) {
-                    isChromeHidden = true
-                }
-            },
-            onSingleTap: {
-                guard isActive else { return }
-                handleBackdropSingleTap()
-            }
-        )
     }
 
     /// The active page's playing video or Live Photo, which the zoom
@@ -591,11 +560,11 @@ struct WritingPage: View {
         }
     }
 
-    private func prewarmAdjacentPhotos(around activeID: String, longEdgePixels: Int) async {
+    private func prewarmAdjacentPhotos(around activeID: String, in photoIDs: [String], longEdgePixels: Int) async {
         guard longEdgePixels > 0 else { return }
         let neighbors: [String] = WritingComposerMetrics.neighborPrefetchIDs(
             around: activeID,
-            in: chapterPhotoIDs,
+            in: photoIDs,
             radius: 1
         )
         guard !neighbors.isEmpty else { return }
@@ -1321,9 +1290,6 @@ struct WritingPage: View {
         dragTranslationY = 0
         isDraggingVertically = false
         currentPhotoID = nextCanonicalID
-        if pagedPhotoID != nextCanonicalID {
-            pagedPhotoID = nextCanonicalID
-        }
         configuredPhotoID = nil
         configureIfNeeded(photo: shelf.photo(id: nextCanonicalID))
     }
@@ -1613,6 +1579,46 @@ private struct WritingExpandedComposerSheet: View {
         .onAppear {
             isFocused = true
         }
+    }
+}
+
+/// Determines which photos `WritingPage` pages through horizontally, matching
+/// the entry surface (Apple Photos parity item #7):
+/// - Direct tap from the Moments grid pages across the entire library in
+///   Moments grid order (crossing chapter boundaries).
+/// - Opening from a chapter (Chapters tab, ChapterRead inside Moments, Recent,
+///   or a deep link) pages within that chapter.
+enum WritingPagingScope: Equatable, Sendable {
+    case momentsGrid
+    case chapter
+
+    static func resolve(tab: PhoneTab, path: [PhoneRoute]) -> WritingPagingScope {
+        guard tab == .moments else { return .chapter }
+        let hasChapterInPath: Bool = path.contains { (route: PhoneRoute) in
+            if case .chapter = route { return true }
+            return false
+        }
+        return hasChapterInPath ? .chapter : .momentsGrid
+    }
+}
+
+/// Memoizes `MomentsGridProjection.allGridPhotoIDs(from:)` across SwiftUI body
+/// evaluations during dragging or typing so full-library paging stays O(1).
+@MainActor
+private final class WritingMomentsPhotoIDsCache {
+    private var lastRevision: Int = -1
+    private var lastCardCount: Int = -1
+    private var cachedIDs: [String] = []
+
+    func photoIDs(revision: Int, cardCount: Int, build: () -> [String]) -> [String] {
+        if lastRevision == revision && lastCardCount == cardCount {
+            return cachedIDs
+        }
+        let ids: [String] = build()
+        lastRevision = revision
+        lastCardCount = cardCount
+        cachedIDs = ids
+        return ids
     }
 }
 
