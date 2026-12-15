@@ -92,6 +92,18 @@ enum LibrarySearchIndex {
                 if let sceneWords = state.sceneTerms[id] {
                     extras += sceneWords
                 }
+                if !state.translatedTermsBySourceHash.isEmpty {
+                    for memory in item.writtenMemories {
+                        if let translated = state.translatedTermsBySourceHash[TranslationCacheKey.hashText(memory.text)] {
+                            extras += translated
+                        }
+                        let trimmed = memory.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !trimmed.isEmpty, trimmed != memory.text,
+                           let translated = state.translatedTermsBySourceHash[TranslationCacheKey.hashText(trimmed)] {
+                            extras += translated
+                        }
+                    }
+                }
                 if LibraryFilterEngine.matchesSearch(item, query, extras: extras) {
                     found.insert(id)
                     let boost = (item.isFavorite ? 15 : 0) + (item.hasWrittenMemory ? 10 : 0)
@@ -115,6 +127,41 @@ enum LibrarySearchIndex {
             if state.sceneTerms[id] != value {
                 state.sceneTerms[id] = value
                 if state.fields[id] != nil { touched.insert(id) }
+            }
+        }
+        guard !touched.isEmpty else { return }
+        state.refresh(touched, budget: refreshBudget)
+        scheduleSlices(state)
+    }
+
+    /// Merges newly cached translations (keyed by `SHA256(sourceText)`) from
+    /// local `TranslationCache` into the live index without touching SwiftData.
+    static func applyTranslationTerms(_ updates: [String: [String]]) {
+        guard let state, !updates.isEmpty else { return }
+        var touched = Set<String>()
+        for (sourceHash, terms) in updates {
+            let value: [String]? = terms.isEmpty ? nil : terms
+            if state.translatedTermsBySourceHash[sourceHash] != value {
+                state.translatedTermsBySourceHash[sourceHash] = value
+                for id in state.photosBySourceHash[sourceHash] ?? [] where state.fields[id] != nil {
+                    touched.insert(id)
+                }
+            }
+        }
+        guard !touched.isEmpty else { return }
+        state.refresh(touched, budget: refreshBudget)
+        scheduleSlices(state)
+    }
+
+    /// Removes all cached translation terms from the live search index.
+    static func clearTranslationTerms() {
+        guard let state, !state.translatedTermsBySourceHash.isEmpty else { return }
+        let oldHashes = Array(state.translatedTermsBySourceHash.keys)
+        state.translatedTermsBySourceHash.removeAll()
+        var touched = Set<String>()
+        for sourceHash in oldHashes {
+            for id in state.photosBySourceHash[sourceHash] ?? [] where state.fields[id] != nil {
+                touched.insert(id)
             }
         }
         guard !touched.isEmpty else { return }
@@ -320,6 +367,7 @@ enum LibrarySearchIndex {
         #if os(macOS)
         state.sceneTerms = VisualSceneTagger.shared.termsByPhoto
         #endif
+        state.translatedTermsBySourceHash = TranslationSearchFeeder.shared.termsBySourceHash
         state.pending = prepared.pending
         state.pendingSet = prepared.pendingSet
         state.photoRevision = photoRevision
@@ -333,6 +381,7 @@ enum LibrarySearchIndex {
         #if os(macOS)
         VisualSceneTagger.shared.start(container: container)
         #endif
+        TranslationSearchFeeder.shared.start()
         // If anything changed while preparing off-main, pick up only the delta.
         var currentPlaceHasher = Hasher()
         currentPlaceHasher.combine(store.placeRevision)
@@ -525,6 +574,7 @@ enum LibrarySearchIndex {
         var chapterKeys: Set<String>
         var placeKeys: Set<String>
         var placeID: String?
+        var sourceHashes: Set<String>
     }
 
     private static let writtenEntities: [String] = [
@@ -552,6 +602,8 @@ enum LibrarySearchIndex {
         var tags: [String: [String]] = [:]
         /// Trilingual visual scene terms classified off-main via `VNClassifyImageRequest`.
         var sceneTerms: [String: [String]] = [:]
+        /// Cached local translations keyed by `SHA256(sourceText)` fed incrementally from `TranslationCache`.
+        var translatedTermsBySourceHash: [String: [String]] = [:]
         var names: [String: [String]] = [:]
         var exactNames: [String: [String]] = [:]
         var memberships: [String: [String]] = [:]
@@ -568,6 +620,8 @@ enum LibrarySearchIndex {
         var photosByChapter: [String: Set<String>] = [:]
         var photosByPlace: [String: Set<String>] = [:]
         var photosByPlaceID: [String: Set<String>] = [:]
+        var photosBySourceHash: [String: Set<String>] = [:]
+        var sourceHashCache: [String: String] = [:]
         /// Cached full ancestor-chain place names (`placeID -> [spot, area, city]`).
         var placeAncestorsByID: [String: [String]] = [:]
         /// Quantized 0.05° cache for offline trilingual country + nearby town names.
@@ -1190,6 +1244,34 @@ enum LibrarySearchIndex {
             return names
         }
 
+        private func cachedSourceHash(for text: String) -> String {
+            if let cached = sourceHashCache[text] { return cached }
+            if sourceHashCache.count >= 20_000 { sourceHashCache.removeAll(keepingCapacity: true) }
+            let hash = TranslationCacheKey.hashText(text)
+            sourceHashCache[text] = hash
+            return hash
+        }
+
+        private func collectTranslations(for sourceTexts: [String], hashes: inout Set<String>, into destination: inout [String]) {
+            guard !sourceTexts.isEmpty else { return }
+            var seen = Set<String>()
+            for text in sourceTexts {
+                let rawHash = cachedSourceHash(for: text)
+                hashes.insert(rawHash)
+                for candidate in translatedTermsBySourceHash[rawHash] ?? [] where seen.insert(candidate).inserted {
+                    destination.append(candidate)
+                }
+                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty && trimmed != text {
+                    let trimmedHash = cachedSourceHash(for: trimmed)
+                    hashes.insert(trimmedHash)
+                    for candidate in translatedTermsBySourceHash[trimmedHash] ?? [] where seen.insert(candidate).inserted {
+                        destination.append(candidate)
+                    }
+                }
+            }
+        }
+
         /// A photo's entry, and where it is filed. Its fields are read.
         private func entry(for id: String) -> (texts: [String], meta: SearchPhotoMeta) {
             guard let own = fields[id] else { return ([], .empty) }
@@ -1198,34 +1280,48 @@ enum LibrarySearchIndex {
             let ancestors: [String] = own.hasPlaceOverride ? [] : (own.placeID.flatMap { placeAncestorsByID[$0] } ?? [])
             let allPlaceNames: [String] = own.placeNames + ancestors
             let photo = WrittenTextIndex.Photo(id: id, dayKey: own.dayKey, chapterKeys: chapters, placeNames: allPlaceNames)
-            file(id, Filed(
-                dayKey: own.dayKey,
-                chapterKeys: Set(chapters),
-                placeKeys: Set(allPlaceNames.map(WrittenTextIndex.placeKey(for:)).filter { !$0.isEmpty }),
-                placeID: own.placeID
-            ))
             let offlineNames = offlinePlaceNames(latitude: own.latitude, longitude: own.longitude)
             let photoTags = tags[id] ?? []
             let photoNames = names[id] ?? []
             let tiered = book.tieredTexts(for: photo)
 
+            var writtenSourceHashes = Set<String>()
+            var translatedTitles: [String] = []
+            var translatedMemories: [String] = []
+            var translatedComments: [String] = []
+            collectTranslations(for: tiered.titles, hashes: &writtenSourceHashes, into: &translatedTitles)
+            collectTranslations(for: tiered.memories, hashes: &writtenSourceHashes, into: &translatedMemories)
+            collectTranslations(for: tiered.comments, hashes: &writtenSourceHashes, into: &translatedComments)
+
+            file(id, Filed(
+                dayKey: own.dayKey,
+                chapterKeys: Set(chapters),
+                placeKeys: Set(allPlaceNames.map(WrittenTextIndex.placeKey(for:)).filter { !$0.isEmpty }),
+                placeID: own.placeID,
+                sourceHashes: writtenSourceHashes
+            ))
+
             // Tier 1 (Primary): place names, offline country/town names, photo
-            // title, chapter/trip titles, user tags, and people names/relations.
+            // title, chapter/trip titles (+ cached translations), user tags, and
+            // people names/relations.
             var texts: [String] = allPlaceNames
             if !offlineNames.isEmpty { texts += offlineNames }
             if !own.title.isEmpty { texts.append(own.title) }
             if !tiered.titles.isEmpty { texts += tiered.titles }
+            if !translatedTitles.isEmpty { texts += translatedTitles }
             if !photoTags.isEmpty { texts += photoTags }
             if !photoNames.isEmpty { texts += photoNames }
             let primaryTextCount = texts.count
 
-            // Tier 2 (Memory body): photo, day, chapter and place memories.
+            // Tier 2 (Memory body): photo, day, chapter and place memories (+ cached translations).
             if !tiered.memories.isEmpty { texts += tiered.memories }
-            let memoryTextCount = tiered.memories.count
+            if !translatedMemories.isEmpty { texts += translatedMemories }
+            let memoryTextCount = tiered.memories.count + translatedMemories.count
 
-            // Tier 3 (Secondary): comments/replies, visual scene search terms,
+            // Tier 3 (Secondary): comments/replies (+ cached translations), visual scene terms,
             // per-photo date strings, and controlled pinyin expansions.
             if !tiered.comments.isEmpty { texts += tiered.comments }
+            if !translatedComments.isEmpty { texts += translatedComments }
             if let sceneWords = sceneTerms[id], !sceneWords.isEmpty {
                 texts += sceneWords
             }
@@ -1278,6 +1374,7 @@ enum LibrarySearchIndex {
             for key in new.chapterKeys { photosByChapter[key, default: []].insert(id) }
             for key in new.placeKeys { photosByPlace[key, default: []].insert(id) }
             if let placeID = new.placeID { photosByPlaceID[placeID, default: []].insert(id) }
+            for hash in new.sourceHashes { photosBySourceHash[hash, default: []].insert(id) }
         }
 
         private func unfile(_ id: String) {
@@ -1286,6 +1383,10 @@ enum LibrarySearchIndex {
             for key in old.chapterKeys { photosByChapter[key]?.remove(id) }
             for key in old.placeKeys { photosByPlace[key]?.remove(id) }
             if let placeID = old.placeID { photosByPlaceID[placeID]?.remove(id) }
+            for hash in old.sourceHashes {
+                photosBySourceHash[hash]?.remove(id)
+                if photosBySourceHash[hash]?.isEmpty == true { photosBySourceHash.removeValue(forKey: hash) }
+            }
         }
 
         /// The photos a change of the written texts reaches.
@@ -1324,7 +1425,9 @@ enum LibrarySearchIndex {
             #if os(macOS)
             state.sceneTerms = VisualSceneTagger.shared.termsByPhoto
             #endif
+            state.translatedTermsBySourceHash = TranslationSearchFeeder.shared.termsBySourceHash
             Self.state = state
+            TranslationSearchFeeder.shared.start()
         }
         var touched = Set<String>()
 

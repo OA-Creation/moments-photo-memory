@@ -137,6 +137,14 @@ struct TranslationLibraryIdentity: Equatable, Sendable {
 final class TranslationCache: @unchecked Sendable {
     /// Shared local translation cache across coordinator, sync pre-warm, and notifications.
     static let shared = TranslationCache()
+
+    /// Incremental cache change events emitted outside the internal lock for
+    /// observers such as `TranslationSearchFeeder` (`LibrarySearchIndex`).
+    enum ChangeEvent: Equatable, Sendable {
+        case updated(sourceTextSHA256: String, translatedTexts: [String])
+        case cleared
+    }
+
     static let folderName = "TranslationCache"
     static let databaseFileName = "translations.sqlite"
 
@@ -175,6 +183,7 @@ final class TranslationCache: @unchecked Sendable {
     private var dirtyAccessByStorageKey: [String: Date] = [:]
     private var totalStoredBytes: Int = 0
     private var cachedEntryCount: Int = 0
+    private var changeObservers: [UUID: @Sendable (ChangeEvent) -> Void] = [:]
 
     /// Internal diagnostics counters verified by unit tests to ensure warm L0
     /// `bestEntry` reads perform zero SQLite reads or writes.
@@ -247,6 +256,33 @@ final class TranslationCache: @unchecked Sendable {
     /// URL of the SQLite file inside `directoryURL`.
     var databaseURL: URL {
         directoryURL.appending(path: Self.databaseFileName)
+    }
+
+    // MARK: - Change Observation & Search Snapshots
+
+    @discardableResult
+    func addChangeObserver(_ observer: @escaping @Sendable (ChangeEvent) -> Void) -> UUID {
+        let id = UUID()
+        lock.lock(); changeObservers[id] = observer; lock.unlock()
+        return id
+    }
+
+    func removeChangeObserver(_ id: UUID) {
+        lock.lock(); changeObservers.removeValue(forKey: id); lock.unlock()
+    }
+
+    /// Returns all non-expired cached translations grouped by `sourceTextSHA256`,
+    /// keeping the highest-priority engine tier per `(source_hash, target_lang)`.
+    func allTranslationsBySourceHash(now: Date = .now) -> [String: [String]] {
+        lock.lock(); defer { lock.unlock() }
+        return readBestTranslationsLocked(sourceHash: nil, now: now)
+    }
+
+    func translations(forSourceTextSHA256 sourceHash: String, now: Date = .now) -> [String] {
+        let normalized = sourceHash.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !normalized.isEmpty else { return [] }
+        lock.lock(); defer { lock.unlock() }
+        return readBestTranslationsLocked(sourceHash: normalized, now: now)[normalized] ?? []
     }
 
     // MARK: - L0 Lookup
@@ -372,7 +408,6 @@ final class TranslationCache: @unchecked Sendable {
         now: Date = .now
     ) -> TranslationCacheEntry {
         lock.lock()
-        defer { lock.unlock() }
 
         let byteSize = Self.estimatedByteSize(
             key: key,
@@ -395,9 +430,15 @@ final class TranslationCache: @unchecked Sendable {
         dirtyAccessByStorageKey.removeValue(forKey: key.storageKey)
         insertMemoryLocked(entry)
 
+        var affectedHashes: Set<String> = [key.sourceTextSHA256]
         if totalStoredBytes > maxBytes {
-            pruneLocked(now: now)
+            affectedHashes.formUnion(pruneLocked(now: now))
         }
+        let observers = Array(changeObservers.values)
+        let events = observers.isEmpty ? [] : makeUpdateEventsLocked(for: affectedHashes, now: now)
+        lock.unlock()
+
+        Self.notify(events, to: observers)
         return entry
     }
 
@@ -428,8 +469,11 @@ final class TranslationCache: @unchecked Sendable {
     /// entries until total stored bytes are at or below `maxBytes`.
     func prune(now: Date = .now) {
         lock.lock()
-        defer { lock.unlock() }
-        pruneLocked(now: now)
+        let evictedHashes = pruneLocked(now: now)
+        let observers = Array(changeObservers.values)
+        let events = (observers.isEmpty || evictedHashes.isEmpty) ? [] : makeUpdateEventsLocked(for: evictedHashes, now: now)
+        lock.unlock()
+        Self.notify(events, to: observers)
     }
 
     /// Removes all cached entries from memory and completely wipes/recreates
@@ -437,8 +481,10 @@ final class TranslationCache: @unchecked Sendable {
     /// plaintext remains in free pages or WAL logs.
     func clearAll() {
         lock.lock()
-        defer { lock.unlock() }
         clearAllLocked(preservingMeta: false)
+        let observers = Array(changeObservers.values)
+        lock.unlock()
+        Self.notify([.cleared], to: observers)
     }
 
     /// Current number of entries in the cache.
@@ -489,7 +535,6 @@ final class TranslationCache: @unchecked Sendable {
     @discardableResult
     func reconcileLibraryIdentity(_ current: TranslationLibraryIdentity) -> Bool {
         lock.lock()
-        defer { lock.unlock() }
 
         let previousStable = readMetaLocked(key: Self.identityMetaKey)
         let previousRestore = readMetaLocked(key: Self.restoreMetaKey)
@@ -514,13 +559,17 @@ final class TranslationCache: @unchecked Sendable {
             if let restoreStamp = current.restoreEventSerialized ?? previousRestore {
                 writeMetaLocked(key: Self.restoreMetaKey, value: restoreStamp)
             }
+            let observers = Array(changeObservers.values)
+            lock.unlock()
             MomentsLog.notice(.app, "translation-cache-reset-library-change")
+            Self.notify([.cleared], to: observers)
             return true
         }
 
         if previousStable == nil && current.hasStableIdentity {
             writeMetaLocked(key: Self.identityMetaKey, value: current.stableSerialized)
         }
+        lock.unlock()
         return false
     }
 
@@ -528,7 +577,6 @@ final class TranslationCache: @unchecked Sendable {
     /// reopens a fresh empty cache.
     func archiveAside(into backupFolder: URL) throws {
         lock.lock()
-        defer { lock.unlock() }
 
         closeDatabaseLocked()
         clearMemoryStateLocked()
@@ -536,14 +584,23 @@ final class TranslationCache: @unchecked Sendable {
         cachedEntryCount = 0
 
         let fileManager = FileManager.default
-        if fileManager.fileExists(atPath: directoryURL.path) {
-            let destination = backupFolder.appending(path: directoryURL.lastPathComponent, directoryHint: .isDirectory)
-            if fileManager.fileExists(atPath: destination.path) {
-                try fileManager.removeItem(at: destination)
+        do {
+            if fileManager.fileExists(atPath: directoryURL.path) {
+                let destination = backupFolder.appending(path: directoryURL.lastPathComponent, directoryHint: .isDirectory)
+                if fileManager.fileExists(atPath: destination.path) {
+                    try fileManager.removeItem(at: destination)
+                }
+                try fileManager.moveItem(at: directoryURL, to: destination)
             }
-            try fileManager.moveItem(at: directoryURL, to: destination)
+        } catch {
+            openDatabaseLocked()
+            lock.unlock()
+            throw error
         }
         openDatabaseLocked()
+        let observers = Array(changeObservers.values)
+        lock.unlock()
+        Self.notify([.cleared], to: observers)
     }
 
     // MARK: - Private SQLite Implementation
@@ -827,24 +884,26 @@ final class TranslationCache: @unchecked Sendable {
         }
     }
 
-    private func pruneLocked(now: Date) {
-        guard let database else { return }
+    @discardableResult
+    private func pruneLocked(now: Date) -> Set<String> {
+        guard let database else { return [] }
 
         // Flush throttled in-memory access timestamps before ordering by LRU.
         flushDirtyAccessTimestampsLocked()
 
+        var evictedHashes: Set<String> = []
+
         // 1. Age-based expiry (default 90 days since last access).
         let cutoff = now.timeIntervalSinceReferenceDate - maxAge
         var expiredKeys: [String] = []
-        let selectExpiredSQL = "SELECT storage_key FROM translation_entries WHERE last_accessed_at < ?;"
+        let selectExpiredSQL = "SELECT storage_key, source_hash FROM translation_entries WHERE last_accessed_at < ?;"
         var selectExpired: OpaquePointer?
         if sqlite3_prepare_v2(database, selectExpiredSQL, -1, &selectExpired, nil) == SQLITE_OK {
             defer { sqlite3_finalize(selectExpired) }
             sqlite3_bind_double(selectExpired, 1, cutoff)
             while sqlite3_step(selectExpired) == SQLITE_ROW {
-                if let key = readText(selectExpired, 0) {
-                    expiredKeys.append(key)
-                }
+                if let key = readText(selectExpired, 0) { expiredKeys.append(key) }
+                if let hash = readText(selectExpired, 1) { evictedHashes.insert(hash) }
             }
         }
         if !expiredKeys.isEmpty {
@@ -855,32 +914,30 @@ final class TranslationCache: @unchecked Sendable {
                 sqlite3_bind_double(deleteExpired, 1, cutoff)
                 _ = sqlite3_step(deleteExpired)
             }
-            for key in expiredKeys {
-                evictMemoryKeyLocked(storageKey: key)
-            }
+            for key in expiredKeys { evictMemoryKeyLocked(storageKey: key) }
         }
 
         refreshStatsLocked()
 
         // 2. Byte-budget LRU eviction (default 20 MB cap).
-        guard totalStoredBytes > maxBytes else { return }
+        guard totalStoredBytes > maxBytes else { return evictedHashes }
 
-        let selectOrderSQL = "SELECT storage_key, byte_size FROM translation_entries ORDER BY last_accessed_at ASC, created_at ASC;"
+        let selectOrderSQL = "SELECT storage_key, byte_size, source_hash FROM translation_entries ORDER BY last_accessed_at ASC, created_at ASC;"
         var selectOrder: OpaquePointer?
-        guard sqlite3_prepare_v2(database, selectOrderSQL, -1, &selectOrder, nil) == SQLITE_OK else { return }
+        guard sqlite3_prepare_v2(database, selectOrderSQL, -1, &selectOrder, nil) == SQLITE_OK else { return evictedHashes }
         defer { sqlite3_finalize(selectOrder) }
 
         var keysToEvict: [String] = []
         var remainingBytes = totalStoredBytes
         while remainingBytes > maxBytes, sqlite3_step(selectOrder) == SQLITE_ROW {
             if let key = readText(selectOrder, 0) {
-                let size = Int(sqlite3_column_int64(selectOrder, 1))
                 keysToEvict.append(key)
-                remainingBytes -= size
+                if let hash = readText(selectOrder, 2) { evictedHashes.insert(hash) }
+                remainingBytes -= Int(sqlite3_column_int64(selectOrder, 1))
             }
         }
 
-        guard !keysToEvict.isEmpty else { return }
+        guard !keysToEvict.isEmpty else { return evictedHashes }
         _ = sqlite3_exec(database, "BEGIN IMMEDIATE TRANSACTION;", nil, nil, nil)
         let deleteOneSQL = "DELETE FROM translation_entries WHERE storage_key = ?;"
         var deleteOne: OpaquePointer?
@@ -896,6 +953,64 @@ final class TranslationCache: @unchecked Sendable {
         }
         _ = sqlite3_exec(database, "COMMIT;", nil, nil, nil)
         refreshStatsLocked()
+        return evictedHashes
+    }
+
+    private func makeUpdateEventsLocked(for hashes: Set<String>, now: Date) -> [ChangeEvent] {
+        hashes.sorted().map { hash in
+            let texts = readBestTranslationsLocked(sourceHash: hash, now: now)[hash] ?? []
+            return .updated(sourceTextSHA256: hash, translatedTexts: texts)
+        }
+    }
+
+    private func readBestTranslationsLocked(sourceHash filterHash: String?, now: Date) -> [String: [String]] {
+        guard let database else { return [:] }
+        let cutoff = now.timeIntervalSinceReferenceDate - maxAge
+        let sql = filterHash == nil
+            ? "SELECT source_hash, target_lang, engine_tier, translated_text, created_at FROM translation_entries WHERE last_accessed_at >= ?;"
+            : "SELECT source_hash, target_lang, engine_tier, translated_text, created_at FROM translation_entries WHERE source_hash = ? AND last_accessed_at >= ?;"
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK else { return [:] }
+        defer { sqlite3_finalize(statement) }
+        if let filterHash {
+            bindText(statement, 1, filterHash)
+            sqlite3_bind_double(statement, 2, cutoff)
+        } else {
+            sqlite3_bind_double(statement, 1, cutoff)
+        }
+
+        struct Key: Hashable { let hash: String; let target: String }
+        struct Ranked { let rank: Int; let createdAt: TimeInterval; let text: String }
+        var bestByKey: [Key: Ranked] = [:]
+        while sqlite3_step(statement) == SQLITE_ROW {
+            guard let hash = readText(statement, 0),
+                  let target = readText(statement, 1),
+                  let tier = readText(statement, 2).flatMap(Self.decodeEngineTier),
+                  let rawText = readText(statement, 3)
+            else { continue }
+            let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { continue }
+            let candidate = Ranked(rank: Self.tierPriority(tier), createdAt: sqlite3_column_double(statement, 4), text: text)
+            let key = Key(hash: hash, target: target)
+            if let existing = bestByKey[key] {
+                if candidate.rank > existing.rank || (candidate.rank == existing.rank && candidate.createdAt > existing.createdAt) {
+                    bestByKey[key] = candidate
+                }
+            } else {
+                bestByKey[key] = candidate
+            }
+        }
+
+        var grouped: [String: Set<String>] = [:]
+        for (key, ranked) in bestByKey { grouped[key.hash, default: []].insert(ranked.text) }
+        return grouped.mapValues { $0.sorted() }
+    }
+
+    private static func notify(_ events: [ChangeEvent], to observers: [@Sendable (ChangeEvent) -> Void]) {
+        guard !events.isEmpty, !observers.isEmpty else { return }
+        for event in events {
+            for observer in observers { observer(event) }
+        }
     }
 
     /// Completely removes `translations.sqlite`, `-wal`, and `-shm` and

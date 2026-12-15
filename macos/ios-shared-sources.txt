@@ -183,6 +183,7 @@ Translation/CloudAITranslationEngine.swift
 Translation/NaturalLanguageDetector.swift
 Translation/TranslationCache.swift
 Translation/TranslationCoordinator.swift
+Translation/TranslationSearchFeeder.swift
 Translation/TranslationSessionHost.swift
 Translation/TranslationSettings.swift
 Translation/TranslationSyncBridge.swift
