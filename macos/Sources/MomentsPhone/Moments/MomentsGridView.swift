@@ -56,6 +56,10 @@ struct MomentsGridView: UIViewControllerRepresentable {
     let shelf: ChapterShelf?
     let router: PhoneRouter?
     let tabBar: PhoneTabBarMinimizeController?
+    var isSelecting: Bool = false
+    var selectedPhotoIDs: Set<String> = []
+    var bottomSelectionInset: CGFloat = 0
+    var onSelectionChange: (Set<String>) -> Void = { _ in }
     /// A pinch or a tap settled on a new tier (new, then old).
     let onTierChange: (MomentsGridZoomTier, MomentsGridZoomTier) -> Void
 
@@ -79,6 +83,10 @@ struct MomentsGridView: UIViewControllerRepresentable {
             shelf: shelf,
             router: router,
             tabBar: tabBar,
+            isSelecting: isSelecting,
+            selectedPhotoIDs: selectedPhotoIDs,
+            bottomSelectionInset: bottomSelectionInset,
+            onSelectionChange: onSelectionChange,
             onTierChange: onTierChange
         ))
     }
@@ -144,6 +152,10 @@ final class MomentsGridController: UIViewController,
         var shelf: ChapterShelf?
         var router: PhoneRouter?
         var tabBar: PhoneTabBarMinimizeController?
+        var isSelecting: Bool = false
+        var selectedPhotoIDs: Set<String> = []
+        var bottomSelectionInset: CGFloat = 0
+        var onSelectionChange: (Set<String>) -> Void = { _ in }
         var onTierChange: (MomentsGridZoomTier, MomentsGridZoomTier) -> Void
     }
 
@@ -156,8 +168,11 @@ final class MomentsGridController: UIViewController,
 
     private(set) var inputs: Inputs?
     private(set) var sections: [MomentsGridSection] = []
+    private(set) var orderedPhotoIDs: [String] = []
     private var sectionsVersion: Int = .min
     private(set) var tier: MomentsGridZoomTier = .defaultTier
+    private(set) var isSelecting = false
+    private(set) var selectedPhotoIDs: Set<String> = []
     let layout = MomentsGridLayout()
     private(set) lazy var collectionView = UICollectionView(frame: .zero, collectionViewLayout: layout)
     private let headerHost = UIHostingController<AnyView>(rootView: AnyView(EmptyView()))
@@ -168,6 +183,7 @@ final class MomentsGridController: UIViewController,
     private var sectionHeaderHeights: [Double] = []
     private var sectionHeaderHeightsWidth: CGFloat = 0
     private(set) var pinch: MomentsGridPinchDriver!
+    private(set) var selectionDriver: MomentsGridSelectionDriver!
     private var lastScrollSample: PhoneVerticalScrollSample?
     private(set) var prefetchQueue: [String] = []
     private var prefetchTask: Task<Void, Never>?
@@ -221,6 +237,8 @@ final class MomentsGridController: UIViewController,
         layout.source = self
         pinch = MomentsGridPinchDriver(controller: self)
         pinch.attach(to: collectionView)
+        selectionDriver = MomentsGridSelectionDriver(controller: self)
+        selectionDriver.attach(to: collectionView)
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (controller: MomentsGridController, _: UITraitCollection) in
             controller.textSizeChanged()
         }
@@ -272,8 +290,18 @@ final class MomentsGridController: UIViewController,
             return
         }
         let isFirst: Bool = inputs == nil
+        let selectionModeChanged: Bool = isSelecting != next.isSelecting
+        let selectionSetChanged: Bool = selectedPhotoIDs != next.selectedPhotoIDs
         inputs = next
         pinch.isEnabled = next.isPinchEnabled
+        isSelecting = next.isSelecting
+        selectedPhotoIDs = next.selectedPhotoIDs
+        selectionDriver.isSelecting = next.isSelecting
+        collectionView.allowsMultipleSelection = next.isSelecting
+        if abs(collectionView.contentInset.bottom - next.bottomSelectionInset) > 0.5 {
+            collectionView.contentInset.bottom = next.bottomSelectionInset
+            collectionView.verticalScrollIndicatorInsets.bottom = next.bottomSelectionInset
+        }
         headerHost.rootView = next.header
         if headerKey != next.headerKey {
             headerKey = next.headerKey
@@ -290,6 +318,7 @@ final class MomentsGridController: UIViewController,
         if next.sectionsVersion != sectionsVersion {
             let sameShape: Bool = !isFirst && Self.sameShape(sections, next.sections)
             sections = next.sections
+            orderedPhotoIDs = next.sections.flatMap { $0.photos.map(\.id) }
             sectionsVersion = next.sectionsVersion
             sectionHeaderHeights = []
             layout.rebuild()
@@ -298,6 +327,9 @@ final class MomentsGridController: UIViewController,
             } else {
                 collectionView.reloadData()
             }
+            syncCollectionViewSelection()
+        } else if selectionModeChanged || selectionSetChanged {
+            refreshVisibleSelectionState()
         }
         if !isFirst, next.tier != tier, !pinch.isActive {
             show(tier: next.tier, keeping: anchorAtViewportMiddle())
@@ -512,17 +544,71 @@ final class MomentsGridController: UIViewController,
         return cell
     }
 
+    /// Applies a selection update produced by `MomentsGridSelectionDriver`
+    /// right away on visible cells before notifying SwiftUI.
+    func applySelectionFromDriver(_ next: Set<String>) {
+        guard isSelecting, next != selectedPhotoIDs else { return }
+        selectedPhotoIDs = next
+        refreshVisibleSelectionState()
+        inputs?.onSelectionChange(next)
+    }
+
+    /// Updates only the selection overlay and accessibility traits on visible
+    /// cells plus `collectionView`'s selected index paths, with zero reload.
+    func refreshVisibleSelectionState() {
+        for indexPath in collectionView.indexPathsForVisibleItems {
+            guard let cell = collectionView.cellForItem(at: indexPath) as? MomentsPhotoCell,
+                  let photo = photo(at: indexPath) else { continue }
+            let selected: Bool = isSelecting && selectedPhotoIDs.contains(photo.id)
+            cell.tile.setSelectionState(isSelecting: isSelecting, isSelected: selected)
+            cell.applySelectionAccessibility(isSelecting: isSelecting, isSelected: selected)
+        }
+        syncCollectionViewSelection()
+    }
+
+    private func syncCollectionViewSelection() {
+        guard isSelecting else {
+            for indexPath in collectionView.indexPathsForSelectedItems ?? [] {
+                collectionView.deselectItem(at: indexPath, animated: false)
+            }
+            return
+        }
+        let current = Set(collectionView.indexPathsForSelectedItems ?? [])
+        for indexPath in collectionView.indexPathsForVisibleItems {
+            guard let photo = photo(at: indexPath) else { continue }
+            let wanted: Bool = selectedPhotoIDs.contains(photo.id)
+            if wanted, !current.contains(indexPath) {
+                collectionView.selectItem(at: indexPath, animated: false, scrollPosition: [])
+            } else if !wanted, current.contains(indexPath) {
+                collectionView.deselectItem(at: indexPath, animated: false)
+            }
+        }
+        for indexPath in current {
+            guard let photo = photo(at: indexPath) else {
+                collectionView.deselectItem(at: indexPath, animated: false)
+                continue
+            }
+            if !selectedPhotoIDs.contains(photo.id) {
+                collectionView.deselectItem(at: indexPath, animated: false)
+            }
+        }
+    }
+
     private func configure(_ cell: MomentsPhotoCell, at indexPath: IndexPath) {
         guard let inputs, let photo = photo(at: indexPath) else { return }
+        let selected: Bool = isSelecting && selectedPhotoIDs.contains(photo.id)
         cell.tile.configure(
             photo: photo,
             tier: tier,
             thumbnails: inputs.thumbnails,
             actions: inputs.actions,
             displayScale: displayScale,
-            reduceMotion: inputs.reduceMotion
+            reduceMotion: inputs.reduceMotion,
+            isSelecting: isSelecting,
+            isSelected: selected
         )
         cell.accessibilityLabel = MomentsGridText.accessibilityLabel(for: photo, locale: inputs.locale)
+        cell.applySelectionAccessibility(isSelecting: isSelecting, isSelected: selected)
         cell.configuredVersion = sectionsVersion
     }
 
@@ -556,20 +642,30 @@ final class MomentsGridController: UIViewController,
         header.configure(title: text.title, subtitle: text.subtitle, opensChapter: text.opensChapter)
         let chapterID: String? = sections.indices.contains(section) ? sections[section].chapterID : nil
         header.onTap = { [weak self] in
-            guard let self, let chapterID, let router = self.inputs?.router, !self.pinch.isActive else { return }
+            guard let self, !self.isSelecting, let chapterID, let router = self.inputs?.router, !self.pinch.isActive else { return }
             MomentsGridProjection.openChapter(chapterID, on: router)
         }
     }
 
-    // MARK: Taps
+    // MARK: Taps & multi-selection
 
     func collectionView(_ collectionView: UICollectionView, shouldSelectItemAt indexPath: IndexPath) -> Bool {
         pinch.acceptsTaps
     }
 
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+        guard pinch.acceptsTaps, let inputs, let photo = photo(at: indexPath) else {
+            collectionView.deselectItem(at: indexPath, animated: false)
+            return
+        }
+        if isSelecting {
+            if selectedPhotoIDs.insert(photo.id).inserted {
+                refreshVisibleSelectionState()
+                inputs.onSelectionChange(selectedPhotoIDs)
+            }
+            return
+        }
         collectionView.deselectItem(at: indexPath, animated: false)
-        guard pinch.acceptsTaps, let inputs, let photo = photo(at: indexPath) else { return }
         switch tier.tapAction(for: photo.id) {
         case .stepDownToFiveColumns:
             pinch.step(to: .fiveColumns, around: indexPath)
@@ -583,6 +679,22 @@ final class MomentsGridController: UIViewController,
         }
     }
 
+    func collectionView(_ collectionView: UICollectionView, didDeselectItemAt indexPath: IndexPath) {
+        guard isSelecting, pinch.acceptsTaps, let inputs, let photo = photo(at: indexPath) else { return }
+        if selectedPhotoIDs.remove(photo.id) != nil {
+            refreshVisibleSelectionState()
+            inputs.onSelectionChange(selectedPhotoIDs)
+        }
+    }
+
+    func collectionView(_ collectionView: UICollectionView, shouldBeginMultipleSelectionInteractionAt indexPath: IndexPath) -> Bool {
+        isSelecting && !pinch.isActive
+    }
+
+    func collectionView(_ collectionView: UICollectionView, didBeginMultipleSelectionInteractionAt indexPath: IndexPath) {
+        selectionDriver.cancelActiveDrag()
+    }
+
     // MARK: The long-press menu (the photo lifted above it, as in Photos)
 
     func collectionView(
@@ -590,7 +702,7 @@ final class MomentsGridController: UIViewController,
         contextMenuConfigurationForItemsAt indexPaths: [IndexPath],
         point: CGPoint
     ) -> UIContextMenuConfiguration? {
-        guard indexPaths.count == 1, let indexPath = indexPaths.first, !pinch.isActive,
+        guard !isSelecting, indexPaths.count == 1, let indexPath = indexPaths.first, !pinch.isActive,
               let inputs, let photo = photo(at: indexPath) else { return nil }
         let thumbnails: PhoneThumbnails = inputs.thumbnails
         let shelf: ChapterShelf? = inputs.shelf
@@ -797,7 +909,7 @@ final class MomentsGridController: UIViewController,
     // MARK: Scrolling (the tab bar shrinks as in the other tabs)
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
-        guard !isAdoptingTier, !pinch.isActive else { return }
+        guard !isAdoptingTier, !pinch.isActive, !isSelecting else { return }
         let insets: UIEdgeInsets = scrollView.adjustedContentInset
         let offset: Double = Double(scrollView.contentOffset.y + insets.top)
         let maximum: Double = Double(scrollView.contentSize.height + insets.top + insets.bottom - scrollView.bounds.height)

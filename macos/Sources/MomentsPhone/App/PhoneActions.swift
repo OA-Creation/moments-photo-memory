@@ -1124,6 +1124,36 @@ final class PhoneActions {
         return didSave
     }
 
+    /// Sets the favorite state for a batch of photos in one SwiftData save and
+    /// one push-only sync notification. Clearing (`value == false`) clears
+    /// every folded counterpart copy as well, matching `toggleFavorite(for:foldedIDs:)`.
+    @discardableResult
+    func setFavorites(
+        _ value: Bool,
+        for photoIDs: [String],
+        foldedIDsByPhoto: [String: [String]] = [:]
+    ) -> Bool {
+        let accountID: String = MomentsAccount.localID
+        var savedKeys = Set<SyncRecordKey>()
+        var seen = Set<String>()
+        for photoID in photoIDs {
+            let targets: [String] = value
+                ? [photoID]
+                : (foldedIDsByPhoto[photoID] ?? [photoID])
+            for targetID in targets where seen.insert(targetID).inserted {
+                guard let item = liveItem(id: targetID), item.isFavorite != value else { continue }
+                item.setFavorite(value, accountID: accountID, context: context)
+                let favoriteID: String = Favorite.recordID(mediaID: item.id, accountID: accountID)
+                savedKeys.insert(SyncRecordKey(.favorite, favoriteID))
+            }
+        }
+        guard !savedKeys.isEmpty else { return true }
+        guard saveNonMediaLocally() else { return false }
+        onLocalSave(savedKeys, [])
+        favoritesRevision &+= 1
+        return true
+    }
+
     // MARK: Media playback & grid badges (A-12)
 
     /// Exact version token for the unified media index (`recentMediaIndex()`

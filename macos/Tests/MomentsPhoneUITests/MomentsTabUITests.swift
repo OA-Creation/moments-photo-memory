@@ -689,4 +689,85 @@ final class MomentsTabUITests: PhoneUITestCase {
 
         XCTAssertNil(find("writing.back", timeout: 0.5), "pinching in a 4,000-photo library opened a photo")
     }
+
+    /// Item #9: entering selection mode hides the tab bar and shows the floating
+    /// Liquid Glass batch bar, one-finger horizontal drag sweeps a row without
+    /// switching tabs or opening a photo, vertical swipe still scrolls, Show
+    /// Selected filters to chosen photos, and batch Favorite toggles all
+    /// selected photos cleanly.
+    func testSelectionModeSlideDragBatchFavoriteAndShowSelected() {
+        launch(more: ["-MomentsPhoneBulkPhotos", "45"])
+        XCTAssertTrue(openTab("tab.moments"), "the tab bar has no Moments tab")
+        expect("moments.photo", "Moments photo grid tile is missing")
+        settle(0.4)
+
+        let selectButton: XCUIElement = expect("moments.select.enter", "Moments Select button is missing")
+        selectButton.tap()
+        expect("moments.select.bar", "Selection batch bar did not appear")
+        let doneButton: XCUIElement = expect("moments.select.done", "Selection Done/Close button is missing")
+        let showSelectedButton: XCUIElement = expect("moments.select.showSelected", "Show Selected button is missing")
+        let favButton: XCUIElement = expect("moments.select.favorite", "Batch Favorite button is missing")
+        let shareButton: XCUIElement = expect("moments.select.share", "Batch Share button is missing")
+        XCTAssertFalse(favButton.isEnabled, "Favorite must be disabled with zero selected")
+        XCTAssertFalse(shareButton.isEnabled, "Share must be disabled with zero selected")
+
+        // Sweep horizontally across the first visible row of 3 tiles.
+        let window: XCUIElement = app.windows.firstMatch
+        let visiblePhotos: [XCUIElement] = app.descendants(matching: .any)
+            .matching(identifier: "moments.photo")
+            .allElementsBoundByIndex
+            .filter { $0.exists && $0.frame.minY > 140 && $0.frame.maxY < window.frame.height - 120 }
+            .sorted { lhs, rhs in
+                if abs(lhs.frame.minY - rhs.frame.minY) > 10 {
+                    return lhs.frame.minY < rhs.frame.minY
+                }
+                return lhs.frame.minX < rhs.frame.minX
+            }
+        XCTAssertGreaterThanOrEqual(visiblePhotos.count, 3, "expected at least 3 visible tiles in a row")
+        let rowStart: CGRect = visiblePhotos[0].frame
+        let rowEnd: CGRect = visiblePhotos[2].frame
+        point(x: rowStart.midX, y: rowStart.midY, in: window)
+            .press(
+                forDuration: 0.05,
+                thenDragTo: point(x: rowEnd.midX, y: rowEnd.midY, in: window),
+                withVelocity: .slow,
+                thenHoldForDuration: 0.05
+            )
+        settle(0.4)
+
+        XCTAssertNil(find("writing.back", timeout: 0.5), "horizontal slide-select opened WritingPage")
+        XCTAssertNil(find("chapters.card", timeout: 0.5), "horizontal slide-select switched to Chapters tab")
+        XCTAssertTrue(favButton.isEnabled, "slide-select did not select any photos")
+        XCTAssertTrue(shareButton.isEnabled, "Share stayed disabled after slide-select")
+
+        // Toggle Show Selected and back.
+        showSelectedButton.tap()
+        settle(0.35)
+        XCTAssertTrue(showSelectedButton.isSelected, "Show Selected did not activate")
+        showSelectedButton.tap()
+        settle(0.35)
+        XCTAssertFalse(showSelectedButton.isSelected, "Show Selected did not return to all photos")
+
+        // Batch favorite and unfavorite.
+        favButton.tap()
+        settle(0.35)
+        favButton.tap()
+        settle(0.35)
+
+        // Vertical swipe still scrolls while selecting.
+        let grid: XCUIElement = expect("moments.grid", "the Moments grid is missing")
+        let trackedBefore: CGFloat = visiblePhotos[0].frame.minY
+        grid.swipeUp(velocity: .slow)
+        settle(0.5)
+        XCTAssertNil(find("writing.back", timeout: 0.4), "vertical scroll in selection mode opened a photo")
+        XCTAssertLessThan(visiblePhotos[0].frame.minY, trackedBefore - 20, "vertical scroll stopped working in selection mode")
+
+        // Exit selection mode and confirm normal tap opens WritingPage again.
+        doneButton.tap()
+        XCTAssertTrue(doneButton.waitForNonExistence(timeout: timeout), "Selection mode did not exit")
+        expect("moments.select.enter", "Select button did not return after exiting selection mode")
+        settle(0.3)
+        expect("moments.photo", "Moments tile missing after exiting selection mode").tap()
+        expect("writing.back", "normal tap did not open WritingPage after exiting selection mode")
+    }
 }

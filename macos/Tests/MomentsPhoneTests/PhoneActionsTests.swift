@@ -222,6 +222,33 @@ final class PhoneActionsTests: XCTestCase {
         XCTAssertNil(session.actions.toggleFavorite(for: "no-such-photo"))
     }
 
+    func testBatchSetFavoritesSavesInOnePassAndClearsFoldedCopies() async throws {
+        let session: PhoneSession = try PhoneSession.openInMemory(scenario: .threeChapters)
+        let ids: [String] = ["D0028", "D0029", "D0030"]
+        let beforeRev: Int = session.actions.favoritesRevision
+
+        XCTAssertTrue(session.actions.setFavorites(true, for: ids))
+        XCTAssertEqual(session.actions.favoritesRevision, beforeRev + 1, "batch favorite bumps revision once")
+        for id in ids {
+            XCTAssertTrue(session.actions.isFavorite(photoID: id))
+        }
+
+        // Re-applying the same state is a no-op with zero extra saves.
+        XCTAssertTrue(session.actions.setFavorites(true, for: ids))
+        XCTAssertEqual(session.actions.favoritesRevision, beforeRev + 1)
+
+        // Clearing with folded copies clears every listed counterpart in one pass.
+        XCTAssertTrue(session.actions.setFavorites(
+            false,
+            for: ["D0028"],
+            foldedIDsByPhoto: ["D0028": ["D0028", "D0029"]]
+        ))
+        XCTAssertEqual(session.actions.favoritesRevision, beforeRev + 2)
+        XCTAssertFalse(session.actions.isFavorite(photoID: "D0028"))
+        XCTAssertFalse(session.actions.isFavorite(photoID: "D0029"))
+        XCTAssertTrue(session.actions.isFavorite(photoID: "D0030"))
+    }
+
     // MARK: Helpers
 
     private func ownMemory(for photoID: String, in session: PhoneSession) throws -> Memory? {

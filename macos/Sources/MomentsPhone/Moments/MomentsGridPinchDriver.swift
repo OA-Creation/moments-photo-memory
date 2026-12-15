@@ -308,6 +308,7 @@ final class MomentsGridPinchDriver: NSObject, UIGestureRecognizerDelegate {
         // A pinch still settling ends at once, where it was going.
         finish()
         guard let controller else { return }
+        controller.selectionDriver?.cancelActiveDrag()
         let collectionView: UICollectionView = controller.collectionView
         // Stop a scroll the fingers had started, and its momentum, and keep
         // the fingers from scrolling until they lift: the grid is placed
@@ -730,7 +731,9 @@ final class MomentsGridDrawing: UIView {
                     thumbnails: inputs.thumbnails,
                     actions: inputs.actions,
                     displayScale: controller.displayScale,
-                    reduceMotion: inputs.reduceMotion
+                    reduceMotion: inputs.reduceMotion,
+                    isSelecting: controller.isSelecting,
+                    isSelected: controller.selectedPhotoIDs.contains(photo.id)
                 )
                 tiles[indexPath] = tile
             }
