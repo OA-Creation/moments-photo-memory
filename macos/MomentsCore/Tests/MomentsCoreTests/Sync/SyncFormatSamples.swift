@@ -173,4 +173,38 @@ enum SyncFormatSamples {
   ]
 }
 """#
+
+    /// Format 1 additive daily-sharing & circle types (added in S1 while
+    /// keeping `SyncFormat.current == 1` and leaving frozen `format1` untouched).
+    static let dailyCircleFormat1 = #"""
+{
+  "format": 1,
+  "owner": "_owner0000000000000000000000000001",
+  "partner": "_partner00000000000000000000000002",
+  "fields": {
+    "CircleMeta": {"createdAt":"date","iconGlyph":"string","kindRaw":"string","memberNamesJSON":"string","name":"string","ownerAccountID":"string","updatedAt":"date"},
+    "DailyMoment": {"aiPlaceName":"string","aiPlaceNote":"string","authorAccountID":"string","authorDisplayName":"string","captureDate":"date","createdAt":"date","deletedAt":"date","mediaKindRaw":"string","motionClip":"asset","originalContentHash":"string","placeName":"string","preview":"asset","remarkText":"string","updatedAt":"date"},
+    "DailyReaction": {"accountID":"string","changedAt":"date","dailyMomentID":"reference","isLiked":"bool"},
+    "DailyReply": {"authorAccountID":"string","authorDisplayName":"string","createdAt":"date","dailyMomentID":"reference","parentReplyID":"reference","text":"string","updatedAt":"date"}
+  },
+  "records": [
+    {"type": "CircleMeta", "recordName": "CircleMeta-circle-1",
+     "wire": {"createdAt":"date 1700000080000","iconGlyph":"string cup.and.saucer","kindRaw":"string group","memberNamesJSON":"string {}","mid":"string circle-1","name":"string Synthetic Circle","ownerAccountID":"string _owner0000000000000000000000000001","updatedAt":"date 1700000081000"},
+     "owner": {"fields":{"createdAt":"date 1700000080000","iconGlyph":"string cup.and.saucer","kindRaw":"string group","memberNamesJSON":"string {}","name":"string Synthetic Circle","ownerAccountID":"string local-me","updatedAt":"date 1700000081000"},"id":"circle-1"},
+     "partner": {"fields":{"createdAt":"date 1700000080000","iconGlyph":"string cup.and.saucer","kindRaw":"string group","memberNamesJSON":"string {}","name":"string Synthetic Circle","ownerAccountID":"string _owner0000000000000000000000000001","updatedAt":"date 1700000081000"},"id":"circle-1"}},
+    {"type": "DailyMoment", "recordName": "DailyMoment-dm-1",
+     "wire": {"aiPlaceName":"string Synthetic Cafe","aiPlaceNote":"string Quiet corner","authorAccountID":"string _owner0000000000000000000000000001","authorDisplayName":"string Synthetic Owner","captureDate":"date 1700000082000","createdAt":"date 1700000082000","deletedAt":"date 1700000090000","mediaKindRaw":"string photo","mid":"string dm-1","motionClip":"asset 8c8c8c8c 250000 1280 720","originalContentHash":"string sha256-synthetic-daily","placeName":"string Synthetic Cafe","preview":"asset 6a6a6a6a 320000 2048 1536","remarkText":"string Morning pour-over","updatedAt":"date 1700000083000"},
+     "owner": {"fields":{"aiPlaceName":"string Synthetic Cafe","aiPlaceNote":"string Quiet corner","authorAccountID":"string local-me","authorDisplayName":"string Synthetic Owner","captureDate":"date 1700000082000","createdAt":"date 1700000082000","deletedAt":"date 1700000090000","mediaKindRaw":"string photo","motionClip":"asset 8c8c8c8c 250000 1280 720","originalContentHash":"string sha256-synthetic-daily","placeName":"string Synthetic Cafe","preview":"asset 6a6a6a6a 320000 2048 1536","remarkText":"string Morning pour-over","updatedAt":"date 1700000083000"},"id":"dm-1"},
+     "partner": {"fields":{"aiPlaceName":"string Synthetic Cafe","aiPlaceNote":"string Quiet corner","authorAccountID":"string _owner0000000000000000000000000001","authorDisplayName":"string Synthetic Owner","captureDate":"date 1700000082000","createdAt":"date 1700000082000","deletedAt":"date 1700000090000","mediaKindRaw":"string photo","motionClip":"asset 8c8c8c8c 250000 1280 720","originalContentHash":"string sha256-synthetic-daily","placeName":"string Synthetic Cafe","preview":"asset 6a6a6a6a 320000 2048 1536","remarkText":"string Morning pour-over","updatedAt":"date 1700000083000"},"id":"dm-1"}},
+    {"type": "DailyReply", "recordName": "DailyReply-dr-1",
+     "wire": {"authorAccountID":"string _partner00000000000000000000000002","authorDisplayName":"string Synthetic Partner","createdAt":"date 1700000084000","dailyMomentID":"reference dm-1","mid":"string dr-1","parentReplyID":"reference dr-0","text":"string Save me a cup","updatedAt":"date 1700000085000"},
+     "owner": {"fields":{"authorAccountID":"string _partner00000000000000000000000002","authorDisplayName":"string Synthetic Partner","createdAt":"date 1700000084000","dailyMomentID":"reference dm-1","parentReplyID":"reference dr-0","text":"string Save me a cup","updatedAt":"date 1700000085000"},"id":"dr-1"},
+     "partner": {"fields":{"authorAccountID":"string local-me","authorDisplayName":"string Synthetic Partner","createdAt":"date 1700000084000","dailyMomentID":"reference dm-1","parentReplyID":"reference dr-0","text":"string Save me a cup","updatedAt":"date 1700000085000"},"id":"dr-1"}},
+    {"type": "DailyReaction", "recordName": "DailyReaction-dm-1:_partner00000000000000000000000002",
+     "wire": {"accountID":"string _partner00000000000000000000000002","changedAt":"date 1700000086000","dailyMomentID":"reference dm-1","isLiked":"bool true","mid":"string dm-1:_partner00000000000000000000000002"},
+     "owner": {"fields":{"accountID":"string _partner00000000000000000000000002","changedAt":"date 1700000086000","dailyMomentID":"reference dm-1","isLiked":"bool true"},"id":"dm-1:_partner00000000000000000000000002"},
+     "partner": {"fields":{"accountID":"string local-me","changedAt":"date 1700000086000","dailyMomentID":"reference dm-1","isLiked":"bool true"},"id":"dm-1:local-me"}}
+  ]
+}
+"""#
 }

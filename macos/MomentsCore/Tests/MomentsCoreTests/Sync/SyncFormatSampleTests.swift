@@ -55,9 +55,105 @@ final class SyncFormatSampleTests: XCTestCase {
     }
 
     func testEveryRecordTypeIsInTheFirstSample() throws {
-        let sample: SyncFormatSample = try SyncFormatSample.decode(SyncFormatSamples.format1)
-        let sharedTypes: Set<String> = Set(SyncRecordType.allCases.filter { $0.spaces.contains(.shared) }.map(\.rawValue))
-        XCTAssertEqual(Set(sample.records.map(\.type)), sharedTypes)
+        let baseSample: SyncFormatSample = try SyncFormatSample.decode(SyncFormatSamples.format1)
+        let dailySample: SyncFormatSample = try SyncFormatSample.decode(SyncFormatSamples.dailyCircleFormat1)
+        let baseline16: Set<String> = [
+            "Place", "Tag", "Trip", "MediaItem", "PreviewAsset",
+            "Memory", "MemoryRevision", "MediaTag", "Favorite", "PlaceOverride",
+            "UserGroup", "UserGroupItem", "PhotoNote", "PlaceNote", "CollectionMemory", "Comment"
+        ]
+        XCTAssertEqual(Set(baseSample.records.map(\.type)), baseline16, "frozen format1 keeps the exact 16 baseline shared types")
+
+        let sharedAndCircleTypes: Set<String> = Set(
+            SyncRecordType.allCases
+                .filter { $0.spaces.contains(.shared) || $0.spaces.contains(.circle) }
+                .map(\.rawValue)
+        )
+        let combined = Set(baseSample.records.map(\.type)).union(dailySample.records.map(\.type))
+        XCTAssertEqual(combined, sharedAndCircleTypes, "format1 + dailyCircleFormat1 cover every .shared and .circle type")
+    }
+
+    func testEveryDailyCircleRecordTypeIsInTheDailyCircleSampleAndRoundTripsInAllowedSpaces() throws {
+        let sample: SyncFormatSample = try SyncFormatSample.decode(SyncFormatSamples.dailyCircleFormat1)
+        let circleTypes: Set<String> = Set(SyncRecordType.allCases.filter { $0.spaces.contains(.circle) }.map(\.rawValue))
+        XCTAssertEqual(Set(sample.records.map(\.type)), circleTypes)
+        XCTAssertEqual(Set(sample.fields.keys), circleTypes)
+        for (typeName, fields) in sample.fields {
+            let type: SyncRecordType = try XCTUnwrap(SyncRecordType(rawValue: typeName), typeName)
+            XCTAssertEqual(
+                Dictionary(uniqueKeysWithValues: type.spec.fields.map { ($0.name, $0.kind.rawValue) }),
+                fields,
+                typeName
+            )
+        }
+
+        let circleFolder = SyncFixtures.temporaryFolder()
+        let sharedFolder = SyncFixtures.temporaryFolder()
+        let ownFolder = SyncFixtures.temporaryFolder()
+        defer {
+            try? FileManager.default.removeItem(at: circleFolder)
+            try? FileManager.default.removeItem(at: sharedFolder)
+            try? FileManager.default.removeItem(at: ownFolder)
+        }
+        let circleLocal = InMemorySyncLocalStore()
+        let circleCoordinator = SyncCoordinator(
+            accounts: sample.ownerAccounts,
+            state: try SyncStateStore(folder: circleFolder),
+            database: .privateDatabase,
+            space: .circle,
+            local: circleLocal
+        )
+        let sharedLocal = InMemorySyncLocalStore()
+        let sharedCoordinator = SyncCoordinator(
+            accounts: sample.ownerAccounts,
+            state: try SyncStateStore(folder: sharedFolder),
+            database: .privateDatabase,
+            space: .shared,
+            local: sharedLocal
+        )
+        let ownLocal = InMemorySyncLocalStore()
+        let ownCoordinator = SyncCoordinator(
+            accounts: sample.ownerAccounts,
+            state: try SyncStateStore(folder: ownFolder),
+            database: .privateDatabase,
+            space: .own,
+            local: ownLocal
+        )
+
+        for entry in sample.records {
+            let wire = try entry.wireRecord()
+            let ownerExpected = try entry.ownerRecord()
+            let partnerExpected = try entry.partnerRecord()
+
+            // Every daily/circle record round-trips in `.circle` and is rejected by `.own`.
+            _ = circleCoordinator.fetched(wire, recordName: entry.recordName, systemFields: nil)
+            XCTAssertTrue(circleCoordinator.isInZone(ownerExpected.key), entry.recordName)
+            XCTAssertEqual(circleLocal.record(for: ownerExpected.key), ownerExpected, entry.recordName)
+
+            XCTAssertNil(ownCoordinator.fetched(wire, recordName: entry.recordName, systemFields: nil), entry.recordName)
+            XCTAssertFalse(ownCoordinator.isInZone(ownerExpected.key), entry.recordName)
+            XCTAssertNil(ownLocal.record(for: ownerExpected.key), entry.recordName)
+
+            // `.shared` accepts DailyMoment/DailyReply/DailyReaction and rejects CircleMeta.
+            if wire.type.spaces.contains(.shared) {
+                _ = sharedCoordinator.fetched(wire, recordName: entry.recordName, systemFields: nil)
+                XCTAssertTrue(sharedCoordinator.isInZone(ownerExpected.key), entry.recordName)
+                XCTAssertEqual(sharedLocal.record(for: ownerExpected.key), ownerExpected, entry.recordName)
+            } else {
+                XCTAssertNil(sharedCoordinator.fetched(wire, recordName: entry.recordName, systemFields: nil), entry.recordName)
+                XCTAssertFalse(sharedCoordinator.isInZone(ownerExpected.key), entry.recordName)
+                XCTAssertNil(sharedLocal.record(for: ownerExpected.key), entry.recordName)
+            }
+
+            // Round-trip `toWire` matches the frozen wire payload for both owner and partner.
+            var ownerWritten = sample.ownerAccounts.toWire(ownerExpected)
+            ownerWritten.fields[SyncSchema.idField] = .string(ownerWritten.id)
+            XCTAssertEqual(sample.knownFields(of: ownerWritten).fields, sample.knownFields(of: wire).fields, entry.recordName)
+
+            var partnerWritten = sample.partnerAccounts.toWire(partnerExpected)
+            partnerWritten.fields[SyncSchema.idField] = .string(partnerWritten.id)
+            XCTAssertEqual(sample.knownFields(of: partnerWritten).fields, sample.knownFields(of: wire).fields, entry.recordName)
+        }
     }
 
     func testEveryOwnOnlyRecordTypeIsInTheOwnPeopleSampleAndRoundTripsOnlyInOwnZone() throws {

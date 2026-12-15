@@ -641,7 +641,7 @@ enum SyncModelCoding {
             return try decisionSnapshot(in: context).knownPlaceBook
         case .faceObservation:
             return try find(FaceObservation.self, #Predicate { $0.id == id }, in: context).map { record($0) }
-        case .previewAsset: return nil
+        case .previewAsset, .circleMeta, .dailyMoment, .dailyReply, .dailyReaction: return nil
         }
     }
 

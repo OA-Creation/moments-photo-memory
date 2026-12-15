@@ -88,7 +88,7 @@ struct SyncModelApplier {
         case .peopleGroup: try applyPeopleGroup(record)
         case .knownPlaceBook: try applyKnownPlaceBook(record)
         case .faceObservation: try applyFaceObservation(record)
-        case .previewAsset: break
+        case .previewAsset, .circleMeta, .dailyMoment, .dailyReply, .dailyReaction: break
         }
     }
 
@@ -152,7 +152,7 @@ struct SyncModelApplier {
         case .peopleGroup: return try deletePeopleGroup(id, key)
         case .knownPlaceBook: return try deleteKnownPlaceBook(id, key)
         case .faceObservation: return try deleteModel(FaceObservation.self, #Predicate { $0.id == id }, key)
-        case .previewAsset: return []
+        case .previewAsset, .circleMeta, .dailyMoment, .dailyReply, .dailyReaction: return []
         }
     }
 

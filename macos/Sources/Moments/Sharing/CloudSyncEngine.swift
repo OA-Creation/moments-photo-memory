@@ -205,6 +205,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     phoneWriter = PhoneSyncWriter(coordinator: coordinator, zone: .own(belongs: belongs))
                 case .ownPreviews:
                     throw CloudSyncEngineError.previewZoneNotAllowedInSyncEngine
+                case .circle:
+                    phoneWriter = PhoneSyncWriter(coordinator: coordinator, zone: .circle(id: registration.zoneID.zoneName))
                 }
             } else {
                 phoneWriter = nil
@@ -1890,9 +1892,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             if slot.space == .shared, Self.isShare(recordType: deletion.type, zoneID: deletion.id.zoneID, of: slot.zoneID) {
                 slot.fetchBroughtShare = true
             }
-            guard let decoded = SyncWireNames.decode(recordTypeName: deletion.type),
-                  decoded.space == slot.space else { continue }
-            slot.coordinator.fetchedDeletion(type: decoded.type, recordName: deletion.id.recordName)
+            guard let type = SyncWireNames.decode(recordTypeName: deletion.type, in: slot.space) else { continue }
+            slot.coordinator.fetchedDeletion(type: type, recordName: deletion.id.recordName)
             slot.fetchBroughtDeletions = true
             touchedSpaces.insert(slot.space)
         }
@@ -2182,9 +2183,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private func isOwnDeleteUnderWay(_ deletion: (id: CKRecord.ID, type: CKRecord.RecordType), in slot: ZoneSlot) -> Bool {
         let name = deletion.id.recordName
         if slot.inFlight[name] != nil { return true }
-        guard let decoded = SyncWireNames.decode(recordTypeName: deletion.type),
-              decoded.space == slot.space,
-              let key = slot.coordinator.localKey(type: decoded.type, recordName: name) else { return false }
+        guard let type = SyncWireNames.decode(recordTypeName: deletion.type, in: slot.space),
+              let key = slot.coordinator.localKey(type: type, recordName: name) else { return false }
         return slot.coordinator.pending.pending(key)?.operation == .delete
     }
 
@@ -2193,9 +2193,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             return false
         }
         if record.recordType == SyncSchema.deviceRecordType { return slot.formats == nil }
-        guard let decoded = SyncWireNames.decode(recordTypeName: record.recordType),
-              decoded.space == slot.space else { return true }
-        guard let key = slot.coordinator.localKey(type: decoded.type, recordName: record.recordID.recordName),
+        guard let type = SyncWireNames.decode(recordTypeName: record.recordType, in: slot.space) else { return true }
+        guard let key = slot.coordinator.localKey(type: type, recordName: record.recordID.recordName),
               let fields = slot.state.baseEntry(for: key)?.systemFields,
               let tag = CloudKitRecordCoding.decodeSystemFields(fields)?.recordChangeTag else { return false }
         return tag == record.recordChangeTag

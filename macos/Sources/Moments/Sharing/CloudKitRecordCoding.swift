@@ -149,9 +149,7 @@ enum CloudKitRecordCoding {
         expectedSpace: SyncSpace,
         storeAsset: (URL, SyncRecordType, String) -> SyncAssetRef?
     ) -> SyncRecord? {
-        guard let decoded = SyncWireNames.decode(recordTypeName: ckRecord.recordType),
-              decoded.space == expectedSpace else { return nil }
-        let type = decoded.type
+        guard let type = SyncWireNames.decode(recordTypeName: ckRecord.recordType, in: expectedSpace) else { return nil }
         let encrypted = SyncWireNames.encryptedFields(type, in: expectedSpace)
         let explicitID = readRaw(forKey: SyncSchema.idField, encrypted: encrypted.contains(SyncSchema.idField), from: ckRecord) as? String
         let resolvedRecordID = explicitID

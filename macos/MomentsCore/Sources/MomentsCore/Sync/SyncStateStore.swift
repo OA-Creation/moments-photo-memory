@@ -100,7 +100,13 @@ public final class SyncStateStore {
     public static let defaultZoneName = "moments-shared"
     public static let ownZoneName = "moments-own"
     public static let ownPreviewsZoneName = "moments-own-previews"
+    public static let circleZonePrefix = "moments-circle-"
     public static let shardCount = 256
+
+    /// Builds the CloudKit custom zone name for a daily sharing circle.
+    public static func circleZoneName(for circleID: String) -> String {
+        circleZonePrefix + circleID
+    }
 
     public let folder: URL
     private let fileManager = FileManager.default
@@ -163,7 +169,17 @@ public final class SyncStateStore {
             return accountFolder.appendingPathComponent("own", isDirectory: true)
         case .ownPreviews:
             return accountFolder.appendingPathComponent("own-previews", isDirectory: true)
+        case .circle:
+            return accountFolder.appendingPathComponent("circles", isDirectory: true)
         }
+    }
+
+    /// Where the sync engine for one circle keeps its state inside an account
+    /// folder, hashed by `circleID` so user-supplied IDs stay opaque on disk.
+    public static func circleEngineFolder(accountFolder: URL, circleID: String) -> URL {
+        accountFolder
+            .appendingPathComponent("circles", isDirectory: true)
+            .appendingPathComponent("circle-" + SyncDigest.hex(circleID), isDirectory: true)
     }
 
     private static let settingsFileName = "settings.json"

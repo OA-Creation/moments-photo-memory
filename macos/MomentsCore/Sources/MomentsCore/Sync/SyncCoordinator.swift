@@ -402,7 +402,8 @@ public final class SyncCoordinator {
         case .placeNote, .collectionMemory:
             if accounts.canEdit(record) { return nil }
             return up([.photoNote], "sourceNoteID")
-        case .place, .tag, .trip, .userGroup, .person, .peopleGroup, .knownPlaceBook:
+        case .place, .tag, .trip, .userGroup, .person, .peopleGroup, .knownPlaceBook,
+             .circleMeta, .dailyMoment, .dailyReply, .dailyReaction:
             return nil
         }
     }
@@ -1351,13 +1352,19 @@ public final class SyncCoordinator {
         case .comment:
             if let id = ref(record, "memoryID") { keys.append(SyncRecordKey(.memory, id)) }
             if let id = ref(record, "parentCommentID") { keys.append(SyncRecordKey(.comment, id)) }
+        case .dailyReply:
+            if let id = ref(record, "dailyMomentID") { keys.append(SyncRecordKey(.dailyMoment, id)) }
+            if let id = ref(record, "parentReplyID") { keys.append(SyncRecordKey(.dailyReply, id)) }
+        case .dailyReaction:
+            if let id = ref(record, "dailyMomentID") { keys.append(SyncRecordKey(.dailyMoment, id)) }
         case .memoryRevision:
             if let id = ref(record, "memoryID") {
                 keys += [SyncRecordType.memory, .photoNote, .placeNote, .collectionMemory, .comment].map { SyncRecordKey($0, id) }
             }
         case .placeNote, .collectionMemory:
             if !accounts.canEdit(record), let id = ref(record, "sourceNoteID") { keys.append(SyncRecordKey(.photoNote, id)) }
-        case .mediaItem, .place, .tag, .trip, .userGroup, .person, .peopleGroup, .knownPlaceBook:
+        case .mediaItem, .place, .tag, .trip, .userGroup, .person, .peopleGroup, .knownPlaceBook,
+             .circleMeta, .dailyMoment:
             break
         }
         return keys
