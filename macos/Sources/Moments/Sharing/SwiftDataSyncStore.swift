@@ -68,6 +68,12 @@ final class SwiftDataSyncStore: SyncLocalStore {
     /// Errors while applying are kept for the status line, not thrown into
     /// the engine (which would retry the whole fetch forever).
     private(set) var lastApplyError: Error?
+    #if DEBUG
+    /// Fault injection for tests verifying recovery when `context.save()` throws.
+    var injectSaveError: (() -> Error?)?
+    /// Fault injection for tests verifying recovery when `apply`/`applyDeletion` throws.
+    var injectApplyError: (() -> Error?)?
+    #endif
 
     init(
         context: ModelContext,
@@ -93,9 +99,45 @@ final class SwiftDataSyncStore: SyncLocalStore {
         return attachLocalExtras(record)
     }
 
+    /// True after ``apply(_:)`` or ``applyDeletion(_:)`` mutated ``context``
+    /// and before ``save()`` has fed the saved row identifiers into ``snapshot``.
+    private var hasUnflushedSyncWrites = false
+    /// Active batch accumulator for deferring per-photo `linkChildren` fetches
+    /// across a fetched batch.
+    private var activeMediaLinkBatch: SyncModelApplier.MediaChildLinkBatch?
+
+    /// Runs a batch of remote ``apply(_:)`` calls while deferring per-photo
+    /// orphan child linking until the end of the batch (4 chunked fetches per
+    /// batch instead of 4 fetches per photo).
+    func performRemoteBatch(_ work: () -> Void) {
+        if activeMediaLinkBatch != nil {
+            work()
+            return
+        }
+        activeMediaLinkBatch = SyncModelApplier.MediaChildLinkBatch()
+        defer {
+            flushDeferredMediaLinks()
+            activeMediaLinkBatch = nil
+        }
+        work()
+    }
+
+    private func flushDeferredMediaLinks() {
+        guard let batch = activeMediaLinkBatch, !batch.isEmpty else { return }
+        let itemsByID = batch.takeAll()
+        perform { try SyncModelApplier.linkChildren(ofMediaBatch: itemsByID, in: context) }
+    }
+
+    private func prepareSnapshotForRead() {
+        flushDeferredMediaLinks()
+        if hasUnflushedSyncWrites || context.hasChanges {
+            snapshot.invalidate()
+            hasUnflushedSyncWrites = false
+        }
+    }
+
     func apply(_ record: SyncRecord) {
-        // Sync writes the library itself: the kept copy reads whole next time.
-        snapshot.invalidate()
+        hasUnflushedSyncWrites = true
         perform { try applier.apply(record) }
     }
 
@@ -108,7 +150,8 @@ final class SwiftDataSyncStore: SyncLocalStore {
             refreshPreviews(mediaIDs: [mediaID])
             return wasHere ? [key] : []
         }
-        snapshot.invalidate()
+        flushDeferredMediaLinks()
+        hasUnflushedSyncWrites = true
         var left: Set<SyncRecordKey> = []
         perform { left = try applier.delete(key) }
         return left
@@ -131,12 +174,20 @@ final class SwiftDataSyncStore: SyncLocalStore {
     func resolveLocalChanges(
         _ changes: SyncLocalChanges
     ) throws -> (saved: Set<SyncRecordKey>, deleted: Set<SyncRecordKey>, unknownRows: Bool) {
-        try snapshot.resolveKeys(for: changes, in: context)
+        prepareSnapshotForRead()
+        if changes.isKnown, !context.hasChanges {
+            let touched = snapshot.flushPending(in: context)
+            if !touched.isEmpty {
+                refreshPreviews(mediaIDs: touched)
+            }
+        }
+        return try snapshot.resolveKeys(for: changes, in: context)
     }
 
     /// Every syncable record in SwiftData without preview assets, for the
     /// iPhone's ``PhoneSyncWriter/catchUp(localRecords:)``.
     func allRecordsWithoutPreviews() throws -> [SyncRecord] {
+        prepareSnapshotForRead()
         let read = try snapshot.read(in: context)
         return read.records.map { self.attachLocalExtras($0) }
     }
@@ -144,6 +195,7 @@ final class SwiftDataSyncStore: SyncLocalStore {
     /// Every syncable record, with links still waiting for their place, person
     /// avatar assets, and a preview record for each photo that has a preview file.
     func allRecords() throws -> [SyncRecord] {
+        prepareSnapshotForRead()
         let read = try snapshot.read(in: context)
         let records = read.records.map { self.attachLocalExtras($0) }
         guard previews != nil else { return records }
@@ -208,8 +260,49 @@ final class SwiftDataSyncStore: SyncLocalStore {
     }
 
     /// Saves the context and the waiting links. Call after a batch.
+    ///
+    /// Captures the synchronous `ModelContext.didSave` notice for this store's
+    /// own context and forwards the saved/deleted row identifiers to
+    /// ``snapshot`` so remote writes refresh only the affected rows instead of
+    /// forcing a whole-library re-read on the next reconcile.
     func save() throws {
-        if context.hasChanges { try context.save() }
+        flushDeferredMediaLinks()
+        if context.hasChanges {
+            final class SavedNotice: @unchecked Sendable {
+                var didFire = false
+                var changes = SyncLocalChanges()
+            }
+            let notice = SavedNotice()
+            let observer = NotificationCenter.default.addObserver(
+                forName: ModelContext.didSave,
+                object: context,
+                queue: nil
+            ) { note in
+                notice.didFire = true
+                notice.changes.merge(SyncSaveFilter.changes(in: note.userInfo, spaces: [.shared, .own]))
+            }
+            defer { NotificationCenter.default.removeObserver(observer) }
+            do {
+                #if DEBUG
+                if let error = injectSaveError?() { throw error }
+                #endif
+                try context.save()
+            } catch {
+                snapshot.invalidate()
+                hasUnflushedSyncWrites = false
+                throw error
+            }
+            if notice.didFire {
+                snapshot.note(notice.changes)
+                let touched = snapshot.flushPending(in: context)
+                if !touched.isEmpty {
+                    refreshPreviews(mediaIDs: touched)
+                }
+            } else {
+                snapshot.invalidate()
+            }
+        }
+        hasUnflushedSyncWrites = false
         try orphans.save()
     }
 
@@ -221,16 +314,27 @@ final class SwiftDataSyncStore: SyncLocalStore {
     }
 
     private var applier: SyncModelApplier {
-        SyncModelApplier(context: context, accounts: accounts, orphans: orphans, avatars: avatars)
+        SyncModelApplier(
+            context: context,
+            accounts: accounts,
+            orphans: orphans,
+            avatars: avatars,
+            mediaChildLinkBatch: activeMediaLinkBatch
+        )
     }
 
     private func perform(_ work: () throws -> Void) {
         isApplyingRemoteChanges = true
         defer { isApplyingRemoteChanges = false }
         do {
+            #if DEBUG
+            if let error = injectApplyError?() { throw error }
+            #endif
             try work()
         } catch {
             lastApplyError = error
+            snapshot.invalidate()
+            hasUnflushedSyncWrites = false
         }
     }
 

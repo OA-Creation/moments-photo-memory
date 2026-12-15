@@ -1733,59 +1733,61 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         assetWriteFailedInBatch = false
         var arrivals: [SyncArrival] = []
         var touchedSpaces = Set<SyncSpace>()
-        for ckRecord in modifications {
-            guard let slot = slotsByZoneID[ckRecord.recordID.zoneID] else { continue }
-            if slot.space == .shared, Self.isShare(recordType: ckRecord.recordType, zoneID: ckRecord.recordID.zoneID, of: slot.zoneID) {
-                slot.fetchBroughtShare = true
-            }
-            if let device = CloudKitRecordCoding.device(from: ckRecord) {
-                slot.formats?.fetchedDevice(
-                    recordName: device.recordName,
-                    fields: device.fields,
-                    systemFields: device.systemFields,
-                    modifiedAt: device.modifiedAt
-                )
-                continue
-            }
-            guard isReadable(ckRecord, in: slot) else { continue }
-            // Partner film pairing invites ride on the deployed `PreviewAsset`
-            // record type inside `moments-shared` with zero schema changes;
-            // keep them out of `SyncCoordinator` (so reconcile never deletes
-            // them as unanchored previews) and forward arrival to the partner.
-            if ckRecord.recordType == SyncRecordType.previewAsset.rawValue,
-               CloudKitRecordCoding.stringField("mediaID", in: ckRecord, type: .previewAsset, space: slot.space) == OnDemandCloudMediaStore.partnerFilmInviteLogicalKey {
-                if slot.space == .shared,
-                   scope == .sharedDatabase,
-                   let asset = ckRecord["preview"] as? CKAsset,
-                   let url = asset.fileURL,
-                   let data = try? Data(contentsOf: url),
-                   !data.isEmpty {
-                    Task { @MainActor in
-                        NotificationCenter.default.post(
-                            name: .momentsPartnerFilmInviteArrived,
-                            object: nil,
-                            userInfo: ["data": data]
-                        )
+        store.performRemoteBatch {
+            for ckRecord in modifications {
+                guard let slot = slotsByZoneID[ckRecord.recordID.zoneID] else { continue }
+                if slot.space == .shared, Self.isShare(recordType: ckRecord.recordType, zoneID: ckRecord.recordID.zoneID, of: slot.zoneID) {
+                    slot.fetchBroughtShare = true
+                }
+                if let device = CloudKitRecordCoding.device(from: ckRecord) {
+                    slot.formats?.fetchedDevice(
+                        recordName: device.recordName,
+                        fields: device.fields,
+                        systemFields: device.systemFields,
+                        modifiedAt: device.modifiedAt
+                    )
+                    continue
+                }
+                guard isReadable(ckRecord, in: slot) else { continue }
+                // Partner film pairing invites ride on the deployed `PreviewAsset`
+                // record type inside `moments-shared` with zero schema changes;
+                // keep them out of `SyncCoordinator` (so reconcile never deletes
+                // them as unanchored previews) and forward arrival to the partner.
+                if ckRecord.recordType == SyncRecordType.previewAsset.rawValue,
+                   CloudKitRecordCoding.stringField("mediaID", in: ckRecord, type: .previewAsset, space: slot.space) == OnDemandCloudMediaStore.partnerFilmInviteLogicalKey {
+                    if slot.space == .shared,
+                       scope == .sharedDatabase,
+                       let asset = ckRecord["preview"] as? CKAsset,
+                       let url = asset.fileURL,
+                       let data = try? Data(contentsOf: url),
+                       !data.isEmpty {
+                        Task { @MainActor in
+                            NotificationCenter.default.post(
+                                name: .momentsPartnerFilmInviteArrived,
+                                object: nil,
+                                userInfo: ["data": data]
+                            )
+                        }
                     }
+                    continue
                 }
-                continue
-            }
-            guard let record = CloudKitRecordCoding.syncRecord(
-                from: ckRecord,
-                expectedSpace: slot.space,
-                storeAsset: { url, type, recordID in
-                    self.storeAsset(at: url, type: type, recordID: recordID, of: ckRecord, space: slot.space)
+                guard let record = CloudKitRecordCoding.syncRecord(
+                    from: ckRecord,
+                    expectedSpace: slot.space,
+                    storeAsset: { url, type, recordID in
+                        self.storeAsset(at: url, type: type, recordID: recordID, of: ckRecord, space: slot.space)
+                    }
+                ) else { continue }
+                if slot.space == .shared, slot.announcesArrivals, let arrival = slot.coordinator.arrival(of: record) {
+                    arrivals.append(arrival)
                 }
-            ) else { continue }
-            if slot.space == .shared, slot.announcesArrivals, let arrival = slot.coordinator.arrival(of: record) {
-                arrivals.append(arrival)
+                slot.coordinator.fetched(
+                    record,
+                    recordName: ckRecord.recordID.recordName,
+                    systemFields: CloudKitRecordCoding.encodeSystemFields(ckRecord)
+                )
+                touchedSpaces.insert(slot.space)
             }
-            slot.coordinator.fetched(
-                record,
-                recordName: ckRecord.recordID.recordName,
-                systemFields: CloudKitRecordCoding.encodeSystemFields(ckRecord)
-            )
-            touchedSpaces.insert(slot.space)
         }
         for deletion in deletions {
             guard let slot = slotsByZoneID[deletion.id.zoneID] else { continue }
