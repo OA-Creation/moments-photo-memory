@@ -220,7 +220,7 @@ final class LibraryPinchPerfTests: XCTestCase {
             PhotoMemories(item: item, state: state, isLarge: false, isOrganizing: false, hasNotOrganizedReminder: false)
         }
         benchComponent("GridMemoryLine") { item in
-            GridMemoryLine(item: item, state: state, storedText: item.ownMemory?.text, isOrganizing: false)
+            GridMemoryLine(item: item, state: state, ownMemory: item.ownMemory, isOrganizing: false)
         }
         benchComponent("PlainText2Lines(baseline)") { item in
             VStack(alignment: .leading, spacing: 2) {

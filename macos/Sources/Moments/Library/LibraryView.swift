@@ -3345,13 +3345,13 @@ struct PhotoMemories: View {
             let needsFallbackComments = own != nil && watchedCounts == nil
             let showReminder = hasNotOrganizedReminder ?? false
             if !hasByline && !showReminder && commentCount == 0 && !needsFallbackComments {
-                GridMemoryLine(item: item, state: state, storedText: own?.text, isOrganizing: isOrganizing ?? false)
+                GridMemoryLine(item: item, state: state, ownMemory: own, isOrganizing: isOrganizing ?? false)
             } else {
                 VStack(alignment: .leading, spacing: 2) {
                     if let own, hasByline {
                         MemoryByline(memory: own, showsName: showsNames, name: "")
                     }
-                    GridMemoryLine(item: item, state: state, storedText: own?.text, isOrganizing: isOrganizing ?? false)
+                    GridMemoryLine(item: item, state: state, ownMemory: own, isOrganizing: isOrganizing ?? false)
                     if showReminder || hasNotOrganizedReminder == nil {
                         AINotOrganizedLine(item: item)
                     }
@@ -3422,7 +3422,7 @@ private struct PhotoMemoriesWithOthers: View {
                 if isLarge {
                     MemoryEditor(item: item, state: state, isLarge: true)
                 } else {
-                    GridMemoryLine(item: item, state: state, storedText: own?.text)
+                    GridMemoryLine(item: item, state: state, ownMemory: own)
                 }
                 // Why the AI couldn't organize what was written here, once
                 // for each reason (12-05 review, item 5).
@@ -3479,7 +3479,8 @@ private struct FloatingMemoryAnchorModifier: ViewModifier {
 struct GridMemoryLine: View {
     let item: MediaItem
     let state: LibraryViewState
-    let storedText: String?
+    var ownMemory: Memory? = nil
+    var storedText: String? = nil
     var isOrganizing = false
 
     /// Activates the floating `MemoryEditor` for `item` and returns the frozen
@@ -3502,7 +3503,7 @@ struct GridMemoryLine: View {
     }
 
     var body: some View {
-        let draft = Self.displayedText(itemID: item.id, storedText: storedText, drafts: state.memoryDrafts)
+        let draft = Self.displayedText(itemID: item.id, storedText: ownMemory?.text ?? storedText, drafts: state.memoryDrafts)
         let isFloatingHere = state.floatingMemoryItemID == item.id
         let sized = isFloatingHere ? (state.floatingMemoryLayoutText ?? draft) : draft
         Button(action: beginEditing) {
