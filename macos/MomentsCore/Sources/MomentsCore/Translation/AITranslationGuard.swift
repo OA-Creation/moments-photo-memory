@@ -151,18 +151,32 @@ public enum AITranslationGuard {
         }
 
         // 6. Character length ratio guard (anti-summarization / anti-bloat).
-        let sourceLength = effectiveLength(of: normalizedSource)
-        let candidateLength = effectiveLength(of: normalizedCandidate)
+        // Strip verbatim protected terms and clock/numeric tokens first so long
+        // Latin person names or timestamps (such as "Maximilian", "18:30",
+        // "7pm") preserved 1:1 do not pull cross-script length ratios toward 1.0.
+        let sourceProse = stripProtectedTerms(protectedTerms, from: normalizedSource)
+        let candidateProse = stripProtectedTerms(protectedTerms, from: normalizedCandidate)
+        let sourceLength = effectiveLength(of: sourceProse)
+        let candidateLength = effectiveLength(of: candidateProse)
         if sourceLength > 0 {
             let ratio = Double(candidateLength) / Double(sourceLength)
             let bounds = lengthRatioBounds(
-                sourceText: normalizedSource,
+                sourceText: sourceProse,
                 sourceLanguage: sourceLanguage,
                 targetLanguage: targetLanguage,
                 sourceLength: sourceLength
             )
             if ratio < bounds.min || ratio > bounds.max {
                 return .rejected(.lengthRatioOutOfRange(ratio: ratio, min: bounds.min, max: bounds.max))
+            }
+        } else {
+            let rawSourceLength = effectiveLength(of: normalizedSource)
+            let rawCandidateLength = effectiveLength(of: normalizedCandidate)
+            if rawSourceLength > 0 {
+                let rawRatio = Double(rawCandidateLength) / Double(rawSourceLength)
+                if rawRatio < 0.10 || rawRatio > 10.0 {
+                    return .rejected(.lengthRatioOutOfRange(ratio: rawRatio, min: 0.10, max: 10.0))
+                }
             }
         }
 
@@ -251,13 +265,22 @@ public enum AITranslationGuard {
 
     private static func containsProtectedTerm(_ term: String, in text: String) -> Bool {
         let glossary = TranslationGlossary(personNames: [term])
-        return !GlossaryProtector.findProtectedSpans(in: text, glossary: glossary).isEmpty
+        return GlossaryProtector.findProtectedSpans(in: text, glossary: glossary)
+            .contains { $0.kind == .personName }
     }
 
     private static func stripProtectedTerms(_ terms: [String], from text: String) -> String {
         guard !terms.isEmpty else { return text }
         let glossary = TranslationGlossary(personNames: terms)
         let spans = GlossaryProtector.findProtectedSpans(in: text, glossary: glossary)
+            .filter { span in
+                switch span.kind {
+                case .personName, .nickname, .privatePlaceAlias:
+                    return true
+                case .emoji, .url, .inlineTargetLanguage:
+                    return false
+                }
+            }
         guard !spans.isEmpty else { return text }
         var output = text
         for span in spans.reversed() {
@@ -277,17 +300,26 @@ public enum AITranslationGuard {
         return count
     }
 
-    /// Trimmed character length excluding URLs and emojis so links or emoji
-    /// chains do not distort length ratios.
+    /// Trimmed character length excluding URLs, emojis, and standalone clock
+    /// timestamps / digits (such as `"18:30"` or `"7pm"`) so links, emojis, or
+    /// preserved numbers do not distort cross-script length ratios.
     private static func effectiveLength(of text: String) -> Int {
         var stripped = text
         let urlRanges = GlossaryProtector.findURLRanges(in: stripped)
         for range in urlRanges.reversed() {
             stripped.replaceSubrange(range, with: "")
         }
+        stripped = stripped.replacingOccurrences(
+            of: #"(?i)\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\b|\b\d{1,2}:\d{2}\b"#,
+            with: "",
+            options: .regularExpression
+        )
         var count = 0
         for character in stripped {
             if character.isWhitespace || character.isNewline || GlossaryProtector.isEmojiCharacter(character) {
+                continue
+            }
+            if character.isNumber {
                 continue
             }
             count += 1

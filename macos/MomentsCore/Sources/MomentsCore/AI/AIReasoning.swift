@@ -120,6 +120,7 @@ public enum AIReasoning {
         private let lock = NSLock()
         private var capabilities: [CacheKey: AIReasoningCapability] = [:]
         private var rejected: Set<CacheKey> = []
+        private var temperatureRejected: Set<CacheKey> = []
 
         func capability(for key: CacheKey) -> AIReasoningCapability? {
             lock.lock()
@@ -151,10 +152,23 @@ public enum AIReasoning {
             rejected.insert(key)
         }
 
+        func isTemperatureRejected(_ key: CacheKey) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return temperatureRejected.contains(key)
+        }
+
+        func markTemperatureRejected(_ key: CacheKey) {
+            lock.lock()
+            defer { lock.unlock() }
+            temperatureRejected.insert(key)
+        }
+
         func clearRejected() {
             lock.lock()
             defer { lock.unlock() }
             rejected.removeAll()
+            temperatureRejected.removeAll()
         }
     }
 
@@ -865,7 +879,7 @@ public enum AIReasoning {
         return stripped.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private static let rejectionParameterTerms = [
+    private static let specificReasoningParameterTerms = [
         "reasoning_effort",
         "reasoning",
         "enable_thinking",
@@ -875,6 +889,9 @@ public enum AIReasoning {
         "output_config",
         "effort",
         "think",
+    ]
+
+    private static let genericRejectionParameterTerms = [
         "parameter",
         "extra_forbidden",
     ]
@@ -891,13 +908,34 @@ public enum AIReasoning {
         "extra",
     ]
 
+    private static let temperatureSpecificReasonTerms = [
+        "only the default",
+        "must be 1",
+        "may only be set",
+        "cannot be modified",
+        "not accepted",
+        "only supports default",
+        "fixed at 1",
+    ]
+
     /// True when an HTTP 400/422 body indicates the provider rejected an
-    /// injected reasoning parameter.
+    /// injected reasoning parameter. Avoids false positives when the provider
+    /// only rejected `temperature` using generic wording such as
+    /// `"Unsupported parameter: temperature..."`.
     public static func looksLikeReasoningRejection(_ responseText: String) -> Bool {
         let lowered = responseText.lowercased()
         guard !lowered.isEmpty else { return false }
-        let hasParam = rejectionParameterTerms.contains { lowered.contains($0) }
-        guard hasParam else { return false }
+        let hasSpecificReasoning = specificReasoningParameterTerms.contains { lowered.contains($0) }
+        if hasSpecificReasoning {
+            return rejectionReasonTerms.contains { lowered.contains($0) }
+        }
+        // Generic "parameter" / "extra_forbidden" wording must not blame
+        // reasoning when the error is actually about `temperature`.
+        if lowered.contains("temperature") {
+            return false
+        }
+        let hasGeneric = genericRejectionParameterTerms.contains { lowered.contains($0) }
+        guard hasGeneric else { return false }
         return rejectionReasonTerms.contains { lowered.contains($0) }
     }
 
@@ -907,6 +945,7 @@ public enum AIReasoning {
         let lowered = responseText.lowercased()
         guard lowered.contains("temperature") else { return false }
         return rejectionReasonTerms.contains { lowered.contains($0) }
+            || temperatureSpecificReasonTerms.contains { lowered.contains($0) }
     }
 
     public static func isReasoningRejected(url: URL, model: String) -> Bool {
@@ -917,6 +956,16 @@ public enum AIReasoning {
     public static func markReasoningRejected(url: URL, model: String) {
         let key = CacheKey(baseURL: normalizeBaseURL(url.absoluteString), model: normalizeModelID(model))
         state.markRejected(key)
+    }
+
+    public static func isTemperatureRejected(url: URL, model: String) -> Bool {
+        let key = CacheKey(baseURL: normalizeBaseURL(url.absoluteString), model: normalizeModelID(model))
+        return state.isTemperatureRejected(key)
+    }
+
+    public static func markTemperatureRejected(url: URL, model: String) {
+        let key = CacheKey(baseURL: normalizeBaseURL(url.absoluteString), model: normalizeModelID(model))
+        state.markTemperatureRejected(key)
     }
 
     public static func clearRejectionCacheForTesting() {

@@ -33,8 +33,7 @@ struct CloudAITranslationEngine: TranslationEngine {
 
     init(
         endpointProvider: @escaping @Sendable () -> Result<AIEndpoint, AIFailure> = {
-            let settings = AISettings.loadSynced()
-            return NoteOrganizerFactory.cloudEndpoint(settings: settings, apiKey: AIKeychain.key(for:))
+            Self.resolveEndpoint()
         },
         throttle: AIThrottle = .shared,
         detector: any LanguageDetecting = NaturalLanguageDetector(),
@@ -68,6 +67,75 @@ struct CloudAITranslationEngine: TranslationEngine {
         )
     }
 
+    /// Resolves the active cloud endpoint from `AISettings`.
+    ///
+    /// Enforces `settings.enabled && settings.engine == .cloud` (matching
+    /// `ChapterCoverPicking` and `ChapterJudging`) so choosing the on-device
+    /// model or turning AI off never sends translation text to a previously
+    /// saved cloud API key.
+    static func resolveEndpoint(
+        settings: AISettings = .loadSynced(),
+        apiKey: (CloudProvider) -> String? = AIKeychain.key(for:)
+    ) -> Result<AIEndpoint, AIFailure> {
+        guard settings.enabled else {
+            return .failure(AIFailure(.notSetUp, detail: "AI disabled"))
+        }
+        guard settings.engine == .cloud else {
+            return .failure(AIFailure(.notSetUp, detail: "cloud model not selected"))
+        }
+        return NoteOrganizerFactory.cloudEndpoint(settings: settings, apiKey: apiKey)
+    }
+
+    /// Snapshot of one reply attached to a photo, used to build a
+    /// photo-scoped `TranslationContext` without ever mixing replies from
+    /// another photo.
+    struct SamePhotoReply: Equatable, Sendable {
+        let id: String
+        let mediaID: String
+        let text: String
+        let createdAt: Date
+    }
+
+    /// Builds a `TranslationContext` strictly scoped to a single photo's
+    /// replies (`mediaID == photoID`), excluding `excludingReplyID` and keeping
+    /// at most `AITranslationPrompt.maxSurroundingComments` nearest replies.
+    static func makePhotoContext(
+        forPhotoID photoID: String,
+        excludingReplyID: String? = nil,
+        replies: [SamePhotoReply],
+        authorRoleDescription: String? = nil,
+        coarsePlaceName: String? = nil
+    ) -> TranslationContext {
+        let samePhoto = replies
+            .filter { $0.mediaID == photoID }
+            .sorted { lhs, rhs in
+                if lhs.createdAt != rhs.createdAt {
+                    return lhs.createdAt < rhs.createdAt
+                }
+                return lhs.id < rhs.id
+            }
+        let maxCount = AITranslationPrompt.maxSurroundingComments
+        let selected: [SamePhotoReply]
+        if let targetID = excludingReplyID,
+           let targetIndex = samePhoto.firstIndex(where: { $0.id == targetID })
+        {
+            let before = Array(samePhoto[..<targetIndex].suffix(maxCount / 2))
+            let afterStart = samePhoto.index(after: targetIndex)
+            let after = Array(samePhoto[afterStart...].prefix(maxCount - before.count))
+            selected = before + after
+        } else {
+            selected = Array(samePhoto.filter { $0.id != excludingReplyID }.suffix(maxCount))
+        }
+        return TranslationContext(
+            authorRoleDescription: authorRoleDescription,
+            surroundingComments: selected.map(\.text),
+            coarsePlaceName: coarsePlaceName
+        )
+    }
+
+    /// Current engine tier. Note: with the default `endpointProvider`, reading
+    /// this property queries `AISettings.loadSynced()` (Keychain IPC); avoid
+    /// polling it inside SwiftUI `body` render hot paths.
     var engineTier: TranslationEngineTier {
         switch endpointProvider() {
         case .success(let endpoint):
@@ -77,6 +145,10 @@ struct CloudAITranslationEngine: TranslationEngine {
         }
     }
 
+    /// Display name for the configured cloud model. Note: with the default
+    /// `endpointProvider`, reading this property queries `AISettings.loadSynced()`
+    /// (Keychain IPC); cache or read on user action rather than inside SwiftUI
+    /// `body` hot paths.
     var providerDisplayName: String {
         switch endpointProvider() {
         case .success(let endpoint):
@@ -86,6 +158,9 @@ struct CloudAITranslationEngine: TranslationEngine {
         }
     }
 
+    /// Availability of cloud AI refinement for `(source, target)`. Note: with
+    /// the default `endpointProvider`, calling this queries `AISettings.loadSynced()`
+    /// (Keychain IPC); avoid calling it on every SwiftUI `body` pass.
     func availability(
         from source: TranslationLanguage,
         to target: TranslationLanguage

@@ -275,7 +275,7 @@ The owner gets a signed build when a release is ready (see Releases); what they 
 - Do not put personal details about the owner or their partner in repository files.
 - **What the app sends to an AI or any other third party** is the owner's decision, one flow at a time (the people's own iCloud and the partner are not third parties here).
   Originals, videos, file names, paths, EXIF and exact coordinates never go out.
-  Face data (people's names, who is in which photo, face positions, embeddings, face crops) never goes to an AI or any third party, except for chapter films below.
+  Face data (people's names, who is in which photo, face positions, embeddings, face crops) never goes to an AI or any third party, except for chapter films below (translation refinement only marks names that already appear in the text being translated to keep them unchanged, and never sends the people list or face data).
   Memory organizing sends only the user's own words, the photo's date and its place name to the AI the user set up.
   Judging a chapter's kind (owner, 2026-12-05 review, item 21) sends that AI only a text description of the chapter: its dates and weekend days, how many photos and how many were taken in working hours, its place name, how far it is from home or work and from the home town, whether it is abroad, how many of the photos looked at show work or leisure and what they show most, the name the person gave it, the kinds to choose from (with the ones the person named), and the person's earlier decisions on the chapters most like it, summed up the same way.
   Never photos, coordinates or the names of the person's own places; `ChapterJudgeTests.testThePromptSendsOnlyTheListedFacts` pins these facts, and Settings › AI says what each of these sends.
@@ -298,7 +298,7 @@ The owner gets a signed build when a release is ready (see Releases); what they 
   With AI off, the on-device model chosen or no network, the on-device first choice stands.
   In code, an image goes into a request to a language model only from the files `scripts/check_privacy.py` lists in `IMAGE_SENDERS`.
 - **Face data stays with its person (owner, 2026-12-03).** Face data (people's names and relations, who is in which photo, confirmed and rejected matches, face positions, embeddings, face crops, which photos were scanned) syncs only between one person's own devices, through that person's own zone in their own iCloud private database, stored as encrypted fields or assets.
-  It never goes into the shared zone or to the partner, never to an AI (the chapter-film exception above is the only one), never into this repository and never to any third party.
+  It never goes into the shared zone or to the partner, never to an AI (the chapter-film exception above is the only one; translation refinement only flags names already present in the text to keep unchanged, never the people list or face data), never into this repository and never to any third party.
   The partner's face data stays on the partner's side in the same way.
   Until people sync is built, no face record type is listed in `SyncSchema.swift`, so none leaves the device.
   When it is built, each face record type lists only `.own` in `SyncRecordType.spaces` (`macos/MomentsCore/Sources/MomentsCore/Sync/OwnZoneScope.swift`), and the shared zone's send path refuses every type whose `spaces` leave out `.shared`.

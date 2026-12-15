@@ -141,6 +141,8 @@ public enum AIService {
         stripTemperature: Bool
     ) -> (body: [String: Any], injectedReasoning: Bool, injectedTemperature: Bool) {
         let shouldStrip = stripReasoning || AIReasoning.isReasoningRejected(url: endpoint.url, model: endpoint.model)
+        let shouldStripTemperature = stripTemperature || AIReasoning.isTemperatureRejected(url: endpoint.url, model: endpoint.model)
+        let modelCategory = AIReasoning.capability(baseURL: endpoint.url.absoluteString, model: endpoint.model).category
         switch endpoint.style {
         case .anthropic:
             var outputConfig: [String: Any] = [:]
@@ -174,7 +176,11 @@ public enum AIService {
             }
             if !outputConfig.isEmpty { body["output_config"] = outputConfig }
             var injectedTemperature = false
-            if let temperature, !stripTemperature, body["thinking"] == nil {
+            if let temperature,
+               !shouldStripTemperature,
+               body["thinking"] == nil,
+               modelCategory != .pureReasoning,
+               modelCategory != .fixedReasoning {
                 body["temperature"] = temperature
                 injectedTemperature = true
             }
@@ -197,12 +203,12 @@ public enum AIService {
                 )
             }
             var injectedTemperature = false
-            if let temperature, !stripTemperature {
-                let category = AIReasoning.capability(baseURL: endpoint.url.absoluteString, model: endpoint.model).category
-                if category != .pureReasoning && category != .fixedReasoning {
-                    body["temperature"] = temperature
-                    injectedTemperature = true
-                }
+            if let temperature,
+               !shouldStripTemperature,
+               modelCategory != .pureReasoning,
+               modelCategory != .fixedReasoning {
+                body["temperature"] = temperature
+                injectedTemperature = true
             }
             return (body, injected, injectedTemperature)
         }
@@ -353,6 +359,9 @@ public enum AIService {
             if rejectedReasoning || rejectedTemperature {
                 if rejectedReasoning {
                     AIReasoning.markReasoningRejected(url: endpoint.url, model: endpoint.model)
+                }
+                if rejectedTemperature {
+                    AIReasoning.markTemperatureRejected(url: endpoint.url, model: endpoint.model)
                 }
                 let stripped = requestWithReasoningStatus(
                     question,

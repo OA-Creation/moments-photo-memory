@@ -20193,24 +20193,24 @@
         }
       }
     },
-    "Refining a translation with AI runs only when you choose it, and sends only that text, the addressing language, nearby replies on the same photo, the coarse place name and any names matched in it, never photos, GPS coordinates or your people list." : {
+    "Refining a translation with AI runs only when you choose it, sending only that text, the language and how you address each other, surrounding replies on the same photo, a general place name and any kept names that appear in it — never photos, GPS coordinates or your people list." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Das Verfeinern einer Übersetzung mit KI läuft nur, wenn du es wählst, und sendet nur diesen Text, die Anredesprache, nahe Antworten zum selben Foto, den groben Ortsnamen und darin vorkommende unveränderte Namen – nie Fotos, GPS-Koordinaten oder deine Personenliste."
+            "value" : "Das Verfeinern einer Übersetzung mit KI läuft nur, wenn du es selbst wählst, und sendet nur diesen Text, Sprache und Anrede, die umliegenden Antworten zum selben Foto, den ungefähren Ortsnamen sowie darin vorkommende Namen, die unverändert bleiben – nie Fotos, GPS-Koordinaten oder deine Personenliste."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Refining a translation with AI runs only when you choose it, and sends only that text, the addressing language, nearby replies on the same photo, the coarse place name and any names matched in it, never photos, GPS coordinates or your people list."
+            "value" : "Refining a translation with AI runs only when you choose it, sending only that text, the language and how you address each other, surrounding replies on the same photo, a general place name and any kept names that appear in it — never photos, GPS coordinates or your people list."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "用你的 AI 精译只在你主动点击时运行，只发这条原文、称呼语言、同张照片的前后留言、大致地点，以及这条里命中的不翻词，不发照片、GPS 坐标或整份人物名单。"
+            "value" : "用你的 AI 精译只在你主动选择时运行，只发这条原文、称呼方式和语言、同张照片的前后留言、大致地点，以及这条里保持原文的名字，不发照片、GPS 坐标或整份人物名单。"
           }
         }
       }

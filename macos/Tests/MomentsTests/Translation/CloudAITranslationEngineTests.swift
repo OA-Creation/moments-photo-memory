@@ -502,6 +502,169 @@ final class CloudAITranslationEngineTests: XCTestCase {
         XCTAssertEqual(cached.engineTier, .appleHighFidelity)
     }
 
+    // MARK: - Review #616 Blocking 5 & Suggestions 3/4 Regressions
+
+    /// Regression for review #616 Blocking 5:
+    /// Default endpoint resolution must respect `AISettings.engine == .cloud`
+    /// and `AISettings.enabled == true` so switching to on-device mode or
+    /// turning AI off never sends translation text to a stale Keychain key.
+    func testDefaultEndpointResolutionRefusesOnDeviceAndDisabledSettingsWithZeroNetworkCalls() async throws {
+        var baseSettings = AISettings()
+        baseSettings.provider = .openAICompatible
+        baseSettings.baseURL = "https://api.deepseek.com/v1"
+        baseSettings.model = "deepseek-chat"
+        baseSettings.keyHost = AIKeyGuard.tie(for: baseSettings.baseURL)
+        let fakeKeyLookup: @Sendable (CloudProvider) -> String? = { _ in "synthetic-key" }
+
+        let request = TranslationRequest(
+            id: "mode-gate",
+            text: "Der Kaffee war sehr lecker.",
+            sourceLanguage: .german,
+            targetLanguage: .chineseSimplified
+        )
+
+        // 1. On-device model selected: must be `.unsupported` and send nothing.
+        var onDeviceSettings = baseSettings
+        onDeviceSettings.enabled = true
+        onDeviceSettings.engine = .onDevice
+        let onDeviceCalls = CallCounter()
+        let onDeviceEngine = CloudAITranslationEngine(
+            endpointProvider: { CloudAITranslationEngine.resolveEndpoint(settings: onDeviceSettings, apiKey: fakeKeyLookup) },
+            throttle: AIThrottle(),
+            send: { req in
+                onDeviceCalls.next()
+                return Self.openAIReply(url: req.url!, content: "咖啡很好喝。")
+            }
+        )
+        let onDeviceAvailability = await onDeviceEngine.availability(from: .german, to: .chineseSimplified)
+        XCTAssertEqual(onDeviceAvailability, .unsupported)
+        do {
+            _ = try await onDeviceEngine.translate(request)
+            XCTFail("Expected AIFailure(.notSetUp) when AISettings.engine is .onDevice")
+        } catch let failure as AIFailure {
+            XCTAssertEqual(failure.kind, .notSetUp)
+        }
+        XCTAssertEqual(onDeviceCalls.total, 0)
+
+        // 2. AI disabled: must also be `.unsupported` and send nothing.
+        var disabledSettings = baseSettings
+        disabledSettings.enabled = false
+        disabledSettings.engine = .cloud
+        let disabledCalls = CallCounter()
+        let disabledEngine = CloudAITranslationEngine(
+            endpointProvider: { CloudAITranslationEngine.resolveEndpoint(settings: disabledSettings, apiKey: fakeKeyLookup) },
+            throttle: AIThrottle(),
+            send: { req in
+                disabledCalls.next()
+                return Self.openAIReply(url: req.url!, content: "咖啡很好喝。")
+            }
+        )
+        let disabledAvailability = await disabledEngine.availability(from: .german, to: .chineseSimplified)
+        XCTAssertEqual(disabledAvailability, .unsupported)
+        do {
+            _ = try await disabledEngine.translate(request)
+            XCTFail("Expected AIFailure(.notSetUp) when AISettings.enabled is false")
+        } catch let failure as AIFailure {
+            XCTAssertEqual(failure.kind, .notSetUp)
+        }
+        XCTAssertEqual(disabledCalls.total, 0)
+
+        // 3. Enabled + cloud model selected: available and sends normally.
+        var cloudSettings = baseSettings
+        cloudSettings.enabled = true
+        cloudSettings.engine = .cloud
+        let cloudEngine = CloudAITranslationEngine(
+            endpointProvider: { CloudAITranslationEngine.resolveEndpoint(settings: cloudSettings, apiKey: fakeKeyLookup) },
+            throttle: AIThrottle(),
+            detector: NaturalLanguageDetector(),
+            send: { req in
+                Self.openAIReply(url: req.url!, content: "咖啡非常好喝。")
+            }
+        )
+        let cloudAvailability = await cloudEngine.availability(from: .german, to: .chineseSimplified)
+        XCTAssertEqual(cloudAvailability, .installed)
+        let result = try await cloudEngine.translate(request)
+        XCTAssertEqual(result.translatedText, "咖啡非常好喝。")
+    }
+
+    /// Regression for review #616 Suggestion 3:
+    /// Fallback language identification in `refineWithCloudAI` must not send
+    /// same-language Chinese text to cloud AI when the detector emits a
+    /// low-confidence Japanese (`ja: 0.35`) hypothesis.
+    func testRefineWithCloudAIFallbackRejectsLowConfidenceJapaneseOnChineseText() async throws {
+        let cache = TranslationCache(directoryURL: tempRoot.appendingPathComponent("cache-fallback"))
+        let lowConfidenceJaDetector = FixedDetector(result: LanguageDetectionResult(
+            dominant: .japanese,
+            hypotheses: [.japanese: 0.35, .chineseSimplified: 0.30]
+        ))
+        let coordinator = TranslationCoordinator(
+            engine: StubAppleEngine(translation: "unused"),
+            cache: cache,
+            detector: lowConfidenceJaDetector,
+            settingsDefaults: defaults,
+            targetLanguageProvider: { .chineseSimplified },
+            transitionGate: nil
+        )
+
+        let calls = CallCounter()
+        let endpoint = AIEndpoint(
+            style: .openAICompatible,
+            url: URL(string: "https://models.example.invalid/v1/chat/completions")!,
+            apiKey: "synthetic-key",
+            model: "deepseek-chat"
+        )
+        let cloudEngine = CloudAITranslationEngine(
+            endpoint: .success(endpoint),
+            throttle: AIThrottle(),
+            detector: lowConfidenceJaDetector,
+            send: { req in
+                calls.next()
+                return Self.openAIReply(url: req.url!, content: "不应该调用")
+            }
+        )
+
+        let input = TranslationItemInput(id: "zh-1", text: "今天在河边散步。", author: .partner)
+        do {
+            _ = try await coordinator.refineWithCloudAI(input, using: cloudEngine)
+            XCTFail("Expected same-language Chinese text with low-confidence ja:0.35 to be rejected")
+        } catch TranslationEngineError.unsupportedLanguagePair {
+            // Expected: LanguageDetectionRules recognizes pure Hanzi without strong ja evidence as zh-Hans (same as target).
+        }
+        XCTAssertEqual(calls.total, 0, "Must never send same-language Chinese text to cloud AI")
+    }
+
+    /// Regression for review #616 Suggestion 4:
+    /// `CloudAITranslationEngine.makePhotoContext` strictly keeps only replies
+    /// belonging to `photoID`, excludes the target reply itself, and bounds count.
+    func testMakePhotoContextIncludesOnlyRepliesFromSamePhotoAndExcludesTarget() {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        let replies: [CloudAITranslationEngine.SamePhotoReply] = [
+            .init(id: "r1", mediaID: "photo-A", text: "Erste Antwort", createdAt: t0),
+            .init(id: "other-1", mediaID: "photo-B", text: "Reply on another photo MUST NOT leak", createdAt: t0.addingTimeInterval(5)),
+            .init(id: "r2", mediaID: "photo-A", text: "Zweite Antwort", createdAt: t0.addingTimeInterval(10)),
+            .init(id: "target", mediaID: "photo-A", text: "Target reply being translated", createdAt: t0.addingTimeInterval(20)),
+            .init(id: "r3", mediaID: "photo-A", text: "Dritte Antwort", createdAt: t0.addingTimeInterval(30)),
+            .init(id: "r4", mediaID: "photo-A", text: "Vierte Antwort", createdAt: t0.addingTimeInterval(40)),
+        ]
+
+        let context = CloudAITranslationEngine.makePhotoContext(
+            forPhotoID: "photo-A",
+            excludingReplyID: "target",
+            replies: replies,
+            authorRoleDescription: "Partner writing in German",
+            coarsePlaceName: "Munich"
+        )
+
+        XCTAssertEqual(context.surroundingComments, [
+            "Erste Antwort",
+            "Zweite Antwort",
+            "Dritte Antwort",
+            "Vierte Antwort",
+        ])
+        XCTAssertFalse(context.surroundingComments.contains("Reply on another photo MUST NOT leak"))
+        XCTAssertFalse(context.surroundingComments.contains("Target reply being translated"))
+    }
+
     // MARK: - Helpers
 
     nonisolated private static func openAIReply(url: URL, content: String) -> (Data, URLResponse) {
@@ -632,5 +795,20 @@ private final class CallCounter: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return count
+    }
+}
+
+private struct FixedDetector: LanguageDetecting {
+    let result: LanguageDetectionResult
+
+    func detectLanguage(
+        in text: String,
+        hints: [TranslationLanguage: Double]
+    ) -> LanguageDetectionResult {
+        result
+    }
+
+    func sentenceRanges(in text: String) -> [Range<String.Index>] {
+        text.isEmpty ? [] : [text.startIndex..<text.endIndex]
     }
 }

@@ -270,4 +270,55 @@ final class AITranslationGuardTests: XCTestCase {
         )
         XCTAssertTrue(preserved.isAccepted, "Expected protected Latin name in Chinese translation to pass, got \(preserved)")
     }
+
+    /// Regression for review #616 Blocking 1:
+    /// `GlossaryProtector.findProtectedSpans` also returns `.emoji` and `.url`
+    /// spans, so checking `!spans.isEmpty` allowed any emoji or URL in the
+    /// translation to bypass protected-term validation completely.
+    func testRejectsMissingProtectedTermEvenWhenOutputContainsEmojiOrURL() {
+        let emojiSource = "Mit Lukas in München — der Kaffee war großartig! ☕️"
+        let emojiMissingLukas = "和卢卡斯在慕尼黑——咖啡太好喝了！☕️"
+        let emojiResult = AITranslationGuard.validate(
+            candidate: emojiMissingLukas,
+            sourceText: emojiSource,
+            sourceLanguage: .german,
+            targetLanguage: .chineseSimplified,
+            protectedTerms: ["Lukas"]
+        )
+        XCTAssertEqual(emojiResult, .rejected(.missingProtectedTerm("Lukas")))
+
+        let urlSource = "Mit Lukas haben wir https://example.com angeschaut."
+        let urlMissingLukas = "我们和卢卡斯一起看了 https://example.com。"
+        let urlResult = AITranslationGuard.validate(
+            candidate: urlMissingLukas,
+            sourceText: urlSource,
+            sourceLanguage: .german,
+            targetLanguage: .chineseSimplified,
+            protectedTerms: ["Lukas"]
+        )
+        XCTAssertEqual(urlResult, .rejected(.missingProtectedTerm("Lukas")))
+    }
+
+    /// Regression for review #616 Suggestion 2:
+    /// Faithful translations carrying long Latin protected names and clock
+    /// timestamps must not be falsely rejected by cross-script length ratios.
+    func testAcceptsFaithfulTranslationsWithLongProtectedNamesAndTimestamps() {
+        let enToZh = AITranslationGuard.validate(
+            candidate: "晚上七点见到了 Maximilian 和 Sophie。",
+            sourceText: "Met Maximilian & Sophie at 7pm.",
+            sourceLanguage: .english,
+            targetLanguage: .chineseSimplified,
+            protectedTerms: ["Maximilian", "Sophie"]
+        )
+        XCTAssertTrue(enToZh.isAccepted, "Expected faithful EN->ZH with long names & timestamp to pass, got \(enToZh)")
+
+        let zhToEn = AITranslationGuard.validate(
+            candidate: "Met Lukas Maximilian at Gate 2 at 18:30.",
+            sourceText: "今天 18:30 和 Lukas Maximilian 在 2 号门见面。",
+            sourceLanguage: .chineseSimplified,
+            targetLanguage: .english,
+            protectedTerms: ["Lukas Maximilian"]
+        )
+        XCTAssertTrue(zhToEn.isAccepted, "Expected faithful ZH->EN with long name & timestamp to pass, got \(zhToEn)")
+    }
 }

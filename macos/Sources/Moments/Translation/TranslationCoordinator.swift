@@ -816,11 +816,22 @@ final class TranslationCoordinator {
                     authorPrior: input.authorPrior
                 )
                 let raw = detector.detectLanguage(in: input.text, hints: hints)
-                if let candidate = raw.topHypothesis?.language,
-                   !candidate.isSameLanguage(as: target)
-                {
-                    source = candidate
-                } else {
+                let decision = LanguageDetectionRules.evaluate(
+                    text: input.text,
+                    targetLanguage: target,
+                    author: input.author,
+                    trigger: .manual,
+                    rawDetection: raw,
+                    authorPrior: input.authorPrior
+                )
+                switch decision {
+                case .translate(let detected, _, _):
+                    source = detected
+                case .skip(.sameAsTarget):
+                    throw TranslationEngineError.unsupportedLanguagePair(source: target, target: target)
+                case .skip(.noTranslatableText):
+                    throw TranslationEngineError.emptyInput
+                case .skip(.lowConfidence), .skip(.ownContentPreserved):
                     throw TranslationEngineError.unableToIdentifyLanguage
                 }
             }

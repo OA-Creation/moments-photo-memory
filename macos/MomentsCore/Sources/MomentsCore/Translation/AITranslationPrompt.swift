@@ -86,7 +86,13 @@ public struct AITranslationPrompt: Equatable, Sendable {
 
         let matchedTerms = resolveMatchedTerms(for: request)
         let addressing = request.context?.authorRoleDescription.flatMap(sanitizeAddressing)
-        let coarsePlace = request.context?.coarsePlaceName.flatMap(sanitizeCoarsePlaceName)
+        let coarsePlace = request.context?.coarsePlaceName.flatMap {
+            sanitizeCoarsePlaceName(
+                $0,
+                privatePlaceAliases: request.glossary.privatePlaceAliases,
+                matchedTerms: matchedTerms
+            )
+        }
         let surrounding = sanitizeSurroundingComments(request.context?.surroundingComments ?? [])
 
         let system = """
@@ -214,10 +220,30 @@ public struct AITranslationPrompt: Equatable, Sendable {
         return truncated(clean, limit: maxAddressingLength)
     }
 
-    private static func sanitizeCoarsePlaceName(_ raw: String) -> String? {
+    private static func sanitizeCoarsePlaceName(
+        _ raw: String,
+        privatePlaceAliases: [String],
+        matchedTerms: [String]
+    ) -> String? {
         let clean = singleLine(raw)
-        guard !clean.isEmpty, !looksLikeGPSCoordinates(clean), !looksLikeSensitiveArtifact(clean) else {
+        guard !clean.isEmpty,
+              !looksLikeGPSCoordinates(clean),
+              !looksLikeStreetAddress(clean),
+              !looksLikeSensitiveArtifact(clean)
+        else {
             return nil
+        }
+        // Never leak a private place alias (such as Home / Work) via `Place:`
+        // unless that term already appears in `request.text` (matchedTerms).
+        let matchedLower = Set(matchedTerms.map { $0.lowercased() })
+        let unmentionedAliases = privatePlaceAliases.filter { !matchedLower.contains($0.lowercased()) }
+        if !unmentionedAliases.isEmpty {
+            let aliasGlossary = TranslationGlossary(privatePlaceAliases: unmentionedAliases)
+            let aliasHits = GlossaryProtector.findProtectedSpans(in: clean, glossary: aliasGlossary)
+                .filter { $0.kind == .privatePlaceAlias }
+            if !aliasHits.isEmpty {
+                return nil
+            }
         }
         return truncated(clean, limit: maxPlaceLength)
     }
@@ -252,28 +278,58 @@ public struct AITranslationPrompt: Equatable, Sendable {
         return String(text.prefix(limit - 1)) + "…"
     }
 
-    /// Rejects decimal lat/lon pairs (such as `"48.1351, 11.5820"`) and DMS
-    /// coordinates (such as `"48°08'06\"N 11°34'55\"E"`).
+    /// Rejects exact GPS coordinates across common formats:
+    /// - decimal pairs (`"48.1351, 11.5820"`, `"48.1351，11.5820"`, `"Near 48.1351, 11.5820."`)
+    /// - decimal degrees with `°` or hemisphere markers (`"48.1351° N, 11.5820° E"`,
+    ///   `"48.1351N 11.5820E"`, `"N48.1351 E11.5820"`, `"北纬48.1351° 东经11.5820°"`)
+    /// - DMS (`"48°08'06\"N 11°34'55\"E"`)
+    /// - key-value / URI forms (`"lat: 48.1351, lon: 11.5820"`, `"geo:48.1351,11.5820?z=15"`,
+    ///   `"https://maps.google.com/?q=48.1351,11.5820"`)
     static func looksLikeGPSCoordinates(_ text: String) -> Bool {
-        let decimalPair = #"(?:^|[\s(,:;])[-+]?\d{1,3}\.\d{2,}\s*[,/;\s]\s*[-+]?\d{1,3}\.\d{2,}(?:$|[\s),;])"#
-        if text.range(of: decimalPair, options: .regularExpression) != nil {
-            return true
-        }
-        let dms = #"\d{1,3}\s*°\s*\d{1,2}\s*[′']"#
-        if text.range(of: dms, options: .regularExpression) != nil {
-            return true
-        }
-        return false
+        let patterns = [
+            // Plain or hemisphere-suffixed decimal lat/lon pairs (including ASCII/full-width comma and URL query boundaries)
+            #"(?:^|[\s(,:;=?，])[-+]?\d{1,3}\.\d{2,}\s*(?:°\s*)?[NSEW]?\s*[,/;\s，]\s*[-+]?\d{1,3}\.\d{2,}\s*(?:°\s*)?[NSEW]?(?:$|[\s),;.?&，])"#,
+            // Prefixed hemisphere decimal pairs (e.g. "N48.1351 E11.5820" or "N 48.1351, E 11.5820")
+            #"(?:^|[\s(,:;=?，])[NS]\s*\d{1,3}\.\d{2,}\s*°?\s*[,/;\s，]\s*[EW]\s*\d{1,3}\.\d{2,}\s*°?(?:$|[\s),;.?&，])"#,
+            // Chinese hemisphere notation (e.g. "北纬48.1351° 东经11.5820°")
+            #"(?:北纬|南纬|东经|西经)\s*\d{1,3}(?:\.\d+)?\s*°?"#,
+            // Degrees-minutes-seconds (e.g. "48°08'06\"N")
+            #"\d{1,3}\s*°\s*\d{1,2}\s*[′']"#,
+            // Explicit lat/lon key-value or geo: URI
+            #"\b(?:lat|latitude)\s*[:=]\s*[-+]?\d{1,3}\.\d+"#,
+            #"\bgeo:\s*[-+]?\d{1,3}\.\d+"#,
+        ]
+        return patterns.contains { text.range(of: $0, options: [.regularExpression, .caseInsensitive]) != nil }
     }
 
-    /// Rejects filesystem paths, base64 data URIs, and API key shapes so they
-    /// can never slip in via metadata fields.
+    /// Rejects street-level / house-number addresses across German, English,
+    /// and Chinese so `Place:` stays strictly at coarse city/region/landmark
+    /// granularity.
+    static func looksLikeStreetAddress(_ text: String) -> Bool {
+        let patterns = [
+            // German street/square + house number (e.g. "Maximilianstraße 17, 80539 München", "Friedrichstr. 42, Berlin")
+            #"(?:straße|strasse|str\.|allee|platz|gasse|weg|ring|damm|ufer|chaussee)\s+\d+[a-z]?\b"#,
+            // English leading house number + street suffix (e.g. "123 Main St, Apt 4B", "10 Downing Street, London")
+            #"(?:^|,\s*)\d+[a-z]?\s+[^,\n]*\b(?:st|street|ave|avenue|rd|road|blvd|boulevard|ln|lane|dr|drive|way|ct|court|ter|terrace)\b\.?"#,
+            // Apartment / suite / unit / floor number
+            #"\b(?:apt|apartment|suite|ste|unit|floor|fl|room|rm|bldg|building)\s*\.?\s*#?\d+[a-z]?\b"#,
+            // Chinese road/street + house/building/room number (e.g. "建国路88号3号楼", "南京西路1266号")
+            #"(?:路|街|巷|道|弄|大街|胡同|里|村|园)[^\n,，]*\d+\s*(?:号|弄|栋|幢|单元|室|层|楼)"#,
+            #"\d+\s*(?:号楼|号院|单元|室)"#,
+        ]
+        return patterns.contains { text.range(of: $0, options: [.regularExpression, .caseInsensitive]) != nil }
+    }
+
+    /// Rejects filesystem paths (Unix, Windows, UNC, `file://`), camera media
+    /// filenames/DCIM paths, data URIs, and API key shapes (case-insensitively,
+    /// aligned with `AIFailure.swift`) so they can never slip in via metadata.
     private static func looksLikeSensitiveArtifact(_ text: String) -> Bool {
         let patterns = [
-            #"(?:file://|~/|/(?:Users|Volumes|private|var|tmp|Library|System|Applications|home)/)"#,
+            #"(?:file://|~/|(?<![\w.\-])/(?:Users|Volumes|private|var|tmp|Library|System|Applications|home|root|mnt|media|opt|etc|srv|data|run|net|Network|cores|usr)/|\b[A-Za-z]:[\\/]|\\\\[A-Za-z0-9])"#,
+            #"(?:^|[\s/\\])(?:DCIM[/\\]|(?:IMG|DSC|PXL|MVIMG|VID|MOV)_[0-9A-Za-z_-]+\.(?:heic|heif|jpe?g|png|dng|raw|mov|mp4|webp)\b)"#,
             #"data:(?:image|audio|video)/"#,
-            #"\b(?:sk-[A-Za-z0-9_-]{12,}|AIza[A-Za-z0-9_-]{10,})"#,
+            #"\b(?:sk-[A-Za-z0-9_*\-]{3,}|AIza[A-Za-z0-9_\-]{10,}|(?:tp-|bce-v3/)[A-Za-z0-9_*/\-]{6,})"#,
         ]
-        return patterns.contains { text.range(of: $0, options: .regularExpression) != nil }
+        return patterns.contains { text.range(of: $0, options: [.regularExpression, .caseInsensitive]) != nil }
     }
 }

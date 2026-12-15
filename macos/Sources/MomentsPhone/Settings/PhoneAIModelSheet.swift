@@ -104,7 +104,7 @@ struct PhoneAIModelSheet: View {
                         .fixedSize(horizontal: false, vertical: true)
 
                     if engine == .cloud {
-                        Text("Refining a translation with AI runs only when you choose it, and sends only that text, the addressing language, nearby replies on the same photo, the coarse place name and any names matched in it, never photos, GPS coordinates or your people list.")
+                        Text("Refining a translation with AI runs only when you choose it, sending only that text, the language and how you address each other, surrounding replies on the same photo, a general place name and any kept names that appear in it — never photos, GPS coordinates or your people list.")
                             .font(.footnote)
                             .foregroundStyle(Paper.muted)
                             .fixedSize(horizontal: false, vertical: true)
