@@ -130,6 +130,7 @@ struct MomentsApp: App {
         if ProcessInfo.processInfo.arguments.contains("-MomentsUITesting") {
             UserDefaults.standard.removeObject(forKey: LibraryThumbnailSize.storageKey)
             UserDefaults.standard.removeObject(forKey: LibraryThumbnailSize.legacyLevelKey)
+            UserDefaults.standard.removeObject(forKey: ViewerFilmstripStorage.key)
             // A test that relaunches the app reads what the first launch
             // left in the test's own AI settings.
             if !ProcessInfo.processInfo.arguments.contains("-MomentsUITestKeepAISettings") {
@@ -578,6 +579,12 @@ struct MomentsApp: App {
                 }
                 .keyboardShortcut("i", modifiers: .command)
                 .disabled(!viewerCommands.canToggleInfo)
+
+                Button(viewerCommands.isShowingThumbnails ? String(localized: "Hide Thumbnails") : String(localized: "Show Thumbnails")) {
+                    viewerCommands.toggleThumbnails?()
+                }
+                .keyboardShortcut("s", modifiers: .option)
+                .disabled(!viewerCommands.canToggleThumbnails)
 
                 Divider()
             }

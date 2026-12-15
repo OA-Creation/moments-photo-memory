@@ -180,7 +180,11 @@ public struct PhotoStackIndex: Equatable, Sendable {
 /// Built once per change of the order or the stacks, so a lookup is cheap.
 public struct StackPaging: Equatable, Sendable {
     public let pages: [StackedEntry]
+    /// Every photo ID in exact arrow-key paging order (stacks expanded to their
+    /// shots, oldest first, matching `neighbour(of:offset:)` 1:1).
+    public let orderedItemIDs: [String]
     private let pageByID: [String: Int]
+    private let orderedIndexByID: [String: Int]
     /// For each stacked page, its shots in the order, oldest first.
     private let shotsByPage: [Int: [String]]
 
@@ -205,9 +209,31 @@ public struct StackPaging: Equatable, Sendable {
         for (stackID, page) in pageByStack {
             shotsByPage[page] = stacks.stacks[stackID]?.memberIDs.filter(present.contains) ?? []
         }
+        var orderedItemIDs: [String] = []
+        orderedItemIDs.reserveCapacity(order.count)
+        var orderedIndexByID: [String: Int] = [:]
+        orderedIndexByID.reserveCapacity(order.count)
+        for (page, entry) in pages.enumerated() {
+            if let shots = shotsByPage[page], !shots.isEmpty {
+                for shotID in shots {
+                    orderedIndexByID[shotID] = orderedItemIDs.count
+                    orderedItemIDs.append(shotID)
+                }
+            } else {
+                orderedIndexByID[entry.id] = orderedItemIDs.count
+                orderedItemIDs.append(entry.id)
+            }
+        }
         self.pages = pages
+        self.orderedItemIDs = orderedItemIDs
         self.pageByID = pageByID
+        self.orderedIndexByID = orderedIndexByID
         self.shotsByPage = shotsByPage
+    }
+
+    /// Position of `id` in `orderedItemIDs`, in O(1).
+    public func orderedIndex(of id: String) -> Int? {
+        orderedIndexByID[id]
     }
 
     /// The page a photo is on, whichever shot of a stack it is.

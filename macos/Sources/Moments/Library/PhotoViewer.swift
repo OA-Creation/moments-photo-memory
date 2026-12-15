@@ -12,7 +12,8 @@ import SwiftUI
 /// known about it on the right. The arrow keys page through the photos the
 /// screen showed; Esc, ⌘[, ⌘↑, Space or a click outside the card closes it;
 /// Z toggles between current zoom and 100% actual size; period (.) toggles
-/// favorite; ⌘I shows or hides the info column.
+/// favorite; ⌘I shows or hides the info column; ⌥S shows or hides the bottom
+/// thumbnail strip.
 struct PhotoViewer: View {
     @Environment(SelectionModel.self) private var selection
     @Environment(PhotoStackModel.self) private var stacks
@@ -81,6 +82,8 @@ struct PhotoViewer: View {
     @State private var isFirstResponderText = false
     /// Whether the right-hand info column is visible (toggled by ⌘I).
     @State private var showingInfo = true
+    /// Whether the bottom thumbnail strip is visible (toggled by ⌥S).
+    @AppStorage(ViewerFilmstripStorage.key) private var showingThumbnails = false
     /// Mirrors the open photo's favorite state so the header button and menu stay in sync.
     @State private var isFavorite = false
     /// The neighbouring photos, ready to slide in beside the open one.
@@ -130,6 +133,8 @@ struct PhotoViewer: View {
     /// The pages and each stack's shots, folded once when the order or the
     /// stacks change, so hovering and swiping stay cheap.
     @State private var paging = StackPaging.empty
+    /// Bumped whenever `paging` changes, so the filmstrip avoids re-indexing on every redraw.
+    @State private var pagingGeneration = 0
 
     /// The active item ID mapped into `paging` (resolving folded cross-partner
     /// counterpart IDs to their displayed primary when present in the strip).
@@ -165,7 +170,10 @@ struct PhotoViewer: View {
     private func rebuildPaging() -> StackPaging {
         let ordered = stacks.duplicates.isEmpty ? live.itemIDs : stacks.duplicates.foldOrderedIDs(live.itemIDs)
         let next = StackPaging(order: ordered, stacks: stacks.index)
-        if next != paging { paging = next }
+        if next != paging {
+            paging = next
+            pagingGeneration &+= 1
+        }
         return next
     }
 
@@ -265,6 +273,7 @@ struct PhotoViewer: View {
         .onChange(of: selection.pendingDeletion != nil) { _, _ in syncCommands() }
         .onChange(of: player != nil) { _, _ in syncCommands() }
         .onChange(of: image != nil) { _, _ in syncCommands() }
+        .onChange(of: showingThumbnails) { _, _ in syncCommands() }
         // Key presses reach these handlers even while a field in the column
         // has the keyboard; then the keys are the field's own.
         .onKeyPress(.leftArrow) { !isTyping && page(-1) ? .handled : .ignored }
@@ -362,6 +371,23 @@ struct PhotoViewer: View {
                     .accessibilityValue(isFavorite ? "1" : "0")
                     .accessibilityIdentifier("viewer.favorite")
                     .help(favoriteLabel)
+                }
+                if !paging.orderedItemIDs.isEmpty {
+                    let thumbnailsLabel = showingThumbnails ? String(localized: "Hide Thumbnails") : String(localized: "Show Thumbnails")
+                    Button {
+                        toggleThumbnails()
+                    } label: {
+                        Image(systemName: showingThumbnails ? "rectangle.split.3x1.fill" : "rectangle.split.3x1")
+                            .font(.body.weight(.medium))
+                            .foregroundStyle(showingThumbnails ? Paper.accent : LibraryPalette.muted)
+                            .frame(width: 28, height: 28)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel(thumbnailsLabel)
+                    .accessibilityValue(showingThumbnails ? "1" : "0")
+                    .accessibilityIdentifier("viewer.thumbnails")
+                    .help(thumbnailsLabel)
                 }
                 let infoLabel = showingInfo ? String(localized: "Hide Info") : String(localized: "Show Info")
                 Button {
@@ -490,12 +516,26 @@ struct PhotoViewer: View {
         .contentShape(Rectangle())
         .onHover { isHovering = $0 }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if let stack, stackMembers.count > 1 {
-                ViewerStackStrip(stack: stack, members: stackMembers, currentID: live.itemID) { id in
-                    showShot(id)
+            VStack(spacing: 0) {
+                if let stack, stackMembers.count > 1 {
+                    ViewerStackStrip(stack: stack, members: stackMembers, currentID: live.itemID) { id in
+                        showShot(id)
+                    }
+                    .background(Paper.well)
                 }
-                .background(Paper.well)
+                if showingThumbnails, !paging.orderedItemIDs.isEmpty {
+                    ViewerFilmstripBar(
+                        itemIDs: paging.orderedItemIDs,
+                        orderGeneration: pagingGeneration,
+                        currentID: pagingItemID,
+                        activeAspectRatio: activePhotoAspectRatio,
+                        resolveItem: { id in model(id) },
+                        onSelect: { id in showFromFilmstrip(id) }
+                    )
+                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                }
             }
+            .clipped()
         }
     }
 
@@ -606,6 +646,23 @@ struct PhotoViewer: View {
         }
     }
 
+    private var activePhotoAspectRatio: Double {
+        let size = photoPixelSize
+        guard size.width > 0, size.height > 0 else { return 4.0 / 3.0 }
+        return Double(size.width / size.height)
+    }
+
+    /// Shows or hides the bottom thumbnail strip (`⌥S` in Apple Photos).
+    private func toggleThumbnails() {
+        guard !isMakingPostcard, selection.pendingDeletion == nil else { return }
+        let next = !showingThumbnails
+        let animation = reduceMotion ? (next ? Motion.fadeIn : Motion.fadeOut) : Motion.move
+        withAnimation(animation) {
+            showingThumbnails = next
+        }
+        syncCommands()
+    }
+
     /// Shows or hides the right-hand info column (`⌘I` in Apple Photos).
     private func toggleInfo() {
         guard !isMakingPostcard, selection.pendingDeletion == nil else { return }
@@ -656,6 +713,10 @@ struct PhotoViewer: View {
         viewerCommands.toggleInfo = {
             toggleInfo()
         }
+        viewerCommands.toggleThumbnails = {
+            guard !isTyping, !isMakingPostcard, selection.pendingDeletion == nil else { return }
+            toggleThumbnails()
+        }
         syncCommands()
     }
 
@@ -666,6 +727,7 @@ struct PhotoViewer: View {
         viewerCommands.isModalPresented = isMakingPostcard || selection.pendingDeletion != nil
         viewerCommands.isFavorite = isFavorite
         viewerCommands.isShowingInfo = showingInfo
+        viewerCommands.isShowingThumbnails = showingThumbnails
         viewerCommands.canZoomPhoto = canZoomPhoto
         viewerCommands.canFavoritePhoto = item != nil && item?.deletedAt == nil
     }
@@ -726,8 +788,13 @@ struct PhotoViewer: View {
                 toggleInfo()
                 return true
             }
-            // Text fields keep ⌘↑, Z, ., and Esc for themselves.
+            // Text fields keep ⌘↑, Z, ., ⌥S, and Esc for themselves.
             guard !(window.firstResponder is NSText), !isEditingText else { return false }
+            // ⌥S shows or hides the bottom thumbnail strip (matches Apple Photos).
+            if modifiers == .option, event.charactersIgnoringModifiers?.lowercased() == "s" {
+                toggleThumbnails()
+                return true
+            }
             // ⌘↑ closes the viewer back to the grid (matches Apple Photos).
             if modifiers == .command, event.keyCode == 126 || event.specialKey == .upArrow {
                 close()
@@ -1219,6 +1286,23 @@ struct PhotoViewer: View {
         guard let id = neighbourID(offset) else { return false }
         show(id)
         return true
+    }
+
+    /// A photo picked or scrubbed in the bottom filmstrip: switches at once
+    /// with any cached bitmap so dragging across photos never flashes blank.
+    private func showFromFilmstrip(_ id: String) {
+        finishPendingPage()
+        guard id != live.itemID else { return }
+        stopVideo()
+        softImage = nil
+        sharpOpacity = 1
+        revealID += 1
+        image = Self.bestCachedImage(for: id)
+        nextImage = nil
+        previousImage = nil
+        pageOffset = 0
+        resetZoom()
+        show(id)
     }
 
     /// A shot picked in the strip: its picture at once from a cache when
@@ -1977,6 +2061,7 @@ final class ViewerCommands {
     var isModalPresented = false
     var isFavorite = false
     var isShowingInfo = false
+    var isShowingThumbnails = false
     var canZoomPhoto = false
     var canFavoritePhoto = false
 
@@ -1984,11 +2069,13 @@ final class ViewerCommands {
     var toggleZoom: (() -> Void)?
     var toggleFavorite: (() -> Void)?
     var toggleInfo: (() -> Void)?
+    var toggleThumbnails: (() -> Void)?
 
     var canClose: Bool { isOpen && !isModalPresented && !isTyping }
     var canZoom: Bool { isOpen && !isModalPresented && !isTyping && canZoomPhoto }
     var canFavorite: Bool { isOpen && !isModalPresented && !isTyping && canFavoritePhoto }
     var canToggleInfo: Bool { isOpen && !isModalPresented }
+    var canToggleThumbnails: Bool { isOpen && !isModalPresented && !isTyping }
 
     func reset() {
         isOpen = false
@@ -1996,12 +2083,14 @@ final class ViewerCommands {
         isModalPresented = false
         isFavorite = false
         isShowingInfo = false
+        isShowingThumbnails = false
         canZoomPhoto = false
         canFavoritePhoto = false
         close = nil
         toggleZoom = nil
         toggleFavorite = nil
         toggleInfo = nil
+        toggleThumbnails = nil
     }
 }
 
