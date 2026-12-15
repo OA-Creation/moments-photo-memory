@@ -172,3 +172,6 @@ Timeline/TripEditTimings.swift
 Timeline/TripEditWorker.swift
 Timeline/TripEdits.swift
 Timeline/WorldOutline.swift
+
+# Translation
+Translation/NaturalLanguageDetector.swift

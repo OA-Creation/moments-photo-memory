@@ -130,3 +130,4 @@ targets:
       - path: Sources/Moments/Timeline/TripEditWorker.swift
       - path: Sources/Moments/Timeline/TripEdits.swift
       - path: Sources/Moments/Timeline/WorldOutline.swift
+      - path: Sources/Moments/Translation/NaturalLanguageDetector.swift
