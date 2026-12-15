@@ -19,14 +19,39 @@ struct LibraryFilterChips: View {
     private var allItems: [MediaItem] { store.regularItems }
     private var allPlaces: [Place] { store.places }
 
-    @AppStorage(LibraryFilterKeys.type) private var typeRaw = LibraryMediaTypeFilter.all.rawValue
-    @AppStorage(LibraryFilterKeys.fromDate) private var fromDateInterval = 0.0
-    @AppStorage(LibraryFilterKeys.toDate) private var toDateInterval = 0.0
-    @AppStorage(LibraryFilterKeys.place) private var placeFilterID = ""
-    @AppStorage(LibraryFilterKeys.trip) private var tripFilterKey = ""
-    @AppStorage(LibraryFilterKeys.memory) private var memoryFilterRaw = LibraryMemoryFilter.all.rawValue
-    @AppStorage(LibraryFilterKeys.person) private var personFilterID = ""
-    @AppStorage(LibraryFilterKeys.dateMode) private var dateModeRaw = DateFilterMode.days.rawValue
+    @Bindable private var filters = LibraryFilterState.shared
+    private var typeRaw: String {
+        get { filters.typeRaw }
+        nonmutating set { filters.typeRaw = newValue }
+    }
+    private var fromDateInterval: Double {
+        get { filters.fromDateInterval }
+        nonmutating set { filters.fromDateInterval = newValue }
+    }
+    private var toDateInterval: Double {
+        get { filters.toDateInterval }
+        nonmutating set { filters.toDateInterval = newValue }
+    }
+    private var placeFilterID: String {
+        get { filters.placeFilterID }
+        nonmutating set { filters.placeFilterID = newValue }
+    }
+    private var tripFilterKey: String {
+        get { filters.tripFilterKey }
+        nonmutating set { filters.tripFilterKey = newValue }
+    }
+    private var memoryFilterRaw: String {
+        get { filters.memoryFilterRaw }
+        nonmutating set { filters.memoryFilterRaw = newValue }
+    }
+    private var personFilterID: String {
+        get { filters.personFilterID }
+        nonmutating set { filters.personFilterID = newValue }
+    }
+    private var dateModeRaw: String {
+        get { filters.dateModeRaw }
+        nonmutating set { filters.dateModeRaw = newValue }
+    }
     @State private var showingDatePicker = false
     /// The menus' options, rebuilt only when items, trips or places change:
     /// this view's body runs on every Library update, including scrolling.
@@ -356,9 +381,9 @@ struct LibraryFilterChips: View {
         .accessibilityIdentifier("filter.date")
         .popover(isPresented: $showingDatePicker, arrowEdge: .bottom) {
             DateFilterPicker(
-                fromInterval: $fromDateInterval,
-                toInterval: $toDateInterval,
-                modeRaw: $dateModeRaw,
+                fromInterval: $filters.fromDateInterval,
+                toInterval: $filters.toDateInterval,
+                modeRaw: $filters.dateModeRaw,
                 photoDays: photoDays
             )
         }
@@ -609,14 +634,15 @@ struct LibraryFilterPublisher: View {
     @Query(sort: \Memory.updatedAt) private var memoryRecords: [Memory]
     @Query(sort: \PlaceOverride.id) private var placeOverrides: [PlaceOverride]
 
-    @AppStorage(LibraryFilterKeys.type) private var typeRaw = LibraryMediaTypeFilter.all.rawValue
-    @AppStorage(LibraryFilterKeys.fromDate) private var fromDateInterval = 0.0
-    @AppStorage(LibraryFilterKeys.toDate) private var toDateInterval = 0.0
-    @AppStorage(LibraryFilterKeys.place) private var placeFilterID = ""
-    @AppStorage(LibraryFilterKeys.trip) private var tripFilterKey = ""
-    @AppStorage(LibraryFilterKeys.memory) private var memoryFilterRaw = LibraryMemoryFilter.all.rawValue
-    @AppStorage(LibraryFilterKeys.person) private var personFilterID = ""
-    @AppStorage(LibraryFilterKeys.query) private var query = ""
+    private let filters = LibraryFilterState.shared
+    private var typeRaw: String { filters.typeRaw }
+    private var fromDateInterval: Double { filters.fromDateInterval }
+    private var toDateInterval: Double { filters.toDateInterval }
+    private var placeFilterID: String { filters.placeFilterID }
+    private var tripFilterKey: String { filters.tripFilterKey }
+    private var memoryFilterRaw: String { filters.memoryFilterRaw }
+    private var personFilterID: String { filters.personFilterID }
+    private var query: String { filters.query }
     /// A page with the Filter button but no search field (a chapter's page)
     /// leaves the search out, which nothing there would show or clear.
     var ignoresSearch = false
@@ -759,24 +785,18 @@ struct LibraryFilterPublisher: View {
 /// toolbar, right of the page's +. It opens the chips in a popover and shows
 /// how many are on.
 struct LibraryFilterToolbarButton: View {
-    @AppStorage(LibraryFilterKeys.type) private var typeRaw = LibraryMediaTypeFilter.all.rawValue
-    @AppStorage(LibraryFilterKeys.fromDate) private var fromDateInterval = 0.0
-    @AppStorage(LibraryFilterKeys.toDate) private var toDateInterval = 0.0
-    @AppStorage(LibraryFilterKeys.place) private var placeFilterID = ""
-    @AppStorage(LibraryFilterKeys.trip) private var tripFilterKey = ""
-    @AppStorage(LibraryFilterKeys.memory) private var memoryFilterRaw = LibraryMemoryFilter.all.rawValue
-    @AppStorage(LibraryFilterKeys.person) private var personFilterID = ""
+    private let filters = LibraryFilterState.shared
     @Environment(ClampedPopoverState.self) private var filterPopover: ClampedPopoverState?
 
     private var activeCount: Int {
         LibraryFilterKeys.activeFilterCount(
-            typeRaw: typeRaw,
-            fromDateInterval: fromDateInterval,
-            toDateInterval: toDateInterval,
-            placeFilterID: placeFilterID,
-            tripFilterKey: tripFilterKey,
-            memoryFilterRaw: memoryFilterRaw,
-            personFilterID: personFilterID
+            typeRaw: filters.typeRaw,
+            fromDateInterval: filters.fromDateInterval,
+            toDateInterval: filters.toDateInterval,
+            placeFilterID: filters.placeFilterID,
+            tripFilterKey: filters.tripFilterKey,
+            memoryFilterRaw: filters.memoryFilterRaw,
+            personFilterID: filters.personFilterID
         )
     }
 
@@ -828,12 +848,12 @@ struct LibraryFilterPopoverOverlay: View {
 /// The shared search and the Filter button for pages other than the
 /// Library, which narrow to what the filters leave.
 struct CompactLibraryFilters: ViewModifier {
-    @AppStorage(LibraryFilterKeys.query) private var query = ""
+    @Bindable private var filters = LibraryFilterState.shared
 
     func body(content: Content) -> some View {
         content
             .background { LibraryFilterPublisher() }
-            .modifier(LibrarySearchField(query: $query))
+            .modifier(LibrarySearchField(query: $filters.query))
             .toolbar {
                 ToolbarItem(placement: .primaryAction) { LibraryFilterToolbarButton() }
             }

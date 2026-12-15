@@ -1222,6 +1222,78 @@ final class LibraryPinchPerfTests: XCTestCase {
         XCTAssertEqual(box.observed, 4, "External @AppStorage observer must receive column changes immediately")
     }
 
+    /// Verifies that writing `LibraryThumbnailSize.storageKey` into
+    /// `UserDefaults.standard` does NOT invalidate `LibraryLaunchDefaultsState`
+    /// (used by `ContentView`/`LibraryView`) or `LibraryFilterState` (used by
+    /// `LibraryFilterBar`/`LibraryView`), while writing their own keys stays
+    /// bi-directionally synchronized.
+    func testUnrelatedUserDefaultsWriteDoesNotInvalidateLaunchOrFilterState() {
+        let suiteName = "moments.test.defaults-isolation.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let launch = LibraryLaunchDefaultsState(defaults: defaults)
+        let filters = LibraryFilterState(defaults: defaults)
+
+        final class Counter { var launchBuilds = 0; var filterBuilds = 0 }
+        let counter = Counter()
+
+        struct LaunchObserverView: View {
+            let launch: LibraryLaunchDefaultsState
+            let counter: Counter
+            var body: some View {
+                let _ = launch.firstLaunchCompleted
+                let _ = { counter.launchBuilds += 1 }()
+                Color.clear
+            }
+        }
+        struct FilterObserverView: View {
+            let filters: LibraryFilterState
+            let counter: Counter
+            var body: some View {
+                let _ = filters.typeRaw
+                let _ = filters.query
+                let _ = filters.placeFilterID
+                let _ = { counter.filterBuilds += 1 }()
+                Color.clear
+            }
+        }
+
+        let launchHost = NSHostingView(rootView: LaunchObserverView(launch: launch, counter: counter))
+        launchHost.frame = NSRect(x: 0, y: 0, width: 10, height: 10)
+        launchHost.layoutSubtreeIfNeeded()
+        let filterHost = NSHostingView(rootView: FilterObserverView(filters: filters, counter: counter))
+        filterHost.frame = NSRect(x: 0, y: 0, width: 10, height: 10)
+        filterHost.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+        let launchBefore = counter.launchBuilds
+        let filterBefore = counter.filterBuilds
+
+        // Writing grid column count must cause ZERO rebuilds of launch or filter observers.
+        defaults.set(8, forKey: LibraryThumbnailSize.storageKey)
+        defaults.set(3, forKey: LibraryThumbnailSize.storageKey)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        launchHost.layoutSubtreeIfNeeded()
+        filterHost.layoutSubtreeIfNeeded()
+        XCTAssertEqual(counter.launchBuilds, launchBefore, "Unrelated UserDefaults write must not re-evaluate launch observer")
+        XCTAssertEqual(counter.filterBuilds, filterBefore, "Unrelated UserDefaults write must not re-evaluate filter observer")
+
+        // Writing their own keys directly into UserDefaults updates them immediately.
+        defaults.set(true, forKey: LibraryLaunchState.appStorageKey)
+        defaults.set("Kyoto", forKey: LibraryFilterKeys.query)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        launchHost.layoutSubtreeIfNeeded()
+        filterHost.layoutSubtreeIfNeeded()
+        XCTAssertTrue(launch.firstLaunchCompleted)
+        XCTAssertEqual(filters.query, "Kyoto")
+        XCTAssertGreaterThan(counter.launchBuilds, launchBefore)
+        XCTAssertGreaterThan(counter.filterBuilds, filterBefore)
+
+        // Mutating the observable mirror persists back to UserDefaults.
+        filters.typeRaw = LibraryFilterKeys.encodeType(mediaType: .video, favoritesOnly: true)
+        XCTAssertEqual(defaults.string(forKey: LibraryFilterKeys.type), filters.typeRaw)
+    }
+
     /// Verifies M8: `ThumbnailView` keeps showing its last bitmap via the
     /// non-observed fallback box when the RAM cache evicts that photo and its
     /// edition bumps (rotation/edit), preventing a blank grey flash.

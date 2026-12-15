@@ -821,11 +821,10 @@ final class LibraryViewState {
         pinchSectionLookup = lookup
     }
 
-    /// Observable copy of the 8 Library search/filter `UserDefaults` keys,
-    /// updated by a zero-size `LibraryFilterDefaultsObserver` so unrelated
-    /// `UserDefaults` writes (such as grid column changes) never invalidate
-    /// `LibraryView.body`.
-    let filters = LibraryFilterState()
+    /// Shared key-filtered observable mirror of the Library search/filter
+    /// `UserDefaults` keys so unrelated `UserDefaults` writes (such as grid
+    /// column changes) never invalidate `LibraryView` or `LibraryFilterBar`.
+    let filters: LibraryFilterState = .shared
     /// Columns in the Library grid: its rows and the up and down arrows.
     var gridColumns = LibraryThumbnailSize.defaultColumns
     /// Authoritative chosen column count kept in lockstep with `UserDefaults`
@@ -1015,22 +1014,50 @@ final class LibraryViewState {
     }
 }
 
-/// Observable mirror of the 8 Library search/filter `UserDefaults` keys so
-/// `LibraryView` itself holds zero `@AppStorage` bindings and is never
-/// invalidated by unrelated `UserDefaults` writes (such as grid column zoom).
+/// Key-filtered observable mirror of the Library search/filter `UserDefaults`
+/// keys so `LibraryView`, `LibraryFilterToolbarButton`, `LibraryFilterChips`,
+/// `LibraryFilterPublisher`, and `CompactLibraryFilters` hold zero `@AppStorage`
+/// bindings and are never invalidated by unrelated `UserDefaults` writes
+/// (such as pinching the grid's column count).
 @MainActor
 @Observable
 final class LibraryFilterState {
-    var query: String
-    var typeRaw: String
-    var fromDateInterval: Double
-    var toDateInterval: Double
-    var placeFilterID: String
-    var tripFilterKey: String
-    var memoryFilterRaw: String
-    var personFilterID: String
+    static let shared = LibraryFilterState()
+
+    var query: String {
+        didSet { persistIfNeeded(query, forKey: LibraryFilterKeys.query) }
+    }
+    var typeRaw: String {
+        didSet { persistIfNeeded(typeRaw, forKey: LibraryFilterKeys.type) }
+    }
+    var fromDateInterval: Double {
+        didSet { persistIfNeeded(fromDateInterval, forKey: LibraryFilterKeys.fromDate) }
+    }
+    var toDateInterval: Double {
+        didSet { persistIfNeeded(toDateInterval, forKey: LibraryFilterKeys.toDate) }
+    }
+    var placeFilterID: String {
+        didSet { persistIfNeeded(placeFilterID, forKey: LibraryFilterKeys.place) }
+    }
+    var tripFilterKey: String {
+        didSet { persistIfNeeded(tripFilterKey, forKey: LibraryFilterKeys.trip) }
+    }
+    var memoryFilterRaw: String {
+        didSet { persistIfNeeded(memoryFilterRaw, forKey: LibraryFilterKeys.memory) }
+    }
+    var personFilterID: String {
+        didSet { persistIfNeeded(personFilterID, forKey: LibraryFilterKeys.person) }
+    }
+    var dateModeRaw: String {
+        didSet { persistIfNeeded(dateModeRaw, forKey: LibraryFilterKeys.dateMode) }
+    }
+
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private var isSyncingFromDefaults = false
+    @ObservationIgnored private nonisolated(unsafe) var observer: NSObjectProtocol?
 
     init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         self.query = defaults.string(forKey: LibraryFilterKeys.query) ?? ""
         self.typeRaw = defaults.string(forKey: LibraryFilterKeys.type) ?? LibraryMediaTypeFilter.all.rawValue
         self.fromDateInterval = defaults.double(forKey: LibraryFilterKeys.fromDate)
@@ -1039,6 +1066,125 @@ final class LibraryFilterState {
         self.tripFilterKey = defaults.string(forKey: LibraryFilterKeys.trip) ?? ""
         self.memoryFilterRaw = defaults.string(forKey: LibraryFilterKeys.memory) ?? LibraryMemoryFilter.all.rawValue
         self.personFilterID = defaults.string(forKey: LibraryFilterKeys.person) ?? ""
+        self.dateModeRaw = defaults.string(forKey: LibraryFilterKeys.dateMode) ?? DateFilterMode.days.rawValue
+
+        self.observer = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification,
+            object: defaults,
+            queue: nil
+        ) { [weak self] _ in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { self?.syncFromDefaults() }
+            } else {
+                Task { @MainActor [weak self] in self?.syncFromDefaults() }
+            }
+        }
+    }
+
+    deinit {
+        if let observer {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+
+    func syncFromDefaults() {
+        guard !isSyncingFromDefaults else { return }
+        isSyncingFromDefaults = true
+        defer { isSyncingFromDefaults = false }
+
+        let nextQuery = defaults.string(forKey: LibraryFilterKeys.query) ?? ""
+        if query != nextQuery { query = nextQuery }
+        let nextType = defaults.string(forKey: LibraryFilterKeys.type) ?? LibraryMediaTypeFilter.all.rawValue
+        if typeRaw != nextType { typeRaw = nextType }
+        let nextFrom = defaults.double(forKey: LibraryFilterKeys.fromDate)
+        if fromDateInterval != nextFrom { fromDateInterval = nextFrom }
+        let nextTo = defaults.double(forKey: LibraryFilterKeys.toDate)
+        if toDateInterval != nextTo { toDateInterval = nextTo }
+        let nextPlace = defaults.string(forKey: LibraryFilterKeys.place) ?? ""
+        if placeFilterID != nextPlace { placeFilterID = nextPlace }
+        let nextTrip = defaults.string(forKey: LibraryFilterKeys.trip) ?? ""
+        if tripFilterKey != nextTrip { tripFilterKey = nextTrip }
+        let nextMemory = defaults.string(forKey: LibraryFilterKeys.memory) ?? LibraryMemoryFilter.all.rawValue
+        if memoryFilterRaw != nextMemory { memoryFilterRaw = nextMemory }
+        let nextPerson = defaults.string(forKey: LibraryFilterKeys.person) ?? ""
+        if personFilterID != nextPerson { personFilterID = nextPerson }
+        let nextDateMode = defaults.string(forKey: LibraryFilterKeys.dateMode) ?? DateFilterMode.days.rawValue
+        if dateModeRaw != nextDateMode { dateModeRaw = nextDateMode }
+    }
+
+    private func persistIfNeeded(_ value: String, forKey key: String) {
+        guard !isSyncingFromDefaults else { return }
+        isSyncingFromDefaults = true
+        defer { isSyncingFromDefaults = false }
+        if defaults.string(forKey: key) != value {
+            defaults.set(value, forKey: key)
+        }
+    }
+
+    private func persistIfNeeded(_ value: Double, forKey key: String) {
+        guard !isSyncingFromDefaults else { return }
+        isSyncingFromDefaults = true
+        defer { isSyncingFromDefaults = false }
+        if defaults.object(forKey: key) == nil || defaults.double(forKey: key) != value {
+            defaults.set(value, forKey: key)
+        }
+    }
+}
+
+/// Key-filtered observable mirror of `LibraryLaunchState.appStorageKey` so
+/// `ContentView` (the window root) holds zero `@AppStorage` bindings and never
+/// rebuilds `NavigationSplitView` / `LibraryView` on unrelated `UserDefaults`
+/// writes (such as grid column zoom).
+@MainActor
+@Observable
+final class LibraryLaunchDefaultsState {
+    static let shared = LibraryLaunchDefaultsState()
+
+    var firstLaunchCompleted: Bool {
+        didSet {
+            guard !isSyncingFromDefaults else { return }
+            isSyncingFromDefaults = true
+            defer { isSyncingFromDefaults = false }
+            if defaults.bool(forKey: LibraryLaunchState.appStorageKey) != firstLaunchCompleted {
+                defaults.set(firstLaunchCompleted, forKey: LibraryLaunchState.appStorageKey)
+            }
+        }
+    }
+
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private var isSyncingFromDefaults = false
+    @ObservationIgnored private nonisolated(unsafe) var observer: NSObjectProtocol?
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        self.firstLaunchCompleted = defaults.bool(forKey: LibraryLaunchState.appStorageKey)
+        self.observer = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification,
+            object: defaults,
+            queue: nil
+        ) { [weak self] _ in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { self?.syncFromDefaults() }
+            } else {
+                Task { @MainActor [weak self] in self?.syncFromDefaults() }
+            }
+        }
+    }
+
+    deinit {
+        if let observer {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+
+    func syncFromDefaults() {
+        guard !isSyncingFromDefaults else { return }
+        isSyncingFromDefaults = true
+        defer { isSyncingFromDefaults = false }
+        let next = defaults.bool(forKey: LibraryLaunchState.appStorageKey)
+        if firstLaunchCompleted != next {
+            firstLaunchCompleted = next
+        }
     }
 }
 #endif

@@ -1462,7 +1462,8 @@ private final class LibraryPinchDriver: ObservableObject {
                 && !hostView.canvas.hasPendingVisibleFooters
                 && !didRenderFooter
                 && (now - lastCrossfadeAt) > 0.035 {
-                if env.state.dehydrateNextMountedCells(maxCells: 1) > 0 {
+                let batch = env.state.gridColumns > 5 ? 2 : 1
+                if env.state.dehydrateNextMountedCells(maxCells: batch) > 0 {
                     #if DEBUG
                     frameClock.markPhase("pre-dehydrate")
                     #endif
@@ -1495,7 +1496,7 @@ private final class LibraryPinchDriver: ObservableObject {
         if !runSparserCrossfadeThisTick {
             switch currentSettle.commitPhase {
             case .dehydrating(let ticks):
-                let batch = currentSettle.sourceColumns > 5 ? 4 : 1
+                let batch = currentSettle.sourceColumns > 5 ? 3 : 1
                 let flipped = ticks < LibraryViewState.maxPinchHydrationTicks
                     ? env.state.dehydrateNextMountedCells(maxCells: batch)
                     : 0

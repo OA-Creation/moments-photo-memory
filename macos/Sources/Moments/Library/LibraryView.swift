@@ -438,10 +438,10 @@ struct LibraryView: View {
     private var collectionMemories: [CollectionMemory] { sectionMemoryRows.rows }
 
     let state: LibraryViewState
-    @Binding var firstLaunchCompleted: Bool
+    private let launchState = LibraryLaunchDefaultsState.shared
 
     /// The search field, and the filters behind the toolbar's Filter button,
-    /// read through `state.filters` (mirrored by `LibraryFilterDefaultsObserver`)
+    /// read through `state.filters` (`LibraryFilterState.shared`, key-filtered)
     /// so unrelated `UserDefaults` writes never invalidate `LibraryView.body`.
     private var query: String { state.filters.query }
     private var typeRaw: String { state.filters.typeRaw }
@@ -461,7 +461,6 @@ struct LibraryView: View {
 
     private func setQuery(_ next: String) {
         if state.filters.query != next { state.filters.query = next }
-        UserDefaults.standard.set(next, forKey: LibraryFilterKeys.query)
     }
 
     /// Active sort mode while a search query is typed (`Relevance` surfaces
@@ -548,9 +547,8 @@ struct LibraryView: View {
         }
     }
 
-    init(state: LibraryViewState, firstLaunchCompleted: Binding<Bool> = .constant(true)) {
+    init(state: LibraryViewState) {
         self.state = state
-        self._firstLaunchCompleted = firstLaunchCompleted
         if let saved = state.lastDisplayedRegroup {
             _cachedSections = State(initialValue: saved.sections)
             _cachedUnfoldedSectionItems = State(initialValue: saved.unfoldedSectionItems)
@@ -812,7 +810,7 @@ struct LibraryView: View {
         let _ = LibraryRegroupProbe.noteBody()
         #endif
         Group {
-            if !store.isInitialLoadInProgress && LibraryLaunchState.shouldShowImportFlow(hasCompletedFirstLaunch: firstLaunchCompleted, itemCount: store.items.count) {
+            if !store.isInitialLoadInProgress && LibraryLaunchState.shouldShowImportFlow(hasCompletedFirstLaunch: launchState.firstLaunchCompleted, itemCount: store.items.count) {
                 FirstLaunchImportView {
                     importController.chooseFolder()
                 }
@@ -828,7 +826,7 @@ struct LibraryView: View {
         #endif
         .endsTextEditingOnOutsideClick()
         .onChange(of: store.items.count, initial: true) { _, count in
-            if count > 0 { firstLaunchCompleted = true }
+            if count > 0 { launchState.firstLaunchCompleted = true }
         }
         #if DEBUG
         .onAppear {
@@ -990,7 +988,6 @@ struct LibraryView: View {
         }
         #endif
         .background { LibraryPeopleIndexer(state: state) }
-        .background { LibraryFilterDefaultsObserver(filters: state.filters) }
         .onChange(of: state.peopleEntries.map(\.id)) { _, _ in
             refreshPinchSnapshot()
         }
@@ -2797,51 +2794,6 @@ struct LibraryPhotoMenuContext {
     let undoManager: UndoManager?
     let deletionScope: ([String]) -> [String]
     let reduceMotion: Bool
-}
-
-/// Zero-size observer mirroring the 8 Library search/filter `@AppStorage` keys
-/// into `LibraryFilterState` so unrelated `UserDefaults` writes never rebuild
-/// `LibraryView.body`.
-private struct LibraryFilterDefaultsObserver: View {
-    let filters: LibraryFilterState
-    @AppStorage(LibraryFilterKeys.query) private var query = ""
-    @AppStorage(LibraryFilterKeys.type) private var typeRaw = LibraryMediaTypeFilter.all.rawValue
-    @AppStorage(LibraryFilterKeys.fromDate) private var fromDateInterval = 0.0
-    @AppStorage(LibraryFilterKeys.toDate) private var toDateInterval = 0.0
-    @AppStorage(LibraryFilterKeys.place) private var placeFilterID = ""
-    @AppStorage(LibraryFilterKeys.trip) private var tripFilterKey = ""
-    @AppStorage(LibraryFilterKeys.memory) private var memoryFilterRaw = LibraryMemoryFilter.all.rawValue
-    @AppStorage(LibraryFilterKeys.person) private var personFilterID = ""
-
-    var body: some View {
-        Color.clear
-            .frame(width: 0, height: 0)
-            .accessibilityHidden(true)
-            .onChange(of: query, initial: true) { _, value in
-                if filters.query != value { filters.query = value }
-            }
-            .onChange(of: typeRaw, initial: true) { _, value in
-                if filters.typeRaw != value { filters.typeRaw = value }
-            }
-            .onChange(of: fromDateInterval, initial: true) { _, value in
-                if filters.fromDateInterval != value { filters.fromDateInterval = value }
-            }
-            .onChange(of: toDateInterval, initial: true) { _, value in
-                if filters.toDateInterval != value { filters.toDateInterval = value }
-            }
-            .onChange(of: placeFilterID, initial: true) { _, value in
-                if filters.placeFilterID != value { filters.placeFilterID = value }
-            }
-            .onChange(of: tripFilterKey, initial: true) { _, value in
-                if filters.tripFilterKey != value { filters.tripFilterKey = value }
-            }
-            .onChange(of: memoryFilterRaw, initial: true) { _, value in
-                if filters.memoryFilterRaw != value { filters.memoryFilterRaw = value }
-            }
-            .onChange(of: personFilterID, initial: true) { _, value in
-                if filters.personFilterID != value { filters.personFilterID = value }
-            }
-    }
 }
 
 /// Section-shared reference bag passed into each `LibraryPinchHydratedCell`
