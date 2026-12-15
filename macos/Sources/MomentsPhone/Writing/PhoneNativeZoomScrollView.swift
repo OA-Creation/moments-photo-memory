@@ -22,100 +22,9 @@ import UIKit
 /// `overlay` (a playing video or Live Photo) is hosted inside the zoomed layer,
 /// above the still image, so it zooms and pans with it and taps on it still
 /// reach this container.
-struct PhoneNativeZoomScrollView: UIViewRepresentable {
-    let photoID: String
-    let ramImage: UIImage?
-    let sharpImage: UIImage?
-    let sharpVisible: Bool
-    let viewportSize: CGSize
-    let isZoomEnabled: Bool
-    let reduceMotion: Bool
-    let resetZoomToken: Int
-    var overlay: AnyView? = nil
-    let onZoomStateChange: (Bool) -> Void
-    var onZoomGestureBegan: () -> Void = {}
-    let onWillZoomIn: () -> Void
-    var onPinchBelowFitRelease: () -> Void = {}
-    let onSingleTap: () -> Void
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(
-            onZoomStateChange: onZoomStateChange,
-            onZoomGestureBegan: onZoomGestureBegan,
-            onWillZoomIn: onWillZoomIn,
-            onPinchBelowFitRelease: onPinchBelowFitRelease,
-            onSingleTap: onSingleTap
-        )
-    }
-
-    func makeUIView(context: Context) -> PhoneZoomingScrollView {
-        let scrollView = PhoneZoomingScrollView(frame: CGRect(origin: .zero, size: viewportSize))
-        scrollView.delegate = context.coordinator
-        scrollView.isZoomInteractionEnabled = isZoomEnabled
-
-        let doubleTap = UITapGestureRecognizer(
-            target: context.coordinator,
-            action: #selector(Coordinator.handleDoubleTap(_:))
-        )
-        doubleTap.numberOfTapsRequired = 2
-        let singleTap = UITapGestureRecognizer(
-            target: context.coordinator,
-            action: #selector(Coordinator.handleSingleTap(_:))
-        )
-        singleTap.numberOfTapsRequired = 1
-        singleTap.require(toFail: doubleTap)
-        scrollView.addGestureRecognizer(doubleTap)
-        scrollView.addGestureRecognizer(singleTap)
-
-        let coordinator = context.coordinator
-        coordinator.scrollView = scrollView
-        coordinator.reduceMotion = reduceMotion
-        coordinator.lastResetToken = resetZoomToken
-        coordinator.configure(
-            photoID: photoID,
-            ramImage: ramImage,
-            sharpImage: sharpImage,
-            sharpVisible: sharpVisible,
-            viewportSize: viewportSize,
-            animation: nil
-        )
-        coordinator.setOverlay(overlay)
-        return scrollView
-    }
-
-    func updateUIView(_ scrollView: PhoneZoomingScrollView, context: Context) {
-        let coordinator = context.coordinator
-        coordinator.onZoomStateChange = onZoomStateChange
-        coordinator.onZoomGestureBegan = onZoomGestureBegan
-        coordinator.onWillZoomIn = onWillZoomIn
-        coordinator.onPinchBelowFitRelease = onPinchBelowFitRelease
-        coordinator.onSingleTap = onSingleTap
-        coordinator.reduceMotion = reduceMotion
-        scrollView.isZoomInteractionEnabled = isZoomEnabled
-
-        if coordinator.lastResetToken != resetZoomToken {
-            coordinator.lastResetToken = resetZoomToken
-            coordinator.resetZoom(animated: !reduceMotion)
-        }
-
-        coordinator.configure(
-            photoID: photoID,
-            ramImage: ramImage,
-            sharpImage: sharpImage,
-            sharpVisible: sharpVisible,
-            viewportSize: viewportSize,
-            // The sharp image's cross-fade and the fitted frame's change when
-            // its aspect differs from the thumbnail's follow `Motion.fadeIn`,
-            // the same as the SwiftUI cross-fade they replace (motion.md 6.1).
-            animation: Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion)
-        )
-        coordinator.setOverlay(overlay)
-    }
-
-    static func dismantleUIView(_ scrollView: PhoneZoomingScrollView, coordinator: Coordinator) {
-        coordinator.setOverlay(nil)
-    }
-
+/// Namespace hosting the UIKit zoom delegate (`Coordinator`) used inside
+/// every page cell of `PhonePhotoPagerView`.
+enum PhoneNativeZoomScrollView {
     @MainActor
     final class Coordinator: NSObject, UIScrollViewDelegate {
         weak var scrollView: PhoneZoomingScrollView?
@@ -301,8 +210,10 @@ struct PhoneNativeZoomScrollView: UIViewRepresentable {
                 }
             }
             // Match Apple Photos: when pinching below fit and releasing,
-            // restore chrome & canvas the instant the rubber-band bounce begins.
+            // restore chrome & canvas the instant the downward rubber-band
+            // bounce begins (never on upper >4x bounce).
             if scrollView.isZoomBouncing,
+               scale < PhoneMediaViewerGesturePolicy.minimumZoomScale,
                !didNotifyRestoreDuringPinch,
                lowestZoomScaleDuringPinch < PhoneMediaViewerGesturePolicy.pinchBelowFitRestoreThreshold {
                 didNotifyRestoreDuringPinch = true
@@ -419,14 +330,20 @@ final class PhoneZoomingScrollView: UIScrollView {
         centerZoomContainer()
     }
 
-    /// Sizes the zoomed layer (at the fitted scale) to `fitted` and centres it.
+    /// Sizes the zoomed layer (at the fitted scale) to `fitted` and centres it
+    /// in one geometry step without temporarily placing its origin at `(0, 0)`
+    /// (which would animate from the top of the screen under `UIView.animate`).
     func layOutFitted(_ fitted: CGSize) {
         zoomContainerView.transform = .identity
-        zoomContainerView.frame = CGRect(origin: .zero, size: fitted)
+        let centered: CGPoint = PhoneMediaViewerGesturePolicy.centeredContentCenter(
+            contentSize: fitted,
+            viewportSize: bounds.size
+        )
+        zoomContainerView.bounds = CGRect(origin: .zero, size: fitted)
+        zoomContainerView.center = centered
         ramImageView.frame = zoomContainerView.bounds
         sharpImageView.frame = zoomContainerView.bounds
         contentSize = fitted
-        centerZoomContainer()
     }
 
     func centerZoomContainer() {
@@ -589,7 +506,10 @@ final class PhonePhotoPagerContainerView: UIView, UICollectionViewDataSource, UI
 
     private var configuration: PhonePhotoPagerConfiguration?
     private(set) var photoIDs: [String] = []
+    private var indexByPhotoID: [String: Int] = [:]
     private(set) var currentIndex: Int = 0
+    private var lastAppliedActivePhotoID: String?
+    private var pendingEmittedPhotoID: String?
     private var laidOutViewportSize: CGSize = .zero
     private var lastResetZoomToken: Int = 0
     private var isProgrammaticScroll: Bool = false
@@ -651,6 +571,19 @@ final class PhonePhotoPagerContainerView: UIView, UICollectionViewDataSource, UI
         let resetChanged: Bool = next.resetZoomToken != lastResetZoomToken
         let isInteracting: Bool = collectionView.isTracking || collectionView.isDragging || collectionView.isDecelerating
 
+        // Reconcile pending async page-switch emission so an unrelated
+        // `updateUIView` arriving before SwiftUI consumes `onActivePhotoIDChange`
+        // never snaps the pager back to the previous page.
+        if let pending = pendingEmittedPhotoID {
+            if next.activePhotoID == pending {
+                pendingEmittedPhotoID = nil
+            } else if next.activePhotoID != lastAppliedActivePhotoID {
+                // Genuine external programmatic navigation to a different photo.
+                pendingEmittedPhotoID = nil
+            }
+        }
+        lastAppliedActivePhotoID = next.activePhotoID
+
         if rtlChanged {
             collectionView.semanticContentAttribute = next.isRightToLeft ? .forceRightToLeft : .forceLeftToRight
         }
@@ -659,21 +592,43 @@ final class PhonePhotoPagerContainerView: UIView, UICollectionViewDataSource, UI
             updateCollectionGeometry(for: effectiveViewport)
         }
 
-        let targetIndex: Int = next.photoIDs.firstIndex(of: next.activePhotoID) ?? 0
+        if idsChanged {
+            photoIDs = next.photoIDs
+            rebuildIndexLookup()
+        }
+
+        let effectiveActiveID: String = pendingEmittedPhotoID ?? next.activePhotoID
+        let targetIndex: Int = indexByPhotoID[effectiveActiveID]
+            ?? indexByPhotoID[next.activePhotoID]
+            ?? 0
 
         if idsChanged || rtlChanged {
-            photoIDs = next.photoIDs
             currentIndex = targetIndex
             collectionView.reloadData()
-            collectionView.layoutIfNeeded()
+            // Position contentOffset BEFORE `layoutIfNeeded()` so UIKit
+            // materializes only page `targetIndex` and never dequeues/decodes
+            // page 0 when opening page K > 0.
             snapToCurrentIndex(viewportWidth: effectiveViewport.width)
+            collectionView.layoutIfNeeded()
+            if effectiveViewport.width > 0, !photoIDs.isEmpty {
+                let expectedX: CGFloat = PhoneMediaViewerGesturePolicy.pageOffsetX(
+                    forIndex: currentIndex,
+                    viewportWidth: effectiveViewport.width,
+                    pageCount: photoIDs.count
+                )
+                if abs(collectionView.contentOffset.x - expectedX) > 0.5 {
+                    snapToCurrentIndex(viewportWidth: effectiveViewport.width)
+                    collectionView.layoutIfNeeded()
+                }
+            }
         } else if sizeChanged {
             currentIndex = targetIndex
-            collectionView.layoutIfNeeded()
             snapToCurrentIndex(viewportWidth: effectiveViewport.width)
-        } else if !isInteracting, targetIndex != currentIndex {
+            collectionView.layoutIfNeeded()
+        } else if !isInteracting, pendingEmittedPhotoID == nil, targetIndex != currentIndex {
             currentIndex = targetIndex
             snapToCurrentIndex(viewportWidth: effectiveViewport.width)
+            collectionView.layoutIfNeeded()
         }
 
         collectionView.isScrollEnabled = next.isScrollEnabled && photoIDs.count > 1
@@ -720,14 +675,21 @@ final class PhonePhotoPagerContainerView: UIView, UICollectionViewDataSource, UI
         }
     }
 
+    private func rebuildIndexLookup() {
+        var lookup: [String: Int] = [:]
+        lookup.reserveCapacity(photoIDs.count)
+        for (index, id) in photoIDs.enumerated() where lookup[id] == nil {
+            lookup[id] = index
+        }
+        indexByPhotoID = lookup
+    }
+
     private func snapToCurrentIndex(viewportWidth: CGFloat) {
         guard viewportWidth > 0, !photoIDs.isEmpty else { return }
-        let isRTL: Bool = configuration?.isRightToLeft ?? false
         let offsetX: CGFloat = PhoneMediaViewerGesturePolicy.pageOffsetX(
             forIndex: currentIndex,
             viewportWidth: viewportWidth,
-            pageCount: photoIDs.count,
-            isRightToLeft: isRTL
+            pageCount: photoIDs.count
         )
         isProgrammaticScroll = true
         collectionView.contentOffset = CGPoint(x: offsetX, y: 0)
@@ -752,6 +714,12 @@ final class PhonePhotoPagerContainerView: UIView, UICollectionViewDataSource, UI
         viewportSize: CGSize
     ) {
         let isActive: Bool = pageID == activeID
+        // Attach a video/Live Photo overlay ONLY when SwiftUI's current
+        // configuration actually belongs to this photo; never leak the
+        // previous photo's player onto the incoming page during a 50% crossing.
+        let cellOverlay: AnyView? = (isActive && pageID == config.activePhotoID)
+            ? config.activePlaybackOverlay
+            : nil
         cell.configure(
             photoID: pageID,
             isActivePage: isActive,
@@ -760,7 +728,7 @@ final class PhonePhotoPagerContainerView: UIView, UICollectionViewDataSource, UI
             isZoomEnabled: isActive && config.isZoomEnabled,
             reduceMotion: config.reduceMotion,
             thumbnails: config.thumbnails,
-            overlay: isActive ? config.activePlaybackOverlay : nil,
+            overlay: cellOverlay,
             onBrightnessChange: { [weak self] (brightness: Double?) in
                 guard let self, self.currentPhotoID == pageID else { return }
                 self.configuration?.onBrightnessChange(brightness)
@@ -830,6 +798,7 @@ final class PhonePhotoPagerContainerView: UIView, UICollectionViewDataSource, UI
         forItemAt indexPath: IndexPath
     ) {
         guard let pagerCell = cell as? PhonePhotoPagerCell else { return }
+        pagerCell.cancelLoad()
         pagerCell.coordinator.resetZoom(animated: false)
     }
 
@@ -856,17 +825,16 @@ final class PhonePhotoPagerContainerView: UIView, UICollectionViewDataSource, UI
             ? laidOutViewportSize.width
             : (configuration?.viewportSize.width ?? 0)
         guard viewportWidth > 0, photoIDs.count > 1 else { return }
-        let isRTL: Bool = configuration?.isRightToLeft ?? false
         let nextIndex: Int = PhoneMediaViewerGesturePolicy.activePageIndex(
             contentOffsetX: collectionView.contentOffset.x,
             viewportWidth: viewportWidth,
-            pageCount: photoIDs.count,
-            isRightToLeft: isRTL
+            pageCount: photoIDs.count
         )
         guard nextIndex != currentIndex else { return }
         currentIndex = nextIndex
         updateAccessibility()
         let nextID: String = photoIDs[nextIndex]
+        pendingEmittedPhotoID = nextID
         if let config = configuration {
             let viewportSize: CGSize = laidOutViewportSize.width > 0 ? laidOutViewportSize : config.viewportSize
             refreshVisibleCells(with: config, viewportSize: viewportSize)
@@ -906,7 +874,9 @@ final class PhonePhotoPagerCell: UICollectionViewCell {
     private var sharpPhotoID: String?
     private var sharpImage: UIImage?
     private var sharpVisible: Bool = false
+    private var sampledBrightnessPhotoID: String?
     private var loadTask: Task<Void, Never>?
+    private var brightnessTask: Task<Void, Never>?
 
     override init(frame: CGRect) {
         coordinator = PhoneNativeZoomScrollView.Coordinator(
@@ -968,13 +938,26 @@ final class PhonePhotoPagerCell: UICollectionViewCell {
         sharpPhotoID = nil
         sharpImage = nil
         sharpVisible = false
+        sampledBrightnessPhotoID = nil
         scrollView.accessibilityIdentifier = nil
         scrollView.setZoomScale(PhoneMediaViewerGesturePolicy.minimumZoomScale, animated: false)
+    }
+
+    func cancelLoad() {
+        loadTask?.cancel()
+        loadTask = nil
+        brightnessTask?.cancel()
+        brightnessTask = nil
+        if sharpImage == nil {
+            loadedKey = nil
+        }
     }
 
     func cancelLoadingAndOverlay() {
         loadTask?.cancel()
         loadTask = nil
+        brightnessTask?.cancel()
+        brightnessTask = nil
         coordinator.setOverlay(nil)
     }
 
@@ -1018,7 +1001,10 @@ final class PhonePhotoPagerCell: UICollectionViewCell {
             sharpPhotoID = nil
             sharpImage = nil
             sharpVisible = false
+            sampledBrightnessPhotoID = nil
             loadedKey = nil
+            brightnessTask?.cancel()
+            brightnessTask = nil
         }
 
         let targetLongEdge: Int = PhoneThumbnails.quantizedScreenLongEdge(for: viewportSize, scale: displayScale)
@@ -1043,7 +1029,22 @@ final class PhonePhotoPagerCell: UICollectionViewCell {
         )
         coordinator.setOverlay(overlay)
 
-        guard loadedKey != nextLoadKey else { return }
+        if loadedKey == nextLoadKey {
+            // Re-sample brightness when a preloaded neighbor becomes active
+            // without re-running high-res decoding.
+            if isActivePage, sampledBrightnessPhotoID != photoID, let image = activeSharp ?? ramImage {
+                brightnessTask?.cancel()
+                brightnessTask = Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    await self.sampleBrightnessIfActive(
+                        image,
+                        photoID: photoID,
+                        onBrightnessChange: onBrightnessChange
+                    )
+                }
+            }
+            return
+        }
         loadedKey = nextLoadKey
         loadTask?.cancel()
         loadTask = Task { @MainActor [weak self] in
@@ -1132,6 +1133,7 @@ final class PhonePhotoPagerCell: UICollectionViewCell {
         onBrightnessChange: @escaping (Double?) -> Void
     ) async {
         guard isActivePage, self.photoID == photoID else { return }
+        sampledBrightnessPhotoID = photoID
         let brightness: Double? = await Self.samplePlaneRegionBrightness(of: image)
         guard !Task.isCancelled, isActivePage, self.photoID == photoID else { return }
         onBrightnessChange(brightness)

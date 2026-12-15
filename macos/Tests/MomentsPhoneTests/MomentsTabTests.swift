@@ -260,6 +260,32 @@ final class MomentsTabTests: XCTestCase {
             WritingPagingScope.resolve(tab: .recent, path: [.photo("p1", memoryID: nil)]),
             .chapter
         )
+
+        // S6 regression: displayed Moments filter/search subset scopes paging
+        // when shelfRevision matches and contains the opened photo.
+        defer { MomentsGridProjection.clearDisplayedPhotoIDs() }
+        let filteredSubset = Array(expectedIDs.prefix(4))
+        MomentsGridProjection.recordDisplayedPhotoIDs(filteredSubset, shelfRevision: session.shelf.revision)
+        XCTAssertEqual(
+            MomentsGridProjection.displayedPhotoIDs(
+                forShelfRevision: session.shelf.revision,
+                containing: filteredSubset[1]
+            ),
+            filteredSubset
+        )
+        XCTAssertNil(
+            MomentsGridProjection.displayedPhotoIDs(
+                forShelfRevision: session.shelf.revision + 1,
+                containing: filteredSubset[1]
+            ),
+            "stale shelf revision must fall back to full library order"
+        )
+        XCTAssertNil(
+            MomentsGridProjection.displayedPhotoIDs(
+                forShelfRevision: session.shelf.revision,
+                containing: "outside-subset"
+            )
+        )
     }
 
     // MARK: Helpers

@@ -356,6 +356,41 @@ enum MomentsGridProjection {
         router.momentsPath.append(.chapter(chapterID))
     }
 
+    /// Last projected photo IDs currently displayed on the Moments tab
+    /// (including active filters or search queries) so opening a photo from
+    /// Moments pages through the exact visible result set, matching Photos.
+    @MainActor private static var displayedScope: (shelfRevision: Int, photoIDs: [String], photoIDSet: Set<String>)?
+
+    @MainActor
+    static func recordDisplayedPhotoIDs(_ photoIDs: [String], shelfRevision: Int) {
+        var seen = Set<String>()
+        seen.reserveCapacity(photoIDs.count)
+        var deduped: [String] = []
+        deduped.reserveCapacity(photoIDs.count)
+        for id in photoIDs where seen.insert(id).inserted {
+            deduped.append(id)
+        }
+        displayedScope = (shelfRevision: shelfRevision, photoIDs: deduped, photoIDSet: seen)
+    }
+
+    @MainActor
+    static func clearDisplayedPhotoIDs() {
+        displayedScope = nil
+    }
+
+    /// Returns the currently displayed Moments grid photo IDs when they match
+    /// `shelfRevision` and contain `photoID`, otherwise `nil` so callers fall
+    /// back to `allGridPhotoIDs(from:)`.
+    @MainActor
+    static func displayedPhotoIDs(forShelfRevision shelfRevision: Int, containing photoID: String) -> [String]? {
+        guard let scope = displayedScope,
+              scope.shelfRevision == shelfRevision,
+              scope.photoIDSet.contains(photoID) else {
+            return nil
+        }
+        return scope.photoIDs
+    }
+
     /// Pushes a photo onto the Moments tab navigation stack.
     @MainActor
     static func openPhoto(_ photoID: String, on router: PhoneRouter) {

@@ -299,34 +299,32 @@ final class PhoneNativeZoomScrollViewTests: XCTestCase {
             ),
             2
         )
-        // RTL symmetry.
+        // Logical page offset and midpoint switching stay consistent (UIKit's
+        // `flipsHorizontallyInOppositeLayoutDirection` handles RTL rendering).
         XCTAssertEqual(
             PhoneMediaViewerGesturePolicy.pageOffsetX(
-                forIndex: 0,
+                forIndex: 2,
                 viewportWidth: viewport.width,
-                pageCount: 5,
-                isRightToLeft: true
+                pageCount: 5
             ),
-            stride * 4,
+            stride * 2,
             accuracy: 0.01
         )
         XCTAssertEqual(
             PhoneMediaViewerGesturePolicy.activePageIndex(
                 contentOffsetX: stride * 2.49,
                 viewportWidth: viewport.width,
-                pageCount: 5,
-                isRightToLeft: true
+                pageCount: 5
             ),
             2
         )
         XCTAssertEqual(
             PhoneMediaViewerGesturePolicy.activePageIndex(
-                contentOffsetX: stride * 3.49,
+                contentOffsetX: stride * 2.51,
                 viewportWidth: viewport.width,
-                pageCount: 5,
-                isRightToLeft: true
+                pageCount: 5
             ),
-            1
+            3
         )
 
         // Real UIKit pager container: lands on page index 2 on Frame 0 with
@@ -334,30 +332,7 @@ final class PhoneNativeZoomScrollViewTests: XCTestCase {
         let session = try PhoneSession.openInMemory(scenario: nil, startsStore: false)
         let ids = ["p0", "p1", "p2", "p3", "p4"]
         let container = PhonePhotoPagerContainerView(frame: CGRect(origin: .zero, size: viewport))
-        container.apply(PhonePhotoPagerConfiguration(
-            photoIDs: ids,
-            activePhotoID: "p2",
-            viewportSize: viewport,
-            displayScale: 3,
-            activeThumbnailEdition: 0,
-            isScrollEnabled: true,
-            isZoomEnabled: true,
-            reduceMotion: false,
-            resetZoomToken: 0,
-            isRightToLeft: false,
-            thumbnails: session.thumbnails,
-            activePlaybackOverlay: nil,
-            onActivePhotoIDChange: { _ in },
-            onBrightnessChange: { _ in },
-            onAspectRatioChange: { _, _ in },
-            onZoomStateChange: { _ in },
-            onZoomGestureBegan: {},
-            onWillZoomIn: {},
-            onPinchBelowFitRelease: {},
-            onSingleTap: {}
-        ))
-        container.layoutIfNeeded()
-        container.collectionView.layoutIfNeeded()
+        container.apply(makePagerConfig(ids: ids, activeID: "p2", thumbnails: session.thumbnails))
 
         XCTAssertEqual(container.currentIndex, 2)
         XCTAssertEqual(container.collectionView.contentOffset.x, stride * 2, accuracy: 0.5)
@@ -375,6 +350,268 @@ final class PhoneNativeZoomScrollViewTests: XCTestCase {
         XCTAssertEqual(frame2.width, viewport.width, accuracy: 0.5)
         XCTAssertEqual(frame3.width, viewport.width, accuracy: 0.5)
         XCTAssertEqual(frame3.minX - frame2.maxX, 40.0, accuracy: 0.5, "adjacent pages must have a 40pt inter-page gap")
+    }
+
+    // MARK: Review regression tests (M2, M3, M4, M5, M7, S2, S4)
+
+    /// M2 regression: RTL layout must not double-flip offsets or land on the wrong photo.
+    func testUIKitPagerRTLOpensRequestedPhotoWithoutDoubleFlip() throws {
+        let session = try PhoneSession.openInMemory(scenario: nil, startsStore: false)
+        let stride: CGFloat = PhoneMediaViewerGesturePolicy.pageStride(viewportWidth: viewport.width)
+        let ids = ["p0", "p1", "p2", "p3", "p4"]
+        let container = PhonePhotoPagerContainerView(frame: CGRect(origin: .zero, size: viewport))
+        container.apply(makePagerConfig(ids: ids, activeID: "p1", thumbnails: session.thumbnails, isRightToLeft: true))
+
+        XCTAssertEqual(container.currentIndex, 1)
+        XCTAssertEqual(container.collectionView.contentOffset.x, stride, accuracy: 0.5)
+        XCTAssertEqual(container.collectionView.indexPathsForVisibleItems.map(\.item), [1])
+        XCTAssertEqual(container.activeCell?.photoID, "p1", "RTL must display the requested photo, not its mirror index")
+    }
+
+    /// M3 regression: replacing a square thumbnail with a portrait sharp image
+    /// under animation must keep `zoomContainerView` centred and never jump to `y = 0`.
+    func testAnimatedAspectChangeKeepsZoomContainerCenteredWithoutTopJump() {
+        let windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window: UIWindow = windowScene.map { UIWindow(windowScene: $0) }
+            ?? UIWindow(frame: CGRect(origin: .zero, size: viewport))
+        window.frame = CGRect(origin: .zero, size: viewport)
+        window.isHidden = false
+        let hostVC = UIViewController()
+        hostVC.view.frame = CGRect(origin: .zero, size: viewport)
+        window.rootViewController = hostVC
+
+        let thumbnail: UIImage = image(width: 300, height: 300)
+        let (coordinator, scrollView, _) = makeContainer(image: thumbnail)
+        hostVC.view.addSubview(scrollView)
+        window.layoutIfNeeded()
+
+        XCTAssertEqual(scrollView.zoomContainerView.center.y, viewport.height / 2, accuracy: 0.5)
+        let sharp: UIImage = image(width: 300, height: 450)
+        coordinator.configure(
+            photoID: "photo",
+            ramImage: thumbnail,
+            sharpImage: sharp,
+            sharpVisible: true,
+            viewportSize: viewport,
+            animation: Motion.fadeIn
+        )
+
+        XCTAssertEqual(scrollView.zoomContainerView.center.y, viewport.height / 2, accuracy: 0.5)
+        XCTAssertGreaterThan(scrollView.zoomContainerView.frame.minY, 100, "portrait fit must remain vertically centred, never y=0")
+        if let presentation = scrollView.zoomContainerView.layer.presentation() {
+            XCTAssertEqual(presentation.position.y, viewport.height / 2, accuracy: 1.0, "animated presentation layer must not jump to y=0")
+        }
+        scrollView.removeFromSuperview()
+        window.isHidden = true
+    }
+
+    /// M4 regression: crossing 50% midpoint must never attach the previous page's
+    /// video/Live Photo overlay onto the incoming page before SwiftUI updates.
+    func testCrossingMidpointDoesNotLeakPreviousPlaybackOverlayOntoNextCell() throws {
+        let session = try PhoneSession.openInMemory(scenario: nil, startsStore: false)
+        let stride: CGFloat = PhoneMediaViewerGesturePolicy.pageStride(viewportWidth: viewport.width)
+        let ids = ["p0", "p1", "p2"]
+        var emitted: [String] = []
+        let container = PhonePhotoPagerContainerView(frame: CGRect(origin: .zero, size: viewport))
+        container.apply(makePagerConfig(
+            ids: ids,
+            activeID: "p0",
+            thumbnails: session.thumbnails,
+            activePlaybackOverlay: AnyView(Color.clear),
+            onActivePhotoIDChange: { emitted.append($0) }
+        ))
+
+        let cell0 = try XCTUnwrap(container.collectionView.cellForItem(at: IndexPath(item: 0, section: 0)) as? PhonePhotoPagerCell)
+        XCTAssertEqual(cell0.scrollView.zoomContainerView.subviews.count, 3, "p0 should host its active playback overlay")
+
+        container.collectionView.contentOffset = CGPoint(x: stride * 0.60, y: 0)
+        container.collectionView.layoutIfNeeded()
+        container.scrollViewDidEndDecelerating(container.collectionView)
+
+        let cell1 = try XCTUnwrap(container.collectionView.cellForItem(at: IndexPath(item: 1, section: 0)) as? PhonePhotoPagerCell)
+        XCTAssertEqual(cell1.scrollView.zoomContainerView.subviews.count, 2, "p1 must NOT inherit p0's playback overlay before SwiftUI updates")
+        XCTAssertTrue(emitted.isEmpty, "callback is dispatched asynchronously on next turn")
+        drainMain()
+        XCTAssertEqual(emitted, ["p1"])
+    }
+
+    /// M5 regression: an unrelated `updateUIView` (`apply`) arriving before the
+    /// async `onActivePhotoIDChange` settles must not snap the pager back.
+    func testStaleApplyBeforeAsyncCallbackDoesNotSnapPagerBackToPreviousPage() throws {
+        let session = try PhoneSession.openInMemory(scenario: nil, startsStore: false)
+        let stride: CGFloat = PhoneMediaViewerGesturePolicy.pageStride(viewportWidth: viewport.width)
+        let ids = ["p0", "p1", "p2", "p3"]
+        var emitted: [String] = []
+        let container = PhonePhotoPagerContainerView(frame: CGRect(origin: .zero, size: viewport))
+        container.apply(makePagerConfig(
+            ids: ids,
+            activeID: "p0",
+            thumbnails: session.thumbnails,
+            onActivePhotoIDChange: { emitted.append($0) }
+        ))
+
+        // User finishes swiping from p0 to p1.
+        container.collectionView.contentOffset = CGPoint(x: stride, y: 0)
+        container.collectionView.layoutIfNeeded()
+        container.scrollViewDidEndDecelerating(container.collectionView)
+        XCTAssertEqual(container.currentIndex, 1)
+
+        // Before DispatchQueue.main.async runs, an unrelated SwiftUI body triggers
+        // `apply` with the still-stale `activePhotoID == "p0"`.
+        container.apply(makePagerConfig(
+            ids: ids,
+            activeID: "p0",
+            thumbnails: session.thumbnails,
+            onActivePhotoIDChange: { emitted.append($0) }
+        ))
+        XCTAssertEqual(container.currentIndex, 1, "stale apply must not revert currentIndex to p0")
+        XCTAssertEqual(container.collectionView.contentOffset.x, stride, accuracy: 0.5, "stale apply must not snap contentOffset back to p0")
+
+        // Once SwiftUI catches up with p1, a subsequent genuine programmatic jump to p3 works.
+        drainMain()
+        XCTAssertEqual(emitted, ["p1"])
+        container.apply(makePagerConfig(ids: ids, activeID: "p1", thumbnails: session.thumbnails))
+        container.apply(makePagerConfig(ids: ids, activeID: "p3", thumbnails: session.thumbnails))
+        XCTAssertEqual(container.currentIndex, 3)
+        XCTAssertEqual(container.collectionView.contentOffset.x, stride * 3, accuracy: 0.5)
+    }
+
+    /// M7 regression: opening index K=2000 in a 4,033-photo library must
+    /// materialize only page 2000 immediately and never dequeue or decode page 0.
+    func testOpeningDeepIndexLandsDirectlyWithoutDequeuingOrDecodingIndexZero() throws {
+        let session = try PhoneSession.openInMemory(scenario: .threeChapters, startsStore: false)
+        let ids: [String] = (0..<4033).map { "bulk-\($0)" }
+        let stride: CGFloat = PhoneMediaViewerGesturePolicy.pageStride(viewportWidth: viewport.width)
+        let container = PhonePhotoPagerContainerView(frame: CGRect(origin: .zero, size: viewport))
+        container.apply(makePagerConfig(ids: ids, activeID: ids[2000], thumbnails: session.thumbnails))
+
+        // Immediately upon `apply` returning (without any extra layout pass):
+        XCTAssertEqual(container.currentIndex, 2000)
+        XCTAssertEqual(container.collectionView.contentOffset.x, stride * 2000, accuracy: 0.5)
+        XCTAssertEqual(container.activeCell?.photoID, ids[2000], "activeCell must already be materialized at K=2000")
+        XCTAssertEqual(container.collectionView.indexPathsForVisibleItems.map(\.item), [2000], "page 0 must never be dequeued")
+
+        drainMain()
+        let longEdge: Int = PhoneThumbnails.quantizedScreenLongEdge(for: viewport, scale: 3)
+        XCTAssertNil(
+            session.thumbnails.cachedImage(for: ids[0], longEdgePixels: longEdge),
+            "page 0 must not be decoded when opening page 2000"
+        )
+    }
+
+    /// S2 regression: a neighbor cell preloaded while inactive must still sample
+    /// and report `photoBrightness` once the user pages onto it.
+    func testPreloadedNeighborResamplesBrightnessWhenActivated() throws {
+        let session = try PhoneSession.openInMemory(scenario: nil, startsStore: false)
+        let stride: CGFloat = PhoneMediaViewerGesturePolicy.pageStride(viewportWidth: viewport.width)
+        let brightImage = solidImage(color: .white, width: 200, height: 200)
+        let darkImage = solidImage(color: .black, width: 200, height: 200)
+        session.thumbnails.registerHotTexture(for: "p0", image: brightImage)
+        session.thumbnails.registerHotTexture(for: "p1", image: darkImage)
+
+        var reportedBrightness: [Double] = []
+        let container = PhonePhotoPagerContainerView(frame: CGRect(origin: .zero, size: viewport))
+        container.apply(makePagerConfig(
+            ids: ["p0", "p1"],
+            activeID: "p0",
+            thumbnails: session.thumbnails,
+            onBrightnessChange: { if let v = $0 { reportedBrightness.append(v) } }
+        ))
+        // Bring p1 partially on screen so its cell configures while inactive.
+        container.collectionView.contentOffset = CGPoint(x: stride * 0.30, y: 0)
+        container.collectionView.layoutIfNeeded()
+        drainMain()
+        let countBeforeActivation = reportedBrightness.count
+
+        // Now activate p1: brightness must be sampled for p1 even though its loadKey already matched.
+        container.apply(makePagerConfig(
+            ids: ["p0", "p1"],
+            activeID: "p1",
+            thumbnails: session.thumbnails,
+            onBrightnessChange: { if let v = $0 { reportedBrightness.append(v) } }
+        ))
+        drainMain()
+        XCTAssertGreaterThan(reportedBrightness.count, countBeforeActivation, "activating a preloaded neighbor must sample its brightness")
+        XCTAssertLessThan(reportedBrightness.last ?? 1.0, 0.2, "dark p1 photo should report low luminance")
+    }
+
+    /// S4 regression: an upper-bound >4x zoom bounce after a brief early
+    /// undershoot must not trigger `onPinchBelowFitRelease`.
+    func testUpperZoomBounceAfterEarlyUndershootDoesNotRestoreChrome() {
+        var restoreCount = 0
+        let scrollView = PhoneZoomingScrollView(frame: CGRect(origin: .zero, size: viewport))
+        let coordinator = PhoneNativeZoomScrollView.Coordinator(
+            onZoomStateChange: { _ in },
+            onZoomGestureBegan: {},
+            onWillZoomIn: {},
+            onPinchBelowFitRelease: { restoreCount += 1 },
+            onSingleTap: {}
+        )
+        scrollView.delegate = coordinator
+        coordinator.scrollView = scrollView
+        coordinator.configure(
+            photoID: "photo",
+            ramImage: image(width: 400, height: 300),
+            sharpImage: nil,
+            sharpVisible: false,
+            viewportSize: viewport,
+            animation: nil
+        )
+        scrollView.layoutIfNeeded()
+
+        coordinator.scrollViewWillBeginZooming(scrollView, with: scrollView.zoomContainerView)
+        scrollView.minimumZoomScale = 0.5
+        scrollView.zoomScale = 0.90
+        coordinator.scrollViewDidZoom(scrollView)
+        scrollView.minimumZoomScale = PhoneMediaViewerGesturePolicy.minimumZoomScale
+        scrollView.zoomScale = 4.0
+        coordinator.scrollViewDidZoom(scrollView)
+        coordinator.scrollViewDidEndZooming(scrollView, with: scrollView.zoomContainerView, atScale: 4.0)
+        drainMain()
+
+        XCTAssertEqual(restoreCount, 0, "zooming past 4x after a slight initial undershoot must never restore chrome")
+    }
+
+    private func makePagerConfig(
+        ids: [String],
+        activeID: String,
+        thumbnails: PhoneThumbnails,
+        isRightToLeft: Bool = false,
+        activePlaybackOverlay: AnyView? = nil,
+        onActivePhotoIDChange: @escaping (String) -> Void = { _ in },
+        onBrightnessChange: @escaping (Double?) -> Void = { _ in }
+    ) -> PhonePhotoPagerConfiguration {
+        PhonePhotoPagerConfiguration(
+            photoIDs: ids,
+            activePhotoID: activeID,
+            viewportSize: viewport,
+            displayScale: 3,
+            activeThumbnailEdition: 0,
+            isScrollEnabled: true,
+            isZoomEnabled: true,
+            reduceMotion: false,
+            resetZoomToken: 0,
+            isRightToLeft: isRightToLeft,
+            thumbnails: thumbnails,
+            activePlaybackOverlay: activePlaybackOverlay,
+            onActivePhotoIDChange: onActivePhotoIDChange,
+            onBrightnessChange: onBrightnessChange,
+            onAspectRatioChange: { _, _ in },
+            onZoomStateChange: { _ in },
+            onZoomGestureBegan: {},
+            onWillZoomIn: {},
+            onPinchBelowFitRelease: {},
+            onSingleTap: {}
+        )
+    }
+
+    private func solidImage(color: UIColor, width: CGFloat, height: CGFloat) -> UIImage {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: CGSize(width: width, height: height), format: format).image { ctx in
+            color.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        }
     }
 
     // MARK: Helpers

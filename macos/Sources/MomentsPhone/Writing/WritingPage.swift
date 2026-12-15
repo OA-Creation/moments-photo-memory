@@ -107,7 +107,7 @@ struct WritingPage: View {
     }
 
     private var isImmersiveFullscreen: Bool {
-        mode == .reading && (isChromeHidden || isZoomed)
+        !isEditorFocused && (isChromeHidden || isZoomed)
     }
 
     private var effectivePagingScope: WritingPagingScope {
@@ -117,14 +117,22 @@ struct WritingPage: View {
     private var pagingPhotoIDs: [String] {
         switch effectivePagingScope {
         case .momentsGrid:
-            let ids: [String] = momentsPhotoIDsCache.photoIDs(
+            // Prefer the exact visible Moments grid result set (respecting active
+            // filters or search queries); fall back to full library grid order.
+            if let displayed = MomentsGridProjection.displayedPhotoIDs(
+                forShelfRevision: shelf.revision,
+                containing: activePhotoID
+            ) {
+                return displayed
+            }
+            let cached = momentsPhotoIDsCache.lookup(
                 revision: shelf.revision,
                 cardCount: shelf.cards.count
             ) {
                 MomentsGridProjection.allGridPhotoIDs(from: shelf)
             }
-            if ids.contains(activePhotoID) {
-                return ids
+            if cached.idSet.contains(activePhotoID) {
+                return cached.ids
             }
             return chapterPhotoIDs
         case .chapter:
@@ -189,7 +197,10 @@ struct WritingPage: View {
                         stageBackgroundTone
                             .opacity(dragOpacity)
                             .frame(width: fullViewportSize.width, height: fullViewportSize.height)
-                            .animation(Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion), value: fullscreen)
+                            .animation(
+                                Motion.animation(fullscreen ? Motion.fadeOut : Motion.fadeIn, reduceMotion: reduceMotion),
+                                value: fullscreen
+                            )
 
                         Group {
                             if photo != nil {
@@ -344,6 +355,17 @@ struct WritingPage: View {
             let canonical: String = activePhotoID
             configureIfNeeded(photo: shelf.photo(id: canonical))
         }
+        .onChange(of: isEditorFocused) { (_: Bool, focused: Bool) in
+            if focused {
+                if isChromeHidden {
+                    isChromeHidden = false
+                }
+                if isPhotoZoomed {
+                    isPhotoZoomed = false
+                    zoomResetToken += 1
+                }
+            }
+        }
         .onDisappear {
             videoController.stop()
             livePhotoLoader.stop()
@@ -414,7 +436,7 @@ struct WritingPage: View {
                 displayScale: displayScale,
                 activeThumbnailEdition: activeThumbnailEdition,
                 isScrollEnabled: !isZoomed && !isDraggingVertically && !isEditorFocused,
-                isZoomEnabled: mode == .reading,
+                isZoomEnabled: !isEditorFocused,
                 reduceMotion: reduceMotion,
                 resetZoomToken: zoomResetToken,
                 isRightToLeft: layoutDirection == .rightToLeft,
@@ -446,7 +468,7 @@ struct WritingPage: View {
                     }
                 },
                 onWillZoomIn: {
-                    guard mode == .reading else { return }
+                    guard !isEditorFocused else { return }
                     if isDraggingVertically || dragTranslationY != 0 {
                         isDraggingVertically = false
                         crossedCloseThreshold = false
@@ -458,7 +480,7 @@ struct WritingPage: View {
                     }
                 },
                 onPinchBelowFitRelease: {
-                    guard mode == .reading, isChromeHidden else { return }
+                    guard !isEditorFocused, isChromeHidden else { return }
                     withAnimation(Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion)) {
                         isChromeHidden = false
                     }
@@ -1262,13 +1284,16 @@ struct WritingPage: View {
         )
         mode = initial
         if initial == .typing {
-            isChromeHidden = false
             actions.beginWriting(for: writingTargetID)
             hasSavedDraftInSitting = (actions.draftSavedCount[writingTargetID] ?? 0) > 0
             draftHasUnsavedEdits = false
             // Never slam the keyboard up mid-push: keep the 1-line capsule resting
-            // cleanly over the unshrunk photo until the user taps `writing.editor`.
+            // cleanly over the unshrunk photo until the user taps `writing.editor`,
+            // and preserve immersive fullscreen when paging across unwritten photos.
             isEditorFocused = WritingComposerMetrics.autoFocusOnInitialOpen
+            if isEditorFocused {
+                isChromeHidden = false
+            }
         }
     }
 
@@ -1280,6 +1305,7 @@ struct WritingPage: View {
         videoController.stop()
         livePhotoLoader.stop()
         actions.leaveWriting(for: previousWritingTargetID)
+        photoBrightness = nil
         isEditorFocused = false
         isShowingPlaceDescription = false
         isShowingExpandedEditor = false
@@ -1382,9 +1408,6 @@ struct WritingPage: View {
     private func handleBackdropSingleTap() {
         if isEditorFocused {
             isEditorFocused = false
-            return
-        }
-        if mode == .typing {
             return
         }
         let willHide: Bool = !isChromeHidden
@@ -1602,23 +1625,26 @@ enum WritingPagingScope: Equatable, Sendable {
     }
 }
 
-/// Memoizes `MomentsGridProjection.allGridPhotoIDs(from:)` across SwiftUI body
-/// evaluations during dragging or typing so full-library paging stays O(1).
+/// Memoizes `MomentsGridProjection.allGridPhotoIDs(from:)` and its lookup set
+/// across SwiftUI body evaluations during dragging or typing so full-library
+/// paging and membership checks stay O(1).
 @MainActor
 private final class WritingMomentsPhotoIDsCache {
     private var lastRevision: Int = -1
     private var lastCardCount: Int = -1
     private var cachedIDs: [String] = []
+    private var cachedIDSet: Set<String> = []
 
-    func photoIDs(revision: Int, cardCount: Int, build: () -> [String]) -> [String] {
+    func lookup(revision: Int, cardCount: Int, build: () -> [String]) -> (ids: [String], idSet: Set<String>) {
         if lastRevision == revision && lastCardCount == cardCount {
-            return cachedIDs
+            return (cachedIDs, cachedIDSet)
         }
         let ids: [String] = build()
         lastRevision = revision
         lastCardCount = cardCount
         cachedIDs = ids
-        return ids
+        cachedIDSet = Set(ids)
+        return (cachedIDs, cachedIDSet)
     }
 }
 

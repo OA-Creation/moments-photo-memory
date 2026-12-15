@@ -189,34 +189,33 @@ enum PhoneMediaViewerGesturePolicy {
     }
 
     /// Horizontal `contentOffset.x` that centres page `index` inside the
-    /// extended paging `UICollectionView`, accounting for layout direction.
+    /// extended paging `UICollectionView`. `PhonePhotoPagerFlowLayout` sets
+    /// `flipsHorizontallyInOppositeLayoutDirection = true`, so UIKit keeps
+    /// layout coordinates and `contentOffset.x` in logical index order for
+    /// both LTR and RTL.
     static func pageOffsetX(
         forIndex index: Int,
         viewportWidth: CGFloat,
-        pageCount: Int,
-        isRightToLeft: Bool = false
+        pageCount: Int
     ) -> CGFloat {
         guard pageCount > 0 else { return 0 }
         let clamped: Int = min(max(index, 0), pageCount - 1)
-        let visualIndex: Int = isRightToLeft ? (pageCount - 1 - clamped) : clamped
-        return CGFloat(visualIndex) * pageStride(viewportWidth: viewportWidth)
+        return CGFloat(clamped) * pageStride(viewportWidth: viewportWidth)
     }
 
     /// Page index currently occupying the majority of the viewport: flips the
     /// instant a horizontal drag crosses the 50% midpoint between adjacent pages
-    /// (matching Apple Photos' mid-drag title switch).
+    /// (matching Apple Photos' mid-drag metadata switch).
     static func activePageIndex(
         contentOffsetX: CGFloat,
         viewportWidth: CGFloat,
-        pageCount: Int,
-        isRightToLeft: Bool = false
+        pageCount: Int
     ) -> Int {
         guard pageCount > 1 else { return 0 }
         let stride: CGFloat = pageStride(viewportWidth: viewportWidth)
         let raw: CGFloat = (contentOffsetX / stride).rounded()
         guard raw.isFinite else { return 0 }
-        let visualIndex: Int = min(max(Int(raw), 0), pageCount - 1)
-        return isRightToLeft ? (pageCount - 1 - visualIndex) : visualIndex
+        return min(max(Int(raw), 0), pageCount - 1)
     }
 
     /// True when a pinch went below fit (`lowestScale < 0.92`) and settled back

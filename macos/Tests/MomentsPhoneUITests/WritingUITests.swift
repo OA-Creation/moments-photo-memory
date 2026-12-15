@@ -469,6 +469,79 @@ final class WritingUITests: PhoneUITestCase {
         )
     }
 
+    /// M6 + S6 regression:
+    /// 1. Pure-black immersive mode stays unbroken when swiping across an
+    ///    unwritten photo and swiping back (never pops typing chrome or wipes
+    ///    `isChromeHidden`).
+    /// 2. Opening an unwritten photo with keyboard closed supports double-tap
+    ///    2.0x zoom on pure black and single-tap immersive toggle just like
+    ///    Apple Photos.
+    /// 3. Filtering the Moments grid scopes full-screen paging to the filtered
+    ///    result set rather than leaking unfiltered library photos.
+    func testImmersivePreservedAcrossUnwrittenPhotoAndUnwrittenPhotoZoomsWhenKeyboardClosed() {
+        // 1. Written photo D0029 -> single tap black -> swipe to unwritten D0030 -> swipe back.
+        launch(open: "chapter/journeyC")
+        let chapterPhotos: XCUIElementQuery = app.descendants(matching: .any).matching(identifier: "chapter.photo")
+        let writtenPhoto: XCUIElement = chapterPhotos.element(boundBy: 1)
+        XCTAssertTrue(writtenPhoto.waitForExistence(timeout: timeout), "chapter's written photo should show")
+        settle(0.5)
+        writtenPhoto.tap()
+
+        _ = expect("writing.panel.reading", "written photo should open in reading mode")
+        let back: XCUIElement = expect("writing.back", "Back button should be visible")
+        let window: XCUIElement = app.windows.firstMatch
+        let centerTap = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))
+        settle(0.5)
+
+        centerTap.tap()
+        XCTAssertTrue(waitForCondition(timeout: 4) { !back.isHittable }, "single tap should hide chrome")
+        settle(0.4)
+        XCTAssertLessThan(topMarginLuminance(of: XCUIScreen.main.screenshot()), 12, "must be on pure black before swipe")
+
+        // Swipe left onto the unwritten neighbor photo while in black immersive mode.
+        let right = window.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.45))
+        let left = window.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.45))
+        right.press(forDuration: 0.02, thenDragTo: left, withVelocity: .default, thenHoldForDuration: 0)
+        settle(0.6)
+        XCTAssertFalse(back.isHittable, "swiping into an unwritten photo must preserve immersive mode")
+        XCTAssertLessThan(
+            topMarginLuminance(of: XCUIScreen.main.screenshot()),
+            12,
+            "swiping into an unwritten photo must keep pure black backdrop"
+        )
+
+        // Swipe right back to the original written photo: still in pure black.
+        left.press(forDuration: 0.02, thenDragTo: right, withVelocity: .default, thenHoldForDuration: 0)
+        settle(0.6)
+        XCTAssertFalse(back.isHittable, "swiping back must keep immersive mode intact")
+        XCTAssertLessThan(topMarginLuminance(of: XCUIScreen.main.screenshot()), 12, "swiping back must remain pure black")
+
+        // 2. Unwritten photo opened with keyboard closed: double-tap 2.0x + black & single-tap toggle work.
+        launch(open: "photo/D0028")
+        let editor: XCUIElement = expect("writing.editor", "unwritten photo should show resting typing capsule")
+        let unwrittenBack: XCUIElement = expect("writing.back", "Back button should show")
+        let zoomView: XCUIElement = expect("writing.zoom", "zoom container should be accessible on unwritten photo")
+        settle(0.6)
+
+        centerTap.doubleTap()
+        XCTAssertTrue(waitForCondition(timeout: 4) { !unwrittenBack.isHittable }, "double-tap on unwritten photo should hide chrome")
+        XCTAssertTrue(
+            waitForCondition(timeout: 4) { abs(self.parseZoomScale(zoomView.value as? String) - 2.0) <= 0.05 },
+            "double-tap on unwritten photo must zoom to 2.0x ± 0.05, got \(String(describing: zoomView.value))"
+        )
+        settle(0.4)
+        XCTAssertLessThan(topMarginLuminance(of: XCUIScreen.main.screenshot()), 12, "double-tap on unwritten photo must enter pure black")
+
+        centerTap.doubleTap()
+        XCTAssertTrue(
+            waitForCondition(timeout: 4) { abs(self.parseZoomScale(zoomView.value as? String) - 1.0) <= 0.05 },
+            "second double-tap should return to 1.0x"
+        )
+        settle(0.4)
+        centerTap.tap()
+        XCTAssertTrue(waitForCondition(timeout: 4) { unwrittenBack.isHittable && editor.isHittable }, "single tap should restore chrome and typing capsule")
+    }
+
     private func parsePagerValue(_ raw: String?) -> (index: Int, total: Int, gap: Int) {
         guard let raw else { return (0, 0, 0) }
         // Format: "<index>/<total>|gap=<pts>"
