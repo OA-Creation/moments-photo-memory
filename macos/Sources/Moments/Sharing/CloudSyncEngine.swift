@@ -1031,12 +1031,13 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// `slot.state.base` or overwrite/link against another zone's local rows.
     private func inboundRecordMatchesSlot(_ record: SyncRecord, slot: ZoneSlot) -> Bool {
         guard let expectedCircleID = dailyCircleID(for: slot) else { return true }
+        let wireID = record.fields[SyncSchema.idField]?.stringValue ?? record.id
+        let localID = accounts.localID(wireID, type: record.type)
         switch record.type {
         case .circleMeta:
-            return slot.space == .circle && record.id == expectedCircleID
+            return slot.space == .circle && localID == expectedCircleID
         case .dailyMoment:
-            let id = record.id
-            if let existing = try? SyncModelCoding.find(DailyMoment.self, #Predicate { $0.id == id }, in: context),
+            if let existing = try? SyncModelCoding.find(DailyMoment.self, #Predicate { $0.id == localID }, in: context),
                !existing.circleID.isEmpty, existing.circleID != expectedCircleID {
                 return false
             }
@@ -1047,8 +1048,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                !parent.circleID.isEmpty, parent.circleID != expectedCircleID {
                 return false
             }
-            let id = record.id
-            if let existing = try? SyncModelCoding.find(DailyReply.self, #Predicate { $0.id == id }, in: context) {
+            if let existing = try? SyncModelCoding.find(DailyReply.self, #Predicate { $0.id == localID }, in: context) {
                 let existingMomentID = existing.dailyMomentID
                 if let existingParent = try? SyncModelCoding.find(DailyMoment.self, #Predicate { $0.id == existingMomentID }, in: context),
                    !existingParent.circleID.isEmpty, existingParent.circleID != expectedCircleID {
@@ -1062,8 +1062,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                !parent.circleID.isEmpty, parent.circleID != expectedCircleID {
                 return false
             }
-            let id = record.id
-            if let existing = try? SyncModelCoding.find(DailyReaction.self, #Predicate { $0.id == id }, in: context) {
+            if let existing = try? SyncModelCoding.find(DailyReaction.self, #Predicate { $0.id == localID }, in: context) {
                 let existingMomentID = existing.dailyMomentID
                 if let existingParent = try? SyncModelCoding.find(DailyMoment.self, #Predicate { $0.id == existingMomentID }, in: context),
                    !existingParent.circleID.isEmpty, existingParent.circleID != expectedCircleID {

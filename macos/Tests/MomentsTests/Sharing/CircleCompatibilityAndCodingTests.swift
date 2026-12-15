@@ -687,9 +687,131 @@ final class CircleCompatibilityAndCodingTests: XCTestCase {
             recordName: SyncRecordName.make(type: .dailyReaction, id: "dm-couple-1:_stranger"),
             zoneID: circleBZoneID, systemFields: nil, assetFile: { _ in nil }
         ))
+        // Colliding reply & reaction IDs pointing to an unseen parent ID: must still be caught via decoded localID.
+        let collidingReplyUnseenParentCK = try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+            from: SyncRecord(type: .dailyReply, id: "dr-couple-1", fields: [
+                "dailyMomentID": .reference("dm-unseen"),
+                "authorAccountID": .string("_stranger"),
+                "authorDisplayName": .string("Stranger"),
+                "text": .string("Hijacked couple reply"),
+                "createdAt": .date(t0),
+                "updatedAt": .date(t0.addingTimeInterval(60)),
+                SyncSchema.idField: .string("dr-couple-1"),
+                SyncSchema.formatField: .int(1)
+            ]),
+            space: .circle,
+            recordName: SyncRecordName.make(type: .dailyReply, id: "dr-couple-1"),
+            zoneID: circleBZoneID, systemFields: nil, assetFile: { _ in nil }
+        ))
+        let collidingReactionUnseenParentCK = try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+            from: SyncRecord(type: .dailyReaction, id: "dm-couple-1:_owner", fields: [
+                "dailyMomentID": .reference("dm-unseen"),
+                "accountID": .string("_owner"),
+                "isLiked": .bool(false),
+                "changedAt": .date(t0.addingTimeInterval(60)),
+                SyncSchema.idField: .string("dm-couple-1:_owner"),
+                SyncSchema.formatField: .int(1)
+            ]),
+            space: .circle,
+            recordName: SyncRecordName.make(type: .dailyReaction, id: "dm-couple-1:_owner"),
+            zoneID: circleBZoneID, systemFields: nil, assetFile: { _ in nil }
+        ))
 
+        // Positive controls: legitimate `circle-B` records must apply cleanly and enter `currentZoneKeys`.
+        let validCircleBMetaCK = try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+            from: SyncRecord(type: .circleMeta, id: "circle-B", fields: [
+                "name": .string("Circle B Valid"),
+                "kindRaw": .string("group"),
+                "iconGlyph": .string("cup.and.saucer"),
+                "ownerAccountID": .string("_owner"),
+                "memberNamesJSON": .string(#"{"_owner":"Owner"}"#),
+                "createdAt": .date(t0),
+                "updatedAt": .date(t0),
+                SyncSchema.idField: .string("circle-B"),
+                SyncSchema.formatField: .int(1)
+            ]),
+            space: .circle,
+            recordName: SyncRecordName.make(type: .circleMeta, id: "circle-B"),
+            zoneID: circleBZoneID, systemFields: nil, assetFile: { _ in nil }
+        ))
+        let validCircleBMomentCK = try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+            from: SyncRecord(type: .dailyMoment, id: "dm-circle-B", fields: [
+                "authorAccountID": .string("_owner"),
+                "authorDisplayName": .string("Owner"),
+                "captureDate": .date(t0),
+                "createdAt": .date(t0),
+                "updatedAt": .date(t0),
+                "mediaKindRaw": .string("photo"),
+                "remarkText": .string("Valid circle B post"),
+                SyncSchema.idField: .string("dm-circle-B"),
+                SyncSchema.formatField: .int(1)
+            ]),
+            space: .circle,
+            recordName: SyncRecordName.make(type: .dailyMoment, id: "dm-circle-B"),
+            zoneID: circleBZoneID, systemFields: nil, assetFile: { _ in nil }
+        ))
+        let validCircleBReplyCK = try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+            from: SyncRecord(type: .dailyReply, id: "dr-circle-B", fields: [
+                "dailyMomentID": .reference("dm-circle-B"),
+                "authorAccountID": .string("_owner"),
+                "authorDisplayName": .string("Owner"),
+                "text": .string("Valid circle B reply"),
+                "createdAt": .date(t0),
+                "updatedAt": .date(t0),
+                SyncSchema.idField: .string("dr-circle-B"),
+                SyncSchema.formatField: .int(1)
+            ]),
+            space: .circle,
+            recordName: SyncRecordName.make(type: .dailyReply, id: "dr-circle-B"),
+            zoneID: circleBZoneID, systemFields: nil, assetFile: { _ in nil }
+        ))
+        let validCircleBReactionCK = try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+            from: SyncRecord(type: .dailyReaction, id: "dm-circle-B:_owner", fields: [
+                "dailyMomentID": .reference("dm-circle-B"),
+                "accountID": .string("_owner"),
+                "isLiked": .bool(true),
+                "changedAt": .date(t0),
+                SyncSchema.idField: .string("dm-circle-B:_owner"),
+                SyncSchema.formatField: .int(1)
+            ]),
+            space: .circle,
+            recordName: SyncRecordName.make(type: .dailyReaction, id: "dm-circle-B:_owner"),
+            zoneID: circleBZoneID, systemFields: nil, assetFile: { _ in nil }
+        ))
+
+        // Step 1 (modifications only): assert zero dirty base pollution in `circle-B` AND positive controls accepted.
         await circleBEngine.testApplyFetched(
-            modifications: [foreignMetaCK, collidingMomentCK, foreignReplyCK, foreignReactionCK],
+            modifications: [
+                foreignMetaCK,
+                collidingMomentCK,
+                foreignReplyCK,
+                foreignReactionCK,
+                collidingReplyUnseenParentCK,
+                collidingReactionUnseenParentCK,
+                validCircleBMetaCK,
+                validCircleBMomentCK,
+                validCircleBReplyCK,
+                validCircleBReactionCK
+            ],
+            deletions: []
+        )
+
+        let expectedValidKeys: Set<SyncRecordKey> = [
+            SyncRecordKey(.circleMeta, "circle-B"),
+            SyncRecordKey(.dailyMoment, "dm-circle-B"),
+            SyncRecordKey(.dailyReply, "dr-circle-B"),
+            SyncRecordKey(.dailyReaction, "dm-circle-B:\(SyncAccountMap.localAlias)")
+        ]
+        let circleBBaseKeys = await circleBEngine.currentZoneKeys(space: .circle)
+        XCTAssertEqual(
+            circleBBaseKeys,
+            expectedValidKeys,
+            "circle-B state.base must contain ONLY valid circle-B keys and zero cross-zone colliding keys"
+        )
+
+        // Step 2 (cross-zone deletions): must never remove circle-A or couple rows.
+        await circleBEngine.testApplyFetched(
+            modifications: [],
             deletions: [
                 (id: CKRecord.ID(recordName: SyncRecordName.make(type: .circleMeta, id: "circle-A"), zoneID: circleBZoneID), type: "CircleMeta"),
                 (id: CKRecord.ID(recordName: SyncRecordName.make(type: .dailyMoment, id: "dm-couple-1"), zoneID: circleBZoneID), type: "DailyMoment")
@@ -713,15 +835,26 @@ final class CircleCompatibilityAndCodingTests: XCTestCase {
         let verify = ModelContext(container)
         let circleA = try XCTUnwrap(verify.fetch(FetchDescriptor<DailyCircle>(predicate: #Predicate { $0.id == "circle-A" })).first)
         XCTAssertEqual(circleA.name, "Circle A Original")
+        let circleB = try XCTUnwrap(verify.fetch(FetchDescriptor<DailyCircle>(predicate: #Predicate { $0.id == "circle-B" })).first)
+        XCTAssertEqual(circleB.name, "Circle B Valid")
 
         let coupleMoment = try XCTUnwrap(verify.fetch(FetchDescriptor<DailyMoment>(predicate: #Predicate { $0.id == "dm-couple-1" })).first)
         XCTAssertEqual(coupleMoment.circleID, SyncModelCoding.coupleCircleID)
         XCTAssertEqual(coupleMoment.remarkText, "Couple private moment")
+        let circleBMoment = try XCTUnwrap(verify.fetch(FetchDescriptor<DailyMoment>(predicate: #Predicate { $0.id == "dm-circle-B" })).first)
+        XCTAssertEqual(circleBMoment.circleID, "circle-B")
+        XCTAssertEqual(circleBMoment.remarkText, "Valid circle B post")
 
-        let replies = try verify.fetch(FetchDescriptor<DailyReply>())
-        XCTAssertEqual(replies.map(\.id), ["dr-couple-1"], "cross-zone reply must be rejected and couple reply must survive")
+        let replies = try verify.fetch(FetchDescriptor<DailyReply>(sortBy: [SortDescriptor(\.id)]))
+        XCTAssertEqual(replies.map(\.id), ["dr-circle-B", "dr-couple-1"], "cross-zone replies must be rejected while valid circle-B and couple replies survive")
+        XCTAssertEqual(replies.first(where: { $0.id == "dr-couple-1" })?.text, "Couple reply")
 
-        let reactions = try verify.fetch(FetchDescriptor<DailyReaction>())
-        XCTAssertEqual(reactions.map(\.id), ["dm-couple-1:\(SyncAccountMap.localAlias)"], "cross-zone reaction must be rejected and couple reaction must survive")
+        let reactions = try verify.fetch(FetchDescriptor<DailyReaction>(sortBy: [SortDescriptor(\.id)]))
+        XCTAssertEqual(
+            reactions.map(\.id),
+            ["dm-circle-B:\(SyncAccountMap.localAlias)", "dm-couple-1:\(SyncAccountMap.localAlias)"],
+            "cross-zone reactions must be rejected while valid circle-B and couple reactions survive"
+        )
+        XCTAssertEqual(reactions.first(where: { $0.id == "dm-couple-1:\(SyncAccountMap.localAlias)" })?.isLiked, true)
     }
 }
