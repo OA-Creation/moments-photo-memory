@@ -40,6 +40,7 @@ class FakeCloud:
     def __init__(self):
         self.lock = threading.Lock()
         self.trips = {}       # id -> {"name", "photos"}
+        self.own_trips = {}   # owner's moments-own trips: id -> {"name", "photos"}
         self.trip_extra = {}  # id -> {unknown_field: value}
         self.trip_tags = {}   # id -> int change tag
         self.memories = {}    # id -> {"photo", "text", "by"}
@@ -84,6 +85,10 @@ class FakeApp(threading.Thread):
         self.restored = None
         # Restored and not yet through the whole zone again.
         self.catching_up = False
+        # Personal own-zone (`moments-own`) state on the owner's Mac.
+        self.own_zone_active = 'no-own-zone' not in self.faults
+        self.own_catching_up = False
+        self.own_pending = 0
         # The old way: the restore took the sharing settings with it.
         self.sharing_off = False
         self.pid = pid or (4242 if role == 'owner' else 4343)
@@ -143,8 +148,14 @@ class FakeApp(threading.Thread):
         if old.pending_restore and 'restore-ignored' not in self.faults:
             backup = self.backups[old.pending_restore]
             self.trips, self.memories = copy.deepcopy(backup['trips']), copy.deepcopy(backup['memories'])
+            if 'restore-keeps-unsent' in self.faults:
+                if 'lab-trip-2' in old.trips and 'lab-trip-2' in self.trips:
+                    self.trips['lab-trip-2']['name'] = old.trips['lab-trip-2']['name']
+                if 'lab-private' in old.trips and 'lab-private' in self.trips:
+                    self.trips['lab-private']['name'] = old.trips['lab-private']['name']
             self.restored = {'backupDate': backup['date'], 'failure': None}
             self.held = set()
+            self.own_pending = 0
             if 'restore-reshares' in self.faults:
                 # The trips shared when the backup was made, as if the
                 # settings came back with the library.
@@ -152,7 +163,17 @@ class FakeApp(threading.Thread):
             if 'restore-stops-sharing' in self.faults:
                 self.shared, self.phase, self.sharing_off = set(), 'notShared', True
             else:
-                self.catching_up = True
+                self.catching_up = 'own-catching-up-only' not in self.faults
+                self.own_catching_up = self.own_zone_active
+                if 'own-catching-up-only' in self.faults:
+                    # Simulate shared zone having already caught up before the
+                    # first status check while ownSync.catchingUp is still True.
+                    with self.cloud.lock:
+                        for tid, t in self.cloud.trips.items():
+                            if tid in self.trips:
+                                self.trips[tid]['name'] = t['name']
+                        for mid, m in self.cloud.memories.items():
+                            self.memories.setdefault(mid, dict(m))
 
     def may_fetch(self):
         if 'no-push' not in self.faults:
@@ -191,10 +212,14 @@ class FakeApp(threading.Thread):
         if 'account-engine-stays-running' in self.faults and self.account_signed_out:
             engine_running = True
         return {'phase': phase, 'environment': 'development', 'sharedTrips': sorted(self.shared),
+                'ownZoneActive': self.own_zone_active,
                 'sync': {'pending': len(self.held), 'syncing': False, 'storageFull': self.storage_full,
                          'trouble': self.trouble,
                          'errorCode': 'CKErrorDomain/25' if self.storage_full else None,
                          'catchingUp': self.catching_up},
+                'ownSync': {'pending': self.own_pending, 'syncing': False, 'storageFull': False,
+                            'trouble': None, 'errorCode': None,
+                            'catchingUp': self.own_catching_up},
                 'account': {'phase': phase, 'accountProblem': self.account_problem,
                             'engineRunning': engine_running},
                 'pid': self.pid,
@@ -254,6 +279,8 @@ class FakeApp(threading.Thread):
             return self.snapshot()
         if op == 'renameTrip':
             self.trips[args['trip']]['name'] = args['name']
+            if self.role == 'owner' and self.own_zone_active:
+                self.own_pending += 1
             return self.snapshot()
         if op == 'stampUnknownField':
             if self.phase not in ('invited', 'sharedOwner', 'sharedPartner'):
@@ -519,6 +546,17 @@ class FakeApp(threading.Thread):
                     for tid, t in c.trips.items():
                         if tid in self.trips:
                             self.trips[tid]['name'] = t['name']
+                if self.own_zone_active:
+                    if self.own_catching_up and 'restore-turns-back-own' not in self.faults:
+                        for tid, t in c.own_trips.items():
+                            if tid in self.trips and tid not in self.shared:
+                                if 'restore-keeps-unsent' in self.faults and tid == 'lab-trip-2':
+                                    continue
+                                self.trips[tid]['name'] = t['name']
+                    c.own_trips = {tid: {'name': t['name'], 'photos': list(t['photos'])}
+                                   for tid, t in self.trips.items() if not t['partner']}
+                    self.own_pending = 0
+                    self.own_catching_up = False
                 old_trips = c.trips
                 c.trips = {tid: {'name': self.trips[tid]['name'], 'photos': list(self.trips[tid]['photos'])}
                            for tid in self.shared if tid in self.trips}
@@ -995,12 +1033,14 @@ class ScenarioTests(unittest.TestCase):
         ops = [entry['op'] for entry in owner.transcript]
         backup, restore = ops.index('backup'), ops.index('restoreBackup')
         self.assertLess(backup, restore)
-        # Both trips were renamed between the two: the private one is back
-        # to its name in the backup, the shared one keeps its newer name.
+        # With moments-own active, the online private rename survives via own-zone
+        # catch-up, while the offline unsent rename on unshared Lab Trip 2 reverts
+        # to the backup's name (proving the library itself was restored).
         self.assertEqual([entry['args'].get('trip') for entry in owner.transcript[backup:restore] if entry['op'] == 'renameTrip'],
-                         ['lab-trip-1', 'lab-private'])
+                         ['lab-trip-1', 'lab-private', 'lab-trip-2'])
         app = next(a for a in reversed(self.apps) if a.role == 'owner')
-        self.assertEqual(app.trips['lab-private']['name'], 'Lab Private')
+        self.assertEqual(app.trips['lab-private']['name'], 'Lab Private synced after the backup test')
+        self.assertEqual(app.trips['lab-trip-2']['name'], 'Lab Trip 2')
         self.assertEqual(app.trips['lab-trip-1']['name'], 'Lab Trip 1 after the backup test')
         self.assertNotIn('lab-trip-2', app.shared)
         # Both of his lines on the photo reached her: the one written after
@@ -1009,6 +1049,27 @@ class ScenarioTests(unittest.TestCase):
         texts = [m['text'] for m in theirs.memories.values() if m['photo'] == 'lab-trip-1-p0' and m['by'] == 'owner']
         self.assertEqual(texts, ['Lab memory from the owner after the backup test\n'
                                  'Lab memory from the owner after the restore test'])
+
+    def test_a_restore_without_own_zone_undoes_private_trip_rename(self):
+        owner, partner = self.start(owner_faults={'no-own-zone'})
+        report = self.scenario(owner, partner).run()
+        step = next(s for s in report.steps if s.name == 'restore')
+        self.assertEqual(step.status, 'passed', step.detail)
+        app = next(a for a in reversed(self.apps) if a.role == 'owner')
+        self.assertEqual(app.trips['lab-private']['name'], 'Lab Private')
+
+    def test_a_restore_waits_for_own_sync_catching_up(self):
+        owner, partner = self.start(owner_faults={'own-catching-up-only'})
+        report = self.scenario(owner, partner).run()
+        step = next(s for s in report.steps if s.name == 'restore')
+        self.assertEqual(step.status, 'passed', step.detail)
+        self.assertIn('catching up shown: yes', step.detail)
+
+    def test_a_restore_that_drops_own_zone_private_rename_fails_that_step(self):
+        self.restore_fails('restore-turns-back-own', "still not showing his memory and the trip's name from after the backup again")
+
+    def test_a_restore_that_keeps_unsent_offline_rename_fails_that_step(self):
+        self.restore_fails('restore-keeps-unsent', 'the library was not restored')
 
     def restore_fails(self, fault, message):
         owner, partner = self.start(owner_faults={fault})
@@ -1070,10 +1131,11 @@ class ScenarioTests(unittest.TestCase):
         self.assertIn('Lab memory from the partner while offline test', lines)
         self.assertIn('Lab memory from the partner after iCloud refused her leaving test', lines)
         self.assertIn('Lab memory from the partner just before leaving test', lines)
-        # His Mac's switch went off again, iCloud refused his stop once, and
-        # what he wrote after it went out.
+        # Restore uses pretendOffline('true') once before reopening; then
+        # step_stop turns his Mac's switch on and off again, iCloud refuses
+        # his stop once, and what he wrote after it went out.
         self.assertEqual([e['args'].get('offline') for e in owner.transcript if e['op'] == 'pretendOffline'],
-                         ['true', 'false'])
+                         ['true', 'true', 'false'])
         self.assertEqual([e['op'] for e in owner.transcript if e['op'] in ('refuseExit', 'stopSharing')][:3],
                          ['stopSharing', 'refuseExit', 'stopSharing'])
         cloud = his.cloud

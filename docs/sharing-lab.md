@@ -86,9 +86,10 @@ The scenario:
 9. iCloud is busy while she writes: her page says so, with nothing to press, and the memory waits on her Mac while he syncs; the line stays while iCloud still refuses.
    Once it is free, nobody does anything on her Mac (the lab only reads her page): her app tries again by itself, the memory reaches him, and her page stops saying anything is wrong.
    Her next try may be up to 5 minutes off, so this wait is that much longer than the others.
-10. He restores a backup made a moment before, with the second trip shared again for it, and sharing goes on by itself.
+10. He restores a backup made a moment before, with the second trip shared again for it, and sharing goes on by itself (waiting for both `sync.catchingUp` and `ownSync.catchingUp` to clear).
     What reached her after the backup stays with her and comes back to him (a memory he wrote, the shared trip's new name).
-    The second trip, unshared after the backup, stays unshared, and a change only his Mac had (a private trip's new name) is undone.
+    The second trip, unshared after the backup, stays unshared.
+    With `moments-own` active, a private trip renamed online after the backup (`lab-private`) also comes back from his own zone (newer iCloud copy wins over the backup), while an offline unsent rename (`lab-trip-2` renamed under `pretendOffline`) is undone by the restore; without `moments-own`, the private trip's rename is undone directly.
     Each then writes once more and the other gets it.
 11. He signs out of iCloud (`pretendAccount signedOut`) and signs back in (`pretendAccount real`): his page turns to "Sign in to iCloud first" with no engine running, then returns to sharing with no trouble and nobody pressing Sync now, and each writes a memory the other receives through the fresh engine.
 12. With no connection she writes, then tries to leave.
