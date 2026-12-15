@@ -140,4 +140,170 @@ final class WritingPageStateTests: XCTestCase {
         XCTAssertEqual(PhotoDismissDrag.backdropOpacity(for: 340), 0.5, accuracy: 0.0001)
         XCTAssertEqual(PhotoDismissDrag.backdropOpacity(for: 700), 0.5, accuracy: 0.0001)
     }
+
+    // MARK: System zoom alignment rect, scroll-to-cell, and interactive dismiss policy
+
+    func testZoomAlignmentRectCentersLandscapePortraitAndSquarePhotos() {
+        // 4:3 landscape photo inside 402×874 viewport -> full width, centered vertically.
+        let landscape = PhotoZoomTransitionGeometry.alignmentRect(
+            viewportWidth: 402,
+            viewportHeight: 874,
+            aspectRatio: 4.0 / 3.0
+        )
+        XCTAssertEqual(landscape?.x ?? -1, 0, accuracy: 0.01)
+        XCTAssertEqual(landscape?.width ?? -1, 402, accuracy: 0.01)
+        XCTAssertEqual(landscape?.height ?? -1, 301.5, accuracy: 0.01)
+        XCTAssertEqual(landscape?.y ?? -1, 286.25, accuracy: 0.01)
+
+        // Very tall 1:3 panorama inside 402×874 -> full height, centered horizontally.
+        let tall = PhotoZoomTransitionGeometry.alignmentRect(
+            viewportWidth: 402,
+            viewportHeight: 874,
+            aspectRatio: 1.0 / 3.0
+        )
+        XCTAssertEqual(tall?.y ?? -1, 0, accuracy: 0.01)
+        XCTAssertEqual(tall?.height ?? -1, 874, accuracy: 0.01)
+        XCTAssertEqual(tall?.width ?? -1, 874.0 / 3.0, accuracy: 0.01)
+        XCTAssertEqual(tall?.x ?? -1, (402 - 874.0 / 3.0) * 0.5, accuracy: 0.01)
+
+        // Fallback aspect ratio used when nil or invalid; non-positive viewport returns nil.
+        let fallback = PhotoZoomTransitionGeometry.alignmentRect(
+            viewportWidth: 400,
+            viewportHeight: 800,
+            aspectRatio: nil
+        )
+        XCTAssertEqual(fallback?.width ?? -1, 400, accuracy: 0.01)
+        XCTAssertEqual(fallback?.height ?? -1, 300, accuracy: 0.01)
+        XCTAssertNil(PhotoZoomTransitionGeometry.alignmentRect(viewportWidth: 0, viewportHeight: 800, aspectRatio: 1.33))
+    }
+
+    func testZoomScrollIntoViewPolicyAndClampedOffset() {
+        // Initial tile mostly visible (70%) -> no scroll needed.
+        XCTAssertFalse(PhotoZoomTransitionGeometry.shouldScrollSourceCellIntoView(
+            cellMinY: 160,
+            cellMaxY: 260,
+            visibleMinY: 190,
+            visibleMaxY: 760,
+            isPagedAwayFromInitial: false
+        ))
+        // Paged-to photo N partially tucked under top bar (70% visible) -> scroll so it lands clearly visible.
+        XCTAssertTrue(PhotoZoomTransitionGeometry.shouldScrollSourceCellIntoView(
+            cellMinY: 160,
+            cellMaxY: 260,
+            visibleMinY: 190,
+            visibleMaxY: 760,
+            isPagedAwayFromInitial: true
+        ))
+        // Off-screen tile -> always scroll.
+        XCTAssertTrue(PhotoZoomTransitionGeometry.shouldScrollSourceCellIntoView(
+            cellMinY: 1400,
+            cellMaxY: 1530,
+            visibleMinY: 140,
+            visibleMaxY: 780,
+            isPagedAwayFromInitial: false
+        ))
+        // Fully visible paged-to tile -> no scroll needed.
+        XCTAssertFalse(PhotoZoomTransitionGeometry.shouldScrollSourceCellIntoView(
+            cellMinY: 300,
+            cellMaxY: 430,
+            visibleMinY: 140,
+            visibleMaxY: 780,
+            isPagedAwayFromInitial: true
+        ))
+
+        // Centered offset clamps cleanly at top, middle, and bottom.
+        XCTAssertEqual(
+            PhotoZoomTransitionGeometry.centeredScrollOffsetY(
+                cellMidY: 50, viewportHeight: 874, insetTop: 110, insetBottom: 83, contentHeight: 3000
+            ),
+            -110,
+            accuracy: 0.01
+        )
+        XCTAssertEqual(
+            PhotoZoomTransitionGeometry.centeredScrollOffsetY(
+                cellMidY: 1500, viewportHeight: 874, insetTop: 110, insetBottom: 83, contentHeight: 3000
+            ),
+            1500 - (110 + (874 - 110 - 83) * 0.5),
+            accuracy: 0.01
+        )
+        XCTAssertEqual(
+            PhotoZoomTransitionGeometry.centeredScrollOffsetY(
+                cellMidY: 2950, viewportHeight: 874, insetTop: 110, insetBottom: 83, contentHeight: 3000
+            ),
+            3000 + 83 - 874,
+            accuracy: 0.01
+        )
+
+        // Interactive pull-down backdrop fades linearly 1.0 -> 0.0 over 180pt.
+        XCTAssertEqual(PhotoZoomTransitionGeometry.interactiveBackdropOpacity(forDragDistance: 0), 1.0, accuracy: 0.001)
+        XCTAssertEqual(PhotoZoomTransitionGeometry.interactiveBackdropOpacity(forDragDistance: -20), 1.0, accuracy: 0.001)
+        XCTAssertEqual(PhotoZoomTransitionGeometry.interactiveBackdropOpacity(forDragDistance: 90), 0.5, accuracy: 0.001)
+        XCTAssertEqual(PhotoZoomTransitionGeometry.interactiveBackdropOpacity(forDragDistance: 180), 0.0, accuracy: 0.001)
+        XCTAssertEqual(PhotoZoomTransitionGeometry.interactiveBackdropOpacity(forDragDistance: 260), 0.0, accuracy: 0.001)
+    }
+
+    func testZoomDismissPolicyProtectsZoomPinchKeyboardPagingAndAllowsPullDownAndEdgeBack() {
+        // Blocked when zoomed, pinching, typing with keyboard, sheet open, or UIKit refuses.
+        XCTAssertFalse(PhotoZoomDismissPolicy.shouldBegin(
+            willBegin: false, isZoomed: false, isPinching: false, isEditorFocused: false,
+            hasPresentedSheet: false, locationX: 200, viewportWidth: 402,
+            velocityX: 0, velocityY: 400, isRightToLeft: false, hasMultiplePages: true
+        ))
+        XCTAssertFalse(PhotoZoomDismissPolicy.shouldBegin(
+            willBegin: true, isZoomed: true, isPinching: false, isEditorFocused: false,
+            hasPresentedSheet: false, locationX: 200, viewportWidth: 402,
+            velocityX: 0, velocityY: 400, isRightToLeft: false, hasMultiplePages: true
+        ))
+        XCTAssertFalse(PhotoZoomDismissPolicy.shouldBegin(
+            willBegin: true, isZoomed: false, isPinching: true, isEditorFocused: false,
+            hasPresentedSheet: false, locationX: 200, viewportWidth: 402,
+            velocityX: 0, velocityY: 0, isRightToLeft: false, hasMultiplePages: true
+        ))
+        XCTAssertFalse(PhotoZoomDismissPolicy.shouldBegin(
+            willBegin: true, isZoomed: false, isPinching: false, isEditorFocused: true,
+            hasPresentedSheet: false, locationX: 200, viewportWidth: 402,
+            velocityX: 0, velocityY: 400, isRightToLeft: false, hasMultiplePages: true
+        ))
+        XCTAssertFalse(PhotoZoomDismissPolicy.shouldBegin(
+            willBegin: true, isZoomed: false, isPinching: false, isEditorFocused: false,
+            hasPresentedSheet: true, locationX: 200, viewportWidth: 402,
+            velocityX: 0, velocityY: 400, isRightToLeft: false, hasMultiplePages: true
+        ))
+
+        // Zero translational velocity (UIKit's pinch-to-dismiss gesture) never closes the viewer.
+        XCTAssertFalse(PhotoZoomDismissPolicy.shouldBegin(
+            willBegin: true, isZoomed: false, isPinching: false, isEditorFocused: false,
+            hasPresentedSheet: false, locationX: 200, viewportWidth: 402,
+            velocityX: 0, velocityY: 0, isRightToLeft: false, hasMultiplePages: true
+        ))
+        // Downward and diagonal downward pulls dismiss cleanly.
+        XCTAssertTrue(PhotoZoomDismissPolicy.shouldBegin(
+            willBegin: true, isZoomed: false, isPinching: false, isEditorFocused: false,
+            hasPresentedSheet: false, locationX: 200, viewportWidth: 402,
+            velocityX: 120, velocityY: 300, isRightToLeft: false, hasMultiplePages: true
+        ))
+        // Upward drag never dismisses.
+        XCTAssertFalse(PhotoZoomDismissPolicy.shouldBegin(
+            willBegin: true, isZoomed: false, isPinching: false, isEditorFocused: false,
+            hasPresentedSheet: false, locationX: 200, viewportWidth: 402,
+            velocityX: 20, velocityY: -350, isRightToLeft: false, hasMultiplePages: true
+        ))
+        // Mid-screen horizontal drag belongs to pager when multiple pages exist.
+        XCTAssertFalse(PhotoZoomDismissPolicy.shouldBegin(
+            willBegin: true, isZoomed: false, isPinching: false, isEditorFocused: false,
+            hasPresentedSheet: false, locationX: 200, viewportWidth: 402,
+            velocityX: 400, velocityY: 20, isRightToLeft: false, hasMultiplePages: true
+        ))
+        // Leading-edge swipe right (LTR) and trailing-edge swipe left (RTL) dismiss even with multiple pages.
+        XCTAssertTrue(PhotoZoomDismissPolicy.shouldBegin(
+            willBegin: true, isZoomed: false, isPinching: false, isEditorFocused: false,
+            hasPresentedSheet: false, locationX: 8, viewportWidth: 402,
+            velocityX: 400, velocityY: 15, isRightToLeft: false, hasMultiplePages: true
+        ))
+        XCTAssertTrue(PhotoZoomDismissPolicy.shouldBegin(
+            willBegin: true, isZoomed: false, isPinching: false, isEditorFocused: false,
+            hasPresentedSheet: false, locationX: 394, viewportWidth: 402,
+            velocityX: -400, velocityY: 15, isRightToLeft: true, hasMultiplePages: true
+        ))
+    }
 }

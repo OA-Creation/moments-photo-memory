@@ -115,6 +115,8 @@ final class MomentsPhotoTileView: UIView {
         self.reduceMotion = reduceMotion
 
         surface.layer.cornerRadius = Self.tileCornerRadius(for: tier)
+        layer.cornerCurve = .continuous
+        layer.cornerRadius = Self.tileCornerRadius(for: tier)
         heart.isHidden = !(tier.showsFavoriteHeart && photo.isFavorite)
         if tier.showsWriterDot, let writers = photo.writers {
             writerDot.isHidden = false
@@ -244,7 +246,7 @@ final class MomentsPhotoTileView: UIView {
     }
 
     private func isSharpEnough(_ image: UIImage, side: CGFloat) -> Bool {
-        image.size.width * image.scale >= side * displayScale * 0.98
+        max(image.size.width, image.size.height) * image.scale >= side * displayScale * 0.98
     }
 
     private func show(_ picture: UIImage?, animated: Bool) {
@@ -589,6 +591,16 @@ final class MomentsPhotoCell: UICollectionViewCell {
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        // Defensively restore visibility in case an interrupted iOS 26 system
+        // zoom transition left a recycled cell or tile hidden.
+        isHidden = false
+        alpha = 1
+        tile.isHidden = false
+        tile.alpha = 1
     }
 
     override func layoutSubviews() {

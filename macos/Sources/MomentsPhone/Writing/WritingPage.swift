@@ -15,6 +15,7 @@ import UIKit
 struct WritingPage: View {
     let photoID: String
     let memoryID: String?
+    let zoomSession: PhonePhotoZoomSession?
 
     @Environment(ChapterShelf.self) private var shelf
     @Environment(PhoneStatus.self) private var status
@@ -81,9 +82,14 @@ struct WritingPage: View {
     @FocusState private var isEditorFocused: Bool
     @FocusState private var focusedCommentTarget: CommentsComposerTarget?
 
-    init(photoID: String, memoryID: String?) {
+    init(photoID: String, memoryID: String?, zoomSession: PhonePhotoZoomSession? = nil) {
         self.photoID = photoID
         self.memoryID = memoryID
+        self.zoomSession = zoomSession
+    }
+
+    private var isUsingSystemZoom: Bool {
+        zoomSession != nil && !reduceMotion
     }
 
     private var activePhotoID: String {
@@ -166,11 +172,12 @@ struct WritingPage: View {
         let photo: TimelineItemSnapshot? = shelf.photo(id: currentID)
         let memories: [WritingMemoryItem] = orderedMemories(for: photo)
         let isFavorite: Bool = shelf.foldedPhotoIDs(for: currentID).contains { actions.isFavorite(photoID: $0) }
-        let dragScale: CGFloat = reduceMotion ? 1 : CGFloat(PhotoDismissDrag.scale(for: Double(dragTranslationY)))
-        let dragOpacity: Double = PhotoDismissDrag.backdropOpacity(for: Double(dragTranslationY))
-        let dragFadeOpacity: Double = dragTranslationY > 0
-            ? max(0, 1 - Double(dragTranslationY) / PhotoDismissDrag.dismissDistance)
-            : 1
+        let zoomChromeOpacity: Double = zoomSession?.chromeOpacity ?? 1.0
+        let dragScale: CGFloat = (reduceMotion || isUsingSystemZoom) ? 1 : CGFloat(PhotoDismissDrag.scale(for: Double(dragTranslationY)))
+        let dragOpacity: Double = isUsingSystemZoom ? 0.0 : PhotoDismissDrag.backdropOpacity(for: Double(dragTranslationY))
+        let dragFadeOpacity: Double = isUsingSystemZoom
+            ? zoomChromeOpacity
+            : (dragTranslationY > 0 ? max(0, 1 - Double(dragTranslationY) / PhotoDismissDrag.dismissDistance) : 1)
         let fullscreen: Bool = isImmersiveFullscreen
         let stageBackgroundTone: Color = fullscreen ? Color.black : Paper.canvas
         let activeIDs: [String] = pagingPhotoIDs
@@ -274,8 +281,8 @@ struct WritingPage: View {
                     Spacer(minLength: 0)
                 }
                 .ignoresSafeArea(.keyboard)
-                .opacity(fullscreen ? 0 : 1)
-                .allowsHitTesting(!fullscreen)
+                .opacity((fullscreen ? 0 : 1) * zoomChromeOpacity)
+                .allowsHitTesting(!fullscreen && zoomChromeOpacity > 0.5)
                 .animation(
                     Motion.animation(fullscreen ? Motion.fadeOut : Motion.fadeIn, reduceMotion: reduceMotion),
                     value: fullscreen
@@ -344,6 +351,7 @@ struct WritingPage: View {
             }
             let canonical: String = activePhotoID
             configureIfNeeded(photo: shelf.photo(id: canonical))
+            syncZoomSessionState()
         }
         .onChange(of: photoID) { (_: String, updated: String) in
             let canonical: String = shelf.primaryPhotoID(for: updated)
@@ -354,6 +362,7 @@ struct WritingPage: View {
         .onChange(of: shelf.photo(id: activePhotoID)?.id) {
             let canonical: String = activePhotoID
             configureIfNeeded(photo: shelf.photo(id: canonical))
+            syncZoomSessionState()
         }
         .onChange(of: isEditorFocused) { (_: Bool, focused: Bool) in
             if focused {
@@ -365,6 +374,19 @@ struct WritingPage: View {
                     zoomResetToken += 1
                 }
             }
+            syncZoomSessionState()
+        }
+        .onChange(of: isPhotoZoomed) {
+            syncZoomSessionState()
+        }
+        .onChange(of: isChromeHidden) {
+            syncZoomSessionState()
+        }
+        .onChange(of: presentingVersions != nil) {
+            syncZoomSessionState()
+        }
+        .onChange(of: isShowingExpandedEditor) {
+            syncZoomSessionState()
         }
         .onDisappear {
             videoController.stop()
@@ -442,6 +464,9 @@ struct WritingPage: View {
                 isRightToLeft: layoutDirection == .rightToLeft,
                 thumbnails: thumbnails,
                 activePlaybackOverlay: playbackOverlay,
+                knownAspectRatio: { [shelf] pageID in
+                    shelf.aspectRatio(for: pageID)
+                },
                 onActivePhotoIDChange: { (nextID: String) in
                     switchToPhoto(nextID)
                 },
@@ -451,6 +476,7 @@ struct WritingPage: View {
                 onAspectRatioChange: { (pageID: String, ratio: Double) in
                     if loadedAspectRatioByPhotoID[pageID] != ratio {
                         loadedAspectRatioByPhotoID[pageID] = ratio
+                        syncZoomSessionState()
                     }
                 },
                 onZoomStateChange: { (zoomed: Bool) in
@@ -487,13 +513,19 @@ struct WritingPage: View {
                 },
                 onSingleTap: {
                     handleBackdropSingleTap()
+                },
+                onPinchStateProviderReady: { provider in
+                    zoomSession?.isPinchingProvider = provider
                 }
             )
             .offset(y: typingPhotoOffsetY)
             .animation(Motion.animation(Motion.move, reduceMotion: reduceMotion), value: typingPhotoOffsetY)
             .scaleEffect(dragScale)
-            .offset(y: dragTranslationY)
-            .gesture(verticalDismissGesture(containerSize: viewportSize))
+            .offset(y: isUsingSystemZoom ? 0 : dragTranslationY)
+            .modifier(WritingFallbackDismissGestureModifier(
+                isEnabled: !isUsingSystemZoom,
+                gesture: verticalDismissGesture(containerSize: viewportSize)
+            ))
 
             if videoController.isLoading {
                 WaitingIndicator(
@@ -1316,8 +1348,42 @@ struct WritingPage: View {
         dragTranslationY = 0
         isDraggingVertically = false
         currentPhotoID = nextCanonicalID
+        zoomSession?.activePhotoID = nextCanonicalID
+        zoomSession?.isZoomed = false
+        zoomSession?.isEditorFocused = false
         configuredPhotoID = nil
         configureIfNeeded(photo: shelf.photo(id: nextCanonicalID))
+        syncZoomSessionState()
+    }
+
+    private func syncZoomSessionState() {
+        guard let zoomSession else { return }
+        zoomSession.activePhotoID = activePhotoID
+        zoomSession.isZoomed = isPhotoZoomed
+        zoomSession.isEditorFocused = isEditorFocused
+        let immersiveNow: Bool = isImmersiveFullscreen
+        let immersiveChanged: Bool = zoomSession.isImmersiveFullscreen != immersiveNow
+        zoomSession.isImmersiveFullscreen = immersiveNow
+        if immersiveChanged {
+            zoomSession.onImmersiveChanged?(immersiveNow)
+        }
+        zoomSession.hasPresentedSheet = presentingVersions != nil || isShowingExpandedEditor
+        zoomSession.hasMultiplePages = pagingPhotoIDs.count > 1
+        zoomSession.aspectRatioProvider = { [shelf, thumbnails, loadedAspectRatioByPhotoID] id in
+            if thumbnails.isSyntheticDemo(photoID: id) {
+                return thumbnails.displayAspectRatio(for: id, shelfAspectRatio: shelf.aspectRatio(for: id))
+            }
+            if let loaded = loadedAspectRatioByPhotoID[id], loaded.isFinite, loaded > 0 {
+                return loaded
+            }
+            return thumbnails.displayAspectRatio(for: id, shelfAspectRatio: shelf.aspectRatio(for: id))
+        }
+        let targetID: String = ownWritingTargetID
+        zoomSession.onBeforeDismiss = { [videoController, livePhotoLoader, actions] in
+            videoController.stop()
+            livePhotoLoader.stop()
+            actions.leaveWriting(for: targetID)
+        }
     }
 
     private func startEditing() {
@@ -1535,6 +1601,24 @@ struct WritingPage: View {
         }
         let safeTop: CGFloat = keyWindow?.safeAreaInsets.top ?? 59
         return (size: size, safeTop: safeTop)
+    }
+}
+
+/// Attaches the UIKit pull-down dismiss gesture ONLY on non-zoom
+/// `NavigationStack` routes (`ChapterRead`, `Recent`, deep links). Photos
+/// opened from the Moments grid rely on iOS's system `.zoom` interactive
+/// dismissal instead so there are no competing vertical pan recognizers.
+private struct WritingFallbackDismissGestureModifier: ViewModifier {
+    let isEnabled: Bool
+    let gesture: PhotoDismissPanGesture
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if isEnabled {
+            content.gesture(gesture)
+        } else {
+            content
+        }
     }
 }
 

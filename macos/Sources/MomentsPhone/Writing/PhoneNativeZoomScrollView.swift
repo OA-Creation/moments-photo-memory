@@ -70,7 +70,8 @@ enum PhoneNativeZoomScrollView {
             sharpImage: UIImage?,
             sharpVisible: Bool,
             viewportSize: CGSize,
-            animation: Animation?
+            animation: Animation?,
+            preferredAspectRatio: Double? = nil
         ) {
             guard let scrollView else { return }
             let photoChanged: Bool = currentPhotoID != photoID
@@ -99,7 +100,12 @@ enum PhoneNativeZoomScrollView {
                 }
             }
 
-            let referenceSize: CGSize = (sharpImage ?? ramImage)?.size ?? .zero
+            let referenceSize: CGSize
+            if let ratio = preferredAspectRatio, ratio.isFinite, ratio > 0 {
+                referenceSize = CGSize(width: ratio, height: 1.0)
+            } else {
+                referenceSize = (sharpImage ?? ramImage)?.size ?? .zero
+            }
             let fitted: CGSize = PhoneMediaViewerGesturePolicy.aspectFitSize(imageSize: referenceSize, in: viewportSize)
             let fittedChanged: Bool = !Self.isSame(fitted, lastFittedSize)
             let isZoomed: Bool = PhoneMediaViewerGesturePolicy.isZoomed(scrollView.zoomScale)
@@ -313,6 +319,10 @@ final class PhoneZoomingScrollView: UIScrollView {
         delaysContentTouches = false
         canCancelContentTouches = true
         backgroundColor = .clear
+        topEdgeEffect.isHidden = true
+        bottomEdgeEffect.isHidden = true
+        leftEdgeEffect.isHidden = true
+        rightEdgeEffect.isHidden = true
         zoomContainerView.backgroundColor = .clear
         sharpImageView.alpha = 0
         zoomContainerView.addSubview(ramImageView)
@@ -358,6 +368,20 @@ final class PhoneZoomingScrollView: UIScrollView {
         set {}
     }
 
+    /// True while two fingers are on the pinch recognizer or UIKit is actively
+    /// zooming/bouncing this scroll view, so an outer system `.zoom` transition
+    /// never mistakes a below-fit pinch for an interactive dismiss gesture.
+    var isPinchGestureActive: Bool {
+        if isZooming || isZoomBouncing {
+            return true
+        }
+        guard let pinch = pinchGestureRecognizer else { return false }
+        if pinch.numberOfTouches >= 2 {
+            return true
+        }
+        return pinch.state == .began || pinch.state == .changed
+    }
+
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if gestureRecognizer === panGestureRecognizer {
             // Fitted: one finger belongs to the outer pager, the pull-down
@@ -372,7 +396,7 @@ final class PhoneZoomingScrollView: UIScrollView {
 
     private static func makeImageView() -> UIImageView {
         let view = UIImageView()
-        view.contentMode = .scaleAspectFit
+        view.contentMode = .scaleAspectFill
         view.clipsToBounds = true
         view.isAccessibilityElement = false
         return view
@@ -404,6 +428,7 @@ struct PhonePhotoPagerView: UIViewRepresentable {
     let isRightToLeft: Bool
     let thumbnails: PhoneThumbnails
     let activePlaybackOverlay: AnyView?
+    var knownAspectRatio: ((String) -> Double?)? = nil
     let onActivePhotoIDChange: (String) -> Void
     let onBrightnessChange: (Double?) -> Void
     let onAspectRatioChange: (String, Double) -> Void
@@ -412,15 +437,22 @@ struct PhonePhotoPagerView: UIViewRepresentable {
     let onWillZoomIn: () -> Void
     let onPinchBelowFitRelease: () -> Void
     let onSingleTap: () -> Void
+    var onPinchStateProviderReady: ((@escaping () -> Bool) -> Void)? = nil
 
     func makeUIView(context: Context) -> PhonePhotoPagerContainerView {
         let container = PhonePhotoPagerContainerView(frame: CGRect(origin: .zero, size: viewportSize))
         apply(to: container)
+        onPinchStateProviderReady? { [weak container] in
+            container?.isActiveCellPinching ?? false
+        }
         return container
     }
 
     func updateUIView(_ container: PhonePhotoPagerContainerView, context: Context) {
         apply(to: container)
+        onPinchStateProviderReady? { [weak container] in
+            container?.isActiveCellPinching ?? false
+        }
     }
 
     static func dismantleUIView(_ container: PhonePhotoPagerContainerView, coordinator: ()) {
@@ -442,6 +474,7 @@ struct PhonePhotoPagerView: UIViewRepresentable {
                 isRightToLeft: isRightToLeft,
                 thumbnails: thumbnails,
                 activePlaybackOverlay: activePlaybackOverlay,
+                knownAspectRatio: knownAspectRatio,
                 onActivePhotoIDChange: onActivePhotoIDChange,
                 onBrightnessChange: onBrightnessChange,
                 onAspectRatioChange: onAspectRatioChange,
@@ -468,6 +501,7 @@ struct PhonePhotoPagerConfiguration {
     let isRightToLeft: Bool
     let thumbnails: PhoneThumbnails
     let activePlaybackOverlay: AnyView?
+    var knownAspectRatio: ((String) -> Double?)? = nil
     let onActivePhotoIDChange: (String) -> Void
     let onBrightnessChange: (Double?) -> Void
     let onAspectRatioChange: (String, Double) -> Void
@@ -525,6 +559,10 @@ final class PhonePhotoPagerContainerView: UIView, UICollectionViewDataSource, UI
         clipsToBounds = true
 
         collectionView.backgroundColor = .clear
+        collectionView.topEdgeEffect.isHidden = true
+        collectionView.bottomEdgeEffect.isHidden = true
+        collectionView.leftEdgeEffect.isHidden = true
+        collectionView.rightEdgeEffect.isHidden = true
         collectionView.isPagingEnabled = true
         collectionView.showsHorizontalScrollIndicator = false
         collectionView.showsVerticalScrollIndicator = false
@@ -656,6 +694,19 @@ final class PhonePhotoPagerContainerView: UIView, UICollectionViewDataSource, UI
         return collectionView.cellForItem(at: IndexPath(item: currentIndex, section: 0)) as? PhonePhotoPagerCell
     }
 
+    /// Synchronous check used by the outer system `.zoom` transition so a
+    /// two-finger pinch below 1.0x rubber-bands inside `PhoneZoomingScrollView`
+    /// instead of starting zoom dismissal.
+    var isActiveCellPinching: Bool {
+        if let active = activeCell, active.scrollView.isPinchGestureActive {
+            return true
+        }
+        for case let cell as PhonePhotoPagerCell in collectionView.visibleCells where cell.scrollView.isPinchGestureActive {
+            return true
+        }
+        return false
+    }
+
     // MARK: Geometry & Positioning
 
     private func updateCollectionGeometry(for viewportSize: CGSize) {
@@ -729,6 +780,7 @@ final class PhonePhotoPagerContainerView: UIView, UICollectionViewDataSource, UI
             reduceMotion: config.reduceMotion,
             thumbnails: config.thumbnails,
             overlay: cellOverlay,
+            knownAspectRatio: config.knownAspectRatio?(pageID),
             onBrightnessChange: { [weak self] (brightness: Double?) in
                 guard let self, self.currentPhotoID == pageID else { return }
                 self.configuration?.onBrightnessChange(brightness)
@@ -970,6 +1022,7 @@ final class PhonePhotoPagerCell: UICollectionViewCell {
         reduceMotion: Bool,
         thumbnails: PhoneThumbnails,
         overlay: AnyView?,
+        knownAspectRatio: Double? = nil,
         onBrightnessChange: @escaping (Double?) -> Void,
         onAspectRatioChange: @escaping (Double) -> Void,
         onZoomStateChange: @escaping (Bool) -> Void,
@@ -1019,13 +1072,19 @@ final class PhonePhotoPagerCell: UICollectionViewCell {
         }
 
         let activeSharp: UIImage? = (sharpPhotoID == photoID) ? sharpImage : nil
+        let isDemo: Bool = thumbnails.isSyntheticDemo(photoID: photoID)
+        let resolvedDemoAspect: Double? = isDemo
+            ? thumbnails.displayAspectRatio(for: photoID, shelfAspectRatio: knownAspectRatio)
+            : nil
+        let preferredAspect: Double? = isDemo ? resolvedDemoAspect : (activeSharp == nil ? knownAspectRatio : nil)
         coordinator.configure(
             photoID: photoID,
             ramImage: ramImage,
             sharpImage: activeSharp,
             sharpVisible: sharpVisible,
             viewportSize: viewportSize,
-            animation: photoChanged ? nil : Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion)
+            animation: photoChanged ? nil : Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion),
+            preferredAspectRatio: preferredAspect
         )
         coordinator.setOverlay(overlay)
 
@@ -1055,6 +1114,7 @@ final class PhonePhotoPagerCell: UICollectionViewCell {
                 viewportSize: viewportSize,
                 reduceMotion: reduceMotion,
                 thumbnails: thumbnails,
+                knownAspectRatio: knownAspectRatio,
                 onAspectRatioChange: onAspectRatioChange,
                 onBrightnessChange: onBrightnessChange
             )
@@ -1067,6 +1127,7 @@ final class PhonePhotoPagerCell: UICollectionViewCell {
         viewportSize: CGSize,
         reduceMotion: Bool,
         thumbnails: PhoneThumbnails,
+        knownAspectRatio: Double?,
         onAspectRatioChange: @escaping (Double) -> Void,
         onBrightnessChange: @escaping (Double?) -> Void
     ) async {
@@ -1074,19 +1135,28 @@ final class PhonePhotoPagerCell: UICollectionViewCell {
         let startedAt = ContinuousClock.now
         let ramThumbnail: UIImage? = thumbnails.bestCachedImage(for: photoID)
         let hadRAMThumbnail: Bool = ramThumbnail != nil
+        let isDemo: Bool = thumbnails.isSyntheticDemo(photoID: photoID)
+        let preferredAspect: Double? = isDemo
+            ? thumbnails.displayAspectRatio(for: photoID, shelfAspectRatio: knownAspectRatio)
+            : nil
 
         if let cachedSharp = thumbnails.cachedImage(for: photoID, longEdgePixels: targetLongEdge) {
             sharpPhotoID = photoID
             sharpImage = cachedSharp
             sharpVisible = true
-            Self.reportAspectRatio(of: cachedSharp, to: onAspectRatioChange)
+            if let preferredAspect, preferredAspect.isFinite, preferredAspect > 0 {
+                onAspectRatioChange(preferredAspect)
+            } else {
+                Self.reportAspectRatio(of: cachedSharp, to: onAspectRatioChange)
+            }
             coordinator.configure(
                 photoID: photoID,
                 ramImage: ramThumbnail,
                 sharpImage: cachedSharp,
                 sharpVisible: true,
                 viewportSize: viewportSize,
-                animation: nil
+                animation: nil,
+                preferredAspectRatio: preferredAspect
             )
             await sampleBrightnessIfActive(cachedSharp, photoID: photoID, onBrightnessChange: onBrightnessChange)
             return
@@ -1099,7 +1169,11 @@ final class PhonePhotoPagerCell: UICollectionViewCell {
             return
         }
         guard !Task.isCancelled, self.photoID == photoID else { return }
-        Self.reportAspectRatio(of: loaded, to: onAspectRatioChange)
+        if let preferredAspect, preferredAspect.isFinite, preferredAspect > 0 {
+            onAspectRatioChange(preferredAspect)
+        } else {
+            Self.reportAspectRatio(of: loaded, to: onAspectRatioChange)
+        }
 
         if hadRAMThumbnail && !reduceMotion {
             let parts = startedAt.duration(to: .now).components
@@ -1122,7 +1196,8 @@ final class PhonePhotoPagerCell: UICollectionViewCell {
             viewportSize: viewportSize,
             animation: hadRAMThumbnail && !reduceMotion
                 ? Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion)
-                : nil
+                : nil,
+            preferredAspectRatio: preferredAspect
         )
         await sampleBrightnessIfActive(loaded, photoID: photoID, onBrightnessChange: onBrightnessChange)
     }

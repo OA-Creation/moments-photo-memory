@@ -17,6 +17,7 @@ struct MomentsPage: View {
     @Environment(PhoneRouter.self) private var router: PhoneRouter?
     @Environment(PhonePeople.self) private var people: PhonePeople?
     @Environment(PhoneTabBarMinimizeController.self) private var tabBar: PhoneTabBarMinimizeController?
+    @Environment(\.phonePhotoZoomRegistry) private var photoZoomRegistry
     @Environment(\.calendar) private var calendar
     @Environment(\.locale) private var locale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -375,6 +376,7 @@ struct MomentsPage: View {
                 shelf: shelf,
                 router: router,
                 tabBar: tabBar,
+                zoomSourceRegistry: photoZoomRegistry,
                 isSelecting: isSelecting,
                 selectedPhotoIDs: effectiveSelectedIDs,
                 bottomSelectionInset: isSelecting ? MomentsSelectionBar.reservedHeight : 0,

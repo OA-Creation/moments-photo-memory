@@ -1,9 +1,12 @@
 import SwiftUI
 import UIKit
 
-/// The pull-down that closes `WritingPage`'s full-screen photo, as a UIKit pan
-/// that only begins for a drag the page accepts (`canBegin`: downward, away
-/// from the leading edge, photo fitted).
+/// The pull-down that closes `WritingPage`'s full-screen photo on non-zoom
+/// `NavigationStack` routes (`ChapterRead`, `Recent`, deep links), as a UIKit
+/// pan that only begins for a drag the page accepts (`canBegin`: downward, away
+/// from the leading edge, photo fitted). Photos opened from the Moments grid
+/// use iOS's system `.zoom` interactive dismissal (`PhonePhotoZoomTransition`)
+/// instead.
 ///
 /// A SwiftUI `DragGesture` on a page of the horizontal pager recognised every
 /// drag past its minimum distance, sideways ones included, and the pager's

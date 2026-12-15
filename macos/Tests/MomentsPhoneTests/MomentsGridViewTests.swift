@@ -1039,6 +1039,75 @@ final class MomentsGridViewTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: cancelDir.path), "staging directory must be deleted on cancel")
     }
 
+    func testZoomSourceViewFindsOnScreenTileWithoutScrollingScrollsOffScreenPhotoNAndRestoresHiddenCells() throws {
+        let controller: MomentsGridController = try makeGrid(sectionSizes: [120, 120], tier: .threeColumns)
+        let registry = PhonePhotoZoomSourceRegistry()
+        registry.momentsGrid = controller
+
+        // 1. On-screen tile: returns its tile view with matching continuous corner radius and zero scroll shift.
+        let initialOffsetY: CGFloat = controller.collectionView.contentOffset.y
+        let onScreenView = try XCTUnwrap(controller.zoomSourceView(for: "s0-1", initialPhotoID: "s0-1"))
+        XCTAssertEqual(controller.collectionView.contentOffset.y, initialOffsetY, accuracy: 0.5)
+        XCTAssertEqual(onScreenView.layer.cornerRadius, PhoneRadius.thumbnail, accuracy: 0.1)
+        XCTAssertFalse(onScreenView.isHidden)
+        XCTAssertEqual(onScreenView.alpha, 1.0, accuracy: 0.001)
+
+        // 2. Paged to off-screen photo N far down in section 1: scrolls synchronously to materialize tile N.
+        let targetID = "s1-42"
+        let targetIndexPath = try XCTUnwrap(controller.indexPath(forPhotoID: targetID))
+        XCTAssertNil(controller.collectionView.cellForItem(at: targetIndexPath), "target cell should start off-screen")
+
+        let offScreenView = try XCTUnwrap(controller.zoomSourceView(for: targetID, initialPhotoID: "s0-1"))
+        XCTAssertGreaterThan(controller.collectionView.contentOffset.y, initialOffsetY + 200, "grid must scroll to bring off-screen photo N into view")
+        let materializedCell = try XCTUnwrap(controller.collectionView.cellForItem(at: targetIndexPath) as? MomentsPhotoCell)
+        XCTAssertTrue(offScreenView === materializedCell.tile)
+        XCTAssertFalse(materializedCell.isHidden)
+        XCTAssertFalse(materializedCell.tile.isHidden)
+
+        // 3. iOS 26 interrupted zoom hardening: restoreVisibleZoomSourceCells unhides any hidden cell/tile.
+        materializedCell.isHidden = true
+        materializedCell.alpha = 0
+        materializedCell.tile.isHidden = true
+        materializedCell.tile.alpha = 0
+        controller.restoreVisibleZoomSourceCells()
+        XCTAssertFalse(materializedCell.isHidden)
+        XCTAssertEqual(materializedCell.alpha, 1.0, accuracy: 0.001)
+        XCTAssertFalse(materializedCell.tile.isHidden)
+        XCTAssertEqual(materializedCell.tile.alpha, 1.0, accuracy: 0.001)
+    }
+
+    func testZoomHostingControllerConfiguresNativeZoomTransitionAndSessionState() {
+        let registry = PhonePhotoZoomSourceRegistry()
+        let session = PhonePhotoZoomSession(initialPhotoID: "D0030")
+        let controller = PhonePhotoZoomHostingController(
+            rootView: AnyView(Color.clear),
+            session: session,
+            registry: registry,
+            freezeToken: nil,
+            reduceMotionEnabled: false
+        )
+        XCTAssertEqual(controller.modalPresentationStyle, .fullScreen)
+        XCTAssertTrue(controller.modalPresentationCapturesStatusBarAppearance)
+        XCTAssertFalse(controller.usesReducedMotionCrossDissolve)
+        XCTAssertNotNil(controller.preferredTransition, "zoom hosting controller must configure system .zoom preferredTransition")
+        XCTAssertEqual(session.initialPhotoID, "D0030")
+        XCTAssertEqual(session.activePhotoID, "D0030")
+        XCTAssertEqual(session.backdropOpacity, 0.0, accuracy: 0.001)
+
+        let reducedSession = PhonePhotoZoomSession(initialPhotoID: "D0030")
+        let reducedController = PhonePhotoZoomHostingController(
+            rootView: AnyView(Color.clear),
+            session: reducedSession,
+            registry: registry,
+            freezeToken: nil,
+            reduceMotionEnabled: true
+        )
+        XCTAssertTrue(reducedController.usesReducedMotionCrossDissolve)
+        XCTAssertEqual(reducedController.modalTransitionStyle, .crossDissolve)
+        XCTAssertNotNil(reducedController.preferredTransition)
+        XCTAssertEqual(reducedSession.backdropOpacity, 1.0, accuracy: 0.001)
+    }
+
     // MARK: Helpers
 
     private func makeGrid(

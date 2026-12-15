@@ -98,6 +98,41 @@ final class PhoneThumbnails {
         )
     }
 
+    /// True when `photoID` is a synthetic demo item (`source == .demo`) whose
+    /// generated bitmap fills the requested square bounding box rather than
+    /// encoding the item's declared `width / height` aspect ratio.
+    func isSyntheticDemo(photoID: String) -> Bool {
+        guard let item: MediaItem = liveItem(id: photoID) else { return false }
+        let source = ThumbnailSource(item: item)
+        return !source.hasOriginal && !source.isSyncedPhoto
+    }
+
+    /// Resolves the display aspect ratio (`width / height`) shared by both the
+    /// full-screen zoom container and UIKit's `.zoom` `alignmentRectProvider`.
+    /// Real photos always use their true natural ratio; synthetic demo items
+    /// apply their declared landscape ratio (e.g. 4:3 `D0028`/`D0030`/`D0032`)
+    /// while keeping non-landscape demo items at their rendered 1:1 square
+    /// bitmap aspect.
+    func displayAspectRatio(for photoID: String, shelfAspectRatio: Double?) -> Double? {
+        if isSyntheticDemo(photoID: photoID) {
+            if let shelfAspectRatio, shelfAspectRatio.isFinite, shelfAspectRatio > 1.01 {
+                return shelfAspectRatio
+            }
+            return 1.0
+        }
+        if let shelfAspectRatio, shelfAspectRatio.isFinite, shelfAspectRatio > 0 {
+            return shelfAspectRatio
+        }
+        if let cached = bestCachedImage(for: photoID),
+           cached.size.width > 0, cached.size.height > 0 {
+            let ratio = Double(cached.size.width / cached.size.height)
+            if ratio.isFinite, ratio > 0 {
+                return ratio
+            }
+        }
+        return nil
+    }
+
     /// True when loading `photoID` may fetch over iCloud (either via CloudKit
     /// preview transport or iCloud Photos on an Optimize Storage iPhone).
     func mayLoadFromCloud(for photoID: String) -> Bool {

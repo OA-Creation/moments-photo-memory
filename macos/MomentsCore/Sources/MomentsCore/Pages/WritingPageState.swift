@@ -197,6 +197,198 @@ public enum PhotoDismissDrag {
     }
 }
 
+/// Pure geometry helpers for the iPhone system `.zoom` photo transition
+/// (Apple Photos parity item #1): computes the destination alignment rect that
+/// smoothly expands a 1:1 square grid tile into the photo's natural aspect
+/// ratio, and decides whether the Moments grid must scroll synchronously to
+/// bring the paged-to photo N into the unobstructed viewport before closing.
+public enum PhotoZoomTransitionGeometry {
+    public struct Rect: Equatable, Sendable {
+        public let x: Double
+        public let y: Double
+        public let width: Double
+        public let height: Double
+
+        public init(x: Double, y: Double, width: Double, height: Double) {
+            self.x = x
+            self.y = y
+            self.width = width
+            self.height = height
+        }
+    }
+
+    /// Centered aspect-fit frame of a photo inside the full-screen viewport.
+    /// Returns `nil` when viewport dimensions are non-positive or non-finite.
+    public static func alignmentRect(
+        viewportWidth: Double,
+        viewportHeight: Double,
+        aspectRatio: Double?,
+        fallbackAspectRatio: Double = WritingComposerMetrics.fallbackAspectRatio
+    ) -> Rect? {
+        guard viewportWidth.isFinite, viewportHeight.isFinite,
+              viewportWidth > 0, viewportHeight > 0 else {
+            return nil
+        }
+        let resolvedRatio: Double
+        if let aspectRatio, aspectRatio.isFinite, aspectRatio > 0 {
+            resolvedRatio = aspectRatio
+        } else if fallbackAspectRatio.isFinite, fallbackAspectRatio > 0 {
+            resolvedRatio = fallbackAspectRatio
+        } else {
+            resolvedRatio = 1.0
+        }
+        let viewportAspect: Double = viewportWidth / viewportHeight
+        let fittedWidth: Double
+        let fittedHeight: Double
+        if resolvedRatio >= viewportAspect {
+            fittedWidth = viewportWidth
+            fittedHeight = viewportWidth / resolvedRatio
+        } else {
+            fittedHeight = viewportHeight
+            fittedWidth = viewportHeight * resolvedRatio
+        }
+        return Rect(
+            x: (viewportWidth - fittedWidth) * 0.5,
+            y: (viewportHeight - fittedHeight) * 0.5,
+            width: fittedWidth,
+            height: fittedHeight
+        )
+    }
+
+    /// Whether the Moments grid should scroll synchronously before closing back
+    /// to a photo's tile.
+    ///
+    /// - When returning to the exact tile that opened the viewer
+    ///   (`isPagedAwayFromInitial == false`), leaves the scroll position alone
+    ///   whenever at least half the tile is visible (`ViewerZoomPath.minimumVisibleShare`)
+    ///   so opening and immediately closing never shifts the grid.
+    /// - When the user paged to another photo N (`isPagedAwayFromInitial == true`),
+    ///   scrolls whenever tile N is not almost completely inside the unobstructed
+    ///   viewport (`>= 0.95` visible), ensuring the return flight lands on a clear
+    ///   tile rather than underneath the top navigation bar or bottom tab bar.
+    public static func shouldScrollSourceCellIntoView(
+        cellMinY: Double,
+        cellMaxY: Double,
+        visibleMinY: Double,
+        visibleMaxY: Double,
+        isPagedAwayFromInitial: Bool
+    ) -> Bool {
+        guard cellMinY.isFinite, cellMaxY.isFinite,
+              visibleMinY.isFinite, visibleMaxY.isFinite else {
+            return false
+        }
+        let cellHeight: Double = cellMaxY - cellMinY
+        guard cellHeight > 0, visibleMaxY > visibleMinY else { return false }
+        let overlap: Double = max(0, min(cellMaxY, visibleMaxY) - max(cellMinY, visibleMinY))
+        let visibleShare: Double = overlap / cellHeight
+        let requiredShare: Double = isPagedAwayFromInitial ? 0.95 : ViewerZoomPath.minimumVisibleShare
+        return visibleShare < requiredShare
+    }
+
+    /// Clamped vertical `contentOffset.y` that places `cellMidY` at the vertical
+    /// center of the unobstructed viewport (`[insetTop, viewportHeight - insetBottom]`).
+    public static func centeredScrollOffsetY(
+        cellMidY: Double,
+        viewportHeight: Double,
+        insetTop: Double,
+        insetBottom: Double,
+        contentHeight: Double
+    ) -> Double {
+        guard cellMidY.isFinite, viewportHeight.isFinite,
+              insetTop.isFinite, insetBottom.isFinite, contentHeight.isFinite else {
+            return 0
+        }
+        let usableHeight: Double = max(0, viewportHeight - insetTop - insetBottom)
+        let desiredViewportY: Double = insetTop + usableHeight * 0.5
+        let proposed: Double = cellMidY - desiredViewportY
+        let minOffset: Double = -insetTop
+        let maxOffset: Double = max(minOffset, contentHeight + insetBottom - viewportHeight)
+        return min(max(proposed, minOffset), maxOffset)
+    }
+
+    /// Linearly fades the warm paper (or immersive black) canvas from `1.0` to
+    /// `0.0` over `fadeDistance` points of pull-down displacement so the
+    /// stationary Moments grid and blank source cell emerge 1:1 with the finger.
+    public static func interactiveBackdropOpacity(
+        forDragDistance distance: Double,
+        fadeDistance: Double = 180.0
+    ) -> Double {
+        guard distance.isFinite, fadeDistance.isFinite, fadeDistance > 0 else { return 1.0 }
+        let clamped: Double = max(0, distance)
+        return max(0.0, min(1.0, 1.0 - clamped / fadeDistance))
+    }
+}
+
+/// Pure gesture gating rules for `UIViewController.Transition.ZoomOptions.interactiveDismissShouldBegin`
+/// so system zoom dismissal cooperates cleanly with zoomed panning, below-fit
+/// pinch rubber-banding, horizontal paging, leading-edge swipe-back, the typing
+/// composer keyboard, and modal sheets.
+public enum PhotoZoomDismissPolicy {
+    /// Minimum ratio `|vy| / |vx|` for a downward (including diagonal) pull to
+    /// initiate interactive zoom dismissal instead of horizontal paging.
+    public static let downwardAxisRatio: Double = 0.75
+
+    public static func shouldBegin(
+        willBegin: Bool,
+        isZoomed: Bool,
+        isPinching: Bool,
+        isEditorFocused: Bool,
+        hasPresentedSheet: Bool,
+        locationX: Double,
+        viewportWidth: Double,
+        velocityX: Double,
+        velocityY: Double,
+        isRightToLeft: Bool,
+        hasMultiplePages: Bool,
+        leadingEdgeBand: Double = 36
+    ) -> Bool {
+        guard willBegin,
+              !isZoomed,
+              !isPinching,
+              !isEditorFocused,
+              !hasPresentedSheet,
+              locationX.isFinite,
+              viewportWidth.isFinite,
+              velocityX.isFinite,
+              velocityY.isFinite else {
+            return false
+        }
+
+        let absX: Double = abs(velocityX)
+        let absY: Double = abs(velocityY)
+        // Zero translational velocity corresponds to UIKit's pinch-to-dismiss
+        // gesture (`ZoomInteractiveDismissPinch`); below-fit pinches must
+        // rubber-band inside `PhoneZoomingScrollView` and never dismiss.
+        if absX < 1 && absY < 1 {
+            return false
+        }
+
+        let leadingDistance: Double = isRightToLeft
+            ? max(0, viewportWidth - locationX)
+            : max(0, locationX)
+        let towardBack: Double = isRightToLeft ? -velocityX : velocityX
+
+        // Leading-edge swipe toward back always dismisses back to the cell.
+        if leadingDistance < leadingEdgeBand && towardBack > 0 && absX >= absY {
+            return true
+        }
+
+        // Downward or diagonal downward pull dismisses back to the cell.
+        if velocityY > 0 && absY >= absX * downwardAxisRatio {
+            return true
+        }
+
+        // Horizontal swipe away from the leading edge belongs to the pager when
+        // multiple pages exist; on a single photo allow back-direction swipes.
+        if absX > absY {
+            return !hasMultiplePages && towardBack > 0
+        }
+
+        // Upward drag never dismisses the photo.
+        return false
+    }
+}
+
 /// Pure presentation metrics for the unified 120Hz iPhone `WritingPage`
 /// fixed-viewport media stage, resting centered ↔ keyboard-up top-pinned
 /// full-width photo choreography, and 1→9 line upward-growing floating overlay
