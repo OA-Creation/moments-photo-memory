@@ -22,6 +22,28 @@ enum LibraryMemoryFilter: String, CaseIterable, Sendable {
     case all
     case hasMemory
     case noMemory
+    case partnerWrote
+    case bothWrote
+
+    /// Whether filtering distinguishes who wrote the memory (own vs partner).
+    var needsAuthorSplit: Bool {
+        self == .partnerWrote || self == .bothWrote
+    }
+}
+
+/// Formats video duration as `0:14`, `1:23`, or `1:02:03` for grid badges.
+enum LibraryMediaDurationFormat {
+    static func text(for duration: Double?) -> String? {
+        guard let duration, duration.isFinite, duration > 0 else { return nil }
+        let totalSeconds: Int = max(1, Int(duration.rounded()))
+        let hours: Int = totalSeconds / 3_600
+        let minutes: Int = (totalSeconds % 3_600) / 60
+        let seconds: Int = totalSeconds % 60
+        if hours > 0 {
+            return String(format: "%d:%02d:%02d", hours, minutes, seconds)
+        }
+        return String(format: "%d:%02d", minutes, seconds)
+    }
 }
 
 enum LibraryGrouping: String, CaseIterable, Sendable {
@@ -367,6 +389,10 @@ enum LibraryFilterEngine {
             guard item.hasWrittenMemory else { return false }
         case .noMemory:
             guard !item.hasWrittenMemory else { return false }
+        case .partnerWrote:
+            guard item.hasPartnerWrittenMemory && !item.hasOwnWrittenMemory else { return false }
+        case .bothWrote:
+            guard item.hasOwnWrittenMemory && item.hasPartnerWrittenMemory else { return false }
         }
         return true
     }
@@ -1084,6 +1110,30 @@ final class LibraryFilterState {
     deinit {
         if let observer {
             NotificationCenter.default.removeObserver(observer)
+        }
+    }
+
+    /// Clears all chip filters (and optionally the search text).
+    func clearFilters(includingSearch: Bool = false) {
+        if includingSearch { query = "" }
+        typeRaw = LibraryMediaTypeFilter.all.rawValue
+        fromDateInterval = 0
+        toDateInterval = 0
+        placeFilterID = ""
+        tripFilterKey = ""
+        memoryFilterRaw = LibraryMemoryFilter.all.rawValue
+        personFilterID = ""
+        dateModeRaw = DateFilterMode.days.rawValue
+    }
+
+    /// Cold-start reset: clears persisted filters and search from earlier
+    /// sessions so relaunching always shows the full library.
+    static func resetOnLaunch(defaults: UserDefaults = .standard, state: LibraryFilterState? = nil) {
+        LibraryFilterKeys.clearAll(defaults)
+        if let state {
+            state.syncFromDefaults()
+        } else if defaults === UserDefaults.standard {
+            shared.syncFromDefaults()
         }
     }
 

@@ -54,4 +54,12 @@ extension MediaItem {
     var hasWrittenMemory: Bool {
         memories.contains { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     }
+
+    var hasOwnWrittenMemory: Bool {
+        memories.contains { $0.isOwn && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+
+    var hasPartnerWrittenMemory: Bool {
+        memories.contains { !$0.isOwn && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
 }

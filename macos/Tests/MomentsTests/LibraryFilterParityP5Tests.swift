@@ -195,4 +195,162 @@ final class LibraryFilterParityP5Tests: XCTestCase {
             expectedIDs: ["p-both-video"]
         )
     }
+
+    // MARK: - Dual-author memory filters, cold-start reset, duration format & MainWindow strings
+
+    func testDualAuthorMemoryFiltersParityBetweenMainAndRegroupEngine() throws {
+        let context = try makeContext()
+        let baseDate = Date(timeIntervalSince1970: 1_730_000_000)
+
+        let pNone = MediaItem(id: "m-none", captureDate: baseDate, kind: .photo)
+        let pOwnOnly = MediaItem(id: "m-own", captureDate: baseDate.addingTimeInterval(60), kind: .photo)
+        let pPartnerOnly = MediaItem(id: "m-partner", captureDate: baseDate.addingTimeInterval(120), kind: .photo)
+        let pBoth = MediaItem(id: "m-both", captureDate: baseDate.addingTimeInterval(180), kind: .photo)
+        let pBlankPartner = MediaItem(id: "m-blank", captureDate: baseDate.addingTimeInterval(240), kind: .photo)
+
+        let items = [pNone, pOwnOnly, pPartnerOnly, pBoth, pBlankPartner]
+        for item in items { context.insert(item) }
+
+        let mOwn = Memory(text: "Sunny walk", author: .me, mediaItem: pOwnOnly)
+        let mPartner = Memory(text: "Loved the breeze", author: .partner, mediaItem: pPartnerOnly)
+        let mBothOwn = Memory(text: "Best ramen", author: .me, mediaItem: pBoth)
+        let mBothPartner = Memory(text: "Still dreaming of it", author: .partner, mediaItem: pBoth)
+        let mBlank = Memory(text: "   \n ", author: .partner, mediaItem: pBlankPartner)
+        let allMemories = [mOwn, mPartner, mBothOwn, mBothPartner, mBlank]
+        for memory in allMemories { context.insert(memory) }
+        try context.save()
+
+        let formatter = LibraryRegroupEngine.makeMonthFormatter()
+        let modelFacts = items.map { LibraryPhotoFacts(item: $0, monthFormatter: formatter) }
+        // Simulate PhotoRecord-backed facts (only `hasWrittenMemory` is populated on the struct).
+        let recordLikeFacts = items.map { item in
+            LibraryPhotoFacts(
+                id: item.id,
+                captureDate: item.effectiveCaptureDate,
+                hasWrittenMemory: item.hasWrittenMemory,
+                monthKey: "2024-10"
+            )
+        }
+        let authorIDs = LibraryRegroupEngine.authorMemoryMediaIDs(from: allMemories)
+
+        func assertMemoryFilter(_ filter: LibraryMemoryFilter, expectedIDs: Set<String>, file: StaticString = #filePath, line: UInt = #line) {
+            let criteria = LibraryFilterCriteria(memoryFilter: filter)
+            let mainIDs = Set(LibraryFilterEngine.filteredItems(items, by: criteria).map(\.id))
+            XCTAssertEqual(mainIDs, expectedIDs, "LibraryFilterEngine mismatch for \(filter)", file: file, line: line)
+
+            let modelInput = LibraryRegroupEngine.Input(
+                items: modelFacts, screenshots: [], scopeIDs: nil, criteria: criteria,
+                editingItemID: nil, personIDsByMediaID: [:], searchMatches: nil,
+                places: [:], tripNames: [:], stackIndex: .empty, calendar: .current,
+                ownMemoryMediaIDs: filter.needsAuthorSplit ? authorIDs.own : nil,
+                partnerMemoryMediaIDs: filter.needsAuthorSplit ? authorIDs.partner : nil
+            )
+            XCTAssertEqual(LibraryRegroupEngine.publishedIDs(modelInput), expectedIDs, "Model-facts regroup mismatch for \(filter)", file: file, line: line)
+
+            let recordInput = LibraryRegroupEngine.Input(
+                items: recordLikeFacts, screenshots: [], scopeIDs: nil, criteria: criteria,
+                editingItemID: nil, personIDsByMediaID: [:], searchMatches: nil,
+                places: [:], tripNames: [:], stackIndex: .empty, calendar: .current,
+                ownMemoryMediaIDs: filter.needsAuthorSplit ? authorIDs.own : nil,
+                partnerMemoryMediaIDs: filter.needsAuthorSplit ? authorIDs.partner : nil
+            )
+            XCTAssertEqual(LibraryRegroupEngine.publishedIDs(recordInput), expectedIDs, "Record-facts regroup mismatch for \(filter)", file: file, line: line)
+        }
+
+        assertMemoryFilter(.all, expectedIDs: ["m-none", "m-own", "m-partner", "m-both", "m-blank"])
+        assertMemoryFilter(.hasMemory, expectedIDs: ["m-own", "m-partner", "m-both"])
+        assertMemoryFilter(.noMemory, expectedIDs: ["m-none", "m-blank"])
+        assertMemoryFilter(.partnerWrote, expectedIDs: ["m-partner"])
+        assertMemoryFilter(.bothWrote, expectedIDs: ["m-both"])
+
+        // Editing an item in `partnerWrote` keeps it visible while typing own memory.
+        let kept = LibraryFilterEngine.filteredItems(
+            items,
+            by: LibraryFilterCriteria(memoryFilter: .partnerWrote),
+            preservingEditingItemID: "m-both"
+        )
+        XCTAssertEqual(Set(kept.map(\.id)), ["m-partner", "m-both"])
+
+        // Active filter count and regrouping flags recognize both new cases.
+        for filter in [LibraryMemoryFilter.partnerWrote, .bothWrote] {
+            XCTAssertTrue(filter.needsAuthorSplit)
+            XCTAssertTrue(LibraryView.regroupsOnMemories(memoryFilterRaw: filter.rawValue))
+            XCTAssertEqual(
+                LibraryFilterKeys.activeFilterCount(
+                    typeRaw: LibraryMediaTypeFilter.all.rawValue,
+                    fromDateInterval: 0, toDateInterval: 0,
+                    placeFilterID: "", tripFilterKey: "",
+                    memoryFilterRaw: filter.rawValue, personFilterID: ""
+                ),
+                1
+            )
+        }
+    }
+
+    func testColdStartResetClearsPersistedFiltersAndSyncsState() throws {
+        let suiteName = "moments.test.filterReset.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let state = LibraryFilterState(defaults: defaults)
+        state.query = "Lisbon"
+        state.typeRaw = LibraryFilterKeys.encodeType(mediaType: .video, favoritesOnly: true)
+        state.memoryFilterRaw = LibraryMemoryFilter.partnerWrote.rawValue
+        state.personFilterID = LibraryFilterKeys.encodePersonIDs(["anna", "ben"])
+        state.placeFilterID = "place:lisbon"
+
+        // clearFilters(includingSearch: false) clears chips while keeping search text.
+        state.clearFilters(includingSearch: false)
+        XCTAssertEqual(state.query, "Lisbon")
+        XCTAssertEqual(state.typeRaw, LibraryMediaTypeFilter.all.rawValue)
+        XCTAssertEqual(state.memoryFilterRaw, LibraryMemoryFilter.all.rawValue)
+        XCTAssertEqual(state.personFilterID, "")
+        XCTAssertEqual(state.placeFilterID, "")
+
+        // Re-populate persisted filters to simulate leftover state from an earlier session.
+        state.memoryFilterRaw = LibraryMemoryFilter.bothWrote.rawValue
+        state.tripFilterKey = "trip-1"
+        XCTAssertEqual(defaults.string(forKey: LibraryFilterKeys.memory), LibraryMemoryFilter.bothWrote.rawValue)
+
+        LibraryFilterState.resetOnLaunch(defaults: defaults, state: state)
+        XCTAssertEqual(state.query, "")
+        XCTAssertEqual(state.memoryFilterRaw, LibraryMemoryFilter.all.rawValue)
+        XCTAssertEqual(state.tripFilterKey, "")
+        XCTAssertNil(defaults.object(forKey: LibraryFilterKeys.memory))
+        XCTAssertNil(defaults.object(forKey: LibraryFilterKeys.trip))
+        XCTAssertNil(defaults.object(forKey: LibraryFilterKeys.query))
+    }
+
+    func testLibraryMediaDurationFormatHandlesSecondsMinutesAndHours() {
+        XCTAssertNil(LibraryMediaDurationFormat.text(for: nil))
+        XCTAssertNil(LibraryMediaDurationFormat.text(for: 0))
+        XCTAssertNil(LibraryMediaDurationFormat.text(for: -5))
+        XCTAssertNil(LibraryMediaDurationFormat.text(for: .nan))
+        XCTAssertEqual(LibraryMediaDurationFormat.text(for: 0.4), "0:01")
+        XCTAssertEqual(LibraryMediaDurationFormat.text(for: 14), "0:14")
+        XCTAssertEqual(LibraryMediaDurationFormat.text(for: 83.2), "1:23")
+        XCTAssertEqual(LibraryMediaDurationFormat.text(for: 3_723), "1:02:03")
+    }
+
+    func testMainWindowStringTableResolvesWave1EP2KeysInThreeLanguages() throws {
+        let appBundle = Bundle.main
+        let expected: [(key: String, zh: String, de: String)] = [
+            ("Partner wrote a few words", "对方写了几句", "Partner hat etwas geschrieben"),
+            ("Both wrote", "两个人都写了", "Beide haben geschrieben"),
+            ("Remove filter: %@", "移除筛选：%@", "Filter entfernen: %@"),
+            ("Video", "视频", "Video"),
+        ]
+        for (lang, pick): (String, ((key: String, zh: String, de: String)) -> String) in [
+            ("en", { $0.key }),
+            ("zh-Hans", { $0.zh }),
+            ("de", { $0.de }),
+        ] {
+            let lprojPath = try XCTUnwrap(appBundle.path(forResource: lang, ofType: "lproj"), "Missing \(lang).lproj")
+            let langBundle = try XCTUnwrap(Bundle(path: lprojPath))
+            for item in expected {
+                let resolved = L10nTable.mainWindow.localized(item.key, bundle: langBundle)
+                XCTAssertEqual(resolved, pick(item), "Unexpected \(lang) value for \(item.key)")
+            }
+        }
+    }
 }

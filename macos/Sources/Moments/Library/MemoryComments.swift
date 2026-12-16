@@ -81,7 +81,7 @@ struct MemoryByline: View {
                 if showsName {
                     Text(name)
                         .font(.caption)
-                        .foregroundStyle(LibraryPalette.accent)
+                        .foregroundStyle(memory.isOwn ? Paper.accent : Paper.partner)
                         .lineLimit(1)
                 }
                 if !memory.revisions.isEmpty {
@@ -262,9 +262,11 @@ private struct MemoryRecordHistoryPopover: View {
     }
 
     private func label(for revision: MemoryRevision) -> Text {
-        let date = Text(revision.editedAt, format: .dateTime.month().day().hour().minute())
-        guard SyncMerger.isConflictReason(revision.reason) else { return date }
-        return date + Text(verbatim: " · ") + Text(String(localized: "Version from another Mac"))
+        let dateText = revision.editedAt.formatted(.dateTime.month().day().hour().minute())
+        guard SyncMerger.isConflictReason(revision.reason) else {
+            return Text(verbatim: dateText)
+        }
+        return Text(String(localized: "\(dateText) · Version from another device"))
     }
 
     private func version(label: Text, text: String, revision: MemoryRevision?) -> some View {
@@ -393,6 +395,7 @@ private struct CommentRow: View {
     let comments: [Comment]
     let reply: () -> Void
     @State private var confirmsDelete = false
+    @State private var isHoveringDelete = false
 
     private var isOwn: Bool { CommentThreads.isOwn(comment) }
 
@@ -400,7 +403,7 @@ private struct CommentRow: View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
                 Text(AuthorNames.label(isOwn: isOwn, myName: myName, partnerName: partnerName))
-                    .foregroundStyle(LibraryPalette.accent)
+                    .foregroundStyle(isOwn ? Paper.accent : Paper.partner)
                 Text(comment.createdAt, format: .dateTime.month().day())
                     .foregroundStyle(Paper.muted)
             }
@@ -414,20 +417,28 @@ private struct CommentRow: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 12) {
                 Button(String(localized: "Reply"), action: reply)
+                    .foregroundStyle(Paper.accent)
                     .accessibilityIdentifier("library.comment.reply.\(comment.id)")
                 if isOwn {
                     Button(String(localized: "Delete")) { confirmsDelete = true }
+                        .foregroundStyle(isHoveringDelete ? Paper.accent : Paper.muted)
+                        .onHover { isHoveringDelete = $0 }
                         .accessibilityIdentifier("library.comment.delete.\(comment.id)")
                 }
             }
             .buttonStyle(.link)
-            .foregroundStyle(Paper.accent)
             .font(.caption)
         }
         .contextMenu {
-            Button(String(localized: "Reply"), action: reply)
+            Button(action: reply) {
+                Label(String(localized: "Reply"), systemImage: "arrowshape.turn.up.left")
+            }
             if isOwn {
-                Button(String(localized: "Delete"), role: .destructive) { confirmsDelete = true }
+                Button(role: .destructive) {
+                    confirmsDelete = true
+                } label: {
+                    Label(String(localized: "Delete"), systemImage: "trash")
+                }
             }
         }
         .accessibilityIdentifier("library.comment.\(comment.id)")
@@ -519,10 +530,28 @@ private struct CommentComposer: View {
                 .onExitCommand(perform: cancel)
                 .onAppear { DispatchQueue.main.async { isFocused = true } }
                 .accessibilityIdentifier("library.comment.field.\(parentID ?? memoryID)")
-            Text(String(localized: "Return to send · Esc to cancel"))
-                .font(.caption2)
-                .foregroundStyle(Paper.muted)
+            HStack(spacing: 8) {
+                Text(String(localized: "Return to send · Esc to cancel"))
+                    .font(.caption2)
+                    .foregroundStyle(Paper.muted)
+                Spacer(minLength: 4)
+                Button(String(localized: "Cancel"), action: cancel)
+                    .buttonStyle(.link)
+                    .foregroundStyle(Paper.muted)
+                    .font(.caption)
+                    .accessibilityIdentifier("library.comment.cancel.\(parentID ?? memoryID)")
+                Button(String(localized: "Send"), action: send)
+                    .buttonStyle(.link)
+                    .foregroundStyle(canSend ? Paper.accent : Paper.muted)
+                    .font(.caption.weight(.medium))
+                    .disabled(!canSend)
+                    .accessibilityIdentifier("library.comment.send.\(parentID ?? memoryID)")
+            }
         }
+    }
+
+    private var canSend: Bool {
+        !(CommentDrafts.shared.texts[key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private func send() {

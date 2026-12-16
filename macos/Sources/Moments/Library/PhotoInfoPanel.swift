@@ -206,6 +206,7 @@ struct PhotoInfoPanel: View {
             .buttonStyle(.plain)
             .onHover { isHoveringDate = $0 }
             .help(String(localized: "Adjust date and time"))
+            .accessibilityHint(String(localized: "Adjust date and time"))
             .accessibilityIdentifier("viewer.date")
             .popover(isPresented: $showingDatePicker, arrowEdge: .bottom) { datePopover }
         }
@@ -345,11 +346,7 @@ struct PhotoInfoPanel: View {
                             }
                         }
                     } label: {
-                        Image(systemName: "ellipsis")
-                            .font(.caption)
-                            .foregroundStyle(LibraryPalette.muted)
-                            .frame(width: 18, height: 14)
-                            .contentShape(Rectangle())
+                        LocationMenuEllipsis()
                     }
                 }
                 .font(.caption)
@@ -865,7 +862,7 @@ private struct MergedPhotoMemories: View {
                 name: AuthorNames.label(isOwn: memory.isOwn, myName: myName, partnerName: partnerName)
             )
             MergedMemoryText(memoryID: memory.id, text: memory.text, isOwn: memory.isOwn)
-                .font(.system(.body, design: .serif))
+                .font(PaperType.memory)
                 .foregroundStyle(LibraryPalette.ink)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
@@ -958,11 +955,27 @@ private struct InlineMenuLabel: View {
             Text(text)
                 .foregroundStyle(isPlaceholder ? LibraryPalette.muted : LibraryPalette.ink)
                 .lineLimit(1)
+                .truncationMode(.tail)
             Image(systemName: "chevron.down")
                 .font(.caption2.weight(.semibold))
                 .foregroundStyle(LibraryPalette.muted)
+                .accessibilityHidden(true)
         }
         .contentShape(Rectangle())
+    }
+}
+
+private struct LocationMenuEllipsis: View {
+    @State private var isHovering = false
+
+    var body: some View {
+        Image(systemName: "ellipsis")
+            .font(.caption)
+            .foregroundStyle(isHovering ? Paper.ink : LibraryPalette.muted)
+            .frame(minWidth: 24, minHeight: 22)
+            .background(isHovering ? Paper.wellHover : Color.clear, in: Capsule())
+            .contentShape(Capsule())
+            .onHover { isHovering = $0 }
     }
 }
 
@@ -971,7 +984,6 @@ private extension View {
         menuStyle(.button)
             .buttonStyle(.plain)
             .menuIndicator(.hidden)
-            .fixedSize()
     }
 }
 

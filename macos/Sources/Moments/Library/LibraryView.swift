@@ -949,6 +949,9 @@ struct LibraryView: View {
             if !criteria.searchText.isEmpty {
                 searchAccessoryBar
             }
+            if selection.libraryScope == nil {
+                LibraryActiveFiltersBar()
+            }
             LibraryJoiningShareBanner()
             ImportStatusView()
                 .padding(.horizontal, PaperMetrics.screenInset)
@@ -957,7 +960,11 @@ struct LibraryView: View {
                 .padding(.horizontal, PaperMetrics.screenInset)
                 .padding(.bottom, 7)
             if !hasGrouped || (preseededIdentity != nil && (preseededIdentity?.storeSerial != store.serial || preseededIdentity?.liveItemsGeneration != store.liveItemsGeneration)) {
-                Spacer()
+                ZStack {
+                    Color.clear
+                    WaitingIndicator()
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if cachedSections.isEmpty {
                 emptyState
             } else {
@@ -1156,6 +1163,13 @@ struct LibraryView: View {
                     .buttonStyle(.bordered)
                     .accessibilityIdentifier("library.importPhotos")
                 }
+            } else if hasChipFilters {
+                Button(String(localized: "Clear filters")) {
+                    LibraryFilterState.shared.clearFilters()
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(LibraryPalette.accent)
+                .accessibilityIdentifier("library.empty.clearFilters")
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1575,6 +1589,9 @@ struct LibraryView: View {
         stackIndex: PhotoStackIndex
     ) -> LibraryRegroupEngine.Input {
         let tripNames: [String: String] = self.tripNames.names
+        let authorIDs = currentCriteria.memoryFilter.needsAuthorSplit
+            ? LibraryRegroupEngine.authorMemoryMediaIDs(from: memoryRecords)
+            : nil
         return LibraryRegroupEngine.Input(
             items: facts.regular,
             screenshots: facts.screenshots,
@@ -1586,7 +1603,9 @@ struct LibraryView: View {
             places: LibraryPhotoFactsCache.shared.places,
             tripNames: tripNames,
             stackIndex: stackIndex,
-            calendar: .current
+            calendar: .current,
+            ownMemoryMediaIDs: authorIDs?.own,
+            partnerMemoryMediaIDs: authorIDs?.partner
         )
     }
 
@@ -3371,16 +3390,36 @@ private struct LibraryPhotoCornerBadges: ViewModifier {
                 }
                 .overlay(alignment: .bottomLeading) {
                     if item.kind != .photo {
-                        Image(systemName: item.kind == .video ? "video.fill" : "livephoto")
-                            .font(.caption)
-                            .foregroundStyle(.white)
-                            .shadow(color: Paper.shadow.opacity(0.4), radius: 2)
+                        mediaKindBadge
                             .padding(isCompact ? 7 : 12)
                             .allowsHitTesting(false)
-                            .accessibilityLabel(item.kind == .video ? String(localized: "Videos") : String(localized: "Live Photos"))
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel(item.kind == .video ? String(localized: "Video", table: "MainWindow") : String(localized: "Live Photo"))
                             .accessibilityIdentifier("library.kind.\(item.kind.rawValue).\(item.id)")
                     }
                 }
+        }
+    }
+
+    @ViewBuilder
+    private var mediaKindBadge: some View {
+        if item.kind == .video, let durationText = LibraryMediaDurationFormat.text(for: item.duration) {
+            HStack(spacing: 3) {
+                Image(systemName: "play.fill")
+                    .font(.caption2)
+                Text(verbatim: durationText)
+                    .font(.caption2.weight(.semibold))
+                    .monospacedDigit()
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .background(Paper.shadow.opacity(0.45), in: Capsule())
+        } else {
+            Image(systemName: item.kind == .video ? "video.fill" : "livephoto")
+                .font(.caption)
+                .foregroundStyle(.white)
+                .shadow(color: Paper.shadow.opacity(0.4), radius: 2)
         }
     }
 }
@@ -3458,32 +3497,66 @@ private struct LibraryPhotoMenuContent: View {
     let open: () -> Void
 
     var body: some View {
-        Button(String(localized: "Open")) { open() }
+        Button {
+            open()
+        } label: {
+            Label(String(localized: "Open"), systemImage: "arrow.up.left.and.arrow.down.right")
+        }
+        Button {
+            open()
+        } label: {
+            Label(String(localized: "Show Info"), systemImage: "info.circle")
+        }
         if stackCount > 1, let stack = stacks.stack(containing: item.id) {
-            Button(String(localized: "Unstack")) {
+            Button {
                 stacks.unstack(stack, context: modelContext, undoManager: undoManager)
+            } label: {
+                Label(String(localized: "Unstack"), systemImage: "square.stack.3d.up.slash")
             }
         }
-        Button(selection.isSelected(item.id) && selection.selectedItemIDs.count > 1
-               ? String(localized: "Adjust Date and Time of \(selection.selectedItemIDs.count) Photos…")
-               : String(localized: "Adjust Date and Time…")) {
+        Button {
             selection.adjustDateAndTime(for: item.id)
+        } label: {
+            Label(
+                selection.isSelected(item.id) && selection.selectedItemIDs.count > 1
+                    ? String(localized: "Adjust Date and Time of \(selection.selectedItemIDs.count) Photos…")
+                    : String(localized: "Adjust Date and Time…"),
+                systemImage: "calendar.badge.clock"
+            )
         }
-        Button(selection.isSelected(item.id) && selection.selectedItemIDs.count > 1
-               ? String(localized: "Set Location of \(selection.selectedItemIDs.count) Photos…")
-               : String(localized: "Set Location…")) {
+        Button {
             selection.setLocation(for: item.id)
+        } label: {
+            Label(
+                selection.isSelected(item.id) && selection.selectedItemIDs.count > 1
+                    ? String(localized: "Set Location of \(selection.selectedItemIDs.count) Photos…")
+                    : String(localized: "Set Location…"),
+                systemImage: "mappin.and.ellipse"
+            )
         }
         if let tripID = item.tripID {
-            Button(String(localized: "Open Chapter")) { selection.showTrip(tripID) }
+            Button {
+                selection.showTrip(tripID)
+            } label: {
+                Label(String(localized: "Open Chapter"), systemImage: "book.pages")
+            }
+        }
+        if item.kind != .video, item.deletedAt == nil {
+            Button {
+                selection.postcardItemID = item.id
+            } label: {
+                Label(String(localized: "Make Postcard"), systemImage: "photo.artframe")
+            }
         }
         Divider()
-        Button(String(localized: "Delete from Moments"), role: .destructive) {
+        Button(role: .destructive) {
             // The whole selection when this photo is in it, else just this one.
             let shown = selection.isSelected(item.id)
                 ? state.orderedItemIDs.filter(selection.selectedItemIDs.contains)
                 : [item.id]
             PhotoDeletion.request(deletionScope(shown.isEmpty ? [item.id] : shown), confirm: true, selection: selection, context: modelContext, undoManager: undoManager)
+        } label: {
+            Label(String(localized: "Delete from Moments"), systemImage: "trash")
         }
         .disabled(!RecentlyDeleted.canDelete(item))
     }

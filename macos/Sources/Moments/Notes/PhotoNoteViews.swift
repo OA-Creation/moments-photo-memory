@@ -376,7 +376,7 @@ struct CollectionMemoryLines: View {
                             .fixedSize(horizontal: false, vertical: true)
                         Text(verbatim: "— \(label(for: memory))")
                             .font(.caption)
-                            .foregroundStyle(LibraryPalette.accent)
+                            .foregroundStyle(AuthorNames.isLocal(memory.authorAccountID) ? Paper.accent : Paper.partner)
                         // Put here by AI from a photo's memory.
                         if let noteID = memory.sourceNoteID, AuthorNames.isLocal(memory.authorAccountID) {
                             AIAddedMark {

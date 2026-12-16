@@ -70,9 +70,9 @@ struct LibraryFilterChips: View {
             }
 
             if hasActiveFilters {
-                HStack(spacing: 7) {
+                FlowLayout(spacing: 7) {
                     if selectedType != .all {
-                        filterChip(typeLabel(selectedType)) {
+                        filterChip(Self.typeLabel(selectedType)) {
                             typeRaw = LibraryFilterKeys.encodeType(mediaType: .all, favoritesOnly: favoritesOnly)
                         }
                         .accessibilityIdentifier("filter.type-chip")
@@ -97,7 +97,8 @@ struct LibraryFilterChips: View {
                         .accessibilityIdentifier("filter.date-chip")
                     }
                     if selectedMemoryFilter != .all {
-                        filterChip(memoryFilterLabel(selectedMemoryFilter)) { memoryFilterRaw = LibraryMemoryFilter.all.rawValue }
+                        filterChip(Self.memoryFilterLabel(selectedMemoryFilter)) { memoryFilterRaw = LibraryMemoryFilter.all.rawValue }
+                            .accessibilityIdentifier("filter.memory-chip")
                     }
                     ForEach(selectedPeople, id: \.id) { (person: Person) in
                         filterChip("\(String(localized: "Person:")) \(person.name ?? String(localized: "Unnamed person"))") {
@@ -180,11 +181,16 @@ struct LibraryFilterChips: View {
     }
 
     private var dateFilterLabel: String? {
+        Self.rawDateLabel(from: fromDateInterval, to: toDateInterval, modeRaw: dateModeRaw)
+            .map { "\(String(localized: "Date:")) \($0)" }
+    }
+
+    static func rawDateLabel(from: Double, to: Double, modeRaw: String) -> String? {
         DateFilterMode.label(
-            from: fromDateInterval == 0 ? nil : Date(timeIntervalSince1970: fromDateInterval),
-            to: toDateInterval == 0 ? nil : Date(timeIntervalSince1970: toDateInterval),
-            modeRaw: dateModeRaw
-        ).map { "\(String(localized: "Date:")) \($0)" }
+            from: from == 0 ? nil : Date(timeIntervalSince1970: from),
+            to: to == 0 ? nil : Date(timeIntervalSince1970: to),
+            modeRaw: modeRaw
+        )
     }
 
     /// Days with photos, for the dots in the date picker.
@@ -202,23 +208,19 @@ struct LibraryFilterChips: View {
             || !selectedPersonIDs.isEmpty
     }
 
-    private func memoryFilterLabel(_ filter: LibraryMemoryFilter) -> String {
+    static func memoryFilterLabel(_ filter: LibraryMemoryFilter) -> String {
         switch filter {
         case .all: return String(localized: "All memories")
         case .hasMemory: return String(localized: "Written")
         case .noMemory: return String(localized: "Not written yet")
+        case .partnerWrote: return String(localized: "Partner wrote a few words", table: "MainWindow")
+        case .bothWrote: return String(localized: "Both wrote", table: "MainWindow")
         }
     }
 
     /// Clears the chips; the search stays, as it has its own field.
     private func clearFilters() {
-        typeRaw = LibraryMediaTypeFilter.all.rawValue
-        fromDateInterval = 0
-        toDateInterval = 0
-        placeFilterID = ""
-        tripFilterKey = ""
-        memoryFilterRaw = LibraryMemoryFilter.all.rawValue
-        personFilterID = ""
+        filters.clearFilters()
     }
 
     /// The kinds the Library can show in the Type menu; screenshots stay out
@@ -237,7 +239,7 @@ struct LibraryFilterChips: View {
         decodedType.favoritesOnly
     }
 
-    private func typeLabel(_ type: LibraryMediaTypeFilter) -> String {
+    static func typeLabel(_ type: LibraryMediaTypeFilter) -> String {
         switch type {
         case .photo: return String(localized: "Photos")
         case .video: return String(localized: "Videos")
@@ -255,7 +257,7 @@ struct LibraryFilterChips: View {
         ) {
             Self.typeChoices.map { type in
                 TrailingMenuItem.action(
-                    title: typeLabel(type),
+                    title: Self.typeLabel(type),
                     isSelected: type == selectedType
                 ) {
                     typeRaw = LibraryFilterKeys.encodeType(mediaType: type, favoritesOnly: favoritesOnly)
@@ -263,7 +265,7 @@ struct LibraryFilterChips: View {
             }
         } label: {
             filterMenuTitle(
-                selected ? typeLabel(selectedType) : String(localized: "Type"),
+                selected ? Self.typeLabel(selectedType) : String(localized: "Type"),
                 systemImage: "photo.on.rectangle",
                 selected: selected
             )
@@ -414,6 +416,19 @@ struct LibraryFilterChips: View {
             ) {
                 memoryFilterRaw = LibraryMemoryFilter.noMemory.rawValue
             }
+            TrailingMenuItem.divider
+            TrailingMenuItem.action(
+                title: String(localized: "Partner wrote a few words", table: "MainWindow"),
+                isSelected: selectedMemoryFilter == .partnerWrote
+            ) {
+                memoryFilterRaw = LibraryMemoryFilter.partnerWrote.rawValue
+            }
+            TrailingMenuItem.action(
+                title: String(localized: "Both wrote", table: "MainWindow"),
+                isSelected: selectedMemoryFilter == .bothWrote
+            ) {
+                memoryFilterRaw = LibraryMemoryFilter.bothWrote.rawValue
+            }
         } label: {
             filterMenuTitle(String(localized: "Memory"), systemImage: "quote.bubble", selected: selected)
                 .paperChip(selected: selected)
@@ -467,6 +482,7 @@ struct LibraryFilterChips: View {
             if showsChevron {
                 Image(systemName: "chevron.down")
                     .font(.caption2.weight(.semibold))
+                    .accessibilityHidden(true)
             }
         }
         .foregroundStyle(selected ? LibraryPalette.accent : LibraryPalette.ink)
@@ -478,6 +494,7 @@ struct LibraryFilterChips: View {
                 Text(text)
                 Image(systemName: "xmark")
                     .font(.caption2.weight(.bold))
+                    .accessibilityHidden(true)
             }
             .foregroundStyle(.white)
             .padding(.horizontal, 10)
@@ -485,8 +502,159 @@ struct LibraryFilterChips: View {
             .background(LibraryPalette.accent, in: Capsule())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(String(localized: "Remove filter: \(text)", table: "MainWindow"))
     }
 
+}
+
+/// Quiet bar at the top of the Moments grid while one or more filters are on,
+/// showing each active condition as a removable pill (`×`) plus a one-click
+/// Clear action. Renders nothing while no filter is active so the home grid
+/// stays completely uncluttered.
+struct LibraryActiveFiltersBar: View {
+    private let filters = LibraryFilterState.shared
+
+    private var hasActiveFilters: Bool {
+        LibraryFilterKeys.activeFilterCount(
+            typeRaw: filters.typeRaw,
+            fromDateInterval: filters.fromDateInterval,
+            toDateInterval: filters.toDateInterval,
+            placeFilterID: filters.placeFilterID,
+            tripFilterKey: filters.tripFilterKey,
+            memoryFilterRaw: filters.memoryFilterRaw,
+            personFilterID: filters.personFilterID
+        ) > 0
+    }
+
+    var body: some View {
+        if hasActiveFilters {
+            LibraryActiveFiltersBarContent()
+        }
+    }
+}
+
+private struct LibraryActiveFiltersBarContent: View {
+    @Environment(LibraryStore.self) private var store
+    @Query(sort: \Person.name) private var people: [Person]
+    @Query(sort: \Trip.id) private var allTrips: [Trip]
+    @Bindable private var filters = LibraryFilterState.shared
+    @State private var options = LibraryFilterOptionSet()
+
+    private var optionsKey: Int { LibraryFilterOptionsCache.key(revision: store.revision, trips: allTrips) }
+    private var sourceKey: Int { LibraryFilterOptionsCache.sourceKey(photoFaceRevision: store.photoFaceRevision, trips: allTrips) }
+
+    var body: some View {
+        let decoded = LibraryFilterKeys.decodeType(filters.typeRaw)
+        let personIDs = LibraryFilterKeys.decodePersonIDs(filters.personFilterID)
+        let selectedPeople = personIDs.isEmpty ? [] : people.filter { personIDs.contains($0.id) }
+        let selectedMemory = LibraryMemoryFilter(rawValue: filters.memoryFilterRaw) ?? .all
+        let placeName = filters.placeFilterID.isEmpty ? nil : options.places.first(where: { $0.id == filters.placeFilterID })?.name
+        let tripName = filters.tripFilterKey.isEmpty ? nil : (options.tripNames[filters.tripFilterKey] ?? filters.tripFilterKey)
+        let dateLabel = LibraryFilterChips.rawDateLabel(from: filters.fromDateInterval, to: filters.toDateInterval, modeRaw: filters.dateModeRaw)
+
+        HStack(alignment: .center, spacing: 12) {
+            FlowLayout(spacing: 8) {
+                ForEach(selectedPeople, id: \.id) { person in
+                    ActiveFilterPill(label: person.name ?? String(localized: "Unnamed person"), systemImage: "person.fill", tint: Paper.partner) {
+                        var remaining = personIDs
+                        remaining.remove(person.id)
+                        filters.personFilterID = LibraryFilterKeys.encodePersonIDs(remaining)
+                    }
+                    .accessibilityIdentifier("library.activeFilters.person.\(person.id)")
+                }
+                if decoded.favoritesOnly {
+                    ActiveFilterPill(label: String(localized: "Favorites"), systemImage: "heart.fill", tint: Paper.accent) {
+                        filters.typeRaw = LibraryFilterKeys.encodeType(mediaType: decoded.mediaType, favoritesOnly: false)
+                    }
+                    .accessibilityIdentifier("library.activeFilters.favorites")
+                }
+                if decoded.mediaType != .all {
+                    ActiveFilterPill(label: LibraryFilterChips.typeLabel(decoded.mediaType), systemImage: "photo.on.rectangle", tint: Paper.accent) {
+                        filters.typeRaw = LibraryFilterKeys.encodeType(mediaType: .all, favoritesOnly: decoded.favoritesOnly)
+                    }
+                    .accessibilityIdentifier("library.activeFilters.type")
+                }
+                if let placeName {
+                    ActiveFilterPill(label: placeName, systemImage: "mappin.and.ellipse", tint: Paper.accent) {
+                        filters.placeFilterID = ""
+                    }
+                    .accessibilityIdentifier("library.activeFilters.place")
+                }
+                if let tripName {
+                    ActiveFilterPill(label: tripName, systemImage: "airplane.departure", tint: Paper.accent) {
+                        filters.tripFilterKey = ""
+                    }
+                    .accessibilityIdentifier("library.activeFilters.trip")
+                }
+                if let dateLabel {
+                    ActiveFilterPill(label: dateLabel, systemImage: "calendar", tint: Paper.accent) {
+                        filters.fromDateInterval = 0
+                        filters.toDateInterval = 0
+                    }
+                    .accessibilityIdentifier("library.activeFilters.date")
+                }
+                if selectedMemory != .all {
+                    ActiveFilterPill(
+                        label: LibraryFilterChips.memoryFilterLabel(selectedMemory),
+                        systemImage: "quote.bubble",
+                        tint: selectedMemory == .partnerWrote ? Paper.partner : Paper.accent
+                    ) {
+                        filters.memoryFilterRaw = LibraryMemoryFilter.all.rawValue
+                    }
+                    .accessibilityIdentifier("library.activeFilters.memory")
+                }
+            }
+            Spacer(minLength: 8)
+            Button(String(localized: "Clear filters")) { filters.clearFilters() }
+                .buttonStyle(.link)
+                .foregroundStyle(Paper.muted)
+                .font(.callout)
+                .accessibilityIdentifier("library.activeFilters.clear")
+        }
+        .padding(.horizontal, PaperMetrics.screenInset)
+        .padding(.vertical, 8)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(Paper.line).frame(height: 1)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("library.activeFilters")
+        .onChange(of: optionsKey, initial: true) {
+            options = LibraryFilterOptionsCache.options(store: store, trips: allTrips, key: optionsKey, sourceKey: sourceKey)
+        }
+    }
+}
+
+private struct ActiveFilterPill: View {
+    let label: String
+    let systemImage: String
+    let tint: Color
+    let remove: () -> Void
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: remove) {
+            HStack(spacing: 5) {
+                Image(systemName: systemImage)
+                    .font(.caption)
+                    .accessibilityHidden(true)
+                Text(label)
+                    .font(.callout)
+                    .lineLimit(1)
+                Image(systemName: "xmark")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(tint.opacity(0.75))
+                    .accessibilityHidden(true)
+            }
+            .foregroundStyle(tint)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(tint.opacity(isHovering ? 0.16 : 0.10), in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovering = $0 }
+        .accessibilityLabel(String(localized: "Remove filter: \(label)", table: "MainWindow"))
+    }
 }
 
 /// Where the Library filters are kept. Every screen that filters by them
@@ -746,6 +914,9 @@ struct LibraryFilterPublisher: View {
                         ) else { return }
                         // An edit made during the read: the next key change
                         // (its save) runs this again.
+                        let authorIDs = currentCriteria.memoryFilter.needsAuthorSplit
+                            ? LibraryRegroupEngine.authorMemoryMediaIDs(from: memoryRecords)
+                            : nil
                         let input = LibraryRegroupEngine.Input(
                             items: facts.regular,
                             screenshots: [],
@@ -757,7 +928,9 @@ struct LibraryFilterPublisher: View {
                             places: LibraryPhotoFactsCache.shared.places,
                             tripNames: [:],
                             stackIndex: .empty,
-                            calendar: .current
+                            calendar: .current,
+                            ownMemoryMediaIDs: authorIDs?.own,
+                            partnerMemoryMediaIDs: authorIDs?.partner
                         )
                         let passed: Set<String>? = await Task.detached(priority: .userInitiated) { () -> Set<String>? in
                             LibraryRegroupEngine.publishedIDs(input)
@@ -806,7 +979,7 @@ struct LibraryFilterToolbarButton: View {
         } label: {
             Label(
                 activeCount == 0 ? String(localized: "Filter") : String(format: String(localized: "Filter (%lld)"), activeCount),
-                systemImage: activeCount == 0 ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill"
+                systemImage: "line.3.horizontal.decrease"
             )
             .labelStyle(.titleAndIcon)
             .foregroundStyle(activeCount == 0 ? Paper.ink : Paper.accent)

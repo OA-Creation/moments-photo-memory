@@ -145,6 +145,41 @@ enum LibraryRegroupEngine {
         let tripNames: [String: String]
         let stackIndex: PhotoStackIndex
         let calendar: Calendar
+        /// Photo IDs with a non-empty own / partner memory, supplied when
+        /// `criteria.memoryFilter.needsAuthorSplit` is true so `PhotoRecord`-backed
+        /// facts still evaluate dual-author filters accurately off the main thread.
+        let ownMemoryMediaIDs: Set<String>?
+        let partnerMemoryMediaIDs: Set<String>?
+
+        init(
+            items: [LibraryPhotoFacts],
+            screenshots: [LibraryPhotoFacts],
+            scopeIDs: Set<String>?,
+            criteria: LibraryFilterCriteria,
+            editingItemID: String?,
+            personIDsByMediaID: [String: Set<String>],
+            searchMatches: Set<String>?,
+            places: [String: LibraryPlaceFacts],
+            tripNames: [String: String],
+            stackIndex: PhotoStackIndex,
+            calendar: Calendar,
+            ownMemoryMediaIDs: Set<String>? = nil,
+            partnerMemoryMediaIDs: Set<String>? = nil
+        ) {
+            self.items = items
+            self.screenshots = screenshots
+            self.scopeIDs = scopeIDs
+            self.criteria = criteria
+            self.editingItemID = editingItemID
+            self.personIDsByMediaID = personIDsByMediaID
+            self.searchMatches = searchMatches
+            self.places = places
+            self.tripNames = tripNames
+            self.stackIndex = stackIndex
+            self.calendar = calendar
+            self.ownMemoryMediaIDs = ownMemoryMediaIDs
+            self.partnerMemoryMediaIDs = partnerMemoryMediaIDs
+        }
 
         /// This input with these photos: the page fills in the rest on the
         /// main thread and the photos' facts are put together off it.
@@ -160,9 +195,29 @@ enum LibraryRegroupEngine {
                 places: places,
                 tripNames: tripNames,
                 stackIndex: stackIndex,
-                calendar: calendar
+                calendar: calendar,
+                ownMemoryMediaIDs: ownMemoryMediaIDs,
+                partnerMemoryMediaIDs: partnerMemoryMediaIDs
             )
         }
+    }
+
+    /// Splits non-empty memories by author (`own` vs `partner`) into photo ID sets
+    /// for dual-author memory filters.
+    @MainActor
+    static func authorMemoryMediaIDs(from memories: [Memory]) -> (own: Set<String>, partner: Set<String>) {
+        var own = Set<String>()
+        var partner = Set<String>()
+        for memory in memories {
+            guard !memory.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            guard let mediaID = memory.mediaItem?.id ?? memory.mediaID, !mediaID.isEmpty else { continue }
+            if memory.isOwn {
+                own.insert(mediaID)
+            } else {
+                partner.insert(mediaID)
+            }
+        }
+        return (own, partner)
     }
 
     struct Output: Sendable {
@@ -335,6 +390,14 @@ enum LibraryRegroupEngine {
             guard facts.hasWrittenMemory else { return false }
         case .noMemory:
             guard !facts.hasWrittenMemory else { return false }
+        case .partnerWrote:
+            let hasOwn = input.ownMemoryMediaIDs?.contains(facts.id) ?? false
+            let hasPartner = input.partnerMemoryMediaIDs?.contains(facts.id) ?? false
+            guard hasPartner && !hasOwn else { return false }
+        case .bothWrote:
+            let hasOwn = input.ownMemoryMediaIDs?.contains(facts.id) ?? false
+            let hasPartner = input.partnerMemoryMediaIDs?.contains(facts.id) ?? false
+            guard hasOwn && hasPartner else { return false }
         }
         return true
     }
