@@ -38,6 +38,10 @@ struct PhotoInfoPanel: View {
     /// SwiftData `@Query`s on Frame 0.
     @State private var trips: [Trip] = []
     @State private var people: [Person] = []
+
+    private var protectedPersonNames: [String] {
+        people.compactMap(\.name)
+    }
     @State private var listRefreshToken = 0
 
     @State private var placeText = ""
@@ -125,7 +129,8 @@ struct PhotoInfoPanel: View {
                             state: libraryState,
                             isLarge: true,
                             autoFocusReply: autoFocusReply,
-                            onConsumeAutoFocusReply: onConsumeAutoFocusReply
+                            onConsumeAutoFocusReply: onConsumeAutoFocusReply,
+                            personNames: protectedPersonNames
                         )
                     } else {
                         MergedPhotoMemories(
@@ -133,7 +138,8 @@ struct PhotoInfoPanel: View {
                             counterparts: counterpartItems,
                             state: libraryState,
                             autoFocusReply: autoFocusReply,
-                            onConsumeAutoFocusReply: onConsumeAutoFocusReply
+                            onConsumeAutoFocusReply: onConsumeAutoFocusReply,
+                            personNames: protectedPersonNames
                         )
                     }
                 }
@@ -885,6 +891,7 @@ private struct MergedPhotoMemories: View {
     let state: LibraryViewState
     var autoFocusReply = false
     var onConsumeAutoFocusReply: (() -> Void)? = nil
+    var personNames: [String] = []
 
     var body: some View {
         let merged = PhotoInfoPanel.mergedMemoryState(primary: primary, counterparts: counterparts)
@@ -922,6 +929,11 @@ private struct MergedPhotoMemories: View {
     @ViewBuilder
     private func otherMemorySection(memory: Memory, showsNames: Bool, autoReplyMemoryID: String?) -> some View {
         let coarsePlace = primary.effectivePlaceName
+        let glossary = TranslationGlossary.fromAuthorNames(
+            myName: myName,
+            partnerName: partnerName,
+            personNames: personNames
+        )
         VStack(alignment: .leading, spacing: 2) {
             MemoryByline(
                 memory: memory,
@@ -932,6 +944,7 @@ private struct MergedPhotoMemories: View {
                 itemID: memory.id,
                 text: memory.text,
                 author: memory.isOwn ? .own : .partner,
+                glossary: glossary,
                 presentation: .expanded,
                 font: PaperType.memory,
                 foregroundStyle: LibraryPalette.ink,
@@ -966,7 +979,8 @@ private struct MergedPhotoMemories: View {
                 isLarge: true,
                 autoFocusReply: autoReplyMemoryID == memory.id,
                 onConsumeAutoFocusReply: autoReplyMemoryID == memory.id ? onConsumeAutoFocusReply : nil,
-                coarsePlaceName: coarsePlace
+                coarsePlaceName: coarsePlace,
+                personNames: personNames
             )
                 .padding(.leading, 12)
         }
@@ -994,7 +1008,9 @@ private struct MergedPhotoMemories: View {
                     memory: own,
                     isLarge: true,
                     autoFocusReply: autoReplyMemoryID == own.id,
-                    onConsumeAutoFocusReply: autoReplyMemoryID == own.id ? onConsumeAutoFocusReply : nil
+                    onConsumeAutoFocusReply: autoReplyMemoryID == own.id ? onConsumeAutoFocusReply : nil,
+                    coarsePlaceName: primary.effectivePlaceName,
+                    personNames: personNames
                 )
                     .padding(.leading, 12)
             }

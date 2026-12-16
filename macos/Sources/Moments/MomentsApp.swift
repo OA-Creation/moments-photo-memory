@@ -40,7 +40,7 @@ struct MomentsApp: App {
     @State private var mainWindowCommands = MainWindowCommands()
     @State private var shownDiagnostics: MenuDiagnosticsReport?
     @State private var translationSessionHost: TranslationSessionHostController
-    @State private var translationCoordinator: TranslationCoordinator
+    @State private var translationCoordinator: TranslationCoordinator?
 
     #if DEBUG
     private var isUITestSmallWindow: Bool {
@@ -228,6 +228,7 @@ struct MomentsApp: App {
             let isUITesting = ProcessInfo.processInfo.arguments.contains("-MomentsUITesting")
                 || (isUnitTestHost && testStoreURL == nil)
             let container: ModelContainer
+            let hasReconciledTranslationStore: Bool
             if isUITesting || testStoreURL != nil {
                 // A throwaway on-disk test store lists its own backups; an
                 // in-memory one has none. Neither runs the daily schedule.
@@ -239,12 +240,17 @@ struct MomentsApp: App {
                 // -MomentsUITesting on the on-disk store, so a second launch
                 // opens the library the first one imported.
                 container = try MomentsPersistence.makeContainer(inMemory: isUITesting && testStoreURL == nil, url: testStoreURL)
+                hasReconciledTranslationStore = false
                 if let reason = Self.uiTestBackupFailure { backups.showFailureForTesting(reason) }
             } else {
-                container = try Self.openUserStore(backups: backups)
+                let opened = try Self.openUserStore(backups: backups)
+                container = opened.container
+                hasReconciledTranslationStore = opened.translationCacheReconciled
             }
             #else
-            let container = try Self.openUserStore(backups: backups)
+            let opened = try Self.openUserStore(backups: backups)
+            let container = opened.container
+            let hasReconciledTranslationStore = opened.translationCacheReconciled
             #endif
             // Covers, hand-placed photos and People answers live in the store
             // (V9). The user's store copies them from user defaults once; test
@@ -327,7 +333,8 @@ struct MomentsApp: App {
             _translationCoordinator = State(
                 initialValue: Self.makeTranslationCoordinator(
                     sessionHost: sessionHost,
-                    isolated: usesIsolatedTranslation
+                    isolated: usesIsolatedTranslation,
+                    hasReconciledStore: hasReconciledTranslationStore
                 )
             )
             // The store is ready before the first page body runs, so no page
@@ -362,23 +369,17 @@ struct MomentsApp: App {
             #endif
             openProblem = nil
         } catch let error as MomentsStoreError {
-            _translationCoordinator = State(
-                initialValue: Self.makeTranslationCoordinator(
-                    sessionHost: sessionHost,
-                    isolated: true
-                )
-            )
+            // Never open `TranslationCache.shared` when the library store
+            // failed to open (both Debug and Release builds).
+            _translationCoordinator = State(initialValue: nil)
             modelContainer = nil
             switch error {
             case .protectedLegacyStore: openProblem = .protectedLegacyStore
             }
         } catch {
-            _translationCoordinator = State(
-                initialValue: Self.makeTranslationCoordinator(
-                    sessionHost: sessionHost,
-                    isolated: true
-                )
-            )
+            // Never open `TranslationCache.shared` when the library store
+            // failed to open (both Debug and Release builds).
+            _translationCoordinator = State(initialValue: nil)
             modelContainer = nil
             openProblem = Self.openingProblem(for: error, location: backups.location)
         }
@@ -402,7 +403,9 @@ struct MomentsApp: App {
     /// with a new empty one, and the user is told once where the backup is.
     /// Before it opens, a restore asked for in Settings is carried out, and a
     /// library about to be upgraded to a newer schema is backed up.
-    private static func openUserStore(backups: BackupController) throws -> ModelContainer {
+    private static func openUserStore(
+        backups: BackupController
+    ) throws -> (container: ModelContainer, translationCacheReconciled: Bool) {
         let location = try? LibraryLocation.live()
         backups.configure(location: location)
         if let location {
@@ -411,6 +414,7 @@ struct MomentsApp: App {
             LibraryBackup.backUpBeforeUpgradeIfNeeded(location: location, defaults: .standard)
         }
         let container = try MomentsPersistence.openWithRecovery().container
+        let translationCacheReconciled: Bool
         if let location {
             // Reconcile local TranslationCache identity immediately after
             // opening Moments.store and before any view or search feeder reads
@@ -420,11 +424,14 @@ struct MomentsApp: App {
                 storeName: location.storeURL.lastPathComponent,
                 defaults: .standard
             )
+            translationCacheReconciled = true
             LibraryBackup.recordOpened(location: location)
             backups.refresh()
             backups.startSchedule()
+        } else {
+            translationCacheReconciled = false
         }
-        return container
+        return (container, translationCacheReconciled)
     }
 
     /// UI tests never touch PhotoKit; their stores hold no Apple Photos.
@@ -1174,19 +1181,52 @@ private struct TranslationSettingsOpenerModifier: ViewModifier {
 
 extension MomentsApp {
     @MainActor
-    private static func makeTranslationCoordinator(
+    static func makeTranslationCoordinator(
         sessionHost: TranslationSessionHostController,
-        isolated: Bool
-    ) -> TranslationCoordinator {
+        isolated: Bool,
+        hasReconciledStore: Bool = true,
+        isUnitTestHost: Bool = {
+            #if DEBUG
+            UnitTestHostDelegate.isUnitTestHost
+            #else
+            false
+            #endif
+        }(),
+        isTranslationUITest: Bool = {
+            #if DEBUG
+            ProcessInfo.processInfo.arguments.contains("-MomentsUITestTranslation")
+            #else
+            false
+            #endif
+        }(),
+        isMissingPackUITest: Bool = {
+            #if DEBUG
+            ProcessInfo.processInfo.arguments.contains("-MomentsUITestTranslationMissingPack")
+            #else
+            false
+            #endif
+        }(),
+        isolatedCacheDirectory: URL? = {
+            #if DEBUG
+            Self.uiTestStoreDirectory
+            #else
+            nil
+            #endif
+        }()
+    ) -> TranslationCoordinator? {
         #if DEBUG
+        if isUnitTestHost {
+            // Unit-test host creates no disk cache and never constructs a real
+            // `AppleTranslationEngine`; tests build their own coordinators.
+            return nil
+        }
         if isolated {
-            let cacheFolder: URL = (Self.uiTestStoreDirectory ?? FileManager.default.temporaryDirectory
+            let cacheFolder: URL = (isolatedCacheDirectory ?? FileManager.default.temporaryDirectory
                 .appending(path: "MomentsUITest-Translation-\(UUID().uuidString)", directoryHint: .isDirectory))
                 .appending(path: TranslationCache.folderName, directoryHint: .isDirectory)
             let isolatedCache = TranslationCache(directoryURL: cacheFolder)
-            if ProcessInfo.processInfo.arguments.contains("-MomentsUITestTranslation") {
-                let missingPack = ProcessInfo.processInfo.arguments.contains("-MomentsUITestTranslationMissingPack")
-                let stubEngine = UITestTranslationEngine(missingPack: missingPack)
+            if isTranslationUITest {
+                let stubEngine = UITestTranslationEngine(missingPack: isMissingPackUITest)
                 return TranslationCoordinator(
                     engine: stubEngine,
                     cache: isolatedCache,
@@ -1194,12 +1234,20 @@ extension MomentsApp {
                     transitionGate: nil
                 )
             }
+            // Non-translation UI tests and visual tour stops 1–14 never touch
+            // real Apple translation packs or contaminate screens with pack prompts.
             return TranslationCoordinator(
-                engine: AppleTranslationEngine(hostBridge: sessionHost),
-                cache: isolatedCache
+                engine: UITestNoOpTranslationEngine(),
+                cache: isolatedCache,
+                transitionGate: nil
             )
         }
         #endif
+        // Both Debug and Release builds refuse to open `TranslationCache.shared`
+        // unless the library store opened cleanly and reconciled cache identity.
+        guard !isolated, hasReconciledStore else {
+            return nil
+        }
         return TranslationCoordinator(
             engine: AppleTranslationEngine(hostBridge: sessionHost),
             cache: .shared
@@ -1286,6 +1334,25 @@ extension MomentsApp {
 }
 
 #if DEBUG
+/// Lightweight no-op engine for non-translation UI tests so they never
+/// construct a real `AppleTranslationEngine` or surface missing-pack prompts
+/// on unrelated screens/screenshots.
+private struct UITestNoOpTranslationEngine: TranslationEngine {
+    let engineTier: TranslationEngineTier = .appleHighFidelity
+    let providerDisplayName: String = "Apple"
+
+    func availability(from source: TranslationLanguage, to target: TranslationLanguage) async -> TranslationAvailability {
+        .unsupported
+    }
+
+    func translate(_ request: TranslationRequest) async throws -> TranslationResult {
+        throw TranslationEngineError.unsupportedLanguagePair(
+            source: request.sourceLanguage,
+            target: request.targetLanguage
+        )
+    }
+}
+
 private final class UITestTranslationEngine: TranslationEngine, @unchecked Sendable {
     let engineTier: TranslationEngineTier = .appleHighFidelity
     let providerDisplayName: String = "Apple"

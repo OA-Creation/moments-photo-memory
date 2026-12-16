@@ -615,4 +615,62 @@ final class TranslatedTextBlockTests: XCTestCase {
             )
         )
     }
+
+    func testMakeTranslationCoordinatorProtectsUnreconciledStoreAndIsolatesNonTranslationUITests() async {
+        let sessionHost = TranslationSessionHostController()
+
+        // 1. Unit-test host returns nil (no real AppleTranslationEngine, no disk cache).
+        let unitHostCoordinator = MomentsApp.makeTranslationCoordinator(
+            sessionHost: sessionHost,
+            isolated: true,
+            hasReconciledStore: false,
+            isUnitTestHost: true,
+            isTranslationUITest: false,
+            isMissingPackUITest: false,
+            isolatedCacheDirectory: tempRoot
+        )
+        XCTAssertNil(unitHostCoordinator)
+
+        // 2. Non-isolated launch with an unreconciled store (e.g. failed open in Release)
+        // must return nil and never open `TranslationCache.shared`.
+        let unreconciledCoordinator = MomentsApp.makeTranslationCoordinator(
+            sessionHost: sessionHost,
+            isolated: false,
+            hasReconciledStore: false,
+            isUnitTestHost: false,
+            isTranslationUITest: false,
+            isMissingPackUITest: false,
+            isolatedCacheDirectory: nil
+        )
+        XCTAssertNil(unreconciledCoordinator)
+
+        // 3. Isolated non-translation UI test uses a no-op stub engine (not real AppleTranslationEngine).
+        let otherUITestCoordinator = MomentsApp.makeTranslationCoordinator(
+            sessionHost: sessionHost,
+            isolated: true,
+            hasReconciledStore: false,
+            isUnitTestHost: false,
+            isTranslationUITest: false,
+            isMissingPackUITest: false,
+            isolatedCacheDirectory: tempRoot.appendingPathComponent("OtherUITest", isDirectory: true)
+        )
+        XCTAssertNotNil(otherUITestCoordinator)
+        if let otherUITestCoordinator {
+            XCTAssertFalse(otherUITestCoordinator.engine is AppleTranslationEngine)
+            let availability = await otherUITestCoordinator.engine.availability(from: .german, to: .chineseSimplified)
+            XCTAssertEqual(availability, .unsupported)
+        }
+    }
+
+    func testTranslationGlossaryFromAuthorNamesProtectsCoupleAndPeopleNames() {
+        let glossary = TranslationGlossary.fromAuthorNames(
+            myName: "  Maple ",
+            partnerName: "Lukas",
+            personNames: ["Anna", "Lukas", "  "]
+        )
+        XCTAssertEqual(glossary.nicknames, ["Lukas", "Maple"])
+        XCTAssertEqual(glossary.personNames, ["Lukas", "Anna"])
+        XCTAssertFalse(glossary.isEmpty)
+        XCTAssertNotEqual(glossary.fingerprint, TranslationGlossary.empty.fingerprint)
+    }
 }

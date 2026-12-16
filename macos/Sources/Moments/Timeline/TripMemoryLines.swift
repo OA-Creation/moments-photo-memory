@@ -125,6 +125,7 @@ struct TripMemoryLines: View {
                     itemID: memory.id,
                     text: memory.text,
                     author: .partner,
+                    glossary: TranslationGlossary.fromAuthorNames(myName: myName, partnerName: partnerName),
                     presentation: .expanded,
                     font: PaperType.memory,
                     foregroundStyle: Paper.ink,
@@ -275,6 +276,7 @@ enum ChapterTranslationSupport {
     static func coverTitle(
         trip: TimelineTrip,
         isReceived: Bool,
+        glossary: TranslationGlossary = .empty,
         coordinator: TranslationCoordinator?
     ) -> (name: String, originalPrefix: String?) {
         let rawName = TripText.name(trip)
@@ -285,7 +287,12 @@ enum ChapterTranslationSupport {
         else {
             return (rawName, nil)
         }
-        let input = TranslationItemInput(id: "trip.title.\(trip.id)", text: rawName, author: .partner)
+        let input = TranslationItemInput(
+            id: "trip.title.\(trip.id)",
+            text: rawName,
+            author: .partner,
+            glossary: glossary
+        )
         if case .translated(let result) = coordinator.state(for: input),
            result.translatedText != rawName
         {
@@ -307,22 +314,23 @@ enum ChapterTranslationSupport {
     static func prewarmItems(
         trip: TimelineTrip,
         memories: [CollectionMemory],
-        isReceived: Bool
+        isReceived: Bool,
+        glossary: TranslationGlossary = .empty
     ) -> [TranslationItemInput] {
         var items: [TranslationItemInput] = []
         if isReceived {
             let rawName = TripText.name(trip)
             if !rawName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                items.append(TranslationItemInput(id: "trip.title.\(trip.id)", text: rawName, author: .partner))
+                items.append(TranslationItemInput(id: "trip.title.\(trip.id)", text: rawName, author: .partner, glossary: glossary))
             }
         }
         for memory in memories where !AuthorNames.isLocal(memory.authorAccountID) {
-            items.append(TranslationItemInput(id: memory.id, text: memory.text, author: .partner))
+            items.append(TranslationItemInput(id: memory.id, text: memory.text, author: .partner, glossary: glossary))
         }
         for photo in trip.orderedItems {
             for memory in photo.memories where !memory.isOwn {
                 let refID = memory.memoryID.isEmpty ? memory.id : memory.memoryID
-                items.append(TranslationItemInput(id: refID, text: memory.text, author: .partner))
+                items.append(TranslationItemInput(id: refID, text: memory.text, author: .partner, glossary: glossary))
             }
         }
         return items
@@ -377,6 +385,7 @@ struct ChapterInlineCommentRow: View {
                     itemID: comment.id,
                     text: comment.text,
                     author: .partner,
+                    glossary: TranslationGlossary.fromAuthorNames(myName: myName, partnerName: partnerName),
                     presentation: .expanded,
                     font: PaperType.comment,
                     foregroundStyle: Paper.ink,
@@ -386,5 +395,63 @@ struct ChapterInlineCommentRow: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityIdentifier("trips.comment.\(comment.id)")
+    }
+}
+
+/// Isolates `@Environment(\.translationCoordinator)` observation for the
+/// chapter cover title so scrolling never triggers `TripDetailView.body`
+/// re-evaluation whenever individual memories or replies finish translating.
+struct TranslatedChapterCover<DateLine: View>: View {
+    @Environment(\.translationCoordinator) private var translationCoordinator
+    let trip: TimelineTrip
+    let isPartnerNamedTitle: Bool
+    let summary: String?
+    let glossary: TranslationGlossary
+    let item: MediaItem
+    let shared: Bool
+    let ownFace: FaceObservation?
+    let partnerFace: FaceObservation?
+    let myName: String
+    let partnerName: String
+    let entering: Bool
+    let canChangeCover: Bool
+    let canPickCover: Bool
+    let isPickingCover: Binding<Bool>
+    let coverPickerContent: () -> AnyView
+    let manualFocus: CoverFocus?
+    let onSaveFocus: (CoverFocus) -> Void
+    let onRepositioningChange: (Bool) -> Void
+    @ViewBuilder let dateLine: () -> DateLine
+
+    var body: some View {
+        let coverTitle = ChapterTranslationSupport.coverTitle(
+            trip: trip,
+            isReceived: isPartnerNamedTitle,
+            glossary: glossary,
+            coordinator: translationCoordinator
+        )
+        ChapterCover(
+            tripID: trip.id,
+            item: item,
+            name: coverTitle.name,
+            detail: ChapterTranslationSupport.coverDetail(
+                originalPrefix: coverTitle.originalPrefix,
+                summary: summary
+            ),
+            shared: shared,
+            ownFace: ownFace,
+            partnerFace: partnerFace,
+            myName: myName,
+            partnerName: partnerName,
+            entering: entering,
+            canChangeCover: canChangeCover,
+            canPickCover: canPickCover,
+            isPickingCover: isPickingCover,
+            coverPickerContent: coverPickerContent,
+            manualFocus: manualFocus,
+            onSaveFocus: onSaveFocus,
+            onRepositioningChange: onRepositioningChange,
+            dateLine: dateLine
+        )
     }
 }

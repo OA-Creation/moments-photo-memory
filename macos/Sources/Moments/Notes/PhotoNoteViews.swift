@@ -1,4 +1,5 @@
 import AppKit
+import MomentsCore
 import SwiftUI
 import SwiftData
 
@@ -318,6 +319,8 @@ private struct PhotoPlaceCorrectionBadge: View {
 private struct PhotoPlaceDescriptionButton: View {
     @Environment(PhotoNoteService.self) private var notes
     @Environment(\.modelContext) private var modelContext
+    @AppStorage(AuthorNames.myNameKey) private var myName = ""
+    @AppStorage(AuthorNames.partnerNameKey) private var partnerName = ""
     let describing: [PlaceNote]
     @State private var showingDescription = false
 
@@ -347,6 +350,7 @@ private struct PhotoPlaceDescriptionButton: View {
                             itemID: note.id,
                             text: note.text,
                             author: .partner,
+                            glossary: TranslationGlossary.fromAuthorNames(myName: myName, partnerName: partnerName),
                             presentation: .expanded,
                             font: PaperType.memory,
                             foregroundStyle: Paper.ink,
@@ -393,6 +397,7 @@ struct CollectionMemoryLines: View {
                                 itemID: memory.id,
                                 text: memory.text,
                                 author: .partner,
+                                glossary: TranslationGlossary.fromAuthorNames(myName: myName, partnerName: partnerName),
                                 presentation: .expanded,
                                 font: PaperType.memory,
                                 foregroundStyle: LibraryPalette.ink,

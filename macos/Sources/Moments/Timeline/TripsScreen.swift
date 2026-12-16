@@ -4216,17 +4216,18 @@ private struct TripDetailView: View {
         #if DEBUG
         let _ = ScrollProbe.count("chapter.page.body")
         #endif
-        let coverTitle = ChapterTranslationSupport.coverTitle(trip: trip, isReceived: isPartnerNamedTitle, coordinator: translationCoordinator)
+        let chapterGlossary = TranslationGlossary.fromAuthorNames(myName: myName, partnerName: partnerName)
         ScrollViewReader { scrollProxy in
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
             // The card's print in front, grown into the page's cover.
             if let cover {
-                ChapterCover(
-                    tripID: trip.id,
+                TranslatedChapterCover(
+                    trip: trip,
+                    isPartnerNamedTitle: isPartnerNamedTitle,
+                    summary: TripText.summaryLine(trip, visits: frequent?.visitDays),
+                    glossary: chapterGlossary,
                     item: cover,
-                    name: coverTitle.name,
-                    detail: ChapterTranslationSupport.coverDetail(originalPrefix: coverTitle.originalPrefix, summary: TripText.summaryLine(trip, visits: frequent?.visitDays)),
                     shared: isTogether,
                     ownFace: ownFace,
                     partnerFace: partnerFace,
@@ -4639,7 +4640,12 @@ private struct TripDetailView: View {
             guard !Task.isCancelled else { return }
             if makesFilms { FilmDirector.shared.follow() }
             if let coordinator = translationCoordinator, coordinator.isAutoTranslateEnabled {
-                let items = ChapterTranslationSupport.prewarmItems(trip: trip, memories: memories, isReceived: isPartnerNamedTitle)
+                let items = ChapterTranslationSupport.prewarmItems(
+                    trip: trip,
+                    memories: memories,
+                    isReceived: isPartnerNamedTitle,
+                    glossary: chapterGlossary
+                )
                 if !items.isEmpty { _ = await coordinator.prewarmChapter(items, waitForTransition: false) }
             }
         }
@@ -5305,6 +5311,7 @@ struct TripPlaceBlock: View {
                             itemID: refID,
                             text: memory.text,
                             author: .partner,
+                            glossary: TranslationGlossary.fromAuthorNames(myName: myName, partnerName: partnerName),
                             presentation: .expanded,
                             font: PaperType.memory,
                             foregroundStyle: Paper.ink,

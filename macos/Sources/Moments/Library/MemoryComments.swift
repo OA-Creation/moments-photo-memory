@@ -233,6 +233,8 @@ struct RecordConflictHistoryButton: View {
 /// Shared popover showing the live version and every earlier/conflict revision,
 /// with an optional 1-click "Recover" button on each earlier version.
 private struct MemoryRecordHistoryPopover: View {
+    @AppStorage(AuthorNames.myNameKey) private var myName = ""
+    @AppStorage(AuthorNames.partnerNameKey) private var partnerName = ""
     let recordID: String
     let authorName: String
     let isOwn: Bool
@@ -303,6 +305,7 @@ private struct MemoryRecordHistoryPopover: View {
                     itemID: versionID,
                     text: text,
                     author: .partner,
+                    glossary: TranslationGlossary.fromAuthorNames(myName: myName, partnerName: partnerName),
                     presentation: .expanded,
                     font: PaperType.memory,
                     foregroundStyle: Paper.ink,
@@ -324,6 +327,7 @@ struct MemoryComments: View {
     var autoFocusReply = false
     var onConsumeAutoFocusReply: (() -> Void)? = nil
     var coarsePlaceName: String? = nil
+    var personNames: [String] = []
     @Query private var comments: [Comment]
 
     init(
@@ -331,13 +335,15 @@ struct MemoryComments: View {
         isLarge: Bool = false,
         autoFocusReply: Bool = false,
         onConsumeAutoFocusReply: (() -> Void)? = nil,
-        coarsePlaceName: String? = nil
+        coarsePlaceName: String? = nil,
+        personNames: [String] = []
     ) {
         self.memory = memory
         self.isLarge = isLarge
         self.autoFocusReply = autoFocusReply
         self.onConsumeAutoFocusReply = onConsumeAutoFocusReply
         self.coarsePlaceName = coarsePlaceName
+        self.personNames = personNames
         let memoryID = memory.id
         _comments = Query(filter: #Predicate<Comment> { $0.memoryID == memoryID }, sort: \Comment.createdAt)
     }
@@ -349,7 +355,8 @@ struct MemoryComments: View {
                 comments: comments,
                 autoFocusReply: autoFocusReply,
                 onConsumeAutoFocusReply: onConsumeAutoFocusReply,
-                coarsePlaceName: coarsePlaceName
+                coarsePlaceName: coarsePlaceName,
+                personNames: personNames
             )
         } else if !comments.isEmpty {
             MemoryCommentsPopoverButton(memory: memory, count: comments.count, preloadedComments: comments)
@@ -412,6 +419,7 @@ private struct CommentThreadList: View {
     var autoFocusReply = false
     var onConsumeAutoFocusReply: (() -> Void)? = nil
     var coarsePlaceName: String? = nil
+    var personNames: [String] = []
     /// The comment being answered, or `memoryID` for a new comment.
     @State private var composingFor: String?
 
@@ -420,13 +428,15 @@ private struct CommentThreadList: View {
         comments: [Comment],
         autoFocusReply: Bool = false,
         onConsumeAutoFocusReply: (() -> Void)? = nil,
-        coarsePlaceName: String? = nil
+        coarsePlaceName: String? = nil,
+        personNames: [String] = []
     ) {
         self.memoryID = memoryID
         self.comments = comments
         self.autoFocusReply = autoFocusReply
         self.onConsumeAutoFocusReply = onConsumeAutoFocusReply
         self.coarsePlaceName = coarsePlaceName
+        self.personNames = personNames
         _composingFor = State(initialValue: autoFocusReply ? memoryID : nil)
     }
 
@@ -434,9 +444,9 @@ private struct CommentThreadList: View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(CommentThreads.threads(comments)) { thread in
                 VStack(alignment: .leading, spacing: 6) {
-                    CommentRow(comment: thread.root, comments: comments, coarsePlaceName: coarsePlaceName) { composingFor = thread.root.id }
+                    CommentRow(comment: thread.root, comments: comments, coarsePlaceName: coarsePlaceName, personNames: personNames) { composingFor = thread.root.id }
                     ForEach(thread.replies, id: \.id) { reply in
-                        CommentRow(comment: reply, comments: comments, coarsePlaceName: coarsePlaceName) { composingFor = reply.id }
+                        CommentRow(comment: reply, comments: comments, coarsePlaceName: coarsePlaceName, personNames: personNames) { composingFor = reply.id }
                     }
                     .padding(.leading, 16)
                     if let parentID = composingFor, parentID != memoryID,
@@ -483,6 +493,7 @@ private struct CommentRow: View {
     let comment: Comment
     let comments: [Comment]
     var coarsePlaceName: String? = nil
+    var personNames: [String] = []
     let reply: () -> Void
     @State private var confirmsDelete = false
     @State private var isHoveringDelete = false
@@ -511,6 +522,11 @@ private struct CommentRow: View {
                     itemID: comment.id,
                     text: comment.text,
                     author: .partner,
+                    glossary: TranslationGlossary.fromAuthorNames(
+                        myName: myName,
+                        partnerName: partnerName,
+                        personNames: personNames
+                    ),
                     presentation: .expanded,
                     font: PaperType.comment,
                     foregroundStyle: Paper.ink,

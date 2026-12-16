@@ -3603,6 +3603,8 @@ private struct PartnerMemoryText: View {
     let memoryID: String
     let text: String
     let isLarge: Bool
+    var glossary: TranslationGlossary = .empty
+    var translationContext: (() -> TranslationContext)? = nil
 
     var body: some View {
         let key: String = InkReveal.memoryKey(memoryID)
@@ -3610,11 +3612,13 @@ private struct PartnerMemoryText: View {
             itemID: memoryID,
             text: text,
             author: .partner,
+            glossary: glossary,
             presentation: isLarge ? .expanded : .compact(lineLimit: MemoryEditor.gridLines),
             font: PaperType.memory,
             foregroundStyle: LibraryPalette.ink,
             inkRevealKey: (isLarge || selection?.viewerRequest == nil) ? key : nil,
             textSelectionEnabled: isLarge,
+            translationContext: translationContext,
             accessibilityIDPrefix: "library.memory.other.\(memoryID)"
         )
     }
@@ -3639,6 +3643,9 @@ struct PhotoMemories: View {
     /// Called once `autoFocusReply` is consumed so subsequent `⌘I` toggles do
     /// not reopen the reply composer.
     var onConsumeAutoFocusReply: (() -> Void)? = nil
+    /// Named people known in the viewer/library context, protected from
+    /// translation alongside `myName` and `partnerName`.
+    var personNames: [String] = []
 
     var body: some View {
         let allMemories = item.memories
@@ -3660,7 +3667,8 @@ struct PhotoMemories: View {
                 others: others,
                 isLarge: isLarge,
                 autoReplyMemoryID: autoReplyID,
-                onConsumeAutoFocusReply: onConsumeAutoFocusReply
+                onConsumeAutoFocusReply: onConsumeAutoFocusReply,
+                personNames: personNames
             )
         }
     }
@@ -3681,7 +3689,9 @@ struct PhotoMemories: View {
                         memory: own,
                         isLarge: true,
                         autoFocusReply: autoReplyMemoryID == own.id,
-                        onConsumeAutoFocusReply: autoReplyMemoryID == own.id ? onConsumeAutoFocusReply : nil
+                        onConsumeAutoFocusReply: autoReplyMemoryID == own.id ? onConsumeAutoFocusReply : nil,
+                        coarsePlaceName: item.effectivePlaceName,
+                        personNames: personNames
                     )
                         .padding(.leading, 12)
                 }
@@ -3719,6 +3729,7 @@ struct PhotoMemories: View {
 /// Only built when a photo also has another person's (or older) memories, so
 /// ordinary grid photos never register `@AppStorage` observers for author names.
 private struct PhotoMemoriesWithOthers: View {
+    @Environment(\.modelContext) private var modelContext
     @AppStorage(AuthorNames.myNameKey) private var myName = ""
     @AppStorage(AuthorNames.partnerNameKey) private var partnerName = ""
     let item: MediaItem
@@ -3728,6 +3739,15 @@ private struct PhotoMemoriesWithOthers: View {
     let isLarge: Bool
     var autoReplyMemoryID: String? = nil
     var onConsumeAutoFocusReply: (() -> Void)? = nil
+    var personNames: [String] = []
+
+    private var translationGlossary: TranslationGlossary {
+        TranslationGlossary.fromAuthorNames(
+            myName: myName,
+            partnerName: partnerName,
+            personNames: personNames
+        )
+    }
 
     @ViewBuilder
     private func memoryText(_ memory: Memory) -> some View {
@@ -3742,7 +3762,36 @@ private struct PhotoMemoriesWithOthers: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityIdentifier("library.memory.other.\(memory.id)")
         } else {
-            PartnerMemoryText(memoryID: memory.id, text: memory.text, isLarge: isLarge)
+            let coarsePlace = item.effectivePlaceName
+            let targetMemoryID = memory.id
+            let photoID = item.id
+            PartnerMemoryText(
+                memoryID: memory.id,
+                text: memory.text,
+                isLarge: isLarge,
+                glossary: translationGlossary,
+                translationContext: isLarge ? {
+                    let replies = (try? modelContext.fetch(
+                        FetchDescriptor<Comment>(
+                            predicate: #Predicate { $0.memoryID == targetMemoryID },
+                            sortBy: [SortDescriptor(\Comment.createdAt)]
+                        )
+                    )) ?? []
+                    return CloudAITranslationEngine.makePhotoContext(
+                        forPhotoID: photoID,
+                        replies: replies.map {
+                            CloudAITranslationEngine.SamePhotoReply(
+                                id: $0.id,
+                                mediaID: photoID,
+                                text: $0.text,
+                                createdAt: $0.createdAt
+                            )
+                        },
+                        authorRoleDescription: "partner memory",
+                        coarsePlaceName: coarsePlace
+                    )
+                } : nil
+            )
         }
     }
 
@@ -3790,7 +3839,9 @@ private struct PhotoMemoriesWithOthers: View {
                 memory: memory,
                 isLarge: true,
                 autoFocusReply: autoReplyMemoryID == memory.id,
-                onConsumeAutoFocusReply: autoReplyMemoryID == memory.id ? onConsumeAutoFocusReply : nil
+                onConsumeAutoFocusReply: autoReplyMemoryID == memory.id ? onConsumeAutoFocusReply : nil,
+                coarsePlaceName: item.effectivePlaceName,
+                personNames: personNames
             )
         } else if let watchedCounts = state.commentCounts {
             if let count = watchedCounts.countsByMemoryID[memory.id], count > 0 {
