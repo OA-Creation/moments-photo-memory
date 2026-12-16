@@ -321,10 +321,6 @@ private struct PhotoPlaceDescriptionButton: View {
     let describing: [PlaceNote]
     @State private var showingDescription = false
 
-    private var descriptionText: String {
-        describing.map(\.text).joined(separator: "\n")
-    }
-
     private var describedByNoteID: String? {
         describing.filter { AuthorNames.isLocal($0.authorAccountID) }.compactMap(\.sourceNoteID).last
     }
@@ -340,9 +336,25 @@ private struct PhotoPlaceDescriptionButton: View {
         .accessibilityLabel(String(localized: "About this place"))
         .popover(isPresented: $showingDescription) {
             VStack(alignment: .leading, spacing: 10) {
-                Text(descriptionText)
-                    .font(.system(.body, design: .serif))
-                    .fixedSize(horizontal: false, vertical: true)
+                ForEach(describing, id: \.id) { note in
+                    if AuthorNames.isLocal(note.authorAccountID) {
+                        Text(note.text)
+                            .font(PaperType.memory)
+                            .foregroundStyle(Paper.ink)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        TranslatedTextBlock(
+                            itemID: note.id,
+                            text: note.text,
+                            author: .partner,
+                            presentation: .expanded,
+                            font: PaperType.memory,
+                            foregroundStyle: Paper.ink,
+                            textSelectionEnabled: true,
+                            accessibilityIDPrefix: "library.placeNote.\(note.id)"
+                        )
+                    }
+                }
                 if let noteID = describedByNoteID {
                     AIAddedMark {
                         showingDescription = false
@@ -369,16 +381,29 @@ struct CollectionMemoryLines: View {
         if !memories.isEmpty {
             VStack(alignment: .leading, spacing: 4) {
                 ForEach(memories, id: \.id) { memory in
+                    let isOwn = AuthorNames.isLocal(memory.authorAccountID)
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(memory.text)
-                            .font(.system(.body, design: .serif))
-                            .foregroundStyle(LibraryPalette.ink)
-                            .fixedSize(horizontal: false, vertical: true)
+                        if isOwn {
+                            Text(memory.text)
+                                .font(PaperType.memory)
+                                .foregroundStyle(LibraryPalette.ink)
+                                .fixedSize(horizontal: false, vertical: true)
+                        } else {
+                            TranslatedTextBlock(
+                                itemID: memory.id,
+                                text: memory.text,
+                                author: .partner,
+                                presentation: .expanded,
+                                font: PaperType.memory,
+                                foregroundStyle: LibraryPalette.ink,
+                                accessibilityIDPrefix: "library.collectionMemory.\(memory.id)"
+                            )
+                        }
                         Text(verbatim: "— \(label(for: memory))")
                             .font(.caption)
-                            .foregroundStyle(AuthorNames.isLocal(memory.authorAccountID) ? Paper.accent : Paper.partner)
+                            .foregroundStyle(isOwn ? Paper.accent : Paper.partner)
                         // Put here by AI from a photo's memory.
-                        if let noteID = memory.sourceNoteID, AuthorNames.isLocal(memory.authorAccountID) {
+                        if let noteID = memory.sourceNoteID, isOwn {
                             AIAddedMark {
                                 notes.undo(noteID: noteID, context: modelContext)
                             }

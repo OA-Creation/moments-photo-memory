@@ -501,6 +501,8 @@ struct TranslatedTextBlock: View {
                 noticeView(model.notice)
             }
         }
+        .accessibilityElement(children: .contain)
+        .modifier(OptionalAccessibilityID(id: accessibilityIDPrefix))
         .modifier(
             OptionalContextMenuModifier(isEnabled: presentation == .expanded && model.showsContextMenu) {
                 contextMenuContent(model: model)
@@ -568,7 +570,15 @@ struct TranslatedTextBlock: View {
         .lineLimit(lineLimit)
         .fixedSize(horizontal: false, vertical: lineLimit == nil)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .modifier(OptionalTextSelectionModifier(isEnabled: textSelectionEnabled && presentation == .expanded))
+        .modifier(
+            OptionalTextSelectionModifier(
+                isEnabled: Self.allowsTextSelection(
+                    requested: textSelectionEnabled,
+                    presentation: presentation,
+                    showsContextMenu: model.showsContextMenu
+                )
+            )
+        )
         .animation(Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion), value: model.renderedText)
         .modifier(OptionalAccessibilityID(id: accessibilityIDPrefix.map { "\($0).text" }))
     }
@@ -584,6 +594,7 @@ struct TranslatedTextBlock: View {
                 HStack(spacing: 4) {
                     Text(String(localized: "Translated by \(provider)", table: "Translation"))
                         .foregroundStyle(Paper.muted)
+                        .modifier(OptionalAccessibilityID(id: accessibilityIDPrefix.map { "\($0).footnote" }))
                     Text(verbatim: "·")
                         .foregroundStyle(Paper.muted)
                         .accessibilityHidden(true)
@@ -603,6 +614,7 @@ struct TranslatedTextBlock: View {
                 HStack(spacing: 4) {
                     Text(String(localized: "\(langName) original", table: "Translation"))
                         .foregroundStyle(Paper.muted)
+                        .modifier(OptionalAccessibilityID(id: accessibilityIDPrefix.map { "\($0).footnote" }))
                     Text(verbatim: "·")
                         .foregroundStyle(Paper.muted)
                         .accessibilityHidden(true)
@@ -642,7 +654,6 @@ struct TranslatedTextBlock: View {
         }
         .font(.caption)
         .animation(Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion), value: footnote)
-        .modifier(OptionalAccessibilityID(id: accessibilityIDPrefix.map { "\($0).footnote" }))
     }
 
     @ViewBuilder
@@ -840,6 +851,23 @@ struct TranslatedTextBlock: View {
                 inlineNotice = .aiRefinementFailed
             }
         }
+    }
+
+    /// On macOS, `.textSelection(.enabled)` routes right-clicks to AppKit's
+    /// default text-editing menu, swallowing SwiftUI's `.contextMenu` ("Refine
+    /// with my AI", "Copy translation", "Copy original"). Keep `.contextMenu`
+    /// unobstructed when translation actions are available on macOS.
+    static func allowsTextSelection(
+        requested: Bool,
+        presentation: TranslatedTextPresentation,
+        showsContextMenu: Bool
+    ) -> Bool {
+        guard requested, case .expanded = presentation else { return false }
+        #if os(macOS)
+        return !showsContextMenu
+        #else
+        return true
+        #endif
     }
 
     private static func copyToPasteboard(_ string: String) {

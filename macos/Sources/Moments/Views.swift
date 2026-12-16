@@ -1157,11 +1157,15 @@ private struct PartnerActivityRow: View {
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(Paper.muted)
                     }
-                    Text(entry.text)
-                        .font(PaperType.comment)
-                        .foregroundStyle(Paper.ink)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
+                    TranslatedTextBlock(
+                        itemID: entry.id,
+                        text: entry.text,
+                        author: .partner,
+                        presentation: .compact(lineLimit: 2),
+                        font: PaperType.comment,
+                        foregroundStyle: Paper.ink
+                    )
+                    .multilineTextAlignment(.leading)
                 }
             }
             .padding(8)

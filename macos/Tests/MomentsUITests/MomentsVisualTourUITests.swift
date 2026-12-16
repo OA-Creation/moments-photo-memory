@@ -1422,6 +1422,83 @@ final class MomentsVisualTourUITests: XCTestCase {
         finish()
     }
 
+    /// Automatic cross-language translation across Moments grid, large viewer
+    /// (translated footnote, context menu, toggled original, earlier versions),
+    /// chapter reading page, and Settings › Language switch.
+    func test15Translation() {
+        begin("15", "跨语言自动翻译", arguments: ["-MomentsUITestTranslation"])
+        guard firstPhoto() != nil else { return finish() }
+        settle(1.0)
+        shot("01", "时刻网格：2 行纯译文无按钮")
+
+        if let photo = findPrefix("library.photo.") {
+            photo.doubleClick()
+            if find("viewer") != nil {
+                settle(1.0)
+                shot("02", "大图侧栏与留言：译文注脚")
+
+                if let partnerText = find("library.memory.other.translation-sample-partner-0.text", timeout: 4) {
+                    partnerText.rightClick()
+                    settle(0.6)
+                    shot("03", "大图侧栏：右键精译菜单")
+                    escape()
+                    settle(0.4)
+                } else {
+                    missing("03", "大图侧栏：右键精译菜单", "大图里没有对方回忆")
+                }
+
+                if let toggle = find("library.memory.other.translation-sample-partner-0.toggle", timeout: 4) {
+                    toggle.click()
+                    settle(0.5)
+                    shot("04", "大图侧栏：切回德语原文")
+                    toggle.click()
+                    settle(0.4)
+                } else {
+                    missing("04", "大图侧栏：切回德语原文", "没有译文切换注脚")
+                }
+
+                if let historyBtn = find("library.memory.history.translation-sample-partner-0", timeout: 4) {
+                    historyBtn.click()
+                    settle(0.6)
+                    shot("05", "大图侧栏：以前的版本译文")
+                    escape()
+                    settle(0.4)
+                } else {
+                    missing("05", "大图侧栏：以前的版本译文", "没有以前的版本按钮")
+                }
+
+                escape()
+                settle(0.5)
+            } else {
+                missing("02", "大图侧栏与留言：译文注脚", "双击没有打开大图")
+            }
+        } else {
+            missing("02", "大图侧栏与留言：译文注脚", "没有照片可开")
+        }
+
+        if let chapters = find("sidebar.trips", timeout: 4) {
+            chapters.click()
+            settle(0.8)
+            if let card = find("trips.card.journeyB", timeout: 5) {
+                card.click()
+                settle(1.0)
+                shot("06", "篇章阅读页：标题与回忆译文")
+            } else {
+                missing("06", "篇章阅读页：标题与回忆译文", "没有找到示例篇章")
+            }
+        } else {
+            missing("06", "篇章阅读页：标题与回忆译文", "侧栏没有篇章")
+        }
+
+        if let settings = openSettings() {
+            settle(0.8)
+            shot("07", "设置：语言区自动翻译开关", base: settings)
+        } else {
+            missing("07", "设置：语言区自动翻译开关", "没有打开设置")
+        }
+        finish()
+    }
+
     /// The system asks for Photos access over the sheet. Left open, the
     /// question stays on screen over the next language's first shots, so
     /// the tour says no (the workflow also closes it between languages).

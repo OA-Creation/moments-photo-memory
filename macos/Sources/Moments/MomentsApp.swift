@@ -39,6 +39,8 @@ struct MomentsApp: App {
     @State private var libraryZoomCommands = LibraryZoomCommands()
     @State private var mainWindowCommands = MainWindowCommands()
     @State private var shownDiagnostics: MenuDiagnosticsReport?
+    @State private var translationSessionHost: TranslationSessionHostController
+    @State private var translationCoordinator: TranslationCoordinator
 
     #if DEBUG
     private var isUITestSmallWindow: Bool {
@@ -198,6 +200,15 @@ struct MomentsApp: App {
         let noteService = PhotoNoteService()
         #endif
         _noteService = State(initialValue: noteService)
+        let sessionHost = TranslationSessionHostController()
+        _translationSessionHost = State(initialValue: sessionHost)
+        #if DEBUG
+        let usesIsolatedTranslation = ProcessInfo.processInfo.arguments.contains("-MomentsUITesting")
+            || Self.uiTestStoreDirectory != nil
+            || UnitTestHostDelegate.isUnitTestHost
+        #else
+        let usesIsolatedTranslation = false
+        #endif
         do {
             // Cold launch clears filters left over from an earlier session so
             // reopening Moments never silently hides half the library.
@@ -255,6 +266,9 @@ struct MomentsApp: App {
                 if ProcessInfo.processInfo.arguments.contains("-MomentsUITestPinchSamples") {
                     try? Self.seedPinchParitySamples(context: container.mainContext)
                 }
+                if ProcessInfo.processInfo.arguments.contains("-MomentsUITestTranslation") {
+                    try? Self.seedTranslationSamples(context: container.mainContext)
+                }
                 if ProcessInfo.processInfo.arguments.contains("-MomentsUITestCrowd") {
                     try? DemoSeeder.addSyntheticCrowd(context: container.mainContext)
                 }
@@ -307,6 +321,15 @@ struct MomentsApp: App {
             noteService.start(context: container.mainContext)
             #endif
             modelContainer = container
+            // Instantiate TranslationCoordinator AFTER Moments.store is open
+            // and TranslationCache.shared.reconcileLibraryIdentity(...) has run,
+            // and BEFORE LibraryStore.start(...) reads the cache.
+            _translationCoordinator = State(
+                initialValue: Self.makeTranslationCoordinator(
+                    sessionHost: sessionHost,
+                    isolated: usesIsolatedTranslation
+                )
+            )
             // The store is ready before the first page body runs, so no page
             // sees an empty library (which would flash the import screen and
             // clear a selection the Library publishes on its first regroup).
@@ -339,11 +362,23 @@ struct MomentsApp: App {
             #endif
             openProblem = nil
         } catch let error as MomentsStoreError {
+            _translationCoordinator = State(
+                initialValue: Self.makeTranslationCoordinator(
+                    sessionHost: sessionHost,
+                    isolated: true
+                )
+            )
             modelContainer = nil
             switch error {
             case .protectedLegacyStore: openProblem = .protectedLegacyStore
             }
         } catch {
+            _translationCoordinator = State(
+                initialValue: Self.makeTranslationCoordinator(
+                    sessionHost: sessionHost,
+                    isolated: true
+                )
+            )
             modelContainer = nil
             openProblem = Self.openingProblem(for: error, location: backups.location)
         }
@@ -377,6 +412,14 @@ struct MomentsApp: App {
         }
         let container = try MomentsPersistence.openWithRecovery().container
         if let location {
+            // Reconcile local TranslationCache identity immediately after
+            // opening Moments.store and before any view or search feeder reads
+            // the cache (T2 #613).
+            TranslationCache.shared.reconcileLibraryIdentity(
+                storeFolder: location.storeURL.deletingLastPathComponent(),
+                storeName: location.storeURL.lastPathComponent,
+                defaults: .standard
+            )
             LibraryBackup.recordOpened(location: location)
             backups.refresh()
             backups.startSchedule()
@@ -410,6 +453,9 @@ struct MomentsApp: App {
                     .environment(sharing)
                     .environment(viewerCommands)
                     .environment(libraryZoomCommands)
+                    .environment(\.translationCoordinator, translationCoordinator)
+                    .modifier(TranslationSettingsOpenerModifier())
+                    .translationSessionHost(translationSessionHost)
                     .focusedSceneValue(\.mainWindowCommands, mainWindowCommands)
                     .background { MainWindowFocusTracker(commands: mainWindowCommands) }
                     .onAppear {
@@ -743,6 +789,7 @@ struct MomentsApp: App {
             .environment(sharing)
             .environment(backups)
             .environment(updates)
+            .environment(\.translationCoordinator, translationCoordinator)
             .preferredColorScheme(.light)
         }
         .windowResizability(.contentSize)
@@ -1111,3 +1158,217 @@ enum WindowSearchFocus {
         return nil
     }
 }
+
+/// Bridges macOS `@Environment(\.openSettings)` into `openTranslationAISettings`
+/// so shared `TranslatedTextBlock` can jump straight to Settings › AI & Animation.
+private struct TranslationSettingsOpenerModifier: ViewModifier {
+    @Environment(\.openSettings) private var openSettings
+
+    func body(content: Content) -> some View {
+        content.environment(\.openTranslationAISettings) {
+            SettingsJump.request(SettingsJump.ai)
+            openSettings()
+        }
+    }
+}
+
+extension MomentsApp {
+    @MainActor
+    private static func makeTranslationCoordinator(
+        sessionHost: TranslationSessionHostController,
+        isolated: Bool
+    ) -> TranslationCoordinator {
+        #if DEBUG
+        if isolated {
+            let cacheFolder: URL = (Self.uiTestStoreDirectory ?? FileManager.default.temporaryDirectory
+                .appending(path: "MomentsUITest-Translation-\(UUID().uuidString)", directoryHint: .isDirectory))
+                .appending(path: TranslationCache.folderName, directoryHint: .isDirectory)
+            let isolatedCache = TranslationCache(directoryURL: cacheFolder)
+            if ProcessInfo.processInfo.arguments.contains("-MomentsUITestTranslation") {
+                let missingPack = ProcessInfo.processInfo.arguments.contains("-MomentsUITestTranslationMissingPack")
+                let stubEngine = UITestTranslationEngine(missingPack: missingPack)
+                return TranslationCoordinator(
+                    engine: stubEngine,
+                    cache: isolatedCache,
+                    languagePackPreparer: { _, _ in stubEngine.markInstalled() },
+                    transitionGate: nil
+                )
+            }
+            return TranslationCoordinator(
+                engine: AppleTranslationEngine(hostBridge: sessionHost),
+                cache: isolatedCache
+            )
+        }
+        #endif
+        return TranslationCoordinator(
+            engine: AppleTranslationEngine(hostBridge: sessionHost),
+            cache: .shared
+        )
+    }
+
+    #if DEBUG
+    /// UI tests (`-MomentsUITestTranslation`): seeds synthetic German partner
+    /// memories, replies, an earlier revision, a chapter memory, and a received
+    /// chapter title so UI tests and visual tour stops exercise every T4-Mac
+    /// translation surface deterministically without real Apple packs.
+    @MainActor
+    private static func seedTranslationSamples(context: ModelContext) throws {
+        let items = try context.fetch(FetchDescriptor<MediaItem>())
+            .filter { $0.tripID == "journeyB" }
+            .sorted { ($0.captureDate ?? .distantPast, $0.id) < ($1.captureDate ?? .distantPast, $1.id) }
+        guard let item0 = items.first else { return }
+
+        let partnerMemory = Memory(
+            id: "translation-sample-partner-0",
+            text: "Am Kamogawa war der Wind etwas kühl, aber mit dem heißen Kakao in der Hand mussten wir einfach loslachen.",
+            author: .partner,
+            authorAccountID: "partner-synthetic",
+            updatedBy: "partner-synthetic",
+            mediaItem: item0
+        )
+        context.insert(partnerMemory)
+        let earlier = MemoryRevision(
+            id: "translation-sample-rev-0",
+            memoryID: partnerMemory.id,
+            text: "Am Kamogawa war es kühl, aber der heiße Kakao war wunderbar.",
+            editedBy: "partner-synthetic",
+            editedAt: Date(timeIntervalSinceNow: -3_600),
+            baseRevision: 1,
+            reason: "edit",
+            memory: partnerMemory
+        )
+        context.insert(earlier)
+        partnerMemory.revisions.append(earlier)
+
+        context.insert(Comment(
+            id: "translation-sample-comment-0",
+            memoryID: partnerMemory.id,
+            text: "Nächsten Herbst kommen wir wieder und essen Udon an der Ecke.",
+            authorAccountID: "partner-synthetic"
+        ))
+
+        context.insert(Memory(
+            id: "translation-sample-own-0",
+            text: "Golden hour by the river, smelled like roasted chestnuts.",
+            author: .me,
+            authorAccountID: MomentsAccount.localID,
+            updatedBy: MomentsAccount.localID,
+            mediaItem: item0
+        ))
+
+        if items.count > 1 {
+            context.insert(Memory(
+                id: "translation-sample-partner-1",
+                text: "Kurz vor Sonnenuntergang riss der Himmel auf und alle Laternen gingen an.",
+                author: .partner,
+                authorAccountID: "partner-synthetic",
+                updatedBy: "partner-synthetic",
+                mediaItem: items[1]
+            ))
+        }
+
+        context.insert(CollectionMemory(
+            id: "translation-sample-trip-0",
+            scope: .trip,
+            scopeKey: "journeyB",
+            text: "Fünf ganze Tage kaum aufs Handy geschaut, nur am Fluss spazieren und heiße Nudelsuppe essen.",
+            authorAccountID: "partner-synthetic"
+        ))
+
+        if let trip = (try? context.fetch(FetchDescriptor<Trip>()))?.first(where: { $0.id == "journeyB" }) {
+            trip.overrideName = "Herbst in Kyoto"
+            trip.updatedBy = "partner-synthetic"
+        }
+
+        try context.save()
+    }
+    #endif
+}
+
+#if DEBUG
+private final class UITestTranslationEngine: TranslationEngine, @unchecked Sendable {
+    let engineTier: TranslationEngineTier = .appleHighFidelity
+    let providerDisplayName: String = "Apple"
+    private let lock = NSLock()
+    private var isInstalled: Bool
+
+    init(missingPack: Bool) {
+        self.isInstalled = !missingPack
+    }
+
+    func markInstalled() {
+        lock.lock()
+        isInstalled = true
+        lock.unlock()
+    }
+
+    func availability(from source: TranslationLanguage, to target: TranslationLanguage) async -> TranslationAvailability {
+        lock.lock()
+        let installed = isInstalled
+        lock.unlock()
+        return installed ? .installed : .supported
+    }
+
+    func translate(_ request: TranslationRequest) async throws -> TranslationResult {
+        try await translateBatch([request])[0]
+    }
+
+    func translateBatch(_ requests: [TranslationRequest]) async throws -> [TranslationResult] {
+        lock.lock()
+        let installed = isInstalled
+        lock.unlock()
+        guard installed, let first = requests.first else {
+            if let req = requests.first {
+                throw TranslationEngineError.languagePackNotInstalled(source: req.sourceLanguage, target: req.targetLanguage)
+            }
+            return []
+        }
+        _ = first
+        return requests.map { req in
+            let translated = Self.translateSynthetic(req.text, to: req.targetLanguage)
+            return TranslationResult(
+                id: req.id,
+                translatedText: translated,
+                sourceLanguage: req.sourceLanguage,
+                targetLanguage: req.targetLanguage,
+                engineTier: engineTier,
+                providerDisplayName: providerDisplayName
+            )
+        }
+    }
+
+    private static func translateSynthetic(_ text: String, to target: TranslationLanguage) -> String {
+        let zhTable: [String: String] = [
+            "Am Kamogawa war der Wind etwas kühl, aber mit dem heißen Kakao in der Hand mussten wir einfach loslachen.":
+                "鸭川旁边的风有点凉，但手里捧着热可可，走着走着就笑出声了。",
+            "Am Kamogawa war es kühl, aber der heiße Kakao war wunderbar.":
+                "鸭川的风很凉，但热可可太好喝了。",
+            "Nächsten Herbst kommen wir wieder und essen Udon an der Ecke.":
+                "下次秋天再来，还去巷口那家热乌冬店。",
+            "Kurz vor Sonnenuntergang riss der Himmel auf und alle Laternen gingen an.":
+                "日落前云层忽然散开，桥头的灯笼一盏盏全亮了起来。",
+            "Fünf ganze Tage kaum aufs Handy geschaut, nur am Fluss spazieren und heiße Nudelsuppe essen.":
+                "整整五天几乎没看手机，每天就是沿着河走、找热乎乎的汤面吃。",
+            "Herbst in Kyoto":
+                "京都秋日",
+        ]
+        let enTable: [String: String] = [
+            "Am Kamogawa war der Wind etwas kühl, aber mit dem heißen Kakao in der Hand mussten wir einfach loslachen.":
+                "The wind by the Kamogawa was a little cool, but with hot cocoa in our hands we just burst out laughing.",
+            "Am Kamogawa war es kühl, aber der heiße Kakao war wunderbar.":
+                "It was cool by the Kamogawa, but the hot cocoa was wonderful.",
+            "Nächsten Herbst kommen wir wieder und essen Udon an der Ecke.":
+                "Next autumn we’ll come back and eat udon at the corner shop.",
+            "Kurz vor Sonnenuntergang riss der Himmel auf und alle Laternen gingen an.":
+                "Just before sunset the sky cleared and all the lanterns lit up.",
+            "Fünf ganze Tage kaum aufs Handy geschaut, nur am Fluss spazieren und heiße Nudelsuppe essen.":
+                "Five whole days barely looking at our phones, just walking by the river and eating hot noodle soup.",
+            "Herbst in Kyoto":
+                "Autumn in Kyoto",
+        ]
+        if target.isChinese, let hit = zhTable[text] { return hit }
+        if target.primaryCode == "en", let hit = enTable[text] { return hit }
+        return enTable[text] ?? "[\(target.canonicalCode)] \(text)"
+    }
+}
+#endif

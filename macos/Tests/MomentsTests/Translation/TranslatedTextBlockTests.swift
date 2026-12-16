@@ -573,4 +573,46 @@ final class TranslatedTextBlockTests: XCTestCase {
         let retriedState2 = await coordinator.translate(item2)
         XCTAssertEqual(retriedState2.translatedResult?.translatedText, "译:\(item2.text)")
     }
+
+    func testLanguageSettingsSectionModelDefaultsOnAndStaysDecoupledFromAI() {
+        let model = TranslationSettingsModel(defaults: defaults)
+        XCTAssertTrue(model.isAutoTranslateEnabled)
+
+        // Turning off automatic translation persists cleanly and does not touch AISettings.
+        let aiBefore = AISettings.load(from: defaults).enabled
+        model.isAutoTranslateEnabled = false
+        XCTAssertFalse(TranslationSettings.isAutoTranslateEnabled(in: defaults))
+        XCTAssertEqual(AISettings.load(from: defaults).enabled, aiBefore)
+
+        // Reloading re-syncs if another surface flips the toggle back on.
+        TranslationSettings.setAutoTranslateEnabled(true, in: defaults)
+        model.reload()
+        XCTAssertTrue(model.isAutoTranslateEnabled)
+    }
+
+    func testMacOSTextSelectionDefersToContextMenuWhenTranslationMenuIsPresent() {
+        #if os(macOS)
+        XCTAssertFalse(
+            TranslatedTextBlock.allowsTextSelection(
+                requested: true,
+                presentation: .expanded,
+                showsContextMenu: true
+            )
+        )
+        XCTAssertTrue(
+            TranslatedTextBlock.allowsTextSelection(
+                requested: true,
+                presentation: .expanded,
+                showsContextMenu: false
+            )
+        )
+        #endif
+        XCTAssertFalse(
+            TranslatedTextBlock.allowsTextSelection(
+                requested: true,
+                presentation: .compact(lineLimit: 2),
+                showsContextMenu: false
+            )
+        )
+    }
 }

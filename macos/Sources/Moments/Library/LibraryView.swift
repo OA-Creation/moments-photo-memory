@@ -3594,40 +3594,29 @@ private struct LibraryPhotoMenuContent: View {
     }
 }
 
-/// The other person's words. Arriving while you look (`InkReveal`), they
-/// come in like ink, once; otherwise plain text, with no renderer. Not in
-/// the grid while the photo viewer covers it, or the ink would dry where
-/// nobody sees it.
+/// The other person's words. In the grid (`!isLarge`) renders at most two lines
+/// of clean translation with zero buttons or footnotes; in expanded views
+/// (`isLarge`) renders `TranslatedTextBlock` with the quiet footnote, context
+/// menu, and `InkReveal` handoff.
 private struct PartnerMemoryText: View {
     @Environment(SelectionModel.self) private var selection: SelectionModel?
     let memoryID: String
     let text: String
     let isLarge: Bool
-    /// Latched once the words are armed, so a later redraw (after the ink
-    /// disarms them) does not cut the ink short.
-    @State private var inks: Bool
-
-    init(memoryID: String, text: String, isLarge: Bool) {
-        self.memoryID = memoryID
-        self.text = text
-        self.isLarge = isLarge
-        _inks = State(initialValue: InkReveal.isArmed(InkReveal.memoryKey(memoryID)))
-    }
 
     var body: some View {
         let key: String = InkReveal.memoryKey(memoryID)
-        Group {
-            if inks, isLarge || selection?.viewerRequest == nil {
-                InkRevealText(text: text, once: key).id(key)
-            } else {
-                Text(text)
-            }
-        }
-        // Armed after the line was already up: the words arrived while the
-        // page was showing them.
-        .onChange(of: InkReveal.isArmed(key)) { _, armed in
-            if armed { inks = true }
-        }
+        TranslatedTextBlock(
+            itemID: memoryID,
+            text: text,
+            author: .partner,
+            presentation: isLarge ? .expanded : .compact(lineLimit: MemoryEditor.gridLines),
+            font: PaperType.memory,
+            foregroundStyle: LibraryPalette.ink,
+            inkRevealKey: (isLarge || selection?.viewerRequest == nil) ? key : nil,
+            textSelectionEnabled: isLarge,
+            accessibilityIDPrefix: "library.memory.other.\(memoryID)"
+        )
     }
 }
 
@@ -3744,6 +3733,14 @@ private struct PhotoMemoriesWithOthers: View {
     private func memoryText(_ memory: Memory) -> some View {
         if memory.isOwn {
             Text(memory.text)
+                .font(.system(.body, design: .serif))
+                .foregroundStyle(LibraryPalette.ink)
+                .lineLimit(isLarge ? nil : MemoryEditor.gridLines)
+                .truncationMode(.tail)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("library.memory.other.\(memory.id)")
         } else {
             PartnerMemoryText(memoryID: memory.id, text: memory.text, isLarge: isLarge)
         }
@@ -3756,16 +3753,6 @@ private struct PhotoMemoriesWithOthers: View {
                 VStack(alignment: .leading, spacing: 2) {
                     MemoryByline(memory: memory, showsName: showsNames, name: name(isOwn: memory.isOwn))
                     memoryText(memory)
-                        .font(.system(.body, design: .serif))
-                        .foregroundStyle(LibraryPalette.ink)
-                        // In the grid at most two lines, like your own; the
-                        // viewer shows it all.
-                        .lineLimit(isLarge ? nil : MemoryEditor.gridLines)
-                        .truncationMode(.tail)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .accessibilityIdentifier("library.memory.other.\(memory.id)")
                     // Comments grow right under the memory (issue #28).
                     gridOrLargeComments(memory)
                         .padding(.leading, isLarge ? 12 : 0)

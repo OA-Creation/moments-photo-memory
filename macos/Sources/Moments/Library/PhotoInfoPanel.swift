@@ -877,6 +877,7 @@ struct PhotoInfoPanel: View {
 /// `Memory.id`), while routing edits of an existing own memory to its real
 /// `MediaItem` and new own memories to `primary`.
 private struct MergedPhotoMemories: View {
+    @Environment(\.modelContext) private var modelContext
     @AppStorage(AuthorNames.myNameKey) private var myName = ""
     @AppStorage(AuthorNames.partnerNameKey) private var partnerName = ""
     let primary: MediaItem
@@ -920,24 +921,52 @@ private struct MergedPhotoMemories: View {
 
     @ViewBuilder
     private func otherMemorySection(memory: Memory, showsNames: Bool, autoReplyMemoryID: String?) -> some View {
+        let coarsePlace = primary.effectivePlaceName
         VStack(alignment: .leading, spacing: 2) {
             MemoryByline(
                 memory: memory,
                 showsName: showsNames,
                 name: AuthorNames.label(isOwn: memory.isOwn, myName: myName, partnerName: partnerName)
             )
-            MergedMemoryText(memoryID: memory.id, text: memory.text, isOwn: memory.isOwn)
-                .font(PaperType.memory)
-                .foregroundStyle(LibraryPalette.ink)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityIdentifier("library.memory.other.\(memory.id)")
+            TranslatedTextBlock(
+                itemID: memory.id,
+                text: memory.text,
+                author: memory.isOwn ? .own : .partner,
+                presentation: .expanded,
+                font: PaperType.memory,
+                foregroundStyle: LibraryPalette.ink,
+                inkRevealKey: memory.isOwn ? nil : InkReveal.memoryKey(memory.id),
+                textSelectionEnabled: true,
+                translationContext: {
+                    let targetMemoryID = memory.id
+                    let replies = (try? modelContext.fetch(
+                        FetchDescriptor<Comment>(
+                            predicate: #Predicate { $0.memoryID == targetMemoryID },
+                            sortBy: [SortDescriptor(\Comment.createdAt)]
+                        )
+                    )) ?? []
+                    return CloudAITranslationEngine.makePhotoContext(
+                        forPhotoID: primary.id,
+                        replies: replies.map {
+                            CloudAITranslationEngine.SamePhotoReply(
+                                id: $0.id,
+                                mediaID: primary.id,
+                                text: $0.text,
+                                createdAt: $0.createdAt
+                            )
+                        },
+                        authorRoleDescription: "partner memory",
+                        coarsePlaceName: coarsePlace
+                    )
+                },
+                accessibilityIDPrefix: "library.memory.other.\(memory.id)"
+            )
             MemoryComments(
                 memory: memory,
                 isLarge: true,
                 autoFocusReply: autoReplyMemoryID == memory.id,
-                onConsumeAutoFocusReply: autoReplyMemoryID == memory.id ? onConsumeAutoFocusReply : nil
+                onConsumeAutoFocusReply: autoReplyMemoryID == memory.id ? onConsumeAutoFocusReply : nil,
+                coarsePlaceName: coarsePlace
             )
                 .padding(.leading, 12)
         }
@@ -969,34 +998,6 @@ private struct MergedPhotoMemories: View {
                 )
                     .padding(.leading, 12)
             }
-        }
-    }
-}
-
-private struct MergedMemoryText: View {
-    let memoryID: String
-    let text: String
-    let isOwn: Bool
-    @State private var inks: Bool
-
-    init(memoryID: String, text: String, isOwn: Bool) {
-        self.memoryID = memoryID
-        self.text = text
-        self.isOwn = isOwn
-        _inks = State(initialValue: !isOwn && InkReveal.isArmed(InkReveal.memoryKey(memoryID)))
-    }
-
-    var body: some View {
-        let key: String = InkReveal.memoryKey(memoryID)
-        Group {
-            if !isOwn, inks {
-                InkRevealText(text: text, once: key).id(key)
-            } else {
-                Text(text)
-            }
-        }
-        .onChange(of: InkReveal.isArmed(key)) { _, armed in
-            if !isOwn, armed { inks = true }
         }
     }
 }
