@@ -400,7 +400,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private var troubleRetry: Task<Void, Never>?
     private var troubleRetryNumber = 0
     private var directReading = false
-    private var directReadSharedGate = ZoneDirectReadGate(minimumGap: 0)
+    private var directReadSharedGate = ZoneDirectReadGate(minimumGap: 0, maxHold: ZoneDirectReadGate.maxWaitSeconds)
     private var directReadBatchPolicy = ZoneDirectRead.BatchThrottlePolicy()
     private var batchedDirectReadWasTokenTake: [CKRecordZone.ID: Bool] = [:]
     private var batchedDirectReadSlotIDs: [CKRecordZone.ID: UUID] = [:]
@@ -2608,7 +2608,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             if safeWait > 0 {
                 directReadSharedGate.maxHold = directReadBatchPolicy.effectiveMaxSharedGateBackoff
                 directReadSharedGate.wait(safeWait, now: directReadNow())
-                MomentsLog.notice(.sharing, "direct-read-batch-rate-limited", count: Int(safeWait.rounded(.up)))
+                MomentsLog.notice(.sharing, "direct-read-batch-rate-limited", count: ZoneDirectRead.safeLogWaitSeconds(safeWait))
             }
         }
         return report
@@ -2803,10 +2803,16 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             slot.directReadToken.noteExpired()
             MomentsLog.notice(.sharing, "direct-read-token-expired")
         case .wait(let seconds):
-            let safeSeconds = clampedDirectReadWaitSeconds(seconds)
-            slot.directReadGate.maxHold = directReadBatchPolicy.effectiveMaxSharedGateBackoff
-            slot.directReadGate.wait(safeSeconds, now: directReadNow())
-            MomentsLog.notice(.sharing, "direct-read-wait", count: Int(safeSeconds.rounded(.up)))
+            if isDailyCirclesEnabled {
+                let safeSeconds = clampedDirectReadWaitSeconds(seconds)
+                slot.directReadGate.maxHold = directReadBatchPolicy.effectiveMaxSharedGateBackoff
+                slot.directReadGate.wait(safeSeconds, now: directReadNow())
+                MomentsLog.notice(.sharing, "direct-read-wait", count: ZoneDirectRead.safeLogWaitSeconds(safeSeconds))
+            } else {
+                let finiteWait = (seconds.isFinite && seconds > 0) ? seconds : 0
+                slot.directReadGate.wait(finiteWait, now: directReadNow())
+                MomentsLog.notice(.sharing, "direct-read-wait", count: ZoneDirectRead.safeLogWaitSeconds(finiteWait))
+            }
         case .other:
             MomentsLog.error(.sharing, "direct-read-failed", error: error, count: slot.coordinator.pending.count)
         }

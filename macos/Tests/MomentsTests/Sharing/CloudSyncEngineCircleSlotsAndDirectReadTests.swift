@@ -1167,4 +1167,166 @@ final class CloudSyncEngineCircleSlotsAndDirectReadTests: XCTestCase {
         XCTAssertEqual(rOk.batchesRun, 1)
         XCTAssertFalse(rOk.stoppedEarlyForRateLimit)
     }
+
+    // MARK: - 7. Review Round 2 Regressions: Small NTP Rollback vs Large Rollback & Flag-OFF Uncapped Valid Wait
+
+    @MainActor
+    func testClockRollbackShiftsSmallStepsWithoutPiercingAndFlagOffPreservesValidLongWait() async throws {
+        let tHigh = t0.addingTimeInterval(10_000)
+
+        // 1. Safe log wait conversion never traps on Double(Int.max), 1e20, or non-finite values.
+        XCTAssertEqual(ZoneDirectRead.safeLogWaitSeconds(.nan), 0)
+        XCTAssertEqual(ZoneDirectRead.safeLogWaitSeconds(.infinity), 0)
+        XCTAssertEqual(ZoneDirectRead.safeLogWaitSeconds(-.infinity), 0)
+        XCTAssertEqual(ZoneDirectRead.safeLogWaitSeconds(-5), 0)
+        XCTAssertEqual(ZoneDirectRead.safeLogWaitSeconds(2.1), 3)
+        XCTAssertEqual(ZoneDirectRead.safeLogWaitSeconds(600), 600)
+        XCTAssertEqual(ZoneDirectRead.safeLogWaitSeconds(Double(Int.max)), Int(Int32.max))
+        XCTAssertEqual(ZoneDirectRead.safeLogWaitSeconds(1e20), Int(Int32.max))
+
+        // 2. Bounded gate (flag ON, maxHold = 180): small NTP rollbacks (-50ms, -2s) preserve remaining wait;
+        //    large rollback (> maxHold) self-heals immediately.
+        var bounded = ZoneDirectReadGate(minimumGap: 15, maxHold: 180)
+        bounded.wait(180, now: tHigh)
+        // Immediate -50ms NTP step right after wait(180) must NOT pierce the 180s backoff.
+        XCTAssertFalse(bounded.isReady(now: tHigh.addingTimeInterval(-0.05)))
+        XCTAssertFalse(bounded.take(now: tHigh.addingTimeInterval(-0.05)))
+        // 5s later (175s remaining), then -2.0s NTP step -> remaining wait stays 175s (blocked at +172.9s, opens at +173s).
+        XCTAssertFalse(bounded.take(now: tHigh.addingTimeInterval(5)))
+        let afterSmallStep = tHigh.addingTimeInterval(3) // -2s from 5s
+        XCTAssertFalse(bounded.isReady(now: afterSmallStep))
+        XCTAssertFalse(bounded.take(now: afterSmallStep))
+        XCTAssertFalse(bounded.isReady(now: afterSmallStep.addingTimeInterval(174.9)))
+        XCTAssertTrue(bounded.isReady(now: afterSmallStep.addingTimeInterval(175.0)))
+        // Large rollback (-500s > maxHold 180s) heals immediately without permanent lock.
+        XCTAssertTrue(bounded.isReady(now: afterSmallStep.addingTimeInterval(-500)))
+        XCTAssertTrue(bounded.take(now: afterSmallStep.addingTimeInterval(-500)))
+
+        // 3. Unbounded default gate (flag OFF, maxHold == nil):
+        //    - valid >300s CloudKit wait (600s) is preserved verbatim;
+        //    - small NTP rollbacks do NOT pierce 15s gap or 600s wait;
+        //    - large backward clock jump (-3600s) shifts notBefore so remaining wait stays 15s (never locks for an hour).
+        var legacyGate = ZoneDirectReadGate(minimumGap: 15)
+        XCTAssertNil(legacyGate.maxHold)
+        XCTAssertTrue(legacyGate.take(now: tHigh))
+        XCTAssertFalse(legacyGate.take(now: tHigh.addingTimeInterval(-0.05)))
+        XCTAssertFalse(legacyGate.take(now: tHigh.addingTimeInterval(-2.0)))
+        let afterHourRollback = tHigh.addingTimeInterval(-3_600)
+        XCTAssertFalse(legacyGate.take(now: afterHourRollback), "rollback shifts 15s gap instead of piercing")
+        XCTAssertTrue(legacyGate.take(now: afterHourRollback.addingTimeInterval(15)), "gate opens after 15s, never locked for 1h")
+
+        legacyGate.wait(600, now: afterHourRollback.addingTimeInterval(15))
+        let waitBase = afterHourRollback.addingTimeInterval(15)
+        XCTAssertFalse(legacyGate.isReady(now: waitBase.addingTimeInterval(300)), "legacy default gate must not cap valid 600s wait at 300s")
+        XCTAssertFalse(legacyGate.isReady(now: waitBase.addingTimeInterval(599)))
+        XCTAssertTrue(legacyGate.isReady(now: waitBase.addingTimeInterval(600)))
+
+        // 4. Custom policy where maxSharedGateBackoff == maxSingleBackoff == 60 must not inline-retry an 86,400s wait.
+        let equalCapPolicy = ZoneDirectRead.BatchThrottlePolicy(
+            maxZonesPerBatch: 2, interBatchDelay: 0.5, defaultRetryAfter: 5,
+            maxRetriesPerZone: 2, maxSingleBackoff: 60, maxSharedGateBackoff: 60
+        )
+        let equalCapReport = await ZoneDirectRead.runBatched(
+            zoneIDs: [circleZoneID("eq-1"), circleZoneID("eq-2")],
+            dailyCirclesEnabled: true,
+            policy: equalCapPolicy,
+            sleep: { _ in },
+            readZone: { _, _ in CKError(.requestRateLimited, userInfo: [CKErrorRetryAfterKey: 86_400.0]) }
+        )
+        XCTAssertTrue(equalCapReport.stoppedEarlyForRateLimit)
+        XCTAssertTrue(equalCapReport.backoffSleeps.isEmpty)
+        XCTAssertEqual(equalCapReport.rateLimitWaitSeconds, 60)
+
+        // 5. CloudSyncEngine flag OFF: directReadFailed .wait preserves valid 600s wait verbatim,
+        //    does not pierce on small NTP rollback, and never traps on .infinity / 1e20.
+        XCTAssertFalse(DailyCirclesFlag.isEnabled(in: defaults))
+        let flagProvider: @Sendable () -> Bool = { [suite = self.defaultsSuiteName!] in
+            guard let ud = UserDefaults(suiteName: suite) else { return false }
+            return DailyCirclesFlag.isEnabled(in: ud)
+        }
+        let offContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(offContainer)
+        let offEngine = try CloudSyncEngine.makeForTesting(
+            container: offContainer,
+            scope: .privateDatabase,
+            zones: [.init(kind: .partnerShared, zoneID: sharedZoneID, stateFolder: dir("r2-off-shared"))],
+            excludedZoneIDs: [ownPreviewsZoneID],
+            accounts: accounts,
+            previews: SharedPreviewFiles(folder: dir("r2-off-previews")),
+            dailyCirclesEnabled: flagProvider
+        )
+        let offClock = OSAllocatedUnfairLock<Date>(initialState: tHigh)
+        let offReads = OSAllocatedUnfairLock<Int>(initialState: 0)
+        let offError = OSAllocatedUnfairLock<Error?>(initialState: CKError(.requestRateLimited, userInfo: [CKErrorRetryAfterKey: 600.0]))
+        await offEngine.testConfigureDirectRead(
+            now: { offClock.withLock { $0 } },
+            sleep: { _ in },
+            handler: { _, _ in
+                offReads.withLock { $0 += 1 }
+                return offError.withLock { $0 }
+            }
+        )
+        _ = await offEngine.readZoneDirectly()
+        XCTAssertEqual(offReads.withLock { $0 }, 1)
+
+        // At +300s (previously truncated by 300s cap), must STILL be held.
+        offClock.withLock { $0 = tHigh.addingTimeInterval(300) }
+        _ = await offEngine.readZoneDirectly()
+        XCTAssertEqual(offReads.withLock { $0 }, 1, "flag-off direct read must preserve valid 600s CloudKit wait")
+
+        // Small NTP step (-2s to +298s) must NOT pierce the remaining 300s wait.
+        offClock.withLock { $0 = tHigh.addingTimeInterval(298) }
+        _ = await offEngine.readZoneDirectly()
+        XCTAssertEqual(offReads.withLock { $0 }, 1, "small NTP rollback must not pierce flag-off wait")
+
+        // At +598s (300s after the shifted +298s point): wait expires cleanly and read runs!
+        // Also return huge 1e20 retryAfter to prove flag-off log clamping never crashes Int(...).
+        offError.withLock { $0 = CKError(.requestRateLimited, userInfo: [CKErrorRetryAfterKey: 1e20]) }
+        offClock.withLock { $0 = tHigh.addingTimeInterval(598) }
+        _ = await offEngine.readZoneDirectly()
+        XCTAssertEqual(offReads.withLock { $0 }, 2)
+
+        // 6. CloudSyncEngine flag ON: small NTP rollback does NOT pierce shared 180s backoff, while large rollback heals.
+        DailyCirclesFlag.setEnabled(true, in: defaults)
+        let onContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(onContainer)
+        let onEngine = try CloudSyncEngine.makeForTesting(
+            container: onContainer,
+            scope: .privateDatabase,
+            zones: [.init(kind: .partnerShared, zoneID: sharedZoneID, stateFolder: dir("r2-on-shared"))],
+            excludedZoneIDs: [ownPreviewsZoneID],
+            accounts: accounts,
+            previews: SharedPreviewFiles(folder: dir("r2-on-previews")),
+            dailyCirclesEnabled: flagProvider
+        )
+        let onClock = OSAllocatedUnfairLock<Date>(initialState: tHigh)
+        let onReads = OSAllocatedUnfairLock<Int>(initialState: 0)
+        let onError = OSAllocatedUnfairLock<Error?>(initialState: CKError(.requestRateLimited, userInfo: [CKErrorRetryAfterKey: 180.0]))
+        await onEngine.testConfigureDirectRead(
+            policy: .init(maxZonesPerBatch: 2, interBatchDelay: 0.5, defaultRetryAfter: 5, maxRetriesPerZone: 1, maxSingleBackoff: 60, maxSharedGateBackoff: 180),
+            now: { onClock.withLock { $0 } },
+            sleep: { _ in },
+            handler: { _, _ in
+                onReads.withLock { $0 += 1 }
+                return onError.withLock { $0 }
+            }
+        )
+        let r1 = await onEngine.readZoneDirectly()
+        XCTAssertTrue(r1.stoppedEarlyForRateLimit)
+        XCTAssertEqual(r1.rateLimitWaitSeconds, 180)
+        XCTAssertEqual(onReads.withLock { $0 }, 1)
+
+        // Small NTP step (-0.05s) right after rate limit: must stay held (zero penetration).
+        onClock.withLock { $0 = tHigh.addingTimeInterval(-0.05) }
+        let rTinyStep = await onEngine.readZoneDirectly()
+        XCTAssertEqual(rTinyStep.batchesRun, 0)
+        XCTAssertEqual(onReads.withLock { $0 }, 1)
+
+        // Large rollback (-500s > maxSharedGateBackoff 180s): self-heals immediately.
+        onError.withLock { $0 = nil }
+        onClock.withLock { $0 = tHigh.addingTimeInterval(-500) }
+        let rHealed = await onEngine.readZoneDirectly()
+        XCTAssertEqual(rHealed.batchesRun, 1)
+        XCTAssertEqual(onReads.withLock { $0 }, 2)
+    }
 }

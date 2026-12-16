@@ -101,6 +101,16 @@ enum ZoneDirectRead {
         return seconds
     }
 
+    /// Converts wait seconds to a log-safe integer count (rounded up),
+    /// clamping strictly below `Int.max` (`Int32.max`) so `Double(Int.max)`
+    /// rounding up to `2^63` can never trap at runtime.
+    static func safeLogWaitSeconds(_ seconds: TimeInterval) -> Int {
+        guard seconds.isFinite, seconds > 0 else { return 0 }
+        let rounded = seconds.rounded(.up)
+        guard rounded.isFinite else { return Int(Int32.max) }
+        return Int(min(rounded, Double(Int32.max)))
+    }
+
     /// Rate-limit or transient busy error that calls for retry-after backoff
     /// during multi-zone batched direct reads.
     enum ThrottleKind: Equatable, Sendable {
@@ -174,17 +184,18 @@ enum ZoneDirectRead {
             return min(inlineCap, effectiveMaxSharedGateBackoff)
         }
 
-        func backoffSeconds(for throttle: ThrottleKind) -> TimeInterval {
-            let raw: TimeInterval
+        func rawBackoffSeconds(for throttle: ThrottleKind) -> TimeInterval {
             switch throttle {
             case .requestRateLimited(let seconds), .zoneBusy(let seconds):
                 if let seconds, seconds.isFinite, seconds > 0 {
-                    raw = seconds
-                } else {
-                    raw = defaultRetryAfter.isFinite ? max(0, defaultRetryAfter) : 0
+                    return seconds
                 }
+                return defaultRetryAfter.isFinite ? max(0, defaultRetryAfter) : 0
             }
-            return min(raw, effectiveMaxSharedGateBackoff)
+        }
+
+        func backoffSeconds(for throttle: ThrottleKind) -> TimeInterval {
+            min(rawBackoffSeconds(for: throttle), effectiveMaxSharedGateBackoff)
         }
     }
 
@@ -252,8 +263,9 @@ enum ZoneDirectRead {
                         await onFinalFailure(zoneID, error)
                         break
                     }
-                    let wait = policy.backoffSeconds(for: throttle)
-                    if attempt < policy.maxRetriesPerZone, wait <= maxInline {
+                    let rawWait = policy.rawBackoffSeconds(for: throttle)
+                    let wait = min(rawWait, policy.effectiveMaxSharedGateBackoff)
+                    if attempt < policy.maxRetriesPerZone, rawWait <= maxInline {
                         attempt += 1
                         report.backoffSleeps.append(wait)
                         await sleep(wait)
@@ -282,16 +294,18 @@ enum ZoneDirectRead {
 /// for a sync every few seconds on both Macs; without this, the reads ran
 /// into CloudKit's rate limit (which the engine's own sends then share).
 struct ZoneDirectReadGate {
-    /// Upper bound on any single gate hold so malformed `retryAfter` values or
-    /// backward wall-clock jumps can never lock reads permanently.
+    /// Default upper bound for bounded shared gates (e.g. multi-circle batching)
+    /// so malformed `retryAfter` values or large clock jumps never lock forever.
     static let maxWaitSeconds: TimeInterval = 300
 
     var minimumGap: TimeInterval = 15
-    var maxHold: TimeInterval = ZoneDirectReadGate.maxWaitSeconds
+    /// Optional upper bound on a single hold; `nil` (default) preserves valid
+    /// finite CloudKit waits verbatim for legacy single-zone callers.
+    var maxHold: TimeInterval? = nil
     private(set) var notBefore: Date = .distantPast
     private var lastObservedNow: Date?
 
-    init(minimumGap: TimeInterval = 15, maxHold: TimeInterval = ZoneDirectReadGate.maxWaitSeconds) {
+    init(minimumGap: TimeInterval = 15, maxHold: TimeInterval? = nil) {
         self.minimumGap = minimumGap
         self.maxHold = maxHold
     }
@@ -300,28 +314,38 @@ struct ZoneDirectReadGate {
         minimumGap.isFinite ? max(0, minimumGap) : 15
     }
 
-    private var effectiveMaxHold: TimeInterval {
-        let gap = effectiveGap
-        let cap = maxHold.isFinite ? max(gap, maxHold) : max(gap, Self.maxWaitSeconds)
-        return cap
+    private var effectiveMaxHold: TimeInterval? {
+        guard let maxHold, maxHold.isFinite else { return nil }
+        return max(effectiveGap, maxHold)
     }
 
-    /// Heals `notBefore` if the wall clock moved backward or `notBefore` sits
-    /// further ahead than `effectiveMaxHold`.
-    mutating func healClockRollbackIfNeeded(now: Date) {
-        if let last = lastObservedNow, now < last {
-            notBefore = .distantPast
-        } else if notBefore.timeIntervalSince(now) > effectiveMaxHold {
-            notBefore = .distantPast
+    private func adjustedNotBefore(at now: Date) -> Date {
+        var candidate = notBefore
+        if let last = lastObservedNow, now < last, Date.distantPast < candidate {
+            let rollback = last.timeIntervalSince(now)
+            if let cap = effectiveMaxHold, rollback > cap {
+                return .distantPast
+            }
+            candidate = candidate.addingTimeInterval(-rollback)
         }
+        if let cap = effectiveMaxHold, candidate.timeIntervalSince(now) > cap {
+            return .distantPast
+        }
+        return candidate
+    }
+
+    /// Preserves remaining hold duration across small backward wall-clock steps
+    /// (such as NTP adjustments) by shifting `notBefore` by the rollback offset,
+    /// while self-healing to `.distantPast` when rollback or remaining wait
+    /// exceeds `maxHold`.
+    mutating func healClockRollbackIfNeeded(now: Date) {
+        notBefore = adjustedNotBefore(at: now)
         lastObservedNow = now
     }
 
     /// Whether a read may start at `now` without advancing `notBefore`.
     func isReady(now: Date) -> Bool {
-        if let last = lastObservedNow, now < last { return true }
-        if notBefore.timeIntervalSince(now) > effectiveMaxHold { return true }
-        return !(now < notBefore)
+        !(now < adjustedNotBefore(at: now))
     }
 
     /// Whether a read may start now; if so, the next waits `minimumGap`.
@@ -335,7 +359,16 @@ struct ZoneDirectReadGate {
     /// CloudKit asked to wait `seconds` before asking again.
     mutating func wait(_ seconds: TimeInterval, now: Date) {
         healClockRollbackIfNeeded(now: now)
-        let sanitized = (seconds.isFinite && seconds > 0) ? min(seconds, effectiveMaxHold) : 0
+        let sanitized: TimeInterval
+        if seconds.isFinite, seconds > 0 {
+            if let cap = effectiveMaxHold {
+                sanitized = min(seconds, cap)
+            } else {
+                sanitized = seconds
+            }
+        } else {
+            sanitized = 0
+        }
         let until = now.addingTimeInterval(max(sanitized, effectiveGap))
         if notBefore < until { notBefore = until }
     }
