@@ -62,7 +62,7 @@ public struct PhotosImporter {
         self.source = source
         self.configuration = configuration
         self.geocoder = geocoder ?? CoreLocationImportGeocoder()
-        self.geocodeCache = geocodeCache ?? ImportGeocodeCache(fileURL: ImportGeocodeCache.defaultFileURL)
+        self.geocodeCache = geocodeCache ?? ImportGeocodeCache(fileURL: ImportGeocodeCache.liveFileURL)
         self.mapper = mapper
     }
 

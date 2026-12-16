@@ -15,7 +15,14 @@ import SwiftData
 /// failed write is logged and the edit goes on: a correction is never lost
 /// because the log could not be written.
 actor TripCorrectionLog {
-    static let shared = TripCorrectionLog()
+    static let shared: TripCorrectionLog = {
+        #if DEBUG
+        if TestDataIsolationGuard.isTestProcess {
+            return TripCorrectionLog(fileURL: TestDataIsolationGuard.testTempURL("Moments-TestTripCorrections.jsonl", isDirectory: false))
+        }
+        #endif
+        return TripCorrectionLog()
+    }()
 
     /// Where the log lives; tests pass a temporary file.
     nonisolated let fileURL: URL
@@ -49,6 +56,7 @@ actor TripCorrectionLog {
 
     /// Appends one line. Never throws: a failure is logged, not shown.
     func append(_ entry: Entry) {
+        TestDataIsolationGuard.assertSafeFileURL(fileURL, purpose: "TripCorrectionLog")
         do {
             var data: Data = try JSONEncoder().encode(entry)
             data.append(0x0A)

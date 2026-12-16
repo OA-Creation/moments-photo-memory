@@ -165,6 +165,7 @@ public struct FilmFolder: Sendable {
     public let keptVersions: Int
 
     public init(root: URL, keptVersions: Int = FilmFolder.keptVersions) {
+        TestDataIsolationGuard.assertSafeFileURL(root, purpose: "FilmFolder")
         self.root = root
         self.keptVersions = max(1, keptVersions)
     }

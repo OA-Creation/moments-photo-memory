@@ -1,5 +1,6 @@
 // high-risk: the stored data model, every older schema version and the migrations between them
 import Foundation
+import MomentsCore
 import SQLite3
 import SwiftData
 
@@ -4651,6 +4652,7 @@ public enum MomentsPersistence {
         notices: UserDefaults = .standard
     ) throws -> (container: ModelContainer, recovery: StoreRecovery?) {
         let storeURL = try url ?? defaultStoreURL()
+        TestDataIsolationGuard.assertSafeFileURL(storeURL, purpose: "SwiftData store")
         do {
             return (try makeContainer(url: storeURL), nil)
         } catch {
@@ -4738,6 +4740,7 @@ public enum MomentsPersistence {
         }
 
         let storeURL = try url ?? defaultStoreURL()
+        TestDataIsolationGuard.assertSafeFileURL(storeURL, purpose: "SwiftData store")
         try FileManager.default.createDirectory(
             at: storeURL.deletingLastPathComponent(),
             withIntermediateDirectories: true
@@ -4982,6 +4985,7 @@ public enum MomentsPersistence {
     /// the preview bundle while the normal app continues to use ``Moments``.
     public static func defaultStoreURL() throws -> URL {
         let folder = defaultStoreFolder()
+        TestDataIsolationGuard.assertSafeFileURL(folder, purpose: "SwiftData store")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         return folder.appending(path: "Moments.store")
     }

@@ -1,4 +1,5 @@
 import Foundation
+import MomentsCore
 
 /// Whether imports bring screenshots in: the "Also import screenshots" box in
 /// the folder picker and the Apple Photos import window. Off unless the
@@ -23,16 +24,14 @@ enum ScreenshotImportChoice {
     /// same Mac, import screenshots).
     nonisolated static let store: UserDefaults = {
         let process = ProcessInfo.processInfo
-        let underTests: Bool = process.arguments.contains("-MomentsUITestStoreDirectory")
-            || process.arguments.contains("-MomentsUITesting")
-            || process.environment["XCTestConfigurationFilePath"] != nil
-        // One per test process: two test runs at once on one Mac (the
-        // parallel lane) share the app's settings, and one run's tick must
-        // not reach the other.
         let name: String = "\(uiTestSuite).\(process.processIdentifier)"
-        guard underTests, let suite = UserDefaults(suiteName: name) else { return .standard }
-        suite.removePersistentDomain(forName: name)
-        return suite
+        if TestDataIsolationGuard.isTestProcess, let suite = UserDefaults(suiteName: name) {
+            suite.removePersistentDomain(forName: name)
+            TestDataIsolationGuard.assertSafeUserDefaults(suite, suiteName: name, purpose: "ScreenshotImportChoice")
+            return suite
+        }
+        TestDataIsolationGuard.assertSafeUserDefaults(.standard, purpose: "ScreenshotImportChoice")
+        return .standard
     }()
 
     static let uiTestSuite = "moments.uitest.screenshotChoice"

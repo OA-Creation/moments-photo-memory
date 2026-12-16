@@ -172,7 +172,7 @@ struct FolderImporter {
     ) {
         self.configuration = configuration
         self.geocoder = geocoder
-        self.geocodeCache = geocodeCache ?? ImportGeocodeCache(fileURL: ImportGeocodeCache.defaultFileURL)
+        self.geocodeCache = geocodeCache ?? ImportGeocodeCache(fileURL: ImportGeocodeCache.liveFileURL)
         self.geocodeDelay = geocodeDelay
         self.timeZoneDelay = timeZoneDelay
         self.resumeStore = resumeStore

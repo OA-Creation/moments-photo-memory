@@ -106,18 +106,18 @@ public struct AISettings: Equatable, Sendable {
             if !ProcessInfo.processInfo.arguments.contains("-MomentsUITestKeepAISettings") {
                 suite.removePersistentDomain(forName: testSuiteName)
             }
+            TestDataIsolationGuard.assertSafeUserDefaults(suite, suiteName: testSuiteName, purpose: "AISettings")
             return suite
         }
         #endif
+        TestDataIsolationGuard.assertSafeUserDefaults(.standard, purpose: "AISettings")
         return .standard
     }
 
     #if DEBUG
-    /// A UI test's app: its AI keys stay in memory and its AI settings in a
-    /// suite of their own, whichever test launch argument it has.
-    static let underUITests = ProcessInfo.processInfo.arguments.contains("-MomentsUITesting")
-        || ProcessInfo.processInfo.arguments.contains("-MomentsUITestStoreDirectory")
-        || ProcessInfo.processInfo.arguments.contains("-MomentsPhoneScenario")
+    /// A test process (UI tests or unit tests): its AI keys stay in memory and
+    /// its AI settings in a suite of their own.
+    static let underUITests = TestDataIsolationGuard.isTestProcess
     static let testSuiteName = "com.momentsphotomemory.Moments.ui-testing.ai"
 
     /// Each UI test starts at the default AI setup, whatever address or
@@ -725,21 +725,25 @@ public protocol AIKeychainBackend: Sendable {
 
 private struct SystemKeychainBackend: AIKeychainBackend {
     func copyMatching(_ query: [String: Any]) -> (status: OSStatus, data: Data?) {
+        TestDataIsolationGuard.assertSafeKeychainService(query[kSecAttrService as String] as? String ?? AIKeychain.service, purpose: "AIKeychain")
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         return (status, result as? Data)
     }
 
     func update(_ query: [String: Any], attributes: [String: Any]) -> OSStatus {
-        SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        TestDataIsolationGuard.assertSafeKeychainService(query[kSecAttrService as String] as? String ?? AIKeychain.service, purpose: "AIKeychain")
+        return SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
     }
 
     func add(_ item: [String: Any]) -> OSStatus {
-        SecItemAdd(item as CFDictionary, nil)
+        TestDataIsolationGuard.assertSafeKeychainService(item[kSecAttrService as String] as? String ?? AIKeychain.service, purpose: "AIKeychain")
+        return SecItemAdd(item as CFDictionary, nil)
     }
 
     func delete(_ query: [String: Any]) -> OSStatus {
-        SecItemDelete(query as CFDictionary)
+        TestDataIsolationGuard.assertSafeKeychainService(query[kSecAttrService as String] as? String ?? AIKeychain.service, purpose: "AIKeychain")
+        return SecItemDelete(query as CFDictionary)
     }
 }
 

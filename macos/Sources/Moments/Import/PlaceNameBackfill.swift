@@ -338,7 +338,7 @@ final class PlaceNameBackfillScheduler {
     var makeBackfill: () -> PlaceNameBackfill = {
         PlaceNameBackfill(
             geocoder: CoreLocationImportGeocoder(),
-            geocodeCache: ImportGeocodeCache(fileURL: ImportGeocodeCache.defaultFileURL)
+            geocodeCache: ImportGeocodeCache(fileURL: ImportGeocodeCache.liveFileURL)
         )
     }
 

@@ -353,7 +353,10 @@ final class ThumbnailCache {
         self.ownPreviewGate = OwnPreviewFetchGate(limit: maxConcurrentOwnPreviewFetches)
         self.decodeGate = OwnPreviewFetchGate(limit: max(2, min(4, ProcessInfo.processInfo.activeProcessorCount / 2)))
         self.editions = ThumbnailEditions()
-        if let directory { Self.prepare(directory) }
+        if let directory {
+            TestDataIsolationGuard.assertSafeFileURL(directory, purpose: "ThumbnailCache")
+            Self.prepare(directory)
+        }
         if observeMemoryPressure {
             installMemoryPressureObserver()
         }
@@ -416,11 +419,7 @@ final class ThumbnailCache {
 
     nonisolated private static var defaultDirectory: URL? {
         #if DEBUG
-        // UI and unit tests never write into the user's Application Support.
-        let arguments = ProcessInfo.processInfo.arguments
-        if arguments.contains("-MomentsUITesting") || arguments.contains("-MomentsUITestStoreDirectory") || UnitTestHostDelegate.isUnitTestHost {
-            return FileManager.default.temporaryDirectory.appending(path: "MomentsTestThumbnails-\(ProcessInfo.processInfo.processIdentifier)", directoryHint: .isDirectory)
-        }
+        if TestDataIsolationGuard.isTestProcess { return TestDataIsolationGuard.testTempURL("MomentsTestThumbnails") }
         #endif
         return MomentsPersistence.appDataFolder
             .appending(path: "Thumbnails", directoryHint: .isDirectory)

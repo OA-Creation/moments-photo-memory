@@ -332,6 +332,7 @@ struct ChapterFilmCache: Sendable {
 
     /// Ensures the cache directory exists and is excluded from iCloud/iTunes backups.
     func prepareDirectory() throws {
+        TestDataIsolationGuard.assertSafeFileURL(directory, purpose: "ChapterFilmCache")
         let fm = FileManager.default
         try fm.createDirectory(at: directory, withIntermediateDirectories: true)
         var target = directory

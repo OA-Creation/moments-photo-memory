@@ -402,6 +402,7 @@ actor BoundPersonPrototypeCache {
     }
 
     private func persistToDisk() {
+        TestDataIsolationGuard.assertSafeFileURL(fileURL, purpose: "BoundPersonPrototypeCache")
         if entries.isEmpty {
             if FileManager.default.fileExists(atPath: fileURL.path) {
                 try? FileManager.default.removeItem(at: fileURL)
