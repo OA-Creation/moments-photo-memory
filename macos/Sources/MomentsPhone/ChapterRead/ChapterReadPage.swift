@@ -104,6 +104,8 @@ struct ChapterReadPage: View {
 
     @Environment(ChapterShelf.self) private var shelf
     @Environment(PhoneActions.self) private var actions
+    @Environment(PhoneStatus.self) private var status: PhoneStatus?
+    @Environment(PhoneRouter.self) private var router: PhoneRouter?
     @Environment(PhonePeople.self) private var people: PhonePeople?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.locale) private var locale
@@ -180,7 +182,20 @@ struct ChapterReadPage: View {
     private func chapterContent(_ chapter: TimelineTrip) -> some View {
         let _ = shelf.collectionMemoriesRevision
         let card: ChapterCard? = shelf.cards.first { (entry: ChapterCard) -> Bool in entry.id == chapterID }
-        let isShared: Bool = card?.isShared ?? true
+        let isShared: Bool = card?.isShared ?? false
+        let isPartnerNamedTitle: Bool = actions.isChapterNamedByPartner(
+            chapter.id,
+            isShared: isShared,
+            isShareOwner: status?.isShareOwner ?? true
+        )
+        let translationGlossary: TranslationGlossary = people?.translationGlossary(
+            myName: myName,
+            partnerName: partnerName
+        ) ?? PhoneTranslationGlossary.make(people: [], myName: myName, partnerName: partnerName)
+        let chapterPlaceName: String? = chapter.cityNames.first ?? (chapter.name.isEmpty ? nil : chapter.name)
+        let openAISettings: (@MainActor () -> Void)? = router.map { activeRouter in
+            { activeRouter.showSettings() }
+        }
         let resolvedCoverID: String? = shelf.resolvedCoverPhotoID(for: chapter.id) ?? chapter.cover?.id
         let resolvedCoverFocus: CoverFocus? = resolvedCoverID.flatMap { shelf.coverFocus(for: chapter.id, photoID: $0) }
         let hasManualCover: Bool = shelf.hasManualCover(for: chapter.id)
@@ -208,6 +223,13 @@ struct ChapterReadPage: View {
             grouping: resolvedCollectionMemories.filter { (memory: ChapterReadCollectionMemory) -> Bool in memory.scope == .day },
             by: \.scopeKey
         )
+        let chapterPartnerItems: [TranslationItemInput] = ChapterReadTranslationSupport.partnerTranslationItems(
+            tripMemories: tripMemories,
+            days: visibleDays,
+            dayMemoriesByKey: dayMemoriesByKey,
+            glossary: translationGlossary,
+            commentsByMemoryID: { (id: String) in actions.comments(for: id) }
+        )
         let containerHeight: Double = windowMetrics.height
         let safeTop: Double = windowMetrics.safeTop
         let coverHeight: CGFloat = CGFloat(ChapterReadCoverMetrics.height(forScreenHeight: containerHeight))
@@ -217,9 +239,12 @@ struct ChapterReadPage: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     ChapterReadCover(
+                        chapterID: chapter.id,
                         coverPhotoID: resolvedCoverID,
                         coverFocus: resolvedCoverFocus,
                         title: chapter.name,
+                        isPartnerNamedTitle: isPartnerNamedTitle,
+                        translationGlossary: translationGlossary,
                         subtitle: coverSubtitle(for: chapter),
                         isShared: isShared,
                         hasFilm: hasFilm,
@@ -259,12 +284,15 @@ struct ChapterReadPage: View {
                                         ChapterReadCollectionMemoryRow(
                                             memory: memory,
                                             authorName: AuthorNames.label(isOwn: memory.isOwn, myName: myName, partnerName: partnerName),
-                                            suffix: String(localized: "Whole trip")
+                                            suffix: String(localized: "Whole trip"),
+                                            glossary: translationGlossary,
+                                            coarsePlaceName: chapterPlaceName,
+                                            chapterPartnerItems: chapterPartnerItems,
+                                            onOpenAISettings: openAISettings
                                         )
                                     }
                                 }
                             }
-                            .padding(.horizontal, PhoneMetrics.textInset - PhoneMetrics.screenInset)
                         }
 
                         if visibleDays.isEmpty {
@@ -324,6 +352,10 @@ struct ChapterReadPage: View {
                                         collapseStackIDByLeaderPhotoID: collapseLeaders,
                                         currentCoverPhotoID: resolvedCoverID,
                                         hasManualCover: hasManualCover,
+                                        translationGlossary: translationGlossary,
+                                        chapterPlaceName: chapterPlaceName,
+                                        chapterPartnerItems: chapterPartnerItems,
+                                        onOpenAISettings: openAISettings,
                                         onToggleStack: { (stackID: String) in
                                             if expandedStackIDs.contains(stackID) {
                                                 expandedStackIDs.remove(stackID)
@@ -393,7 +425,10 @@ struct ChapterReadPage: View {
 
             ChapterReadScrollAwareTopBar(
                 tracker: scrollTracker,
+                chapterID: chapter.id,
                 title: chapter.name,
+                isPartnerNamedTitle: isPartnerNamedTitle,
+                translationGlossary: translationGlossary,
                 activeFilterCount: filter.activeCount,
                 onBack: { dismiss() },
                 onFilter: { isShowingFilter = true },
@@ -620,7 +655,10 @@ struct ChapterReadPage: View {
 /// state transitions never rebuild `ChapterReadPage.chapterContent`.
 private struct ChapterReadScrollAwareTopBar: View {
     let tracker: ChapterScrollTracker
+    var chapterID: String = ""
     let title: String
+    var isPartnerNamedTitle: Bool = false
+    var translationGlossary: TranslationGlossary = .empty
     let activeFilterCount: Int
     let onBack: () -> Void
     let onFilter: () -> Void
@@ -631,7 +669,10 @@ private struct ChapterReadScrollAwareTopBar: View {
 
     var body: some View {
         ChapterReadTopBar(
+            chapterID: chapterID,
             title: title,
+            isPartnerNamedTitle: isPartnerNamedTitle,
+            translationGlossary: translationGlossary,
             isCollapsed: tracker.isHeaderCollapsed,
             activeFilterCount: activeFilterCount,
             onBack: onBack,

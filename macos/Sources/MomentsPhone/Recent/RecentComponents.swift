@@ -103,9 +103,31 @@ struct RecentThumbnailView: View {
 /// left, optional unread terracotta dot + headline + timestamp on top, and
 /// first line of the memory/comment (or chapter name for a folded summary)
 /// below.
+/// Pure compact-presentation helpers for partner updates on the Recent tab:
+/// renders 1–2 lines of translated preview only with zero footnotes, buttons,
+/// or context menus (mock-up 03-recent-feed-clean-translation).
+enum RecentUpdateTranslationSupport {
+    static func lineLimit(isAccessibilitySize: Bool) -> Int {
+        isAccessibilitySize ? 3 : 2
+    }
+
+    static func presentation(isAccessibilitySize: Bool) -> TranslatedTextPresentation {
+        .compact(lineLimit: lineLimit(isAccessibilitySize: isAccessibilitySize))
+    }
+
+    static func context(for item: RecentUpdateRow.Single) -> TranslationContext {
+        TranslationContext(
+            authorRoleDescription: item.kind == .memory ? "partner memory" : "partner reply",
+            coarsePlaceName: item.chapterName.isEmpty ? nil : item.chapterName
+        )
+    }
+}
+
 struct RecentUpdateRowView: View {
     let row: RecentUpdateRow
     let partnerName: String
+    var glossary: TranslationGlossary = .empty
+    var isPartnerNamedChapter: Bool = false
     let action: () -> Void
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -189,21 +211,55 @@ struct RecentUpdateRowView: View {
     private var subtitleLine: some View {
         switch row {
         case .single(let item):
-            Text(item.preview)
-                .font(PaperType.comment)
-                .foregroundStyle(Paper.muted)
-                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 2)
-                .multilineTextAlignment(.leading)
-                .fixedSize(horizontal: false, vertical: true)
-                .truncationMode(.tail)
+            TranslatedTextBlock(
+                itemID: item.id,
+                text: item.preview,
+                author: .partner,
+                glossary: glossary,
+                presentation: RecentUpdateTranslationSupport.presentation(
+                    isAccessibilitySize: dynamicTypeSize.isAccessibilitySize
+                ),
+                font: PaperType.comment,
+                foregroundStyle: Paper.muted,
+                lineSpacing: 0,
+                translationContext: {
+                    RecentUpdateTranslationSupport.context(for: item)
+                }
+            )
+            .multilineTextAlignment(.leading)
+            .truncationMode(.tail)
         case .chapterSummary(let summary):
-            Text(summary.chapterName)
-                .font(.subheadline)
-                .foregroundStyle(Paper.muted)
-                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+            if isPartnerNamedChapter {
+                TranslatedTextBlock(
+                    itemID: ChapterReadTranslationSupport.chapterTitleItemID(
+                        for: summary.chapterID,
+                        fallbackTitle: summary.chapterName
+                    ),
+                    text: summary.chapterName,
+                    author: .partner,
+                    glossary: glossary,
+                    presentation: .compact(lineLimit: dynamicTypeSize.isAccessibilitySize ? 2 : 1),
+                    font: .subheadline,
+                    foregroundStyle: Paper.muted,
+                    lineSpacing: 0,
+                    translationContext: {
+                        TranslationContext(
+                            authorRoleDescription: "partner chapter title",
+                            coarsePlaceName: summary.chapterName.isEmpty ? nil : summary.chapterName
+                        )
+                    }
+                )
                 .multilineTextAlignment(.leading)
-                .fixedSize(horizontal: false, vertical: true)
                 .truncationMode(.tail)
+            } else {
+                Text(summary.chapterName)
+                    .font(.subheadline)
+                    .foregroundStyle(Paper.muted)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .truncationMode(.tail)
+            }
         }
     }
 

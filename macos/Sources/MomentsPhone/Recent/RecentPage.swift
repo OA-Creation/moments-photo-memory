@@ -24,6 +24,7 @@ struct RecentPage: View {
     @Environment(\.calendar) private var calendar
     @Environment(\.locale) private var locale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(AuthorNames.myNameKey) private var storedMyName = ""
     @AppStorage(AuthorNames.partnerNameKey) private var storedPartnerName = ""
 
     @State private var photosController = RecentPhotosController()
@@ -434,7 +435,13 @@ struct RecentPage: View {
     }
 
     private func whatsNewSection(updates: [RecentUpdateRow], partnerName: String) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let translationGlossary: TranslationGlossary = people?.translationGlossary(
+            myName: storedMyName,
+            partnerName: storedPartnerName
+        ) ?? PhoneTranslationGlossary.make(people: [], myName: storedMyName, partnerName: storedPartnerName)
+        let sharedChapterIDs = Set(shelf.cards.filter(\.isShared).map(\.id))
+
+        return VStack(alignment: .leading, spacing: 10) {
             Text("What's new")
                 .font(.footnote.weight(.medium))
                 .foregroundStyle(Paper.muted)
@@ -442,7 +449,7 @@ struct RecentPage: View {
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("recent.whatsNew.heading")
 
-            VStack(spacing: 0) {
+            LazyVStack(spacing: 0) {
                 ForEach(Array(updates.enumerated()), id: \.element.id) { (index: Int, row: RecentUpdateRow) in
                     if index > 0 {
                         Rectangle()
@@ -451,7 +458,24 @@ struct RecentPage: View {
                             .padding(.horizontal, 14)
                             .accessibilityHidden(true)
                     }
-                    RecentUpdateRowView(row: row, partnerName: partnerName) {
+                    let isPartnerChapter: Bool = {
+                        switch row {
+                        case .single:
+                            return false
+                        case .chapterSummary(let summary):
+                            return actions.isChapterNamedByPartner(
+                                summary.chapterID,
+                                isShared: sharedChapterIDs.contains(summary.chapterID),
+                                isShareOwner: status.isShareOwner
+                            )
+                        }
+                    }()
+                    RecentUpdateRowView(
+                        row: row,
+                        partnerName: partnerName,
+                        glossary: translationGlossary,
+                        isPartnerNamedChapter: isPartnerChapter
+                    ) {
                         openUpdate(row)
                     }
                 }
