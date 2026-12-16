@@ -301,6 +301,15 @@ struct ChapterFilmCache: Sendable {
     static let defaultMaxFiles: Int = 5
 
     static func `default`() -> ChapterFilmCache {
+        #if DEBUG
+        if TestDataIsolationGuard.isTestProcess {
+            return ChapterFilmCache(
+                directory: TestDataIsolationGuard.testTempURL("MomentsTestChapterFilms"),
+                maxBytes: defaultMaxBytes,
+                maxFiles: defaultMaxFiles
+            )
+        }
+        #endif
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         return ChapterFilmCache(

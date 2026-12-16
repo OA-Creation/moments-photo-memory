@@ -40,9 +40,11 @@ final class TestDataIsolationGuardTests: XCTestCase {
             for service in ["Moments AI", "Moments OwnZone", "Moments Film"] {
                 TestDataIsolationGuard.assertSafeKeychainService(service, purpose: "unit-test-keychain")
             }
+            // FilmFolder(root:) performs zero disk I/O in init and must wire directly into the guard.
+            _ = FilmFolder(root: appSupport.appendingPathComponent("Moments Films", isDirectory: true))
         }
 
-        XCTAssertEqual(failures.count, realURLs.count + 2 + 3)
+        XCTAssertEqual(failures.count, realURLs.count + 2 + 3 + 1)
         XCTAssertTrue(failures.allSatisfy { $0.contains("Test data isolation violation") })
     }
 
@@ -76,8 +78,47 @@ final class TestDataIsolationGuardTests: XCTestCase {
         XCTAssertFalse(TestDataIsolationGuard.isTestProcess(arguments: ["/Applications/Moments.app"], environment: [:], hasXCTestClass: false))
         XCTAssertTrue(TestDataIsolationGuard.isTestProcess(arguments: [], environment: ["XCTestConfigurationFilePath": "/tmp/test.xctestconfiguration"], hasXCTestClass: false))
         XCTAssertTrue(TestDataIsolationGuard.isTestProcess(arguments: [], environment: [:], hasXCTestClass: true))
+        // Linux swift test binaries end in .xctest, /xctest, or /swiftpm-testing-helper without XCTestConfigurationFilePath or ObjC runtime.
+        for binary in [
+            "/workspace/.build/debug/MomentsCorePackageTests.xctest",
+            "/usr/bin/xctest",
+            "/usr/libexec/swift/pm/swiftpm-testing-helper",
+        ] {
+            XCTAssertTrue(TestDataIsolationGuard.isTestProcess(arguments: [binary], environment: [:], hasXCTestClass: false), "Expected \(binary) to mark test process")
+        }
         for flag in ["-MomentsUITesting", "-MomentsUITestStoreDirectory", "-MomentsPhoneScenario", "-MomentsPhoneShowcase"] {
             XCTAssertTrue(TestDataIsolationGuard.isTestProcess(arguments: ["Moments", flag], environment: [:], hasXCTestClass: false), "Expected \(flag) to mark test process")
         }
+    }
+
+    func testGuardFallsBackToHomeLibrarySubpathsWhenSystemDirectoriesAreNil() {
+        let fakeHome = URL(fileURLWithPath: "/synthetic-home", isDirectory: true)
+        let fakeTemp = URL(fileURLWithPath: "/synthetic-tmp", isDirectory: true)
+        let realPaths = [
+            fakeHome.appendingPathComponent("Library/Application Support/Moments/Moments.store"),
+            fakeHome.appendingPathComponent("Library/Caches/BoundPersonPrototypes/prototypes-v1.json"),
+            fakeHome.appendingPathComponent("Library/Caches/ChapterFilms/ch1.mp4"),
+        ]
+        for url in realPaths {
+            XCTAssertTrue(
+                TestDataIsolationGuard.isRealUserDataURL(
+                    url,
+                    applicationSupportDirectory: nil,
+                    cachesDirectory: nil,
+                    temporaryDirectory: fakeTemp,
+                    homeDirectory: fakeHome
+                ),
+                "Expected fallback guard to flag \(url.lastPathComponent)"
+            )
+        }
+        XCTAssertFalse(
+            TestDataIsolationGuard.isRealUserDataURL(
+                fakeTemp.appendingPathComponent("Moments.store"),
+                applicationSupportDirectory: nil,
+                cachesDirectory: nil,
+                temporaryDirectory: fakeTemp,
+                homeDirectory: fakeHome
+            )
+        )
     }
 }

@@ -17,20 +17,58 @@ final class AppTestDataIsolationGuardTests: XCTestCase {
         XCTAssertTrue(AIKeychain.keepsKeysInMemory)
         XCTAssertTrue(OwnZoneKeychain.keepsKeysInMemory)
 
-        // On-disk caches and logs must resolve outside real Application Support.
+        // On-disk caches and logs must resolve outside real Application Support and Caches.
         XCTAssertFalse(TestDataIsolationGuard.isRealUserDataURL(TripCorrectionLog.shared.fileURL))
+        XCTAssertFalse(TestDataIsolationGuard.isRealUserDataURL(TripCorrectionLog(fileURL: nil).fileURL))
         XCTAssertNil(ImportGeocodeCache.liveFileURL)
         XCTAssertFalse(TestDataIsolationGuard.isRealUserDataURL(FootprintsGeocodeCache.liveFileURL()))
         XCTAssertFalse(TestDataIsolationGuard.isRealUserDataURL(TranslationCache.liveDirectoryURL()))
+        XCTAssertFalse(TestDataIsolationGuard.isRealUserDataURL(OnDemandCloudMediaStore.defaultCacheFolder))
+        XCTAssertFalse(TestDataIsolationGuard.isRealUserDataURL(ChapterFilmCache.default().directory))
+        XCTAssertFalse(TestDataIsolationGuard.isRealUserDataURL(BoundPersonPrototypeCache.liveFileURL))
+        XCTAssertTrue(TestDataIsolationGuard.isRealUserDataURL(BoundPersonPrototypeCache.defaultFileURL))
         if let thumbDir = ThumbnailCache.diskCacheDirectory {
             XCTAssertFalse(TestDataIsolationGuard.isRealUserDataURL(thumbDir))
         }
-        if let previews = SharedPreviewFiles.standard {
+        let previews = SharedPreviewFiles.standard
+        XCTAssertNotNil(previews)
+        if let previews {
             XCTAssertFalse(TestDataIsolationGuard.isRealUserDataURL(previews.folder))
         }
-        if let avatars = PersonAvatarFiles.standard {
+        let avatars = PersonAvatarFiles.standard
+        XCTAssertNotNil(avatars)
+        if let avatars {
             XCTAssertFalse(TestDataIsolationGuard.isRealUserDataURL(avatars.folder))
         }
+    }
+
+    func testDefaultFilmCacheAndGuardTriggersForRealCachesAndPreviews() throws {
+        // ChapterFilmCache.default() must safely prepare its isolated temp directory without tripping the guard.
+        var defaultFailures: [String] = []
+        try TestDataIsolationGuard.withFailureHandler({ message, _, _ in
+            defaultFailures.append(message)
+        }) {
+            try ChapterFilmCache.default().prepareDirectory()
+        }
+        XCTAssertTrue(defaultFailures.isEmpty, "ChapterFilmCache.default() tripped guard: \(defaultFailures)")
+
+        // Real Caches and SharedPreviews/PersonAvatars defaultFolder URLs must trip the guard.
+        let realCaches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true).appending(path: "Library/Caches", directoryHint: .isDirectory)
+        var realFailures: [String] = []
+        TestDataIsolationGuard.withFailureHandler({ message, _, _ in
+            realFailures.append(message)
+        }) {
+            TestDataIsolationGuard.assertSafeFileURL(realCaches.appending(path: "ChapterFilms", directoryHint: .isDirectory), purpose: "ChapterFilmCache")
+            TestDataIsolationGuard.assertSafeFileURL(BoundPersonPrototypeCache.defaultFileURL, purpose: "BoundPersonPrototypeCache")
+            if let folder = SharedPreviewFiles.defaultFolder {
+                TestDataIsolationGuard.assertSafeFileURL(folder, purpose: "SharedPreviewFiles")
+            }
+            if let folder = PersonAvatarFiles.defaultFolder {
+                TestDataIsolationGuard.assertSafeFileURL(folder, purpose: "PersonAvatarFiles")
+            }
+        }
+        XCTAssertEqual(realFailures.count, 4)
     }
 
     func testGuardTriggersForDefaultStoreAndAllowsTempStore() throws {

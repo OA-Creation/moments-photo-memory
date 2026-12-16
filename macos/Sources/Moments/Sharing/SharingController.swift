@@ -1810,7 +1810,7 @@ final class SharingController {
             return await existing.registeredCircleZoneIDs.count
         }
         guard let modelContainer, let store = settingsStore, let accounts else { throw CircleSharingError.notReady }
-        let previews = SharedPreviewFiles(folder: SharedPreviewFiles.defaultFolder ?? store.folder.appending(path: "previews"))
+        let previews = SharedPreviewFiles.standard ?? SharedPreviewFiles(folder: store.folder.appending(path: "previews"))
         let deviceID = Self.loadDeviceID(root: store.folder.deletingLastPathComponent())
         let scope: SyncDatabaseScope = isSharedDatabase ? .sharedDatabase : .privateDatabase
         let excluded: Set<CKRecordZone.ID> = isSharedDatabase ? [] : [ownPreviewsZoneID]
@@ -2353,8 +2353,8 @@ final class SharingController {
                 ownZoneKey = nil
             }
         }
-        let previews = SharedPreviewFiles(folder: SharedPreviewFiles.defaultFolder ?? folder.appending(path: "previews"))
-        let avatars = PersonAvatarFiles(folder: PersonAvatarFiles.defaultFolder ?? folder.appending(path: "avatars"))
+        let previews = SharedPreviewFiles.standard ?? SharedPreviewFiles(folder: folder.appending(path: "previews"))
+        let avatars = PersonAvatarFiles.standard ?? PersonAvatarFiles(folder: folder.appending(path: "avatars"))
         let ownExtraAssetFile: (@Sendable (SyncRecord, SyncAssetRef) -> URL?) = extraAssetFile ?? { record, asset in
             avatars.assetFileURL(for: record, asset: asset)
         }

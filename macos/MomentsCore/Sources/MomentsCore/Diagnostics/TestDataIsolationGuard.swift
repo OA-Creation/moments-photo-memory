@@ -33,7 +33,11 @@ public enum TestDataIsolationGuard {
     }
 
     public static func isTestProcess(arguments: [String], environment: [String: String], hasXCTestClass: Bool = false) -> Bool {
-        hasXCTestClass || environment["XCTestConfigurationFilePath"] != nil || arguments.contains { testLaunchArguments.contains($0) }
+        let isXCTestBinary = arguments.first.map {
+            $0.hasSuffix(".xctest") || $0.hasSuffix("/xctest") || $0.hasSuffix("/swiftpm-testing-helper")
+        } == true
+        return hasXCTestClass || isXCTestBinary || environment["XCTestConfigurationFilePath"] != nil
+            || arguments.contains { testLaunchArguments.contains($0) }
     }
 
     /// Process-scoped temporary path for isolating singleton stores during tests.
@@ -53,10 +57,12 @@ public enum TestDataIsolationGuard {
             || isInside(candidate, directory: "/tmp") || isInside(candidate, directory: "/private/tmp") {
             return false
         }
-        if let appSupport = applicationSupportDirectory.map(normalizedPath), isInside(candidate, directory: appSupport) {
+        let appSupport = applicationSupportDirectory ?? homeDirectory.appendingPathComponent("Library/Application Support", isDirectory: true)
+        if isInside(candidate, directory: normalizedPath(appSupport)) {
             return true
         }
-        if let caches = cachesDirectory.map(normalizedPath), isInside(candidate, directory: caches) {
+        let caches = normalizedPath(cachesDirectory ?? homeDirectory.appendingPathComponent("Library/Caches", isDirectory: true))
+        if isInside(candidate, directory: caches) {
             let suffix = candidate.dropFirst(caches.count).lowercased()
             if suffix.contains("boundpersonprototypes") || suffix.contains("chapterfilms") || suffix.contains("com.momentsphotomemory.moments") {
                 return true

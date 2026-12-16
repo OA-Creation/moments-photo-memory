@@ -15,20 +15,13 @@ import SwiftData
 /// failed write is logged and the edit goes on: a correction is never lost
 /// because the log could not be written.
 actor TripCorrectionLog {
-    static let shared: TripCorrectionLog = {
-        #if DEBUG
-        if TestDataIsolationGuard.isTestProcess {
-            return TripCorrectionLog(fileURL: TestDataIsolationGuard.testTempURL("Moments-TestTripCorrections.jsonl", isDirectory: false))
-        }
-        #endif
-        return TripCorrectionLog()
-    }()
+    static let shared = TripCorrectionLog()
 
     /// Where the log lives; tests pass a temporary file.
     nonisolated let fileURL: URL
 
     init(fileURL: URL? = nil) {
-        self.fileURL = fileURL ?? Self.defaultFileURL()
+        self.fileURL = fileURL ?? Self.liveFileURL()
     }
 
     /// The folder is made when the first entry is written, so asking for the
@@ -36,6 +29,15 @@ actor TripCorrectionLog {
     nonisolated static func defaultFileURL() -> URL {
         MomentsPersistence.appDataFolder
             .appending(path: "trip-corrections.jsonl")
+    }
+
+    nonisolated static func liveFileURL() -> URL {
+        #if DEBUG
+        if TestDataIsolationGuard.isTestProcess {
+            return TestDataIsolationGuard.testTempURL("Moments-TestTripCorrections.jsonl", isDirectory: false)
+        }
+        #endif
+        return defaultFileURL()
     }
 
     // MARK: Settings
@@ -1106,7 +1108,7 @@ enum GeocodeFileCache {
     static func result(for coordinate: GeoPoint) -> FootprintsGeocodeResult? {
         lock.lock()
         defer { lock.unlock() }
-        let url = FootprintsGeocodeCache.defaultFileURL()
+        let url = FootprintsGeocodeCache.liveFileURL()
         let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
         if cache == nil || modified != readAt {
             cache = FootprintsGeocodeCache(fileURL: url)
