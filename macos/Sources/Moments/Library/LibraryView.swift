@@ -2626,6 +2626,7 @@ private struct LibraryJoiningShareBanner: View {
 
     var body: some View {
         if let sharing,
+           sharing.joining != nil,
            JoiningShareRow.shouldShow(joining: sharing.joining, phase: sharing.phase, waitsAfterJoined: false) {
             JoiningShareRow(sharing: sharing, waitsAfterJoined: false)
                 .padding(.horizontal, PaperMetrics.screenInset)

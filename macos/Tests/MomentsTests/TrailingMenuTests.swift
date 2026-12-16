@@ -443,4 +443,147 @@ final class TrailingMenuTests: XCTestCase {
             }
         }
     }
+
+    // MARK: - Main Window Menu Availability & Focus Observer
+
+    func testMainWindowMenuAvailabilityBlocksSettingsSheetsModalsAndNonSearchablePages() {
+        let main = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 600, height: 400),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: true
+        )
+        let settings = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 500, height: 400),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: true
+        )
+        let modal = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 300, height: 200),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: true
+        )
+
+        // Main window key, no sheet or modal -> active.
+        XCTAssertTrue(MainWindowMenuAvailability.isMainWindowActive(
+            mainWindow: main,
+            keyWindow: main,
+            modalWindow: nil
+        ))
+        // Settings window in foreground -> main window menu shortcuts disabled (Settings ⌘1–⌘4 stays free).
+        XCTAssertFalse(MainWindowMenuAvailability.isMainWindowActive(
+            mainWindow: main,
+            keyWindow: settings,
+            modalWindow: nil
+        ))
+        // Sheet presented on main window (e.g. FilmPlayer ⌘1–⌘6) -> disabled.
+        XCTAssertFalse(MainWindowMenuAvailability.isMainWindowActive(
+            mainWindow: main,
+            keyWindow: main,
+            modalWindow: nil,
+            isSheetPresented: true
+        ))
+        // App modal panel open -> disabled.
+        XCTAssertFalse(MainWindowMenuAvailability.isMainWindowActive(
+            mainWindow: main,
+            keyWindow: main,
+            modalWindow: modal
+        ))
+        // No main window -> disabled.
+        XCTAssertFalse(MainWindowMenuAvailability.isMainWindowActive(
+            mainWindow: nil,
+            keyWindow: main,
+            modalWindow: nil
+        ))
+
+        // Page switching and zoom require an active main window.
+        XCTAssertTrue(MainWindowMenuAvailability.canSwitchPages(hasStore: true, isMainWindowActive: true))
+        XCTAssertFalse(MainWindowMenuAvailability.canSwitchPages(hasStore: true, isMainWindowActive: false))
+        XCTAssertFalse(MainWindowMenuAvailability.canSwitchPages(hasStore: false, isMainWindowActive: true))
+
+        XCTAssertTrue(MainWindowMenuAvailability.canZoom(hasStore: true, isMainWindowActive: true, isViewerOpen: false, canZoomInDirection: true))
+        XCTAssertFalse(MainWindowMenuAvailability.canZoom(hasStore: true, isMainWindowActive: false, isViewerOpen: false, canZoomInDirection: true))
+        XCTAssertFalse(MainWindowMenuAvailability.canZoom(hasStore: true, isMainWindowActive: true, isViewerOpen: true, canZoomInDirection: true))
+
+        // Find… (⌘F) only enabled on main window pages that host a search field.
+        XCTAssertTrue(MainWindowMenuAvailability.canFind(
+            hasStore: true, isMainWindowActive: true, isViewerOpen: false,
+            page: .library, isMapOpen: false, openTripID: nil,
+            isShowingFirstLaunch: false, hasLibraryItems: true
+        ))
+        XCTAssertFalse(MainWindowMenuAvailability.canFind(
+            hasStore: true, isMainWindowActive: true, isViewerOpen: false,
+            page: .library, isMapOpen: false, openTripID: nil,
+            isShowingFirstLaunch: true, hasLibraryItems: false
+        ), "First launch page has no search field")
+        XCTAssertTrue(MainWindowMenuAvailability.canFind(
+            hasStore: true, isMainWindowActive: true, isViewerOpen: false,
+            page: .trips, isMapOpen: false, openTripID: nil,
+            isShowingFirstLaunch: false, hasLibraryItems: true
+        ))
+        XCTAssertFalse(MainWindowMenuAvailability.canFind(
+            hasStore: true, isMainWindowActive: true, isViewerOpen: false,
+            page: .trips, isMapOpen: false, openTripID: "trip-1",
+            isShowingFirstLaunch: false, hasLibraryItems: true
+        ), "Chapter detail page unmounts TripShelfChrome and has no search field")
+        XCTAssertFalse(MainWindowMenuAvailability.canFind(
+            hasStore: true, isMainWindowActive: true, isViewerOpen: false,
+            page: .trips, isMapOpen: false, openTripID: nil,
+            isShowingFirstLaunch: false, hasLibraryItems: false
+        ), "Empty chapters page has no search field")
+        XCTAssertTrue(MainWindowMenuAvailability.canFind(
+            hasStore: true, isMainWindowActive: true, isViewerOpen: false,
+            page: .trips, isMapOpen: true, openTripID: "trip-1",
+            isShowingFirstLaunch: false, hasLibraryItems: true
+        ), "Full MapScreen hosts compactLibraryFilters search field")
+        XCTAssertFalse(MainWindowMenuAvailability.canFind(
+            hasStore: true, isMainWindowActive: true, isViewerOpen: false,
+            page: .recentlyDeleted, isMapOpen: false, openTripID: nil,
+            isShowingFirstLaunch: false, hasLibraryItems: true
+        ))
+        XCTAssertFalse(MainWindowMenuAvailability.canFind(
+            hasStore: true, isMainWindowActive: false, isViewerOpen: false,
+            page: .library, isMapOpen: false, openTripID: nil,
+            isShowingFirstLaunch: false, hasLibraryItems: true
+        ))
+    }
+
+    func testMainWindowFocusObserverTracksSheetLifecycleForFilmPlayerHotkeys() {
+        let commands = MainWindowCommands()
+        let observer = MainWindowFocusObserver(commands: commands)
+        let main = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 600, height: 400),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: true
+        )
+        let settings = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 500, height: 400),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: true
+        )
+
+        observer.attach(to: main)
+        observer.refresh(keyWindow: main, modalWindow: nil)
+        XCTAssertTrue(commands.isMainWindowActive)
+
+        // Simulates opening FilmPlayerSheet on the main window: ⌘1–⌘6 must not be hijacked.
+        NotificationCenter.default.post(name: NSWindow.willBeginSheetNotification, object: main)
+        observer.refresh(keyWindow: main, modalWindow: nil)
+        XCTAssertFalse(commands.isMainWindowActive, "Presenting a sheet such as FilmPlayer must disable main-window ⌘1–⌘3")
+
+        NotificationCenter.default.post(name: NSWindow.didEndSheetNotification, object: main)
+        observer.refresh(keyWindow: main, modalWindow: nil)
+        XCTAssertTrue(commands.isMainWindowActive)
+
+        // Simulates focusing Settings window: Settings ⌘1–⌘4 must not be hijacked.
+        observer.refresh(keyWindow: settings, modalWindow: nil)
+        XCTAssertFalse(commands.isMainWindowActive, "Focusing Settings window must disable main-window ⌘1–⌘3")
+
+        observer.detach()
+        XCTAssertFalse(commands.isMainWindowActive)
+    }
 }
