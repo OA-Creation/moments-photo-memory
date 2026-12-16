@@ -98,6 +98,7 @@ targets:
       - path: Sources/Moments/Places/PlaceDisplayName.swift
       - path: Sources/Moments/Places/PlaceSearch.swift
       - path: Sources/Moments/Places/PlacesViewModel.swift
+      - path: Sources/Moments/Sharing/CircleSharingManager.swift
       - path: Sources/Moments/Sharing/CloudKitRecordCoding.swift
       - path: Sources/Moments/Sharing/CloudSyncEngine.swift
       - path: Sources/Moments/Sharing/DailyCirclesFlag.swift

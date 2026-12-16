@@ -136,6 +136,7 @@ Places/PlaceSearch.swift
 Places/PlacesViewModel.swift
 
 # Sharing
+Sharing/CircleSharingManager.swift
 Sharing/CloudKitRecordCoding.swift
 Sharing/CloudSyncEngine.swift
 Sharing/DailyCirclesFlag.swift
