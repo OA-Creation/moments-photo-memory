@@ -119,6 +119,10 @@ final class SharingController {
     @ObservationIgnored private var pretendsAccountSignedOut = false
     /// Unit-test hook to simulate a storage failure in `removeReceivedRecords()`.
     @ObservationIgnored var testRemoveReceivedOverride: (() throws -> Void)?
+    /// Unit-test hook to inject a fake CloudKit transport for daily circles.
+    @ObservationIgnored var testCircleCloud: (any CircleSharingCloud)?
+    /// Unit-test override for ``DailyCirclesFlag/isEnabled`` without touching `UserDefaults.standard`.
+    @ObservationIgnored var testDailyCirclesEnabled: Bool?
     #endif
 
     enum Joining: Equatable {
@@ -195,6 +199,17 @@ final class SharingController {
     /// of `requestAccountCheck(.fetchUserID)` so teardown never races with a
     /// freshly rebuilt engine on the same sync directory.
     @ObservationIgnored private var accountChangeTeardownTask: Task<Void, Never>?
+    @ObservationIgnored private lazy var circleManager: CircleSharingManager = CircleSharingManager(
+        contextProvider: { [weak self] in self?.makeCircleSharingContext() },
+        isDailyCirclesEnabled: { [weak self] in self?.effectiveDailyCirclesEnabled ?? DailyCirclesFlag.isEnabled }
+    )
+
+    private var effectiveDailyCirclesEnabled: Bool {
+        #if DEBUG
+        if let override = testDailyCirclesEnabled { return override }
+        #endif
+        return DailyCirclesFlag.isEnabled
+    }
 
     init(phonePushOnly: Bool = SharingController.defaultPhonePushOnly) {
         self.phonePushOnly = phonePushOnly
@@ -1289,7 +1304,11 @@ final class SharingController {
         await oldPrivate?.stop()
         await settleReconcile()
         if let oldShared {
-            await oldShared.forget()
+            if effectiveDailyCirclesEnabled {
+                try? await oldShared.forget(space: .shared)
+            } else {
+                await oldShared.forget()
+            }
         }
         if previousRole == .owner, let oldPrivate {
             try? await oldPrivate.forget(space: .shared)
@@ -1494,17 +1513,20 @@ final class SharingController {
         let zoneOwnerName: String
         let ownerAccountID: String?
         let sharingSince: Date?
+        let shareTitle: String?
 
         init(
             zoneName: String,
             zoneOwnerName: String,
             ownerAccountID: String? = nil,
-            sharingSince: Date? = nil
+            sharingSince: Date? = nil,
+            shareTitle: String? = nil
         ) {
             self.zoneName = zoneName
             self.zoneOwnerName = zoneOwnerName
             self.ownerAccountID = ownerAccountID
             self.sharingSince = sharingSince
+            self.shareTitle = shareTitle
         }
 
         init(_ metadata: CKShare.Metadata) {
@@ -1512,6 +1534,7 @@ final class SharingController {
             self.zoneOwnerName = metadata.share.recordID.zoneID.ownerName
             self.ownerAccountID = metadata.ownerIdentity.userRecordID?.recordName
             self.sharingSince = metadata.share.creationDate
+            self.shareTitle = metadata.share[CKShare.SystemFieldKey.title] as? String
         }
     }
 
@@ -1542,7 +1565,7 @@ final class SharingController {
         _ = await routeAndAccept(
             IncomingInvitation(metadata),
             metadata: metadata,
-            dailyCirclesEnabled: DailyCirclesFlag.isEnabled,
+            dailyCirclesEnabled: effectiveDailyCirclesEnabled,
             acceptCloudShare: {
                 _ = try await cloud.accept(metadata)
             },
@@ -1584,7 +1607,13 @@ final class SharingController {
                 )
                 return .refusedCircleFlagOff(circleID: circleID)
             }
-            await handleCircleInvitationHook(circleID: circleID, zoneName: zoneName, metadata: metadata)
+            await handleCircleInvitationHook(
+                circleID: circleID,
+                zoneName: zoneName,
+                invitation: invitation,
+                metadata: metadata,
+                dailyCirclesEnabled: dailyCirclesEnabled
+            )
             return .routedToCircleHook(circleID: circleID, zoneName: zoneName)
 
         case .unknown(let zoneName):
@@ -1643,12 +1672,169 @@ final class SharingController {
     }
 
     /// Entry point for accepting a daily-circle invitation (`moments-circle-*`)
-    /// when ``DailyCirclesFlag/isEnabled`` is on. Subsequent S2 steps replace
-    /// this no-op hook with real circle acceptance without ever touching the
-    /// couple `moments-shared` settings or phase.
-    private func handleCircleInvitationHook(circleID: String, zoneName: String, metadata: CKShare.Metadata?) async {
-        _ = (circleID, zoneName, metadata)
-        MomentsLog.notice(.sharing, "accept-circle-hook-noop")
+    /// when ``DailyCirclesFlag/isEnabled`` is on. Accepts via ``CircleSharingManager``
+    /// without ever touching `moments-shared` settings, `phase`, or `lastInvitation`.
+    private func handleCircleInvitationHook(
+        circleID: String,
+        zoneName: String,
+        invitation: IncomingInvitation,
+        metadata: CKShare.Metadata?,
+        dailyCirclesEnabled: Bool
+    ) async {
+        _ = (circleID, zoneName)
+        guard hasCircleCloudTransport else {
+            MomentsLog.notice(.sharing, "accept-circle-hook-noop")
+            return
+        }
+        do {
+            _ = try await circleManager.acceptCircleInvitation(
+                invitation,
+                metadata: metadata,
+                dailyCirclesEnabled: dailyCirclesEnabled
+            )
+        } catch {
+            MomentsLog.error(.sharing, "circle-invitation-accept-failed", error: error)
+        }
+    }
+
+    // MARK: Daily Circles (behind DailyCirclesFlag)
+
+    @discardableResult
+    func createCircle(id: String = UUID().uuidString, name: String, kind: DailyCircle.Kind = .group, iconGlyph: String = "", ownerDisplayName: String = "", dailyCirclesEnabled: Bool? = nil) async throws -> CreatedCircleResult {
+        try await circleManager.createCircle(id: id, name: name, kind: kind, iconGlyph: iconGlyph, ownerDisplayName: ownerDisplayName, dailyCirclesEnabled: dailyCirclesEnabled)
+    }
+
+    func prepareCircleInvitation(forCircleID circleID: String, dailyCirclesEnabled: Bool? = nil) async throws -> CircleInvitation {
+        try await circleManager.prepareInvitation(forCircleID: circleID, dailyCirclesEnabled: dailyCirclesEnabled)
+    }
+
+    @discardableResult
+    func acceptCircleInvitation(_ invitation: IncomingInvitation, metadata: CKShare.Metadata? = nil, dailyCirclesEnabled: Bool? = nil) async throws -> String {
+        try await circleManager.acceptCircleInvitation(invitation, metadata: metadata, dailyCirclesEnabled: dailyCirclesEnabled)
+    }
+
+    func removeCircleMember(accountID: String, fromCircleID circleID: String, dailyCirclesEnabled: Bool? = nil) async throws {
+        try await circleManager.removeMember(accountID: accountID, fromCircleID: circleID, dailyCirclesEnabled: dailyCirclesEnabled)
+    }
+
+    func leaveCircle(circleID: String, dailyCirclesEnabled: Bool? = nil) async throws {
+        try await circleManager.leaveCircle(circleID: circleID, dailyCirclesEnabled: dailyCirclesEnabled)
+    }
+
+    func dissolveCircle(circleID: String, dailyCirclesEnabled: Bool? = nil) async throws {
+        try await circleManager.dissolveCircle(circleID: circleID, dailyCirclesEnabled: dailyCirclesEnabled)
+    }
+
+    @discardableResult
+    func handleRemoteCircleZoneEnded(circleID: String, zoneID: CKRecordZone.ID, isSharedDatabase: Bool? = nil, dailyCirclesEnabled: Bool? = nil) async -> Int {
+        await circleManager.handleRemoteCircleDissolved(circleID: circleID, zoneID: zoneID, isSharedDatabase: isSharedDatabase, dailyCirclesEnabled: dailyCirclesEnabled)
+    }
+
+    private var hasCircleCloudTransport: Bool {
+        #if DEBUG
+        if testCircleCloud != nil { return true }
+        #endif
+        return cloud != nil
+    }
+
+    private func makeCircleSharingContext() -> CircleSharingContext? {
+        guard !lockedForAccountSwitch, let modelContainer, let store = settingsStore, let accounts else { return nil }
+        let circleCloud: any CircleSharingCloud
+        #if DEBUG
+        if let override = testCircleCloud { circleCloud = override }
+        else if let cloud { circleCloud = LiveCircleSharingCloud(container: cloud) }
+        else { return nil }
+        #else
+        guard let cloud else { return nil }
+        circleCloud = LiveCircleSharingCloud(container: cloud)
+        #endif
+        return CircleSharingContext(
+            modelContainer: modelContainer, accountFolder: store.folder,
+            currentAccountID: accounts.currentAccountID, phonePushOnly: phonePushOnly, cloud: circleCloud,
+            registerSlot: { [weak self] registration, isSharedDatabase in
+                guard let self else { throw CircleSharingError.notReady }
+                return try await self.ensureCircleEngineAndRegister(registration, isSharedDatabase: isSharedDatabase)
+            },
+            unregisterSlot: { [weak self] zoneID, isSharedDatabase, forgetState in
+                guard let self else { return false }
+                let target = isSharedDatabase ? self.sharedEngine : self.privateEngine
+                return try await target?.unregisterCircleSlot(zoneID: zoneID, forgetState: forgetState) ?? false
+            },
+            setZonePendingDeletion: { [weak self] pending, zoneID in
+                guard let self else { return }
+                if let priv = self.privateEngine {
+                    try await priv.setZonePendingDeletion(pending, zoneID: zoneID)
+                } else if let circleID = CircleZoneDiscovery.circleID(fromZoneName: zoneID.zoneName) {
+                    try SyncStateStore(folder: SyncStateStore.circleEngineFolder(accountFolder: store.folder, circleID: circleID)).setZonePendingDeletion(pending)
+                }
+            },
+            scheduleSync: { [weak self] readZone in _ = self?.scheduleSync(after: 0, readZone: readZone) }
+        )
+    }
+
+    private func ensureCircleEngineAndRegister(_ registration: CloudSyncEngine.ZoneRegistration, isSharedDatabase: Bool) async throws -> Int {
+        if let existing = isSharedDatabase ? sharedEngine : privateEngine {
+            _ = try await existing.registerCircleSlot(registration, dailyCirclesEnabled: true)
+            return await existing.registeredCircleZoneIDs.count
+        }
+        guard let modelContainer, let store = settingsStore, let accounts else { throw CircleSharingError.notReady }
+        let previews = SharedPreviewFiles(folder: SharedPreviewFiles.defaultFolder ?? store.folder.appending(path: "previews"))
+        let deviceID = Self.loadDeviceID(root: store.folder.deletingLastPathComponent())
+        let scope: SyncDatabaseScope = isSharedDatabase ? .sharedDatabase : .privateDatabase
+        let excluded: Set<CKRecordZone.ID> = isSharedDatabase ? [] : [ownPreviewsZoneID]
+        let initialEnabled = effectiveDailyCirclesEnabled
+        let flagProvider: @Sendable () -> Bool = { initialEnabled || DailyCirclesFlag.isEnabled }
+        let engine: CloudSyncEngine
+        if let cloud {
+            engine = try CloudSyncEngine(
+                container: modelContainer, database: isSharedDatabase ? cloud.sharedCloudDatabase : cloud.privateCloudDatabase,
+                scope: scope, zones: [registration], excludedZoneIDs: excluded, accounts: accounts, previews: previews,
+                deviceID: deviceID, extraAssetFile: extraAssetFile, storeExtraAsset: storeExtraAsset, dailyCirclesEnabled: flagProvider
+            )
+        } else {
+            #if DEBUG
+            engine = try CloudSyncEngine.makeForTesting(
+                container: modelContainer, scope: scope, zones: [registration], excludedZoneIDs: excluded,
+                accounts: accounts, previews: previews, deviceID: deviceID, extraAssetFile: extraAssetFile,
+                storeExtraAsset: storeExtraAsset, dailyCirclesEnabled: flagProvider
+            )
+            #else
+            throw CircleSharingError.notReady
+            #endif
+        }
+        if isSharedDatabase { sharedEngine = engine } else { privateEngine = engine }
+        engineContextIDs.insert(engine.contextID)
+        await engine.setCircleZoneEndedHandler { [weak self] circleID, zoneID in
+            Task { @MainActor [weak self] in _ = await self?.handleRemoteCircleZoneEnded(circleID: circleID, zoneID: zoneID, isSharedDatabase: isSharedDatabase) }
+        }
+        await engine.setAccountChangeHandler { [weak self, weak engine] forgotten in
+            Task { @MainActor [weak self] in
+                guard let self, let engine else { return }
+                self.engineAccountChanged(from: engine, forgotten: forgotten)
+            }
+        }
+        if cloud != nil { await engine.start() }
+        return await engine.registeredCircleZoneIDs.count
+    }
+
+    private func persistedCircleRegistrations(folder: URL) -> (privateZones: [CloudSyncEngine.ZoneRegistration], sharedZones: [CloudSyncEngine.ZoneRegistration]) {
+        guard effectiveDailyCirclesEnabled, let modelContainer,
+              let circles = try? ModelContext(modelContainer).fetch(FetchDescriptor<DailyCircle>()) else { return ([], []) }
+        var priv: [CloudSyncEngine.ZoneRegistration] = []
+        var shared: [CloudSyncEngine.ZoneRegistration] = []
+        for circle in circles {
+            guard let validID = try? CircleSharingManager.validateCircleID(circle.id) else { continue }
+            let zoneName = circle.zoneName.isEmpty ? SyncStateStore.circleZoneName(for: validID) : circle.zoneName
+            guard CircleZoneDiscovery.circleID(fromZoneName: zoneName) == validID else { continue }
+            let ownerName = circle.isSharedDatabase ? circle.zoneOwnerName : CKCurrentUserDefaultName
+            guard !ownerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            let reg = CloudSyncEngine.ZoneRegistration(
+                kind: .circle(id: validID), zoneID: CKRecordZone.ID(zoneName: zoneName, ownerName: ownerName),
+                stateFolder: SyncStateStore.circleEngineFolder(accountFolder: folder, circleID: validID), phonePushOnly: phonePushOnly
+            )
+            if circle.isSharedDatabase { shared.append(reg) } else { priv.append(reg) }
+        }
+        return (priv, shared)
     }
 
     /// Records a gentle user-visible refusal for an unsupported or unrecognized
@@ -2218,6 +2404,12 @@ final class SharingController {
             )
         }
 
+        if effectiveDailyCirclesEnabled {
+            let circles = persistedCircleRegistrations(folder: folder)
+            privateZones.append(contentsOf: circles.privateZones)
+            sharedZones.append(contentsOf: circles.sharedZones)
+        }
+
         let newPrivate: CloudSyncEngine? = privateZones.isEmpty ? nil : try CloudSyncEngine(
             container: modelContainer,
             database: cloud.privateCloudDatabase,
@@ -2323,6 +2515,16 @@ final class SharingController {
                 await eng.setExternalZoneHold(externalHoldCheck)
                 await eng.setZoneMembershipHandler(membershipUpdate)
                 await eng.setShareEndedHandler(ended)
+                let isSharedDB = (eng === self.sharedEngine)
+                await eng.setCircleZoneEndedHandler { [weak self] circleID, zoneID in
+                    Task { @MainActor [weak self] in
+                        _ = await self?.handleRemoteCircleZoneEnded(
+                            circleID: circleID,
+                            zoneID: zoneID,
+                            isSharedDatabase: isSharedDB
+                        )
+                    }
+                }
                 await eng.setAccountChangeHandler(accountChanged)
                 await eng.setArrivalsHandler(arrivals)
                 await eng.setFetchSettledHandler(settled)
@@ -2960,6 +3162,25 @@ extension SharingController {
     var testPendingPhoneSavedCount: Int { pendingPhoneSaved.count }
     var testPendingPhoneDeletedCount: Int { pendingPhoneDeleted.count }
     var testHasActiveEngines: Bool { !activeEngines.isEmpty }
+    var testPrivateEngine: CloudSyncEngine? { privateEngine }
+    var testSharedEngine: CloudSyncEngine? { sharedEngine }
+
+    func testWireCircleZoneEndedHandlers() async {
+        if let priv = privateEngine {
+            await priv.setCircleZoneEndedHandler { [weak self] circleID, zoneID in
+                Task { @MainActor [weak self] in
+                    _ = await self?.handleRemoteCircleZoneEnded(circleID: circleID, zoneID: zoneID, isSharedDatabase: false)
+                }
+            }
+        }
+        if let shared = sharedEngine {
+            await shared.setCircleZoneEndedHandler { [weak self] circleID, zoneID in
+                Task { @MainActor [weak self] in
+                    _ = await self?.handleRemoteCircleZoneEnded(circleID: circleID, zoneID: zoneID, isSharedDatabase: true)
+                }
+            }
+        }
+    }
 
     func testConfigureAccountSwitchState(
         container: ModelContainer,

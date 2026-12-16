@@ -1,0 +1,879 @@
+import CloudKit
+import Foundation
+import MomentsCore
+import os
+import SwiftData
+import XCTest
+@testable import Moments
+
+@MainActor
+final class CircleSharingLifecycleTests: XCTestCase {
+    private var folder: URL!
+    private var containers: [ModelContainer] = []
+    private let t0 = Date(timeIntervalSince1970: 1_770_500_000)
+
+    override func setUp() async throws {
+        try await super.setUp()
+        folder = FileManager.default.temporaryDirectory
+            .appending(path: "moments-circle-lifecycle-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    }
+
+    override func tearDown() async throws {
+        containers.removeAll()
+        if let folder { try? FileManager.default.removeItem(at: folder) }
+        try await super.tearDown()
+    }
+
+    // MARK: - Fake CloudKit Transport
+
+    @MainActor
+    private final class FakeCircleCloud: CircleSharingCloud {
+        var createdZones: [(zoneID: CKRecordZone.ID, title: String)] = []
+        var fetchedShares: [(zoneID: CKRecordZone.ID, title: String)] = []
+        var acceptedCount = 0
+        var removedParticipants: [(accountID: String, zoneID: CKRecordZone.ID)] = []
+        var leftZones: [CKRecordZone.ID] = []
+        var deletedOwnedZones: [CKRecordZone.ID] = []
+        var participantsByZone: [CKRecordZone.ID: [String]] = [:]
+
+        var createError: (any Error)?
+        var fetchShareError: (any Error)?
+        var acceptError: (any Error)?
+        var removeError: (any Error)?
+        var leaveError: (any Error)?
+        var deleteZoneError: (any Error)?
+
+        var totalCallCount: Int {
+            createdZones.count + fetchedShares.count + acceptedCount
+                + removedParticipants.count + leftZones.count + deletedOwnedZones.count
+        }
+
+        func createCircleZoneAndShare(zoneID: CKRecordZone.ID, title: String) async throws -> CircleShareRecord {
+            createdZones.append((zoneID, title))
+            if let createError { throw createError }
+            return CircleShareRecord(zoneID: zoneID, share: nil, participantAccountIDs: participantsByZone[zoneID] ?? [])
+        }
+
+        func fetchOrCreateShare(zoneID: CKRecordZone.ID, title: String) async throws -> CircleShareRecord {
+            fetchedShares.append((zoneID, title))
+            if let fetchShareError { throw fetchShareError }
+            return CircleShareRecord(zoneID: zoneID, share: nil, participantAccountIDs: participantsByZone[zoneID] ?? [])
+        }
+
+        func acceptInvitation(_ metadata: CKShare.Metadata?) async throws {
+            _ = metadata
+            acceptedCount += 1
+            if let acceptError { throw acceptError }
+        }
+
+        func removeParticipant(accountID: String, from zoneID: CKRecordZone.ID) async throws -> [String] {
+            removedParticipants.append((accountID, zoneID))
+            if let removeError { throw removeError }
+            var current = participantsByZone[zoneID] ?? []
+            guard let index = current.firstIndex(of: accountID) else {
+                throw CircleSharingError.participantNotFound
+            }
+            current.remove(at: index)
+            participantsByZone[zoneID] = current
+            return current
+        }
+
+        func leaveSharedCircle(zoneID: CKRecordZone.ID) async throws {
+            leftZones.append(zoneID)
+            if let leaveError {
+                if LiveCircleSharingCloud.isZoneOrShareGone(leaveError) { return }
+                throw leaveError
+            }
+        }
+
+        func deleteOwnedCircleZone(zoneID: CKRecordZone.ID) async throws {
+            deletedOwnedZones.append(zoneID)
+            if let deleteZoneError {
+                if LiveCircleSharingCloud.isZoneOrShareGone(deleteZoneError) { return }
+                throw deleteZoneError
+            }
+        }
+
+        func invitationItemProvider(for share: CKShare) -> NSItemProvider? {
+            _ = share
+            return nil
+        }
+    }
+
+    // MARK: - Helpers
+
+    private func dir(_ name: String) -> URL {
+        folder.appending(path: name, directoryHint: .isDirectory)
+    }
+
+    private func makeContainer() throws -> ModelContainer {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(container)
+        return container
+    }
+
+    private func makeSharedTripCK(id: String, name: String, zoneID: CKRecordZone.ID) throws -> CKRecord {
+        try XCTUnwrap(
+            CloudKitRecordCoding.ckRecord(
+                from: SyncRecord(type: .trip, id: id, fields: [
+                    "name": .string(name),
+                    "updatedAt": .date(t0),
+                    "updatedBy": .string("_partner"),
+                    SyncSchema.idField: .string(id),
+                    SyncSchema.formatField: .int(1)
+                ]),
+                space: .shared,
+                recordName: SyncRecordName.make(type: .trip, id: id),
+                zoneID: zoneID,
+                systemFields: nil,
+                assetFile: { _ in nil }
+            )
+        )
+    }
+
+    private func seedDailyStream(
+        circleID: String,
+        momentID: String,
+        replyID: String,
+        reactionID: String,
+        in container: ModelContainer
+    ) throws {
+        let context = ModelContext(container)
+        context.insert(DailyMoment(id: momentID, circleID: circleID, createdAt: t0, updatedAt: t0, remarkText: "Hi \(circleID)"))
+        context.insert(DailyReply(id: replyID, dailyMomentID: momentID, text: "Reply \(circleID)", createdAt: t0, updatedAt: t0))
+        context.insert(DailyReaction(id: reactionID, dailyMomentID: momentID, accountID: MomentsAccount.localID, isLiked: true, changedAt: t0))
+        try context.save()
+    }
+
+    private func seedLibraryFixture(in container: ModelContainer) throws {
+        let context = ModelContext(container)
+        let trip = Trip(id: "trip-couple-1", name: "Lisbon", startDate: t0, endDate: t0.addingTimeInterval(3600))
+        let media = MediaItem(
+            id: "media-couple-1",
+            captureDate: t0,
+            kind: .photo,
+            width: 100,
+            height: 100,
+            source: .file,
+            tripID: trip.id,
+            trip: trip,
+            updatedAt: t0
+        )
+        media.sourceRaw = SyncModelCoding.sharedSourceRaw
+        let memory = Memory(
+            id: "mem-couple-1",
+            text: "Sunset",
+            author: .partner,
+            authorAccountID: "acct-partner",
+            createdAt: t0,
+            updatedAt: t0,
+            updatedBy: "acct-partner",
+            mediaItem: media
+        )
+        let comment = Comment(id: "comment-couple-1", memoryID: memory.id, text: "Loved it", authorAccountID: "acct-partner")
+        let person = Person(id: "person-own-1", name: "Alice")
+        context.insert(trip)
+        context.insert(media)
+        context.insert(memory)
+        context.insert(comment)
+        context.insert(person)
+        try context.save()
+    }
+
+    // MARK: - 1. Flag Off Refuses All APIs With Zero Side Effects
+
+    func testAllCircleLifecycleAPIsRefusedWithZeroSideEffectsWhenFlagIsOff() async throws {
+        XCTAssertFalse(DailyCirclesFlag.isEnabled(in: UserDefaults(suiteName: "circle-flag-off-\(UUID().uuidString)")!))
+
+        let container = try makeContainer()
+        try seedLibraryFixture(in: container)
+        let ctx = ModelContext(container)
+        ctx.insert(DailyCircle(
+            id: "owned-1",
+            zoneName: SyncStateStore.circleZoneName(for: "owned-1"),
+            zoneOwnerName: CKCurrentUserDefaultName,
+            isSharedDatabase: false,
+            name: "Owned",
+            ownerAccountID: MomentsAccount.localID,
+            memberNamesJSON: CircleMemberMap.encodeMemberNames(["_friend1": "Bob"])
+        ))
+        ctx.insert(DailyCircle(
+            id: "joined-1",
+            zoneName: SyncStateStore.circleZoneName(for: "joined-1"),
+            zoneOwnerName: "_friendOwner",
+            isSharedDatabase: true,
+            name: "Joined",
+            ownerAccountID: "_friendOwner"
+        ))
+        try ctx.save()
+        try seedDailyStream(circleID: "owned-1", momentID: "dm-o1", replyID: "dr-o1", reactionID: "dx-o1", in: container)
+        try seedDailyStream(circleID: "joined-1", momentID: "dm-j1", replyID: "dr-j1", reactionID: "dx-j1", in: container)
+
+        let storeFolder = dir("flag-off-store")
+        let settingsStore = try SyncStateStore(folder: storeFolder)
+        let originalSettings = SyncStateStore.Settings(
+            scope: .selectedTrips(["trip-couple-1"]),
+            partnerAccountID: "acct-partner",
+            zoneName: SyncStateStore.defaultZoneName,
+            role: .owner,
+            zoneOwnerName: "acct-me",
+            sharingSince: t0
+        )
+        try settingsStore.saveSettings(originalSettings)
+
+        let accounts = SyncAccountMap(currentAccountID: "acct-me", partnerAccountID: "acct-partner")
+        let sharedZone = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: CKCurrentUserDefaultName)
+        let ownZone = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+        let ownKey = Data(repeating: 0x33, count: 32)
+        let privEngine = try CloudSyncEngine.makeForTesting(
+            container: container,
+            scope: .privateDatabase,
+            zones: [
+                .init(kind: .partnerShared, zoneID: sharedZone, stateFolder: dir("fo-shared")),
+                .init(kind: .own, zoneID: ownZone, stateFolder: dir("fo-own"), recordNameKey: ownKey)
+            ],
+            excludedZoneIDs: [CKRecordZone.ID(zoneName: SyncStateStore.ownPreviewsZoneName, ownerName: CKCurrentUserDefaultName)],
+            accounts: accounts,
+            previews: SharedPreviewFiles(folder: dir("fo-previews")),
+            dailyCirclesEnabled: { false }
+        )
+
+        let fakeCloud = FakeCircleCloud()
+        let controller = SharingController(phonePushOnly: false)
+        controller.testCircleCloud = fakeCloud
+        controller.testDailyCirclesEnabled = false
+        controller.testConfigureAccountSwitchState(
+            container: container,
+            accountID: "acct-me",
+            settingsStore: settingsStore,
+            settings: originalSettings,
+            ownZoneKey: ownKey,
+            privateEngine: privEngine
+        )
+
+        await XCTAssertThrowsErrorAsync(try await controller.createCircle(id: "new-c", name: "New")) { error in
+            XCTAssertEqual(error as? CircleSharingError, .featureDisabled)
+        }
+        await XCTAssertThrowsErrorAsync(try await controller.prepareCircleInvitation(forCircleID: "owned-1")) { error in
+            XCTAssertEqual(error as? CircleSharingError, .featureDisabled)
+        }
+        await XCTAssertThrowsErrorAsync(
+            try await controller.acceptCircleInvitation(
+                .init(zoneName: SyncStateStore.circleZoneName(for: "incoming-1"), zoneOwnerName: "_friend2", ownerAccountID: "_friend2")
+            )
+        ) { error in
+            XCTAssertEqual(error as? CircleSharingError, .featureDisabled)
+        }
+        await XCTAssertThrowsErrorAsync(try await controller.removeCircleMember(accountID: "_friend1", fromCircleID: "owned-1")) { error in
+            XCTAssertEqual(error as? CircleSharingError, .featureDisabled)
+        }
+        await XCTAssertThrowsErrorAsync(try await controller.leaveCircle(circleID: "joined-1")) { error in
+            XCTAssertEqual(error as? CircleSharingError, .featureDisabled)
+        }
+        await XCTAssertThrowsErrorAsync(try await controller.dissolveCircle(circleID: "owned-1")) { error in
+            XCTAssertEqual(error as? CircleSharingError, .featureDisabled)
+        }
+
+        XCTAssertEqual(fakeCloud.totalCallCount, 0, "flag-off APIs must never touch CloudKit")
+        let privCircleIDs = await privEngine.registeredCircleZoneIDs
+        XCTAssertTrue(privCircleIDs.isEmpty)
+        XCTAssertNil(controller.testSharedEngine)
+        XCTAssertEqual(controller.phase, .shared(isOwner: true))
+        XCTAssertEqual(controller.testSettingsSnapshot, originalSettings)
+
+        let verify = ModelContext(container)
+        XCTAssertEqual(Set(try verify.fetch(FetchDescriptor<DailyCircle>()).map(\.id)), ["owned-1", "joined-1"])
+        XCTAssertEqual(Set(try verify.fetch(FetchDescriptor<DailyMoment>()).map(\.id)), ["dm-o1", "dm-j1"])
+        XCTAssertEqual(Set(try verify.fetch(FetchDescriptor<DailyReply>()).map(\.id)), ["dr-o1", "dr-j1"])
+        XCTAssertEqual(Set(try verify.fetch(FetchDescriptor<DailyReaction>()).map(\.id)), ["dx-o1", "dx-j1"])
+    }
+
+    // MARK: - 2. Create Circle & Invite Preserves Partner Shared + Own Slots
+
+    func testCreateCircleAndPrepareInvitationRegistersSlotWithoutTouchingPartnerOrOwnSlots() async throws {
+        let container = try makeContainer()
+        try seedLibraryFixture(in: container)
+        try seedDailyStream(circleID: SyncModelCoding.coupleCircleID, momentID: "dm-couple", replyID: "dr-couple", reactionID: "dx-couple", in: container)
+
+        let storeFolder = dir("create-store")
+        let settingsStore = try SyncStateStore(folder: storeFolder)
+        let originalSettings = SyncStateStore.Settings(
+            scope: .selectedTrips(["trip-couple-1"]),
+            partnerAccountID: "acct-partner",
+            zoneName: SyncStateStore.defaultZoneName,
+            role: .owner,
+            zoneOwnerName: "acct-me",
+            sharingSince: t0
+        )
+        try settingsStore.saveSettings(originalSettings)
+
+        let accounts = SyncAccountMap(currentAccountID: "acct-me", partnerAccountID: "acct-partner")
+        let sharedZone = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: CKCurrentUserDefaultName)
+        let ownZone = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+        let ownKey = Data(repeating: 0x44, count: 32)
+        let privEngine = try CloudSyncEngine.makeForTesting(
+            container: container,
+            scope: .privateDatabase,
+            zones: [
+                .init(kind: .partnerShared, zoneID: sharedZone, stateFolder: dir("cr-shared")),
+                .init(kind: .own, zoneID: ownZone, stateFolder: dir("cr-own"), recordNameKey: ownKey)
+            ],
+            excludedZoneIDs: [CKRecordZone.ID(zoneName: SyncStateStore.ownPreviewsZoneName, ownerName: CKCurrentUserDefaultName)],
+            accounts: accounts,
+            previews: SharedPreviewFiles(folder: dir("cr-previews")),
+            dailyCirclesEnabled: { true }
+        )
+
+        await privEngine.testApplyFetched(modifications: [try makeSharedTripCK(id: "trip-couple-1", name: "Lisbon", zoneID: sharedZone)])
+        let sharedKeysBefore = await privEngine.currentZoneKeys(zoneID: sharedZone)
+        let ownKeysBefore = await privEngine.currentZoneKeys(zoneID: ownZone)
+        let sharedZoneIDBefore = await privEngine.zoneID(for: .partnerShared)
+        let ownZoneIDBefore = await privEngine.zoneID(for: .own)
+
+        let fakeCloud = FakeCircleCloud()
+        let controller = SharingController(phonePushOnly: false)
+        controller.testCircleCloud = fakeCloud
+        controller.testDailyCirclesEnabled = true
+        controller.testConfigureAccountSwitchState(
+            container: container,
+            accountID: "acct-me",
+            settingsStore: settingsStore,
+            settings: originalSettings,
+            ownZoneKey: ownKey,
+            privateEngine: privEngine
+        )
+
+        let created = try await controller.createCircle(
+            id: "weekend-crew",
+            name: "Weekend Crew",
+            kind: .group,
+            iconGlyph: "sun.max",
+            ownerDisplayName: "Alice"
+        )
+        let expectedZone = CKRecordZone.ID(zoneName: "moments-circle-weekend-crew", ownerName: CKCurrentUserDefaultName)
+        XCTAssertEqual(created.circleID, "weekend-crew")
+        XCTAssertEqual(created.zoneID, expectedZone)
+        XCTAssertEqual(fakeCloud.createdZones.map(\.zoneID), [expectedZone])
+        XCTAssertEqual(fakeCloud.createdZones.map(\.title), ["Weekend Crew"])
+
+        // Registered circle slot exists, while partnerShared & own slots remain intact.
+        let registeredZones = await privEngine.registeredZoneIDs
+        let registeredCircleZones = await privEngine.registeredCircleZoneIDs
+        XCTAssertEqual(registeredZones, [sharedZone, ownZone, expectedZone])
+        XCTAssertEqual(registeredCircleZones, [expectedZone])
+        let sharedZoneIDAfter = await privEngine.zoneID(for: .partnerShared)
+        let ownZoneIDAfter = await privEngine.zoneID(for: .own)
+        let sharedKeysAfter = await privEngine.currentZoneKeys(zoneID: sharedZone)
+        let ownKeysAfter = await privEngine.currentZoneKeys(zoneID: ownZone)
+        XCTAssertEqual(sharedZoneIDAfter, sharedZoneIDBefore)
+        XCTAssertEqual(ownZoneIDAfter, ownZoneIDBefore)
+        XCTAssertEqual(sharedKeysAfter, sharedKeysBefore)
+        XCTAssertEqual(ownKeysAfter, ownKeysBefore)
+        XCTAssertEqual(controller.phase, .shared(isOwner: true))
+        XCTAssertEqual(controller.testSettingsSnapshot, originalSettings)
+
+        // Local DailyCircle persisted accurately.
+        let verify = ModelContext(container)
+        let circles = try verify.fetch(FetchDescriptor<DailyCircle>())
+        XCTAssertEqual(circles.count, 1)
+        let circle = try XCTUnwrap(circles.first)
+        XCTAssertEqual(circle.id, "weekend-crew")
+        XCTAssertEqual(circle.zoneName, "moments-circle-weekend-crew")
+        XCTAssertEqual(circle.zoneOwnerName, CKCurrentUserDefaultName)
+        XCTAssertFalse(circle.isSharedDatabase)
+        XCTAssertEqual(circle.ownerAccountID, MomentsAccount.localID)
+        XCTAssertEqual(CircleMemberMap.decodeMemberNames(circle.memberNamesJSON), ["acct-me": "Alice"])
+
+        // Prepare invitation reuses the owned circle share without creating a duplicate slot.
+        let invitation = try await controller.prepareCircleInvitation(forCircleID: "weekend-crew")
+        XCTAssertEqual(invitation.circleID, "weekend-crew")
+        XCTAssertEqual(invitation.zoneID, expectedZone)
+        XCTAssertEqual(fakeCloud.fetchedShares.count, 1)
+        let circleZonesAfterInvite = await privEngine.registeredCircleZoneIDs
+        XCTAssertEqual(circleZonesAfterInvite, [expectedZone])
+
+        // Reserved / malformed IDs are always refused.
+        for badID in ["", "   ", SyncModelCoding.coupleCircleID, SyncStateStore.defaultZoneName, SyncStateStore.ownZoneName, "moments-circle-nested"] {
+            await XCTAssertThrowsErrorAsync(try await controller.createCircle(id: badID, name: "Bad")) { error in
+                XCTAssertEqual(error as? CircleSharingError, .invalidCircleID)
+            }
+        }
+
+        // CloudKit failure during create leaves zero local rows and zero new slots.
+        fakeCloud.createError = CKError(.networkUnavailable)
+        await XCTAssertThrowsErrorAsync(try await controller.createCircle(id: "failed-circle", name: "Offline")) { _ in }
+        let circlesAfterFail = try ModelContext(container).fetch(FetchDescriptor<DailyCircle>())
+        XCTAssertEqual(circlesAfterFail.map(\.id), ["weekend-crew"])
+        let zonesAfterFail = await privEngine.registeredCircleZoneIDs
+        XCTAssertEqual(zonesAfterFail, [expectedZone])
+    }
+
+    // MARK: - 3. Accept Circle Invitation Via #617 Routing Hook Leaves Partner Share Intact
+
+    func testAcceptCircleInvitationViaPrefixHookRegistersSharedSlotWithoutTouchingCoupleShare() async throws {
+        // Case A: Couple share owner (sharedEngine initially nil) accepts a friend's circle invite.
+        let containerA = try makeContainer()
+        try seedLibraryFixture(in: containerA)
+        let storeA = try SyncStateStore(folder: dir("accept-owner-store"))
+        let ownerSettings = SyncStateStore.Settings(
+            scope: .selectedTrips(["trip-couple-1"]),
+            partnerAccountID: "acct-partner",
+            zoneName: SyncStateStore.defaultZoneName,
+            role: .owner,
+            zoneOwnerName: "acct-me",
+            sharingSince: t0
+        )
+        try storeA.saveSettings(ownerSettings)
+        let accountsA = SyncAccountMap(currentAccountID: "acct-me", partnerAccountID: "acct-partner")
+        let sharedZoneA = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: CKCurrentUserDefaultName)
+        let ownZoneA = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+        let ownKey = Data(repeating: 0x55, count: 32)
+        let privEngineA = try CloudSyncEngine.makeForTesting(
+            container: containerA,
+            scope: .privateDatabase,
+            zones: [
+                .init(kind: .partnerShared, zoneID: sharedZoneA, stateFolder: dir("accA-shared")),
+                .init(kind: .own, zoneID: ownZoneA, stateFolder: dir("accA-own"), recordNameKey: ownKey)
+            ],
+            excludedZoneIDs: [CKRecordZone.ID(zoneName: SyncStateStore.ownPreviewsZoneName, ownerName: CKCurrentUserDefaultName)],
+            accounts: accountsA,
+            previews: SharedPreviewFiles(folder: dir("accA-previews")),
+            dailyCirclesEnabled: { true }
+        )
+        let fakeCloudA = FakeCircleCloud()
+        let controllerA = SharingController(phonePushOnly: false)
+        controllerA.testCircleCloud = fakeCloudA
+        controllerA.testDailyCirclesEnabled = true
+        controllerA.testConfigureAccountSwitchState(
+            container: containerA,
+            accountID: "acct-me",
+            settingsStore: storeA,
+            settings: ownerSettings,
+            ownZoneKey: ownKey,
+            privateEngine: privEngineA
+        )
+        controllerA.testConfigureExitProblem(.unsent(2), lastError: "2 changes pending", lastErrorCode: nil)
+
+        var partnerAcceptCalls = 0
+        let inviteA = SharingController.IncomingInvitation(
+            zoneName: "moments-circle-coffee-club",
+            zoneOwnerName: "_friendAlice",
+            ownerAccountID: "_friendAlice",
+            sharingSince: t0,
+            shareTitle: "Coffee Club"
+        )
+        let outcome = await controllerA.routeAndAccept(
+            inviteA,
+            dailyCirclesEnabled: true,
+            acceptCloudShare: { partnerAcceptCalls += 1 },
+            refreshAccountAfterAccept: { XCTFail("must not run couple account refresh") },
+            rebuildAndSync: { _ in XCTFail("must not rebuild couple engines") }
+        )
+
+        XCTAssertEqual(outcome, .routedToCircleHook(circleID: "coffee-club", zoneName: "moments-circle-coffee-club"))
+        XCTAssertEqual(partnerAcceptCalls, 0)
+        XCTAssertEqual(fakeCloudA.acceptedCount, 1)
+        XCTAssertEqual(controllerA.phase, .shared(isOwner: true))
+        XCTAssertEqual(controllerA.testSettingsSnapshot, ownerSettings)
+        XCTAssertEqual(storeA.loadSettings(), ownerSettings)
+        XCTAssertEqual(controllerA.exitProblem, .unsent(2))
+        XCTAssertEqual(controllerA.lastError, "2 changes pending")
+        XCTAssertNil(controllerA.joining)
+
+        let createdSharedEngineA = try XCTUnwrap(controllerA.testSharedEngine)
+        let sharedScopeA = await createdSharedEngineA.scope
+        XCTAssertEqual(sharedScopeA, .sharedDatabase)
+        let expectedZoneA = CKRecordZone.ID(zoneName: "moments-circle-coffee-club", ownerName: "_friendAlice")
+        let sharedZonesA = await createdSharedEngineA.registeredZoneIDs
+        XCTAssertEqual(sharedZonesA, [expectedZoneA])
+        let privZonesA = await privEngineA.registeredZoneIDs
+        XCTAssertEqual(privZonesA, [sharedZoneA, ownZoneA])
+
+        let savedCircleA = try XCTUnwrap(ModelContext(containerA).fetch(FetchDescriptor<DailyCircle>()).first)
+        XCTAssertEqual(savedCircleA.id, "coffee-club")
+        XCTAssertTrue(savedCircleA.isSharedDatabase)
+        XCTAssertEqual(savedCircleA.zoneOwnerName, "_friendAlice")
+        XCTAssertEqual(savedCircleA.name, "Coffee Club")
+
+        // Case B: Couple share participant (sharedEngine already hosts partnerShared) accepts a circle invite.
+        let containerB = try makeContainer()
+        let storeB = try SyncStateStore(folder: dir("accept-partner-store"))
+        let partnerSettings = SyncStateStore.Settings(
+            scope: .wholeLibrary,
+            partnerAccountID: "_coupleOwner",
+            zoneName: SyncStateStore.defaultZoneName,
+            role: .participant,
+            zoneOwnerName: "_coupleOwner",
+            sharingSince: t0
+        )
+        try storeB.saveSettings(partnerSettings)
+        let partnerSharedZone = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: "_coupleOwner")
+        let sharedEngineB = try CloudSyncEngine.makeForTesting(
+            container: containerB,
+            scope: .sharedDatabase,
+            zones: [.init(kind: .partnerShared, zoneID: partnerSharedZone, stateFolder: dir("accB-shared"))],
+            accounts: SyncAccountMap(currentAccountID: "_partnerMe", partnerAccountID: "_coupleOwner"),
+            previews: SharedPreviewFiles(folder: dir("accB-previews")),
+            dailyCirclesEnabled: { true }
+        )
+        await sharedEngineB.testApplyFetched(modifications: [try makeSharedTripCK(id: "t-couple-keep", name: "Keep", zoneID: partnerSharedZone)])
+        let partnerKeysBefore = await sharedEngineB.currentZoneKeys(zoneID: partnerSharedZone)
+
+        let fakeCloudB = FakeCircleCloud()
+        let controllerB = SharingController(phonePushOnly: false)
+        controllerB.testCircleCloud = fakeCloudB
+        controllerB.testDailyCirclesEnabled = true
+        controllerB.testConfigureAccountSwitchState(
+            container: containerB,
+            accountID: "_partnerMe",
+            settingsStore: storeB,
+            settings: partnerSettings,
+            sharedEngine: sharedEngineB
+        )
+
+        let acceptedID = try await controllerB.acceptCircleInvitation(
+            .init(zoneName: "moments-circle-hiking", zoneOwnerName: "_friendBob", ownerAccountID: "_friendBob", shareTitle: "Hiking")
+        )
+        XCTAssertEqual(acceptedID, "hiking")
+        let expectedZoneB = CKRecordZone.ID(zoneName: "moments-circle-hiking", ownerName: "_friendBob")
+        let zonesB = await sharedEngineB.registeredZoneIDs
+        XCTAssertEqual(zonesB, [partnerSharedZone, expectedZoneB])
+        let partnerKeysAfter = await sharedEngineB.currentZoneKeys(zoneID: partnerSharedZone)
+        XCTAssertEqual(partnerKeysAfter, partnerKeysBefore)
+        XCTAssertEqual(controllerB.phase, .shared(isOwner: false))
+        XCTAssertEqual(controllerB.testSettingsSnapshot, partnerSettings)
+    }
+
+    // MARK: - 4. Remove Member, Leave, Dissolve & Remote zoneNotFound Isolation
+
+    func testRemoveMemberLeaveDissolveAndRemoteZoneNotFoundIsolateCircleData() async throws {
+        let container = try makeContainer()
+        try seedLibraryFixture(in: container)
+        try seedDailyStream(circleID: SyncModelCoding.coupleCircleID, momentID: "dm-couple", replyID: "dr-couple", reactionID: "dx-couple", in: container)
+
+        let storeFolder = dir("lifecycle-store")
+        let settingsStore = try SyncStateStore(folder: storeFolder)
+        let partnerSettings = SyncStateStore.Settings(
+            scope: .wholeLibrary,
+            partnerAccountID: "_coupleOwner",
+            zoneName: SyncStateStore.defaultZoneName,
+            role: .participant,
+            zoneOwnerName: "_coupleOwner",
+            sharingSince: t0
+        )
+        try settingsStore.saveSettings(partnerSettings)
+
+        let accounts = SyncAccountMap(currentAccountID: "_meAccount", partnerAccountID: "_coupleOwner")
+        let coupleZone = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: "_coupleOwner")
+        let ownZone = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+        let ownKey = Data(repeating: 0x66, count: 32)
+
+        let privEngine = try CloudSyncEngine.makeForTesting(
+            container: container,
+            scope: .privateDatabase,
+            zones: [.init(kind: .own, zoneID: ownZone, stateFolder: dir("lc-own"), recordNameKey: ownKey)],
+            excludedZoneIDs: [CKRecordZone.ID(zoneName: SyncStateStore.ownPreviewsZoneName, ownerName: CKCurrentUserDefaultName)],
+            accounts: accounts,
+            previews: SharedPreviewFiles(folder: dir("lc-priv-previews")),
+            dailyCirclesEnabled: { true }
+        )
+        let sharedEngine = try CloudSyncEngine.makeForTesting(
+            container: container,
+            scope: .sharedDatabase,
+            zones: [.init(kind: .partnerShared, zoneID: coupleZone, stateFolder: dir("lc-shared"))],
+            accounts: accounts,
+            previews: SharedPreviewFiles(folder: dir("lc-shared-previews")),
+            dailyCirclesEnabled: { true }
+        )
+        let coupleShareEndedCount = OSAllocatedUnfairLock<Int>(initialState: 0)
+        await sharedEngine.setShareEndedHandler { coupleShareEndedCount.withLock { $0 += 1 } }
+        await sharedEngine.testApplyFetched(modifications: [try makeSharedTripCK(id: "trip-couple-1", name: "Lisbon", zoneID: coupleZone)])
+        let coupleKeysBefore = await sharedEngine.currentZoneKeys(zoneID: coupleZone)
+
+        let fakeCloud = FakeCircleCloud()
+        let controller = SharingController(phonePushOnly: false)
+        controller.testCircleCloud = fakeCloud
+        controller.testDailyCirclesEnabled = true
+        controller.testConfigureAccountSwitchState(
+            container: container,
+            accountID: "_meAccount",
+            settingsStore: settingsStore,
+            settings: partnerSettings,
+            ownZoneKey: ownKey,
+            privateEngine: privEngine,
+            sharedEngine: sharedEngine
+        )
+        await controller.testWireCircleZoneEndedHandlers()
+
+        // Create two owned circles and accept three invited circles.
+        _ = try await controller.createCircle(id: "owned-keep", name: "Owned Keep", ownerDisplayName: "Me")
+        let dissolveCreated = try await controller.createCircle(id: "owned-dissolve", name: "Owned Dissolve", ownerDisplayName: "Me")
+        _ = try await controller.acceptCircleInvitation(.init(zoneName: "moments-circle-joined-leave", zoneOwnerName: "_owner1", ownerAccountID: "_owner1"))
+        _ = try await controller.acceptCircleInvitation(.init(zoneName: "moments-circle-joined-remote", zoneOwnerName: "_owner2", ownerAccountID: "_owner2"))
+        _ = try await controller.acceptCircleInvitation(.init(zoneName: "moments-circle-joined-keep", zoneOwnerName: "_owner3", ownerAccountID: "_owner3"))
+
+        // Seed members on owned-keep and daily rows across all 5 circles.
+        let seedCtx = ModelContext(container)
+        let ownedKeep = try XCTUnwrap(seedCtx.fetch(FetchDescriptor<DailyCircle>(predicate: #Predicate { $0.id == "owned-keep" })).first)
+        ownedKeep.memberNamesJSON = CircleMemberMap.encodeMemberNames(["_meAccount": "Me", "_bob": "Bob", "_carol": "Carol"])
+        try seedCtx.save()
+        fakeCloud.participantsByZone[CKRecordZone.ID(zoneName: "moments-circle-owned-keep", ownerName: CKCurrentUserDefaultName)] = ["_bob", "_carol"]
+
+        for cid in ["owned-keep", "owned-dissolve", "joined-leave", "joined-remote", "joined-keep"] {
+            try seedDailyStream(circleID: cid, momentID: "dm-\(cid)", replyID: "dr-\(cid)", reactionID: "dx-\(cid)", in: container)
+        }
+
+        // 4a. Owner removes _bob from owned-keep; _carol & posts stay, owner cannot remove self.
+        try await controller.removeCircleMember(accountID: "_bob", fromCircleID: "owned-keep")
+        let updatedOwnedKeep = try XCTUnwrap(ModelContext(container).fetch(FetchDescriptor<DailyCircle>(predicate: #Predicate { $0.id == "owned-keep" })).first)
+        XCTAssertEqual(CircleMemberMap.decodeMemberNames(updatedOwnedKeep.memberNamesJSON), ["_meAccount": "Me", "_carol": "Carol"])
+        await XCTAssertThrowsErrorAsync(try await controller.removeCircleMember(accountID: "_meAccount", fromCircleID: "owned-keep")) { error in
+            XCTAssertEqual(error as? CircleSharingError, .cannotRemoveOwner)
+        }
+        await XCTAssertThrowsErrorAsync(try await controller.removeCircleMember(accountID: "_owner3", fromCircleID: "joined-keep")) { error in
+            XCTAssertEqual(error as? CircleSharingError, .notOwner)
+        }
+
+        // 4b. Participant leaves joined-leave (offline first preserves everything, then succeeds).
+        fakeCloud.leaveError = CKError(.networkUnavailable)
+        await XCTAssertThrowsErrorAsync(try await controller.leaveCircle(circleID: "joined-leave")) { _ in }
+        let joinedLeaveStillPresent = try ModelContext(container).fetch(FetchDescriptor<DailyCircle>(predicate: #Predicate { $0.id == "joined-leave" }))
+        XCTAssertEqual(joinedLeaveStillPresent.count, 1)
+
+        fakeCloud.leaveError = nil
+        try await controller.leaveCircle(circleID: "joined-leave")
+        await XCTAssertThrowsErrorAsync(try await controller.leaveCircle(circleID: "owned-keep")) { error in
+            XCTAssertEqual(error as? CircleSharingError, .cannotLeaveOwnedCircle)
+        }
+
+        // 4c. Owner dissolves owned-dissolve (offline first rolls back pending deletion, then succeeds).
+        fakeCloud.deleteZoneError = CKError(.serviceUnavailable)
+        await XCTAssertThrowsErrorAsync(try await controller.dissolveCircle(circleID: "owned-dissolve")) { _ in }
+        let dissolveStillRegistered = await privEngine.registeredCircleZoneIDs.contains(dissolveCreated.zoneID)
+        XCTAssertTrue(dissolveStillRegistered)
+
+        fakeCloud.deleteZoneError = nil
+        try await controller.dissolveCircle(circleID: "owned-dissolve")
+
+        // 4d. Remote owner deletes joined-remote -> participant receives zoneNotFound on sharedEngine.
+        let remoteGoneZone = CKRecordZone.ID(zoneName: "moments-circle-joined-remote", ownerName: "_owner2")
+        await sharedEngine.testSimulateZoneNotFound(.zoneNotFound, forZoneID: remoteGoneZone)
+        // Allow the async Task in setCircleZoneEndedHandler to settle.
+        for _ in 0..<40 {
+            let remaining = await sharedEngine.registeredCircleZoneIDs
+            if !remaining.contains(remoteGoneZone) { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        // Verify slots: only surviving circles remain; partnerShared & own are untouched.
+        let finalPrivCircles = await privEngine.registeredCircleZoneIDs
+        XCTAssertEqual(finalPrivCircles, [CKRecordZone.ID(zoneName: "moments-circle-owned-keep", ownerName: CKCurrentUserDefaultName)])
+        let finalSharedCircles = await sharedEngine.registeredCircleZoneIDs
+        XCTAssertEqual(finalSharedCircles, [CKRecordZone.ID(zoneName: "moments-circle-joined-keep", ownerName: "_owner3")])
+        let finalOwnZone = await privEngine.zoneID(for: .own)
+        let finalCoupleZone = await sharedEngine.zoneID(for: .partnerShared)
+        let coupleKeysAfter = await sharedEngine.currentZoneKeys(zoneID: coupleZone)
+        XCTAssertEqual(finalOwnZone, ownZone)
+        XCTAssertEqual(finalCoupleZone, coupleZone)
+        XCTAssertEqual(coupleKeysAfter, coupleKeysBefore)
+        XCTAssertEqual(coupleShareEndedCount.withLock { $0 }, 0, "circle zoneNotFound must never end partner share")
+        XCTAssertEqual(controller.phase, .shared(isOwner: false))
+        XCTAssertEqual(controller.testSettingsSnapshot, partnerSettings)
+
+        // Verify SwiftData: dissolved/left/remotely-ended circles' daily rows are gone;
+        // surviving circles, couple daily stream, and all library records are intact.
+        let verify = ModelContext(container)
+        XCTAssertEqual(Set(try verify.fetch(FetchDescriptor<DailyCircle>()).map(\.id)), ["owned-keep", "joined-keep"])
+        XCTAssertEqual(
+            Set(try verify.fetch(FetchDescriptor<DailyMoment>()).map(\.id)),
+            ["dm-couple", "dm-owned-keep", "dm-joined-keep"]
+        )
+        XCTAssertEqual(
+            Set(try verify.fetch(FetchDescriptor<DailyReply>()).map(\.id)),
+            ["dr-couple", "dr-owned-keep", "dr-joined-keep"]
+        )
+        XCTAssertEqual(
+            Set(try verify.fetch(FetchDescriptor<DailyReaction>()).map(\.id)),
+            ["dx-couple", "dx-owned-keep", "dx-joined-keep"]
+        )
+        XCTAssertEqual(try verify.fetch(FetchDescriptor<Trip>()).map(\.id), ["trip-couple-1"])
+        XCTAssertEqual(try verify.fetch(FetchDescriptor<MediaItem>()).map(\.id), ["media-couple-1"])
+        XCTAssertEqual(try verify.fetch(FetchDescriptor<Memory>()).map(\.id), ["mem-couple-1"])
+        XCTAssertEqual(try verify.fetch(FetchDescriptor<Comment>()).map(\.id), ["comment-couple-1"])
+        XCTAssertEqual(try verify.fetch(FetchDescriptor<Person>()).map(\.id), ["person-own-1"])
+    }
+
+    // MARK: - 5. Direct-Read zoneNotFound Cleans Only That Circle
+
+    func testDirectReadZoneNotFoundTriggersRemoteCircleCleanupWithoutEndingPartnerShare() async throws {
+        let container = try makeContainer()
+        let storeFolder = dir("dr-cleanup-store")
+        let settingsStore = try SyncStateStore(folder: storeFolder)
+        let partnerSettings = SyncStateStore.Settings(
+            scope: .wholeLibrary,
+            partnerAccountID: "_coupleOwner",
+            zoneName: SyncStateStore.defaultZoneName,
+            role: .participant,
+            zoneOwnerName: "_coupleOwner",
+            sharingSince: t0
+        )
+        try settingsStore.saveSettings(partnerSettings)
+
+        let coupleZone = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: "_coupleOwner")
+        let sharedEngine = try CloudSyncEngine.makeForTesting(
+            container: container,
+            scope: .sharedDatabase,
+            zones: [.init(kind: .partnerShared, zoneID: coupleZone, stateFolder: dir("dr-shared"))],
+            accounts: SyncAccountMap(currentAccountID: "_me", partnerAccountID: "_coupleOwner"),
+            previews: SharedPreviewFiles(folder: dir("dr-previews")),
+            dailyCirclesEnabled: { true }
+        )
+        let partnerEnded = OSAllocatedUnfairLock<Int>(initialState: 0)
+        await sharedEngine.setShareEndedHandler { partnerEnded.withLock { $0 += 1 } }
+
+        let fakeCloud = FakeCircleCloud()
+        let controller = SharingController(phonePushOnly: false)
+        controller.testCircleCloud = fakeCloud
+        controller.testDailyCirclesEnabled = true
+        controller.testConfigureAccountSwitchState(
+            container: container,
+            accountID: "_me",
+            settingsStore: settingsStore,
+            settings: partnerSettings,
+            sharedEngine: sharedEngine
+        )
+        await controller.testWireCircleZoneEndedHandlers()
+
+        _ = try await controller.acceptCircleInvitation(.init(zoneName: "moments-circle-dr-gone", zoneOwnerName: "_friendX", ownerAccountID: "_friendX"))
+        try seedDailyStream(circleID: "dr-gone", momentID: "dm-dr-gone", replyID: "dr-dr-gone", reactionID: "dx-dr-gone", in: container)
+        let goneZone = CKRecordZone.ID(zoneName: "moments-circle-dr-gone", ownerName: "_friendX")
+
+        await sharedEngine.testConfigureDirectRead(
+            policy: .init(maxZonesPerBatch: 3, interBatchDelay: 0, defaultRetryAfter: 5, maxRetriesPerZone: 1, maxSingleBackoff: 60),
+            now: { [t0] in t0 },
+            sleep: { _ in },
+            handler: { zoneID, _ in zoneID == goneZone ? CKError(.zoneNotFound) : nil }
+        )
+        _ = await sharedEngine.readZoneDirectly()
+
+        for _ in 0..<40 {
+            let remaining = await sharedEngine.registeredCircleZoneIDs
+            if !remaining.contains(goneZone) { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        let remainingZones = await sharedEngine.registeredCircleZoneIDs
+        XCTAssertTrue(remainingZones.isEmpty)
+        XCTAssertEqual(partnerEnded.withLock { $0 }, 0)
+        XCTAssertEqual(controller.phase, .shared(isOwner: false))
+        XCTAssertTrue(try ModelContext(container).fetch(FetchDescriptor<DailyCircle>()).isEmpty)
+        XCTAssertTrue(try ModelContext(container).fetch(FetchDescriptor<DailyMoment>()).isEmpty)
+    }
+
+    // MARK: - 6. Zero Identity Information In Logs
+
+    func testCircleLifecycleLogsContainZeroIdentityInformation() async throws {
+        let canaries = [
+            "_canarySelfAccount772",
+            "_canaryOwnerRecord991",
+            "_canaryRemovedMember883",
+            "canary-circle-owned-554",
+            "canary-circle-joined-665",
+            "CanarySecretGroupTitle",
+            "CanaryPrivateDisplayName"
+        ]
+
+        let container = try makeContainer()
+        let storeFolder = dir("log-audit-store")
+        let settingsStore = try SyncStateStore(folder: storeFolder)
+        let accounts = SyncAccountMap(currentAccountID: "_canarySelfAccount772", partnerAccountID: nil)
+        let ownZone = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+        let ownKey = Data(repeating: 0x77, count: 32)
+        let privEngine = try CloudSyncEngine.makeForTesting(
+            container: container,
+            scope: .privateDatabase,
+            zones: [.init(kind: .own, zoneID: ownZone, stateFolder: dir("la-own"), recordNameKey: ownKey)],
+            excludedZoneIDs: [CKRecordZone.ID(zoneName: SyncStateStore.ownPreviewsZoneName, ownerName: CKCurrentUserDefaultName)],
+            accounts: accounts,
+            previews: SharedPreviewFiles(folder: dir("la-previews")),
+            dailyCirclesEnabled: { true }
+        )
+
+        let fakeCloud = FakeCircleCloud()
+        let controller = SharingController(phonePushOnly: false)
+        controller.testCircleCloud = fakeCloud
+        controller.testConfigureAccountSwitchState(
+            container: container,
+            accountID: "_canarySelfAccount772",
+            settingsStore: settingsStore,
+            settings: SyncStateStore.Settings(),
+            ownZoneKey: ownKey,
+            privateEngine: privEngine
+        )
+
+        let baselineEvents = MomentsLog.journal.recent
+
+        // Flag-off refusals
+        controller.testDailyCirclesEnabled = false
+        _ = try? await controller.createCircle(id: "canary-circle-owned-554", name: "CanarySecretGroupTitle")
+        _ = try? await controller.prepareCircleInvitation(forCircleID: "canary-circle-owned-554")
+        _ = try? await controller.acceptCircleInvitation(
+            .init(zoneName: "moments-circle-canary-circle-joined-665", zoneOwnerName: "_canaryOwnerRecord991", ownerAccountID: "_canaryOwnerRecord991")
+        )
+        _ = try? await controller.removeCircleMember(accountID: "_canaryRemovedMember883", fromCircleID: "canary-circle-owned-554")
+        _ = try? await controller.leaveCircle(circleID: "canary-circle-joined-665")
+        _ = try? await controller.dissolveCircle(circleID: "canary-circle-owned-554")
+
+        // Flag-on full lifecycle
+        controller.testDailyCirclesEnabled = true
+        let created = try await controller.createCircle(
+            id: "canary-circle-owned-554",
+            name: "CanarySecretGroupTitle",
+            ownerDisplayName: "CanaryPrivateDisplayName"
+        )
+        fakeCloud.participantsByZone[created.zoneID] = ["_canaryRemovedMember883"]
+        _ = try await controller.prepareCircleInvitation(forCircleID: "canary-circle-owned-554")
+        try await controller.removeCircleMember(accountID: "_canaryRemovedMember883", fromCircleID: "canary-circle-owned-554")
+        _ = try await controller.acceptCircleInvitation(
+            .init(
+                zoneName: "moments-circle-canary-circle-joined-665",
+                zoneOwnerName: "_canaryOwnerRecord991",
+                ownerAccountID: "_canaryOwnerRecord991",
+                shareTitle: "CanarySecretGroupTitle"
+            )
+        )
+        try await controller.leaveCircle(circleID: "canary-circle-joined-665")
+        try await controller.dissolveCircle(circleID: "canary-circle-owned-554")
+
+        let allEvents = MomentsLog.journal.recent
+        let newEvents = Array(allEvents.dropFirst(baselineEvents.count))
+        XCTAssertGreaterThanOrEqual(newEvents.count, 10, "expected fixed circle lifecycle events in journal")
+
+        for event in newEvents {
+            if event.name.hasPrefix("circle-") {
+                XCTAssertNil(event.idPrefix, "circle event \(event.name) must not log an id prefix")
+            }
+            let lines = [event.codeLine, event.line].joined(separator: "\n")
+            for canary in canaries {
+                XCTAssertFalse(lines.contains(canary), "log leaked identity/canary string \(canary): \(lines)")
+                let prefix = String(canary.prefix(8))
+                XCTAssertFalse(lines.contains(prefix), "log leaked canary prefix \(prefix): \(lines)")
+            }
+        }
+    }
+}
+
+private func XCTAssertThrowsErrorAsync<T>(
+    _ expression: @autoclosure () async throws -> T,
+    file: StaticString = #filePath,
+    line: UInt = #line,
+    _ errorHandler: (Error) -> Void = { _ in }
+) async {
+    do {
+        _ = try await expression()
+        XCTFail("Expected error to be thrown", file: file, line: line)
+    } catch {
+        errorHandler(error)
+    }
+}

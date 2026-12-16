@@ -362,6 +362,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private var onSpaceStatus: (@Sendable (SyncSpace, Status) -> Void)?
     private var onZoneStatus: (@Sendable (CKRecordZone.ID, ZoneSlotKind, Status) -> Void)?
     private var onShareEnded: (@Sendable () -> Void)?
+    private var onCircleZoneEnded: (@Sendable (_ circleID: String, _ zoneID: CKRecordZone.ID) -> Void)?
     private var onAccountChange: (@Sendable (_ engineForgotten: Bool) -> Void)?
     private var onArrivals: (@Sendable ([SyncArrival]) -> Void)?
     private var onFetchSettled: (@Sendable () -> Void)?
@@ -882,6 +883,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
     func setShareEndedHandler(_ handler: @escaping @Sendable () -> Void) {
         onShareEnded = handler
+    }
+
+    func setCircleZoneEndedHandler(_ handler: @escaping @Sendable (_ circleID: String, _ zoneID: CKRecordZone.ID) -> Void) {
+        onCircleZoneEnded = handler
     }
 
     func setAccountChangeHandler(_ handler: @escaping @Sendable (_ engineForgotten: Bool) -> Void) {
@@ -1970,8 +1975,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     }
                     ownZoneDeletedInCurrentFetch = true
                     await handleOwnZoneRemotelyDeleted(slot: slot, engine: syncEngine, reason: reason)
-                case .ownPreviews, .circle:
+                case .ownPreviews:
                     break
+                case .circle:
+                    circleZoneEnded(slot: slot)
                 }
             }
 
@@ -2179,10 +2186,14 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             }
             return
         }
-        if !slot.phonePushOnly, scope == .privateDatabase, !slot.state.isZonePendingDeletion {
+        let isRemotelyDeletedCircle = slot.kind.space == .circle
+            && (code == .userDeletedZone || !slot.state.allBaseKeys().isEmpty)
+        if !slot.phonePushOnly, scope == .privateDatabase, !slot.state.isZonePendingDeletion, !isRemotelyDeletedCircle {
             engine?.state.add(pendingDatabaseChanges: [.saveZone(CKRecordZone(zoneID: slot.zoneID))])
         } else if slot.kind == .partnerShared {
             shareEnded()
+        } else if case .circle = slot.kind {
+            circleZoneEnded(slot: slot)
         } else {
             MomentsLog.notice(.sharing, "non-partner-zone-not-found")
         }
@@ -2800,6 +2811,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             MomentsLog.notice(.sharing, "direct-read-zone-gone")
             if slot.kind == .partnerShared, (scope == .sharedDatabase || slot.phonePushOnly), hasActiveEngineForDirectRead {
                 shareEnded()
+            } else if case .circle = slot.kind,
+                      (scope == .sharedDatabase || slot.phonePushOnly || Self.isUserDeletedZone(error) || slot.state.isZonePendingDeletion || !slot.state.allBaseKeys().isEmpty),
+                      hasActiveEngineForDirectRead {
+                circleZoneEnded(slot: slot)
             } else if slot.kind == .own, !slot.phonePushOnly, scope == .privateDatabase,
                       (Self.isUserDeletedZone(error) || !slot.state.allBaseKeys().isEmpty) {
                 let reason: OwnZoneRemoteDeletionReason = Self.isUserDeletedZone(error) ? .userPurged : .zoneDeleted
@@ -3523,6 +3538,13 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         slotsByZoneID[zoneID]?.directReadGate.isReady(now: now) ?? false
     }
     #endif
+
+    private func circleZoneEnded(slot: ZoneSlot) {
+        guard case .circle(let circleID) = slot.kind, !forgotten else { return }
+        try? forget(slot: slot)
+        MomentsLog.notice(.sharing, "circle-zone-ended")
+        onCircleZoneEnded?(circleID, slot.zoneID)
+    }
 
     private func shareEnded() {
         guard let sharedSlot else { return }
