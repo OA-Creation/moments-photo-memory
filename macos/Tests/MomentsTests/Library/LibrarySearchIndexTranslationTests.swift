@@ -201,4 +201,136 @@ final class LibrarySearchIndexTranslationTests: XCTestCase {
         let indexed = await waitUntil(timeout: 2) { self.found("草莓", in: fixture) == ["p1"] }
         XCTAssertTrue(indexed)
     }
+
+    func testOutOfOrderVersionEventsNeverOverwriteHigherTierWithLowerTier() throws {
+        let fixture = try makeFixture()
+        let cache = makeCache()
+        let source = "Frischer Apfelkuchen im Garten."
+        let hash = TranslationCacheKey.hashText(source)
+        fixture.context.insert(Memory(text: source, author: .partner, authorAccountID: "synthetic-partner", mediaID: "p1"))
+        try fixture.context.save()
+
+        var observedVersions: [UInt64] = []
+        let spyToken = cache.addChangeObserver { event in observedVersions.append(event.version) }
+        defer { cache.removeChangeObserver(spyToken) }
+
+        TranslationSearchFeeder.shared.attach(cache: cache, loadSynchronously: true)
+        _ = found("Apfelkuchen", in: fixture)
+
+        // Deliver a newer higher-tier version first, then a stale lower-tier version out of order.
+        let lowVersion: UInt64 = 10
+        let highVersion: UInt64 = 11
+        TranslationSearchFeeder.shared.applyEvent(
+            .updated(translationsBySourceHash: [hash: ["院子里的精品苹果派"]], version: highVersion),
+            from: cache
+        )
+        TranslationSearchFeeder.shared.applyEvent(
+            .updated(translationsBySourceHash: [hash: ["花园低档苹果饼"]], version: lowVersion),
+            from: cache
+        )
+
+        XCTAssertEqual(TranslationSearchFeeder.shared.termsBySourceHash[hash], ["院子里的精品苹果派"])
+        XCTAssertEqual(found("精品苹果派", in: fixture), ["p1"])
+        XCTAssertEqual(found("低档苹果饼", in: fixture), [], "Older lower-tier event must never overwrite newer higher-tier translation")
+
+        // Verify real cache writes emit strictly monotonic versions.
+        storeEntry(in: cache, source: source, translated: "苹果派一", tier: .appleLowLatency)
+        storeEntry(in: cache, source: source, translated: "苹果派二", tier: .cloudAI(modelID: "refined"))
+        cache.clearAll()
+        XCTAssertEqual(observedVersions.count, 3)
+        XCTAssertLessThan(observedVersions[0], observedVersions[1])
+        XCTAssertLessThan(observedVersions[1], observedVersions[2])
+    }
+
+    func testLateEventsAndSnapshotsAfterClearNeverResurrectStaleTranslations() throws {
+        let fixture = try makeFixture()
+        let cache = makeCache()
+        let sourceA = "Spaziergang am Flussufer."
+        let sourceB = "Kaffee auf der Terrasse."
+        let hashA = TranslationCacheKey.hashText(sourceA)
+        let hashB = TranslationCacheKey.hashText(sourceB)
+        fixture.context.insert(Memory(text: sourceA, author: .partner, authorAccountID: "synthetic-partner", mediaID: "p1"))
+        fixture.context.insert(Memory(text: sourceB, author: .partner, authorAccountID: "synthetic-partner", mediaID: "p2"))
+        try fixture.context.save()
+
+        TranslationSearchFeeder.shared.attach(cache: cache, loadSynchronously: true)
+        _ = found("Flussufer", in: fixture)
+
+        // 1. Pre-clear update (v=2) and post-clear newer update (v=4) arrive before delayed clear (v=3).
+        TranslationSearchFeeder.shared.applyEvent(.updated(translationsBySourceHash: [hashA: ["河岸漫步"]], version: 2), from: cache)
+        TranslationSearchFeeder.shared.applyEvent(.updated(translationsBySourceHash: [hashB: ["露台咖啡"]], version: 4), from: cache)
+        XCTAssertEqual(found("河岸漫步", in: fixture), ["p1"])
+        XCTAssertEqual(found("露台咖啡", in: fixture), ["p2"])
+
+        // Delayed clear at v=3 must remove hashA (v=2 <= 3) while keeping newer hashB (v=4 > 3).
+        TranslationSearchFeeder.shared.applyEvent(.cleared(version: 3), from: cache)
+        XCTAssertEqual(found("河岸漫步", in: fixture), [], "Pre-clear entry must be removed by clear(v=3)")
+        XCTAssertEqual(found("露台咖啡", in: fixture), ["p2"], "Newer post-clear entry (v=4) must survive delayed clear(v=3)")
+
+        // 2. Late update (v=2) and stale snapshot (v=1) arriving after clear(v=3) must not resurrect hashA.
+        TranslationSearchFeeder.shared.applyEvent(.updated(translationsBySourceHash: [hashA: ["河岸漫步复活"]], version: 2), from: cache)
+        TranslationSearchFeeder.shared.applySnapshot(
+            TranslationCache.TranslationSnapshot(version: 1, translationsBySourceHash: [hashA: ["旧快照河岸"]]),
+            from: cache
+        )
+        XCTAssertEqual(found("河岸漫步复活", in: fixture), [])
+        XCTAssertEqual(found("旧快照河岸", in: fixture), [])
+        XCTAssertEqual(found("露台咖啡", in: fixture), ["p2"])
+    }
+
+    func testAttachWeaklyCapturesCacheWithoutRetainCycleAndCleansUpOnDetachAndDeinit() throws {
+        let feeder = TranslationSearchFeeder()
+        weak var weakCache: TranslationCache?
+        do {
+            let scopedCache = makeCache()
+            weakCache = scopedCache
+            feeder.attach(cache: scopedCache, loadSynchronously: true)
+            XCTAssertEqual(scopedCache.changeObserverCount, 1)
+        }
+        // Without calling detach(), releasing the external strong reference must deallocate cache.
+        XCTAssertNil(weakCache, "TranslationSearchFeeder observer closure must not retain TranslationCache")
+
+        // Deallocating a feeder must automatically remove its observer in deinit.
+        let persistentCache = makeCache()
+        do {
+            let scopedFeeder = TranslationSearchFeeder()
+            scopedFeeder.attach(cache: persistentCache, loadSynchronously: true)
+            XCTAssertEqual(persistentCache.changeObserverCount, 1)
+        }
+        XCTAssertEqual(persistentCache.changeObserverCount, 0, "TranslationSearchFeeder.deinit must unregister its cache observer")
+
+        // Explicit detach() must also remove the observer cleanly.
+        feeder.attach(cache: persistentCache, loadSynchronously: true)
+        XCTAssertEqual(persistentCache.changeObserverCount, 1)
+        feeder.detach(clearIndex: true)
+        XCTAssertEqual(persistentCache.changeObserverCount, 0)
+    }
+
+    func testConcurrentBackgroundStoreAndMainThreadClearConvergeWithoutResurrection() async throws {
+        let cache = makeCache()
+        let feeder = TranslationSearchFeeder()
+        feeder.attach(cache: cache, loadSynchronously: true)
+
+        for round in 0..<25 {
+            let text = "Concurrent round \(round) am See."
+            let bgTask = Task.detached(priority: .utility) {
+                cache.store(
+                    result: TranslationResult(
+                        id: "r-\(round)", translatedText: "并发第\(round)轮",
+                        sourceLanguage: .german, targetLanguage: .chineseSimplified,
+                        engineTier: .appleHighFidelity, providerDisplayName: "Apple"
+                    ),
+                    sourceText: text
+                )
+            }
+            cache.clearAll()
+            await bgTask.value
+        }
+        cache.clearAll()
+
+        // Let any queued MainActor observer Tasks drain and verify zero resurrected entries.
+        let settled = await waitUntil(timeout: 2) { feeder.termsBySourceHash.isEmpty }
+        XCTAssertTrue(settled, "Feeder must converge to empty after final clearAll with zero resurrected entries")
+        XCTAssertEqual(feeder.termsBySourceHash, cache.allTranslationsBySourceHash())
+    }
 }

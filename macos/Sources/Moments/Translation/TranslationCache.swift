@@ -140,9 +140,26 @@ final class TranslationCache: @unchecked Sendable {
 
     /// Incremental cache change events emitted outside the internal lock for
     /// observers such as `TranslationSearchFeeder` (`LibrarySearchIndex`).
+    /// Every event carries a monotonically increasing `version` so synchronous
+    /// and asynchronous observers converge deterministically even under
+    /// cross-thread reordering.
     enum ChangeEvent: Equatable, Sendable {
-        case updated(sourceTextSHA256: String, translatedTexts: [String])
-        case cleared
+        case updated(translationsBySourceHash: [String: [String]], version: UInt64)
+        case cleared(version: UInt64)
+
+        var version: UInt64 {
+            switch self {
+            case .updated(_, let version), .cleared(let version):
+                return version
+            }
+        }
+    }
+
+    /// Snapshot of cached translations paired with the cache's `mutationVersion`
+    /// at read time so late async snapshots never overwrite newer mutations.
+    struct TranslationSnapshot: Equatable, Sendable {
+        let version: UInt64
+        let translationsBySourceHash: [String: [String]]
     }
 
     static let folderName = "TranslationCache"
@@ -183,6 +200,7 @@ final class TranslationCache: @unchecked Sendable {
     private var dirtyAccessByStorageKey: [String: Date] = [:]
     private var totalStoredBytes: Int = 0
     private var cachedEntryCount: Int = 0
+    private var mutationVersion: UInt64 = 1
     private var changeObservers: [UUID: @Sendable (ChangeEvent) -> Void] = [:]
 
     /// Internal diagnostics counters verified by unit tests to ensure warm L0
@@ -271,11 +289,32 @@ final class TranslationCache: @unchecked Sendable {
         lock.lock(); changeObservers.removeValue(forKey: id); lock.unlock()
     }
 
+    #if DEBUG
+    var changeObserverCount: Int {
+        lock.lock(); defer { lock.unlock() }
+        return changeObservers.count
+    }
+
+    var currentMutationVersion: UInt64 {
+        lock.lock(); defer { lock.unlock() }
+        return mutationVersion
+    }
+    #endif
+
+    /// Returns all non-expired cached translations grouped by `sourceTextSHA256`
+    /// together with the cache's monotonic `mutationVersion` at snapshot time.
+    func translationSnapshotBySourceHash(now: Date = .now) -> TranslationSnapshot {
+        lock.lock(); defer { lock.unlock() }
+        return TranslationSnapshot(
+            version: mutationVersion,
+            translationsBySourceHash: readBestTranslationsLocked(sourceHash: nil, now: now)
+        )
+    }
+
     /// Returns all non-expired cached translations grouped by `sourceTextSHA256`,
     /// keeping the highest-priority engine tier per `(source_hash, target_lang)`.
     func allTranslationsBySourceHash(now: Date = .now) -> [String: [String]] {
-        lock.lock(); defer { lock.unlock() }
-        return readBestTranslationsLocked(sourceHash: nil, now: now)
+        translationSnapshotBySourceHash(now: now).translationsBySourceHash
     }
 
     func translations(forSourceTextSHA256 sourceHash: String, now: Date = .now) -> [String] {
@@ -434,11 +473,14 @@ final class TranslationCache: @unchecked Sendable {
         if totalStoredBytes > maxBytes {
             affectedHashes.formUnion(pruneLocked(now: now))
         }
+        let version = nextMutationVersionLocked()
         let observers = Array(changeObservers.values)
-        let events = observers.isEmpty ? [] : makeUpdateEventsLocked(for: affectedHashes, now: now)
+        let event: ChangeEvent? = observers.isEmpty
+            ? nil
+            : makeUpdateEventLocked(for: affectedHashes, version: version, now: now)
         lock.unlock()
 
-        Self.notify(events, to: observers)
+        if let event { Self.notify(event, to: observers) }
         return entry
     }
 
@@ -470,10 +512,13 @@ final class TranslationCache: @unchecked Sendable {
     func prune(now: Date = .now) {
         lock.lock()
         let evictedHashes = pruneLocked(now: now)
+        let version = evictedHashes.isEmpty ? mutationVersion : nextMutationVersionLocked()
         let observers = Array(changeObservers.values)
-        let events = (observers.isEmpty || evictedHashes.isEmpty) ? [] : makeUpdateEventsLocked(for: evictedHashes, now: now)
+        let event: ChangeEvent? = (observers.isEmpty || evictedHashes.isEmpty)
+            ? nil
+            : makeUpdateEventLocked(for: evictedHashes, version: version, now: now)
         lock.unlock()
-        Self.notify(events, to: observers)
+        if let event { Self.notify(event, to: observers) }
     }
 
     /// Removes all cached entries from memory and completely wipes/recreates
@@ -482,9 +527,10 @@ final class TranslationCache: @unchecked Sendable {
     func clearAll() {
         lock.lock()
         clearAllLocked(preservingMeta: false)
+        let version = nextMutationVersionLocked()
         let observers = Array(changeObservers.values)
         lock.unlock()
-        Self.notify([.cleared], to: observers)
+        Self.notify(.cleared(version: version), to: observers)
     }
 
     /// Current number of entries in the cache.
@@ -559,10 +605,11 @@ final class TranslationCache: @unchecked Sendable {
             if let restoreStamp = current.restoreEventSerialized ?? previousRestore {
                 writeMetaLocked(key: Self.restoreMetaKey, value: restoreStamp)
             }
+            let version = nextMutationVersionLocked()
             let observers = Array(changeObservers.values)
             lock.unlock()
             MomentsLog.notice(.app, "translation-cache-reset-library-change")
-            Self.notify([.cleared], to: observers)
+            Self.notify(.cleared(version: version), to: observers)
             return true
         }
 
@@ -598,9 +645,10 @@ final class TranslationCache: @unchecked Sendable {
             throw error
         }
         openDatabaseLocked()
+        let version = nextMutationVersionLocked()
         let observers = Array(changeObservers.values)
         lock.unlock()
-        Self.notify([.cleared], to: observers)
+        Self.notify(.cleared(version: version), to: observers)
     }
 
     // MARK: - Private SQLite Implementation
@@ -956,11 +1004,18 @@ final class TranslationCache: @unchecked Sendable {
         return evictedHashes
     }
 
-    private func makeUpdateEventsLocked(for hashes: Set<String>, now: Date) -> [ChangeEvent] {
-        hashes.sorted().map { hash in
-            let texts = readBestTranslationsLocked(sourceHash: hash, now: now)[hash] ?? []
-            return .updated(sourceTextSHA256: hash, translatedTexts: texts)
+    private func nextMutationVersionLocked() -> UInt64 {
+        mutationVersion &+= 1
+        return mutationVersion
+    }
+
+    private func makeUpdateEventLocked(for hashes: Set<String>, version: UInt64, now: Date) -> ChangeEvent {
+        var updates: [String: [String]] = [:]
+        updates.reserveCapacity(hashes.count)
+        for hash in hashes {
+            updates[hash] = readBestTranslationsLocked(sourceHash: hash, now: now)[hash] ?? []
         }
+        return .updated(translationsBySourceHash: updates, version: version)
     }
 
     private func readBestTranslationsLocked(sourceHash filterHash: String?, now: Date) -> [String: [String]] {
@@ -1006,11 +1061,9 @@ final class TranslationCache: @unchecked Sendable {
         return grouped.mapValues { $0.sorted() }
     }
 
-    private static func notify(_ events: [ChangeEvent], to observers: [@Sendable (ChangeEvent) -> Void]) {
-        guard !events.isEmpty, !observers.isEmpty else { return }
-        for event in events {
-            for observer in observers { observer(event) }
-        }
+    private static func notify(_ event: ChangeEvent, to observers: [@Sendable (ChangeEvent) -> Void]) {
+        guard !observers.isEmpty else { return }
+        for observer in observers { observer(event) }
     }
 
     /// Completely removes `translations.sqlite`, `-wal`, and `-shm` and
