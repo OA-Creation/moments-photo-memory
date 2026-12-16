@@ -82,6 +82,7 @@ targets:
       - path: Sources/Moments/Notes/NoteSuggestions.swift
       - path: Sources/Moments/Notes/PhotoNoteService.swift
       - path: Sources/Moments/People/BoundPersonPrototypeCache.swift
+      - path: Sources/Moments/People/OnDemandFaceMatcher.swift
       - path: Sources/Moments/People/PeopleDecisionKeys.swift
       - path: Sources/Moments/People/PeopleEngine.swift
       - path: Sources/Moments/People/PeopleGroups.swift

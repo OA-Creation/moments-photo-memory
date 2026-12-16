@@ -116,6 +116,7 @@ Notes/PhotoNoteService.swift
 
 # People
 People/BoundPersonPrototypeCache.swift
+People/OnDemandFaceMatcher.swift
 People/PeopleDecisionKeys.swift
 People/PeopleEngine.swift
 People/PeopleGroups.swift
