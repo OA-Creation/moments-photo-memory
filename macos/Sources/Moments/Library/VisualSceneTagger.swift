@@ -90,7 +90,9 @@ enum VisualSceneSweep {
         batchSize: Int = 20,
         saveInterval: TimeInterval = 45,
         throttleNanoseconds: UInt64 = 15_000_000,
-        load: @Sendable (PhotoStackAnalyzer.PendingPhoto) async -> CGImage? = { await PhotoStackAnalyzer.loadImage($0) },
+        gate: BackgroundWorkGate = .shared,
+        classificationCache: VisionClassificationCache? = nil,
+        load: @escaping @Sendable (PhotoStackAnalyzer.PendingPhoto) async -> CGImage? = { await PhotoStackAnalyzer.loadImage($0) },
         classify: @escaping @Sendable (CGImage) -> Observations? = { observations(for: $0) },
         onBatchUpdated: (@Sendable ([String: [String]]) -> Void)? = nil
     ) async -> Outcome {
@@ -114,8 +116,28 @@ enum VisualSceneSweep {
 
         for photo in queue {
             if Task.isCancelled { break }
-            guard let image = await load(photo.stackPhoto) else { continue }
-            if let raw = await VisionLane.run({ classify(image) }) {
+            guard await gate.waitIfPaused() else { break }
+            let classified: VisionClassificationOutcome
+            if let classificationCache {
+                let stackPhoto = photo.stackPhoto
+                classified = await classificationCache.classifyImage(
+                    mediaID: photo.id,
+                    revision: VNClassifyImageRequest.currentRevision,
+                    load: { await load(stackPhoto) },
+                    classify: classify
+                )
+            } else if let image = await load(photo.stackPhoto) {
+                classified = (await VisionLane.run { classify(image) }).map {
+                    .classified($0.map { VisionClassificationObservation(identifier: $0.identifier, confidence: $0.confidence) })
+                } ?? .failed
+            } else {
+                classified = .imageUnavailable
+            }
+            switch classified {
+            case .imageUnavailable:
+                continue
+            case .classified(let cached):
+                let raw = cached.map { (identifier: $0.identifier, confidence: $0.confidence) }
                 let identifiers = VisualSceneTags.selectIdentifiers(from: raw)
                 cache.record(id: photo.id, identifiers: identifiers)
                 outcome.classified += 1
@@ -123,7 +145,7 @@ enum VisualSceneSweep {
                     outcome.tagged += 1
                     pendingBatch[photo.id] = VisualSceneTags.searchTerms(for: identifiers)
                 }
-            } else {
+            case .failed:
                 if cache.noteFailure(photo.id) {
                     cache.record(id: photo.id, identifiers: [])
                 }
@@ -292,6 +314,7 @@ final class VisualSceneTagger {
                 await VisualSceneSweep.run(
                     container: container,
                     cache: loaded.cache,
+                    classificationCache: .shared,
                     onBatchUpdated: { batch in
                         Task { @MainActor in
                             VisualSceneTagger.shared.apply(batch)

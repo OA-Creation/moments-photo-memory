@@ -120,7 +120,9 @@ enum ScreenImageSweep {
         decisions: any DecisionStore = TripAssignmentLocks.store,
         batchSize: Int = 25,
         checksSaveInterval: TimeInterval = 60,
-        load: @Sendable (PhotoStackAnalyzer.PendingPhoto) async -> CGImage? = { await PhotoStackAnalyzer.loadImage($0) },
+        gate: BackgroundWorkGate = .shared,
+        classificationCache: VisionClassificationCache? = nil,
+        load: @escaping @Sendable (PhotoStackAnalyzer.PendingPhoto) async -> CGImage? = { await PhotoStackAnalyzer.loadImage($0) },
         classify: @escaping @Sendable (CGImage) -> Observations? = { observations(for: $0) }
     ) async -> Outcome {
         // Photos hidden before the record existed are listed only in the
@@ -150,12 +152,30 @@ enum ScreenImageSweep {
         var failuresNoted = false
         for photo in pending {
             if Task.isCancelled { break }
-            // A photo whose picture is not on this Mac is tried again next time.
-            guard let image = await load(photo.stackPhoto) else { continue }
-            // Vision on its lane: the wait holds no task's thread.
-            if let observations = await VisionLane.run({ classify(image) }) {
-                batch[photo.id] = ScreenImageJudge.isScreenImage(observations, pixelWidth: photo.pixelWidth, pixelHeight: photo.pixelHeight)
+            guard await gate.waitIfPaused() else { break }
+            let outcome: VisionClassificationOutcome
+            if let classificationCache {
+                let stackPhoto = photo.stackPhoto
+                outcome = await classificationCache.classifyImage(
+                    mediaID: photo.id,
+                    revision: VNClassifyImageRequest.currentRevision,
+                    load: { await load(stackPhoto) },
+                    classify: classify
+                )
+            } else if let image = await load(photo.stackPhoto) {
+                outcome = (await VisionLane.run { classify(image) }).map {
+                    .classified($0.map { VisionClassificationObservation(identifier: $0.identifier, confidence: $0.confidence) })
+                } ?? .failed
             } else {
+                outcome = .imageUnavailable
+            }
+            switch outcome {
+            case .imageUnavailable:
+                continue
+            case .classified(let cached):
+                let observations = cached.map { (identifier: $0.identifier, confidence: $0.confidence) }
+                batch[photo.id] = ScreenImageJudge.isScreenImage(observations, pixelWidth: photo.pixelWidth, pixelHeight: photo.pixelHeight)
+            case .failed:
                 // Vision returned an error: looked at again next time. Its
                 // last try (`ScanRetry`) records it as checked, and it stays.
                 failuresNoted = true
@@ -348,7 +368,7 @@ final class ScreenImageSweeper {
         task = Task { [weak self] in
             let checks: ScreenImageChecks = await Task.detached(priority: .utility) { () -> ScreenImageChecks in
                 let checks = known ?? ScreenImageChecks(fileURL: ScreenImageChecks.defaultFileURL)
-                _ = await ScreenImageSweep.run(container: container, checks: checks)
+                _ = await ScreenImageSweep.run(container: container, checks: checks, classificationCache: .shared)
                 return checks
             }.value
             guard let self else { return }

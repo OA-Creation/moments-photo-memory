@@ -5,6 +5,9 @@ import UIKit
 #endif
 import CoreImage
 import CoreML
+#if canImport(Darwin)
+import Darwin
+#endif
 import Foundation
 import MomentsCore
 import Vision
@@ -264,31 +267,147 @@ public protocol FaceEmbedder: Sendable {
 public enum FaceEmbedderError: Error, Equatable { case unavailable, invalidOutput }
 
 public final class SFaceCoreMLEmbedder: FaceEmbedder, @unchecked Sendable {
-    private let model: MLModel?
-    public let isAvailable: Bool
-    public init(bundle: Bundle = .main) {
-        guard let url = bundle.url(forResource: "SFace", withExtension: "mlmodelc") else { model = nil; isAvailable = false; return }
-        model = try? MLModel(contentsOf: url, configuration: MLModelConfiguration())
-        isAvailable = model != nil
+    public typealias ModelLoader = @Sendable () throws -> @Sendable (CGImage) throws -> [Float]
+
+    /// Releases the Core ML model after this much idle time so browsing or
+    /// syncing keeps zero SFace model weights resident in RAM.
+    public static let defaultIdleTimeout: TimeInterval = 60
+
+    private let loader: ModelLoader?
+    private let idleTimeout: TimeInterval
+    private let lock = NSLock()
+    private let loadLock = NSLock()
+    private let timerQueue = DispatchQueue(label: "Moments.SFaceIdleRelease", qos: .utility)
+    private var predictor: (@Sendable (CGImage) throws -> [Float])?
+    private var inFlightCount = 0
+    private var idleGeneration: UInt64 = 0
+    private var idleTimer: DispatchSourceTimer?
+
+    public var isAvailable: Bool { loader != nil }
+    public var isModelLoaded: Bool { lock.withLock { predictor != nil } }
+
+    public init(bundle: Bundle = .main, idleTimeout: TimeInterval = defaultIdleTimeout) {
+        self.idleTimeout = max(0, idleTimeout)
+        self.loader = bundle.url(forResource: "SFace", withExtension: "mlmodelc").map { url in
+            { try Self.makeCoreMLPredictor(at: url) }
+        }
     }
+
+    public init(idleTimeout: TimeInterval = defaultIdleTimeout, loader: ModelLoader?) {
+        self.idleTimeout = max(0, idleTimeout)
+        self.loader = loader
+    }
+
+    deinit {
+        lock.withLock { idleTimer?.cancel(); idleTimer = nil; predictor = nil }
+    }
+
     public func embedding(for crop: CGImage) throws -> [Float] {
-        guard let model else { throw FaceEmbedderError.unavailable }
+        let active = try acquirePredictor()
+        defer { releaseUse() }
+        return try active(crop)
+    }
+
+    /// Immediately releases the loaded model when no prediction is running.
+    public func unloadIfIdle() {
+        let released: (@Sendable (CGImage) throws -> [Float])? = lock.withLock {
+            guard inFlightCount == 0 else { return nil }
+            idleGeneration &+= 1
+            idleTimer?.cancel()
+            idleTimer = nil
+            let previous = predictor
+            predictor = nil
+            return previous
+        }
+        if released != nil {
+            #if canImport(Darwin)
+            autoreleasepool { _ = released }
+            malloc_zone_pressure_relief(nil, 0)
+            #endif
+        }
+    }
+
+    private func acquirePredictor() throws -> @Sendable (CGImage) throws -> [Float] {
+        let existing: (@Sendable (CGImage) throws -> [Float])? = lock.withLock {
+            idleTimer?.cancel()
+            idleTimer = nil
+            idleGeneration &+= 1
+            inFlightCount += 1
+            return predictor
+        }
+        if let existing { return existing }
+
+        loadLock.lock()
+        defer { loadLock.unlock() }
+        if let existing = lock.withLock({ predictor }) { return existing }
+
+        do {
+            guard let loader else { throw FaceEmbedderError.unavailable }
+            let created = try loader()
+            lock.withLock { predictor = created }
+            return created
+        } catch {
+            lock.withLock { inFlightCount = max(0, inFlightCount - 1) }
+            throw error
+        }
+    }
+
+    private func releaseUse() {
+        lock.withLock {
+            inFlightCount = max(0, inFlightCount - 1)
+            guard inFlightCount == 0, predictor != nil, idleTimeout > 0 else { return }
+            idleTimer?.cancel()
+            idleGeneration &+= 1
+            let expected = idleGeneration
+            let timer = DispatchSource.makeTimerSource(queue: timerQueue)
+            timer.schedule(deadline: .now() + idleTimeout, leeway: .milliseconds(50))
+            timer.setEventHandler { [weak self] in
+                guard let self else { return }
+                let released: (@Sendable (CGImage) throws -> [Float])? = self.lock.withLock {
+                    guard self.idleGeneration == expected, self.inFlightCount == 0 else { return nil }
+                    let previous = self.predictor
+                    self.predictor = nil
+                    self.idleTimer?.cancel()
+                    self.idleTimer = nil
+                    return previous
+                }
+                if released != nil {
+                    #if canImport(Darwin)
+                    autoreleasepool { _ = released }
+                    malloc_zone_pressure_relief(nil, 0)
+                    #endif
+                }
+            }
+            idleTimer = timer
+            timer.resume()
+        }
+    }
+
+    private static func makeCoreMLPredictor(at url: URL) throws -> @Sendable (CGImage) throws -> [Float] {
+        guard let model = try? MLModel(contentsOf: url, configuration: MLModelConfiguration()) else {
+            throw FaceEmbedderError.unavailable
+        }
         let inputs = model.modelDescription.inputDescriptionsByName
         let outputs = model.modelDescription.outputDescriptionsByName
         let inputName = inputs["data"] != nil ? "data" : inputs.first { $0.value.type == .multiArray }?.key
         let outputName = outputs["embedding"] != nil ? "embedding" : outputs.first { $0.value.type == .multiArray }?.key
-        guard let inputName, let outputName,
-              let pixels = Self.inputTensor(from: crop),
-              let array = try? MLMultiArray(shape: [1, 3, 112, 112], dataType: .float32) else { throw FaceEmbedderError.invalidOutput }
-        let pointer = array.dataPointer.bindMemory(to: Float32.self, capacity: pixels.count)
-        pixels.withUnsafeBufferPointer { pointer.update(from: $0.baseAddress!, count: pixels.count) }
-        let result = try model.prediction(from: MLDictionaryFeatureProvider(dictionary: [inputName: MLFeatureValue(multiArray: array)]))
-        guard let output = result.featureValue(for: outputName)?.multiArrayValue, output.count == 128 else { throw FaceEmbedderError.invalidOutput }
-        var values = (0..<output.count).map { Float(truncating: output[$0]) }
-        let norm = sqrt(values.reduce(0) { $0 + $1 * $1 })
-        guard norm > 0 else { throw FaceEmbedderError.invalidOutput }
-        values = values.map { $0 / norm }
-        return values
+        guard let inputName, let outputName else { throw FaceEmbedderError.invalidOutput }
+        return { crop in
+            guard let pixels = Self.inputTensor(from: crop),
+                  let array = try? MLMultiArray(shape: [1, 3, 112, 112], dataType: .float32) else {
+                throw FaceEmbedderError.invalidOutput
+            }
+            let pointer = array.dataPointer.bindMemory(to: Float32.self, capacity: pixels.count)
+            pixels.withUnsafeBufferPointer { pointer.update(from: $0.baseAddress!, count: pixels.count) }
+            let result = try model.prediction(from: MLDictionaryFeatureProvider(dictionary: [inputName: MLFeatureValue(multiArray: array)]))
+            guard let output = result.featureValue(for: outputName)?.multiArrayValue, output.count == 128 else {
+                throw FaceEmbedderError.invalidOutput
+            }
+            let values = (0..<output.count).map { Float(truncating: output[$0]) }
+            let norm = sqrt(values.reduce(0) { $0 + $1 * $1 })
+            guard norm > 0 else { throw FaceEmbedderError.invalidOutput }
+            return values.map { $0 / norm }
+        }
     }
 
     /// The SFace input: 1x3x112x112, RGB channel order, raw 0...255 values
@@ -423,14 +542,21 @@ public enum FaceClustering {
     /// alone does not count: most people use a MacBook unplugged, and the
     /// owner's own switch for saving power is Low Power Mode.
     public static var isPowerPaused: Bool {
-        powerPauses(lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled,
-                    thermalState: ProcessInfo.processInfo.thermalState)
+        BackgroundWorkGate.shared.isPaused
     }
 
     /// Pauses in Low Power Mode or when macOS reports the Mac as hot
     /// (`.serious` or `.critical`).
     public static func powerPauses(lowPowerMode: Bool, thermalState: ProcessInfo.ThermalState) -> Bool {
-        lowPowerMode || thermalState == .serious || thermalState == .critical
+        let mapped: BackgroundThermalState
+        switch thermalState {
+        case .nominal: mapped = .nominal
+        case .fair: mapped = .fair
+        case .serious: mapped = .serious
+        case .critical: mapped = .critical
+        @unknown default: mapped = .nominal
+        }
+        return BackgroundWorkGate.shouldPause(lowPowerMode: lowPowerMode, thermalState: mapped)
     }
 
     private static func normalize(_ vector: [Float]) -> [Float] {
@@ -498,18 +624,28 @@ public struct PeopleScanResult: Sendable {
 }
 
 public actor PeopleScanPipeline {
+    private final class CancelFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = false
+        var isCancelled: Bool { lock.lock(); defer { lock.unlock() }; return value }
+        func cancel() { lock.lock(); value = true; lock.unlock() }
+    }
+
     private let embedder: any FaceEmbedder
     private let detect: @Sendable (CGImage) throws -> [FaceCandidate]
-    private var cancelled = false
-    /// `detect` is swapped out by tests.
+    private let gate: BackgroundWorkGate
+    private let cancelFlag = CancelFlag()
+    /// `detect` and `gate` are swapped out by tests.
     public init(
         embedder: any FaceEmbedder,
-        detect: @escaping @Sendable (CGImage) throws -> [FaceCandidate] = { (image: CGImage) throws -> [FaceCandidate] in try FaceDetector.detect(in: image) }
+        detect: @escaping @Sendable (CGImage) throws -> [FaceCandidate] = { (image: CGImage) throws -> [FaceCandidate] in try FaceDetector.detect(in: image) },
+        gate: BackgroundWorkGate = .shared
     ) {
         self.embedder = embedder
         self.detect = detect
+        self.gate = gate
     }
-    public func cancel() { cancelled = true }
+    public func cancel() { cancelFlag.cancel() }
     public func scan(_ items: [PeopleScanItem], onProgress: @Sendable (PeopleScanProgress) -> Void = { _ in }) async -> [String: [Float]] {
         let detailed = await scanDetailed(items, onProgress: onProgress)
         return detailed.reduce(into: [:]) { result, item in
@@ -520,19 +656,17 @@ public actor PeopleScanPipeline {
 
     public func scanDetailed(_ items: [PeopleScanItem], onProgress: @Sendable (PeopleScanProgress) -> Void = { _ in }) async -> [PeopleScanResult] {
         guard embedder.isAvailable else { onProgress(PeopleScanProgress(completed: 0, total: items.count, isPaused: false)); return [] }
+        let cancelFlag = self.cancelFlag
         var values: [PeopleScanResult] = []
         for (index, item) in items.enumerated() {
-            if cancelled || Task.isCancelled { break }
-            while Self.shouldPause {
-                onProgress(PeopleScanProgress(completed: index, total: items.count, isPaused: true))
-                do {
-                    try await Task.sleep(nanoseconds: 30_000_000_000)
-                } catch {
-                    break
+            if cancelFlag.isCancelled || Task.isCancelled { break }
+            let mayContinue = await gate.waitIfPaused(
+                isCancelled: { cancelFlag.isCancelled || Task.isCancelled },
+                onPause: {
+                    onProgress(PeopleScanProgress(completed: index, total: items.count, isPaused: true))
                 }
-                if cancelled || Task.isCancelled { break }
-            }
-            if cancelled || Task.isCancelled { break }
+            )
+            if !mayContinue || cancelFlag.isCancelled || Task.isCancelled { break }
             let detect = self.detect
             let embedder = self.embedder
             // Vision and the face model wait on their own queues; run on the
@@ -583,8 +717,6 @@ public actor PeopleScanPipeline {
             return PeopleScanResult(mediaID: item.id, faces: drafts, failed: failed)
         }
     }
-
-    private static var shouldPause: Bool { FaceClustering.isPowerPaused }
 
     private static func jpegData(_ image: CGImage) -> Data? {
         #if os(macOS)
