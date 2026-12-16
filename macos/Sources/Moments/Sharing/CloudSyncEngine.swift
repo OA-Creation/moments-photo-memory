@@ -111,6 +111,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         var needsUpdate = false
         /// This person's memories currently queued to upload, for unsent marks.
         var pendingMemoryIDs: Set<String> = []
+        /// True when this zone had no saved `CKSyncEngine` state on disk at start
+        /// and has not completed its first fetch yet (read-only derived from
+        /// `SyncStateStore.engineState(for:)`).
+        var isInitialFetch = false
     }
 
     struct ZoneRegistration: Sendable {
@@ -333,6 +337,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             self.recordNameKey = registration.recordNameKey
             self.formats = formats
             self.directReadToken = ZoneChangeTokenFile(stateFolder: registration.stateFolder, scope: scope.rawValue)
+            self.status.isInitialFetch = state.engineState(for: scope) == nil
         }
     }
 
@@ -753,7 +758,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         slotsByZoneID[slot.zoneID] = slot
         zoneIDByKind[kind] = slot.zoneID
         refreshSiblingHolds()
+        let slotHadState = slot.state.engineState(for: scope) != nil
         slot.status.catchingUp = slot.state.isCatchingUpAfterRestore
+        slot.status.isInitialFetch = !slotHadState
         slot.announcesArrivals = false
         slot.coordinator.zoneIsComplete = false
         slot.fetchedSinceStart = false
@@ -761,7 +768,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         if let engine {
             if Self.shouldQueueZoneSave(
                 scope: scope,
-                hasSavedEngineState: slot.state.engineState(for: scope) != nil,
+                hasSavedEngineState: slotHadState,
                 zonePendingDeletion: slot.state.isZonePendingDeletion,
                 phonePushOnly: slot.phonePushOnly
             ) {
@@ -1095,6 +1102,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         for slot in slots {
             let slotHadState = slot.state.engineState(for: scope) != nil
             slot.status.catchingUp = slot.state.isCatchingUpAfterRestore
+            slot.status.isInitialFetch = !slotHadState
             slot.announcesArrivals = slot.kind == .partnerShared && slotHadState && !slot.status.catchingUp
             slot.coordinator.zoneIsComplete = false
             slot.fetchedSinceStart = false
@@ -1581,6 +1589,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 let now = Date.now
                 for slot in slots where slot.formats?.needsUpdate != true {
                     slot.status.lastSync = now
+                    if !slot.zoneFetchFailed {
+                        slot.status.isInitialFetch = false
+                    }
                 }
             }
         } catch {
@@ -2033,6 +2044,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 let zoneFetched = !slot.zoneFetchFailed && (slot.engineReadTheZone || slot.fetchedSinceStart)
                 slot.coordinator.zoneIsComplete = zoneFetched
                 if zoneFetched {
+                    slot.status.isInitialFetch = false
                     engineFetchedTheZone(for: slot)
                     fetchFinished(for: slot)
                     if slot.kind == .partnerShared, slot.state.isConfirmingShareAfterRestore {

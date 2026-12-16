@@ -342,21 +342,30 @@ final class PhoneStatus {
         guard connection == .connected, isOnline else { return false }
         let needsUpdate: Bool = sync.needsUpdate || ownSync.needsUpdate
         guard !needsUpdate else { return false }
+        let hasSharedPhase: Bool
+        let isShareOwner: Bool
         switch phase {
         case .unavailable, .checking, .signedOut:
             return false
-        case .notShared, .invited, .shared:
-            break
+        case .notShared:
+            hasSharedPhase = false
+            isShareOwner = false
+        case .invited:
+            hasSharedPhase = true
+            isShareOwner = false
+        case .shared(let owner):
+            hasSharedPhase = true
+            isShareOwner = owner
         }
         let awaitingFirstShared: Bool
-        if case .awaitingFirstChapters(let syncBefore) = invitationState {
+        if !isShareOwner, case .awaitingFirstChapters(let syncBefore) = invitationState {
             let firstSyncDone: Bool = sync.lastSync != nil && sync.lastSync != syncBefore
             awaitingFirstShared = !firstSyncDone
         } else {
             awaitingFirstShared = false
         }
-        let sharedInitial: Bool = sync.isSyncing && (sync.lastSync == nil || sync.catchingUp || awaitingFirstShared)
-        let ownInitial: Bool = ownZoneActive && ownSync.isSyncing && (ownSync.lastSync == nil || ownSync.catchingUp)
+        let sharedInitial: Bool = hasSharedPhase && sync.isSyncing && (sync.isInitialFetch || sync.catchingUp || awaitingFirstShared)
+        let ownInitial: Bool = ownZoneActive && ownSync.isSyncing && (ownSync.isInitialFetch || ownSync.catchingUp)
         return sharedInitial || ownInitial
     }
 
