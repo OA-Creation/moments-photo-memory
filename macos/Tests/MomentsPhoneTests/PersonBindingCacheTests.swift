@@ -109,30 +109,38 @@ final class PersonBindingCacheTests: XCTestCase {
         XCTAssertEqual(friendProto.sampleCount, 1)
         XCTAssertEqual(friendProto.centroid.count, 128)
 
+        let dirVals = try cacheFile.deletingLastPathComponent().resourceValues(forKeys: [.isExcludedFromBackupKey])
+        XCTAssertEqual(dirVals.isExcludedFromBackup, true, "Cache parent directory must be excluded from backup")
         let vals = try cacheFile.resourceValues(forKeys: [.isExcludedFromBackupKey])
-        XCTAssertEqual(vals.isExcludedFromBackup, true)
+        XCTAssertEqual(vals.isExcludedFromBackup, true, "Cache file must be excluded from backup")
 
-        // Reloads from disk and prunes unbound people.
+        // Reloads from disk and prunes unbound people (erasing unbound personID & vector bytes on disk).
         let reloaded = BoundPersonPrototypeCache(fileURL: cacheFile, embedder: realEmbedder)
         let loadedCount = await reloaded.prototypes(for: ["p-partner", "p-friend"], dailyCirclesEnabled: true).count
         XCTAssertEqual(loadedCount, 2)
         _ = await reloaded.refresh(boundPersonIDs: ["p-partner"], sources: ["p-partner": sources["p-partner"]!], dailyCirclesEnabled: true)
         let pruned = await reloaded.prototype(for: "p-friend", dailyCirclesEnabled: true)
         XCTAssertNil(pruned)
+        let rawDiskText = try String(contentsOf: cacheFile, encoding: .utf8)
+        XCTAssertFalse(rawDiskText.contains("p-friend"), "Unbound personID must be erased from persisted JSON bytes")
+        XCTAssertTrue(rawDiskText.contains("p-partner"))
     }
 
-    @MainActor
-    func testCollectSourcesFiltersConfirmedBoundOnlyAndHonorsFlag() throws {
-        let container = try MomentsPersistence.makeContainer(inMemory: true)
-        let ctx = container.mainContext
-        ctx.insert(FaceObservation(id: "o-auto", mediaID: "m1", rect: (0.1, 0.1, 0.3, 0.3), embedding: Data(), cropData: Data(), quality: 0.99, personID: "p-partner", confirmed: false, assignmentSource: "auto"))
-        ctx.insert(FaceObservation(id: "o-low", mediaID: "m2", rect: (0.1, 0.1, 0.3, 0.3), embedding: Data(), cropData: Data(), quality: 0.60, personID: "p-partner", confirmed: true, assignmentSource: "user"))
-        ctx.insert(FaceObservation(id: "o-high", mediaID: "m3", rect: (0.2, 0.2, 0.4, 0.4), embedding: Data(), cropData: Data(), quality: 0.92, personID: "p-partner", confirmed: true, assignmentSource: "user"))
-        ctx.insert(FaceObservation(id: "o-other", mediaID: "m4", rect: (0.2, 0.2, 0.4, 0.4), embedding: Data(), cropData: Data(), quality: 0.95, personID: "p-unbound", confirmed: true, assignmentSource: "user"))
-        try ctx.save()
+    func testCollectSourcesFiltersConfirmedBoundOnlyAndHonorsFlag() async throws {
+        let container = try await MainActor.run { () throws -> ModelContainer in
+            let container = try MomentsPersistence.makeContainer(inMemory: true)
+            let ctx = container.mainContext
+            ctx.insert(FaceObservation(id: "o-auto", mediaID: "m1", rect: (0.1, 0.1, 0.3, 0.3), embedding: Data(), cropData: Data(), quality: 0.99, personID: "p-partner", confirmed: false, assignmentSource: "auto"))
+            ctx.insert(FaceObservation(id: "o-low", mediaID: "m2", rect: (0.1, 0.1, 0.3, 0.3), embedding: Data(), cropData: Data(), quality: 0.60, personID: "p-partner", confirmed: true, assignmentSource: "user"))
+            ctx.insert(FaceObservation(id: "o-high", mediaID: "m3", rect: (0.2, 0.2, 0.4, 0.4), embedding: Data(), cropData: Data(), quality: 0.92, personID: "p-partner", confirmed: true, assignmentSource: "user"))
+            ctx.insert(FaceObservation(id: "o-other", mediaID: "m4", rect: (0.2, 0.2, 0.4, 0.4), embedding: Data(), cropData: Data(), quality: 0.95, personID: "p-unbound", confirmed: true, assignmentSource: "user"))
+            try ctx.save()
+            return container
+        }
 
-        XCTAssertTrue(BoundPersonPrototypeCache.collectSources(for: ["p-partner"], in: ctx, avatars: nil).isEmpty)
-        let sources = BoundPersonPrototypeCache.collectSources(for: ["p-partner"], in: ctx, avatars: nil, dailyCirclesEnabled: true)
+        let disabledSources = await BoundPersonPrototypeCache.collectSources(for: ["p-partner"], in: container, avatars: nil)
+        XCTAssertTrue(disabledSources.isEmpty)
+        let sources = await BoundPersonPrototypeCache.collectSources(for: ["p-partner"], in: container, avatars: nil, dailyCirclesEnabled: true)
         XCTAssertEqual(Set(sources.keys), ["p-partner"])
         XCTAssertEqual(sources["p-partner"]?.confirmedSamples.map(\.observationID), ["o-high", "o-low"])
     }
@@ -297,6 +305,7 @@ final class PersonBindingCacheTests: XCTestCase {
         let seeder = BoundPersonPrototypeCache(fileURL: cacheFile, embedder: ConstantEmbedder(vector: Self.unitVector(0.0)))
         _ = await seeder.refresh(boundPersonIDs: ["p-partner"], sources: ["p-partner": source], dailyCirclesEnabled: true)
         let originalBytes = try Data(contentsOf: cacheFile)
+        let originalMtime = try FileManager.default.attributesOfItem(atPath: cacheFile.path)[.modificationDate] as? Date
 
         // Fresh cache with default DailyCirclesFlag off: every read/refresh/invalidate is a zero-I/O no-op.
         let cache = BoundPersonPrototypeCache(fileURL: cacheFile, embedder: ConstantEmbedder(vector: Self.unitVector(0.0)))
@@ -310,6 +319,8 @@ final class PersonBindingCacheTests: XCTestCase {
         XCTAssertTrue(listOff.isEmpty)
         XCTAssertTrue(refreshOff.isEmpty)
         XCTAssertEqual(try Data(contentsOf: cacheFile), originalBytes, "Flag-off calls must not rewrite or delete cache file")
+        let afterMtime = try FileManager.default.attributesOfItem(atPath: cacheFile.path)[.modificationDate] as? Date
+        XCTAssertEqual(afterMtime, originalMtime, "Flag-off calls must not touch cache file mtime")
 
         // Enabling flag later still sees the untouched persisted entry (proving invalidate did not mutate or load/rewrite).
         let stillOnDisk = await cache.prototype(for: "p-partner", dailyCirclesEnabled: true)
@@ -318,6 +329,226 @@ final class PersonBindingCacheTests: XCTestCase {
         // clear() unconditionally removes residual cache files even when the flag is off (for account switch/restore).
         await cache.clear()
         XCTAssertFalse(FileManager.default.fileExists(atPath: cacheFile.path))
+    }
+
+    // MARK: - Fingerprint caching, photoLoader IoU / cropData, store lifecycle & collectSources edges
+
+    func testFingerprintSkipsUnchangedRefreshAndRecomputesWhenInputsChange() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(path: "BoundPersonFingerprint-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+
+        let cacheFile = tempDir.appending(path: "prototypes-v1.json")
+        let avatarURL = tempDir.appending(path: "avatar-a.jpg")
+        let photo = try XCTUnwrap(Self.makeSyntheticCGImage(width: 160, height: 160, seed: 3))
+        try XCTUnwrap(UIImage(cgImage: photo).jpegData(compressionQuality: 0.7)).write(to: avatarURL, options: .atomic)
+
+        let embedder = CountingEmbedder(vector: Self.unitVector(0.3))
+        let photoLoads = LockedCounter()
+        let faceRect = CGRect(x: 0.2, y: 0.2, width: 0.4, height: 0.4)
+        let cache = BoundPersonPrototypeCache(
+            fileURL: cacheFile,
+            embedder: embedder,
+            detectFaces: { _ in [FaceCandidate(rect: faceRect, quality: 0.9, points: FaceAlignment.template)] }
+        )
+
+        let sourceV1 = BoundPersonSampleSource(
+            personID: "p-partner",
+            confirmedSamples: [BoundPersonConfirmedSample(observationID: "o1", mediaID: "m1", quality: 0.9, rect: faceRect)],
+            avatarFileURL: avatarURL
+        )
+        _ = await cache.refresh(boundPersonIDs: ["p-partner"], sources: ["p-partner": sourceV1], dailyCirclesEnabled: true) { _ in
+            photoLoads.increment()
+            return photo
+        }
+        XCTAssertEqual(embedder.calls, 1)
+        XCTAssertEqual(photoLoads.value, 1)
+
+        // Identical fingerprint -> 0 embedder calls and 0 photo loads.
+        _ = await cache.refresh(boundPersonIDs: ["p-partner"], sources: ["p-partner": sourceV1], dailyCirclesEnabled: true) { _ in
+            photoLoads.increment()
+            return photo
+        }
+        XCTAssertEqual(embedder.calls, 1, "Unchanged fingerprint must skip recomputation")
+        XCTAssertEqual(photoLoads.value, 1, "Unchanged fingerprint must skip photoLoader")
+
+        // Updated confirmed sample list -> fingerprint changes -> recomputes.
+        let sourceV2 = BoundPersonSampleSource(
+            personID: "p-partner",
+            confirmedSamples: [BoundPersonConfirmedSample(observationID: "o2", mediaID: "m2", quality: 0.95, rect: faceRect)],
+            avatarFileURL: avatarURL
+        )
+        _ = await cache.refresh(boundPersonIDs: ["p-partner"], sources: ["p-partner": sourceV2], dailyCirclesEnabled: true) { _ in
+            photoLoads.increment()
+            return photo
+        }
+        XCTAssertEqual(embedder.calls, 2)
+        XCTAssertEqual(photoLoads.value, 2)
+
+        // Modifying avatar file size on disk -> fingerprint changes -> recomputes.
+        let biggerAvatar = try XCTUnwrap(Self.makeSyntheticCGImage(width: 240, height: 240, seed: 99))
+        try XCTUnwrap(UIImage(cgImage: biggerAvatar).jpegData(compressionQuality: 1.0)).write(to: avatarURL, options: .atomic)
+        let sourceV3 = BoundPersonSampleSource(
+            personID: "p-partner",
+            confirmedSamples: [BoundPersonConfirmedSample(observationID: "o2", mediaID: "m2", quality: 0.95, rect: faceRect)],
+            avatarFileURL: avatarURL
+        )
+        XCTAssertNotEqual(sourceV3.fingerprint, sourceV2.fingerprint)
+        _ = await cache.refresh(boundPersonIDs: ["p-partner"], sources: ["p-partner": sourceV3], dailyCirclesEnabled: true) { _ in
+            photoLoads.increment()
+            return photo
+        }
+        XCTAssertEqual(embedder.calls, 3)
+        XCTAssertEqual(photoLoads.value, 3)
+    }
+
+    func testPhotoLoaderIoUSelectionAndCropDataPath() async throws {
+        // 1) selectCandidate unit checks: group photo IoU, zero rect rejection, low-overlap rejection.
+        let faceA = FaceCandidate(rect: CGRect(x: 0.1, y: 0.2, width: 0.3, height: 0.3), quality: 0.9, points: FaceAlignment.template)
+        let faceB = FaceCandidate(rect: CGRect(x: 0.6, y: 0.2, width: 0.3, height: 0.3), quality: 0.95, points: FaceAlignment.template)
+        XCTAssertEqual(BoundPersonPrototypeCache.selectCandidate([faceA, faceB], matching: CGRect(x: 0.11, y: 0.21, width: 0.29, height: 0.29)), faceA)
+        XCTAssertNil(BoundPersonPrototypeCache.selectCandidate([faceA, faceB], matching: .zero), "Zero rect with multiple faces must be rejected")
+        XCTAssertEqual(BoundPersonPrototypeCache.selectCandidate([faceA], matching: .zero), faceA)
+        XCTAssertNil(BoundPersonPrototypeCache.selectCandidate([faceA, faceB], matching: CGRect(x: 0.0, y: 0.8, width: 0.1, height: 0.1)), "Non-overlapping rect must be rejected")
+
+        // 2) End-to-end photoLoader group-photo IoU + cropData path (without calling photoLoader).
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(path: "BoundPersonCropIoU-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+
+        let cacheFile = tempDir.appending(path: "prototypes-v1.json")
+        let photo = try XCTUnwrap(Self.makeSyntheticCGImage(width: 200, height: 200, seed: 17))
+        let cropBytes = try XCTUnwrap(UIImage(cgImage: try XCTUnwrap(Self.makeSyntheticCGImage(width: 112, height: 112, seed: 23))).jpegData(compressionQuality: 0.9))
+
+        let embedder = CountingEmbedder(vector: Self.unitVector(0.4))
+        let photoLoads = LockedCounter()
+        let cache = BoundPersonPrototypeCache(
+            fileURL: cacheFile,
+            embedder: embedder,
+            detectFaces: { img in img.width == 200 ? [faceA, faceB] : [] }
+        )
+
+        let sources: [String: BoundPersonSampleSource] = [
+            "p-photo": BoundPersonSampleSource(
+                personID: "p-photo",
+                confirmedSamples: [BoundPersonConfirmedSample(observationID: "o-p", mediaID: "m-group", quality: 0.9, rect: faceA.rect)],
+                avatarFileURL: nil
+            ),
+            "p-crop": BoundPersonSampleSource(
+                personID: "p-crop",
+                confirmedSamples: [BoundPersonConfirmedSample(observationID: "o-c", mediaID: "m-crop", quality: 0.9, rect: faceB.rect, cropData: cropBytes)],
+                avatarFileURL: nil
+            ),
+        ]
+        _ = await cache.refresh(boundPersonIDs: ["p-photo", "p-crop"], sources: sources, dailyCirclesEnabled: true) { mediaID in
+            photoLoads.increment()
+            return mediaID == "m-group" ? photo : nil
+        }
+
+        let photoProto = await cache.prototype(for: "p-photo", dailyCirclesEnabled: true)
+        let cropProto = await cache.prototype(for: "p-crop", dailyCirclesEnabled: true)
+        XCTAssertEqual(photoProto?.source, .confirmedPhotos)
+        XCTAssertEqual(cropProto?.source, .confirmedPhotos)
+        XCTAssertEqual(photoLoads.value, 1, "cropData sample must not invoke photoLoader")
+        XCTAssertEqual(embedder.calls, 2)
+    }
+
+    @MainActor
+    func testPersonBindingStoreLifecycleAndCorruptedPayloadFallback() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let decisions = LibraryDecisions()
+        decisions.configure(container: container, importingFrom: nil)
+
+        var rels = PersonRelations([
+            "p-me": .kind(.me),
+            "p-partner": .kind(.partner),
+            "p-a": .kind(.friend),
+            "p-b": .kind(.bestFriend),
+            "p-c": .kind(.colleague),
+        ])
+        try PersonBindingStore.setBinding(for: "p-partner", target: .partner, autoSend: true, relations: rels, defaults: decisions, now: t0)
+        try PersonBindingStore.setBinding(for: "p-a", target: .circle("c-1"), autoSend: false, relations: rels, defaults: decisions, now: t0)
+        try PersonBindingStore.setBinding(for: "p-b", target: .circle("c-1"), autoSend: false, relations: rels, defaults: decisions, now: t0)
+        try PersonBindingStore.setBinding(for: "p-c", target: .circle("c-2"), autoSend: false, relations: rels, defaults: decisions, now: t0)
+
+        // removeBindings(forCircleID:) removes both p-a and p-b, keeps p-partner and p-c.
+        PersonBindingStore.removeBindings(forCircleID: "c-1", defaults: decisions)
+        let afterCircleRemove = PersonBindingStore.bindings(decisions)
+        XCTAssertEqual(afterCircleRemove.boundPersonIDs, ["p-partner", "p-c"])
+
+        // merge(sourceID:into:) moves p-c onto p-a (which had none), and drops if target is .me.
+        PersonBindingStore.merge(sourceID: "p-c", into: "p-a", relations: rels, defaults: decisions)
+        XCTAssertEqual(PersonBindingStore.bindings(decisions).binding(for: "p-a")?.target, .circle("c-2"))
+        XCTAssertNil(PersonBindingStore.bindings(decisions).binding(for: "p-c"))
+        PersonBindingStore.merge(sourceID: "p-a", into: "p-me", relations: rels, defaults: decisions)
+        XCTAssertNil(PersonBindingStore.bindings(decisions).binding(for: "p-me"))
+
+        // reconcile drops deleted person and clamps autoSend when partner loses role.
+        rels = rels.setting(.kind(.friend), for: "p-partner")
+        XCTAssertTrue(PersonBindingStore.reconcile(existingPersonIDs: ["p-partner"], relations: rels, defaults: decisions))
+        XCTAssertEqual(PersonBindingStore.bindings(decisions).binding(for: "p-partner")?.autoSend, false)
+
+        // Removing the last binding deletes the LocalDecision row cleanly.
+        PersonBindingStore.removeBinding(for: "p-partner", defaults: decisions)
+        await decisions.flush()
+        let rows = try ModelContext(container).fetch(FetchDescriptor<LocalDecision>())
+        XCTAssertNil(rows.first { $0.key == PersonBindingStore.key })
+
+        // Corrupted JSON bytes safely fall back to empty bindings.
+        decisions.set(Data("not-valid-json".utf8), forKey: PersonBindingStore.key)
+        XCTAssertTrue(PersonBindingStore.bindings(decisions).isEmpty)
+        XCTAssertTrue(PersonBindingStore.decodePayload(Data([0xFF, 0x00])).isEmpty)
+    }
+
+    func testCollectSourcesBackgroundContainerDeduplicatesCapsDecodesEmbeddingAndPicksAvatar() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(path: "BoundPersonCollectEdges-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+
+        let avatarFiles = PersonAvatarFiles(folder: tempDir)
+        let avatarData = try XCTUnwrap(UIImage(cgImage: try XCTUnwrap(Self.makeSyntheticCGImage(width: 64, height: 64, seed: 5))).jpegData(compressionQuality: 0.8))
+        try avatarFiles.write(avatarData, personID: "p-partner")
+
+        let validVec = Self.unitVector(0.5)
+        var validEmbeddingBytes = Data(capacity: 128 * MemoryLayout<Float>.size)
+        validVec.withUnsafeBytes { validEmbeddingBytes.append(contentsOf: $0) }
+        let badEmbeddingBytes = Data([0x01, 0x02, 0x03])
+
+        let container = try await MainActor.run { () throws -> ModelContainer in
+            let container = try MomentsPersistence.makeContainer(inMemory: true)
+            let ctx = container.mainContext
+            // Same mediaID "m-dup" with two confirmed observations -> keeps higher quality only.
+            ctx.insert(FaceObservation(id: "o-dup-low", mediaID: "m-dup", rect: (0.1, 0.1, 0.2, 0.2), embedding: badEmbeddingBytes, cropData: Data(), quality: 0.50, personID: "p-partner", confirmed: true, assignmentSource: "user"))
+            ctx.insert(FaceObservation(id: "o-dup-high", mediaID: "m-dup", rect: (0.1, 0.1, 0.2, 0.2), embedding: validEmbeddingBytes, cropData: Data(), quality: 0.99, personID: "p-partner", confirmed: true, assignmentSource: "user"))
+            // 11 additional distinct confirmed photos -> total 12 unique media, capped at 10.
+            for i in 0..<11 {
+                ctx.insert(FaceObservation(
+                    id: "o-extra-\(i)", mediaID: "m-\(i)", rect: (0.2, 0.2, 0.3, 0.3),
+                    embedding: i == 0 ? badEmbeddingBytes : Data(), cropData: Data(),
+                    quality: 0.70 + Double(i) * 0.02, personID: "p-partner", confirmed: true, assignmentSource: "user"
+                ))
+            }
+            try ctx.save()
+            return container
+        }
+
+        let sources = await BoundPersonPrototypeCache.collectSources(
+            for: ["p-partner", "p-no-avatar"],
+            in: container,
+            avatars: avatarFiles,
+            dailyCirclesEnabled: true
+        )
+        let partner = try XCTUnwrap(sources["p-partner"])
+        XCTAssertEqual(partner.confirmedSamples.count, BoundPersonMatcherRules.maxConfirmedSamples, "Must cap confirmed samples at 10")
+        XCTAssertEqual(partner.confirmedSamples.first?.observationID, "o-dup-high", "Same mediaID must deduplicate keeping highest quality")
+        XCTAssertFalse(partner.confirmedSamples.contains { $0.observationID == "o-dup-low" })
+        XCTAssertEqual(partner.confirmedSamples.first?.localEmbedding?.count, 128)
+        XCTAssertNil(partner.confirmedSamples.first(where: { $0.observationID == "o-extra-0" })?.localEmbedding, "Truncated embedding bytes must decode as nil")
+        XCTAssertEqual(partner.avatarFileURL, avatarFiles.url(personID: "p-partner"))
+        XCTAssertNil(sources["p-no-avatar"]?.avatarFileURL)
     }
 
     private static func unitVector(_ angle: Double, dimension: Int = 128) -> [Float] {
@@ -353,6 +584,32 @@ private final class ConstantEmbedder: FaceEmbedder, @unchecked Sendable {
     private let vector: [Float]
     init(vector: [Float]) { self.vector = vector }
     func embedding(for crop: CGImage) throws -> [Float] { vector }
+}
+
+private final class CountingEmbedder: FaceEmbedder, @unchecked Sendable {
+    let isAvailable = true
+    private let vector: [Float]
+    private let lock = NSLock()
+    private var count = 0
+    var calls: Int { lock.lock(); defer { lock.unlock() }; return count }
+    init(vector: [Float]) { self.vector = vector }
+    func embedding(for crop: CGImage) throws -> [Float] {
+        lock.lock()
+        count += 1
+        lock.unlock()
+        return vector
+    }
+}
+
+private final class LockedCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    var value: Int { lock.lock(); defer { lock.unlock() }; return count }
+    func increment() {
+        lock.lock()
+        count += 1
+        lock.unlock()
+    }
 }
 
 private actor AsyncSuspendGate {

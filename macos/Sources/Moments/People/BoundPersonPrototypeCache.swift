@@ -215,7 +215,31 @@ actor BoundPersonPrototypeCache {
     }
 
     /// Collects up to 10 confirmed face observations (distinct photos) and synced
-    /// avatar URLs for bound people only. Returns empty while `DailyCirclesFlag` is off.
+    /// avatar URLs for bound people only on a dedicated background `ModelContext`,
+    /// querying each bound person through the `FaceObservation.personID` index.
+    /// Returns empty while `DailyCirclesFlag` is off.
+    static func collectSources(
+        for boundPersonIDs: Set<String>,
+        in container: ModelContainer,
+        avatars: PersonAvatarFiles? = PersonAvatarFiles.standard,
+        dailyCirclesEnabled: Bool = DailyCirclesFlag.isEnabled
+    ) async -> [String: BoundPersonSampleSource] {
+        guard dailyCirclesEnabled, !boundPersonIDs.isEmpty else { return [:] }
+        return await Task.detached(priority: .utility) {
+            let context = ModelContext(container)
+            context.autosaveEnabled = false
+            return Self.collectSources(
+                for: boundPersonIDs,
+                in: context,
+                avatars: avatars,
+                dailyCirclesEnabled: dailyCirclesEnabled
+            )
+        }.value
+    }
+
+    /// Synchronous helper for a caller-owned background `ModelContext`.
+    /// Queries only the requested bound people via the indexed `personID`
+    /// predicate (never scans the full `FaceObservation` table).
     static func collectSources(
         for boundPersonIDs: Set<String>,
         in context: ModelContext,
@@ -223,26 +247,24 @@ actor BoundPersonPrototypeCache {
         dailyCirclesEnabled: Bool = DailyCirclesFlag.isEnabled
     ) -> [String: BoundPersonSampleSource] {
         guard dailyCirclesEnabled, !boundPersonIDs.isEmpty else { return [:] }
-        let allFaces: [FaceObservation] = (try? context.fetch(FetchDescriptor<FaceObservation>())) ?? []
-        var byPerson: [String: [FaceObservation]] = [:]
-        for face in allFaces {
-            guard let id = face.personID, boundPersonIDs.contains(id),
-                  face.confirmed || face.assignmentSource == "user"
-            else { continue }
-            byPerson[id, default: []].append(face)
-        }
-
         let fm = FileManager.default
         var result: [String: BoundPersonSampleSource] = [:]
         for id in boundPersonIDs.sorted() {
-            let sorted = (byPerson[id] ?? []).sorted { lhs, rhs in
-                if lhs.quality != rhs.quality { return lhs.quality > rhs.quality }
-                if lhs.updatedAt != rhs.updatedAt { return rhs.updatedAt < lhs.updatedAt }
-                return lhs.id < rhs.id
-            }
+            let targetID: String? = id
+            let descriptor = FetchDescriptor<FaceObservation>(
+                predicate: #Predicate<FaceObservation> {
+                    $0.personID == targetID && ($0.confirmed || $0.assignmentSource == "user")
+                },
+                sortBy: [
+                    SortDescriptor(\.quality, order: .reverse),
+                    SortDescriptor(\.updatedAt, order: .reverse),
+                    SortDescriptor(\.id, order: .forward)
+                ]
+            )
+            let matchedFaces: [FaceObservation] = (try? context.fetch(descriptor)) ?? []
             var seenMedia = Set<String>()
             var samples: [BoundPersonConfirmedSample] = []
-            for face in sorted {
+            for face in matchedFaces {
                 guard samples.count < BoundPersonMatcherRules.maxConfirmedSamples else { break }
                 if !face.mediaID.isEmpty, !seenMedia.insert(face.mediaID).inserted { continue }
                 samples.append(BoundPersonConfirmedSample(
