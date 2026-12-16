@@ -43,6 +43,15 @@ enum ManualLocationIndex {
     /// that carry one (a few rows, however large the library).
     @MainActor
     static func coordinates(in context: ModelContext) -> [String: GeoPoint] {
+        fetchCoordinates(in: context)
+    }
+
+    /// Background-safe variant reading from a fresh `ModelContext` off `@MainActor`.
+    nonisolated static func coordinates(in container: ModelContainer) -> [String: GeoPoint] {
+        fetchCoordinates(in: ModelContext(container))
+    }
+
+    nonisolated private static func fetchCoordinates(in context: ModelContext) -> [String: GeoPoint] {
         let descriptor = FetchDescriptor<PlaceOverride>(
             predicate: #Predicate { $0.mediaID != nil && $0.latitude != nil && $0.longitude != nil }
         )
