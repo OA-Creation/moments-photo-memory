@@ -360,7 +360,6 @@ struct FolderImportProgressRow: View {
                     .accessibilityIdentifier("import.progress.indicator")
             } else {
                 WaitingLine()
-                    .frame(width: barWidth)
                     .accessibilityIdentifier("import.progress.indicator")
             }
             // The words in the muted tone of a thing under way; the button

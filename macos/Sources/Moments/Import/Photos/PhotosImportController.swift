@@ -1516,11 +1516,7 @@ public struct PhotosImportStatusView: View {
         if let preview = controller.preview(for: selection, includesScreenshots: includesScreenshots) {
             Self.countText(preview)
         } else if controller.state == .previewing {
-            HStack(spacing: 8) {
-                WaitingLine()
-                Text("Counting photos…", tableName: "PhotosLocalizable")
-                    .foregroundStyle(Paper.muted)
-            }
+            WaitingLine(text: String(localized: "Counting photos…", table: "PhotosLocalizable"))
         } else {
             Label("Apple Photos", systemImage: "photo.on.rectangle")
         }
