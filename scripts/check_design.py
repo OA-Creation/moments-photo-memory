@@ -356,7 +356,8 @@ CORE_IMPORT_MESSAGE = ('MomentsCore 要在 Linux 上编译，还要给 iPhone �
 
 # Rules checked outside LINE_RULES (scan_swift, sheet_shell, scan_catalog, scan).
 OTHER_RULES = {'core-import', 'sheet-shell', 'ios-shared', 'catalog-languages', 'glossary',
-               'copy-punctuation', 'catalog-json', 'phone-copy', 'thumb-fallback', 'deferred-fix'}
+               'copy-punctuation', 'catalog-json', 'phone-copy', 'thumb-fallback', 'deferred-fix',
+               'vision-lane'}
 
 CATALOG_LANGUAGES = ('de', 'zh-Hans')
 
@@ -778,6 +779,8 @@ def scan_swift(path: str, source: str, shared: bool, catalog_keys=None) -> list[
             if module in CORE_FORBIDDEN and number not in linux_skips or \
                     module in ('AppKit', 'Cocoa') and number not in iphone_skips:
                 add('core-import', number, CORE_IMPORT_MESSAGE)
+    if path.startswith(APP) or path.startswith(PHONE):
+        findings += vision_lane(path, code, lines, allowed)
     if path.startswith(APP) and not path.startswith(DESIGN):
         findings += sheet_shell(path, code_lines, lines, allowed)
         findings += flicker(path, code, lines, allowed)
@@ -794,6 +797,44 @@ def scan_swift(path: str, source: str, shared: bool, catalog_keys=None) -> list[
                 add('ios-shared', number, (
                     f'这个文件在 iPhone 共用清单里（{SHARED_LIST}），不能直接 import AppKit。'
                     '包进 #if os(macOS)，或把 Mac 专属的部分搬出这个文件。'))
+    return findings
+
+
+VISION_CALL = re.compile(r'\b(?:ChapterCoverLooks\.focus|VNImageRequestHandler)\s*\(')
+VISION_LANE_RUN = re.compile(r'\bVisionLane\.run\s*(?:\(\s*)?\{')
+# Dedicated Vision workers that are themselves invoked via `VisionLane.run` or
+# on dedicated non-cooperative queues.
+VISION_LANE_WORKERS = (
+    APP + 'Timeline/ChapterCoverLooks.swift',
+    APP + 'Timeline/ChapterCoverPicking.swift',
+    APP + 'Timeline/ChapterJudging.swift',
+    APP + 'People/PeopleEngine.swift',
+    APP + 'Stacks/PhotoStackAnalysis.swift',
+    APP + 'Import/ScreenImageSweep.swift',
+    APP + 'Library/VisualSceneTagger.swift',
+)
+VISION_LANE_MESSAGE = (
+    '直接调用了 Vision 同步推理（ChapterCoverLooks.focus / VNImageRequestHandler）而没有走 VisionLane.run。'
+    '在 Swift 并发协同线程池里同步跑 Vision 会占满线程引发死锁，必须包进 `await VisionLane.run { … }`。')
+
+
+def vision_lane(path, code, lines, allowed) -> list[Finding]:
+    """Flag direct `ChapterCoverLooks.focus` or `VNImageRequestHandler` calls
+    outside `VisionLane.run { … }` (except dedicated Vision worker files)."""
+    if path in VISION_LANE_WORKERS:
+        return []
+    lane_spans = []
+    for run in VISION_LANE_RUN.finditer(code):
+        start = run.end() - 1
+        lane_spans.append((start, closing_brace(code, start)))
+    findings = []
+    for match in VISION_CALL.finditer(code):
+        pos = match.start()
+        if any(start < pos < end for start, end in lane_spans):
+            continue
+        number = line_at(code, pos)
+        if 'vision-lane' not in allowed.get(number, ()):
+            findings.append(Finding('vision-lane', path, number, lines[number - 1].strip(), VISION_LANE_MESSAGE))
     return findings
 
 

@@ -199,9 +199,20 @@ final class PhoneSession {
         try library.prepare()
         let ask: @MainActor () async -> PhoneAccount.Check = lookUp ?? { await PhoneAccount.lookUp(defaults: defaults) }
         let lookup: Task<PhoneAccount.Check, Never> = Task { @MainActor in await ask() }
-        var answer: PhoneAccount.Check = await PhoneAccount.first(of: lookup, within: accountWait)
-        if answer == .unknown, LibraryOwnership.waitsLonger(owner: library.owner, lastSeen: PhoneAccount.lastSeen(in: defaults)) {
-            answer = await PhoneAccount.first(of: lookup, within: switchWait)
+        let lastSeen: String? = PhoneAccount.lastSeen(in: defaults)
+        let isKnownSameAccount: Bool = library.owner != nil && library.owner == lastSeen
+        var answer: PhoneAccount.Check
+        if isKnownSameAccount {
+            // Daily same-account launch: open the local library right away
+            // without blocking cold start on a 1s CloudKit round-trip.
+            // `connectSharing(after: lookup)` verifies the account in parallel
+            // and freezes sync at `.otherAccount` if another account answers.
+            answer = .unknown
+        } else {
+            answer = await PhoneAccount.first(of: lookup, within: accountWait)
+            if answer == .unknown, LibraryOwnership.waitsLonger(owner: library.owner, lastSeen: lastSeen) {
+                answer = await PhoneAccount.first(of: lookup, within: switchWait)
+            }
         }
         var account: String?
         if case .signedIn(let mark) = answer { account = mark }
@@ -262,7 +273,9 @@ final class PhoneSession {
             session.usesCustomAcceptor = true
         }
         session.syncSharedChapterIDs()
-        session.people.refresh()
+        if !store.isInitialLoadInProgress {
+            session.people.refresh()
+        }
         session.connectSharing(after: lookup)
         return session
     }

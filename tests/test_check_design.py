@@ -1251,5 +1251,48 @@ class PhoneBaselineTests(unittest.TestCase):
         self.assertIn("ChaptersList.swift:2:", out)
 
 
+class VisionLaneRuleTests(unittest.TestCase):
+    def test_flags_direct_focus_or_vision_outside_vision_lane(self):
+        bad = (
+            "func run(image: CGImage) async {\n"
+            "    _ = await Task.detached { ChapterCoverLooks.focus(of: image) }.value\n"
+            "}\n"
+        )
+        self.assertEqual(rules(APP + "Timeline/ChapterShelf.swift", bad), ["vision-lane"])
+
+        bad_handler = (
+            "func run(image: CGImage) {\n"
+            "    let h = VNImageRequestHandler(cgImage: image, options: [:])\n"
+            "}\n"
+        )
+        self.assertEqual(rules(PHONE + "App/SomeHelper.swift", bad_handler), ["vision-lane"])
+
+    def test_allows_calls_inside_vision_lane_run(self):
+        good = (
+            "func run(image: CGImage) async -> CoverFocus? {\n"
+            "    await VisionLane.run {\n"
+            "        ChapterCoverLooks.focus(of: image)\n"
+            "    }\n"
+            "}\n"
+        )
+        self.assertEqual(rules(APP + "Timeline/ChapterShelf.swift", good), [])
+
+        good_parenthesized = (
+            "func run(image: CGImage) async -> CoverFocus? {\n"
+            "    await VisionLane.run({\n"
+            "        ChapterCoverLooks.focus(of: image)\n"
+            "    })\n"
+            "}\n"
+        )
+        self.assertEqual(rules(APP + "Timeline/ChapterShelf.swift", good_parenthesized), [])
+
+        worker = (
+            "func score(image: CGImage) {\n"
+            "    let h = VNImageRequestHandler(cgImage: image, options: [:])\n"
+            "}\n"
+        )
+        self.assertEqual(rules(APP + "Timeline/ChapterCoverLooks.swift", worker), [])
+
+
 if __name__ == "__main__":
     unittest.main()

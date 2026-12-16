@@ -57,6 +57,8 @@ private struct PhoneSessionView: View {
     @State private var tabSelectionHapticTrigger = 0
     @State private var tabBarMinimizeController = PhoneTabBarMinimizeController()
     @State private var photoZoomRegistry = PhonePhotoZoomSourceRegistry()
+    @State private var routeFreezeToken: TransitionFreezeGate.Token?
+    @State private var routeFreezeTask: Task<Void, Never>?
 
     var body: some View {
         Group {
@@ -83,7 +85,7 @@ private struct PhoneSessionView: View {
                     checkForNewPartnerActivity()
                 }
                 .task(id: session.people.buildKey) {
-                    session.people.refresh()
+                    session.people.refreshIfNeeded()
                 }
                 .onChange(of: session.actions.commentsRevision) { (_: Int, _: Int) in
                     checkForNewPartnerActivity()
@@ -123,18 +125,24 @@ private struct PhoneSessionView: View {
         .onChange(of: scenePhase) { (_: ScenePhase, phase: ScenePhase) in
             if phase == .active { session.askAgain() }
         }
-        // Freeze secondary decodes & fetches across route pushes / zoom flights
-        // so navigation transitions run at locked 120Hz before destination work.
+        // Freeze secondary decodes & fetches across route pushes for the exact
+        // `MotionStep.open` duration on phone (240ms) and explicitly release
+        // the token when settled or popped so high-res loads never stall.
         .onChange(of: router.recentPath.count) { (old: Int, new: Int) in
-            if new > old { _ = TransitionFreezeGate.shared.begin(maxDuration: .milliseconds(380)) }
+            handleRoutePathCountChange(old: old, new: new)
         }
         .onChange(of: router.chaptersPath.count) { (old: Int, new: Int) in
-            if new > old { _ = TransitionFreezeGate.shared.begin(maxDuration: .milliseconds(380)) }
+            handleRoutePathCountChange(old: old, new: new)
         }
         .onChange(of: router.momentsPath.count) { (old: Int, new: Int) in
             if new > old && !isMomentsRootPhotoRoute {
-                _ = TransitionFreezeGate.shared.begin(maxDuration: .milliseconds(380))
+                beginRoutePushFreeze()
+            } else if new < old {
+                endRoutePushFreeze()
             }
+        }
+        .onDisappear {
+            endRoutePushFreeze()
         }
         // The first shared chapter on show asks to send notifications.
         .task(id: asksForNotifications) {
@@ -144,6 +152,41 @@ private struct PhoneSessionView: View {
 
     private var asksForNotifications: Bool {
         scenePhase == .active && PhoneStatusRule.asksForNotifications(session.status.facts, hasChapters: !session.shelf.cards.isEmpty)
+    }
+
+    private func handleRoutePathCountChange(old: Int, new: Int) {
+        if new > old {
+            beginRoutePushFreeze()
+        } else if new < old {
+            endRoutePushFreeze()
+        }
+    }
+
+    private func beginRoutePushFreeze() {
+        endRoutePushFreeze()
+        guard let duration = PhoneRoutePushFreezePolicy.freezeDuration(reduceMotion: reduceMotion) else {
+            return
+        }
+        let token = TransitionFreezeGate.shared.begin(maxDuration: duration)
+        routeFreezeToken = token
+        routeFreezeTask = Task { @MainActor in
+            try? await Task.sleep(for: duration)
+            guard !Task.isCancelled else { return }
+            if routeFreezeToken == token {
+                routeFreezeToken = nil
+                routeFreezeTask = nil
+                TransitionFreezeGate.shared.end(token)
+            }
+        }
+    }
+
+    private func endRoutePushFreeze() {
+        routeFreezeTask?.cancel()
+        routeFreezeTask = nil
+        if let token = routeFreezeToken {
+            routeFreezeToken = nil
+            TransitionFreezeGate.shared.end(token)
+        }
     }
 
     private var toastTransition: AnyTransition {
@@ -411,6 +454,17 @@ private struct PhoneSessionView: View {
         .overlay(alignment: .top) {
             StatusLayer(topPadding: PhoneMetrics.control + 12)
         }
+    }
+}
+
+/// Freeze window policy for iPhone `NavigationStack` route pushes: aligned to
+/// `MotionStep.open` on phone (240ms) and skipped under Reduce Motion so
+/// destination high-res image loads never wait an extra 140ms.
+enum PhoneRoutePushFreezePolicy {
+    static let duration: Duration = .milliseconds(Int(((MotionStep.open.tempo(on: .phone)?.duration ?? 0.24) * 1000).rounded()))
+
+    static func freezeDuration(reduceMotion: Bool) -> Duration? {
+        reduceMotion ? nil : duration
     }
 }
 

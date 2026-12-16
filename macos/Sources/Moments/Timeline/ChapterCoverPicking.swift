@@ -2,6 +2,7 @@ import CoreGraphics
 import CryptoKit
 import Foundation
 import MomentsCore
+import os
 import SwiftData
 
 // MARK: - Storage
@@ -13,8 +14,16 @@ import SwiftData
 enum ChapterCoverStore {
     static let key = "moments.chapters.coverPicks"
 
+    private static let cachedBook = OSAllocatedUnfairLock<(stored: String, book: ChapterCoverBook)?>(initialState: nil)
+
     static func book(defaults: any DecisionStore = TripAssignmentLocks.store) -> ChapterCoverBook {
-        ChapterCoverBook.decode(defaults.string(forKey: key))
+        let stored: String = defaults.string(forKey: key) ?? ""
+        if let hit: ChapterCoverBook = cachedBook.withLock({ $0?.stored == stored ? $0?.book : nil }) {
+            return hit
+        }
+        let decoded: ChapterCoverBook = ChapterCoverBook.decode(stored.isEmpty ? nil : stored)
+        cachedBook.withLock { $0 = (stored, decoded) }
+        return decoded
     }
 
     static func save(_ book: ChapterCoverBook, defaults: any DecisionStore = TripAssignmentLocks.store) {

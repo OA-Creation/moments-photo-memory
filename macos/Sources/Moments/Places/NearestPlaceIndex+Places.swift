@@ -13,6 +13,21 @@ extension NearestPlaceIndex {
         })
     }
 
+    /// Builds a `NearestPlaceIndex` off the main thread from a `PlaceTable`
+    /// snapshot sorted by place id, matching `init(places:)` order without
+    /// faulting SwiftData `Place` models on `@MainActor`.
+    nonisolated init(placeTable: PlaceTable) {
+        let sorted: [PlaceRecord] = placeTable.byRow.values.sorted { (left: PlaceRecord, right: PlaceRecord) -> Bool in
+            left.id < right.id
+        }
+        let entries: [Entry] = sorted.compactMap { (place: PlaceRecord) -> Entry? in
+            guard let latitude = place.latitude, let longitude = place.longitude,
+                  let name = place.resolvedName else { return nil }
+            return Entry(point: GeoPoint(latitude: latitude, longitude: longitude), name: name)
+        }
+        self.init(entries: entries)
+    }
+
     /// The photo's nearest named place within 100 km, as the Timeline and
     /// Chapters pages label a day's places.
     @MainActor

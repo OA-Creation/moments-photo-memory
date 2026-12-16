@@ -105,6 +105,13 @@ final class PhoneAppDelegate: NSObject, UIApplicationDelegate {
         opensShowcase = false
         #endif
         // Set before launching ends, so a tap that launched the app arrives.
+        if Self.shouldStartMainThreadTurns(
+            isUnitTestHost: launch.isUnitTestHost,
+            opensSelfCheck: opensSelfCheck,
+            opensShowcase: opensShowcase
+        ) {
+            MainThreadTurns.start()
+        }
         if launch.isUnitTestHost {
             notifications = nil
         } else {
@@ -113,6 +120,16 @@ final class PhoneAppDelegate: NSObject, UIApplicationDelegate {
             notifications = delegate
         }
         super.init()
+    }
+
+    /// Whether a launch should install the shared `MainThreadTurns` budget
+    /// observer on iPhone (mirrors `MomentsApp.init()` on Mac).
+    static func shouldStartMainThreadTurns(
+        isUnitTestHost: Bool,
+        opensSelfCheck: Bool,
+        opensShowcase: Bool
+    ) -> Bool {
+        !isUnitTestHost && !opensSelfCheck && !opensShowcase
     }
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {

@@ -219,6 +219,10 @@ final class LibraryStore {
     /// search index follows it, so a new day memory or comment is found
     /// without re-reading anything while nothing was written.
     private(set) var writtenTextRevision = 0
+    /// Moves when a save touched a `Person` row (for example synced person
+    /// renames, hides, relations or avatar updates from Mac), or could not
+    /// say what it touched, without firing on memory/comment typing autosaves.
+    private(set) var personRevision = 0
     /// Moves when a save touched memories, trips, groups or memberships
     /// (`chapterSourceEntityNames`), or could not say what it touched. The
     /// Chapters page keys its build on it and `photoPlaceRevision` instead of
@@ -1330,6 +1334,11 @@ final class LibraryStore {
         if changes.touchesWrittenText || !changes.isKnown {
             if ours {
                 writtenTextRevision &+= 1
+            }
+        }
+        if !changes.isKnown || changes.touchedEntities.contains(String(describing: Person.self)) {
+            if ours {
+                personRevision &+= 1
             }
         }
         if !changes.isKnown || !changes.touchedEntities.isDisjoint(with: chapterSourceEntityNames) {
