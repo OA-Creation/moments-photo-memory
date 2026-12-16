@@ -331,6 +331,27 @@ struct WritingPage: View {
                             }
                         }
                         .frame(width: fullViewportSize.width, height: fullViewportSize.height, alignment: .topLeading)
+
+                        // Leading-edge interactive-pop lane (Item 106 M2c + #643 + #644):
+                        // sits as a sibling ABOVE the horizontal photo pager
+                        // (`PhonePhotoPagerView`) and strictly between the top bar and
+                        // bottom card so leading-edge back-swipes hit a view outside the
+                        // horizontal `UICollectionView` without overlapping `<` Back or
+                        // bottom card controls. Kept inside this `.overlay` so its fixed
+                        // `laneHeight` never expands the outer `ZStack` when the software
+                        // keyboard shrinks the safe area; while any writing/comment input
+                        // is focused, trims to the upper half so edge swipe-back stays
+                        // available above the card and keyboard.
+                        if photo != nil, !isZoomed, activeIDs.count > 1 {
+                            let topLaneInset: CGFloat = fixedSafeTop + PhoneMetrics.control + 20
+                            let bottomLaneInset: CGFloat = isAnyWritingInputFocused
+                                ? fullViewportSize.height * 0.50
+                                : min(220, fullViewportSize.height * 0.25)
+                            let laneHeight: CGFloat = max(120, fullViewportSize.height - topLaneInset - bottomLaneInset)
+                            WritingLeadingEdgePopLane()
+                                .frame(width: PhoneInteractivePopPolicy.leadingEdgeBand, height: laneHeight)
+                                .padding(.top, topLaneInset)
+                        }
                     }
                     .frame(width: fullViewportSize.width, height: fullViewportSize.height, alignment: .topLeading)
                 }
@@ -341,23 +362,6 @@ struct WritingPage: View {
                 .task(id: "\(currentID)|\(activeIDs.count)|\(quantizedLongEdge)") {
                     await prewarmAdjacentPhotos(around: currentID, in: activeIDs, longEdgePixels: quantizedLongEdge)
                 }
-
-            // Leading-edge interactive-pop lane (Item 106 M2c): sits as a
-            // sibling ABOVE the horizontal photo pager (`PhonePhotoPagerView`)
-            // and strictly between the top bar and bottom card so leading-edge
-            // back-swipes hit a view outside the horizontal `UICollectionView`
-            // without ever overlapping `<` Back or bottom card controls.
-            if photo != nil, !isZoomed, activeIDs.count > 1 {
-                let topLaneInset: CGFloat = fixedSafeTop + PhoneMetrics.control + 20
-                let bottomLaneInset: CGFloat = isEditorFocused
-                    ? fullViewportSize.height * 0.50
-                    : min(220, fullViewportSize.height * 0.25)
-                let laneHeight: CGFloat = max(120, fullViewportSize.height - topLaneInset - bottomLaneInset)
-                WritingLeadingEdgePopLane()
-                    .frame(width: PhoneInteractivePopPolicy.leadingEdgeBand, height: laneHeight)
-                    .padding(.top, topLaneInset)
-                    .ignoresSafeArea(.all)
-            }
 
             // Layers 2–5: Safe-area-aware chrome & floating overlays.
             ZStack {
