@@ -1,4 +1,5 @@
 import AppKit
+import MomentsCore
 import QuartzCore
 import SwiftUI
 
@@ -119,6 +120,8 @@ struct ViewerBackdropView: View {
     @Environment(\.colorScheme) private var environmentColorScheme
     @Environment(\.accessibilityReduceTransparency) private var environmentReduceTransparency
 
+    var isVisible: Bool = true
+    var clearsImmediatelyOnClose: Bool = false
     var colorSchemeOverride: ColorScheme?
     var reduceTransparencyOverride: Bool?
 
@@ -130,20 +133,33 @@ struct ViewerBackdropView: View {
         reduceTransparencyOverride ?? environmentReduceTransparency
     }
 
+    private var veilAnimation: Animation? {
+        if isVisible { return Motion.fadeIn }
+        return clearsImmediatelyOnClose ? nil : Motion.fadeOut
+    }
+
     var body: some View {
         let style = ViewerBackdropStyle.resolved(for: effectiveColorScheme)
         ZStack {
             if effectiveReduceTransparency {
-                style.reducedTransparencyBaseColor
-                    .opacity(style.reducedTransparencyBaseOpacity)
-                style.tintShadowColor
-                    .opacity(style.reducedTransparencyShadowOpacity)
+                ZStack {
+                    style.reducedTransparencyBaseColor
+                        .opacity(style.reducedTransparencyBaseOpacity)
+                    style.tintShadowColor
+                        .opacity(style.reducedTransparencyShadowOpacity)
+                }
+                .opacity(isVisible ? 1 : 0)
+                .animation(veilAnimation, value: isVisible)
             } else {
-                ViewerBackdropVisualEffectView(style: style)
-                style.tintCanvasColor
-                    .opacity(style.tintCanvasOpacity)
-                style.tintShadowColor
-                    .opacity(style.tintShadowOpacity)
+                ViewerBackdropVisualEffectView(style: style, isVisible: isVisible)
+                ZStack {
+                    style.tintCanvasColor
+                        .opacity(style.tintCanvasOpacity)
+                    style.tintShadowColor
+                        .opacity(style.tintShadowOpacity)
+                }
+                .opacity(isVisible ? 1 : 0)
+                .animation(veilAnimation, value: isVisible)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -153,28 +169,41 @@ struct ViewerBackdropView: View {
 }
 
 /// `NSVisualEffectView` wrapper configured for `ViewerBackdropStyle`.
+///
+/// Kept mounted with `isHidden = true` and `state = .inactive` while closed
+/// for zero idle GPU blur cost and zero Frame-0 allocation on open. On close,
+/// hides immediately because WindowServer's `CABackdropLayer` does not blend
+/// intermediate `alphaValue` during exit animations and would otherwise leave a
+/// 100% opaque blur curtain over the window until teardown; the SwiftUI warm
+/// veil layer handles the exit fade when no close flight is running.
 struct ViewerBackdropVisualEffectView: NSViewRepresentable {
     let style: ViewerBackdropStyle
+    var isVisible: Bool = true
 
     func makeNSView(context: Context) -> PassThroughVisualEffectView {
         let view = PassThroughVisualEffectView()
-        apply(style, to: view)
+        view.apply(style: style, isVisible: isVisible)
         return view
     }
 
     func updateNSView(_ nsView: PassThroughVisualEffectView, context: Context) {
-        apply(style, to: nsView)
+        nsView.apply(style: style, isVisible: isVisible)
     }
 
     func apply(_ style: ViewerBackdropStyle, to view: NSVisualEffectView) {
+        if let passThrough = view as? PassThroughVisualEffectView {
+            passThrough.apply(style: style, isVisible: isVisible)
+            return
+        }
         if view.material != style.material {
             view.material = style.material
         }
         if view.blendingMode != style.blendingMode {
             view.blendingMode = style.blendingMode
         }
-        if view.state != style.state {
-            view.state = style.state
+        let targetState: NSVisualEffectView.State = isVisible ? style.state : .inactive
+        if view.state != targetState {
+            view.state = targetState
         }
         if view.appearance?.name != style.appearanceName {
             view.appearance = NSAppearance(named: style.appearanceName)
@@ -183,7 +212,75 @@ struct ViewerBackdropVisualEffectView: NSViewRepresentable {
 }
 
 final class PassThroughVisualEffectView: NSVisualEffectView {
+    private var hasConfiguredVisibility = false
+    private var isBackdropVisible = false
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func apply(style: ViewerBackdropStyle, isVisible: Bool) {
+        if material != style.material {
+            material = style.material
+        }
+        if blendingMode != style.blendingMode {
+            blendingMode = style.blendingMode
+        }
+        if appearance?.name != style.appearanceName {
+            appearance = NSAppearance(named: style.appearanceName)
+        }
+
+        if !hasConfiguredVisibility {
+            hasConfiguredVisibility = true
+            isBackdropVisible = isVisible
+            state = isVisible ? style.state : .inactive
+            isHidden = !isVisible
+            alphaValue = isVisible ? 1 : 0
+            return
+        }
+
+        guard isBackdropVisible != isVisible else {
+            if isVisible && state != style.state {
+                state = style.state
+            }
+            return
+        }
+
+        isBackdropVisible = isVisible
+
+        if !isVisible {
+            // Hide immediately so WindowServer never leaves a 100% opaque
+            // `CABackdropLayer` curtain behind the dismissing viewer/photo.
+            isHidden = true
+            state = .inactive
+            alphaValue = 0
+            return
+        }
+
+        // Headless unit tests without a host window update synchronously.
+        guard window != nil else {
+            state = style.state
+            isHidden = false
+            alphaValue = 1
+            return
+        }
+
+        state = style.state
+        isHidden = false
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = MotionTiming.fadeIn
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            self.animator().alphaValue = 1
+        }
+    }
 }
 
 /// Hardware-composited rounded card backdrop with an explicit `CALayer.shadowPath`

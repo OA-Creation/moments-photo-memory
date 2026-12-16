@@ -78,11 +78,17 @@ final class ViewerFlight {
             ?? ThumbnailCache.shared.bestCachedImage(for: id)
     }
     @ObservationIgnored private var freezeToken: TransitionFreezeGate.Token?
+    @ObservationIgnored private var isClosingFlightFlag = false
 
     /// Non-observed snapshot of whether this flight currently holds an active
     /// transition freeze window, so `PhotoViewerOverlay.body` can seed
     /// `PhotoViewer` without subscribing to `TransitionFreezeGate.isInFlight`.
     var isInFlightNonObserved: Bool { freezeToken != nil }
+
+    /// Non-observed snapshot of whether a closing hero flight is active, so
+    /// `PhotoViewerOverlay.body` can clear the card cleanly behind the flying
+    /// photo without subscribing to `shot` updates during an opening flight.
+    var isClosingFlightNonObserved: Bool { isClosingFlightFlag }
 
     /// How long a flight may wait for a frame before the plain fade wins.
     static let patience: Duration = .milliseconds(200)
@@ -143,6 +149,7 @@ final class ViewerFlight {
         nextID += 1
         landsAt = .now
         awaitedCell = nil
+        isClosingFlightFlag = false
         shot = nil
         hidesViewerPhoto = false
         endFreezeWindow()
@@ -233,6 +240,7 @@ final class ViewerFlight {
         } else {
             Self.note("open:flew \(Self.describe(landed.from))>\(Self.describe(landed.effectiveTarget))")
         }
+        isClosingFlightFlag = false
         shot = nil
         hidesViewerPhoto = false
         landsAt = .now
@@ -258,6 +266,7 @@ final class ViewerFlight {
     private func abort(_ id: Int, reason: String) {
         guard let aborted = shot, aborted.id == id else { return }
         Self.note("\(aborted.isClosing ? "close" : "open"):faded(\(reason))")
+        isClosingFlightFlag = false
         shot = nil
         hidesViewerPhoto = false
         endFreezeWindow()
@@ -285,6 +294,7 @@ final class ViewerFlight {
             opening.to = target
             opening.predictedTo = nil
             opening.isClosing = true
+            isClosingFlightFlag = true
             shot = opening
             hidesViewerPhoto = true
             beginFreezeWindow()
@@ -294,6 +304,7 @@ final class ViewerFlight {
         }
         guard allowed, let from, let target, let flying = thumbnail(itemID) ?? image,
               ViewerZoomPath.canFly(cell: target, photo: from, bounds: bounds) else {
+            isClosingFlightFlag = false
             shot = nil
             hidesViewerPhoto = false
             endFreezeWindow()
@@ -302,6 +313,7 @@ final class ViewerFlight {
         }
         nextID += 1
         beginFreezeWindow()
+        isClosingFlightFlag = true
         shot = Shot(id: nextID, image: flying, from: from, to: target, isClosing: true)
         // The card fades; its copy of the photo must not linger under this one.
         hidesViewerPhoto = true
@@ -321,6 +333,7 @@ final class ViewerFlight {
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(1))
             guard let self, self.shot?.id == id else { return }
+            self.isClosingFlightFlag = false
             self.shot = nil
             self.hidesViewerPhoto = false
             self.endFreezeWindow()

@@ -59,6 +59,7 @@ struct PhotoViewer: View {
     /// The video request whose answer still counts; an older one's is dropped.
     @State private var videoRequest = UUID()
     @State private var videoRequestID: PHImageRequestID?
+    @State private var videoStartTask: Task<Void, Never>?
     @State private var isLoadingVideo = false
     @State private var player: AVPlayer?
     /// Follows the open video's player item, so a video that came but won't
@@ -69,6 +70,7 @@ struct PhotoViewer: View {
     @State private var livePhoto: PHLivePhoto?
     @State private var livePhotoRequest = UUID()
     @State private var livePhotoRequestID: PHImageRequestID?
+    @State private var liveStartTask: Task<Void, Never>?
     @State private var liveVideoPlayer: AVPlayer?
     @State private var liveScopedURL: URL?
     @State private var livePlaybackEndObserver: NSObjectProtocol?
@@ -114,6 +116,8 @@ struct PhotoViewer: View {
     @State private var isEditingInfo = false
     /// The postcard sheet is open over the viewer; keys and the wheel are its own.
     @State private var isMakingPostcard = false
+    /// One-shot initial focus requested when opening (e.g. `.reply` from Partner Activity).
+    @State private var pendingInitialFocus: ViewerInitialFocus?
     /// The shots of the open photo's stack, oldest first.
     @State private var stackMembers: [MediaItem] = []
     @FocusState private var isFocused: Bool
@@ -133,6 +137,7 @@ struct PhotoViewer: View {
         _image = State(initialValue: Self.bestCachedImage(for: request.itemID))
         _isFavorite = State(initialValue: initialItem?.isFavorite ?? false)
         _paging = State(initialValue: initialPaging)
+        _pendingInitialFocus = State(initialValue: request.initialFocus)
         if initialBounds.width > 0, initialBounds.height > 0 {
             _shellSize = State(initialValue: initialBounds.size)
             let showsThumbnails = UserDefaults.standard.bool(forKey: ViewerFilmstripStorage.key)
@@ -205,6 +210,16 @@ struct PhotoViewer: View {
             return -1
         }
         return nil
+    }
+
+    /// True when a key-down event targets the viewer's own titled window rather
+    /// than a popover, menu, or separate titled window such as Settings.
+    static func shouldHandleKeyEvent(in eventWindow: NSWindow?, hostWindow: NSWindow?) -> Bool {
+        guard let eventWindow, eventWindow.styleMask.contains(.titled) else { return false }
+        if let hostWindow {
+            return eventWindow === hostWindow
+        }
+        return true
     }
 
     /// Restores keyboard focus to the viewer when a text input or popover gives
@@ -298,6 +313,9 @@ struct PhotoViewer: View {
                 responderObserver.stop()
                 viewerCommands?.reset()
                 stacks.dismissLastChange()
+                if let currentID = item?.id, libraryState.focusedMemoryItemID == currentID {
+                    libraryState.focusedMemoryItemID = nil
+                }
             }
     }
 
@@ -341,6 +359,7 @@ struct PhotoViewer: View {
             // 12–40 pt), over the native HUD blur backdrop in PhotoViewerOverlay.
             .padding(cardPadding)
         }
+        .background { ViewerWindowProbe { runtimeBox.hostWindow = $0 } }
         .onGeometryChange(for: CGSize.self) { proxy in
             proxy.size
         } action: { size in
@@ -384,6 +403,17 @@ struct PhotoViewer: View {
             }
             if !isFocused {
                 isFocused = true
+            }
+            _ = selection.consumeViewerInitialFocus()
+            if request.showInfo && !showingInfo {
+                showingInfo = true
+            }
+            if let pending = pendingInitialFocus {
+                if !showingInfo { showingInfo = true }
+                if pending == .memory {
+                    pendingInitialFocus = nil
+                    focusMemoryEditor()
+                }
             }
             installEventMonitor()
             startResponderObserver()
@@ -484,6 +514,23 @@ struct PhotoViewer: View {
         // Taken apart, a shot taken out, or Undo: the strip and the photos
         // ready to slide in follow.
         .onChange(of: selection.viewerRequest?.itemIDs ?? []) { _, _ in rebuildPaging() }
+        .onChange(of: selection.viewerRequest?.showInfo) { _, wantsInfo in
+            if wantsInfo == true, !showingInfo {
+                showingInfo = true
+            }
+        }
+        .onChange(of: selection.viewerRequest?.initialFocus) { _, focus in
+            guard let focus else { return }
+            _ = selection.consumeViewerInitialFocus()
+            if !showingInfo { showingInfo = true }
+            if !hasSettledOpenFlight { hasSettledOpenFlight = true }
+            if focus == .memory {
+                pendingInitialFocus = nil
+                focusMemoryEditor()
+            } else {
+                pendingInitialFocus = focus
+            }
+        }
         .onChange(of: stacks.generation) { _, _ in
             // The grid's cell for this photo may now be another shot.
             let cell = gridCell(live.itemID, in: rebuildPaging())
@@ -872,6 +919,7 @@ struct PhotoViewer: View {
         hasSettledOpenFlight = true
         let next = !showingInfo
         if !next {
+            pendingInitialFocus = nil
             libraryState.focusedMemoryItemID = nil
             isEditingInfo = false
             NSApp.keyWindow?.makeFirstResponder(nil)
@@ -981,7 +1029,12 @@ struct PhotoViewer: View {
     private func installEventMonitor() {
         guard runtimeBox.eventMonitor == nil else { return }
         runtimeBox.eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .keyDown, .magnify]) { event in
-            let consumed = MainActor.assumeIsolated { handle(event) }
+            let consumed = MainActor.assumeIsolated {
+                #if DEBUG
+                FlashProbe.noteEventIfNeeded(event)
+                #endif
+                return handle(event)
+            }
             return consumed ? nil : event
         }
     }
@@ -1000,9 +1053,11 @@ struct PhotoViewer: View {
                 close()
                 return true
             }
-            // Popovers (the date editor) and menus handle their own keys.
-            guard let window = event.window, window.styleMask.contains(.titled) else { return false }
-            // Text fields keep ⌘I, ⌘↑, ⌘=/⌘-, Z, ., ⌥S, and Esc for themselves.
+            // Popovers (the date editor), menus, and separate titled windows
+            // (such as Settings) handle their own keys.
+            guard let window = event.window,
+                  Self.shouldHandleKeyEvent(in: window, hostWindow: runtimeBox.hostWindow) else { return false }
+            // Text fields keep ⌘I, ⌘↑, ⌘=/⌘-, Z, M, ., ⌥S, and Esc for themselves.
             guard !(window.firstResponder is NSText), !isEditingText else { return false }
             // ⌘=/⌘+ zooms in and ⌘- zooms out even while the zoom bar is collapsed at 1.0×.
             if let zoomDirection = Self.zoomShortcutDirection(
@@ -1015,6 +1070,12 @@ struct PhotoViewer: View {
                 } else {
                     if zoomState.isZoomed { performZoom(by: 1 / 1.5) }
                 }
+                return true
+            }
+            // M opens the info column if needed and focuses the memory editor.
+            if modifiers.isEmpty, event.charactersIgnoringModifiers?.lowercased() == "m" {
+                guard item != nil, item?.deletedAt == nil else { return false }
+                focusMemoryEditor()
                 return true
             }
             // ⌘I shows or hides the info column (matches Apple Photos).
@@ -1199,9 +1260,41 @@ struct PhotoViewer: View {
         }
     }
 
+    /// Opens the info column if collapsed and focuses the photo's memory field (`M`).
+    private func focusMemoryEditor() {
+        guard let item, item.deletedAt == nil else { return }
+        hasEntered = true
+        hasSettledOpenFlight = true
+        if !showingInfo {
+            if reduceMotion {
+                showingInfo = true
+            } else {
+                withAnimation(Motion.settle) {
+                    showingInfo = true
+                }
+            }
+            syncCommands()
+        }
+        let targetItem = counterpartItems(for: item).isEmpty
+            ? item
+            : PhotoInfoPanel.mergedMemoryState(primary: item, counterparts: counterpartItems(for: item)).ownTargetItem
+        libraryState.focusedMemoryItemID = targetItem.id
+    }
+
     private func removeEventMonitor() {
         if let monitor = runtimeBox.eventMonitor { NSEvent.removeMonitor(monitor) }
         runtimeBox.eventMonitor = nil
+    }
+
+    static func shouldAutoFocusReply(
+        pendingInitialFocus: ViewerInitialFocus?,
+        hasSettledOpenFlight: Bool,
+        loadedItemID: String?,
+        requestedItemID: String
+    ) -> Bool {
+        pendingInitialFocus == .reply
+            && hasSettledOpenFlight
+            && loadedItemID == requestedItemID
     }
 
     /// The right-hand column: when, where, who, and the words written for
@@ -1217,7 +1310,18 @@ struct PhotoViewer: View {
                 libraryState: libraryState,
                 isEditing: $isEditingInfo,
                 entrance: !hasEntered,
-                isInFlight: !hasSettledOpenFlight
+                isInFlight: !hasSettledOpenFlight,
+                autoFocusReply: Self.shouldAutoFocusReply(
+                    pendingInitialFocus: pendingInitialFocus,
+                    hasSettledOpenFlight: hasSettledOpenFlight,
+                    loadedItemID: item.id,
+                    requestedItemID: request.itemID
+                ),
+                onConsumeAutoFocusReply: {
+                    if pendingInitialFocus == .reply {
+                        pendingInitialFocus = nil
+                    }
+                }
             )
             .id(item.id)
         } else {
@@ -1589,6 +1693,8 @@ struct PhotoViewer: View {
         let cell = gridCell(id, in: paging)
         selection.select(cell)
         selection.anchorItemID = cell
+        pendingInitialFocus = nil
+        selection.viewerRequest?.initialFocus = nil
         selection.viewerRequest?.itemID = id
         isFocused = true
     }
@@ -1646,6 +1752,7 @@ struct PhotoViewer: View {
             item = nil
             image = nil
             isFavorite = false
+            pendingInitialFocus = nil
             syncCommands()
             return
         }
@@ -1712,7 +1819,8 @@ struct PhotoViewer: View {
         if let full, !Task.isCancelled {
             revealSharp(full)
         } else if !Task.isCancelled, found.kind != .video {
-            originalProblem = problem(for: found)
+            let diagnosed = await problemAsync(for: found)
+            if !Task.isCancelled { originalProblem = diagnosed }
         }
         if !Task.isCancelled, found.kind == .video { startVideo(found) }
         await neighbours
@@ -1795,50 +1903,81 @@ struct PhotoViewer: View {
         if let full = await PhotoViewerImageCache.shared.load(neighbour, allowDownload: false) { set(full) }
     }
 
+    private enum ResolvedVideoStart: Sendable {
+        case file(URL)
+        case photosAsset(PHAsset)
+        case unavailable
+    }
+
     private func startVideo(_ item: MediaItem) {
-        if let bookmark = item.originalBookmarkData,
-           let resolved = try? OriginalMediaBookmark.resolve(bookmark),
-           FileManager.default.fileExists(atPath: resolved.url.path) {
-            if resolved.url.startAccessingSecurityScopedResource() { scopedURL = resolved.url }
-            let opened = AVPlayer(url: resolved.url)
-            player = opened
-            watchPlayback(of: opened, for: item)
-            return
-        }
+        let requestedID = item.id
+        let bookmark = item.originalBookmarkData
+        let localIdentifier = item.photosLocalIdentifier
+        let request = UUID()
+        videoRequest = request
+        videoStartTask?.cancel()
+
         #if DEBUG
         // The test library's made-up Photos videos: PhotoKit is never asked.
-        if let identifier = item.photosLocalIdentifier, StressLibrary.isSynthetic(identifier) {
-            originalProblem = problem(for: item)
+        if bookmark == nil, let identifier = localIdentifier, StressLibrary.isSynthetic(identifier) {
+            videoStartTask = Task { @MainActor in
+                let diagnosed = await problemAsync(for: item)
+                guard !Task.isCancelled, videoRequest == request, selection.viewerRequest?.itemID == requestedID else { return }
+                originalProblem = diagnosed
+            }
             return
         }
         #endif
-        // Videos from the Photos library play through PhotoKit. A video in a
-        // folder whose file isn't there says why: its disk isn't connected or
-        // the file is gone.
-        guard item.originalBookmarkData == nil,
-              let localIdentifier = item.photosLocalIdentifier,
-              let asset = PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil).firstObject else {
-            originalProblem = problem(for: item)
-            return
-        }
-        let options = PHVideoRequestOptions()
-        options.isNetworkAccessAllowed = true
-        let requestedID = item.id
-        let request = UUID()
-        videoRequest = request
-        isLoadingVideo = true
-        videoRequestID = PHImageManager.default().requestPlayerItem(forVideo: asset, options: options) { playerItem, _ in
-            DispatchQueue.main.async {
-                guard videoRequest == request, selection.viewerRequest?.itemID == requestedID else { return }
-                videoRequestID = nil
-                isLoadingVideo = false
-                if let playerItem {
-                    let opened = AVPlayer(playerItem: playerItem)
-                    player = opened
-                    watchPlayback(of: opened, for: item)
-                } else {
-                    originalProblem = problem(for: item)
+
+        videoStartTask = Task { @MainActor in
+            let resolved: ResolvedVideoStart = await Task.detached(priority: .userInitiated) {
+                if let bookmark {
+                    if let target = try? OriginalMediaBookmark.resolve(bookmark),
+                       FileManager.default.fileExists(atPath: target.url.path) {
+                        return .file(target.url)
+                    }
+                    return .unavailable
                 }
+                guard let localIdentifier,
+                      let asset = PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil).firstObject else {
+                    return .unavailable
+                }
+                return .photosAsset(asset)
+            }.value
+            guard !Task.isCancelled, videoRequest == request, selection.viewerRequest?.itemID == requestedID else { return }
+
+            switch resolved {
+            case .file(let url):
+                if url.startAccessingSecurityScopedResource() { scopedURL = url }
+                let opened = AVPlayer(url: url)
+                player = opened
+                watchPlayback(of: opened, for: item)
+            case .photosAsset(let asset):
+                let options = PHVideoRequestOptions()
+                options.isNetworkAccessAllowed = true
+                isLoadingVideo = true
+                videoRequestID = PHImageManager.default().requestPlayerItem(forVideo: asset, options: options) { playerItem, _ in
+                    DispatchQueue.main.async {
+                        guard videoRequest == request, selection.viewerRequest?.itemID == requestedID else { return }
+                        videoRequestID = nil
+                        isLoadingVideo = false
+                        if let playerItem {
+                            let opened = AVPlayer(playerItem: playerItem)
+                            player = opened
+                            watchPlayback(of: opened, for: item)
+                        } else {
+                            videoStartTask = Task { @MainActor in
+                                let diagnosed = await problemAsync(for: item)
+                                guard !Task.isCancelled, videoRequest == request, selection.viewerRequest?.itemID == requestedID else { return }
+                                originalProblem = diagnosed
+                            }
+                        }
+                    }
+                }
+            case .unavailable:
+                let diagnosed = await problemAsync(for: item)
+                guard !Task.isCancelled, videoRequest == request, selection.viewerRequest?.itemID == requestedID else { return }
+                originalProblem = diagnosed
             }
         }
     }
@@ -1859,7 +1998,8 @@ struct PhotoViewer: View {
             let failures = playerItem.publisher(for: \.status).first(where: { $0 == .failed }).values
             for await _ in failures {
                 guard !Task.isCancelled, player === opened, selection.viewerRequest?.itemID == item.id else { return }
-                let reason: OriginalProblem? = problem(for: item)
+                let reason: OriginalProblem? = await problemAsync(for: item)
+                guard !Task.isCancelled, player === opened, selection.viewerRequest?.itemID == item.id else { return }
                 stopVideo()
                 originalProblem = reason
             }
@@ -1868,10 +2008,12 @@ struct PhotoViewer: View {
 
     private func stopVideo() {
         stopLivePhoto()
-        guard videoRequestID != nil || isLoadingVideo || playbackWatch != nil || player != nil || scopedURL != nil else {
+        guard videoStartTask != nil || videoRequestID != nil || isLoadingVideo || playbackWatch != nil || player != nil || scopedURL != nil else {
             return
         }
         videoRequest = UUID()
+        videoStartTask?.cancel()
+        videoStartTask = nil
         if let requestID = videoRequestID {
             PHImageManager.default().cancelImageRequest(requestID)
             videoRequestID = nil
@@ -1888,6 +2030,7 @@ struct PhotoViewer: View {
     private func startLivePhotoPlayback() {
         guard !zoomState.isZoomed, let item, let source = Self.livePhotoSource(for: item) else { return }
         isPlayingLivePhoto = true
+        let requestedID = item.id
         switch source {
         case .pairedBookmark(let bookmark):
             if let existing = liveVideoPlayer {
@@ -1896,60 +2039,82 @@ struct PhotoViewer: View {
                 existing.play()
                 return
             }
-            guard let resolved = try? OriginalMediaBookmark.resolve(bookmark),
-                  FileManager.default.fileExists(atPath: resolved.url.path) else {
-                isPlayingLivePhoto = false
-                return
-            }
-            if resolved.url.startAccessingSecurityScopedResource() { liveScopedURL = resolved.url }
-            let opened = AVPlayer(url: resolved.url)
-            opened.isMuted = isLivePhotoMuted
-            opened.actionAtItemEnd = .pause
-            if let existingObserver = livePlaybackEndObserver {
-                NotificationCenter.default.removeObserver(existingObserver)
-            }
-            if let playerItem = opened.currentItem {
-                livePlaybackEndObserver = NotificationCenter.default.addObserver(
-                    forName: .AVPlayerItemDidPlayToEndTime,
-                    object: playerItem,
-                    queue: .main
-                ) { _ in
-                    MainActor.assumeIsolated {
-                        guard liveVideoPlayer === opened else { return }
-                        stopLivePhotoPlayback()
+            let token = UUID()
+            livePhotoRequest = token
+            liveStartTask?.cancel()
+            liveStartTask = Task { @MainActor in
+                let resolvedURL: URL? = await Task.detached(priority: .userInitiated) {
+                    guard let resolved = try? OriginalMediaBookmark.resolve(bookmark),
+                          FileManager.default.fileExists(atPath: resolved.url.path) else {
+                        return nil
+                    }
+                    return resolved.url
+                }.value
+                guard !Task.isCancelled, livePhotoRequest == token,
+                      isPlayingLivePhoto, !zoomState.isZoomed,
+                      selection.viewerRequest?.itemID == requestedID else { return }
+                guard let url = resolvedURL else {
+                    isPlayingLivePhoto = false
+                    return
+                }
+                if url.startAccessingSecurityScopedResource() { liveScopedURL = url }
+                let opened = AVPlayer(url: url)
+                opened.isMuted = isLivePhotoMuted
+                opened.actionAtItemEnd = .pause
+                if let existingObserver = livePlaybackEndObserver {
+                    NotificationCenter.default.removeObserver(existingObserver)
+                }
+                if let playerItem = opened.currentItem {
+                    livePlaybackEndObserver = NotificationCenter.default.addObserver(
+                        forName: .AVPlayerItemDidPlayToEndTime,
+                        object: playerItem,
+                        queue: .main
+                    ) { _ in
+                        MainActor.assumeIsolated {
+                            guard liveVideoPlayer === opened else { return }
+                            stopLivePhotoPlayback()
+                        }
                     }
                 }
+                liveVideoPlayer = opened
+                opened.play()
             }
-            liveVideoPlayer = opened
-            opened.play()
         case .photosAsset(let localIdentifier):
             if livePhoto != nil {
                 return
             }
-            guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil).firstObject else {
-                isPlayingLivePhoto = false
-                return
-            }
-            let options = PHLivePhotoRequestOptions()
-            options.deliveryMode = .highQualityFormat
-            options.isNetworkAccessAllowed = true
-            let requestedID = item.id
             let token = UUID()
             livePhotoRequest = token
             let target = CGSize(width: max(areaSize.width * 2, 1600), height: max(areaSize.height * 2, 1200))
-            livePhotoRequestID = PHImageManager.default().requestLivePhoto(
-                for: asset,
-                targetSize: target,
-                contentMode: .aspectFit,
-                options: options
-            ) { result, _ in
-                DispatchQueue.main.async {
-                    guard livePhotoRequest == token, selection.viewerRequest?.itemID == requestedID else { return }
-                    livePhotoRequestID = nil
-                    if let result {
-                        livePhoto = result
-                    } else {
-                        isPlayingLivePhoto = false
+            liveStartTask?.cancel()
+            liveStartTask = Task { @MainActor in
+                let asset: PHAsset? = await Task.detached(priority: .userInitiated) {
+                    PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil).firstObject
+                }.value
+                guard !Task.isCancelled, livePhotoRequest == token,
+                      isPlayingLivePhoto, !zoomState.isZoomed,
+                      selection.viewerRequest?.itemID == requestedID else { return }
+                guard let asset else {
+                    isPlayingLivePhoto = false
+                    return
+                }
+                let options = PHLivePhotoRequestOptions()
+                options.deliveryMode = .highQualityFormat
+                options.isNetworkAccessAllowed = true
+                livePhotoRequestID = PHImageManager.default().requestLivePhoto(
+                    for: asset,
+                    targetSize: target,
+                    contentMode: .aspectFit,
+                    options: options
+                ) { result, _ in
+                    DispatchQueue.main.async {
+                        guard livePhotoRequest == token, selection.viewerRequest?.itemID == requestedID else { return }
+                        livePhotoRequestID = nil
+                        if let result {
+                            livePhoto = result
+                        } else {
+                            isPlayingLivePhoto = false
+                        }
                     }
                 }
             }
@@ -1958,18 +2123,22 @@ struct PhotoViewer: View {
 
     private func stopLivePhotoPlayback() {
         isPlayingLivePhoto = false
+        liveStartTask?.cancel()
+        liveStartTask = nil
         liveVideoPlayer?.pause()
         liveVideoPlayer?.seek(to: .zero)
     }
 
     private func stopLivePhoto() {
-        guard liveHoldTask != nil || isPressingLivePhoto || isHoveringLivePill || isPlayingLivePhoto
+        guard liveHoldTask != nil || liveStartTask != nil || isPressingLivePhoto || isHoveringLivePill || isPlayingLivePhoto
             || livePhotoRequestID != nil || livePlaybackEndObserver != nil
             || liveVideoPlayer != nil || livePhoto != nil || liveScopedURL != nil else {
             return
         }
         liveHoldTask?.cancel()
         liveHoldTask = nil
+        liveStartTask?.cancel()
+        liveStartTask = nil
         if isPressingLivePhoto { isPressingLivePhoto = false }
         if isHoveringLivePill { isHoveringLivePill = false }
         if isPlayingLivePhoto { isPlayingLivePhoto = false }
@@ -1989,16 +2158,17 @@ struct PhotoViewer: View {
         liveScopedURL = nil
     }
 
-    /// Why the original of `item` didn't come, once a load came back
-    /// without it; nil only when this Mac has no original of it at all.
-    private func problem(for item: MediaItem) -> OriginalProblem? {
+    /// Why the original of `item` didn't come, resolved off the main thread so
+    /// sleeping external volumes or PhotoKit lookups never stall UI input.
+    private func problemAsync(for item: MediaItem) async -> OriginalProblem? {
         #if DEBUG
         if let forced = Self.uiTestProblem {
             Self.uiTestProblem = nil
             return forced
         }
         #endif
-        return OriginalProblem.diagnose(OriginalAvailability.whereabouts(of: item), isOnline: NetworkStatus.shared.isOnline)
+        let whereabouts = await OriginalAvailability.whereaboutsAsync(of: item)
+        return OriginalProblem.diagnose(whereabouts, isOnline: NetworkStatus.shared.isOnline)
     }
 
     #if DEBUG
@@ -2065,6 +2235,13 @@ final class PhotoViewerImageCache {
     private struct InFlightEntry {
         let token: UInt64
         let task: Task<NSImage?, Never>
+        var waiterIDs: Set<UInt64>
+    }
+
+    private struct QueuedPermit {
+        let id: UInt64
+        let highPriority: Bool
+        let continuation: CheckedContinuation<Bool, Never>
     }
 
     private let cache: NSCache<NSString, NSImage> = {
@@ -2074,13 +2251,20 @@ final class PhotoViewerImageCache {
     }()
     private var inFlight: [InFlightKey: InFlightEntry] = [:]
     private var nextToken: UInt64 = 0
+    private let maxConcurrentLoads: Int
+    private var activeLoads = 0
+    private var queuedPermits: [QueuedPermit] = []
     private let decodeImage: @MainActor (MediaItem, Bool) async -> DecodedImage?
 
     convenience init() {
-        self.init(decodeImage: Self.defaultDecode)
+        self.init(maxConcurrentLoads: 2, decodeImage: Self.defaultDecode)
     }
 
-    init(decodeImage: @escaping @MainActor (MediaItem, Bool) async -> DecodedImage?) {
+    init(
+        maxConcurrentLoads: Int = 2,
+        decodeImage: @escaping @MainActor (MediaItem, Bool) async -> DecodedImage?
+    ) {
+        self.maxConcurrentLoads = max(1, maxConcurrentLoads)
         self.decodeImage = decodeImage
     }
 
@@ -2092,51 +2276,149 @@ final class PhotoViewerImageCache {
     func forget(_ ids: Set<String>) {
         for id in ids {
             cache.removeObject(forKey: id as NSString)
-            inFlight.removeValue(forKey: InFlightKey(id: id, allowDownload: false))
-            inFlight.removeValue(forKey: InFlightKey(id: id, allowDownload: true))
+            for allowDownload in [false, true] {
+                if let entry = inFlight.removeValue(forKey: InFlightKey(id: id, allowDownload: allowDownload)) {
+                    entry.task.cancel()
+                }
+            }
+        }
+    }
+
+    private func acquirePermit(highPriority: Bool) async -> Bool {
+        if Task.isCancelled { return false }
+        if activeLoads < maxConcurrentLoads {
+            activeLoads += 1
+            return true
+        }
+        nextToken &+= 1
+        let permitID = nextToken
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if Task.isCancelled {
+                    continuation.resume(returning: false)
+                    return
+                }
+                let permit = QueuedPermit(id: permitID, highPriority: highPriority, continuation: continuation)
+                if highPriority {
+                    if let firstLow = queuedPermits.firstIndex(where: { !$0.highPriority }) {
+                        queuedPermits.insert(permit, at: firstLow)
+                    } else {
+                        queuedPermits.append(permit)
+                    }
+                } else {
+                    queuedPermits.append(permit)
+                }
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                guard let self, let index = self.queuedPermits.firstIndex(where: { $0.id == permitID }) else { return }
+                let cancelled = self.queuedPermits.remove(at: index)
+                cancelled.continuation.resume(returning: false)
+            }
+        }
+    }
+
+    private func releasePermit() {
+        if !queuedPermits.isEmpty {
+            let next = queuedPermits.removeFirst()
+            next.continuation.resume(returning: true)
+        } else {
+            activeLoads = max(0, activeLoads - 1)
+        }
+    }
+
+    private func releaseWaiter(for key: InFlightKey, token: UInt64, waiterID: UInt64) {
+        guard var entry = inFlight[key], entry.token == token else { return }
+        guard entry.waiterIDs.remove(waiterID) != nil else { return }
+        if entry.waiterIDs.isEmpty {
+            inFlight.removeValue(forKey: key)
+            entry.task.cancel()
+        } else {
+            inFlight[key] = entry
         }
     }
 
     /// Without `allowDownload` a photo kept in iCloud comes from the smaller
     /// copy on this Mac; that one is not kept, so opening the photo still
-    /// downloads it in full.
+    /// downloads it in full. Reference-counted waiters cancel the underlying
+    /// decode and PhotoKit request as soon as rapid paging moves past `item`.
     func load(_ item: MediaItem, allowDownload: Bool) async -> NSImage? {
+        if Task.isCancelled { return nil }
         let id = item.id
         if let cached = image(for: id) { return cached }
         let key = InFlightKey(id: id, allowDownload: allowDownload)
-        if let existing = inFlight[key] {
-            return await existing.task.value
-        }
         nextToken &+= 1
-        let token = nextToken
-        let decode = decodeImage
-        let task = Task<NSImage?, Never> { [weak self] in
-            let decoded = await decode(item, allowDownload)
-            guard let self else { return decoded?.image }
-            let stillCurrent = self.inFlight[key]?.token == token
-            if stillCurrent {
-                self.inFlight.removeValue(forKey: key)
+        let waiterID = nextToken
+        let entry: InFlightEntry
+        if var existing = inFlight[key] {
+            existing.waiterIDs.insert(waiterID)
+            inFlight[key] = existing
+            entry = existing
+        } else {
+            nextToken &+= 1
+            let token = nextToken
+            let decode = decodeImage
+            let task = Task<NSImage?, Never> { [weak self] in
+                guard let self else { return nil }
+                let acquired = await self.acquirePermit(highPriority: allowDownload)
+                guard acquired else {
+                    if self.inFlight[key]?.token == token {
+                        self.inFlight.removeValue(forKey: key)
+                    }
+                    return nil
+                }
+                defer { self.releasePermit() }
+                if Task.isCancelled {
+                    if self.inFlight[key]?.token == token {
+                        self.inFlight.removeValue(forKey: key)
+                    }
+                    return nil
+                }
+                let decoded = await decode(item, allowDownload)
+                let stillCurrent = self.inFlight[key]?.token == token
+                if stillCurrent {
+                    self.inFlight.removeValue(forKey: key)
+                }
+                guard !Task.isCancelled, let decoded else { return nil }
+                if stillCurrent, decoded.shouldCache {
+                    self.cache.setObject(decoded.image, forKey: id as NSString)
+                }
+                return decoded.image
             }
-            guard let decoded else { return nil }
-            if stillCurrent, decoded.shouldCache {
-                self.cache.setObject(decoded.image, forKey: id as NSString)
-            }
-            return decoded.image
+            let created = InFlightEntry(token: token, task: task, waiterIDs: [waiterID])
+            inFlight[key] = created
+            entry = created
         }
-        inFlight[key] = InFlightEntry(token: token, task: task)
-        return await task.value
+
+        let token = entry.token
+        return await withTaskCancellationHandler {
+            let result = await entry.task.value
+            releaseWaiter(for: key, token: token, waiterID: waiterID)
+            return result
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.releaseWaiter(for: key, token: token, waiterID: waiterID)
+            }
+        }
     }
 
     private static func defaultDecode(_ item: MediaItem, allowDownload: Bool) async -> DecodedImage? {
+        if Task.isCancelled { return nil }
         let mediaID = item.id
         if let preview = SharedPreviewFiles.previewURL(for: item) {
             // A photo from the other person's Mac: its preview is all there
             // is. Read and decoded off the main thread, so drawing it later
             // has nothing left to decode.
-            let cgImage = await Task.detached(priority: .userInitiated) {
-                ImageDecoding.image(at: preview)
-            }.value
-            guard let cgImage else { return nil }
+            let worker = Task.detached(priority: .userInitiated) {
+                guard !Task.isCancelled else { return nil as CGImage? }
+                return ImageDecoding.image(at: preview)
+            }
+            let cgImage = await withTaskCancellationHandler {
+                await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
+            guard !Task.isCancelled, let cgImage else { return nil }
             let image = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
             return DecodedImage(image: image, shouldCache: true)
         }
@@ -2157,10 +2439,18 @@ final class PhotoViewerImageCache {
                 photosLocalIdentifier: localID
             )
         }
+        guard !Task.isCancelled else { return nil }
         let resolvedDescriptor = descriptor
-        var cgImage = await Task.detached(priority: .userInitiated) {
-            await PeopleImageLoader.load(resolvedDescriptor, allowDownload: allowDownload)
-        }.value
+        let loadWorker = Task.detached(priority: .userInitiated) {
+            guard !Task.isCancelled else { return nil as CGImage? }
+            return await PeopleImageLoader.load(resolvedDescriptor, allowDownload: allowDownload)
+        }
+        var cgImage = await withTaskCancellationHandler {
+            await loadWorker.value
+        } onCancel: {
+            loadWorker.cancel()
+        }
+        guard !Task.isCancelled else { return nil }
         if cgImage == nil,
            isOwnPhoto,
            isFromZone || (descriptor.photosLocalIdentifier == nil && descriptor.bookmarkData == nil) {
@@ -2168,13 +2458,20 @@ final class PhotoViewerImageCache {
             if previewURL == nil, allowDownload {
                 previewURL = await ThumbnailCache.shared.fetchOwnPreview?(mediaID)
             }
+            guard !Task.isCancelled else { return nil }
             if let previewURL {
-                cgImage = await Task.detached(priority: .userInitiated) {
-                    ImageDecoding.image(at: previewURL)
-                }.value
+                let previewWorker = Task.detached(priority: .userInitiated) {
+                    guard !Task.isCancelled else { return nil as CGImage? }
+                    return ImageDecoding.image(at: previewURL)
+                }
+                cgImage = await withTaskCancellationHandler {
+                    await previewWorker.value
+                } onCancel: {
+                    previewWorker.cancel()
+                }
             }
         }
-        guard let cgImage else { return nil }
+        guard !Task.isCancelled, let cgImage else { return nil }
         let image = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
         let shouldCache = allowDownload || Self.isFullSize(width: cgImage.width, height: cgImage.height, photoPixels: pixelSize)
         return DecodedImage(image: image, shouldCache: shouldCache)
@@ -2208,6 +2505,28 @@ enum OriginalAvailability {
                 PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil).count > 0
             }
         )
+    }
+
+    /// Async variant of `whereabouts(of:)` that runs bookmark resolution,
+    /// `FileManager.fileExists`, and `PHAsset.fetchAssets` off `@MainActor`.
+    @MainActor
+    static func whereaboutsAsync(of item: MediaItem) async -> OriginalWhereabouts {
+        #if DEBUG
+        if let identifier = item.photosLocalIdentifier, StressLibrary.isSynthetic(identifier) { return .nowhere }
+        #endif
+        let bookmark = item.originalBookmarkData
+        let localIdentifier = item.photosLocalIdentifier
+        let access = photosAccess(PHPhotoLibrary.authorizationStatus(for: .readWrite))
+        return await Task.detached(priority: .userInitiated) {
+            whereabouts(
+                bookmark: bookmark,
+                photosLocalIdentifier: localIdentifier,
+                photosAccess: access,
+                photosAssetExists: { (identifier: String) -> Bool in
+                    PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil).count > 0
+                }
+            )
+        }.value
     }
 
     /// Photos is asked whether it has the item only with access to ask.
@@ -2434,6 +2753,33 @@ private final class ViewerRuntimeBox {
     var hoverLocation: CGPoint?
     var openedAt = Date()
     var eventMonitor: Any?
+    weak var hostWindow: NSWindow?
+}
+
+/// Captures the `NSWindow` hosting `PhotoViewer` so local shortcut monitors
+/// only respond to the viewer's own window, never a separate Settings window.
+private struct ViewerWindowProbe: NSViewRepresentable {
+    let onWindow: (NSWindow?) -> Void
+
+    func makeNSView(context: Context) -> ProbeView {
+        let view = ProbeView()
+        view.onWindow = onWindow
+        return view
+    }
+
+    func updateNSView(_ nsView: ProbeView, context: Context) {
+        nsView.onWindow = onWindow
+        onWindow(nsView.window)
+    }
+
+    final class ProbeView: NSView {
+        var onWindow: ((NSWindow?) -> Void)?
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            onWindow?(window)
+        }
+    }
 }
 
 struct ViewerResponderState: Equatable {

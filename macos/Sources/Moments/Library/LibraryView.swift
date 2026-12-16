@@ -3644,6 +3644,12 @@ struct PhotoMemories: View {
     /// `@Environment(PhotoNoteService.self)` subscriptions.
     var isOrganizing: Bool? = nil
     var hasNotOrganizedReminder: Bool? = nil
+    /// When set in the viewer (e.g. opened from Partner Activity), expands and
+    /// focuses the reply composer for the matching memory once.
+    var autoFocusReply: Bool = false
+    /// Called once `autoFocusReply` is consumed so subsequent `⌘I` toggles do
+    /// not reopen the reply composer.
+    var onConsumeAutoFocusReply: (() -> Void)? = nil
 
     var body: some View {
         let allMemories = item.memories
@@ -3652,15 +3658,26 @@ struct PhotoMemories: View {
         let others: [Memory] = allMemories.isEmpty ? [] : allMemories
             .filter { $0.id != ownID && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
             .sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
+        let autoReplyID: String? = autoFocusReply
+            ? PhotoInfoPanel.autoReplyTargetMemoryID(orderedMemories: others + (own.map { [$0] } ?? []))
+            : nil
         if others.isEmpty {
-            ownSection(own: own, showsNames: false)
+            ownSection(own: own, showsNames: false, autoReplyMemoryID: autoReplyID)
         } else {
-            PhotoMemoriesWithOthers(item: item, state: state, own: own, others: others, isLarge: isLarge)
+            PhotoMemoriesWithOthers(
+                item: item,
+                state: state,
+                own: own,
+                others: others,
+                isLarge: isLarge,
+                autoReplyMemoryID: autoReplyID,
+                onConsumeAutoFocusReply: onConsumeAutoFocusReply
+            )
         }
     }
 
     @ViewBuilder
-    private func ownSection(own: Memory?, showsNames: Bool) -> some View {
+    private func ownSection(own: Memory?, showsNames: Bool, autoReplyMemoryID: String?) -> some View {
         if isLarge {
             VStack(alignment: .leading, spacing: 2) {
                 if let own {
@@ -3671,7 +3688,12 @@ struct PhotoMemories: View {
                 // for each reason (12-05 review, item 5).
                 AINotOrganizedLine(item: item)
                 if let own {
-                    MemoryComments(memory: own, isLarge: true)
+                    MemoryComments(
+                        memory: own,
+                        isLarge: true,
+                        autoFocusReply: autoReplyMemoryID == own.id,
+                        onConsumeAutoFocusReply: autoReplyMemoryID == own.id ? onConsumeAutoFocusReply : nil
+                    )
                         .padding(.leading, 12)
                 }
             }
@@ -3715,6 +3737,8 @@ private struct PhotoMemoriesWithOthers: View {
     let own: Memory?
     let others: [Memory]
     let isLarge: Bool
+    var autoReplyMemoryID: String? = nil
+    var onConsumeAutoFocusReply: (() -> Void)? = nil
 
     @ViewBuilder
     private func memoryText(_ memory: Memory) -> some View {
@@ -3775,7 +3799,12 @@ private struct PhotoMemoriesWithOthers: View {
     @ViewBuilder
     private func gridOrLargeComments(_ memory: Memory) -> some View {
         if isLarge {
-            MemoryComments(memory: memory, isLarge: true)
+            MemoryComments(
+                memory: memory,
+                isLarge: true,
+                autoFocusReply: autoReplyMemoryID == memory.id,
+                onConsumeAutoFocusReply: autoReplyMemoryID == memory.id ? onConsumeAutoFocusReply : nil
+            )
         } else if let watchedCounts = state.commentCounts {
             if let count = watchedCounts.countsByMemoryID[memory.id], count > 0 {
                 MemoryCommentsPopoverButton(memory: memory, count: count)
@@ -4143,6 +4172,11 @@ struct MemoryEditor: View {
                     }
                 } else if state.focusedMemoryItemID == item.id, !isFloatingHere {
                     // A grid line whose card is open leaves the focus to the card.
+                    isFocused = true
+                }
+            }
+            .onChange(of: state.focusedMemoryItemID) { _, focusedID in
+                if isLarge, focusedID == item.id, !isFocused {
                     isFocused = true
                 }
             }

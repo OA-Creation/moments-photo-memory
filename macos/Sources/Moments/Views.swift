@@ -433,14 +433,14 @@ private struct PhotoViewerOverlay: View {
 
     var body: some View {
         let isClosed: Bool = shared.viewerRequest == nil
+        let isFlightClosing: Bool = isClosed && viewerFlight.isClosingFlightNonObserved
         ZStack {
-            if !isClosed {
-                // Native HUD blur behind the floating card: fades in place on
-                // open/close without scaling or moving (including Reduce Motion),
-                // preventing unblurred window-edge gaps while the card scales.
-                ViewerBackdropView()
-                    .transition(.opacity)
-            }
+            // Native HUD blur behind the floating card: kept mounted (inactive &
+            // hidden while closed for zero GPU blur cost and zero Frame-0
+            // allocation). Clears immediately when a close flight is returning
+            // the photo to its grid cell so neither the blur nor an emptied
+            // card flashes over the grid.
+            ViewerBackdropView(isVisible: !isClosed, clearsImmediatelyOnClose: isFlightClosing)
             if let request = shared.viewerRequest {
                 let initialItem = store.liveItem(id: request.itemID).flatMap { $0.isDeleted ? nil : $0 }
                 let initialPaging = stacks.cachedPaging(for: request.itemIDs)
@@ -460,7 +460,7 @@ private struct PhotoViewerOverlay: View {
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.985)))
             }
         }
-        .animation(isClosed ? Motion.fadeOut : Motion.fadeIn, value: isClosed)
+        .animation(isFlightClosing ? nil : (isClosed ? Motion.fadeOut : Motion.fadeIn), value: isClosed)
         .onAppear {
             openHandlerToken = shared.registerOpenViewerHandler { id in
                 mapZoom.cancel()
@@ -1109,7 +1109,7 @@ private struct PartnerActivityPopoverOverlay: View {
         if let mediaID = entry.mediaID {
             let order: [String] = store.regularItems.map(\.id)
             selection.select(mediaID)
-            selection.openViewer(mediaID, in: order.contains(mediaID) ? order : [mediaID])
+            selection.openViewer(mediaID, in: order.contains(mediaID) ? order : [mediaID], initialFocus: .reply)
         } else if let tripID = entry.tripID {
             onOpenChapter(tripID)
         }

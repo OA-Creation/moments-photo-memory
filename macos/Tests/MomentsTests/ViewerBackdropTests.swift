@@ -98,4 +98,56 @@ final class ViewerBackdropTests: XCTestCase {
         XCTAssertNil(PhotoViewer.zoomShortcutDirection(modifiers: [.command, .option], charactersIgnoringModifiers: "="))
         XCTAssertNil(PhotoViewer.zoomShortcutDirection(modifiers: .command, charactersIgnoringModifiers: nil))
     }
+
+    func testBackdropHostingViewMountsVisualEffectOnlyWhenTransparencyAllowed() {
+        func visualEffectViews(in root: NSView) -> [NSVisualEffectView] {
+            var found: [NSVisualEffectView] = []
+            if let vev = root as? NSVisualEffectView { found.append(vev) }
+            for child in root.subviews {
+                found.append(contentsOf: visualEffectViews(in: child))
+            }
+            return found
+        }
+
+        let blurredHost = NSHostingView(
+            rootView: ViewerBackdropView(colorSchemeOverride: .light, reduceTransparencyOverride: false)
+        )
+        blurredHost.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
+        blurredHost.layoutSubtreeIfNeeded()
+        let blurredViews = visualEffectViews(in: blurredHost)
+        XCTAssertEqual(blurredViews.count, 1, "Expected one NSVisualEffectView when Reduce Transparency is off")
+        XCTAssertEqual(blurredViews.first?.material, .hudWindow)
+        XCTAssertEqual(blurredViews.first?.blendingMode, .withinWindow)
+        XCTAssertEqual(blurredViews.first?.state, .active)
+
+        let opaqueHost = NSHostingView(
+            rootView: ViewerBackdropView(colorSchemeOverride: .light, reduceTransparencyOverride: true)
+        )
+        opaqueHost.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
+        opaqueHost.layoutSubtreeIfNeeded()
+        XCTAssertTrue(
+            visualEffectViews(in: opaqueHost).isEmpty,
+            "Reduce Transparency must not mount any NSVisualEffectView"
+        )
+    }
+
+    func testVisualEffectVisibilityLifecycleDeactivatesAndHidesWhenClosed() {
+        let view = PassThroughVisualEffectView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        let light = ViewerBackdropStyle.resolved(for: .light)
+
+        view.apply(style: light, isVisible: false)
+        XCTAssertTrue(view.isHidden)
+        XCTAssertEqual(view.state, .inactive)
+        XCTAssertEqual(view.alphaValue, 0, accuracy: 0.001)
+
+        view.apply(style: light, isVisible: true)
+        XCTAssertFalse(view.isHidden)
+        XCTAssertEqual(view.state, .active)
+        XCTAssertEqual(view.alphaValue, 1, accuracy: 0.001)
+
+        view.apply(style: light, isVisible: false)
+        XCTAssertTrue(view.isHidden)
+        XCTAssertEqual(view.state, .inactive)
+        XCTAssertEqual(view.alphaValue, 0, accuracy: 0.001)
+    }
 }

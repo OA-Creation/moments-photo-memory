@@ -374,4 +374,53 @@ final class ViewerFlightTests: XCTestCase {
         XCTAssertLessThan(portraitWithStrip.height, portraitNoStrip.height, "Visible filmstrip must shrink height-constrained photo")
         XCTAssertLessThan(portraitWithStrip.midY, portraitNoStrip.midY, "Visible filmstrip must shift portrait photo center upward")
     }
+
+    func testIsClosingFlightNonObservedTracksClosingFlightsOnly() throws {
+        let flight = makeFlight()
+        let viewer = UUID()
+        flight.setCell("a", frame: cell)
+
+        XCTAssertFalse(flight.isClosingFlightNonObserved)
+        flight.open("a", reduceMotion: false)
+        XCTAssertFalse(flight.isClosingFlightNonObserved)
+        flight.photoMoved(photo, by: viewer)
+        let openID = try XCTUnwrap(flight.shot?.id)
+        flight.land(openID, closing: false)
+        XCTAssertFalse(flight.isClosingFlightNonObserved)
+
+        flight.close("a", into: "a", by: viewer, image: nil, reduceMotion: false, isZoomed: false)
+        XCTAssertTrue(flight.isClosingFlightNonObserved)
+        let closeID = try XCTUnwrap(flight.shot?.id)
+        flight.land(closeID, closing: true)
+        XCTAssertFalse(flight.isClosingFlightNonObserved)
+
+        // Zoomed or Reduce Motion closes fade instead of flying.
+        flight.open("a", reduceMotion: false)
+        flight.photoMoved(photo, by: UUID())
+        flight.closeCurrent("a", into: "a", image: nil, reduceMotion: true, isZoomed: false)
+        XCTAssertFalse(flight.isClosingFlightNonObserved)
+    }
+
+    func testExpireClosingFlightResetsIsClosingFlightNonObserved() async throws {
+        let flight = makeFlight()
+        let viewer = UUID()
+        flight.setCell("a", frame: cell)
+        flight.open("a", reduceMotion: false)
+        flight.photoMoved(photo, by: viewer)
+        let openID = try XCTUnwrap(flight.shot?.id)
+        flight.land(openID, closing: false)
+
+        flight.close("a", into: "a", by: viewer, image: nil, reduceMotion: false, isZoomed: false)
+        XCTAssertNotNil(flight.shot)
+        XCTAssertTrue(flight.isClosingFlightNonObserved)
+
+        // Never call land(_:closing:) so expire(_:) cleans up after its 1-second timeout.
+        let deadline = Date().addingTimeInterval(2.5)
+        while flight.shot != nil && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertNil(flight.shot, "Closing flight must expire when land is never called")
+        XCTAssertFalse(flight.hidesViewerPhoto)
+        XCTAssertFalse(flight.isClosingFlightNonObserved, "expire(_:) must reset isClosingFlightFlag to false")
+    }
 }

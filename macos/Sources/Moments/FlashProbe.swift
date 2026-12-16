@@ -29,6 +29,7 @@ enum FlashProbe {
     private static let keepsFrames = ProcessInfo.processInfo.arguments.contains("-MomentsUITestFlashKeepFrames")
     private static var report = ""
     private static let clock = CACurrentMediaTime()
+    private static var lastEventTimestamp: TimeInterval?
 
     private typealias CreateImage = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
     /// CGWindowListCreateImage is unavailable to Swift on the current SDK but
@@ -48,11 +49,22 @@ enum FlashProbe {
         append("capture available: \(createImage != nil)")
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .keyDown]) { event in
             MainActor.assumeIsolated {
-                let label = event.type == .keyDown ? "key \(event.charactersIgnoringModifiers ?? "")" : "click in \(event.window?.title ?? "-")"
-                begin(label)
+                noteEventIfNeeded(event)
             }
             return event
         }
+    }
+
+    /// Lets a view's local event monitor (which AppKit may invoke before
+    /// `FlashProbe`'s monitor and consume by returning `nil`) hand the event
+    /// to `FlashProbe` first so the capture session is never dropped.
+    static func noteEventIfNeeded(_ event: NSEvent) {
+        guard folder != nil else { return }
+        guard event.type == .leftMouseDown || event.type == .keyDown else { return }
+        if lastEventTimestamp == event.timestamp { return }
+        lastEventTimestamp = event.timestamp
+        let label = event.type == .keyDown ? "key \(event.charactersIgnoringModifiers ?? "")" : "click in \(event.window?.title ?? "-")"
+        begin(label)
     }
 
     private static func now() -> TimeInterval { CACurrentMediaTime() - clock }

@@ -20,7 +20,35 @@ struct NavigationStop: Equatable {
     /// The photo whose place the large map had open, so the map comes back
     /// at that place with its photos.
     var mapItemID: String?
-    var viewerRequest: ViewerRequest?
+    var viewerRequest: ViewerRequest? {
+        didSet {
+            if viewerRequest?.initialFocus != nil {
+                viewerRequest?.initialFocus = nil
+            }
+        }
+    }
+
+    init(
+        page: SidebarDestination,
+        libraryScope: LibraryScope? = nil,
+        openTripID: String? = nil,
+        mapScope: MapScope? = nil,
+        mapItemID: String? = nil,
+        viewerRequest: ViewerRequest? = nil
+    ) {
+        self.page = page
+        self.libraryScope = libraryScope
+        self.openTripID = openTripID
+        self.mapScope = mapScope
+        self.mapItemID = mapItemID
+        self.viewerRequest = viewerRequest?.withoutInitialFocus()
+    }
+}
+
+/// Optional field to focus right after opening the large photo viewer.
+enum ViewerInitialFocus: Equatable {
+    case memory
+    case reply
 }
 
 /// A request to show photos in the large viewer, with the order to page through.
@@ -28,6 +56,15 @@ struct ViewerRequest: Equatable {
     var itemIDs: [String]
     var itemID: String
     var showInfo: Bool = false
+    var initialFocus: ViewerInitialFocus? = nil
+
+    /// The same request without its one-shot `initialFocus`, for navigation
+    /// history so going back never replays an automatic focus jump.
+    func withoutInitialFocus() -> ViewerRequest {
+        var copy = self
+        copy.initialFocus = nil
+        return copy
+    }
 
     /// The same request once `ids` are deleted: the open photo moves on to
     /// the next one left (or the one before); `nil` when none is left.
@@ -137,11 +174,26 @@ final class SelectionModel {
         }
     }
 
-    func openViewer(_ itemID: String, in itemIDs: [String], showInfo: Bool = false) {
+    func openViewer(_ itemID: String, in itemIDs: [String], showInfo: Bool = false, initialFocus: ViewerInitialFocus? = nil) {
         if viewerRequest == nil {
             onOpenViewerEntry?.handler(itemID)
         }
-        viewerRequest = ViewerRequest(itemIDs: itemIDs.isEmpty ? [itemID] : itemIDs, itemID: itemID, showInfo: showInfo)
+        viewerRequest = ViewerRequest(
+            itemIDs: itemIDs.isEmpty ? [itemID] : itemIDs,
+            itemID: itemID,
+            showInfo: showInfo,
+            initialFocus: initialFocus
+        )
+    }
+
+    /// Consumes and clears the one-shot `initialFocus` on `viewerRequest` so
+    /// subsequent `⌘I` toggles, navigation stops, and repeated Partner Activity
+    /// clicks never replay a stale focus jump.
+    @discardableResult
+    func consumeViewerInitialFocus() -> ViewerInitialFocus? {
+        guard let focus = viewerRequest?.initialFocus else { return nil }
+        viewerRequest?.initialFocus = nil
+        return focus
     }
     /// The trip open on the Trips screen, kept while visiting other screens.
     var openTripID: String?
@@ -322,7 +374,7 @@ final class SelectionModel {
             openTripID: openTripID,
             mapScope: mapScope,
             mapItemID: mapScope == nil ? nil : mapOpenPlaceItemID,
-            viewerRequest: viewerRequest
+            viewerRequest: viewerRequest?.withoutInitialFocus()
         )
     }
 
@@ -412,7 +464,7 @@ final class SelectionModel {
         mapFocusRequest = stop.mapScope == nil ? nil : stop.mapItemID
         if stop.mapScope != nil, let itemID = stop.mapItemID { select(itemID) }
         page = stop.page
-        viewerRequest = stop.viewerRequest
+        viewerRequest = stop.viewerRequest?.withoutInitialFocus()
     }
 
     func isSelected(_ id: String) -> Bool {
