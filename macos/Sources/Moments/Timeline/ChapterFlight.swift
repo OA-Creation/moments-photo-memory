@@ -668,6 +668,10 @@ struct ChapterCover<DateLine: View>: View {
     /// "5 days · 86 photos", after the dates.
     var detail: String? = nil
     var shared: Bool = false
+    var ownFace: FaceObservation? = nil
+    var partnerFace: FaceObservation? = nil
+    var myName: String = ""
+    var partnerName: String = ""
     /// Whether the cover can be changed or repositioned on this chapter.
     var canChangeCover: Bool = false
     /// Whether the chapter has at least two photos to pick another cover from.
@@ -709,6 +713,10 @@ struct ChapterCover<DateLine: View>: View {
         name: String,
         detail: String? = nil,
         shared: Bool = false,
+        ownFace: FaceObservation? = nil,
+        partnerFace: FaceObservation? = nil,
+        myName: String = "",
+        partnerName: String = "",
         entering: Bool,
         canChangeCover: Bool = false,
         canPickCover: Bool = false,
@@ -724,6 +732,10 @@ struct ChapterCover<DateLine: View>: View {
         self.name = name
         self.detail = detail
         self.shared = shared
+        self.ownFace = ownFace
+        self.partnerFace = partnerFace
+        self.myName = myName
+        self.partnerName = partnerName
         self.canChangeCover = canChangeCover
         self.canPickCover = canPickCover
         self.isPickingCover = isPickingCover
@@ -809,13 +821,19 @@ struct ChapterCover<DateLine: View>: View {
                         repositionActionButtons
                             .transition(.opacity)
                     } else {
-                        if canChangeCover && (canPickCover || canReposition) {
+                        if showsHoverControls && (canPickCover || canReposition) {
                             hoverControlPill
-                                .opacity(showsHoverControls ? 1 : 0)
-                                .allowsHitTesting(showsHoverControls)
+                                .transition(.opacity)
                                 .modifier(ChapterCoverFlightOpacity(tripID: tripID))
                         }
-                        if shared { ChapterTogetherBadge() }
+                        if shared {
+                            ChapterTogetherBadge(
+                                ownFace: ownFace,
+                                partnerFace: partnerFace,
+                                myName: myName,
+                                partnerName: partnerName
+                            )
+                        }
                     }
                 }
                 .popover(isPresented: pickingBinding, arrowEdge: .bottom) {
@@ -1272,33 +1290,69 @@ struct FocusedFill: View {
     }
 }
 
-/// On a chapter recorded together: both people, and "Shared".
+/// On a chapter recorded together: both people's real faces (falling back to
+/// monogram initials or subtle person silhouettes when faces aren't tagged yet),
+/// and "Shared".
 struct ChapterTogetherBadge: View {
+    var ownFace: FaceObservation? = nil
+    var partnerFace: FaceObservation? = nil
+    var myName: String = ""
+    var partnerName: String = ""
+
+    private static let avatarSize: CGFloat = 24
+
+    static func initial(for name: String) -> String? {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let first = trimmed.first else { return nil }
+        return String(first).uppercased()
+    }
+
     var body: some View {
         HStack(spacing: 8) {
             HStack(spacing: -8) {
-                face(Paper.accent)
-                face(Paper.partner)
+                avatar(face: ownFace, name: myName, color: Paper.accent)
+                avatar(face: partnerFace, name: partnerName, color: Paper.partner)
             }
             Text(String(localized: "Shared"))
                 .font(.callout.weight(.semibold))
                 .foregroundStyle(.white)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
         }
         .padding(.leading, 5)
         .padding(.trailing, 12)
         .padding(.vertical, 5)
         .background(.ultraThinMaterial, in: Capsule())
         .overlay(Capsule().stroke(Color.white.opacity(0.45), lineWidth: 1))
+        .fixedSize()
         .environment(\.colorScheme, .dark)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("trips.chapterCover.shared")
     }
 
-    private func face(_ color: Color) -> some View {
-        Circle()
-            .fill(color)
-            .frame(width: 24, height: 24)
-            .overlay(Circle().stroke(Color.white, lineWidth: 2))
+    @ViewBuilder
+    private func avatar(face: FaceObservation?, name: String, color: Color) -> some View {
+        Group {
+            if let face {
+                PersonFace(face: face, size: Self.avatarSize)
+            } else {
+                Circle()
+                    .fill(color)
+                    .frame(width: Self.avatarSize, height: Self.avatarSize)
+                    .overlay {
+                        if let letter = Self.initial(for: name) {
+                            Text(verbatim: letter)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.white)
+                        } else {
+                            Image(systemName: "person.fill")
+                                .font(.caption2)
+                                .foregroundStyle(.white)
+                        }
+                    }
+            }
+        }
+        .overlay(Circle().stroke(Color.white, lineWidth: 2))
     }
 }
 

@@ -820,22 +820,24 @@ enum PartnerActivityFeed {
     }
 }
 
-/// Resolves the `.partner` person's real key face thumbnail (or best detected
-/// face) using the off-main `PeopleFaceIndex`, falling back cleanly to `nil`.
+/// Resolves a person's real key face thumbnail (or best detected face) for a
+/// given relationship role (`.me` or `.partner`) using the off-main
+/// `PeopleFaceIndex`, falling back cleanly to `nil`.
 @MainActor
 enum PartnerAvatarResolver {
     static func resolve(
+        role: PersonRelation.Role = .partner,
         store: LibraryStore,
         decisions: any DecisionStore = LibraryDecisions.shared
     ) async -> FaceObservation? {
         let relations = PeopleRelationStore.relations(decisions)
-        guard let partnerID = relations.personID(for: .partner) else { return nil }
-        let keyFaceID = PeopleStoreActions.keyFaceID(for: partnerID, defaults: decisions)
+        guard let personID = relations.personID(for: role) else { return nil }
+        let keyFaceID = PeopleStoreActions.keyFaceID(for: personID, defaults: decisions)
         if let keyFaceID, let face = store.face(id: keyFaceID), !face.isDeleted {
             return face
         }
         let index = await store.peopleIndex()
-        guard let coverID = index.coverFaceID(personID: partnerID, keyFaceID: keyFaceID) else { return nil }
+        guard let coverID = index.coverFaceID(personID: personID, keyFaceID: keyFaceID) else { return nil }
         return store.face(id: coverID)
     }
 }

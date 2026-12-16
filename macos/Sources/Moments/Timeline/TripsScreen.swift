@@ -3187,10 +3187,15 @@ private struct TripShelfView: View, Equatable {
                     ChapterFootprints(trips: shownTrips, onOpen: onOpen)
                     if shownTrips.isEmpty && selection.filteredItemIDs != nil {
                         PaperEmptyState(
-                            symbol: "line.3.horizontal.decrease.circle",
+                            symbol: "line.3.horizontal.decrease",
                             title: String(localized: "No matching chapters"),
                             message: String(localized: "Try changing your filters.")
-                        )
+                        ) {
+                            Button(String(localized: "Clear filters")) {
+                                LibraryFilterState.shared.clearFilters()
+                            }
+                            .accessibilityIdentifier("trips.clearFilters")
+                        }
                         .padding(.top, 40)
                         .accessibilityIdentifier("trips.noMatches")
                     }
@@ -3400,76 +3405,6 @@ private struct TripShelfView: View, Equatable {
             return Array(backingPool.prefix(3))
         }
         return [chosenItem] + backingPool.filter { $0.id != chosenID }.prefix(2)
-    }
-}
-
-/// Where the chapters happened: one stamp per chapter that has places, on a
-/// small drawn map over the cards. A stamp opens its chapter; the map itself
-/// opens the large map of every photo.
-private struct ChapterFootprints: View {
-    let trips: [TimelineTrip]
-    let onOpen: (TimelineTrip) -> Void
-    @Environment(SelectionModel.self) private var selection
-
-    static let inset = CGSize(width: 34, height: 26)
-    /// More stamps than this would only cover each other.
-    static let limit = 40
-
-    private struct Mark: Identifiable {
-        let id: String
-        let trip: TimelineTrip
-        let stop: TripRouteStop
-    }
-
-    /// One stamp per chapter, at the middle of its places, newest first.
-    private var marks: [Mark] {
-        var result: [Mark] = []
-        for trip in trips where !trip.isUnsorted {
-            let stops: [TripRouteStop] = trip.routeStops
-            guard !stops.isEmpty else { continue }
-            let latitude: Double = stops.map(\.latitude).reduce(0, +) / Double(stops.count)
-            let longitude: Double = stops.map(\.longitude).reduce(0, +) / Double(stops.count)
-            result.append(Mark(id: trip.id, trip: trip, stop: TripRouteStop(name: TripText.name(trip), latitude: latitude, longitude: longitude)))
-            if result.count == Self.limit { break }
-        }
-        return result
-    }
-
-    var body: some View {
-        let marks: [Mark] = self.marks
-        if !marks.isEmpty {
-            let stops: [TripRouteStop] = marks.map(\.stop)
-            MapZoomButton {
-                selection.showMap(title: String(localized: "Map"), itemIDs: nil)
-            } label: {
-                TripRouteMap(stops: stops, showsRoute: false, inset: Self.inset)
-                    .frame(maxWidth: 880)
-                    .frame(height: 150)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help(String(localized: "Open the map"))
-            .accessibilityLabel(String(localized: "Open the map"))
-            .accessibilityIdentifier("trips.footprints")
-            .overlay {
-                GeometryReader { proxy in
-                    let box = CGRect(origin: .zero, size: proxy.size).insetBy(dx: Self.inset.width, dy: Self.inset.height)
-                    let points: [CGPoint] = TripRouteMap.layout(stops, in: box)
-                    ForEach(Array(marks.enumerated()), id: \.element.id) { index, mark in
-                        Button { onOpen(mark.trip) } label: {
-                            Color.clear
-                                .frame(width: 22, height: 22)
-                                .contentShape(Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .help(mark.stop.name)
-                        .accessibilityLabel(mark.stop.name)
-                        .accessibilityIdentifier("trips.footprint.\(mark.id)")
-                        .position(points[index])
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -3975,7 +3910,8 @@ private struct TripDetailView: View {
     @State private var dateHeadingUnderTitleBar = false
     /// Chapter photo-memory replies fetched in one background batch off frame 0 (A-01).
     @State private var commentsByMemoryID: [String: [ChapterCommentSnapshot]] = [:]
-    /// Real partner face thumbnail for partner-authored memories/replies (A-15).
+    /// Real own and partner face thumbnails for the shared cover badge and memories (A-15, #8).
+    @State private var ownFace: FaceObservation?
     @State private var partnerFace: FaceObservation?
     /// Manually pinned chapter epigraph reference from `LocalDecision` (C-10).
     @State private var epigraphRef: String?
@@ -4286,6 +4222,10 @@ private struct TripDetailView: View {
                     name: TripText.name(trip),
                     detail: TripText.summaryLine(trip, visits: frequent?.visitDays),
                     shared: isTogether,
+                    ownFace: ownFace,
+                    partnerFace: partnerFace,
+                    myName: myName,
+                    partnerName: partnerName,
                     entering: flight?.isEntering(trip.id) ?? false,
                     canChangeCover: canChangeCover,
                     canPickCover: hasPhotosToPickCover,
@@ -4468,10 +4408,15 @@ private struct TripDetailView: View {
                     let noMatches: Bool = passing.map { trip.itemIDSet.isDisjoint(with: $0) } ?? false
                     if noMatches {
                         PaperEmptyState(
-                            symbol: "line.3.horizontal.decrease.circle",
+                            symbol: "line.3.horizontal.decrease",
                             title: String(localized: "No matching photos"),
                             message: String(localized: "Try changing your filters.")
-                        ) { EmptyView() }
+                        ) {
+                            Button(String(localized: "Clear filters")) {
+                                LibraryFilterState.shared.clearFilters()
+                            }
+                            .accessibilityIdentifier("trips.detail.clearFilters")
+                        }
                         .frame(maxWidth: .infinity)
                         .accessibilityIdentifier("trips.detail.noMatches")
                     }
@@ -4571,6 +4516,7 @@ private struct TripDetailView: View {
                         if !trip.isUnsorted, let organize = actions.organizeChapterWithAI {
                             TrailingMenuItem.action(
                                 title: String(localized: "Let AI organize this chapter", table: "Settings"),
+                                systemImage: "sparkles",
                                 identifier: "trips.more.aiOrganize"
                             ) {
                                 organize(trip, model)
@@ -4581,6 +4527,7 @@ private struct TripDetailView: View {
                             if hasPhotosToPickCover {
                                 TrailingMenuItem.action(
                                     title: String(localized: "Change Cover…"),
+                                    systemImage: "photo",
                                     identifier: "trips.more.changeCover"
                                 ) {
                                     openCoverPicker()
@@ -4589,6 +4536,7 @@ private struct TripDetailView: View {
                             if actions.hasManualCover(trip.id) {
                                 TrailingMenuItem.action(
                                     title: String(localized: "Use automatic cover"),
+                                    systemImage: "arrow.counterclockwise",
                                     identifier: "trips.more.resetCover"
                                 ) {
                                     actions.resetCover(trip.id)
@@ -4600,6 +4548,7 @@ private struct TripDetailView: View {
                         }
                         TrailingMenuItem.action(
                             title: String(localized: "Make a Memory Book…"),
+                            systemImage: "book.closed",
                             identifier: "trips.exportBook"
                         ) {
                             exportingBook = true
@@ -4621,6 +4570,7 @@ private struct TripDetailView: View {
                             TrailingMenuItem.action(
                                 title: String(localized: "Take my photos out"),
                                 isEnabled: model.items.contains { !SharedTripJoining.isOthers($0) },
+                                systemImage: "arrow.uturn.backward",
                                 identifier: "trips.takeOut"
                             ) {
                                 actions.takeOutOwnPhotos(model)
@@ -4629,6 +4579,7 @@ private struct TripDetailView: View {
                         } else if let model {
                             TrailingMenuItem.action(
                                 title: String(localized: "This is not a trip…"),
+                                systemImage: "minus.circle",
                                 identifier: "trips.nottrip"
                             ) {
                                 actions.notTrip(model)
@@ -4648,13 +4599,14 @@ private struct TripDetailView: View {
                                 title: String(localized: "Delete this chapter"),
                                 isEnabled: TripWindowTitle.isRenamable(target),
                                 isDestructive: true,
+                                systemImage: "trash",
                                 identifier: "trips.delete"
                             ) {
                                 actions.delete(target)
                             }
                         }
                     } label: {
-                        Label(String(localized: "More"), systemImage: "ellipsis.circle")
+                        Label(String(localized: "More"), systemImage: "ellipsis")
                     }
                     .popover(isPresented: $isPickingCoverFromMore, arrowEdge: .bottom) {
                         coverPickerView()
@@ -4697,9 +4649,12 @@ private struct TripDetailView: View {
         .task(id: partnerFaceKey) {
             await TransitionFreezeGate.shared.waitUntilSettled()
             guard !Task.isCancelled else { return }
-            let resolved = await PartnerAvatarResolver.resolve(store: store)
+            async let resolvedOwn = PartnerAvatarResolver.resolve(role: .me, store: store)
+            async let resolvedPartner = PartnerAvatarResolver.resolve(role: .partner, store: store)
+            let (me, partner) = await (resolvedOwn, resolvedPartner)
             guard !Task.isCancelled else { return }
-            partnerFace = resolved
+            ownFace = me
+            partnerFace = partner
         }
         .task(id: aroundTaskKey) {
             guard let loadAround else {
@@ -5156,7 +5111,7 @@ struct TripDayHeading: View {
                             )
                         }
                     } label: {
-                        Image(systemName: "ellipsis.circle")
+                        Image(systemName: "ellipsis")
                             .foregroundStyle(Paper.muted)
                     }
                 }
@@ -5185,6 +5140,7 @@ struct TripPlaceHeading: View {
     let place: TimelinePlace
     @Environment(SelectionModel.self) private var selection
     @Environment(\.locale) private var locale
+    @State private var isHovering = false
 
     private var placeName: String { place.name ?? String(localized: "Unknown place") }
 
@@ -5199,9 +5155,13 @@ struct TripPlaceHeading: View {
             } label: {
                 Text(placeName)
                     .font(.headline)
-                    .foregroundStyle(Paper.ink)
+                    .foregroundStyle(isHovering ? Paper.accent : Paper.ink)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(isHovering ? Paper.wellHover : Color.clear, in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous))
             }
             .buttonStyle(.plain)
+            .onHover { isHovering = $0 }
             .help(String(localized: "Show these photos in Moments"))
             .accessibilityIdentifier("trips.place.\(place.id)")
             if let city = place.cityName, city != place.name {
@@ -5402,13 +5362,19 @@ struct TripPlaceBlock: View {
         .accessibilityIdentifier("trips.comment.\(comment.id)")
     }
 
+    static func photoAccessibilityLabel(title: String, kindRaw: String) -> String {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        return kindRaw == MediaKind.video.rawValue ? String(localized: "Video") : String(localized: "Photo")
+    }
+
     private func photoTile(_ item: TimelineItemSnapshot, stackCount: Int, featured: Bool) -> some View {
         Button { onOpen(item.id) } label: {
             thumbnail(for: item, stackCount: stackCount, featured: featured)
         }
         .buttonStyle(.plain)
         .help(String(localized: "Open photo"))
-        .accessibilityLabel(item.title.isEmpty ? item.id : item.title)
+        .accessibilityLabel(Self.photoAccessibilityLabel(title: item.title, kindRaw: item.kindRaw))
         .accessibilityIdentifier("trips.photo.\(item.id)")
         // Outside the button, so the count is its own element.
         .overlay(alignment: .bottomTrailing) {
@@ -5460,11 +5426,26 @@ struct TripPlaceBlock: View {
         .overlay(shape.strokeBorder(Paper.accent.opacity(selected ? 0.85 : 0), lineWidth: 2))
         .overlay(alignment: .bottomLeading) {
             if item.kindRaw == MediaKind.video.rawValue {
-                Image(systemName: "video.fill")
-                    .font(.caption)
+                if let durationText = LibraryMediaDurationFormat.text(for: itemByID[item.id]?.duration) {
+                    HStack(spacing: 3) {
+                        Image(systemName: "play.fill")
+                            .font(.caption2)
+                        Text(verbatim: durationText)
+                            .font(.caption2.weight(.semibold))
+                            .monospacedDigit()
+                    }
                     .foregroundStyle(.white)
-                    .shadow(color: Paper.shadow.opacity(0.35), radius: 2)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .background(Paper.shadow.opacity(0.45), in: Capsule())
                     .padding(6)
+                } else {
+                    Image(systemName: "video.fill")
+                        .font(.caption)
+                        .foregroundStyle(.white)
+                        .shadow(color: Paper.shadow.opacity(0.35), radius: 2)
+                        .padding(6)
+                }
             } else if item.kindRaw == MediaKind.live.rawValue {
                 Image(systemName: "livephoto")
                     .font(.caption)
@@ -5634,6 +5615,8 @@ private struct TripDatesEditor: View {
                     onClose()
                     onApply(start, max(start, end))
                 }
+                .buttonStyle(.borderedProminent)
+                .tint(Paper.accent)
                 .keyboardShortcut(.defaultAction)
                 .disabled(!opened.differs(start: start, end: end, calendar: calendar))
                 .accessibilityIdentifier("trips.dates.apply")
@@ -5937,6 +5920,8 @@ enum ChapterFreshPrompt {
 private struct ChapterFreshPromptBar: View {
     let onWrite: () -> Void
     let onDismiss: () -> Void
+    @State private var isHoveringWrite = false
+    @State private var isHoveringDismiss = false
 
     var body: some View {
         HStack(spacing: 10) {
@@ -5950,25 +5935,31 @@ private struct ChapterFreshPromptBar: View {
                         .foregroundStyle(Paper.ink)
                     Spacer(minLength: 8)
                 }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 4)
+                .background(isHoveringWrite ? Paper.wellHover : Color.clear, in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous))
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .onHover { isHoveringWrite = $0 }
             .accessibilityIdentifier("trips.freshPrompt.write")
 
             Button(action: onDismiss) {
                 Image(systemName: "xmark")
                     .font(.caption)
-                    .foregroundStyle(Paper.muted)
+                    .foregroundStyle(isHoveringDismiss ? Paper.ink : Paper.muted)
                     .frame(width: 24, height: 24)
-                    .contentShape(Rectangle())
+                    .background(isHoveringDismiss ? Paper.wellHover : Color.clear, in: Circle())
+                    .contentShape(Circle())
             }
             .buttonStyle(.plain)
+            .onHover { isHoveringDismiss = $0 }
             .help(String(localized: "Dismiss"))
             .accessibilityLabel(String(localized: "Dismiss"))
             .accessibilityIdentifier("trips.freshPrompt.dismiss")
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
         .background(Paper.raised, in: RoundedRectangle(cornerRadius: PaperRadius.card, style: .continuous))
         .shadow(color: Paper.shadow.opacity(0.05), radius: 6, y: 2)
         .accessibilityElement(children: .contain)

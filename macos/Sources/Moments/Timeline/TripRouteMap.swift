@@ -12,6 +12,8 @@ struct TripRouteMap: View, Equatable {
     var showsRoute = true
     /// Room kept around the stops; a miniature map keeps less.
     var inset = CGSize(width: 26, height: 24)
+    /// Little north arrow in the top-right corner; hidden when an overlay control sits there.
+    var showsCompass = true
 
     /// The smallest stretch of map shown, in degrees, so a short trip still
     /// shows its coast or border.
@@ -21,6 +23,7 @@ struct TripRouteMap: View, Equatable {
         lhs.stops == rhs.stops
             && lhs.showsRoute == rhs.showsRoute
             && lhs.inset == rhs.inset
+            && lhs.showsCompass == rhs.showsCompass
             && lhs.outline.rings.count == rhs.outline.rings.count
     }
 
@@ -45,7 +48,9 @@ struct TripRouteMap: View, Equatable {
                 context.stroke(land, with: .color(Paper.rule.opacity(0.9)), style: StrokeStyle(lineWidth: 0.8, lineJoin: .round))
             }
             context.fill(prepared.dotsPath, with: .color(Paper.rule.opacity(0.7)))
-            context.fill(prepared.arrowPath, with: .color(Paper.muted.opacity(0.55)))
+            if showsCompass {
+                context.fill(prepared.arrowPath, with: .color(Paper.muted.opacity(0.55)))
+            }
             if let route = prepared.routePath {
                 context.stroke(route, with: .color(Paper.accent.opacity(0.85)), style: StrokeStyle(lineWidth: 1.6, lineCap: .round, dash: [4, 4.5]))
             }
