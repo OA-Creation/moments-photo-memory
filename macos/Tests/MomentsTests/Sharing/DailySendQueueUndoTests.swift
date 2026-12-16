@@ -91,6 +91,37 @@ final class DailySendQueueUndoTests: XCTestCase {
         }
     }
 
+    private final class DeferredGate: @unchecked Sendable {
+        private struct State {
+            var released = false
+            var value: Data?
+            var continuation: CheckedContinuation<Data?, Never>?
+        }
+        private let state = OSAllocatedUnfairLock(initialState: State())
+
+        func wait() async -> Data? {
+            await withCheckedContinuation { cont in
+                let immediate: (Bool, Data?) = state.withLock { box in
+                    if box.released { return (true, box.value) }
+                    box.continuation = cont
+                    return (false, nil)
+                }
+                if immediate.0 { cont.resume(returning: immediate.1) }
+            }
+        }
+
+        func release(with data: Data?) {
+            let cont: CheckedContinuation<Data?, Never>? = state.withLock { box in
+                box.released = true
+                box.value = data
+                let pending = box.continuation
+                box.continuation = nil
+                return pending
+            }
+            cont?.resume(returning: data)
+        }
+    }
+
     private func makeSensitiveJPEGData(width: Int = 2400, height: Int = 1600) throws -> Data {
         let space = CGColorSpace(name: CGColorSpace.sRGB)!
         let context = CGContext(
@@ -167,13 +198,16 @@ final class DailySendQueueUndoTests: XCTestCase {
     private func makeLiveDispatcher(
         container: ModelContainer,
         previews: SharedPreviewFiles,
-        engine: CloudSyncEngine
+        engine: CloudSyncEngine,
+        scheduleSync: (@Sendable () async -> Void)? = nil
     ) -> LiveDailySendDispatcher {
         LiveDailySendDispatcher(
             modelContainer: container,
             previews: previews,
             hasSlot: { target in await engine.hasRegisteredSlot(for: target) },
-            enqueueInSlot: { momentID, target in try await engine.enqueueDailyMoment(id: momentID, target: target) }
+            enqueueInSlot: { momentID, target in try await engine.enqueueDailyMoment(id: momentID, target: target) },
+            discardInSlot: { momentID, target in _ = await engine.discardPendingDailyMoment(id: momentID, target: target) },
+            scheduleSync: scheduleSync
         )
     }
 
@@ -584,5 +618,271 @@ final class DailySendQueueUndoTests: XCTestCase {
         queue.discardUnsent(draftID: "dm-bg")
         XCTAssertTrue(queue.unsentItems.isEmpty)
         XCTAssertFalse(FileManager.default.fileExists(atPath: pendingFile.path))
+    }
+
+    // MARK: - 8. B1: Cross-zone inbound DailyMoment must never overwrite preview or confuse motionClip
+
+    @MainActor
+    func testCrossZoneInboundDailyMomentDoesNotOverwritePreviewAndSeparatesMotionClip() async throws {
+        let (container, previews, engine) = try makeMultiZoneEngine()
+        let coupleMomentID = "shared-mid-collision"
+        let originalPreview = Data("original-couple-preview-bytes".utf8)
+        let attackerPreview = Data("attacker-circle-preview-bytes".utf8)
+        let motionClipBytes = Data("fake-motion-clip-mp4-bytes".utf8)
+
+        let previewKey = SharedPreview.dailyMomentPreviewKey(momentID: coupleMomentID)
+        _ = try previews.write(originalPreview, mediaID: previewKey)
+        container.mainContext.insert(DailyMoment(
+            id: coupleMomentID,
+            circleID: SyncModelCoding.coupleCircleID,
+            authorAccountID: MomentsAccount.localID,
+            authorDisplayName: "Me",
+            createdAt: t0,
+            updatedAt: t0,
+            remarkText: "Couple memory"
+        ))
+        try container.mainContext.save()
+
+        let attackerFile = dir("assets").appending(path: "attacker.jpg")
+        try FileManager.default.createDirectory(at: attackerFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try attackerPreview.write(to: attackerFile)
+
+        let crossZoneCK = CKRecord(
+            recordType: "DailyMoment",
+            recordID: CKRecord.ID(recordName: SyncRecordName.make(type: .dailyMoment, id: coupleMomentID), zoneID: circleZoneID("c-friends"))
+        )
+        crossZoneCK[SyncSchema.idField] = coupleMomentID as NSString
+        crossZoneCK[SyncSchema.formatField] = NSNumber(value: 1)
+        crossZoneCK["authorAccountID"] = "_partner" as NSString
+        crossZoneCK["authorDisplayName"] = "Friend" as NSString
+        crossZoneCK["createdAt"] = t0 as NSDate
+        crossZoneCK["updatedAt"] = t0.addingTimeInterval(60) as NSDate
+        crossZoneCK["remarkText"] = "Spoofed" as NSString
+        crossZoneCK["preview"] = CKAsset(fileURL: attackerFile)
+
+        await engine.testApplyFetched(modifications: [crossZoneCK])
+
+        // Original couple preview on disk and couple moment row must remain intact.
+        XCTAssertEqual(previews.data(mediaID: previewKey), originalPreview)
+        let fetched = try SyncModelCoding.find(DailyMoment.self, #Predicate { $0.id == coupleMomentID }, in: container.mainContext)
+        XCTAssertEqual(fetched?.circleID, SyncModelCoding.coupleCircleID)
+        XCTAssertEqual(fetched?.remarkText, "Couple memory")
+
+        // A DailyMoment carrying only `motionClip` must never write video bytes into the JPEG preview file.
+        let motionMomentID = "circle-motion-only"
+        let motionFile = dir("assets").appending(path: "clip.mp4")
+        try motionClipBytes.write(to: motionFile)
+        let motionCK = CKRecord(
+            recordType: "DailyMoment",
+            recordID: CKRecord.ID(recordName: SyncRecordName.make(type: .dailyMoment, id: motionMomentID), zoneID: circleZoneID("c-friends"))
+        )
+        motionCK[SyncSchema.idField] = motionMomentID as NSString
+        motionCK[SyncSchema.formatField] = NSNumber(value: 1)
+        motionCK["authorAccountID"] = "_partner" as NSString
+        motionCK["authorDisplayName"] = "Friend" as NSString
+        motionCK["createdAt"] = t0 as NSDate
+        motionCK["updatedAt"] = t0 as NSDate
+        motionCK["remarkText"] = "Clip" as NSString
+        motionCK["motionClip"] = CKAsset(fileURL: motionFile)
+
+        await engine.testApplyFetched(modifications: [motionCK])
+        XCTAssertNil(previews.data(mediaID: SharedPreview.dailyMomentPreviewKey(momentID: motionMomentID)))
+    }
+
+    // MARK: - 9. C1: Duplicate draftID re-enqueue rejected in countdown and sending
+
+    @MainActor
+    func testDuplicateDraftIDRejectedInCountdownAndSendingPreventsUploadAfterUndo() async throws {
+        let (container, previews, engine) = try makeMultiZoneEngine()
+        let clock = ManualClock(now: t0, monotonic: 500)
+        let sensitiveBytes = try makeSensitiveJPEGData()
+        let queue = DailySendQueue(
+            dispatcher: makeLiveDispatcher(container: container, previews: previews, engine: engine),
+            clock: clock.makeClock(),
+            backgroundGuard: SpyBackgroundGuard(),
+            isDailyCirclesEnabled: { true }
+        )
+
+        let draft = DailySendDraft(id: "dm-dup", recipients: [.couple], remarkText: "First")
+        XCTAssertTrue((try? queue.enqueue(draft, imageSource: .encodedData(sensitiveBytes)).get()) != nil)
+
+        // Re-enqueuing the same draftID while in countdown must fail without flushing an upload.
+        let duplicateWhileQueued = queue.enqueue(draft, imageSource: .encodedData(sensitiveBytes))
+        XCTAssertEqual(duplicateWhileQueued, .failure(.duplicateDraftID))
+
+        // Undoing after rejected duplicate must leave zero DB rows and zero pending uploads.
+        XCTAssertEqual(queue.undo(draftID: "dm-dup")?.id, "dm-dup")
+        clock.advance(by: 10.0)
+        queue.tick()
+        await queue.waitForInFlightCommits()
+        XCTAssertEqual(try container.mainContext.fetch(FetchDescriptor<DailyMoment>()).count, 0)
+        let sharedAfterUndo = await engine.testBuildOutgoingRecords(forKind: .partnerShared)
+        XCTAssertTrue(sharedAfterUndo.saves.isEmpty)
+
+        // Duplicate draftID while `.sending` must also be rejected.
+        let gate = DeferredGate()
+        let sendingDraft = DailySendDraft(id: "dm-sending-dup", recipients: [.couple], remarkText: "In flight")
+        XCTAssertTrue((try? queue.enqueue(sendingDraft, imageSource: .deferred {
+            await gate.wait()
+        }).get()) != nil)
+        clock.advance(by: 5.0)
+        queue.tick()
+        XCTAssertEqual(queue.items.first(where: { $0.id == "dm-sending-dup" })?.status, .sending)
+        XCTAssertEqual(queue.enqueue(sendingDraft, imageSource: .encodedData(sensitiveBytes)), .failure(.duplicateDraftID))
+        gate.release(with: sensitiveBytes)
+        await queue.waitForInFlightCommits()
+    }
+
+    // MARK: - 10. C2: Multi-target partial failure rolls back earlier slot pending & lastSentAt
+
+    @MainActor
+    func testMultiTargetPartialFailureRollsBackEnqueuedSlotAndLastSentAt() async throws {
+        let (container, previews, engine) = try makeMultiZoneEngine()
+        let originalLastSent = t0.addingTimeInterval(-3600)
+        container.mainContext.insert(DailyCircle(
+            id: "c-friends",
+            zoneName: SyncStateStore.circleZoneName(for: "c-friends"),
+            name: "Friends",
+            lastSentAt: originalLastSent
+        ))
+        try container.mainContext.save()
+
+        let scheduleCount = OSAllocatedUnfairLock(initialState: 0)
+        let dispatcher = LiveDailySendDispatcher(
+            modelContainer: container,
+            previews: previews,
+            hasSlot: { target in await engine.hasRegisteredSlot(for: target) },
+            enqueueInSlot: { momentID, target in
+                if target == .couple {
+                    throw DailySendError.dispatchFailed("simulated-second-target-failure")
+                }
+                return try await engine.enqueueDailyMoment(id: momentID, target: target)
+            },
+            discardInSlot: { momentID, target in
+                _ = await engine.discardPendingDailyMoment(id: momentID, target: target)
+            },
+            scheduleSync: {
+                scheduleCount.withLock { $0 += 1 }
+            }
+        )
+
+        let clock = ManualClock(now: t0, monotonic: 600)
+        let queue = DailySendQueue(
+            dispatcher: dispatcher,
+            clock: clock.makeClock(),
+            backgroundGuard: SpyBackgroundGuard(),
+            isDailyCirclesEnabled: { true }
+        )
+
+        let draft = DailySendDraft(
+            id: "dm-partial-fail",
+            recipients: [.circle(id: "c-friends"), .couple],
+            remarkText: "Fan out partial failure"
+        )
+        XCTAssertTrue((try? queue.enqueue(draft, imageSource: .encodedData(try makeSensitiveJPEGData())).get()) != nil)
+        clock.advance(by: 5.0)
+        queue.tick()
+        await queue.waitForInFlightCommits()
+
+        XCTAssertEqual(queue.items.first?.status, .failed(reason: "simulated-second-target-failure"))
+        XCTAssertEqual(scheduleCount.withLock { $0 }, 0, "scheduleSync must not fire when fan-out fails")
+        XCTAssertEqual(try container.mainContext.fetch(FetchDescriptor<DailyMoment>()).count, 0)
+
+        let friendsOutgoing = await engine.testBuildOutgoingRecords(forKind: .circle(id: "c-friends"))
+        let sharedOutgoing = await engine.testBuildOutgoingRecords(forKind: .partnerShared)
+        XCTAssertTrue(friendsOutgoing.saves.isEmpty, "first target's pending save must be rolled back")
+        XCTAssertTrue(friendsOutgoing.deletes.isEmpty, "rollback must not leave a delete tombstone")
+        XCTAssertTrue(sharedOutgoing.saves.isEmpty)
+
+        let friendsCircle = try SyncModelCoding.find(DailyCircle.self, #Predicate { $0.id == "c-friends" }, in: container.mainContext)
+        XCTAssertEqual(friendsCircle?.lastSentAt, originalLastSent, "circle.lastSentAt must be rolled back")
+    }
+
+    // MARK: - 11. C3: Exact 5.0s undo boundary, sending crash recovery, account folder & switch cleanup
+
+    @MainActor
+    func testExactFiveSecondBoundarySendingCrashRecoveryAndAccountFolderContract() async throws {
+        let (container, previews, engine) = try makeMultiZoneEngine()
+        let clock = ManualClock(now: t0, monotonic: 700)
+        let sensitiveBytes = try makeSensitiveJPEGData()
+        let accountFolder = SyncStateStore.accountFolder(root: dir("sync-root"), accountID: "_owner")
+        let pendingFile = DailySendQueue.pendingStoreURL(accountFolder: accountFolder)
+        XCTAssertEqual(pendingFile.lastPathComponent, "daily-send-unsent.json")
+        XCTAssertTrue(pendingFile.deletingLastPathComponent().lastPathComponent.hasPrefix("account-"))
+
+        let dispatcher = makeLiveDispatcher(container: container, previews: previews, engine: engine)
+
+        // A) Exact 5.0s boundary undo: commits once and reports rejection.
+        let boundaryQueue = DailySendQueue(
+            dispatcher: dispatcher,
+            clock: clock.makeClock(),
+            backgroundGuard: SpyBackgroundGuard(),
+            pendingStoreURL: pendingFile,
+            isDailyCirclesEnabled: { true }
+        )
+        let boundaryDraft = DailySendDraft(id: "dm-boundary", recipients: [.couple], remarkText: "At 5.0s")
+        XCTAssertTrue((try? boundaryQueue.enqueue(boundaryDraft, imageSource: .encodedData(sensitiveBytes)).get()) != nil)
+
+        // Verify both parent account folder and file are excluded from backups.
+        let fileValues = try pendingFile.resourceValues(forKeys: [.isExcludedFromBackupKey])
+        let parentValues = try accountFolder.resourceValues(forKeys: [.isExcludedFromBackupKey])
+        XCTAssertEqual(fileValues.isExcludedFromBackup, true)
+        XCTAssertEqual(parentValues.isExcludedFromBackup, true)
+
+        clock.advance(by: 5.0)
+        XCTAssertNil(boundaryQueue.undo(draftID: "dm-boundary"))
+        XCTAssertEqual(boundaryQueue.lastUndoRejectionDraftID, "dm-boundary")
+        await boundaryQueue.waitForInFlightCommits()
+        XCTAssertEqual(
+            boundaryQueue.items.first?.status,
+            .sent(momentIDsByRecipient: [.couple: "dm-boundary"])
+        )
+        XCTAssertFalse(FileManager.default.fileExists(atPath: pendingFile.path))
+
+        // B) Killed during `.sending` async render: draft remains persisted and recovers as `.unsent`.
+        let sendingFile = DailySendQueue.pendingStoreURL(accountFolder: dir("sending-account"))
+        let renderGate = DeferredGate()
+        do {
+            let sendingQueue = DailySendQueue(
+                dispatcher: dispatcher,
+                clock: clock.makeClock(),
+                backgroundGuard: SpyBackgroundGuard(),
+                pendingStoreURL: sendingFile,
+                isDailyCirclesEnabled: { true }
+            )
+            let draft = DailySendDraft(id: "dm-mid-render", recipients: [.circle(id: "c-friends")], remarkText: "Rendering")
+            XCTAssertTrue((try? sendingQueue.enqueue(draft, imageSource: .deferred {
+                await renderGate.wait()
+            }).get()) != nil)
+            clock.advance(by: 5.0)
+            sendingQueue.tick()
+            XCTAssertEqual(sendingQueue.items.first?.status, .sending)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: sendingFile.path), "draft must stay persisted while rendering")
+            sendingQueue.clearForAccountSwitch()
+            XCTAssertTrue(sendingQueue.items.isEmpty)
+            XCTAssertNil(sendingQueue.activeCountdownItem)
+        }
+        renderGate.release(with: nil)
+
+        let relaunched = DailySendQueue(
+            dispatcher: dispatcher,
+            clock: clock.makeClock(),
+            backgroundGuard: SpyBackgroundGuard(),
+            pendingStoreURL: sendingFile,
+            isDailyCirclesEnabled: { true }
+        )
+        XCTAssertEqual(relaunched.unsentItems.map(\.id), ["dm-mid-render"])
+
+        // C) Relaunch deduplication skips drafts already committed to SwiftData.
+        let deduped = DailySendQueue(
+            dispatcher: dispatcher,
+            clock: clock.makeClock(),
+            backgroundGuard: SpyBackgroundGuard(),
+            pendingStoreURL: sendingFile,
+            isAlreadyCommitted: { $0.id == "dm-mid-render" },
+            isDailyCirclesEnabled: { true }
+        )
+        XCTAssertTrue(deduped.unsentItems.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: sendingFile.path))
     }
 }

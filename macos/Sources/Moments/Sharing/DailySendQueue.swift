@@ -3,19 +3,21 @@ import CoreGraphics
 import Foundation
 import MomentsCore
 import Observation
+import os
 import SwiftData
 #if canImport(UIKit)
 import UIKit
 #endif
 
 enum DailySendError: Error, Equatable, Sendable {
-    case featureDisabled, invalidDraftID, invalidRecipients, previewRenderFailed
+    case featureDisabled, invalidDraftID, duplicateDraftID, invalidRecipients, previewRenderFailed
     case targetSlotUnavailable, persistenceFailed, dispatchFailed(String)
 
     var reasonCode: String {
         switch self {
         case .featureDisabled: return "featureDisabled"
         case .invalidDraftID: return "invalidDraftID"
+        case .duplicateDraftID: return "duplicateDraftID"
         case .invalidRecipients: return "invalidRecipients"
         case .previewRenderFailed: return "previewRenderFailed"
         case .targetSlotUnavailable: return "targetSlotUnavailable"
@@ -35,7 +37,7 @@ enum DailySendImageSource: Sendable {
     func renderScrubbedPreview(maxPixelSize: Int = SharedPreview.maxPixelSize) async -> SharedPreview.Rendered? {
         switch self {
         case .encodedData(let data): return SharedPreview.render(imageData: data, maxPixelSize: maxPixelSize)
-        case .cgImage(let image): return SharedPreview.render(image, maxPixelSize: maxPixelSize)
+        case .cgImage(let image): return SharedPreview.render(image, maxPixelSize: maxPixelSize, stripMetadata: true)
         case .deferred(let loader):
             guard let data = await loader() else { return nil }
             return SharedPreview.render(imageData: data, maxPixelSize: maxPixelSize)
@@ -111,22 +113,50 @@ protocol DailySendBackgroundTaskGuard: AnyObject {
 @MainActor
 final class SystemDailySendBackgroundTaskGuard: DailySendBackgroundTaskGuard {
     #if canImport(UIKit)
-    private var taskID: UIBackgroundTaskIdentifier = .invalid
+    private let taskIDLock = OSAllocatedUnfairLock<UIBackgroundTaskIdentifier>(initialState: .invalid)
     #endif
+
+    deinit {
+        #if canImport(UIKit)
+        let id = taskIDLock.withLock { current -> UIBackgroundTaskIdentifier in
+            let old = current; current = .invalid; return old
+        }
+        if id != .invalid {
+            Task { @MainActor in UIApplication.shared.endBackgroundTask(id) }
+        }
+        #endif
+    }
+
     func begin(onExpire: @escaping @MainActor () -> Void) {
         #if canImport(UIKit)
-        guard taskID == .invalid else { return }
-        taskID = UIApplication.shared.beginBackgroundTask(withName: "MomentsDailySendQueue") { [weak self] in
-            Task { @MainActor in onExpire(); self?.end() }
+        guard taskIDLock.withLock({ $0 == .invalid }) else { return }
+        let lock = taskIDLock
+        let newID = UIApplication.shared.beginBackgroundTask(withName: "MomentsDailySendQueue") {
+            let expiredID = lock.withLock { current -> UIBackgroundTaskIdentifier in
+                let old = current; current = .invalid; return old
+            }
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { onExpire() }
+                if expiredID != .invalid { UIApplication.shared.endBackgroundTask(expiredID) }
+            } else {
+                Task { @MainActor in
+                    onExpire()
+                    if expiredID != .invalid { UIApplication.shared.endBackgroundTask(expiredID) }
+                }
+            }
         }
+        taskIDLock.withLock { $0 = newID }
         #else
         _ = onExpire
         #endif
     }
+
     func end() {
         #if canImport(UIKit)
-        guard taskID != .invalid else { return }
-        let id = taskID; taskID = .invalid
+        let id = taskIDLock.withLock { current -> UIBackgroundTaskIdentifier in
+            let old = current; current = .invalid; return old
+        }
+        guard id != .invalid else { return }
         UIApplication.shared.endBackgroundTask(id)
         #endif
     }
@@ -142,6 +172,24 @@ struct LiveDailySendDispatcher: DailySendDispatcher {
     let previews: SharedPreviewFiles
     let hasSlot: @Sendable (DailyRecipient) async -> Bool
     let enqueueInSlot: @Sendable (_ momentID: String, _ target: DailyRecipient) async throws -> Bool
+    let discardInSlot: @Sendable (_ momentID: String, _ target: DailyRecipient) async -> Void
+    let scheduleSync: (@Sendable () async -> Void)?
+
+    init(
+        modelContainer: ModelContainer,
+        previews: SharedPreviewFiles,
+        hasSlot: @escaping @Sendable (DailyRecipient) async -> Bool,
+        enqueueInSlot: @escaping @Sendable (_ momentID: String, _ target: DailyRecipient) async throws -> Bool,
+        discardInSlot: @escaping @Sendable (_ momentID: String, _ target: DailyRecipient) async -> Void = { _, _ in },
+        scheduleSync: (@Sendable () async -> Void)? = nil
+    ) {
+        self.modelContainer = modelContainer
+        self.previews = previews
+        self.hasSlot = hasSlot
+        self.enqueueInSlot = enqueueInSlot
+        self.discardInSlot = discardInSlot
+        self.scheduleSync = scheduleSync
+    }
 
     func dispatch(draft: DailySendDraft, renderedPreview: SharedPreview.Rendered, targets: [DailyRecipient]) async throws -> [DailyRecipient: String] {
         guard !targets.isEmpty else { throw DailySendError.invalidRecipients }
@@ -149,6 +197,7 @@ struct LiveDailySendDispatcher: DailySendDispatcher {
             guard target != .onlyMe, await hasSlot(target) else { throw DailySendError.targetSlotUnavailable }
         }
         var momentIDs: [DailyRecipient: String] = [:], previewKeys: [String] = [], insertedIDs: [String] = []
+        var previousLastSentAt: [String: Date?] = [:]
         let now = Date.now
         do {
             for target in targets {
@@ -170,29 +219,50 @@ struct LiveDailySendDispatcher: DailySendDispatcher {
                 insertedIDs.append(momentID)
                 if case .circle(let id) = target,
                    let circle = try SyncModelCoding.find(DailyCircle.self, #Predicate { $0.id == id }, in: context) {
+                    if previousLastSentAt[id] == nil { previousLastSentAt[id] = circle.lastSentAt }
                     circle.lastSentAt = now
                 }
             }
             try context.save()
-        } catch let error as DailySendError { cleanup(momentIDs: insertedIDs, previewKeys: previewKeys); throw error }
-        catch { cleanup(momentIDs: insertedIDs, previewKeys: previewKeys); throw DailySendError.persistenceFailed }
+        } catch let error as DailySendError {
+            cleanup(momentIDs: insertedIDs, previewKeys: previewKeys, previousLastSentAt: previousLastSentAt)
+            throw error
+        } catch {
+            cleanup(momentIDs: insertedIDs, previewKeys: previewKeys, previousLastSentAt: previousLastSentAt)
+            throw DailySendError.persistenceFailed
+        }
 
+        var enqueuedTargets: [(momentID: String, target: DailyRecipient)] = []
         for target in targets {
             guard let momentID = momentIDs[target] else { continue }
             do {
                 guard try await enqueueInSlot(momentID, target) else { throw DailySendError.targetSlotUnavailable }
-            } catch let error as DailySendError { cleanup(momentIDs: insertedIDs, previewKeys: previewKeys); throw error }
-            catch { cleanup(momentIDs: insertedIDs, previewKeys: previewKeys); throw DailySendError.dispatchFailed("slot-enqueue-failed") }
+                enqueuedTargets.append((momentID, target))
+            } catch let error as DailySendError {
+                for item in enqueuedTargets { await discardInSlot(item.momentID, item.target) }
+                cleanup(momentIDs: insertedIDs, previewKeys: previewKeys, previousLastSentAt: previousLastSentAt)
+                throw error
+            } catch {
+                for item in enqueuedTargets { await discardInSlot(item.momentID, item.target) }
+                cleanup(momentIDs: insertedIDs, previewKeys: previewKeys, previousLastSentAt: previousLastSentAt)
+                throw DailySendError.dispatchFailed("slot-enqueue-failed")
+            }
         }
+        await scheduleSync?()
         return momentIDs
     }
 
-    private func cleanup(momentIDs: [String], previewKeys: [String]) {
+    private func cleanup(momentIDs: [String], previewKeys: [String], previousLastSentAt: [String: Date?]) {
         for key in previewKeys { previews.remove(mediaID: key) }
-        guard !momentIDs.isEmpty else { return }
+        guard !momentIDs.isEmpty || !previousLastSentAt.isEmpty else { return }
         let context = ModelContext(modelContainer)
         for id in momentIDs {
             if let existing = try? SyncModelCoding.find(DailyMoment.self, #Predicate { $0.id == id }, in: context) { context.delete(existing) }
+        }
+        for (circleID, previousDate) in previousLastSentAt {
+            if let circle = try? SyncModelCoding.find(DailyCircle.self, #Predicate { $0.id == circleID }, in: context) {
+                circle.lastSentAt = previousDate
+            }
         }
         do {
             try context.save()
@@ -225,6 +295,13 @@ struct LiveDailySendDispatcher: DailySendDispatcher {
 @Observable
 @MainActor
 final class DailySendQueue {
+    /// Per-account unsent-draft store path under `Sync/account-<hash>/` so
+    /// drafts stay isolated across account switches and are cleared with
+    /// sync-state resets.
+    static func pendingStoreURL(accountFolder: URL) -> URL {
+        accountFolder.appendingPathComponent("daily-send-unsent.json")
+    }
+
     private(set) var items: [DailySendItem] = []
     private(set) var activeCountdownItem: DailySendItem?
     private(set) var remainingUndoSeconds: TimeInterval = 0
@@ -239,6 +316,7 @@ final class DailySendQueue {
     @ObservationIgnored private let tickInterval: TimeInterval
     @ObservationIgnored private let backgroundGuard: any DailySendBackgroundTaskGuard
     @ObservationIgnored private let pendingStoreURL: URL?
+    @ObservationIgnored private let isAlreadyCommitted: (@MainActor (DailySendDraft) -> Bool)?
     @ObservationIgnored private let onCommitted: (@MainActor (DailySendDraft, [DailyRecipient: String]) -> Void)?
     @ObservationIgnored private var draftsByID: [String: DailySendDraft] = [:]
     @ObservationIgnored private var imageSourcesByID: [String: DailySendImageSource] = [:]
@@ -251,20 +329,39 @@ final class DailySendQueue {
         tickInterval: TimeInterval = 0.1, clock: DailySendClock = .live,
         backgroundGuard: (any DailySendBackgroundTaskGuard)? = nil,
         pendingStoreURL: URL? = nil,
+        isAlreadyCommitted: (@MainActor (DailySendDraft) -> Bool)? = nil,
         isDailyCirclesEnabled: @escaping @MainActor () -> Bool = { DailyCirclesFlag.isEnabled },
         onCommitted: (@MainActor (DailySendDraft, [DailyRecipient: String]) -> Void)? = nil
     ) {
         self.stateMachine = DailyUndoSendStateMachine(windowSeconds: windowSeconds)
         self.dispatcher = dispatcher; self.tickInterval = max(0.01, tickInterval); self.clock = clock
         self.backgroundGuard = backgroundGuard ?? SystemDailySendBackgroundTaskGuard()
-        self.pendingStoreURL = pendingStoreURL; self.isDailyCirclesEnabled = isDailyCirclesEnabled
-        self.onCommitted = onCommitted
+        self.pendingStoreURL = pendingStoreURL; self.isAlreadyCommitted = isAlreadyCommitted
+        self.isDailyCirclesEnabled = isDailyCirclesEnabled; self.onCommitted = onCommitted
         loadUnsentAfterRelaunch()
     }
 
     deinit {
         countdownTask?.cancel()
         for task in commitTasks.values { task.cancel() }
+    }
+
+    /// Cancels in-memory countdowns/tasks and clears observable state when
+    /// switching or signing out of an iCloud account so drafts from one
+    /// account never bleed into another.
+    func clearForAccountSwitch() {
+        countdownTask?.cancel(); countdownTask = nil
+        for task in commitTasks.values { task.cancel() }
+        commitTasks.removeAll()
+        _ = stateMachine.handle(.reset)
+        draftsByID.removeAll()
+        imageSourcesByID.removeAll()
+        items.removeAll()
+        activeCountdownItem = nil
+        remainingUndoSeconds = 0
+        remainingUndoProgress = 0
+        lastUndoRejectionDraftID = nil
+        backgroundGuard.end()
     }
 
     @discardableResult
@@ -274,6 +371,10 @@ final class DailySendQueue {
         }
         let trimmedID = draft.id.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedID.isEmpty else { return .failure(.invalidDraftID) }
+        guard stateMachine.activeCountdown?.id != trimmedID,
+              commitTasks[trimmedID] == nil else {
+            return .failure(.duplicateDraftID)
+        }
         let targets = Self.uniqueSharedTargets(from: draft.recipients)
         guard !targets.isEmpty else { return .failure(.invalidRecipients) }
 
@@ -381,6 +482,7 @@ final class DailySendQueue {
         countdownTask?.cancel(); countdownTask = nil
         guard let active = stateMachine.activeCountdown else { return }
         _ = stateMachine.handle(.undo(draftID: active.id, monotonicNow: active.enqueuedMonotonic))
+        imageSourcesByID.removeValue(forKey: active.id)
         updateStatus(draftID: active.id, to: .unsent)
         syncObservableState(monotonicNow: clock.monotonicNow()); persistUnsentCountdownStore()
         MomentsLog.notice(.sharing, "daily-send-background-expired")
@@ -414,6 +516,7 @@ final class DailySendQueue {
             draftsByID.removeValue(forKey: draft.id)
             updateStatus(draftID: draft.id, to: .sent(momentIDsByRecipient: sentMap))
             syncObservableState(monotonicNow: clock.monotonicNow())
+            persistUnsentCountdownStore()
             MomentsLog.notice(.sharing, "daily-send-committed", count: sentMap.count)
             onCommitted?(draft, sentMap)
         } catch let error as DailySendError { finishCommitFailure(draftID: draft.id, reason: error.reasonCode) }
@@ -424,6 +527,7 @@ final class DailySendQueue {
         _ = stateMachine.handle(.markFailed(draftID: draftID, reason: reason))
         updateStatus(draftID: draftID, to: .failed(reason: reason))
         syncObservableState(monotonicNow: clock.monotonicNow())
+        persistUnsentCountdownStore()
         MomentsLog.notice(.sharing, "daily-send-failed")
     }
 
@@ -454,21 +558,38 @@ final class DailySendQueue {
               let data = try? Data(contentsOf: url),
               let saved = try? JSONDecoder().decode([DailySendDraft].self, from: data),
               !saved.isEmpty else { return }
+        var restoredCount = 0
+        var skippedCommitted = false
         for draft in saved {
+            if isAlreadyCommitted?(draft) == true {
+                skippedCommitted = true
+                continue
+            }
             draftsByID[draft.id] = draft
             upsertItem(DailySendItem(draft: draft, status: .unsent))
+            restoredCount += 1
         }
-        MomentsLog.notice(.sharing, "daily-send-restored-unsent", count: saved.count)
+        if skippedCommitted { persistUnsentCountdownStore() }
+        if restoredCount > 0 {
+            MomentsLog.notice(.sharing, "daily-send-restored-unsent", count: restoredCount)
+        }
     }
 
     private func persistUnsentCountdownStore() {
         guard let url = pendingStoreURL else { return }
-        var toKeep: [DailySendDraft] = items.compactMap { $0.status == .unsent ? $0.draft : nil }
+        var toKeep: [DailySendDraft] = items.compactMap { item in
+            switch item.status {
+            case .unsent, .sending: return item.draft
+            case .queued, .sent, .cancelled, .failed: return nil
+            }
+        }
         if let active = stateMachine.activeCountdown, let draft = draftsByID[active.id],
            !toKeep.contains(where: { $0.id == draft.id }) { toKeep.append(draft) }
         if toKeep.isEmpty { try? FileManager.default.removeItem(at: url); return }
         do {
-            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let parent = url.deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+            SharedPreviewFiles.excludeFromBackup(parent)
             let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
             try encoder.encode(toKeep).write(to: url, options: .atomic)
             SharedPreviewFiles.excludeFromBackup(url)
