@@ -36,7 +36,10 @@ final class WritingAIUITests: PhoneUITestCase {
     func testUnwrittenPhotoInThirdChapterSettlesWithPlaceHeaderAndOwnWords() {
         launch(open: "photo/D0028")
 
-        let editor = expect("writing.editor", "opening an unwritten photo should enter typing mode")
+        _ = expect("writing.panel.reading", "opening an unwritten photo from a browse route should land in clean reading mode")
+        _ = expect("writing.place", "place header should show in reading mode")
+        expect("writing.prompt", "unwritten photo should show Write a memory… prompt").tap()
+        let editor = expect("writing.editor", "tapping prompt should enter typing mode")
         _ = expect("writing.place", "place header should show in typing mode")
         XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "writing.done").firstMatch.exists, "Done button must not exist")
         editor.tap()

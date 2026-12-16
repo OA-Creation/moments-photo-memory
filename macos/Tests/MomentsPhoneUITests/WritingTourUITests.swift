@@ -9,6 +9,9 @@ final class WritingTourUITests: PhoneTourCase {
         shot("01", "照片和两人的回忆", when: "writing.memory.opened", else: "从回忆链接打开后没找到那条回忆")
 
         relaunch(open: "photo/D0028")
+        if let prompt = find("writing.prompt") {
+            prompt.tap()
+        }
         if let editor = find("writing.editor") {
             editor.tap()
             editor.typeText("Synthetic draft note.")

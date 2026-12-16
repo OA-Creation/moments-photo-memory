@@ -4,30 +4,62 @@ import XCTest
 final class WritingPageStateTests: XCTestCase {
     // MARK: Initial mode
 
-    func testInitialModeOpensTypingWhenUnwrittenAndNoLink() {
+    func testInitialModeOpensCleanReadingByDefaultForUnwrittenPhoto() {
         XCTAssertEqual(
             WritingPageLayout.initialMode(openedMemoryID: nil, hasActiveDraft: false, hasOwnMemory: false),
-            .typing
+            .reading
+        )
+        XCTAssertFalse(
+            WritingPageLayout.shouldAutoFocusOnOpen(initialMode: .reading, opensForWriting: false)
         )
     }
 
-    func testInitialModeOpensReadingWhenOwnMemoryExists() {
+    func testInitialModeOpensTypingAndAutoFocusesForExplicitWriteEntry() {
+        let mode = WritingPageLayout.initialMode(
+            openedMemoryID: nil,
+            hasActiveDraft: false,
+            hasOwnMemory: false,
+            opensForWriting: true
+        )
+        XCTAssertEqual(mode, .typing)
+        XCTAssertTrue(
+            WritingPageLayout.shouldAutoFocusOnOpen(initialMode: mode, opensForWriting: true)
+        )
+    }
+
+    func testInitialModeOpensReadingWhenOwnMemoryExistsEvenFromWriteEntry() {
         XCTAssertEqual(
             WritingPageLayout.initialMode(openedMemoryID: nil, hasActiveDraft: false, hasOwnMemory: true),
             .reading
         )
+        let explicitWritten = WritingPageLayout.initialMode(
+            openedMemoryID: nil,
+            hasActiveDraft: false,
+            hasOwnMemory: true,
+            opensForWriting: true
+        )
+        XCTAssertEqual(explicitWritten, .reading)
+        XCTAssertFalse(
+            WritingPageLayout.shouldAutoFocusOnOpen(initialMode: explicitWritten, opensForWriting: true)
+        )
     }
 
-    func testInitialModeResumesTypingWhenActiveDraftExists() {
-        XCTAssertEqual(
-            WritingPageLayout.initialMode(openedMemoryID: nil, hasActiveDraft: true, hasOwnMemory: true),
-            .typing
+    func testInitialModeResumesTypingWithoutAutoFocusWhenActiveDraftExists() {
+        let mode = WritingPageLayout.initialMode(openedMemoryID: nil, hasActiveDraft: true, hasOwnMemory: true)
+        XCTAssertEqual(mode, .typing)
+        XCTAssertFalse(
+            WritingPageLayout.shouldAutoFocusOnOpen(initialMode: mode, opensForWriting: false)
         )
     }
 
     func testInitialModeOpensReadingWhenOpenedFromMemoryNotification() {
         XCTAssertEqual(
-            WritingPageLayout.initialMode(openedMemoryID: "demo-memory-D0017-me", hasActiveDraft: true, hasOwnMemory: false),
+            WritingPageLayout.initialMode(
+                openedMemoryID: "demo-memory-D0017-me",
+                hasActiveDraft: true,
+                hasOwnMemory: false,
+                opensForWriting: true
+            ),
             .reading
         )
     }

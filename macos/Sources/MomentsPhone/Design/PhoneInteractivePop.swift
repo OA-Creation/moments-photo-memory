@@ -95,14 +95,15 @@ enum PhoneInteractivePopPolicy {
         isEdgePopRecognizer: Bool,
         isInsideHorizontalScrollView: Bool,
         isInsideTextInputOrControl: Bool,
-        hasActiveTextInputFirstResponder: Bool
+        hasActiveTextInputFirstResponder: Bool,
+        isInLeadingEdgeBand: Bool = false
     ) -> Bool {
         if isEdgePopRecognizer {
             return true
         }
         return !isInsideHorizontalScrollView
             && !isInsideTextInputOrControl
-            && !hasActiveTextInputFirstResponder
+            && (!hasActiveTextInputFirstResponder || isInLeadingEdgeBand)
     }
 
     /// Locks the axis of `WritingPage`'s vertical pull-down dismiss drag so
@@ -280,11 +281,17 @@ final class PhoneInteractivePopCoordinator: NSObject, UIGestureRecognizerDelegat
         }
         let isEdgePop: Bool = gestureRecognizer === nav.interactivePopGestureRecognizer
         if !isEdgePop {
+            let locationX: CGFloat = touch.location(in: nav.view).x
+            let isRTL: Bool = nav.view.effectiveUserInterfaceLayoutDirection == .rightToLeft
+            let leadingDistance: CGFloat = isRTL
+                ? max(0, nav.view.bounds.width - locationX)
+                : max(0, locationX)
             return PhoneInteractivePopPolicy.shouldReceiveTouch(
                 isEdgePopRecognizer: false,
                 isInsideHorizontalScrollView: Self.isInsideHorizontalScrollView(touch.view),
                 isInsideTextInputOrControl: Self.isInsideTextInputOrControl(touch.view),
-                hasActiveTextInputFirstResponder: Self.hasActiveTextInputFirstResponder(in: nav.view.window ?? nav.view)
+                hasActiveTextInputFirstResponder: Self.hasActiveTextInputFirstResponder(in: nav.view.window ?? nav.view),
+                isInLeadingEdgeBand: leadingDistance < PhoneInteractivePopPolicy.leadingEdgeBand
             )
         }
         return true

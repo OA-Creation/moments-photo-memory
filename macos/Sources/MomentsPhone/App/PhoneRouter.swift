@@ -7,8 +7,10 @@ enum PhoneRoute: Hashable {
     /// The reading page of a chapter.
     case chapter(String)
     /// The photo page; `memoryID` names the memory to show first, as a
-    /// notification about it opens it.
-    case photo(String, memoryID: String?)
+    /// notification about it opens it. `opensForWriting` is true only for
+    /// explicit write entry points (such as Recent's "Not written yet" strip)
+    /// that open directly in typing mode with the keyboard focused.
+    case photo(String, memoryID: String?, opensForWriting: Bool = false)
 }
 
 /// Which tab shows, each tab's independent navigation stack inside the native

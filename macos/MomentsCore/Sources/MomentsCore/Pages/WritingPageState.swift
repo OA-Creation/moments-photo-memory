@@ -56,19 +56,22 @@ public enum WritingPageLayout {
     /// new memory and the shelf has not rebuilt its snapshot yet.
     public static let pendingOwnMemoryID = "local-own-memory"
 
-    /// Decides whether opening a photo starts ready to type (B1) or reading
-    /// settled memories (B2).
+    /// Decides whether opening a photo starts ready to type (B1) or in the
+    /// clean reading/browsing state (B2, Product #3 / S4-1).
     ///
     /// - Opening from a notification about a specific memory always lands in
     ///   reading mode so the referenced memory is shown immediately.
     /// - Returning to a photo with an in-progress draft resumes typing.
-    /// - Otherwise, a photo without this person's own memory opens directly in
-    ///   typing mode ("tap a photo, start typing"), while a photo this person
-    ///   already wrote on opens in reading mode.
+    /// - Opening from an explicit write entry point (`opensForWriting == true`,
+    ///   such as Recent's "Not written yet" strip) enters typing mode directly.
+    /// - Otherwise (browsing from Moments, Chapters, Recent day photos, or a
+    ///   photo link) opens in clean reading mode with Favorite in the top bar
+    ///   and the "Write a memory…" prompt at the bottom.
     public static func initialMode(
         openedMemoryID: String?,
         hasActiveDraft: Bool,
-        hasOwnMemory: Bool
+        hasOwnMemory: Bool,
+        opensForWriting: Bool = false
     ) -> WritingPageMode {
         if let openedMemoryID, !openedMemoryID.isEmpty {
             return .reading
@@ -76,7 +79,20 @@ public enum WritingPageLayout {
         if hasActiveDraft {
             return .typing
         }
-        return hasOwnMemory ? .reading : .typing
+        if opensForWriting && !hasOwnMemory {
+            return .typing
+        }
+        return .reading
+    }
+
+    /// Only explicit write entry points raise the keyboard immediately on open;
+    /// browsing and resuming an existing draft keep the keyboard down until
+    /// tapped so opening transitions stay smooth.
+    public static func shouldAutoFocusOnOpen(
+        initialMode: WritingPageMode,
+        opensForWriting: Bool
+    ) -> Bool {
+        initialMode == .typing && opensForWriting
     }
 
     /// Orders memories for the reading panel: the partner's above, this
@@ -545,6 +561,69 @@ public enum WritingComposerMetrics {
         let fittedHeight: Double = min(windowHeight, windowWidth / aspect)
         let restingTopY: Double = (windowHeight - fittedHeight) / 2.0
         return min(0.0, topClearance - restingTopY)
+    }
+
+    /// Pure O(1) GPU vertical translation (`<= 0`) that centers a fitted photo
+    /// inside the visible safe band between the top glass bar (`topClearance`)
+    /// and the floating bottom card (`bottomOverlayHeight`), preventing the
+    /// bottom card from covering landscape or square photos.
+    ///
+    /// Never pushes a photo downward (`<= 0`) and never pushes a photo's top
+    /// edge above `topClearance` (tall portrait photos whose resting top is
+    /// already above `topClearance` stay at `0`).
+    public static func readingPhotoVerticalOffset(
+        windowWidth: Double,
+        windowHeight: Double,
+        imageAspectRatio: Double?,
+        topClearance: Double,
+        bottomOverlayHeight: Double
+    ) -> Double {
+        guard windowWidth.isFinite, windowHeight.isFinite,
+              topClearance.isFinite, bottomOverlayHeight.isFinite,
+              windowWidth > 0, windowHeight > 0, bottomOverlayHeight > 0 else {
+            return 0
+        }
+        let aspect: Double
+        if let imageAspectRatio, imageAspectRatio.isFinite, imageAspectRatio > 0 {
+            aspect = imageAspectRatio
+        } else {
+            aspect = fallbackAspectRatio
+        }
+        let fittedHeight: Double = min(windowHeight, windowWidth / aspect)
+        let restingTopY: Double = (windowHeight - fittedHeight) / 2.0
+        let restingCenterY: Double = windowHeight / 2.0
+        let safeTop: Double = max(0, topClearance)
+        let safeBottom: Double = max(safeTop, windowHeight - max(0, bottomOverlayHeight))
+        let visibleCenterY: Double = (safeTop + safeBottom) / 2.0
+        let desiredOffset: Double = visibleCenterY - restingCenterY
+        let minOffset: Double = min(0.0, safeTop - restingTopY)
+        return max(minOffset, min(0.0, desiredOffset))
+    }
+
+    /// Whether the fitted photo at `photoOffsetY` extends behind the top
+    /// floating glass bar, so top bar controls use `.onPhoto` glass for legible
+    /// contrast over dark full-bleed or tall portrait images.
+    public static func topBarOverlapsPhoto(
+        windowWidth: Double,
+        windowHeight: Double,
+        imageAspectRatio: Double?,
+        photoOffsetY: Double,
+        topBarBottomY: Double
+    ) -> Bool {
+        guard windowWidth.isFinite, windowHeight.isFinite,
+              photoOffsetY.isFinite, topBarBottomY.isFinite,
+              windowWidth > 0, windowHeight > 0 else {
+            return false
+        }
+        let aspect: Double
+        if let imageAspectRatio, imageAspectRatio.isFinite, imageAspectRatio > 0 {
+            aspect = imageAspectRatio
+        } else {
+            aspect = fallbackAspectRatio
+        }
+        let fittedHeight: Double = min(windowHeight, windowWidth / aspect)
+        let photoTopY: Double = (windowHeight - fittedHeight) / 2.0 + photoOffsetY
+        return photoTopY < topBarBottomY
     }
 
     /// Safe maximum height for the upward-growing 1→9 line typing composer card

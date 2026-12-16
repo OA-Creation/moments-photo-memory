@@ -9,13 +9,23 @@ final class WritingUITests: PhoneUITestCase {
     func testTypingAutosavesDraftSwitchesAwayWithoutLossAndFinishes() {
         launch(open: "photo/D0028")
 
-        let editor: XCUIElement = expect("writing.editor", "opening an unwritten photo should enter typing mode")
+        _ = expect("writing.panel.reading", "opening an unwritten photo from a browse route should land in clean reading mode")
+        XCTAssertFalse(
+            app.descendants(matching: .any).matching(identifier: "writing.done").firstMatch.exists,
+            "browse mode must not show a Done button"
+        )
+        _ = expect("writing.favorite", "top-right should show the Favorite button")
+        let back: XCUIElement = expect("writing.back", "writing page should show the Back button")
+        let prompt: XCUIElement = expect("writing.prompt", "unwritten photo should show Write a memory… prompt")
+        XCTAssertFalse(app.keyboards.firstMatch.exists, "browse entry should not auto-raise keyboard")
+
+        prompt.tap()
+        let editor: XCUIElement = expect("writing.editor", "tapping Write a memory… should enter typing mode")
         XCTAssertFalse(
             app.descendants(matching: .any).matching(identifier: "writing.done").firstMatch.exists,
             "typing mode must not show a Done button"
         )
-        _ = expect("writing.favorite", "top-right should show the Favorite button instead of Done")
-        let back: XCUIElement = expect("writing.back", "writing page should show the Back button")
+        _ = expect("writing.favorite", "top-right should keep the Favorite button in typing mode")
 
         editor.tap()
         editor.typeText("Synthetic evening walk.")
@@ -85,7 +95,8 @@ final class WritingUITests: PhoneUITestCase {
 
         // Way 1: Tap blank space -> sending spinner -> organized fading checkmark + place fix.
         launch(open: "photo/D0028", more: ["-MomentsPhoneTestAI", "succeed"])
-        let editor1: XCUIElement = expect("writing.editor", "unwritten photo should open in typing mode")
+        expect("writing.prompt", "unwritten photo should show Write a memory… prompt").tap()
+        let editor1: XCUIElement = expect("writing.editor", "tapping prompt should enter typing mode")
         XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "writing.done").firstMatch.exists)
         editor1.tap()
         editor1.typeText("Walked by the quiet harbor.")
@@ -127,7 +138,8 @@ final class WritingUITests: PhoneUITestCase {
 
         // Way 2: Pull down to dismiss while a 10 s slow AI request runs -> dismiss is NOT blocked!
         launch(open: "photo/D0028", more: ["-MomentsPhoneTestAI", "slow"])
-        let editor2: XCUIElement = expect("writing.editor", "unwritten photo should open in typing mode")
+        expect("writing.prompt", "unwritten photo should show Write a memory… prompt").tap()
+        let editor2: XCUIElement = expect("writing.editor", "tapping prompt should enter typing mode")
         let back2: XCUIElement = expect("writing.back", "Back button should show")
         editor2.tap()
         editor2.typeText("Harbor breeze before pulling down.")
@@ -148,7 +160,8 @@ final class WritingUITests: PhoneUITestCase {
 
         // Way 3: Switch to another photo -> saves previous photo and triggers AI in background.
         launch(open: "photo/D0028", more: ["-MomentsPhoneTestAI", "succeed"])
-        let editor3: XCUIElement = expect("writing.editor", "unwritten photo should open in typing mode")
+        expect("writing.prompt", "unwritten photo should show Write a memory… prompt").tap()
+        let editor3: XCUIElement = expect("writing.editor", "tapping prompt should enter typing mode")
         editor3.tap()
         editor3.typeText("Swiped away to next photo.")
         let capsuleDownStart = editor3.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
@@ -167,7 +180,8 @@ final class WritingUITests: PhoneUITestCase {
 
         // Way 4: App goes to background -> saves and triggers AI in background.
         launch(open: "photo/D0028", more: ["-MomentsPhoneTestAI", "succeed"])
-        let editor4: XCUIElement = expect("writing.editor", "unwritten photo should open in typing mode")
+        expect("writing.prompt", "unwritten photo should show Write a memory… prompt").tap()
+        let editor4: XCUIElement = expect("writing.editor", "tapping prompt should enter typing mode")
         editor4.tap()
         editor4.typeText("Backgrounded app right after typing.")
         XCUIDevice.shared.press(.home)
@@ -188,7 +202,8 @@ final class WritingUITests: PhoneUITestCase {
 
         // 1. Offline failure -> shows offline auto-retry reason + Retry -> succeeds on tap.
         launch(open: "photo/D0028", more: ["-MomentsPhoneTestAI", "fail-offline"])
-        let editorOffline: XCUIElement = expect("writing.editor", "unwritten photo should open in typing mode")
+        expect("writing.prompt", "unwritten photo should show Write a memory… prompt").tap()
+        let editorOffline: XCUIElement = expect("writing.editor", "tapping prompt should enter typing mode")
         editorOffline.tap()
         editorOffline.typeText("Written while offline.")
         blankArea.tap()
@@ -209,7 +224,8 @@ final class WritingUITests: PhoneUITestCase {
         // 2. Quota used up -> clear reason + Retry + Go to Settings; typing new uncommitted
         // words hides the stale failure row so Retry cannot resend old text (S4).
         launch(open: "photo/D0028", more: ["-MomentsPhoneTestAI", "fail-quota"])
-        let editorQuota: XCUIElement = expect("writing.editor", "unwritten photo should open in typing mode")
+        expect("writing.prompt", "unwritten photo should show Write a memory… prompt").tap()
+        let editorQuota: XCUIElement = expect("writing.editor", "tapping prompt should enter typing mode")
         editorQuota.tap()
         editorQuota.typeText("Written when quota is full.")
         blankArea.tap()
@@ -224,7 +240,8 @@ final class WritingUITests: PhoneUITestCase {
 
         // 3. Invalid key -> clear reason + Retry + Go to Settings.
         launch(open: "photo/D0028", more: ["-MomentsPhoneTestAI", "fail-key"])
-        let editorKey: XCUIElement = expect("writing.editor", "unwritten photo should open in typing mode")
+        expect("writing.prompt", "unwritten photo should show Write a memory… prompt").tap()
+        let editorKey: XCUIElement = expect("writing.editor", "tapping prompt should enter typing mode")
         editorKey.tap()
         editorKey.typeText("Written with invalid key.")
         blankArea.tap()
@@ -239,7 +256,8 @@ final class WritingUITests: PhoneUITestCase {
 
         // 4. S4 check: entering typing mode and adding uncommitted words hides stale failure/Retry row.
         launch(open: "photo/D0028", more: ["-MomentsPhoneTestAI", "fail-quota"])
-        let editorStale: XCUIElement = expect("writing.editor", "unwritten photo should open in typing mode")
+        expect("writing.prompt", "unwritten photo should show Write a memory… prompt").tap()
+        let editorStale: XCUIElement = expect("writing.editor", "tapping prompt should enter typing mode")
         editorStale.tap()
         editorStale.typeText("First pass failed.")
         blankArea.tap()
@@ -296,19 +314,20 @@ final class WritingUITests: PhoneUITestCase {
             "WritingPage opened from ChapterRead should render typing editor or reading panel"
         )
 
-        // 4. Approved 1A choreography on unwritten photo: resting centered -> keyboard 1-line -> multi-line upward growth
+        // 4. Approved 1A choreography on unwritten photo: clean browse -> keyboard 1-line -> multi-line upward growth
         launch(open: "photo/D0028")
-        let editor: XCUIElement = expect("writing.editor", "unwritten photo should open in typing mode")
+        let prompt: XCUIElement = expect("writing.prompt", "unwritten photo should open in clean reading mode with Write a memory… prompt")
         let backButton: XCUIElement = expect("writing.back", "Back button should be visible")
-        let typingPanel: XCUIElement = expect("writing.panel.typing", "compact typing capsule should be visible")
         settle(0.9)
         captureVerificationScreenshot(named: "sim-m2b-1-resting-centered")
 
-        // Tap input box -> keyboard opens, compact card rides above keyboard, photo glides up under top bar
-        editor.tap()
+        // Tap Write a memory… -> keyboard opens, compact card rides above keyboard, photo glides up under top bar
+        prompt.tap()
+        let editor: XCUIElement = expect("writing.editor", "tapping prompt should open compact typing capsule")
+        let typingPanel: XCUIElement = expect("writing.panel.typing", "compact typing capsule should be visible")
         XCTAssertTrue(
             app.keyboards.firstMatch.waitForExistence(timeout: 5),
-            "tapping the compact input well should raise the keyboard"
+            "tapping the Write a memory… prompt should raise the keyboard"
         )
         settle(0.7)
         let singleLinePanelHeight: CGFloat = typingPanel.frame.height
@@ -712,7 +731,7 @@ final class WritingUITests: PhoneUITestCase {
 
         // 2. Unwritten photo opened with keyboard closed: double-tap 2.0x + black & single-tap toggle work.
         launch(open: "photo/D0028")
-        let editor: XCUIElement = expect("writing.editor", "unwritten photo should show resting typing capsule")
+        let prompt: XCUIElement = expect("writing.prompt", "unwritten photo should show clean reading card with Write a memory… prompt")
         let unwrittenBack: XCUIElement = expect("writing.back", "Back button should show")
         let zoomView: XCUIElement = expect("writing.zoom", "zoom container should be accessible on unwritten photo")
         settle(0.6)
@@ -733,7 +752,7 @@ final class WritingUITests: PhoneUITestCase {
         )
         settle(0.4)
         centerTap.tap()
-        XCTAssertTrue(waitForCondition(timeout: 4) { unwrittenBack.isHittable && editor.isHittable }, "single tap should restore chrome and typing capsule")
+        XCTAssertTrue(waitForCondition(timeout: 4) { unwrittenBack.isHittable && prompt.isHittable }, "single tap should restore chrome and Write a memory… prompt")
     }
 
     /// Apple Photos parity item #1 (iPhone system `.zoom` transition):
@@ -889,9 +908,10 @@ final class WritingUITests: PhoneUITestCase {
         )
 
         // Verify typing keyboard focus blocks downward zoom dismissal.
-        let editor: XCUIElement = expect("writing.editor", "unwritten corner photo should expose writing editor")
-        editor.tap()
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), "tapping editor on zoomed Moments photo should raise keyboard")
+        let prompt: XCUIElement = expect("writing.prompt", "unwritten corner photo should expose Write a memory… prompt")
+        prompt.tap()
+        _ = expect("writing.editor", "tapping prompt on zoomed Moments photo should open editor")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), "tapping prompt on zoomed Moments photo should raise keyboard")
         let midTop = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.30))
         let midLow = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.52))
         midTop.press(forDuration: 0.02, thenDragTo: midLow, withVelocity: .slow, thenHoldForDuration: 0)
@@ -1103,6 +1123,86 @@ final class WritingUITests: PhoneUITestCase {
             12,
             "micro-pinch below 1.05x must not darken the canvas (baseline=\(baselineLuma), after=\(lumaAfterMicroPinch))"
         )
+    }
+
+    /// Wave 1-D Part 3 verification:
+    /// 1. Opening an unwritten photo from the Moments grid lands in clean browse
+    ///    mode (Favorite visible, Write a memory… prompt visible, keyboard closed).
+    /// 2. Tapping Write a memory… enters typing mode with keyboard raised and a
+    ///    44×44pt expand button; tapping expand opens the native navigation sheet
+    ///    titled "Memory" (no ellipsis) and closes cleanly back to reading mode.
+    /// 3. Tapping Recent's "Not written yet" card (explicit write entry) opens
+    ///    directly in typing mode with the keyboard raised immediately.
+    /// 4. On a written photo, inline "Write back" keeps a 44pt touch target while
+    ///    the bottom card stays compact.
+    func testUnwrittenPhotoBrowseVsExplicitWriteEntryExpandedSheetAndCompactTargets() {
+        let suffix: String = XCUIDevice.shared.appearance == .dark ? "dark" : "light"
+
+        // 1. Explicit write entry from Recent's "Not written yet" strip -> opens typing with keyboard up.
+        launch()
+        let unwrittenCard: XCUIElement = expect("recent.unwritten.card", "Recent should show Not written yet card")
+        unwrittenCard.tap()
+        _ = expect("writing.panel.typing", "tapping Not written yet card should open directly in typing mode")
+        _ = expect("writing.editor", "typing editor should appear immediately for explicit write entry")
+        XCTAssertTrue(
+            app.keyboards.firstMatch.waitForExistence(timeout: 5),
+            "explicit write entry from Not written yet card must raise keyboard immediately"
+        )
+        _ = expect("writing.favorite", "top-right should still show Favorite")
+
+        // 2. Browse entry from Moments grid -> clean reading state, no keyboard.
+        launch()
+        XCTAssertTrue(openTab("tab.moments"), "Moments tab should open")
+        let momentsPhoto: XCUIElement = expect("moments.photo", "Moments grid should show photos")
+        settle(0.4)
+        momentsPhoto.tap()
+        _ = expect("writing.panel.reading", "opening from Moments grid should land in clean reading mode")
+        _ = expect("writing.favorite", "browse mode should show Favorite")
+        let prompt: XCUIElement = expect("writing.prompt", "unwritten grid photo should show Write a memory… prompt")
+        settle(0.6)
+        XCTAssertFalse(app.keyboards.firstMatch.exists, "opening from Moments grid must not auto-raise keyboard")
+        captureVerificationScreenshot(named: "1dp3-browse-clean-\(suffix)")
+
+        // 3. Tap Write a memory… -> typing panel + keyboard + 44pt expand button.
+        prompt.tap()
+        _ = expect("writing.panel.typing", "tapping Write a memory… should enter typing mode")
+        _ = expect("writing.editor", "typing editor should appear")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), "tapping Write a memory… should raise keyboard")
+        let expandButton: XCUIElement = expect("writing.composer.expand", "expand editor button should appear")
+        XCTAssertGreaterThanOrEqual(expandButton.frame.width, 43.5, "expand button touch width must be >= 44pt")
+        XCTAssertGreaterThanOrEqual(expandButton.frame.height, 43.5, "expand button touch height must be >= 44pt")
+        settle(0.5)
+        captureVerificationScreenshot(named: "1dp3-typing-panel-\(suffix)")
+
+        // 4. Tap expand button -> PhoneNavigationSheet titled "Memory" (no ellipsis).
+        expandButton.tap()
+        _ = expect("writing.expanded.sheet", "expanded editor sheet should appear")
+        _ = expect("writing.expanded.editor", "expanded text editor should appear")
+        let navBar: XCUIElement = app.navigationBars.firstMatch
+        XCTAssertTrue(navBar.waitForExistence(timeout: 5), "expanded sheet should use native navigation bar")
+        XCTAssertFalse(navBar.identifier.contains("…"), "expanded sheet title must not contain ellipsis")
+        let titleMatched: Bool = navBar.staticTexts["Memory"].exists
+            || navBar.staticTexts["回忆"].exists
+            || navBar.staticTexts["Erinnerung"].exists
+            || navBar.identifier == "Memory"
+            || navBar.identifier == "回忆"
+            || navBar.identifier == "Erinnerung"
+        XCTAssertTrue(titleMatched, "expanded sheet navigation bar should be titled Memory/回忆/Erinnerung, got: \(navBar.identifier)")
+        settle(0.5)
+        captureVerificationScreenshot(named: "1dp3-expanded-sheet-\(suffix)")
+
+        let closeExpanded: XCUIElement = expect("writing.expanded.close", "expanded sheet should have native close button")
+        closeExpanded.tap()
+        _ = expect("writing.panel.reading", "closing expanded sheet without edits should settle cleanly back to reading mode")
+
+        // 5. Written photo: compact bottom card with 44pt Write back hit target.
+        launch(open: "memory/demo-memory-D0029-me")
+        _ = expect("writing.panel.reading", "written photo should open in reading mode")
+        let writeBack: XCUIElement = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'comments.writeBack.'")).firstMatch
+        XCTAssertTrue(writeBack.waitForExistence(timeout: timeout), "written photo should show Write back button")
+        XCTAssertGreaterThanOrEqual(writeBack.frame.height, 43.5, "Write back touch target height must remain >= 44pt")
+        settle(0.6)
+        captureVerificationScreenshot(named: "1dp3-reading-card-\(suffix)")
     }
 
     private func parsePagerValue(_ raw: String?) -> (index: Int, total: Int, gap: Int) {

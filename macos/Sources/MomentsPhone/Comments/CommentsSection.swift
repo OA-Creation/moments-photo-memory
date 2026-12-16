@@ -20,14 +20,14 @@ enum CommentsArrivalResolver {
         case .moments: activePath = router.momentsPath
         }
         for route in activePath.reversed() {
-            if case .photo(let routePhotoID, memoryID: let routeMemoryID) = route,
+            if case .photo(let routePhotoID, memoryID: let routeMemoryID, _) = route,
                routePhotoID == photoID {
                 return routeMemoryID
             }
         }
         for path in [router.chaptersPath, router.recentPath, router.momentsPath] {
             for route in path.reversed() {
-                if case .photo(let routePhotoID, memoryID: let routeMemoryID) = route,
+                if case .photo(let routePhotoID, memoryID: let routeMemoryID, _) = route,
                    routePhotoID == photoID {
                     return routeMemoryID
                 }

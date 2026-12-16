@@ -15,6 +15,7 @@ import UIKit
 struct WritingPage: View {
     let photoID: String
     let memoryID: String?
+    let opensForWriting: Bool
     let zoomSession: PhonePhotoZoomSession?
 
     @Environment(ChapterShelf.self) private var shelf
@@ -75,6 +76,8 @@ struct WritingPage: View {
     @State private var favoritePulse = false
     @State private var fixedWindowSize: CGSize = Self.currentWindowMetrics().size
     @State private var fixedSafeTop: CGFloat = Self.currentWindowMetrics().safeTop
+    @State private var fixedSafeBottom: CGFloat = Self.currentWindowMetrics().safeBottom
+    @State private var bottomOverlayHeight: CGFloat = 0
     @State private var loadedAspectRatioByPhotoID: [String: Double] = [:]
     @State private var pendingFocusOnTypingAppear = false
 
@@ -94,9 +97,15 @@ struct WritingPage: View {
     @FocusState private var isEditorFocused: Bool
     @FocusState private var focusedCommentTarget: CommentsComposerTarget?
 
-    init(photoID: String, memoryID: String?, zoomSession: PhonePhotoZoomSession? = nil) {
+    init(
+        photoID: String,
+        memoryID: String?,
+        opensForWriting: Bool = false,
+        zoomSession: PhonePhotoZoomSession? = nil
+    ) {
         self.photoID = photoID
         self.memoryID = memoryID
+        self.opensForWriting = opensForWriting
         self.zoomSession = zoomSession
     }
 
@@ -118,6 +127,11 @@ struct WritingPage: View {
     private var activeMemoryID: String? {
         let initialCanonical = shelf.primaryPhotoID(for: photoID)
         return (activePhotoID == photoID || activePhotoID == initialCanonical) ? memoryID : nil
+    }
+
+    private var activeOpensForWriting: Bool {
+        let initialCanonical = shelf.primaryPhotoID(for: photoID)
+        return (activePhotoID == photoID || activePhotoID == initialCanonical) ? opensForWriting : false
     }
 
     private var isZoomed: Bool {
@@ -258,6 +272,20 @@ struct WritingPage: View {
             for: fullViewportSize,
             scale: displayScale
         )
+        let stageOffsetY: CGFloat = photo != nil
+            ? photoStageVerticalOffset(
+                activeID: currentID,
+                viewportSize: fullViewportSize,
+                fullscreen: fullscreen,
+                zoomChromeOpacity: zoomChromeOpacity
+            )
+            : 0
+        let topBarGlass: PhoneGlass = resolvedTopBarGlass(
+            hasPhoto: photo != nil,
+            activeID: currentID,
+            viewportSize: fullViewportSize,
+            photoOffsetY: stageOffsetY
+        )
 
         ZStack(alignment: .topLeading) {
             // Layer 0 + Layer 1: Persistent full-window backdrop & media stage
@@ -283,6 +311,7 @@ struct WritingPage: View {
                                     photoIDs: activeIDs,
                                     activeThumbnailEdition: activeThumbnailEdition,
                                     viewportSize: fullViewportSize,
+                                    stageOffsetY: stageOffsetY,
                                     dragScale: dragScale
                                 )
                             } else if !shelf.isBuilt {
@@ -311,9 +340,11 @@ struct WritingPage: View {
             // and strictly between the top bar and bottom card so leading-edge
             // back-swipes hit a view outside the horizontal `UICollectionView`
             // without ever overlapping `<` Back or bottom card controls.
-            if photo != nil, !isZoomed, !isEditorFocused, activeIDs.count > 1 {
+            if photo != nil, !isZoomed, activeIDs.count > 1 {
                 let topLaneInset: CGFloat = fixedSafeTop + PhoneMetrics.control + 20
-                let bottomLaneInset: CGFloat = min(220, fullViewportSize.height * 0.25)
+                let bottomLaneInset: CGFloat = isEditorFocused
+                    ? fullViewportSize.height * 0.50
+                    : min(220, fullViewportSize.height * 0.25)
                 let laneHeight: CGFloat = max(120, fullViewportSize.height - topLaneInset - bottomLaneInset)
                 WritingLeadingEdgePopLane()
                     .frame(width: PhoneInteractivePopPolicy.leadingEdgeBand, height: laneHeight)
@@ -343,7 +374,7 @@ struct WritingPage: View {
 
                 // Layer 4: Top floating glass bar (respects top safe area, ignores keyboard).
                 VStack {
-                    topBar(isFavorite: isFavorite, hasPhoto: photo != nil)
+                    topBar(isFavorite: isFavorite, hasPhoto: photo != nil, glass: topBarGlass)
                         .padding(.horizontal, PhoneMetrics.screenInset)
                         .padding(.top, 8)
                     Spacer(minLength: 0)
@@ -369,20 +400,22 @@ struct WritingPage: View {
 
                             Spacer(minLength: 0)
 
-                            if mode == .reading, case .playableVideo = playbackMode {
-                                videoControlsBar(dragFadeOpacity: dragFadeOpacity)
-                                    .padding(.bottom, 10)
-                                    .transition(.opacity)
-                            }
+                            VStack(spacing: 0) {
+                                if mode == .reading, case .playableVideo = playbackMode {
+                                    videoControlsBar(dragFadeOpacity: dragFadeOpacity)
+                                        .padding(.bottom, 10)
+                                        .transition(.opacity)
+                                }
 
-                            floatingBottomOverlay(
-                                photo: photo,
-                                memories: memories,
-                                screenHeight: fullViewportSize.height,
-                                availableOverlayHeight: overlayProxy.size.height
-                            )
-                            .padding(.horizontal, PhoneMetrics.screenInset)
-                            .padding(.bottom, (mode == .typing && isEditorFocused) ? 8 : 10)
+                                floatingBottomOverlay(
+                                    photo: photo,
+                                    memories: memories,
+                                    screenHeight: fullViewportSize.height,
+                                    availableOverlayHeight: overlayProxy.size.height
+                                )
+                                .padding(.horizontal, PhoneMetrics.screenInset)
+                                .padding(.bottom, (mode == .typing && isEditorFocused) ? 8 : 10)
+                            }
                             .offset(y: panelShown || reduceMotion ? 0 : 48)
                             .opacity(panelShown ? 1 : 0)
                             .opacity(dragFadeOpacity)
@@ -514,17 +547,16 @@ struct WritingPage: View {
 
     // MARK: Fixed-Viewport 120Hz Media Stage & UIKit Pager
 
-    private func fixedViewportMediaStage(
+    private func photoStageVerticalOffset(
         activeID: String,
-        photoIDs: [String],
-        activeThumbnailEdition: Int,
         viewportSize: CGSize,
-        dragScale: CGFloat
-    ) -> some View {
-        let isTypingKeyboardUp: Bool = mode == .typing && isEditorFocused
+        fullscreen: Bool,
+        zoomChromeOpacity: Double
+    ) -> CGFloat {
         let topClearance: CGFloat = fixedSafeTop + PhoneMetrics.control + 16
-        let typingPhotoOffsetY: CGFloat = isTypingKeyboardUp
-            ? CGFloat(
+        let isTypingKeyboardUp: Bool = mode == .typing && isEditorFocused
+        if isTypingKeyboardUp {
+            return CGFloat(
                 WritingComposerMetrics.typingPhotoVerticalOffset(
                     windowWidth: Double(viewportSize.width),
                     windowHeight: Double(viewportSize.height),
@@ -532,9 +564,55 @@ struct WritingPage: View {
                     topClearance: Double(topClearance)
                 )
             )
-            : 0
+        }
+        guard panelShown, !fullscreen, !isZoomed, !isDismissing, bottomOverlayHeight > 0 else {
+            return 0
+        }
+        let videoBarExtra: CGFloat
+        if mode == .reading, case .playableVideo = playbackMode {
+            videoBarExtra = PhoneMetrics.control + 10
+        } else {
+            videoBarExtra = 0
+        }
+        let occupiedBottom: Double = Double(bottomOverlayHeight + videoBarExtra + 10 + fixedSafeBottom + 12)
+        let centeredOffset: Double = WritingComposerMetrics.readingPhotoVerticalOffset(
+            windowWidth: Double(viewportSize.width),
+            windowHeight: Double(viewportSize.height),
+            imageAspectRatio: resolvedAspectRatio(for: activeID),
+            topClearance: Double(topClearance),
+            bottomOverlayHeight: occupiedBottom
+        )
+        let weight: Double = isUsingSystemZoom ? max(0, min(1, zoomChromeOpacity)) : 1.0
+        return CGFloat(centeredOffset * weight)
+    }
 
-        return ZStack {
+    private func resolvedTopBarGlass(
+        hasPhoto: Bool,
+        activeID: String,
+        viewportSize: CGSize,
+        photoOffsetY: CGFloat
+    ) -> PhoneGlass {
+        guard hasPhoto else { return .regular }
+        let topBarBottomY: Double = Double(fixedSafeTop + 8 + PhoneMetrics.control)
+        let overlapsPhoto: Bool = WritingComposerMetrics.topBarOverlapsPhoto(
+            windowWidth: Double(viewportSize.width),
+            windowHeight: Double(viewportSize.height),
+            imageAspectRatio: resolvedAspectRatio(for: activeID),
+            photoOffsetY: Double(photoOffsetY),
+            topBarBottomY: topBarBottomY
+        )
+        return overlapsPhoto ? .onPhoto : .regular
+    }
+
+    private func fixedViewportMediaStage(
+        activeID: String,
+        photoIDs: [String],
+        activeThumbnailEdition: Int,
+        viewportSize: CGSize,
+        stageOffsetY: CGFloat,
+        dragScale: CGFloat
+    ) -> some View {
+        ZStack {
             PhonePhotoPagerView(
                 photoIDs: photoIDs,
                 activePhotoID: activeID,
@@ -608,8 +686,8 @@ struct WritingPage: View {
                     zoomSession?.isZoomedProvider = provider
                 }
             )
-            .offset(y: typingPhotoOffsetY)
-            .animation(Motion.animation(Motion.move, reduceMotion: reduceMotion), value: typingPhotoOffsetY)
+            .offset(y: stageOffsetY)
+            .animation(Motion.animation(Motion.move, reduceMotion: reduceMotion), value: stageOffsetY)
             .scaleEffect(dragScale)
             .offset(y: (isUsingSystemZoom || reduceMotion) ? 0 : dragTranslationY)
             .modifier(WritingFallbackDismissGestureModifier(
@@ -743,10 +821,10 @@ struct WritingPage: View {
 
     // MARK: Top glass controls
 
-    private func topBar(isFavorite: Bool, hasPhoto: Bool) -> some View {
+    private func topBar(isFavorite: Bool, hasPhoto: Bool, glass: PhoneGlass) -> some View {
         let showBackImmediately: Bool = !hasPhoto && shelf.isBuilt
         return HStack(spacing: 12) {
-            PhoneGlassButton("Back", symbol: "chevron.backward", glass: .regular, iconOnly: true) {
+            PhoneGlassButton("Back", symbol: "chevron.backward", glass: glass, iconOnly: true) {
                 isDismissing = true
                 videoController.stop()
                 livePhotoLoader.stop()
@@ -760,14 +838,14 @@ struct WritingPage: View {
             Spacer(minLength: 0)
 
             if hasPhoto, mode == .reading {
-                mediaStatusPill
+                mediaStatusPill(glass: glass)
                     .opacity(backShown ? 1 : 0)
             }
 
             Spacer(minLength: 0)
 
             if hasPhoto {
-                trailingControl(isFavorite: isFavorite)
+                trailingControl(isFavorite: isFavorite, glass: glass)
                     .scaleEffect(trailingShown || reduceMotion ? 1 : MotionTiming.minimumEntryScale)
                     .opacity(trailingShown ? 1 : 0)
             }
@@ -775,12 +853,12 @@ struct WritingPage: View {
     }
 
     @ViewBuilder
-    private var mediaStatusPill: some View {
+    private func mediaStatusPill(glass: PhoneGlass) -> some View {
         switch playbackMode {
         case .previewOnlyVideo:
-            PhoneVideoPreviewOnlyPill()
+            PhoneVideoPreviewOnlyPill(glass: glass)
         case .playableLivePhoto:
-            PhoneLivePhotoBadgeButton(isPlaying: isLivePhotoPlaying) {
+            PhoneLivePhotoBadgeButton(isPlaying: isLivePhotoPlaying, glass: glass) {
                 livePhotoPlayTrigger += 1
             }
         case .playableVideo, .stillPhoto:
@@ -842,12 +920,12 @@ struct WritingPage: View {
     }
 
     @ViewBuilder
-    private func trailingControl(isFavorite: Bool) -> some View {
+    private func trailingControl(isFavorite: Bool, glass: PhoneGlass) -> some View {
         let favoriteKey: LocalizedStringKey = isFavorite ? "Unfavorite" : "Favorite"
         PhoneGlassButton(
             favoriteKey,
             symbol: isFavorite ? "heart.fill" : "heart",
-            glass: .regular,
+            glass: glass,
             iconOnly: true
         ) {
             toggleFavorite()
@@ -1022,19 +1100,25 @@ struct WritingPage: View {
                     )
                 }
 
-                Button {
-                    isShowingExpandedEditor = true
-                    isEditorFocused = false
-                } label: {
+                CompactInlineHitArea(visualMinHeight: 28, alignment: .center) {
                     Image(systemName: "arrow.up.left.and.arrow.down.right")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(Paper.muted)
-                        .frame(minWidth: 28, minHeight: 28)
-                        .contentShape(Circle())
+                        .frame(width: 28, height: 28)
+                } control: {
+                    Button {
+                        isShowingExpandedEditor = true
+                        isEditorFocused = false
+                    } label: {
+                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Paper.muted)
+                            .frame(minWidth: PhoneMetrics.control, minHeight: PhoneMetrics.control)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Expand editor")
+                    .accessibilityIdentifier("writing.composer.expand")
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Expand editor")
-                .accessibilityIdentifier("writing.composer.expand")
             }
 
             TextField("Write a memory…", text: draftBinding, axis: .vertical)
@@ -1089,6 +1173,13 @@ struct WritingPage: View {
             .frame(height: maxCapsuleHeight)
         }
         .glassEffect(.regular.tint(Paper.raised.opacity(tintOpacity)), in: capsuleShape)
+        .onGeometryChange(for: CGFloat.self) { (proxy: GeometryProxy) -> CGFloat in
+            proxy.size.height
+        } action: { (measuredHeight: CGFloat) in
+            if abs(measuredHeight - bottomOverlayHeight) > 0.5 {
+                bottomOverlayHeight = measuredHeight
+            }
+        }
         .overlay(
             capsuleShape.strokeBorder(
                 Paper.ink.opacity(colorScheme == .dark ? 0.10 : 0.06),
@@ -1183,6 +1274,13 @@ struct WritingPage: View {
             .scrollBounceBehavior(.basedOnSize)
         }
         .phoneGlassPanel(solid: true)
+        .onGeometryChange(for: CGFloat.self) { (proxy: GeometryProxy) -> CGFloat in
+            proxy.size.height
+        } action: { (measuredHeight: CGFloat) in
+            if abs(measuredHeight - bottomOverlayHeight) > 0.5 {
+                bottomOverlayHeight = measuredHeight
+            }
+        }
         .frame(maxHeight: maxHeight > 0 ? maxHeight : nil, alignment: .bottom)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("writing.panel.reading")
@@ -1226,10 +1324,11 @@ struct WritingPage: View {
                     Text("Write a memory…")
                         .font(PaperType.memory)
                         .foregroundStyle(Paper.muted)
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, minHeight: PhoneMetrics.control, alignment: .leading)
                         .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
+                        .padding(.vertical, 6)
                         .background(
                             Paper.well.opacity(colorScheme == .dark ? 0.55 : 0.70),
                             in: RoundedRectangle(cornerRadius: PhoneRadius.field, style: .continuous)
@@ -1383,17 +1482,24 @@ struct WritingPage: View {
         history: WritingMemoryVersionHistory?
     ) -> some View {
         if let history, history.hasEarlierVersions {
-            Button("Earlier versions") {
-                presentingVersions = history
+            CompactInlineHitArea(visualMinHeight: 24, alignment: .center) {
+                Text("Earlier versions")
+                    .font(.caption)
+                    .padding(.horizontal, 6)
+                    .fixedSize()
+            } control: {
+                Button("Earlier versions") {
+                    presentingVersions = history
+                }
+                .buttonStyle(.plain)
+                .font(.caption)
+                .foregroundStyle(Paper.muted)
+                .padding(.horizontal, 6)
+                .fixedSize()
+                .frame(minWidth: PhoneMetrics.control, minHeight: PhoneMetrics.control)
+                .contentShape(Rectangle())
+                .accessibilityIdentifier("writing.earlierVersions.\(item.isOwn ? "own" : "partner")")
             }
-            .buttonStyle(.plain)
-            .font(.caption)
-            .foregroundStyle(Paper.muted)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 8)
-            .frame(minHeight: PhoneMetrics.control)
-            .contentShape(Rectangle())
-            .accessibilityIdentifier("writing.earlierVersions.\(item.isOwn ? "own" : "partner")")
         }
     }
 
@@ -1459,22 +1565,33 @@ struct WritingPage: View {
             || photo.memories.contains { (snippet: TimelineMemorySnippet) in
                 snippet.isOwn && !snippet.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             }
+        let explicitWriteEntry: Bool = activeOpensForWriting
         let initial: WritingPageMode = WritingPageLayout.initialMode(
             openedMemoryID: activeMemoryID,
             hasActiveDraft: hasActiveDraft,
-            hasOwnMemory: hasOwnMemory
+            hasOwnMemory: hasOwnMemory,
+            opensForWriting: explicitWriteEntry
         )
         mode = initial
         if initial == .typing {
             actions.beginWriting(for: writingTargetID)
             hasSavedDraftInSitting = hasActiveDraft && (actions.draftSavedCount[writingTargetID] ?? 0) > 0
             draftHasUnsavedEdits = false
-            // Never slam the keyboard up mid-push: keep the 1-line capsule resting
-            // cleanly over the unshrunk photo until the user taps `writing.editor`,
-            // and preserve immersive fullscreen when paging across unwritten photos.
-            isEditorFocused = WritingComposerMetrics.autoFocusOnInitialOpen
-            if isEditorFocused {
+            let shouldAutoFocus: Bool = WritingPageLayout.shouldAutoFocusOnOpen(
+                initialMode: initial,
+                opensForWriting: explicitWriteEntry
+            )
+            pendingFocusOnTypingAppear = shouldAutoFocus
+            isEditorFocused = shouldAutoFocus
+            if shouldAutoFocus {
                 isChromeHidden = false
+                Task { @MainActor in
+                    await Task.yield()
+                    if mode == .typing, pendingFocusOnTypingAppear {
+                        pendingFocusOnTypingAppear = false
+                        isEditorFocused = true
+                    }
+                }
             }
         }
     }
@@ -1612,24 +1729,18 @@ struct WritingPage: View {
         }
 
         guard settleToReading else { return }
-        let currentPhoto: TimelineItemSnapshot? = shelf.photo(id: currentID)
-        let hasPartnerNow: Bool = currentPhoto?.memories.contains {
-            !$0.isOwn && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        } ?? false
-        if hasOwnNow || hasPartnerNow || (mode == .typing && didCommitChangedText && !hasOwnNow) {
-            if mode != .reading {
-                if didCommitChangedText {
-                    withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) {
-                        mode = .reading
-                    }
-                } else {
-                    // Quiet close: no bounce animation when text did not change.
+        if mode != .reading {
+            if didCommitChangedText {
+                withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) {
                     mode = .reading
                 }
+            } else {
+                // Quiet close: no bounce animation when text did not change.
+                mode = .reading
             }
-            if feedback.shouldPlayPaperPlaneAndHaptic {
-                sentPlaneTrigger += 1
-            }
+        }
+        if feedback.shouldPlayPaperPlaneAndHaptic {
+            sentPlaneTrigger += 1
         }
     }
 
@@ -1844,10 +1955,13 @@ struct WritingPage: View {
         if abs(metrics.safeTop - fixedSafeTop) > 0.5 {
             fixedSafeTop = metrics.safeTop
         }
+        if abs(metrics.safeBottom - fixedSafeBottom) > 0.5 {
+            fixedSafeBottom = metrics.safeBottom
+        }
     }
 
     @MainActor
-    private static func currentWindowMetrics() -> (size: CGSize, safeTop: CGFloat) {
+    private static func currentWindowMetrics() -> (size: CGSize, safeTop: CGFloat, safeBottom: CGFloat) {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         let activeScene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
         let keyWindow: UIWindow? = activeScene?.keyWindow ?? activeScene?.windows.first
@@ -1860,7 +1974,8 @@ struct WritingPage: View {
             size = CGSize(width: 393, height: 852)
         }
         let safeTop: CGFloat = keyWindow?.safeAreaInsets.top ?? 59
-        return (size: size, safeTop: safeTop)
+        let safeBottom: CGFloat = keyWindow?.safeAreaInsets.bottom ?? 34
+        return (size: size, safeTop: safeTop, safeBottom: safeBottom)
     }
 }
 
@@ -1910,37 +2025,45 @@ private struct WritingExpandedComposerSheet: View {
     @Binding var text: String
 
     @Environment(\.dismiss) private var dismiss
+    @State private var path: [Int] = []
     @FocusState private var isFocused: Bool
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: PhoneRadius.field, style: .continuous)
-        PhoneSheet("Write a memory…") {
-            ZStack(alignment: .topLeading) {
-                TextEditor(text: $text)
-                    .font(PaperType.memory)
-                    .foregroundStyle(Paper.ink)
-                    .scrollContentBackground(.hidden)
-                    .focused($isFocused)
-                    .frame(minHeight: 280)
-                    .accessibilityIdentifier("writing.expanded.editor")
-
-                if text.isEmpty {
-                    Text("Write a memory…")
+        PhoneNavigationSheet(path: $path) {
+            PhoneSheetPage {
+                ZStack(alignment: .topLeading) {
+                    TextEditor(text: $text)
                         .font(PaperType.memory)
-                        .foregroundStyle(Paper.muted)
-                        .padding(.top, 8)
-                        .padding(.leading, 5)
-                        .allowsHitTesting(false)
+                        .foregroundStyle(Paper.ink)
+                        .scrollContentBackground(.hidden)
+                        .focused($isFocused)
+                        .frame(minHeight: 280)
+                        .accessibilityIdentifier("writing.expanded.editor")
+
+                    if text.isEmpty {
+                        Text("Write a memory…")
+                            .font(PaperType.memory)
+                            .foregroundStyle(Paper.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.top, 8)
+                            .padding(.leading, 5)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .padding(12)
+                .background(Paper.well, in: shape)
+            }
+            .navigationTitle("Memory")
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(role: .close) {
+                        dismiss()
+                    }
+                    .accessibilityIdentifier("writing.expanded.close")
                 }
             }
-            .padding(12)
-            .background(Paper.well, in: shape)
-        } leading: {
-            PhoneGlassButton("Close", symbol: "xmark", iconOnly: true) {
-                dismiss()
-            }
-            .accessibilityIdentifier("writing.expanded.close")
-        } trailing: {
+        } destination: { _ in
             EmptyView()
         }
         .accessibilityElement(children: .contain)

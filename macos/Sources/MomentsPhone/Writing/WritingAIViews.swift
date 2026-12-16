@@ -115,17 +115,23 @@ struct WritingPlaceMetadataRow: View {
     }
 
     private var aboutToggleButton: some View {
-        Button(action: onToggleDescription) {
+        CompactInlineHitArea(visualMinHeight: 24, alignment: .center) {
             Image(systemName: "text.quote")
                 .font(.footnote.weight(.semibold))
-                .foregroundStyle(isShowingDescription ? Paper.ink : Paper.accent)
-                .frame(minWidth: PhoneMetrics.control, minHeight: PhoneMetrics.control)
-                .contentShape(Rectangle())
+                .frame(width: 24, height: 24)
+        } control: {
+            Button(action: onToggleDescription) {
+                Image(systemName: "text.quote")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(isShowingDescription ? Paper.ink : Paper.accent)
+                    .frame(minWidth: PhoneMetrics.control, minHeight: PhoneMetrics.control)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("About this place")
+            .accessibilityAddTraits(isShowingDescription ? .isSelected : [])
+            .accessibilityIdentifier("writing.place.aboutToggle")
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("About this place")
-        .accessibilityAddTraits(isShowingDescription ? .isSelected : [])
-        .accessibilityIdentifier("writing.place.aboutToggle")
     }
 }
 
@@ -231,7 +237,7 @@ struct WritingAIPlaceFixBadge: View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             Image(systemName: "sparkles")
                 .foregroundStyle(Paper.accent)
-                .accessibilityLabel(Text(verbatim: "AI"))
+                .accessibilityHidden(true)
 
             if let correctedFrom, !correctedFrom.isEmpty {
                 Text("AI · was \(correctedFrom)")
@@ -246,16 +252,21 @@ struct WritingAIPlaceFixBadge: View {
     }
 
     private var undoButton: some View {
-        Button("Undo", action: onUndo)
-            .buttonStyle(.plain)
-            .underline()
-            .foregroundStyle(Paper.accent)
-            .fixedSize()
-            .padding(.vertical, 8)
-            .frame(minHeight: PhoneMetrics.control)
-            .contentShape(Rectangle())
-            .accessibilityHint("Take back what AI added from this memory")
-            .accessibilityIdentifier("writing.ai.placeFix.undo")
+        CompactInlineHitArea(visualMinHeight: PhoneMetrics.smallChip, alignment: .center) {
+            Text("Undo")
+                .underline()
+                .fixedSize()
+        } control: {
+            Button("Undo", action: onUndo)
+                .buttonStyle(.plain)
+                .underline()
+                .foregroundStyle(Paper.accent)
+                .fixedSize()
+                .frame(minWidth: PhoneMetrics.control, minHeight: PhoneMetrics.control)
+                .contentShape(Rectangle())
+                .accessibilityHint("Take back what AI added from this memory")
+                .accessibilityIdentifier("writing.ai.placeFix.undo")
+        }
     }
 }
 
@@ -314,19 +325,25 @@ struct WritingPlaceDescriptionCard: View {
     @ViewBuilder
     private var aboutUndoButton: some View {
         if let noteID = description.undoNoteID {
-            Button("Undo") {
-                onUndo(noteID)
+            CompactInlineHitArea(visualMinHeight: 24, alignment: .trailing) {
+                Text("Undo")
+                    .underline()
+                    .font(.caption.weight(.medium))
+                    .fixedSize()
+            } control: {
+                Button("Undo") {
+                    onUndo(noteID)
+                }
+                .buttonStyle(.plain)
+                .underline()
+                .font(.caption.weight(.medium))
+                .foregroundStyle(Paper.accent)
+                .fixedSize()
+                .frame(minWidth: PhoneMetrics.control, minHeight: PhoneMetrics.control, alignment: .trailing)
+                .contentShape(Rectangle())
+                .accessibilityHint("Take back what AI added from this memory")
+                .accessibilityIdentifier("writing.place.aboutUndo")
             }
-            .buttonStyle(.plain)
-            .underline()
-            .font(.caption.weight(.medium))
-            .foregroundStyle(Paper.accent)
-            .fixedSize()
-            .padding(.vertical, 8)
-            .frame(minHeight: PhoneMetrics.control)
-            .contentShape(Rectangle())
-            .accessibilityHint("Take back what AI added from this memory")
-            .accessibilityIdentifier("writing.place.aboutUndo")
         }
     }
 }
@@ -367,13 +384,22 @@ struct WritingAIReminderLine: View {
     }
 
     private var settingsButton: some View {
-        Button("Go to Settings", action: onOpenSettings)
-            .buttonStyle(.plain)
-            .underline()
-            .foregroundStyle(Paper.accent)
-            .lineLimit(1)
-            .fixedSize()
-            .accessibilityIdentifier("writing.ai.reminder.settings")
+        CompactInlineHitArea(visualMinHeight: 24, alignment: .leading) {
+            Text("Go to Settings")
+                .underline()
+                .lineLimit(1)
+                .fixedSize()
+        } control: {
+            Button("Go to Settings", action: onOpenSettings)
+                .buttonStyle(.plain)
+                .underline()
+                .foregroundStyle(Paper.accent)
+                .lineLimit(1)
+                .fixedSize()
+                .frame(minWidth: PhoneMetrics.control, minHeight: PhoneMetrics.control, alignment: .leading)
+                .contentShape(Rectangle())
+                .accessibilityIdentifier("writing.ai.reminder.settings")
+        }
     }
 
     /// Mirrors `AIFailure.shortReason` on the Mac using existing String Catalog
@@ -538,27 +564,42 @@ struct WritingAIFailureRow: View {
 
     private var actionButtons: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Button("Retry", action: onRetry)
-                .buttonStyle(.plain)
-                .underline()
-                .font(.caption.weight(.medium))
-                .foregroundStyle(Paper.accent)
-                .lineLimit(1)
-                .fixedSize()
-                .frame(minHeight: PhoneMetrics.control)
-                .contentShape(Rectangle())
-                .accessibilityIdentifier("writing.ai.retry")
-
-            if !reason.fixesItself {
-                Button("Go to Settings", action: onOpenSettings)
-                    .buttonStyle(.plain)
+            CompactInlineHitArea(visualMinHeight: 24, alignment: .leading) {
+                Text("Retry")
                     .underline()
-                    .foregroundStyle(Paper.muted)
+                    .font(.caption.weight(.medium))
                     .lineLimit(1)
                     .fixedSize()
-                    .frame(minHeight: PhoneMetrics.control)
+            } control: {
+                Button("Retry", action: onRetry)
+                    .buttonStyle(.plain)
+                    .underline()
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Paper.accent)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .frame(minWidth: PhoneMetrics.control, minHeight: PhoneMetrics.control, alignment: .leading)
                     .contentShape(Rectangle())
-                    .accessibilityIdentifier("writing.ai.reminder.settings")
+                    .accessibilityIdentifier("writing.ai.retry")
+            }
+
+            if !reason.fixesItself {
+                CompactInlineHitArea(visualMinHeight: 24, alignment: .leading) {
+                    Text("Go to Settings")
+                        .underline()
+                        .lineLimit(1)
+                        .fixedSize()
+                } control: {
+                    Button("Go to Settings", action: onOpenSettings)
+                        .buttonStyle(.plain)
+                        .underline()
+                        .foregroundStyle(Paper.muted)
+                        .lineLimit(1)
+                        .fixedSize()
+                        .frame(minWidth: PhoneMetrics.control, minHeight: PhoneMetrics.control, alignment: .leading)
+                        .contentShape(Rectangle())
+                        .accessibilityIdentifier("writing.ai.reminder.settings")
+                }
             }
         }
     }
