@@ -56,7 +56,12 @@ struct PhoneRootView: View {
                 .environment(\.writingSupplementary) { (photoID: String) in
                     session.actions.writingSupplementary(for: photoID)
                 }
+                .environment(\.translationCoordinator, session.translationCoordinator)
+                .environment(\.openTranslationAISettings) {
+                    app.router.showSettings()
+                }
                 .environment(app.router)
+                .translationSessionHost(session.translationSessionHost)
                 .foregroundStyle(Paper.ink)
                 .tint(Paper.accent)
         }
@@ -384,6 +389,10 @@ private struct PhoneSessionView: View {
                         .environment(\.recentPeople, session.people.recentPeople)
                         .environment(\.writingSupplementary) { (photoID: String) in
                             session.actions.writingSupplementary(for: photoID)
+                        }
+                        .environment(\.translationCoordinator, session.translationCoordinator)
+                        .environment(\.openTranslationAISettings) {
+                            router.showSettings()
                         }
                         .environment(router)
                         .foregroundStyle(Paper.ink)
