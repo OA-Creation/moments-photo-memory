@@ -1191,12 +1191,18 @@ final class SyncScaleStep1Tests: XCTestCase {
 
         // 1) evictCleanShards() invoked mid-migration inside beforeWriteMigratedNameShard keeps dirty shards pinned.
         let store = try SyncStateStore(folder: folder, scaleEnabled: true, maxResidentShards: 4)
+        var evictHookCalls = 0
+        store.beforeWriteMigratedNameShard = { [weak store] _ in
+            evictHookCalls += 1
+            store?.evictCleanShards()
+        }
         let dirtyBase = SyncFixtures.trip("evict-dirty-base")
         let dirtyName = makeKeyedName(.trip, dirtyBase.id)
         store.setBase(dirtyBase, recordName: dirtyName, systemFields: Data("sf".utf8), recordChangeTag: "etag-d")
-        store.beforeWriteMigratedNameShard = { [weak store] _ in
-            store?.evictCleanShards()
-        }
+        // Also verify mid-migration eviction while BOTH dirty base and dirty name shards are unflushed.
+        try store.migrateLegacyNamesIfNeeded()
+        XCTAssertGreaterThan(evictHookCalls, 0, "beforeWriteMigratedNameShard must actually fire")
+        XCTAssertGreaterThanOrEqual(store.residentBaseShardCount, 1, "dirty base shard must stay pinned during mid-migration evict")
         try store.flushBases()
         let check1 = try SyncStateStore(folder: folder, scaleEnabled: true)
         XCTAssertEqual(check1.baseChangeTag(for: dirtyBase.key), "etag-d")
@@ -1223,6 +1229,316 @@ final class SyncScaleStep1Tests: XCTestCase {
         let check2 = try SyncStateStore(folder: folder, scaleEnabled: true)
         XCTAssertEqual(check2.baseChangeTag(for: r2.key), "etag-r2")
         XCTAssertEqual(check2.key(type: .trip, hashedRecordName: n2), r2.key)
+    }
+
+    // MARK: 10. Round-2 fixes: corrupt names recovery, flushBases ordering, L829 nameLRU guard, comparableDigest & partner scope
+
+    func testCorruptNamesJsonAndCorruptNameShardsRebuildFromBasesWithoutBricking() throws {
+        // (1) Corrupt names.json on ON upgrade rebuilds all live mappings from bases/, emits privacy-safe DiagnosticEvent, removes corrupt names.json.
+        let folder1 = makeFolder()
+        let off1 = try SyncStateStore(folder: folder1, scaleEnabled: false)
+        let r1 = SyncFixtures.trip("corrupt-1")
+        let r2 = SyncFixtures.trip("corrupt-2")
+        let plain = SyncFixtures.trip("plain-3")
+        let n1 = makeKeyedName(.trip, r1.id)
+        let n2 = makeKeyedName(.trip, r2.id)
+        off1.setBase(r1, recordName: n1, systemFields: nil)
+        off1.setBase(r2, recordName: n2, systemFields: nil)
+        off1.setBase(plain, recordName: "Trip-plain-3", systemFields: nil)
+        try off1.flushBases()
+        try Data("{corrupt".utf8).write(to: folder1.appendingPathComponent("names.json"), options: .atomic)
+
+        let on1 = try SyncStateStore(folder: folder1, scaleEnabled: true)
+        var events1: [DiagnosticEvent] = []
+        on1.onDiagnosticEvent = { events1.append($0) }
+        try on1.flushBases()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder1.appendingPathComponent("names.json").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder1.appendingPathComponent("names").path))
+        XCTAssertEqual(on1.key(type: .trip, hashedRecordName: n1), r1.key)
+        XCTAssertEqual(on1.key(type: .trip, hashedRecordName: n2), r2.key)
+        XCTAssertEqual(events1.map(\.name), ["sync-names-corrupt-rebuilt"])
+        XCTAssertEqual(events1.first?.count, 2)
+        // Verify log line carries no record IDs or record names.
+        let line1 = try XCTUnwrap(events1.first?.line)
+        XCTAssertFalse(line1.contains(r1.id))
+        XCTAssertFalse(line1.contains(n1))
+
+        // (2) Corrupt names/<xx>.json shard on ON rollback to OFF (-MomentsSyncScale NO) rebuilds and succeeds.
+        let n1Idx = Int(SyncDigest.value("Trip/" + n1) % UInt64(SyncStateStore.shardCount))
+        let n1File = (n1Idx < 16 ? "0" : "") + String(n1Idx, radix: 16) + ".json"
+        let n1ShardURL = folder1.appendingPathComponent("names", isDirectory: true).appendingPathComponent(n1File)
+        try Data("not-valid-json".utf8).write(to: n1ShardURL, options: .atomic)
+
+        let offRollback = try SyncStateStore(folder: folder1, scaleEnabled: false)
+        var events2: [DiagnosticEvent] = []
+        offRollback.onDiagnosticEvent = { events2.append($0) }
+        try offRollback.flushBases()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder1.appendingPathComponent("names.json").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder1.appendingPathComponent("names").path))
+        XCTAssertEqual(offRollback.key(type: .trip, hashedRecordName: n1), r1.key)
+        XCTAssertEqual(offRollback.key(type: .trip, hashedRecordName: n2), r2.key)
+        XCTAssertEqual(events2.first?.name, "sync-names-corrupt-rebuilt")
+        XCTAssertEqual(events2.first?.count, 2)
+
+        // (3) Corrupt names/<xx>.json alongside legacy names.json (new -> old -> new) AND already-migrated corrupt shard on ON key().
+        let on3 = try SyncStateStore(folder: folder1, scaleEnabled: true)
+        try on3.flushBases()
+        // Corrupt shard + recreate legacy names.json with r2 only (and corrupt an empty shard too).
+        let emptyIdx = (n1Idx + 1) % SyncStateStore.shardCount
+        let emptyFile = (emptyIdx < 16 ? "0" : "") + String(emptyIdx, radix: 16) + ".json"
+        let emptyShardURL = folder1.appendingPathComponent("names", isDirectory: true).appendingPathComponent(emptyFile)
+        try Data("{broken".utf8).write(to: n1ShardURL, options: .atomic)
+        try Data("{broken-empty".utf8).write(to: emptyShardURL, options: .atomic)
+        let enc = JSONEncoder()
+        try enc.encode(["Trip/" + n2: r2.key]).write(to: folder1.appendingPathComponent("names.json"), options: .atomic)
+
+        let on3Recover = try SyncStateStore(folder: folder1, scaleEnabled: true)
+        var events3: [DiagnosticEvent] = []
+        on3Recover.onDiagnosticEvent = { events3.append($0) }
+        try on3Recover.flushBases()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder1.appendingPathComponent("names.json").path))
+        XCTAssertEqual(on3Recover.key(type: .trip, hashedRecordName: n1), r1.key)
+        XCTAssertEqual(on3Recover.key(type: .trip, hashedRecordName: n2), r2.key)
+        // Even the corrupt empty shard was overwritten with valid JSON.
+        let repairedEmpty = try JSONDecoder().decode([String: SyncRecordKey].self, from: Data(contentsOf: emptyShardURL))
+        XCTAssertEqual(repairedEmpty, [:])
+        XCTAssertEqual(events3.first?.name, "sync-names-corrupt-rebuilt")
+
+        // (4) Already-migrated ON store (no names.json): corrupt shard self-heals on key() + flushBases().
+        try Data("{truncated".utf8).write(to: n1ShardURL, options: .atomic)
+        let on4 = try SyncStateStore(folder: folder1, scaleEnabled: true)
+        var events4: [DiagnosticEvent] = []
+        on4.onDiagnosticEvent = { events4.append($0) }
+        XCTAssertEqual(on4.key(type: .trip, hashedRecordName: n1), r1.key)
+        try on4.flushBases()
+        let repairedN1 = try JSONDecoder().decode([String: SyncRecordKey].self, from: Data(contentsOf: n1ShardURL))
+        XCTAssertEqual(repairedN1["Trip/" + n1], r1.key)
+        XCTAssertEqual(events4.first?.name, "sync-names-corrupt-rebuilt")
+    }
+
+    func testFlushBasesWritesBasesBeforeNameMigrationAndSyncsStaleNameLRU() throws {
+        enum IOError: Error { case diskFull, transientRead }
+
+        // (1) Bases write failure after removeBase while names.json exists MUST preserve names.json so restart replays fetchedDeletion.
+        let folder1 = makeFolder()
+        let off1 = try SyncStateStore(folder: folder1, scaleEnabled: false)
+        let r1 = SyncFixtures.trip("ord-r1")
+        let n1 = makeKeyedName(.trip, r1.id)
+        off1.setBase(r1, recordName: n1, systemFields: nil)
+        try off1.flushBases()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder1.appendingPathComponent("names.json").path))
+
+        let on1 = try SyncStateStore(folder: folder1, scaleEnabled: true)
+        on1.removeBase(r1.key)
+        on1.beforeWriteFile = { url in
+            if url.deletingLastPathComponent().lastPathComponent == "bases" {
+                throw IOError.diskFull
+            }
+        }
+        XCTAssertThrowsError(try on1.flushBases())
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder1.appendingPathComponent("names.json").path), "names.json must stay on disk when bases/ write fails")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder1.appendingPathComponent("names").path))
+
+        // Restart: r1 is still in bases/ on disk and fetchedDeletion(n1) resolves & deletes it cleanly!
+        let local1 = InMemorySyncLocalStore([r1])
+        let restarted = try SyncStateStore(folder: folder1, scaleEnabled: true)
+        let coord1 = SyncCoordinator(accounts: accounts, state: restarted, database: .privateDatabase, local: local1, scaleEnabled: true)
+        XCTAssertEqual(restarted.key(type: .trip, hashedRecordName: n1), r1.key)
+        coord1.fetchedDeletion(type: .trip, recordName: n1)
+        try coord1.flush()
+        XCTAssertNil(local1.record(for: r1.key))
+        XCTAssertFalse(restarted.hasBase(for: r1.key))
+
+        // (2) L829 guard: stale nameLRU entry in dirtyNameShards whose disk shard already equals merged must NOT overwrite disk.
+        let folder2 = makeFolder()
+        let on2Seed = try SyncStateStore(folder: folder2, scaleEnabled: true)
+        let kept = SyncFixtures.trip("l829-kept")
+        let keptName = makeKeyedName(.trip, kept.id)
+        let targetNameShard = Int(SyncDigest.value("Trip/" + keptName) % UInt64(SyncStateStore.shardCount))
+        on2Seed.setBase(kept, recordName: keptName, systemFields: nil)
+        try on2Seed.flushBases()
+
+        // Find a second key that hashes to the exact same name shard.
+        var tempRec: SyncRecord?
+        var tempName: String?
+        for i in 0..<10_000 {
+            let candidate = SyncFixtures.trip("l829-tmp-\(i)")
+            let cName = makeKeyedName(.trip, candidate.id)
+            if Int(SyncDigest.value("Trip/" + cName) % UInt64(SyncStateStore.shardCount)) == targetNameShard {
+                tempRec = candidate
+                tempName = cName
+                break
+            }
+        }
+        let tmp = try XCTUnwrap(tempRec)
+        let tmpName = try XCTUnwrap(tempName)
+        // Put a legacy names.json beside names/ (simulating new -> old -> new) containing kept.
+        try JSONEncoder().encode(["Trip/" + keptName: kept.key]).write(to: folder2.appendingPathComponent("names.json"), options: .atomic)
+
+        let on2 = try SyncStateStore(folder: folder2, scaleEnabled: true)
+        // Inject transient read error on names/<target>.json during setBase(tmp) + removeBase(tmp), leaving nameLRU[target] = [:] & dirty!
+        on2.beforeReadFile = { url in
+            if url.deletingLastPathComponent().lastPathComponent == "names" { throw IOError.transientRead }
+        }
+        on2.setBase(tmp, recordName: tmpName, systemFields: nil)
+        on2.removeBase(tmp.key)
+        // Disk recovers -> flushBases() runs migration (merged == existing on disk), must sync nameLRU & clear dirtyNameShards!
+        on2.beforeReadFile = nil
+        try on2.flushBases()
+
+        let verify2 = try SyncStateStore(folder: folder2, scaleEnabled: true)
+        XCTAssertEqual(verify2.key(type: .trip, hashedRecordName: keptName), kept.key, "live key must not be wiped by stale nameLRU")
+        XCTAssertNil(verify2.key(type: .trip, hashedRecordName: tmpName))
+    }
+
+    func testComparableDigestMatchesComparableAndHandlesOldBaseFilesAndInvalidation() throws {
+        // Verify comparableDigest hex matches comparable(record).digest across sub-ms dates & omitted ownerAccountID.
+        var m1 = SyncFixtures.media("cd-m1", trip: "cd-t1")
+        m1["updatedAt"] = .date(Date(timeIntervalSince1970: 1_700_000_000.1234))
+        var m1NoOwner = m1
+        m1NoOwner["ownerAccountID"] = nil
+        var m1LocalAlias = m1
+        m1LocalAlias["ownerAccountID"] = .string(SyncAccountMap.localAlias)
+        m1LocalAlias["updatedAt"] = .date(Date(timeIntervalSince1970: 1_700_000_000.1231))
+
+        func hex64(_ v: UInt64) -> String {
+            let raw = String(v, radix: 16)
+            return String(repeating: "0", count: max(0, 16 - raw.count)) + raw
+        }
+        XCTAssertEqual(hex64(SyncCoordinator.comparableDigest(m1NoOwner)), SyncCoordinator.comparable(m1NoOwner).digest)
+        XCTAssertEqual(hex64(SyncCoordinator.comparableDigest(m1LocalAlias)), SyncCoordinator.comparable(m1LocalAlias).digest)
+        XCTAssertEqual(SyncCoordinator.comparableDigest(m1NoOwner), SyncCoordinator.comparableDigest(m1LocalAlias))
+
+        // Write old-format base JSON (no recordChangeTag key) via flag OFF, reopen ON, warm reconcile = 0 disk loads.
+        let folder = makeFolder()
+        let off = try SyncStateStore(folder: folder, scaleEnabled: false)
+        off.setBase(m1NoOwner, recordName: "MediaItem-cd-m1", systemFields: Data("sf".utf8))
+        try off.flushBases()
+        // Confirm baseIndex also stays updated on setBase even if store.scaleEnabled == false after baseIndex is built.
+        XCTAssertEqual(off.baseComparableDigest(for: m1NoOwner.key), SyncCoordinator.comparableDigest(m1NoOwner))
+        var m1Updated = m1NoOwner
+        m1Updated["localDayKey"] = .string("2026-01-01")
+        off.setBase(m1Updated, recordName: "MediaItem-cd-m1", systemFields: Data("sf2".utf8))
+        XCTAssertEqual(off.baseComparableDigest(for: m1NoOwner.key), SyncCoordinator.comparableDigest(m1Updated))
+
+        // Reopen ON from original disk state (before off.flushBases, so disk still has m1NoOwner without recordChangeTag).
+        let on = try SyncStateStore(folder: folder, scaleEnabled: true)
+        let local = InMemorySyncLocalStore([m1LocalAlias])
+        let coord = SyncCoordinator(accounts: accounts, state: on, database: .privateDatabase, local: local, scaleEnabled: true)
+        _ = on.allBaseKeys() // prime baseIndex from old-format base file
+        let loadsBefore = on.baseShardDiskLoads
+        coord.reconcile(localRecords: [m1LocalAlias])
+        XCTAssertEqual(on.baseShardDiskLoads - loadsBefore, 0, "old-format base with sub-ms noise & nil owner matches with 0 loads")
+        XCTAssertTrue(coord.pending.isEmpty)
+
+        // Verify didSave / fetched / removeBase / reset keep baseComparableDigest in sync.
+        var edited = m1LocalAlias
+        edited["localDayKey"] = .string("2026-02-02")
+        edited["updatedAt"] = .date(SyncFixtures.at(200))
+        local.write(edited)
+        coord.localRecordChanged(edited.key)
+        let out = try XCTUnwrap(coord.outgoingBatch(limit: 10).first)
+        if case .save(let wire, let name, _, let change) = out {
+            coord.didSave(change, serverRecord: wire, recordName: name, systemFields: Data("sf3".utf8), recordChangeTag: "etag-3")
+        }
+        XCTAssertEqual(on.baseComparableDigest(for: edited.key), SyncCoordinator.comparableDigest(edited))
+
+        var serverEdited = edited
+        serverEdited["localDayKey"] = .string("2026-03-03")
+        serverEdited["updatedAt"] = .date(SyncFixtures.at(300))
+        coord.fetched(accounts.toWire(serverEdited), recordName: "MediaItem-cd-m1", systemFields: Data("sf4".utf8), recordChangeTag: "etag-4")
+        XCTAssertEqual(on.baseComparableDigest(for: edited.key), SyncCoordinator.comparableDigest(serverEdited))
+
+        on.removeBase(edited.key)
+        XCTAssertNil(on.baseComparableDigest(for: edited.key))
+        on.setBase(edited, recordName: "MediaItem-cd-m1", systemFields: nil)
+        XCTAssertNotNil(on.baseComparableDigest(for: edited.key))
+        try on.reset()
+        XCTAssertNil(on.baseComparableDigest(for: edited.key))
+    }
+
+    func testPartnerUpdateSharedKeysNonLocalMediaCountAndUnaliasedOwnerWithScaleOn() throws {
+        // Verify updateSharedKeys stillUsed & outsideCandidates match OFF when partner photos + child Memory/Place/Tag exist.
+        func runPartnerScopeScenario(scaleEnabled: Bool) throws -> (pendingDeletes: Set<SyncRecordKey>, localKeysAfterUnshare: Set<SyncRecordKey>) {
+            let folder = makeFolder()
+            let state = try SyncStateStore(folder: folder, scaleEnabled: scaleEnabled, maxResidentShards: 8)
+            let trip1 = SyncFixtures.trip("pt-t1")
+            let trip2 = SyncFixtures.trip("pt-t2")
+            let place = SyncFixtures.place("pt-pl1", name: "Partner Spot")
+            let tag = SyncFixtures.tag("pt-tg1", name: "Partner Tag")
+            var partnerPhoto = SyncFixtures.media("pt-m-partner", trip: trip1.id, place: place.id)
+            partnerPhoto["ownerAccountID"] = .string(SyncFixtures.partnerAccount)
+            let partnerTag = SyncFixtures.mediaTag(media: partnerPhoto.id, tag: tag.id)
+            let partnerMem = SyncFixtures.memory("pt-mem-partner", media: partnerPhoto.id, text: "her words", author: SyncFixtures.partnerAccount)
+            var ownPhoto = SyncFixtures.media("pt-m-own", trip: trip2.id, place: place.id)
+            ownPhoto["ownerAccountID"] = .string(SyncFixtures.ownerAccount) // un-aliased currentAccountID
+
+            let allRecords = [trip1, trip2, place, tag, partnerPhoto, partnerTag, partnerMem, ownPhoto]
+            for rec in allRecords {
+                state.setBase(rec, recordName: SyncRecordName.make(type: rec.type, id: rec.id), systemFields: nil)
+            }
+            try state.flushBases()
+
+            let reopened = try SyncStateStore(folder: folder, scaleEnabled: scaleEnabled, maxResidentShards: 8)
+            let local = InMemorySyncLocalStore(allRecords)
+            let coord = SyncCoordinator(accounts: accounts, state: reopened, database: .privateDatabase, local: local, scaleEnabled: scaleEnabled)
+            let initialKeys = SharingScopeResolver.includedKeys(scope: .selectedTrips([trip1.id, trip2.id]), records: allRecords)
+            coord.updateSharedKeys(initialKeys)
+
+            // Unshare trip2 (ownPhoto leaves), while trip1 (partnerPhoto using place & tag) stays shared:
+            // stillUsed MUST keep `place` in zone even though ownPhoto left!
+            let keepTrip1Only = SharingScopeResolver.includedKeys(scope: .selectedTrips([trip1.id]), records: allRecords)
+            coord.updateSharedKeys(keepTrip1Only)
+            XCTAssertNil(coord.pending.pending(place.key), "stillUsed must keep partner photo's place in zone")
+            XCTAssertEqual(coord.pending.pending(ownPhoto.key)?.operation, .delete)
+
+            // Now unshare trip1 too: outsideCandidates must set aside partnerPhoto + partnerMem + partnerTag!
+            coord.updateSharedKeys([])
+            return (Set(coord.pending.keys(for: .delete)), Set(local.records.keys))
+        }
+
+        let offResult = try runPartnerScopeScenario(scaleEnabled: false)
+        let onResult = try runPartnerScopeScenario(scaleEnabled: true)
+        XCTAssertEqual(onResult.pendingDeletes, offResult.pendingDeletes)
+        XCTAssertEqual(onResult.localKeysAfterUnshare, offResult.localKeysAfterUnshare)
+
+        // Verify nonLocalMediaCount transitions cleanly across setBase owner flip, un-aliased currentAccountID vs nil, and removeBase.
+        let folder = makeFolder()
+        let state = try SyncStateStore(folder: folder, scaleEnabled: true)
+        _ = state.allBaseKeys() // ensure baseIndex is active
+        XCTAssertFalse(state.hasNonLocalMedia)
+
+        // nil owner -> local (.me), hasNonLocalMedia stays false.
+        var nilOwnerPhoto = SyncFixtures.media("own-nil", trip: "t1")
+        nilOwnerPhoto["ownerAccountID"] = nil
+        state.setBase(nilOwnerPhoto, recordName: "MediaItem-own-nil", systemFields: nil)
+        XCTAssertFalse(state.hasNonLocalMedia)
+        XCTAssertFalse(state.isNonLocalMedia(for: nilOwnerPhoto.key))
+
+        // Un-aliased currentAccountID -> conservatively marked non-local in index, then filtered to .me by accounts.role(of:).
+        var unaliasedOwn = SyncFixtures.media("own-unaliased", trip: "t1")
+        unaliasedOwn["ownerAccountID"] = .string(SyncFixtures.ownerAccount)
+        state.setBase(unaliasedOwn, recordName: "MediaItem-own-unaliased", systemFields: nil)
+        XCTAssertTrue(state.hasNonLocalMedia)
+        let local = InMemorySyncLocalStore([unaliasedOwn])
+        let coord = SyncCoordinator(accounts: accounts, state: state, database: .privateDatabase, local: local, scaleEnabled: true)
+        var movedOwn = unaliasedOwn
+        movedOwn["tripID"] = .reference("t2")
+        XCTAssertFalse(coord.putBackMoves(in: [movedOwn]), "owner's own photo with un-aliased currentAccountID must never be reverted by putBackMoves")
+
+        // Flipping owner back to localAlias decrements nonLocalMediaCount back to 0.
+        var aliasedOwn = unaliasedOwn
+        aliasedOwn["ownerAccountID"] = .string(SyncAccountMap.localAlias)
+        state.setBase(aliasedOwn, recordName: "MediaItem-own-unaliased", systemFields: nil)
+        XCTAssertFalse(state.hasNonLocalMedia)
+
+        // Adding partner photo increments count, removeBase decrements back to 0.
+        var pPhoto = SyncFixtures.media("partner-count", trip: "t1")
+        pPhoto["ownerAccountID"] = .string(SyncFixtures.partnerAccount)
+        state.setBase(pPhoto, recordName: "MediaItem-partner-count", systemFields: nil)
+        XCTAssertTrue(state.hasNonLocalMedia)
+        state.removeBase(pPhoto.key)
+        XCTAssertFalse(state.hasNonLocalMedia)
     }
 }
 
