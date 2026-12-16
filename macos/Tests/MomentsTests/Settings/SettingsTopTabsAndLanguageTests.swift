@@ -158,6 +158,89 @@ final class SettingsTopTabsAndLanguageTests: XCTestCase {
         }
     }
 
+    func testSettingsLayoutAdaptsHeightPerTabAndStoreAvailability() {
+        let generalWithStore = SettingsLayout.defaultHeight(for: .general, hasStore: true)
+        let sharingWithStore = SettingsLayout.defaultHeight(for: .sharing, hasStore: true)
+        let aiWithStore = SettingsLayout.defaultHeight(for: .aiFilms, hasStore: true)
+        let backupWithStore = SettingsLayout.defaultHeight(for: .backupAbout, hasStore: true)
+
+        XCTAssertLessThan(backupWithStore, aiWithStore, "Backup & About should be shorter than AI & Films")
+        XCTAssertGreaterThanOrEqual(backupWithStore, SettingsLayout.minHeight)
+        XCTAssertLessThanOrEqual(aiWithStore, SettingsLayout.maxHeight)
+        XCTAssertNotEqual(generalWithStore, backupWithStore)
+        XCTAssertNotEqual(sharingWithStore, backupWithStore)
+
+        // Without a store, General and Sharing omit store-backed sections and stay shorter.
+        XCTAssertLessThan(SettingsLayout.defaultHeight(for: .general, hasStore: false), generalWithStore)
+        XCTAssertLessThan(SettingsLayout.defaultHeight(for: .sharing, hasStore: false), sharingWithStore)
+
+        // Clamping obeys [minHeight, maxHeight] and screen visible height cap.
+        XCTAssertEqual(SettingsLayout.clampedHeight(100), SettingsLayout.minHeight)
+        XCTAssertEqual(SettingsLayout.clampedHeight(999), SettingsLayout.maxHeight)
+        XCTAssertEqual(SettingsLayout.clampedHeight(650, screenVisibleHeight: 620), 480)
+        XCTAssertEqual(SettingsLayout.clampedHeight(.nan), SettingsLayout.height)
+        XCTAssertEqual(SettingsLayout.clampedHeight(0), SettingsLayout.height)
+
+        // Resolved height uses valid measured content height and falls back safely.
+        XCTAssertEqual(
+            SettingsLayout.resolvedHeight(for: .backupAbout, hasStore: true, measuredContentHeight: 432.2),
+            433
+        )
+        XCTAssertEqual(
+            SettingsLayout.resolvedHeight(for: .backupAbout, hasStore: true, measuredContentHeight: nil),
+            backupWithStore
+        )
+        XCTAssertEqual(
+            SettingsLayout.resolvedHeight(for: .aiFilms, hasStore: true, measuredContentHeight: 920),
+            SettingsLayout.maxHeight
+        )
+    }
+
+    func testSettingsTableContainsCopiedAndNoMatchingCitiesTranslations() throws {
+        let bundle = Bundle(for: MediaItem.self)
+        let zhBundle = try XCTUnwrap(bundle.path(forResource: "zh-Hans", ofType: "lproj").flatMap(Bundle.init(path:)))
+        let deBundle = try XCTUnwrap(bundle.path(forResource: "de", ofType: "lproj").flatMap(Bundle.init(path:)))
+
+        let expected: [(key: String, zhHans: String, de: String)] = [
+            ("Copied", "已复制", "Kopiert"),
+            ("No matching cities", "没有匹配的城市", "Keine passenden Städte"),
+        ]
+        for entry in expected {
+            XCTAssertEqual(
+                zhBundle.localizedString(forKey: entry.key, value: nil, table: L10nTable.settings.rawValue),
+                entry.zhHans,
+                "Unexpected zh-Hans Settings translation for \(entry.key)"
+            )
+            XCTAssertEqual(
+                deBundle.localizedString(forKey: entry.key, value: nil, table: L10nTable.settings.rawValue),
+                entry.de,
+                "Unexpected de Settings translation for \(entry.key)"
+            )
+        }
+    }
+
+    func testTransientCheckmarkUsesSagePositiveColorAndPostsVoiceOverAnnouncement() {
+        var light = EnvironmentValues()
+        light.colorScheme = .light
+        let checkmarkColor = TransientCheckmark.color.resolve(in: light)
+        let positiveColor = Paper.positive.resolve(in: light)
+        XCTAssertEqual(checkmarkColor.red, positiveColor.red, accuracy: 0.001)
+        XCTAssertEqual(checkmarkColor.green, positiveColor.green, accuracy: 0.001)
+        XCTAssertEqual(checkmarkColor.blue, positiveColor.blue, accuracy: 0.001)
+
+        XCTAssertEqual(TransientCheckmark.announcementText(for: "Copied"), "Copied")
+        XCTAssertFalse(TransientCheckmark.announcementText(for: nil).isEmpty)
+
+        var posted: [String] = []
+        PaperAnnouncement.sink = { posted.append($0) }
+        defer { PaperAnnouncement.sink = nil }
+
+        PaperAnnouncement.post("   ")
+        XCTAssertTrue(posted.isEmpty, "Blank messages should not be announced")
+        PaperAnnouncement.post("Copied")
+        XCTAssertEqual(posted, ["Copied"])
+    }
+
     // MARK: - Offscreen NSHostingView Bitmap Snapshot Verification (Zero Window / Zero Focus)
 
     func testOffscreenSnapshotsRenderAllFourTabsAndPendingRelaunchCleanly() throws {
