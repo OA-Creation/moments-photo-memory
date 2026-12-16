@@ -133,12 +133,12 @@ iPhone 上是系统文字档的衬线版，跟着系统的字号设置走；页�
 | 成组的行 | `paperWell()` | 比四周深一点的凹槽 |
 | 小标签 | `paperChip()` | 胶囊形，well 底；选中时淡强调色 |
 | 地图上的浮动面板 | `paperFloatingPanel()` | 不透明，阴影深一点 |
-| 页面顶上的提示条 | `PaperBanner` | 强调色图标、一句话和说明、回答按钮、可选的关闭（`.closable`） |
+| 页面顶上的提示条 | `PaperBanner` | 强调色图标、一句话和说明、回答按钮、可选的关闭（`.closable`，24×24 点命中热区带悬停圆底） |
 | 空页面 | `PaperEmptyState` | 淡棕图标、衬线标题、一句说明、需要时带按钮。不用系统的 `ContentUnavailableView` |
 | 等待 | `WaitingIndicator` | 0.4 秒内不显示，之后是居中的小圆底转圈，2 秒后说明在等什么（动效规范）。带进度的用进度条 `ProgressView(value:)` |
 | 一行字里的等待 | `WaitingLine`（在 `Design/WaitingLine.swift`） | 设置行、状态行这种一行高的地方：0.4 秒内不显示，之后是小转圈加一句淡棕色的话。浮在页面上的等待仍用 `WaitingIndicator` |
 | 出错、成功、说明的一行 | `PaperStatus(.problem, …)` / `PaperStatus(.done, …)` / `PaperStatus(.waiting, …)` / `PaperStatus(.info, …)` | 见第 3 节：要你动手是三角，会自己再试是钟，只是说明是 ⓘ |
-| 一闪而过的确认 | `TransientCheckmark` | 小勾轻弹一下，2.5 秒后自己消失 |
+| 一闪而过的确认 | `TransientCheckmark` | 鼠尾草绿（`Paper.positive`）小勾轻弹一下并播报旁白，2.5 秒后自己消失 |
 | AI 写出来的字 | `InkRevealText` | 墨水落纸，只播一次 |
 | 人脸头像 | `FaceCropView`（在 `People/PeopleScanning.swift`） | 同一个人在所有地方用同一张脸 |
 | 行内小图标 | `.inlineIcon()` | 居中对齐的一行里，图标和字对齐 |
