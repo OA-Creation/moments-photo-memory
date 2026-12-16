@@ -25,7 +25,7 @@ extension EnvironmentValues {
         set { self[TranslationCoordinatorKey.self] = newValue }
     }
 
-    /// Optional action invoked when the user taps "Open Settings › AI & Animation"
+    /// Optional action invoked when the user taps "Open Settings › AI & Films"
     /// from the inline notice after choosing "Refine with my AI" before
     /// configuring a cloud model.
     var openTranslationAISettings: (@MainActor () -> Void)? {
@@ -337,7 +337,7 @@ struct TranslatedTextBlock: View {
     /// Optional custom handler for explicit language-pack download tap. When
     /// `nil`, delegates to `coordinator.requestLanguagePackDownload(from:to:retryItems:)`.
     let onDownloadLanguagePack: (@MainActor (TranslationLanguage, TranslationLanguage) async throws -> Void)?
-    /// Optional callback when the user taps "Open Settings › AI & Animation"
+    /// Optional callback when the user taps "Open Settings › AI & Films"
     /// from the unconfigured-AI inline notice.
     let onOpenAISettings: (@MainActor () -> Void)?
     /// Optional accessibility identifier prefix (`<prefix>.text`, `.footnote`,
@@ -691,8 +691,9 @@ struct TranslatedTextBlock: View {
                 localized: "Set up a cloud model in Settings to refine translations with AI.",
                 table: "Translation"
             )
+            let aiTabTitle = String(localized: "AI & Films")
             let actionTitle = aiNotConfiguredActionTitle ?? String(
-                localized: "Open Settings › AI & Animation",
+                localized: "Open Settings › \(aiTabTitle)",
                 table: "Translation"
             )
             VStack(alignment: .leading, spacing: 4) {

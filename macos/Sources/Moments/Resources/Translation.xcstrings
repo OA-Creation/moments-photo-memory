@@ -243,24 +243,24 @@
         }
       }
     },
-    "Open Settings › AI & Animation" : {
+    "Open Settings › %@" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Einstellungen › KI & Animation öffnen"
+            "value" : "Einstellungen › %@ öffnen"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Open Settings › AI & Animation"
+            "value" : "Open Settings › %@"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "前往设置 › AI 与动画"
+            "value" : "前往设置 › %@"
           }
         }
       }
@@ -331,24 +331,24 @@
         }
       }
     },
-    "Set up a cloud model in AI settings to use My AI." : {
+    "Set up a cloud model in %@ to use My AI." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Richte in den KI-Einstellungen ein Cloud-Modell ein, um „Meine KI“ zu nutzen."
+            "value" : "Richte in „%@“ ein Cloud-Modell ein, um „Meine KI“ zu nutzen."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Set up a cloud model in AI settings to use My AI."
+            "value" : "Set up a cloud model in %@ to use My AI."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "请先在 AI 设置里配置云端模型，即可选用「我的 AI」。"
+            "value" : "请先在「%@」里配置云端模型，即可选用「我的 AI」。"
           }
         }
       }

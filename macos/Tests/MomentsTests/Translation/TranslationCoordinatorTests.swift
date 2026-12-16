@@ -130,6 +130,19 @@ private final class StubTranslationEngine: TranslationEngine, @unchecked Sendabl
     }
 }
 
+private struct UnavailableCloudStubEngine: TranslationEngine {
+    let engineTier: TranslationEngineTier = .cloudAI(modelID: "")
+    let providerDisplayName: String = "Cloud AI (test)"
+
+    func availability(from source: TranslationLanguage, to target: TranslationLanguage) async -> TranslationAvailability {
+        .unsupported
+    }
+
+    func translate(_ request: TranslationRequest) async throws -> TranslationResult {
+        throw AIFailure(.notSetUp, detail: "unit test stub")
+    }
+}
+
 @MainActor
 final class TranslationCoordinatorTests: XCTestCase {
     private var tempRoot: URL!
@@ -162,6 +175,7 @@ final class TranslationCoordinatorTests: XCTestCase {
             cache: cache,
             settingsDefaults: defaults,
             targetLanguageProvider: { .chineseSimplified },
+            cloudEngineProvider: { UnavailableCloudStubEngine() },
             transitionGate: nil
         )
 
@@ -211,6 +225,7 @@ final class TranslationCoordinatorTests: XCTestCase {
             cache: cache,
             settingsDefaults: defaults,
             targetLanguageProvider: { .chineseSimplified },
+            cloudEngineProvider: { UnavailableCloudStubEngine() },
             transitionGate: gate
         )
 
@@ -265,6 +280,7 @@ final class TranslationCoordinatorTests: XCTestCase {
             cache: cache,
             settingsDefaults: defaults,
             targetLanguageProvider: { .chineseSimplified },
+            cloudEngineProvider: { UnavailableCloudStubEngine() },
             transitionGate: nil
         )
 
@@ -317,6 +333,7 @@ final class TranslationCoordinatorTests: XCTestCase {
             cache: cache,
             settingsDefaults: defaults,
             targetLanguageProvider: { .chineseSimplified },
+            cloudEngineProvider: { UnavailableCloudStubEngine() },
             transitionGate: nil
         )
 
@@ -381,6 +398,7 @@ final class TranslationCoordinatorTests: XCTestCase {
             cache: cache,
             settingsDefaults: defaults,
             targetLanguageProvider: { .chineseSimplified },
+            cloudEngineProvider: { UnavailableCloudStubEngine() },
             transitionGate: nil
         )
 
@@ -459,6 +477,7 @@ final class TranslationCoordinatorTests: XCTestCase {
             cache: cache,
             settingsDefaults: defaults,
             targetLanguageProvider: { .chineseSimplified },
+            cloudEngineProvider: { UnavailableCloudStubEngine() },
             transitionGate: nil
         )
         let item = TranslationItemInput(id: "m-cancel", text: "Wir bleiben noch zwei Tage in den Bergen.", author: .partner)
@@ -487,6 +506,7 @@ final class TranslationCoordinatorTests: XCTestCase {
             cache: cache,
             settingsDefaults: defaults,
             targetLanguageProvider: { .chineseSimplified },
+            cloudEngineProvider: { UnavailableCloudStubEngine() },
             transitionGate: nil
         )
 
@@ -529,6 +549,7 @@ final class TranslationCoordinatorTests: XCTestCase {
                 }
                 engine.setAvailability(.installed, from: source, to: target)
             },
+            cloudEngineProvider: { UnavailableCloudStubEngine() },
             transitionGate: nil
         )
 
@@ -590,6 +611,7 @@ final class TranslationCoordinatorTests: XCTestCase {
             languagePackPreparer: { source, target in
                 engine.setAvailability(.installed, from: source, to: target)
             },
+            cloudEngineProvider: { UnavailableCloudStubEngine() },
             transitionGate: nil
         )
         XCTAssertTrue(coordinator.isAutoTranslateEnabled)
@@ -639,6 +661,7 @@ final class TranslationCoordinatorTests: XCTestCase {
             cache: cache,
             settingsDefaults: defaults,
             targetLanguageProvider: { .chineseSimplified },
+            cloudEngineProvider: { UnavailableCloudStubEngine() },
             transitionGate: nil
         )
         let item = TranslationItemInput(id: "m1", text: "Wir treffen uns um acht Uhr am Bahnhof.", author: .partner)
@@ -655,6 +678,7 @@ final class TranslationCoordinatorTests: XCTestCase {
             cache: cache,
             settingsDefaults: defaults,
             targetLanguageProvider: { .chineseSimplified },
+            cloudEngineProvider: { UnavailableCloudStubEngine() },
             transitionGate: nil
         )
         let failedState = await failingCoord.translate(item)
@@ -668,6 +692,7 @@ final class TranslationCoordinatorTests: XCTestCase {
             cache: cache,
             settingsDefaults: defaults,
             targetLanguageProvider: { .chineseSimplified },
+            cloudEngineProvider: { UnavailableCloudStubEngine() },
             transitionGate: nil
         )
         let partialSingle = await partialCoord.translate(item)
@@ -687,6 +712,7 @@ final class TranslationCoordinatorTests: XCTestCase {
             cache: cache,
             settingsDefaults: defaults,
             targetLanguageProvider: { .chineseSimplified },
+            cloudEngineProvider: { UnavailableCloudStubEngine() },
             transitionGate: nil
         )
 

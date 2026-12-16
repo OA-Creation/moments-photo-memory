@@ -37,6 +37,19 @@ private final class PhoneStubTranslationEngine: TranslationEngine, @unchecked Se
     }
 }
 
+private struct PhoneUnavailableCloudEngine: TranslationEngine {
+    let engineTier: TranslationEngineTier = .cloudAI(modelID: "")
+    let providerDisplayName: String = "Cloud AI (test)"
+
+    func availability(from source: TranslationLanguage, to target: TranslationLanguage) async -> TranslationAvailability {
+        .unsupported
+    }
+
+    func translate(_ request: TranslationRequest) async throws -> TranslationResult {
+        throw AIFailure(.notSetUp, detail: "unit test stub")
+    }
+}
+
 @MainActor
 final class TranslationEnginePhoneTests: XCTestCase {
     private var tempRoot: URL!
@@ -73,6 +86,7 @@ final class TranslationEnginePhoneTests: XCTestCase {
             cache: cache,
             settingsDefaults: defaults,
             targetLanguageProvider: { .chineseSimplified },
+            cloudEngineProvider: { PhoneUnavailableCloudEngine() },
             transitionGate: nil
         )
 
@@ -145,6 +159,7 @@ final class TranslationEnginePhoneTests: XCTestCase {
             settingsDefaults: defaults,
             targetLanguageProvider: { .chineseSimplified },
             languagePackPreparer: { _, _ in prepareCalls += 1 },
+            cloudEngineProvider: { PhoneUnavailableCloudEngine() },
             transitionGate: nil
         )
 

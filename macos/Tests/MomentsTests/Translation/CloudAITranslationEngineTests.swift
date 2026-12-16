@@ -294,6 +294,7 @@ final class CloudAITranslationEngineTests: XCTestCase {
             detector: NaturalLanguageDetector(),
             settingsDefaults: defaults,
             targetLanguageProvider: { .chineseSimplified },
+            cloudEngineProvider: { StubUnavailableCloudEngine() },
             transitionGate: nil
         )
 
@@ -356,6 +357,7 @@ final class CloudAITranslationEngineTests: XCTestCase {
             detector: NaturalLanguageDetector(),
             settingsDefaults: defaults,
             targetLanguageProvider: { .chineseSimplified },
+            cloudEngineProvider: { StubUnavailableCloudEngine() },
             transitionGate: nil
         )
 
@@ -466,6 +468,7 @@ final class CloudAITranslationEngineTests: XCTestCase {
             detector: NaturalLanguageDetector(),
             settingsDefaults: defaults,
             targetLanguageProvider: { .chineseSimplified },
+            cloudEngineProvider: { StubUnavailableCloudEngine() },
             transitionGate: nil
         )
         let input = TranslationItemInput(id: "q1", text: "Der Kaffee war sehr lecker.", author: .partner)
@@ -603,6 +606,7 @@ final class CloudAITranslationEngineTests: XCTestCase {
             detector: lowConfidenceJaDetector,
             settingsDefaults: defaults,
             targetLanguageProvider: { .chineseSimplified },
+            cloudEngineProvider: { StubUnavailableCloudEngine() },
             transitionGate: nil
         )
 
@@ -795,6 +799,19 @@ private final class CallCounter: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return count
+    }
+}
+
+private struct StubUnavailableCloudEngine: TranslationEngine {
+    let engineTier: TranslationEngineTier = .cloudAI(modelID: "")
+    let providerDisplayName: String = "Cloud AI (test)"
+
+    func availability(from source: TranslationLanguage, to target: TranslationLanguage) async -> TranslationAvailability {
+        .unsupported
+    }
+
+    func translate(_ request: TranslationRequest) async throws -> TranslationResult {
+        throw AIFailure(.notSetUp, detail: "unit test stub")
     }
 }
 

@@ -47,6 +47,19 @@ private final class BlockStubEngine: TranslationEngine, @unchecked Sendable {
     }
 }
 
+private struct BlockUnavailableCloudEngine: TranslationEngine {
+    let engineTier: TranslationEngineTier = .cloudAI(modelID: "")
+    let providerDisplayName: String = "Cloud AI (test)"
+
+    func availability(from source: TranslationLanguage, to target: TranslationLanguage) async -> TranslationAvailability {
+        .unsupported
+    }
+
+    func translate(_ request: TranslationRequest) async throws -> TranslationResult {
+        throw AIFailure(.notSetUp, detail: "unit test stub")
+    }
+}
+
 @MainActor
 final class TranslatedTextBlockTests: XCTestCase {
     private var tempRoot: URL!
@@ -428,6 +441,7 @@ final class TranslatedTextBlockTests: XCTestCase {
             cache: cache,
             settingsDefaults: defaults,
             targetLanguageProvider: { .chineseSimplified },
+            cloudEngineProvider: { BlockUnavailableCloudEngine() },
             transitionGate: nil
         )
 
@@ -575,7 +589,10 @@ final class TranslatedTextBlockTests: XCTestCase {
     }
 
     func testLanguageSettingsSectionModelDefaultsOnAndStaysDecoupledFromAI() {
-        let model = TranslationSettingsModel(defaults: defaults)
+        let model = TranslationSettingsModel(
+            defaults: defaults,
+            cloudAIConfiguredProvider: { false }
+        )
         XCTAssertTrue(model.isAutoTranslateEnabled)
 
         // Turning off automatic translation persists cleanly and does not touch AISettings.
@@ -691,12 +708,54 @@ final class TranslatedTextBlockTests: XCTestCase {
         XCTAssertEqual(TranslationSettings.effectiveDefaultEngine(in: defaults, isCloudAIConfigured: false), .apple)
         XCTAssertEqual(TranslationSettings.effectiveDefaultEngine(in: defaults, isCloudAIConfigured: true), .cloudAI)
 
-        // TranslationSettingsModel prevents selecting .cloudAI when unconfigured.
+        // TranslationSettingsModel prevents selecting .cloudAI when unconfigured
+        // without overwriting the persisted "cloudAI" preference.
         let unconfiguredModel = TranslationSettingsModel(defaults: defaults, cloudAIConfiguredProvider: { false })
         XCTAssertEqual(unconfiguredModel.defaultEngine, .apple)
         XCTAssertEqual(unconfiguredModel.effectiveDefaultEngine, .apple)
         unconfiguredModel.defaultEngine = .cloudAI
         XCTAssertEqual(unconfiguredModel.defaultEngine, .apple)
+        XCTAssertEqual(TranslationSettings.defaultEngine(in: defaults), .cloudAI)
+    }
+
+    func testReloadPreservesStoredCloudAIWhileUnconfiguredAndRestoresWhenReconfigured() {
+        TranslationSettings.setDefaultEngine(.cloudAI, in: defaults)
+        var aiConfigured = false
+        let model = TranslationSettingsModel(
+            defaults: defaults,
+            cloudAIConfiguredProvider: { aiConfigured }
+        )
+
+        // Initially unconfigured: display falls back to Apple, storage stays "cloudAI".
+        XCTAssertFalse(model.isCloudAIConfigured)
+        XCTAssertEqual(model.effectiveDefaultEngine, .apple)
+        XCTAssertEqual(model.defaultEngine, .apple)
+        XCTAssertEqual(defaults.string(forKey: TranslationSettings.defaultEngineKey), "cloudAI")
+        XCTAssertEqual(TranslationSettings.defaultEngine(in: defaults), .cloudAI)
+
+        // Calling reload() while AI is unconfigured must NOT overwrite stored "cloudAI".
+        model.reload()
+        XCTAssertEqual(model.effectiveDefaultEngine, .apple)
+        XCTAssertEqual(defaults.string(forKey: TranslationSettings.defaultEngineKey), "cloudAI")
+        XCTAssertEqual(TranslationSettings.defaultEngine(in: defaults), .cloudAI)
+
+        // Once AI is configured again, reload() restores display to My AI (.cloudAI).
+        aiConfigured = true
+        model.reload()
+        XCTAssertTrue(model.isCloudAIConfigured)
+        XCTAssertEqual(model.effectiveDefaultEngine, .cloudAI)
+        XCTAssertEqual(model.defaultEngine, .cloudAI)
+        XCTAssertEqual(TranslationSettings.defaultEngine(in: defaults), .cloudAI)
+
+        // Temporarily losing AI again still leaves storage intact until the user explicitly picks Apple.
+        aiConfigured = false
+        model.reload()
+        XCTAssertEqual(model.effectiveDefaultEngine, .apple)
+        XCTAssertEqual(TranslationSettings.defaultEngine(in: defaults), .cloudAI)
+
+        model.defaultEngine = .apple
+        XCTAssertEqual(TranslationSettings.defaultEngine(in: defaults), .apple)
+        XCTAssertEqual(defaults.string(forKey: TranslationSettings.defaultEngineKey), "apple")
     }
 
     func testCoordinatorRoutesToCloudAIWhenSelectedAndFallsBackToAppleWhenUnconfigured() async {

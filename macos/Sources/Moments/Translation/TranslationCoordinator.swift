@@ -982,12 +982,11 @@ final class TranslationCoordinator {
                 } catch is CancellationError {
                     return .idle
                 } catch let failure as AIFailure where failure.kind == .notSetUp {
-                    // Cloud AI became unconfigured: fall back to Apple offline below.
-                    breakFallbackToApple()
+                    // Cloud AI became unconfigured: fall through to Apple offline below.
+                    MomentsLog.notice(.app, "translation-default-cloud-ai-unconfigured-fallback")
                 } catch {
-                    MomentsLog.error(.app, "translation-default-cloud-ai-failed", error: error)
-                    // Fall back quietly to Apple offline engine rather than failing blank.
-                    breakFallbackToApple()
+                    // Log event name only (never source/translated text) and fall through to Apple offline.
+                    MomentsLog.notice(.app, "translation-default-cloud-ai-fallback")
                 }
             }
         }
@@ -1072,8 +1071,6 @@ final class TranslationCoordinator {
         }
         return .translated(finalResult)
     }
-
-    private func breakFallbackToApple() {}
 
     private static func orderedSourceLanguages(in plan: TranslationPlan) -> [TranslationLanguage] {
         var ordered: [TranslationLanguage] = []

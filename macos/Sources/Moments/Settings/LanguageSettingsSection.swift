@@ -142,8 +142,14 @@ struct LanguageSettingsSection: View {
                         )
 
                         if !translationSettings.isCloudAIConfigured {
+                            let aiTabTitle = SettingsTab.aiFilms.title
                             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                                Text("Set up a cloud model in AI settings to use My AI.", tableName: "Translation")
+                                Text(
+                                    String(
+                                        localized: "Set up a cloud model in \(aiTabTitle) to use My AI.",
+                                        table: "Translation"
+                                    )
+                                )
                                     .font(.caption)
                                     .foregroundStyle(Paper.muted)
                                     .fixedSize(horizontal: false, vertical: true)
