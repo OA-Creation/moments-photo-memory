@@ -56,11 +56,84 @@ final class PhoneSettingsLanguageP12aTests: XCTestCase {
         XCTAssertNotNil(SettingsPage.appSettingsURL)
 
         var openedSettings = false
-        let page = SettingsPage(onOpenAppSettings: {
-            openedSettings = true
-        })
+        var openedAISettings = false
+        let suiteName = "com.moments.phone.tests.settings-page.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let page = SettingsPage(
+            onOpenAppSettings: {
+                openedSettings = true
+            },
+            onOpenAISettings: {
+                openedAISettings = true
+            },
+            translationDefaults: defaults,
+            cloudAIConfiguredProvider: { false }
+        )
         page.openAppLanguageSettings()
         XCTAssertTrue(openedSettings)
+        page.openAISettings()
+        XCTAssertTrue(openedAISettings)
+    }
+
+    func testLanguageDefaultEngineDisablesMyAIWhenCloudAIUnconfiguredAndEnablesWhenConfigured() {
+        let suiteName = "com.moments.phone.tests.language-engine.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        var cloudAIConfigured = false
+        let model = TranslationSettingsModel(
+            defaults: defaults,
+            cloudAIConfiguredProvider: { cloudAIConfigured }
+        )
+
+        // Default state: auto-translate is on, Apple offline is selected, and
+        // My AI is disabled with an inline AI setup hint when AI is unconfigured.
+        let unconfiguredState = PhoneLanguageTranslationPresentation.state(for: model)
+        XCTAssertTrue(unconfiguredState.isAutoTranslateEnabled)
+        XCTAssertTrue(unconfiguredState.showsDefaultEnginePicker)
+        XCTAssertEqual(unconfiguredState.selectedEngine, .apple)
+        XCTAssertTrue(unconfiguredState.isAppleSelectable)
+        XCTAssertFalse(unconfiguredState.isCloudAISelectable)
+        XCTAssertTrue(unconfiguredState.showsAIConfigurationHint)
+
+        // Attempting to pick My AI while AI is unconfigured is rejected and
+        // leaves the stored and effective default engine on Apple offline.
+        XCTAssertFalse(PhoneLanguageTranslationPresentation.selectEngine(.cloudAI, in: model))
+        XCTAssertEqual(model.defaultEngine, .apple)
+        XCTAssertEqual(model.effectiveDefaultEngine, .apple)
+        XCTAssertEqual(TranslationSettings.defaultEngine(in: defaults), .apple)
+
+        // Once cloud AI is configured and reloaded, My AI becomes selectable
+        // and hides the unconfigured guidance row.
+        cloudAIConfigured = true
+        model.reload()
+        let configuredState = PhoneLanguageTranslationPresentation.state(for: model)
+        XCTAssertTrue(configuredState.isCloudAISelectable)
+        XCTAssertFalse(configuredState.showsAIConfigurationHint)
+        XCTAssertEqual(configuredState.selectedEngine, .apple)
+
+        XCTAssertTrue(PhoneLanguageTranslationPresentation.selectEngine(.cloudAI, in: model))
+        XCTAssertEqual(model.defaultEngine, .cloudAI)
+        XCTAssertEqual(model.effectiveDefaultEngine, .cloudAI)
+        XCTAssertEqual(TranslationSettings.defaultEngine(in: defaults), .cloudAI)
+
+        // Turning automatic translation off collapses the engine picker and hint.
+        model.isAutoTranslateEnabled = false
+        let disabledState = PhoneLanguageTranslationPresentation.state(for: model)
+        XCTAssertFalse(disabledState.isAutoTranslateEnabled)
+        XCTAssertFalse(disabledState.showsDefaultEnginePicker)
+        XCTAssertFalse(disabledState.showsAIConfigurationHint)
+
+        XCTAssertEqual(SettingsPage.autoTranslateAccessibilityIdentifier, "settings.language.autoTranslate")
+        XCTAssertEqual(SettingsPage.defaultEngineAppleAccessibilityIdentifier, "settings.language.engine.apple")
+        XCTAssertEqual(SettingsPage.defaultEngineCloudAIAccessibilityIdentifier, "settings.language.engine.cloudAI")
+        XCTAssertEqual(SettingsPage.defaultEngineAIHintAccessibilityIdentifier, "settings.language.engine.aiHint")
+        XCTAssertEqual(SettingsPage.defaultEngineSetupAIAccessibilityIdentifier, "settings.language.engine.setupAI")
+        XCTAssertEqual(SettingsPage.autoTranslateStatusAccessibilityIdentifier, "settings.language.autoTranslateStatus")
     }
 
     func testPhoneCloudFootprintMeasurementAndCaption() async throws {
