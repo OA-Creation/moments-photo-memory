@@ -388,18 +388,40 @@ public enum PhotoZoomDismissPolicy {
         return false
     }
 
+    /// Whether `PhotoDismissPanGesture` should block or cancel an in-flight
+    /// pull-down (multi-touch, zoomed, pinching, modal sheet, or—on the
+    /// Moments modal route where `blocksWhenEditorFocused` is `true`—focused
+    /// keyboard). `NavigationStack` routes pass `blocksWhenEditorFocused: false`
+    /// so pulling down while typing still auto-saves and dismisses.
+    public static func shouldBlockFallbackPan(
+        hasMultipleTouches: Bool,
+        isZoomed: Bool,
+        isPinching: Bool,
+        isEditorFocused: Bool,
+        blocksWhenEditorFocused: Bool = true,
+        hasPresentedSheet: Bool
+    ) -> Bool {
+        hasMultipleTouches
+            || isZoomed
+            || isPinching
+            || (blocksWhenEditorFocused && isEditorFocused)
+            || hasPresentedSheet
+    }
+
     /// Pure gesture gating rule for `PhotoDismissPanGesture` (used under Reduce
     /// Motion from Moments and on `NavigationStack` routes): shares the exact
-    /// single-finger, non-pinching, non-zoomed, non-typing, non-sheet guards of
-    /// `shouldBegin(...)`, while allowing only downward (including diagonal
-    /// downward) drags so leading-edge back swipes and horizontal paging stay
-    /// untouched.
+    /// single-finger, non-pinching, non-zoomed, non-sheet guards of
+    /// `shouldBegin(...)` (plus the focused-keyboard guard when
+    /// `blocksWhenEditorFocused` is `true`, i.e. the Moments modal route),
+    /// while allowing only downward (including diagonal downward) drags so
+    /// leading-edge back swipes and horizontal paging stay untouched.
     public static func shouldBeginFallbackPan(
         touchCount: Int,
         hasMultipleTouches: Bool,
         isZoomed: Bool,
         isPinching: Bool,
         isEditorFocused: Bool,
+        blocksWhenEditorFocused: Bool = true,
         hasPresentedSheet: Bool,
         startX: Double,
         viewportWidth: Double,
@@ -426,7 +448,7 @@ public enum PhotoZoomDismissPolicy {
             willBegin: true,
             isZoomed: isZoomed,
             isPinching: isPinching,
-            isEditorFocused: isEditorFocused,
+            isEditorFocused: blocksWhenEditorFocused && isEditorFocused,
             hasPresentedSheet: hasPresentedSheet,
             locationX: startX,
             viewportWidth: viewportWidth,

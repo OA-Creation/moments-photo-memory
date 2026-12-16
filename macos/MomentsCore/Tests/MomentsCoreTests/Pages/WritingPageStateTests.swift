@@ -531,4 +531,48 @@ final class WritingPageStateTests: XCTestCase {
             translationX: 16, translationY: 20, isRightToLeft: false
         ))
     }
+
+    func testFallbackPanPolicyBlocksKeyboardOnlyWhenRouteRequiresIt() {
+        // Moments modal route (`blocksWhenEditorFocused == true`): keyboard focus blocks
+        // both starting and continuing a fallback pull-down dismiss.
+        XCTAssertFalse(PhotoZoomDismissPolicy.shouldBeginFallbackPan(
+            touchCount: 1, hasMultipleTouches: false, isZoomed: false, isPinching: false,
+            isEditorFocused: true, blocksWhenEditorFocused: true, hasPresentedSheet: false,
+            startX: 200, viewportWidth: 402, translationX: 0, translationY: 32, isRightToLeft: false
+        ))
+        XCTAssertTrue(PhotoZoomDismissPolicy.shouldBlockFallbackPan(
+            hasMultipleTouches: false, isZoomed: false, isPinching: false,
+            isEditorFocused: true, blocksWhenEditorFocused: true, hasPresentedSheet: false
+        ))
+
+        // NavigationStack route (`blocksWhenEditorFocused == false`): pulling down while
+        // typing stays allowed so WritingPage auto-saves and dismisses, while pinch,
+        // multi-touch, zoom, and modal sheets remain blocked.
+        XCTAssertTrue(PhotoZoomDismissPolicy.shouldBeginFallbackPan(
+            touchCount: 1, hasMultipleTouches: false, isZoomed: false, isPinching: false,
+            isEditorFocused: true, blocksWhenEditorFocused: false, hasPresentedSheet: false,
+            startX: 200, viewportWidth: 402, translationX: 0, translationY: 32, isRightToLeft: false
+        ))
+        XCTAssertFalse(PhotoZoomDismissPolicy.shouldBlockFallbackPan(
+            hasMultipleTouches: false, isZoomed: false, isPinching: false,
+            isEditorFocused: true, blocksWhenEditorFocused: false, hasPresentedSheet: false
+        ))
+        XCTAssertFalse(PhotoZoomDismissPolicy.shouldBeginFallbackPan(
+            touchCount: 1, hasMultipleTouches: false, isZoomed: false, isPinching: true,
+            isEditorFocused: true, blocksWhenEditorFocused: false, hasPresentedSheet: false,
+            startX: 200, viewportWidth: 402, translationX: 0, translationY: 32, isRightToLeft: false
+        ))
+        XCTAssertTrue(PhotoZoomDismissPolicy.shouldBlockFallbackPan(
+            hasMultipleTouches: false, isZoomed: true, isPinching: false,
+            isEditorFocused: true, blocksWhenEditorFocused: false, hasPresentedSheet: false
+        ))
+        XCTAssertTrue(PhotoZoomDismissPolicy.shouldBlockFallbackPan(
+            hasMultipleTouches: true, isZoomed: false, isPinching: false,
+            isEditorFocused: true, blocksWhenEditorFocused: false, hasPresentedSheet: false
+        ))
+        XCTAssertTrue(PhotoZoomDismissPolicy.shouldBlockFallbackPan(
+            hasMultipleTouches: false, isZoomed: false, isPinching: false,
+            isEditorFocused: true, blocksWhenEditorFocused: false, hasPresentedSheet: true
+        ))
+    }
 }

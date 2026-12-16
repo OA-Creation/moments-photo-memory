@@ -137,6 +137,30 @@ struct WritingPage: View {
         isEditorFocused || focusedCommentTarget != nil
     }
 
+    /// Only the Moments modal route (`zoomSession != nil`, Reduce Motion
+    /// `.crossDissolve`) blocks pull-down dismissal while the typing keyboard
+    /// is focused (matching system `.zoom`). `NavigationStack` routes
+    /// (`zoomSession == nil`: Chapters, Recent, deep links) allow pulling down
+    /// directly while typing so the memory auto-saves and dismisses.
+    private var blocksKeyboardDismiss: Bool {
+        Self.blocksKeyboardDismissOnFallbackPan(hasZoomSession: zoomSession != nil)
+    }
+
+    static func blocksKeyboardDismissOnFallbackPan(hasZoomSession: Bool) -> Bool {
+        hasZoomSession
+    }
+
+    private var isFallbackDismissBlocked: Bool {
+        PhotoZoomDismissPolicy.shouldBlockFallbackPan(
+            hasMultipleTouches: hasMultipleActiveTouches,
+            isZoomed: isPhotoCurrentlyZoomed,
+            isPinching: isPhotoCurrentlyPinching,
+            isEditorFocused: isAnyWritingInputFocused,
+            blocksWhenEditorFocused: blocksKeyboardDismiss,
+            hasPresentedSheet: hasPresentedModalSheet
+        )
+    }
+
     private var isImmersiveFullscreen: Bool {
         !isEditorFocused && (isChromeHidden || isZoomed)
     }
@@ -1664,7 +1688,8 @@ struct WritingPage: View {
 
     /// The pull-down that closes a fitted photo on Reduce Motion and
     /// `NavigationStack` routes. Shares `PhotoZoomDismissPolicy`'s single-finger,
-    /// non-pinching, non-zoomed, non-typing, non-sheet guards while yielding
+    /// non-pinching, non-zoomed, non-sheet guards (plus keyboard-focus blocking
+    /// on the Moments modal route where `zoomSession != nil`) while yielding
     /// sideways drags to the pager and leading-edge swipes to back navigation.
     private func verticalDismissGesture(containerSize: CGSize) -> PhotoDismissPanGesture {
         PhotoDismissPanGesture(
@@ -1675,6 +1700,7 @@ struct WritingPage: View {
                     isZoomed: isPhotoCurrentlyZoomed,
                     isPinching: isPhotoCurrentlyPinching,
                     isEditorFocused: isAnyWritingInputFocused || hasActiveTextInput,
+                    blocksWhenEditorFocused: blocksKeyboardDismiss,
                     hasPresentedSheet: hasPresentedModalSheet,
                     startX: Double(start.x),
                     viewportWidth: Double(containerSize.width),
@@ -1685,18 +1711,10 @@ struct WritingPage: View {
                 )
             },
             shouldCancel: {
-                hasMultipleActiveTouches
-                    || isPhotoCurrentlyPinching
-                    || isPhotoCurrentlyZoomed
-                    || isAnyWritingInputFocused
-                    || hasPresentedModalSheet
+                isFallbackDismissBlocked
             },
             onChanged: { (translation: CGSize) in
-                guard !isPhotoCurrentlyZoomed,
-                      !isPhotoCurrentlyPinching,
-                      !hasMultipleActiveTouches,
-                      !isAnyWritingInputFocused,
-                      !hasPresentedModalSheet else {
+                guard !isFallbackDismissBlocked else {
                     return
                 }
                 if !isDraggingVertically {
@@ -1710,12 +1728,7 @@ struct WritingPage: View {
                 let wasDragging: Bool = isDraggingVertically
                 isDraggingVertically = false
                 crossedCloseThreshold = false
-                let blocked: Bool = isPhotoCurrentlyZoomed
-                    || isPhotoCurrentlyPinching
-                    || hasMultipleActiveTouches
-                    || isAnyWritingInputFocused
-                    || hasPresentedModalSheet
-                guard !blocked, wasDragging || dragTranslationY != 0 else {
+                guard !isFallbackDismissBlocked, wasDragging || dragTranslationY != 0 else {
                     if dragTranslationY != 0 {
                         withAnimation(Motion.animation(Motion.toss, reduceMotion: reduceMotion)) {
                             dragTranslationY = 0
