@@ -1305,13 +1305,17 @@ final class SharingController {
         await settleReconcile()
         if let oldShared {
             if effectiveDailyCirclesEnabled {
-                try? await oldShared.forget(space: .shared)
+                try? await oldShared.forgetSpaceAndClearSiblingEngineStates(.shared)
             } else {
                 await oldShared.forget()
             }
         }
         if previousRole == .owner, let oldPrivate {
-            try? await oldPrivate.forget(space: .shared)
+            if effectiveDailyCirclesEnabled {
+                try? await oldPrivate.forgetSpaceAndClearSiblingEngineStates(.shared)
+            } else {
+                try? await oldPrivate.forget(space: .shared)
+            }
         } else if let store = settingsStore, let previousRole {
             try? SyncStateStore(folder: SyncStateStore.engineFolder(accountFolder: store.folder, role: previousRole)).reset()
         }
@@ -1820,6 +1824,7 @@ final class SharingController {
     private func persistedCircleRegistrations(folder: URL) -> (privateZones: [CloudSyncEngine.ZoneRegistration], sharedZones: [CloudSyncEngine.ZoneRegistration]) {
         guard effectiveDailyCirclesEnabled, let modelContainer,
               let circles = try? ModelContext(modelContainer).fetch(FetchDescriptor<DailyCircle>()) else { return ([], []) }
+        let index = CircleAccountIndex.load(accountFolder: folder)
         var priv: [CloudSyncEngine.ZoneRegistration] = []
         var shared: [CloudSyncEngine.ZoneRegistration] = []
         for circle in circles {
@@ -1827,7 +1832,8 @@ final class SharingController {
             let zoneName = circle.zoneName.isEmpty ? SyncStateStore.circleZoneName(for: validID) : circle.zoneName
             guard CircleZoneDiscovery.circleID(fromZoneName: zoneName) == validID else { continue }
             let ownerName = circle.isSharedDatabase ? circle.zoneOwnerName : CKCurrentUserDefaultName
-            guard !ownerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            guard !ownerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  index.matches(circleID: validID, isSharedDatabase: circle.isSharedDatabase, zoneOwnerName: ownerName) else { continue }
             let reg = CloudSyncEngine.ZoneRegistration(
                 kind: .circle(id: validID), zoneID: CKRecordZone.ID(zoneName: zoneName, ownerName: ownerName),
                 stateFolder: SyncStateStore.circleEngineFolder(accountFolder: folder, circleID: validID), phonePushOnly: phonePushOnly
@@ -1991,10 +1997,18 @@ final class SharingController {
             zoneMembership.withLock { $0.removeValue(forKey: .shared) }
             await oldShared.stop()
             await settleReconcile()
-            await oldShared.forget()
+            if effectiveDailyCirclesEnabled {
+                try? await oldShared.forgetSpaceAndClearSiblingEngineStates(.shared)
+            } else {
+                await oldShared.forget()
+            }
         }
         if settings.role == .owner, let oldPrivate = privateEngine {
-            try? await oldPrivate.forget(space: .shared)
+            if effectiveDailyCirclesEnabled {
+                try? await oldPrivate.forgetSpaceAndClearSiblingEngineStates(.shared)
+            } else {
+                try? await oldPrivate.forget(space: .shared)
+            }
         }
         try? SyncStateStore(folder: SyncStateStore.engineFolder(accountFolder: store.folder, role: .participant)).reset()
         sync = CloudSyncEngine.Status()
@@ -3164,6 +3178,11 @@ extension SharingController {
     var testHasActiveEngines: Bool { !activeEngines.isEmpty }
     var testPrivateEngine: CloudSyncEngine? { privateEngine }
     var testSharedEngine: CloudSyncEngine? { sharedEngine }
+
+    func testPersistedCircleRegistrations(folder: URL) -> (privateZoneIDs: [CKRecordZone.ID], sharedZoneIDs: [CKRecordZone.ID]) {
+        let regs = persistedCircleRegistrations(folder: folder)
+        return (regs.privateZones.map(\.zoneID), regs.sharedZones.map(\.zoneID))
+    }
 
     func testWireCircleZoneEndedHandlers() async {
         if let priv = privateEngine {

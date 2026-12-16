@@ -142,6 +142,42 @@ struct LiveCircleSharingCloud: CircleSharingCloud {
     }
 }
 
+/// Per-account index of circles belonging to the signed-in iCloud account,
+/// stored inside `Sync/account-<hash>/circles-index.json` so Mac account
+/// switches never leak another account's circles or purge their local rows.
+struct CircleAccountIndex: Equatable, Codable {
+    struct Entry: Equatable, Codable {
+        var isSharedDatabase: Bool
+        var zoneOwnerName: String
+    }
+
+    var entries: [String: Entry] = [:]
+
+    static func fileURL(accountFolder: URL) -> URL {
+        accountFolder.appendingPathComponent("circles-index.json")
+    }
+
+    static func load(accountFolder: URL) -> CircleAccountIndex {
+        guard let data = try? Data(contentsOf: fileURL(accountFolder: accountFolder)),
+              let decoded = try? JSONDecoder().decode(CircleAccountIndex.self, from: data) else {
+            return CircleAccountIndex()
+        }
+        return decoded
+    }
+
+    func save(accountFolder: URL) throws {
+        try FileManager.default.createDirectory(at: accountFolder, withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        try encoder.encode(self).write(to: Self.fileURL(accountFolder: accountFolder), options: .atomic)
+    }
+
+    func matches(circleID: String, isSharedDatabase: Bool, zoneOwnerName: String) -> Bool {
+        guard let entry = entries[circleID] else { return false }
+        return entry.isSharedDatabase == isSharedDatabase && entry.zoneOwnerName == zoneOwnerName
+    }
+}
+
 /// Dependencies supplied by ``SharingController`` without exposing couple-share state.
 @MainActor
 struct CircleSharingContext {
@@ -218,6 +254,7 @@ final class CircleSharingManager {
             ))
         }
         try modelContext.save()
+        try Self.recordAccountIndex(circleID: validID, isSharedDatabase: false, zoneOwnerName: CKCurrentUserDefaultName, accountFolder: context.accountFolder)
 
         let registration = Self.registration(circleID: validID, zoneID: zoneID, context: context)
         try? SyncStateStore(folder: registration.stateFolder).setZonePendingDeletion(false)
@@ -231,7 +268,7 @@ final class CircleSharingManager {
         try requireEnabled(dailyCirclesEnabled, refusedEvent: "circle-invite-refused-flag-off")
         let validID = try Self.validateCircleID(circleID)
         let context = try requireContext()
-        let (_, circle) = try Self.fetchOwnedCircle(id: validID, in: context.modelContainer)
+        let (_, circle) = try Self.fetchOwnedCircle(id: validID, in: context)
 
         let zoneID = CKRecordZone.ID(zoneName: SyncStateStore.circleZoneName(for: validID), ownerName: CKCurrentUserDefaultName)
         let shareRecord = try await context.cloud.fetchOrCreateShare(zoneID: zoneID, title: circle.name)
@@ -281,6 +318,7 @@ final class CircleSharingManager {
             ))
         }
         try modelContext.save()
+        try Self.recordAccountIndex(circleID: circleID, isSharedDatabase: true, zoneOwnerName: ownerName, accountFolder: context.accountFolder)
 
         let zoneID = CKRecordZone.ID(zoneName: zoneName, ownerName: ownerName)
         let count = try await context.registerSlot(Self.registration(circleID: circleID, zoneID: zoneID, context: context), true)
@@ -298,7 +336,7 @@ final class CircleSharingManager {
         guard !target.isEmpty, target != SyncAccountMap.localAlias, target != context.currentAccountID else {
             throw CircleSharingError.cannotRemoveOwner
         }
-        let (modelContext, circle) = try Self.fetchOwnedCircle(id: validID, in: context.modelContainer)
+        let (modelContext, circle) = try Self.fetchOwnedCircle(id: validID, in: context)
         guard target != circle.ownerAccountID else { throw CircleSharingError.cannotRemoveOwner }
 
         let zoneID = CKRecordZone.ID(zoneName: SyncStateStore.circleZoneName(for: validID), ownerName: CKCurrentUserDefaultName)
@@ -322,6 +360,10 @@ final class CircleSharingManager {
         let modelContext = ModelContext(context.modelContainer)
         guard let circle = try Self.fetchCircle(id: validID, in: modelContext) else { throw CircleSharingError.circleNotFound }
         guard circle.isSharedDatabase else { throw CircleSharingError.cannotLeaveOwnedCircle }
+        guard CircleAccountIndex.load(accountFolder: context.accountFolder)
+            .matches(circleID: validID, isSharedDatabase: true, zoneOwnerName: circle.zoneOwnerName) else {
+            throw CircleSharingError.circleNotFound
+        }
 
         let zoneID = CKRecordZone.ID(
             zoneName: circle.zoneName.isEmpty ? SyncStateStore.circleZoneName(for: validID) : circle.zoneName,
@@ -336,7 +378,7 @@ final class CircleSharingManager {
         try requireEnabled(dailyCirclesEnabled, refusedEvent: "circle-dissolve-refused-flag-off")
         let validID = try Self.validateCircleID(circleID)
         let context = try requireContext()
-        let (_, circle) = try Self.fetchOwnedCircle(id: validID, in: context.modelContainer)
+        let (_, circle) = try Self.fetchOwnedCircle(id: validID, in: context)
 
         let zoneName = circle.zoneName.isEmpty ? SyncStateStore.circleZoneName(for: validID) : circle.zoneName
         let zoneID = CKRecordZone.ID(zoneName: zoneName, ownerName: CKCurrentUserDefaultName)
@@ -363,6 +405,10 @@ final class CircleSharingManager {
               let validID = try? Self.validateCircleID(circleID),
               let context = contextProvider() else { return 0 }
         let sharedDB = isSharedDatabase ?? (zoneID.ownerName != CKCurrentUserDefaultName)
+        guard CircleAccountIndex.load(accountFolder: context.accountFolder)
+            .matches(circleID: validID, isSharedDatabase: sharedDB, zoneOwnerName: zoneID.ownerName) else {
+            return 0
+        }
         do {
             let purged = try await cleanupCircleLocalState(circleID: validID, zoneID: zoneID, isSharedDatabase: sharedDB, context: context)
             MomentsLog.notice(.sharing, "circle-remotely-dissolved", count: purged)
@@ -397,6 +443,7 @@ final class CircleSharingManager {
     private func cleanupCircleLocalState(circleID: String, zoneID: CKRecordZone.ID, isSharedDatabase: Bool, context: CircleSharingContext) async throws -> Int {
         _ = try? await context.unregisterSlot(zoneID, isSharedDatabase, true)
         try? SyncStateStore(folder: SyncStateStore.circleEngineFolder(accountFolder: context.accountFolder, circleID: circleID)).reset()
+        Self.removeAccountIndex(circleID: circleID, accountFolder: context.accountFolder)
         return try Self.purgeLocalCircleData(circleID: circleID, in: context.modelContainer)
     }
 
@@ -429,10 +476,26 @@ final class CircleSharingManager {
         try context.fetch(FetchDescriptor<DailyCircle>(predicate: #Predicate { $0.id == id })).first
     }
 
-    private static func fetchOwnedCircle(id: String, in container: ModelContainer) throws -> (ModelContext, DailyCircle) {
-        let context = ModelContext(container)
-        guard let circle = try fetchCircle(id: id, in: context) else { throw CircleSharingError.circleNotFound }
+    private static func recordAccountIndex(circleID: String, isSharedDatabase: Bool, zoneOwnerName: String, accountFolder: URL) throws {
+        var index = CircleAccountIndex.load(accountFolder: accountFolder)
+        index.entries[circleID] = .init(isSharedDatabase: isSharedDatabase, zoneOwnerName: zoneOwnerName)
+        try index.save(accountFolder: accountFolder)
+    }
+
+    private static func removeAccountIndex(circleID: String, accountFolder: URL) {
+        var index = CircleAccountIndex.load(accountFolder: accountFolder)
+        guard index.entries.removeValue(forKey: circleID) != nil else { return }
+        try? index.save(accountFolder: accountFolder)
+    }
+
+    private static func fetchOwnedCircle(id: String, in context: CircleSharingContext) throws -> (ModelContext, DailyCircle) {
+        let modelContext = ModelContext(context.modelContainer)
+        guard let circle = try fetchCircle(id: id, in: modelContext) else { throw CircleSharingError.circleNotFound }
         guard !circle.isSharedDatabase else { throw CircleSharingError.notOwner }
-        return (context, circle)
+        guard CircleAccountIndex.load(accountFolder: context.accountFolder)
+            .matches(circleID: id, isSharedDatabase: false, zoneOwnerName: CKCurrentUserDefaultName) else {
+            throw CircleSharingError.circleNotFound
+        }
+        return (modelContext, circle)
     }
 }

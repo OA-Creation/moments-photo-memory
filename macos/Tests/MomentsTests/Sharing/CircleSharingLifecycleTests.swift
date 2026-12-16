@@ -862,6 +862,193 @@ final class CircleSharingLifecycleTests: XCTestCase {
             }
         }
     }
+
+    // MARK: - 7. Group 1 Regression: Cross-Account Isolation & Shared Engine Teardown
+
+    func testAccountSwitchIsolatesPersistedCirclesAndBlocksCrossAccountMutations() async throws {
+        let container = try makeContainer()
+        let root = dir("acct-switch-root")
+        let folderA = SyncStateStore.accountFolder(root: root, accountID: "_acctA")
+        let folderB = SyncStateStore.accountFolder(root: root, accountID: "_acctB")
+        let storeA = try SyncStateStore(folder: folderA)
+        let storeB = try SyncStateStore(folder: folderB)
+
+        let fakeCloud = FakeCircleCloud()
+        let controller = SharingController(phonePushOnly: false)
+        controller.testCircleCloud = fakeCloud
+        controller.testDailyCirclesEnabled = true
+        controller.testConfigureAccountSwitchState(
+            container: container,
+            accountID: "_acctA",
+            settingsStore: storeA,
+            settings: SyncStateStore.Settings()
+        )
+
+        let ownedA = try await controller.createCircle(id: "acctA-owned", name: "A Owned", ownerDisplayName: "Alice")
+        _ = try await controller.acceptCircleInvitation(
+            .init(zoneName: "moments-circle-acctA-joined", zoneOwnerName: "_friendOfA", ownerAccountID: "_friendOfA", shareTitle: "A Joined")
+        )
+        try seedDailyStream(circleID: "acctA-owned", momentID: "dm-a-own", replyID: "dr-a-own", reactionID: "dx-a-own", in: container)
+        try seedDailyStream(circleID: "acctA-joined", momentID: "dm-a-join", replyID: "dr-a-join", reactionID: "dx-a-join", in: container)
+
+        let regsA = controller.testPersistedCircleRegistrations(folder: folderA)
+        XCTAssertEqual(regsA.privateZoneIDs, [ownedA.zoneID])
+        XCTAssertEqual(regsA.sharedZoneIDs, [CKRecordZone.ID(zoneName: "moments-circle-acctA-joined", ownerName: "_friendOfA")])
+
+        // Switch Mac library to Account B.
+        controller.testConfigureAccountSwitchState(
+            container: container,
+            accountID: "_acctB",
+            settingsStore: storeB,
+            settings: SyncStateStore.Settings()
+        )
+
+        let regsB = controller.testPersistedCircleRegistrations(folder: folderB)
+        XCTAssertTrue(regsB.privateZoneIDs.isEmpty, "Account A owned circles must never register under Account B")
+        XCTAssertTrue(regsB.sharedZoneIDs.isEmpty, "Account A joined circles must never register under Account B")
+
+        let callsBeforeB = fakeCloud.totalCallCount
+        await XCTAssertThrowsErrorAsync(try await controller.prepareCircleInvitation(forCircleID: "acctA-owned")) { error in
+            XCTAssertEqual(error as? CircleSharingError, .circleNotFound)
+        }
+        await XCTAssertThrowsErrorAsync(try await controller.removeCircleMember(accountID: "_bob", fromCircleID: "acctA-owned")) { error in
+            XCTAssertEqual(error as? CircleSharingError, .circleNotFound)
+        }
+        await XCTAssertThrowsErrorAsync(try await controller.dissolveCircle(circleID: "acctA-owned")) { error in
+            XCTAssertEqual(error as? CircleSharingError, .circleNotFound)
+        }
+        await XCTAssertThrowsErrorAsync(try await controller.leaveCircle(circleID: "acctA-joined")) { error in
+            XCTAssertEqual(error as? CircleSharingError, .circleNotFound)
+        }
+        XCTAssertEqual(fakeCloud.totalCallCount, callsBeforeB, "Account B must not issue CloudKit calls for Account A circles")
+
+        // Simulated remote zoneNotFound under Account B must not purge Account A's SwiftData rows.
+        let purgedUnderB = await controller.handleRemoteCircleZoneEnded(
+            circleID: "acctA-joined",
+            zoneID: CKRecordZone.ID(zoneName: "moments-circle-acctA-joined", ownerName: "_friendOfA"),
+            isSharedDatabase: true
+        )
+        XCTAssertEqual(purgedUnderB, 0)
+
+        let verify = ModelContext(container)
+        XCTAssertEqual(Set(try verify.fetch(FetchDescriptor<DailyCircle>()).map(\.id)), ["acctA-owned", "acctA-joined"])
+        XCTAssertEqual(Set(try verify.fetch(FetchDescriptor<DailyMoment>()).map(\.id)), ["dm-a-own", "dm-a-join"])
+
+        // Switching back to Account A restores its circle registrations intact.
+        controller.testConfigureAccountSwitchState(
+            container: container,
+            accountID: "_acctA",
+            settingsStore: storeA,
+            settings: SyncStateStore.Settings()
+        )
+        let regsRestoredA = controller.testPersistedCircleRegistrations(folder: folderA)
+        XCTAssertEqual(regsRestoredA.privateZoneIDs, [ownedA.zoneID])
+        XCTAssertEqual(regsRestoredA.sharedZoneIDs, [CKRecordZone.ID(zoneName: "moments-circle-acctA-joined", ownerName: "_friendOfA")])
+    }
+
+    func testResetStaleParticipantStateAndForgetSyncingPreserveCircleBasesWhileClearingStaleEngineState() async throws {
+        let container = try makeContainer()
+        let accountFolder = dir("teardown-account")
+        let settingsStore = try SyncStateStore(folder: accountFolder)
+        let partnerSettings = SyncStateStore.Settings(
+            scope: .wholeLibrary,
+            partnerAccountID: "_coupleOwner",
+            zoneName: SyncStateStore.defaultZoneName,
+            role: .participant,
+            zoneOwnerName: "_coupleOwner",
+            sharingSince: t0
+        )
+        try settingsStore.saveSettings(partnerSettings)
+
+        let coupleZone = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: "_coupleOwner")
+        let circleZone = CKRecordZone.ID(zoneName: SyncStateStore.circleZoneName(for: "coexist-circle"), ownerName: "_friendZ")
+        let participantFolder = SyncStateStore.engineFolder(accountFolder: accountFolder, role: .participant)
+        let circleFolder = SyncStateStore.circleEngineFolder(accountFolder: accountFolder, circleID: "coexist-circle")
+
+        // Seed persisted base, pending change, and cached engine-shared.state on both participant and circle folders.
+        let coupleKey = SyncRecordKey(.trip, "t-old-couple")
+        let circleKey = SyncRecordKey(.dailyMoment, "dm-coexist-1")
+        let participantState = try SyncStateStore(folder: participantFolder)
+        participantState.setBase(SyncRecord(type: .trip, id: "t-old-couple"), recordName: SyncRecordName.make(type: .trip, id: "t-old-couple"), systemFields: Data("cf".utf8))
+        try participantState.flushBases()
+        try participantState.saveEngineState(Data("stale-couple-token".utf8), for: .sharedDatabase)
+
+        let circleState = try SyncStateStore(folder: circleFolder)
+        circleState.setBase(SyncRecord(type: .dailyMoment, id: "dm-coexist-1"), recordName: SyncRecordName.make(type: .dailyMoment, id: "dm-coexist-1"), systemFields: Data("df".utf8))
+        try circleState.flushBases()
+        var pendingQueue = SyncPendingQueue()
+        pendingQueue.enqueueSave(circleKey)
+        try circleState.savePending(pendingQueue)
+        try circleState.saveEngineState(Data("stale-couple-token".utf8), for: .sharedDatabase)
+
+        // Part A: resetStaleParticipantStateIfNeeded preserves friend circle bases/pending and clears stale engine-shared.state.
+        let sharedEngineA = try CloudSyncEngine.makeForTesting(
+            container: container,
+            scope: .sharedDatabase,
+            zones: [
+                .init(kind: .partnerShared, zoneID: coupleZone, stateFolder: participantFolder),
+                .init(kind: .circle(id: "coexist-circle"), zoneID: circleZone, stateFolder: circleFolder)
+            ],
+            accounts: SyncAccountMap(currentAccountID: "_me", partnerAccountID: "_coupleOwner"),
+            previews: SharedPreviewFiles(folder: dir("td-previews-a")),
+            dailyCirclesEnabled: { true }
+        )
+        let controllerA = SharingController(phonePushOnly: false)
+        controllerA.testDailyCirclesEnabled = true
+        controllerA.testConfigureAccountSwitchState(
+            container: container,
+            accountID: "_me",
+            settingsStore: settingsStore,
+            settings: partnerSettings,
+            sharedEngine: sharedEngineA
+        )
+
+        await controllerA.resetStaleParticipantStateIfNeeded(
+            store: settingsStore,
+            newZoneOwnerName: "_newCoupleOwner",
+            newSharingSince: t0.addingTimeInterval(3600)
+        )
+
+        XCTAssertTrue(try SyncStateStore(folder: participantFolder).allBaseKeys().isEmpty, "stale partner bases must be cleared")
+        let reloadedAfterReset = try SyncStateStore(folder: circleFolder)
+        XCTAssertEqual(reloadedAfterReset.allBaseKeys(), [circleKey], "friend circle bases must survive partner share reset")
+        XCTAssertTrue(reloadedAfterReset.loadPending().hasPendingSave(circleKey), "friend circle pending queue must survive partner share reset")
+        XCTAssertNil(reloadedAfterReset.engineState(for: .sharedDatabase), "stale engine-shared.state must be cleared from circle folder")
+
+        // Part B: forgetSyncing (leaving couple share) clears participant/ and stale engine-shared.state on circle folder while preserving circle bases/pending.
+        let participantState2 = try SyncStateStore(folder: participantFolder)
+        participantState2.setBase(SyncRecord(type: .trip, id: "t-old-couple"), recordName: SyncRecordName.make(type: .trip, id: "t-old-couple"), systemFields: Data("cf2".utf8))
+        try participantState2.flushBases()
+        try SyncStateStore(folder: circleFolder).saveEngineState(Data("stale-couple-token-2".utf8), for: .sharedDatabase)
+        let sharedEngineB = try CloudSyncEngine.makeForTesting(
+            container: container,
+            scope: .sharedDatabase,
+            zones: [
+                .init(kind: .partnerShared, zoneID: coupleZone, stateFolder: participantFolder),
+                .init(kind: .circle(id: "coexist-circle"), zoneID: circleZone, stateFolder: circleFolder)
+            ],
+            accounts: SyncAccountMap(currentAccountID: "_me", partnerAccountID: "_coupleOwner"),
+            previews: SharedPreviewFiles(folder: dir("td-previews-b")),
+            dailyCirclesEnabled: { true }
+        )
+        let controllerB = SharingController(phonePushOnly: false)
+        controllerB.testDailyCirclesEnabled = true
+        controllerB.testConfigureAccountSwitchState(
+            container: container,
+            accountID: "_me",
+            settingsStore: settingsStore,
+            settings: partnerSettings,
+            sharedEngine: sharedEngineB
+        )
+
+        await controllerB.testForgetSyncing(removingReceived: false)
+
+        XCTAssertFalse(try SyncStateStore(folder: participantFolder).allBaseKeys().contains(coupleKey))
+        let reloadedAfterForget = try SyncStateStore(folder: circleFolder)
+        XCTAssertEqual(reloadedAfterForget.allBaseKeys(), [circleKey], "friend circle bases must survive leaving couple share")
+        XCTAssertTrue(reloadedAfterForget.loadPending().hasPendingSave(circleKey), "friend circle pending queue must survive leaving couple share")
+        XCTAssertNil(reloadedAfterForget.engineState(for: .sharedDatabase), "stale engine-shared.state must be cleared after forgetSyncing")
+    }
 }
 
 private func XCTAssertThrowsErrorAsync<T>(

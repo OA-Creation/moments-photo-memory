@@ -1715,6 +1715,16 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         try forget(slot: slot)
     }
 
+    /// Forgets `space`'s slot and clears cached `engine-<scope>.state` on
+    /// sibling slots while preserving their `bases/` and `pending.json`, so a
+    /// rebuilt engine never reloads stale tokens for the forgotten space.
+    func forgetSpaceAndClearSiblingEngineStates(_ space: SyncSpace) throws {
+        if let target = slot(space: space) { try forget(slot: target) }
+        for sibling in slots where sibling.space != space {
+            try? sibling.state.clearEngineState(for: scope)
+        }
+    }
+
     private func removePendingChanges(for zoneID: CKRecordZone.ID, from engine: CKSyncEngine) {
         let zoneSaves = engine.state.pendingDatabaseChanges.filter { change in
             if case .saveZone(let zone) = change { return zone.zoneID == zoneID }
