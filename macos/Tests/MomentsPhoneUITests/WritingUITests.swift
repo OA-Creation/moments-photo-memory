@@ -325,11 +325,36 @@ final class WritingUITests: PhoneUITestCase {
         prompt.tap()
         let editor: XCUIElement = expect("writing.editor", "tapping prompt should open compact typing capsule")
         let typingPanel: XCUIElement = expect("writing.panel.typing", "compact typing capsule should be visible")
+        let keyboard: XCUIElement = app.keyboards.firstMatch
         XCTAssertTrue(
-            app.keyboards.firstMatch.waitForExistence(timeout: 5),
+            keyboard.waitForExistence(timeout: 5),
             "tapping the Write a memory… prompt should raise the keyboard"
         )
         settle(0.7)
+        XCTAssertTrue(
+            backButton.isHittable,
+            "writing.back must remain hittable while the memory editor keyboard is visible (frame=\(backButton.frame))"
+        )
+        XCTAssertGreaterThanOrEqual(
+            backButton.frame.minY,
+            0,
+            "writing.back must stay inside the top safe area while the memory editor keyboard is visible (frame=\(backButton.frame))"
+        )
+        let assistantBar: XCUIElement = app.descendants(matching: .any)
+            .matching(identifier: "SystemInputAssistantView")
+            .firstMatch
+        let keyboardTopY: CGFloat = (assistantBar.exists && assistantBar.frame.height > 0)
+            ? min(keyboard.frame.minY, assistantBar.frame.minY)
+            : keyboard.frame.minY
+        XCTAssertTrue(
+            editor.isHittable,
+            "writing.editor must remain hittable above the software keyboard (frame=\(editor.frame), keyboardTopY=\(keyboardTopY))"
+        )
+        XCTAssertLessThanOrEqual(
+            editor.frame.maxY,
+            keyboardTopY + 1,
+            "writing.editor must stay above the software keyboard (editorMaxY=\(editor.frame.maxY), keyboardTopY=\(keyboardTopY))"
+        )
         let singleLinePanelHeight: CGFloat = typingPanel.frame.height
         captureVerificationScreenshot(named: "sim-m2b-2-keyboard-top-1line")
 
@@ -347,6 +372,15 @@ final class WritingUITests: PhoneUITestCase {
             multiLinePanelHeight,
             singleLinePanelHeight + 36,
             "typing multiple lines should grow the compact card upward (1A)"
+        )
+        XCTAssertTrue(
+            backButton.isHittable,
+            "writing.back must stay hittable after multi-line typing growth (frame=\(backButton.frame))"
+        )
+        XCTAssertGreaterThanOrEqual(
+            backButton.frame.minY,
+            0,
+            "writing.back must stay inside the top safe area after multi-line typing growth (frame=\(backButton.frame))"
         )
         XCTAssertGreaterThan(
             typingPanel.frame.minY,

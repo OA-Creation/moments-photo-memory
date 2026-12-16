@@ -30,6 +30,93 @@ final class RecentUITests: PhoneUITestCase {
         _ = expect("writing.back", "back button missing after opening an unwritten photo")
     }
 
+    /// Explicit regression guard for PR #644: verifies both WritingPage keyboard
+    /// paths (auto-focused comment reply from a Recent update and manually
+    /// focused memory editor on an unwritten photo) keep `writing.back` inside
+    /// the top safe area and hittable, keep the focused input above the full
+    /// software keyboard, and allow tapping Back while the keyboard is up.
+    func testWritingKeyboardsKeepBackButtonReachableAndInputsAboveKeyboard() {
+        launch()
+        _ = expect("recent.title", "the Recent heading did not appear")
+
+        // 1. Comment reply auto-focus path (`focusedCommentTarget != nil`).
+        let firstUpdate: XCUIElement = expect("recent.update", "no update row appeared in What's new")
+        firstUpdate.tap()
+        _ = expect("writing.memory.opened", "tapping an update row did not open its memory on the photo page")
+
+        let replyKeyboard: XCUIElement = app.keyboards.firstMatch
+        XCTAssertTrue(
+            replyKeyboard.waitForExistence(timeout: 5),
+            "opening a partner update from Recent should raise the software keyboard for the reply composer"
+        )
+        settle(0.4)
+
+        let replyBackButton: XCUIElement = expect("writing.back", "back button missing while comment reply keyboard is up")
+        XCTAssertTrue(
+            replyBackButton.isHittable,
+            "writing.back must remain hittable while the comment reply keyboard is visible (frame=\(replyBackButton.frame))"
+        )
+        XCTAssertGreaterThanOrEqual(
+            replyBackButton.frame.minY,
+            0,
+            "writing.back must stay inside the top safe area while the comment reply keyboard is visible (frame=\(replyBackButton.frame))"
+        )
+
+        let composerField: XCUIElement = expect("comments.composer.field", "comment reply field missing on notification arrival")
+        let replyKeyboardTopY: CGFloat = softwareKeyboardTopY(for: replyKeyboard)
+        XCTAssertTrue(
+            composerField.isHittable,
+            "comments.composer.field must remain hittable above the software keyboard (frame=\(composerField.frame), keyboardTopY=\(replyKeyboardTopY))"
+        )
+        XCTAssertLessThanOrEqual(
+            composerField.frame.maxY,
+            replyKeyboardTopY + 1,
+            "comments.composer.field must stay above the software keyboard (composerMaxY=\(composerField.frame.maxY), keyboardTopY=\(replyKeyboardTopY))"
+        )
+
+        replyBackButton.tap()
+        _ = expect("recent.whatsNew.card", "tapping writing.back while the comment reply keyboard is up did not return to Recent")
+
+        // 2. Memory writing editor focus path (`isEditorFocused == true`).
+        let unwrittenCard: XCUIElement = expect("recent.unwritten.card", "no unwritten chapter card appeared after returning to Recent")
+        unwrittenCard.tap()
+
+        let memoryEditor: XCUIElement = expect("writing.editor", "opening an unwritten photo from Recent should show the memory editor")
+        memoryEditor.tap()
+
+        let editorKeyboard: XCUIElement = app.keyboards.firstMatch
+        XCTAssertTrue(
+            editorKeyboard.waitForExistence(timeout: 5),
+            "tapping writing.editor should raise the software keyboard"
+        )
+        settle(0.4)
+
+        let editorBackButton: XCUIElement = expect("writing.back", "back button missing while memory editor keyboard is up")
+        XCTAssertTrue(
+            editorBackButton.isHittable,
+            "writing.back must remain hittable while the memory editor keyboard is visible (frame=\(editorBackButton.frame))"
+        )
+        XCTAssertGreaterThanOrEqual(
+            editorBackButton.frame.minY,
+            0,
+            "writing.back must stay inside the top safe area while the memory editor keyboard is visible (frame=\(editorBackButton.frame))"
+        )
+
+        let editorKeyboardTopY: CGFloat = softwareKeyboardTopY(for: editorKeyboard)
+        XCTAssertTrue(
+            memoryEditor.isHittable,
+            "writing.editor must remain hittable above the software keyboard (frame=\(memoryEditor.frame), keyboardTopY=\(editorKeyboardTopY))"
+        )
+        XCTAssertLessThanOrEqual(
+            memoryEditor.frame.maxY,
+            editorKeyboardTopY + 1,
+            "writing.editor must stay above the software keyboard (editorMaxY=\(memoryEditor.frame.maxY), keyboardTopY=\(editorKeyboardTopY))"
+        )
+
+        editorBackButton.tap()
+        _ = expect("recent.unwritten.card", "tapping writing.back while the memory editor keyboard is up did not return to Recent")
+    }
+
     func testRecentEmptyAndNotSharedStates() {
         launch(scenario: "empty")
         expect("recent.empty", "empty library did not show the Recent empty state")
@@ -228,5 +315,15 @@ final class RecentUITests: PhoneUITestCase {
             if target.exists && target.isHittable { return }
             app.swipeUp()
         }
+    }
+
+    private func softwareKeyboardTopY(for keyboard: XCUIElement) -> CGFloat {
+        let assistantBar: XCUIElement = app.descendants(matching: .any)
+            .matching(identifier: "SystemInputAssistantView")
+            .firstMatch
+        if assistantBar.exists, assistantBar.frame.height > 0 {
+            return min(keyboard.frame.minY, assistantBar.frame.minY)
+        }
+        return keyboard.frame.minY
     }
 }
