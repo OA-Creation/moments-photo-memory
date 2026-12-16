@@ -998,12 +998,16 @@ final class MomentsTabUITests: PhoneUITestCase {
         XCTAssertEqual(selectedCount(), 3, "pinch 0.15 s after lifting slide-select wiped out the 3 selected photos")
     }
 
-    /// R3 Reduce Motion & Search-to-Select regressions:
+    /// R3 Reduce Motion & Search-to-Select regressions (P2-8 option B, aligned
+    /// with Apple Photos):
     /// - P1-3: under Reduce Motion, pinching 3 -> 5 -> 9 -> 3 and tapping 9 -> 5
     ///   steps directly across tiers without opening a photo.
-    /// - P2-8 + P2-3: entering selection mode from an active search clears the
-    ///   search query and hides the search field cleanly, and the selection bar
-    ///   enters and exits cleanly under Reduce Motion.
+    /// - P2-8 + P2-3: entering selection mode from an active search keeps the
+    ///   search query and filtered results, hides the search field and keyboard,
+    ///   scopes Select All and Show Selected to the search results, fades in the
+    ///   selection bar without overlapping the TabBar, and exiting selection mode
+    ///   returns to the original search results with the search query preserved
+    ///   and the keyboard dismissed.
     /// - P3: single-tapping an opened photo hides and restores chrome cleanly
     ///   under Reduce Motion.
     func testReduceMotionPinchSelectionSearchResetAndChromeToggle() {
@@ -1030,62 +1034,12 @@ final class MomentsTabUITests: PhoneUITestCase {
         pinchMiddle(withScale: 1.8, velocity: 0.5)
         XCTAssertTrue(waitForColumns(3, of: grid), "Reduce Motion spread did not return from 5 to 3 columns")
 
-        // P2-8 + P2-3: typing a real search query filters the Moments grid;
-        // tapping Select while searching dismisses the search field and
-        // keyboard, clears the search query so the full library returns (no
-        // hidden stale filter), fades in the selection bar without overlapping
-        // the TabBar, and exiting selection mode restores an empty search field.
-        let searchField: XCUIElement = app.searchFields.firstMatch
-        XCTAssertTrue(searchField.waitForExistence(timeout: timeout), "Search field is missing")
-        searchField.tap()
-        searchField.typeText("journeyC")
-        let filteredPredicate = NSPredicate(format: "label != %@", fullCountLabel)
-        let filteredExpectation = XCTNSPredicateExpectation(predicate: filteredPredicate, object: countLabel)
-        XCTAssertEqual(
-            XCTWaiter.wait(for: [filteredExpectation], timeout: timeout),
-            .completed,
-            "typing 'journeyC' did not filter the Moments grid (stayed '\(countLabel.label)')"
-        )
-
-        expect("moments.select.enter", "Select button is missing while searching").tap()
-        let selectionBar: XCUIElement = expect("moments.select.bar", "Selection bar did not appear under Reduce Motion")
-        XCTAssertFalse(
-            searchField.exists && searchField.isHittable,
-            "Search field remained hittable after entering selection mode"
-        )
-        let restoredPredicate = NSPredicate(format: "label == %@", fullCountLabel)
-        let restoredExpectation = XCTNSPredicateExpectation(predicate: restoredPredicate, object: countLabel)
-        XCTAssertEqual(
-            XCTWaiter.wait(for: [restoredExpectation], timeout: timeout),
-            .completed,
-            "entering selection mode kept stale search filter ('\(countLabel.label)' != '\(fullCountLabel)')"
-        )
-        XCTAssertEqual(app.keyboards.count, 0, "keyboard stayed up after entering selection mode from search")
-
-        settle(0.25)
-        centerPhoto().tap()
-        let showSelectedButton: XCUIElement = expect("moments.select.showSelected", "Show Selected button is missing")
-        settle(0.25)
-        showSelectedButton.tap()
-        settle(0.25)
-        XCTAssertTrue(showSelectedButton.isSelected, "Show Selected did not activate under Reduce Motion")
-        showSelectedButton.tap()
-        settle(0.25)
-        XCTAssertFalse(showSelectedButton.isSelected, "Show Selected did not deactivate under Reduce Motion")
-
-        let doneButton: XCUIElement = expect("moments.select.done", "Close selection button is missing")
-        doneButton.tap()
-        XCTAssertTrue(doneButton.waitForNonExistence(timeout: timeout), "Selection mode did not exit")
-        XCTAssertTrue(selectionBar.waitForNonExistence(timeout: timeout), "Selection bar did not disappear on exit")
-        expect("moments.select.enter", "Select button did not return after exiting selection mode")
-        XCTAssertTrue(searchField.waitForExistence(timeout: timeout), "Search field did not return after exiting selection mode")
-        let returnedSearchValue: String = (searchField.value as? String) ?? ""
-        XCTAssertFalse(
-            returnedSearchValue.localizedCaseInsensitiveContains("journeyC"),
-            "search text '\(returnedSearchValue)' survived entering selection mode"
-        )
-        XCTAssertEqual(app.keyboards.count, 0, "keyboard unexpectedly opened after exiting selection mode")
-        XCTAssertEqual(countLabel.label, fullCountLabel, "Moments photo count did not remain at full library after exiting selection mode")
+        // P2-8 (option B) + P2-3: typing a real search query filters the Moments
+        // grid; tapping Select keeps the search results and scopes multi-select
+        // to them, dismisses the keyboard and hides the search field, fades in
+        // the selection bar without overlapping the TabBar, and exiting returns
+        // to the original search results with the query preserved.
+        assertSearchSelectionOptionB(countLabel: countLabel, fullCountLabel: fullCountLabel, reduceMotion: true)
 
         // P3: open photo and single-tap toggles chrome cleanly under Reduce Motion.
         settle(0.3)
@@ -1103,5 +1057,150 @@ final class MomentsTabUITests: PhoneUITestCase {
                       "second single tap under Reduce Motion did not restore viewer chrome")
         writingBack.tap()
         expect("moments.title", "Moments did not return after closing WritingPage")
+    }
+
+    /// P2-8 (option B) under standard motion: entering Select from search results
+    /// keeps the query and filtered grid, supports Select All / Show Selected /
+    /// batch Favorite on the search subset, and exiting returns to the preserved
+    /// search results with the keyboard down.
+    func testSearchSelectionPreservesQueryAndResults() {
+        launch(more: ["-MomentsPhoneBulkPhotos", "45"])
+        XCTAssertTrue(openTab("tab.moments"), "the tab bar has no Moments tab")
+        expect("moments.grid", "the Moments grid is missing")
+        expect("moments.photo", "Moments photo grid tile is missing")
+        let countLabel: XCUIElement = expect("moments.count", "Moments photo count label is missing")
+        let fullCountLabel: String = countLabel.label
+
+        assertSearchSelectionOptionB(countLabel: countLabel, fullCountLabel: fullCountLabel, reduceMotion: false)
+    }
+
+    private func assertSearchSelectionOptionB(
+        countLabel: XCUIElement,
+        fullCountLabel: String,
+        reduceMotion: Bool
+    ) {
+        func numericCount(from text: String) -> Int {
+            let digits = text.components(separatedBy: CharacterSet.decimalDigits.inverted).joined()
+            return Int(digits) ?? 0
+        }
+
+        let fullCount: Int = numericCount(from: fullCountLabel)
+        XCTAssertGreaterThan(fullCount, 0, "expected a non-empty synthetic Moments library")
+
+        let searchField: XCUIElement = app.searchFields.firstMatch
+        XCTAssertTrue(searchField.waitForExistence(timeout: timeout), "Search field is missing")
+        searchField.tap()
+        searchField.typeText("journeyC")
+        let filteredPredicate = NSPredicate(format: "label != %@", fullCountLabel)
+        let filteredExpectation = XCTNSPredicateExpectation(predicate: filteredPredicate, object: countLabel)
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [filteredExpectation], timeout: timeout),
+            .completed,
+            "typing 'journeyC' did not filter the Moments grid (stayed '\(countLabel.label)')"
+        )
+        let filteredCountLabel: String = countLabel.label
+        let filteredCount: Int = numericCount(from: filteredCountLabel)
+        XCTAssertGreaterThan(filteredCount, 0, "filtered search results should contain matching photos")
+        XCTAssertLessThan(filteredCount, fullCount, "filtered search results should be a strict subset of the library")
+
+        expect("moments.select.enter", "Select button is missing while searching").tap()
+        let selectionBar: XCUIElement = expect(
+            "moments.select.bar",
+            reduceMotion
+                ? "Selection bar did not appear under Reduce Motion"
+                : "Selection bar did not appear"
+        )
+        let selectionCountLabel: XCUIElement = expect("moments.select.count", "Selection count label is missing")
+        let toggleAllButton: XCUIElement = expect("moments.select.toggleAll", "Select All button is missing")
+        XCTAssertFalse(
+            searchField.exists && searchField.isHittable,
+            "Search field remained hittable after entering selection mode"
+        )
+        XCTAssertEqual(app.keyboards.count, 0, "keyboard stayed up after entering selection mode from search")
+        settle(0.35)
+        XCTAssertEqual(
+            countLabel.label,
+            filteredCountLabel,
+            "entering selection mode dropped the active search filter ('\(countLabel.label)' != '\(filteredCountLabel)')"
+        )
+
+        // Select All must scope strictly to the filtered search results, not the full library.
+        toggleAllButton.tap()
+        settle(0.25)
+        XCTAssertEqual(
+            numericCount(from: selectionCountLabel.label),
+            filteredCount,
+            "Select All in search selection did not match filtered result count"
+        )
+        toggleAllButton.tap()
+        settle(0.25)
+        XCTAssertEqual(numericCount(from: selectionCountLabel.label), 0, "Deselect All did not clear selection")
+
+        // Select one photo in the search results, toggle Show Selected, and toggle Favorite.
+        centerPhoto().tap()
+        settle(0.25)
+        XCTAssertEqual(numericCount(from: selectionCountLabel.label), 1, "tapping a search result photo did not select it")
+
+        let showSelectedButton: XCUIElement = expect("moments.select.showSelected", "Show Selected button is missing")
+        showSelectedButton.tap()
+        settle(0.25)
+        XCTAssertTrue(showSelectedButton.isSelected, "Show Selected did not activate")
+        showSelectedButton.tap()
+        settle(0.25)
+        XCTAssertFalse(showSelectedButton.isSelected, "Show Selected did not deactivate")
+        XCTAssertEqual(
+            countLabel.label,
+            filteredCountLabel,
+            "deactivating Show Selected did not return to the search result count"
+        )
+
+        let favButton: XCUIElement = expect("moments.select.favorite", "Batch Favorite button is missing")
+        XCTAssertTrue(favButton.isEnabled, "Favorite stayed disabled with 1 search result selected")
+        favButton.tap()
+        settle(0.25)
+        favButton.tap()
+        settle(0.25)
+        XCTAssertEqual(
+            countLabel.label,
+            filteredCountLabel,
+            "batch favorite inside search selection lost the search filter"
+        )
+
+        let doneButton: XCUIElement = expect("moments.select.done", "Close selection button is missing")
+        doneButton.tap()
+        XCTAssertTrue(doneButton.waitForNonExistence(timeout: timeout), "Selection mode did not exit")
+        XCTAssertTrue(selectionBar.waitForNonExistence(timeout: timeout), "Selection bar did not disappear on exit")
+        expect("moments.select.enter", "Select button did not return after exiting selection mode")
+        XCTAssertTrue(searchField.waitForExistence(timeout: timeout), "Search field did not return after exiting selection mode")
+        let returnedSearchValue: String = (searchField.value as? String) ?? ""
+        XCTAssertTrue(
+            returnedSearchValue.localizedCaseInsensitiveContains("journeyC"),
+            "search text '\(returnedSearchValue)' was not preserved after exiting selection mode"
+        )
+        XCTAssertEqual(app.keyboards.count, 0, "keyboard unexpectedly opened after exiting selection mode")
+        XCTAssertEqual(
+            countLabel.label,
+            filteredCountLabel,
+            "Moments photo count did not stay on search results after exiting selection mode"
+        )
+
+        // Clearing the restored search query returns cleanly to the full library.
+        let clearButton: XCUIElement = searchField.buttons.firstMatch
+        if clearButton.waitForExistence(timeout: 2), clearButton.isHittable {
+            clearButton.tap()
+        } else {
+            searchField.tap()
+            let cancelButton: XCUIElement = app.buttons["Cancel"].firstMatch
+            if cancelButton.waitForExistence(timeout: 2), cancelButton.isHittable {
+                cancelButton.tap()
+            }
+        }
+        let restoredPredicate = NSPredicate(format: "label == %@", fullCountLabel)
+        let restoredExpectation = XCTNSPredicateExpectation(predicate: restoredPredicate, object: countLabel)
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [restoredExpectation], timeout: timeout),
+            .completed,
+            "clearing the preserved search did not restore the full library ('\(countLabel.label)' != '\(fullCountLabel)')"
+        )
     }
 }
