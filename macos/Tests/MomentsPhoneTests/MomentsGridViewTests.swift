@@ -1651,6 +1651,30 @@ final class MomentsGridViewTests: XCTestCase {
         XCTAssertEqual(projection.debouncedSearchText, "", "clearing a committed search must apply synchronously")
     }
 
+    /// Option B (aligned with Apple Photos): entering selection mode while typing
+    /// commits any pending debounced query immediately without clearing it, and
+    /// trims whitespace-only queries to empty.
+    func testCommitSearchTextImmediatelyPreservesActiveQueryAndCancelsPendingDebounce() async throws {
+        let projection = MomentsAsyncProjectionController()
+        projection.updateSearchText("journeyC", delay: .milliseconds(80))
+        XCTAssertEqual(projection.debouncedSearchText, "", "debounce window should not have fired yet")
+
+        projection.commitSearchTextImmediately("journeyC")
+        XCTAssertEqual(projection.debouncedSearchText, "journeyC", "entering selection mode must commit pending search immediately")
+
+        // Ensure no stale debounce task overwrites the committed query later.
+        try await Task.sleep(for: .milliseconds(120))
+        XCTAssertEqual(projection.debouncedSearchText, "journeyC")
+
+        // Calling again with the same query keeps it intact (no spurious clear).
+        projection.commitSearchTextImmediately("journeyC")
+        XCTAssertEqual(projection.debouncedSearchText, "journeyC")
+
+        // Whitespace-only text normalizes to empty synchronously.
+        projection.commitSearchTextImmediately("   \n ")
+        XCTAssertEqual(projection.debouncedSearchText, "")
+    }
+
     // MARK: Helpers
 
     private func makeGrid(

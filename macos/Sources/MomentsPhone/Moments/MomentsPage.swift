@@ -61,6 +61,26 @@ struct MomentsPage: View {
         return reduceMotion
     }
 
+    private var searchTextBinding: Binding<String> {
+        Binding(
+            get: { searchText },
+            set: { (updated: String) in
+                guard !isSelecting else { return }
+                searchText = updated
+            }
+        )
+    }
+
+    private var searchPresentedBinding: Binding<Bool> {
+        Binding(
+            get: { isSearchPresented },
+            set: { (updated: Bool) in
+                guard !isSelecting else { return }
+                isSearchPresented = updated
+            }
+        )
+    }
+
     static func selectionTransitionAnimation(entering: Bool, reduceMotion: Bool) -> Animation {
         if reduceMotion {
             return entering ? Motion.fadeIn : Motion.fadeOut
@@ -154,8 +174,8 @@ struct MomentsPage: View {
                     if !isSelecting {
                         Color.clear
                             .searchable(
-                                text: $searchText,
-                                isPresented: $isSearchPresented,
+                                text: searchTextBinding,
+                                isPresented: searchPresentedBinding,
                                 placement: .navigationBarDrawer(displayMode: .always),
                                 prompt: Text("Search")
                             )
@@ -610,15 +630,15 @@ struct MomentsPage: View {
     private func enterSelectionMode() {
         selectionBarTransitionTask?.cancel()
         selectionBarTransitionTask = nil
-        if isSearchPresented {
-            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-        }
-        isSearchPresented = false
-        searchText = ""
-        projection.updateSearchText("")
+        // Preserve the active search query and results while selecting (option B,
+        // aligned with Apple Photos): commit any pending debounced text right away
+        // and guard the `.searchable` binding before resigning search focus so
+        // UIKit's search-controller teardown cannot wipe `searchText`.
+        projection.commitSearchTextImmediately(searchText)
         if effectiveReduceMotion {
             withAnimation(Motion.fadeIn) {
                 isSelecting = true
+                isSearchPresented = false
                 isTabBarHidden = true
                 isSlideDragging = false
                 selectedPhotoIDs = []
@@ -639,6 +659,7 @@ struct MomentsPage: View {
         } else {
             withAnimation(Motion.quick) {
                 isSelecting = true
+                isSearchPresented = false
                 isTabBarHidden = true
                 isSelectionBarVisible = true
                 isSlideDragging = false
@@ -648,6 +669,7 @@ struct MomentsPage: View {
                 router?.isSelectingMoments = true
             }
         }
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
     private func exitSelectionMode() {
@@ -655,6 +677,7 @@ struct MomentsPage: View {
         selectionBarTransitionTask = nil
         cancelSharePreparation()
         shareUnavailableNoticeVisible = false
+        isSearchPresented = false
         if effectiveReduceMotion {
             withAnimation(Motion.fadeOut) {
                 isSelecting = false
@@ -941,15 +964,22 @@ final class MomentsAsyncProjectionController {
         searchDebounceTask = nil
     }
 
-    /// Re-syncs `debouncedSearchText` immediately when returning to the Moments
-    /// page (`onAppear`) if a prior `onDisappear` cancelled an in-flight debounce.
-    func syncSearchTextOnAppear(_ currentSearchText: String) {
+    /// Commits `currentSearchText` synchronously and cancels any pending debounce
+    /// task (used when entering selection mode from an active search so selection
+    /// operates on the exact query currently shown, and on `onAppear` resync).
+    func commitSearchTextImmediately(_ currentSearchText: String) {
         searchDebounceTask?.cancel()
         searchDebounceTask = nil
         let target: String = Self.effectiveSearchText(from: currentSearchText)
         if debouncedSearchText != target {
             debouncedSearchText = target
         }
+    }
+
+    /// Re-syncs `debouncedSearchText` immediately when returning to the Moments
+    /// page (`onAppear`) if a prior `onDisappear` cancelled an in-flight debounce.
+    func syncSearchTextOnAppear(_ currentSearchText: String) {
+        commitSearchTextImmediately(currentSearchText)
     }
 
     private static func effectiveSearchText(from text: String) -> String {
