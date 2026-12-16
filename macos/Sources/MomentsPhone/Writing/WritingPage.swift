@@ -2,6 +2,144 @@ import MomentsCore
 import SwiftUI
 import UIKit
 
+/// Pure translation coordination helpers for `WritingPage`:
+/// - Collects partner-authored memories and replies on the current photo in
+///   visual order (excluding own memories/replies, which stay untranslated).
+/// - Deduplicates missing offline language-pack prompts so only the first
+///   missing-pack item on the page displays "Tap to download language".
+/// - Retries the whole page's partner items once the user completes an
+///   explicit language-pack download on that first item.
+enum PhoneWritingTranslationSupport {
+    static func memoryItemID(for item: WritingMemoryItem) -> String {
+        item.memoryID.isEmpty ? "memory-\(item.id)" : item.memoryID
+    }
+
+    static func partnerTranslationItems(
+        memories: [WritingMemoryItem],
+        commentsByMemoryID: (String) -> [PhoneComment]
+    ) -> [TranslationItemInput] {
+        var items: [TranslationItemInput] = []
+        for memory in memories {
+            if !memory.isOwn,
+               !memory.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                items.append(
+                    TranslationItemInput(
+                        id: memoryItemID(for: memory),
+                        text: memory.text,
+                        author: .partner
+                    )
+                )
+            }
+            guard !memory.memoryID.isEmpty else { continue }
+            let threads = PhoneCommentThread.threads(commentsByMemoryID(memory.memoryID))
+            for thread in threads {
+                let orderedComments: [PhoneComment] = [thread.root] + thread.replies
+                for comment in orderedComments {
+                    guard !comment.isOwn,
+                          !comment.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                        continue
+                    }
+                    items.append(
+                        TranslationItemInput(
+                            id: comment.id,
+                            text: comment.text,
+                            author: .partner
+                        )
+                    )
+                }
+            }
+        }
+        return items
+    }
+
+    @MainActor
+    static func firstMissingLanguagePackItemID(
+        in items: [TranslationItemInput],
+        coordinator: TranslationCoordinator?
+    ) -> String? {
+        guard let coordinator, coordinator.isAutoTranslateEnabled else { return nil }
+        for item in items {
+            if case .needsLanguagePack = coordinator.state(for: item) {
+                return item.id
+            }
+        }
+        return nil
+    }
+
+    static func showsLanguagePackPrompt(
+        for itemID: String,
+        firstMissingItemID: String?
+    ) -> Bool {
+        firstMissingItemID == nil || firstMissingItemID == itemID
+    }
+
+    @MainActor
+    static func downloadLanguagePackAndRetryPage(
+        from source: TranslationLanguage,
+        to target: TranslationLanguage,
+        pageItems: [TranslationItemInput],
+        coordinator: TranslationCoordinator?
+    ) async throws {
+        guard let coordinator else { return }
+        try await coordinator.requestLanguagePackDownload(
+            from: source,
+            to: target,
+            retryItems: pageItems
+        )
+    }
+
+    static func memoryContext(
+        memoryID: String,
+        comments: [PhoneComment],
+        coarsePlaceName: String?
+    ) -> TranslationContext {
+        CloudAITranslationEngine.makePhotoContext(
+            forPhotoID: memoryID,
+            excludingReplyID: nil,
+            replies: comments.map { (reply: PhoneComment) in
+                CloudAITranslationEngine.SamePhotoReply(
+                    id: reply.id,
+                    mediaID: memoryID,
+                    text: reply.text,
+                    createdAt: reply.createdAt
+                )
+            },
+            authorRoleDescription: "partner memory",
+            coarsePlaceName: coarsePlaceName
+        )
+    }
+}
+
+/// Leaf view isolating `@Environment(\.translationCoordinator)` and
+/// `statesByLookupKey` observation strictly to the memories list inside
+/// `WritingPage` so translation state updates never rebuild `WritingPage.body`,
+/// the fixed-viewport media stage, zoom gestures, or toolbar.
+private struct WritingMemoriesTranslationList<Content: View>: View {
+    let pageTranslationItems: [TranslationItemInput]
+    @ViewBuilder let content: (
+        _ firstMissingPackItemID: String?,
+        _ onDownloadLanguagePack: @escaping @MainActor (TranslationLanguage, TranslationLanguage) async throws -> Void
+    ) -> Content
+
+    @Environment(\.translationCoordinator) private var translationCoordinator
+
+    var body: some View {
+        let firstMissingPackItemID: String? = PhoneWritingTranslationSupport.firstMissingLanguagePackItemID(
+            in: pageTranslationItems,
+            coordinator: translationCoordinator
+        )
+        let downloadLanguagePack: @MainActor (TranslationLanguage, TranslationLanguage) async throws -> Void = { source, target in
+            try await PhoneWritingTranslationSupport.downloadLanguagePackAndRetryPage(
+                from: source,
+                to: target,
+                pageItems: pageTranslationItems,
+                coordinator: translationCoordinator
+            )
+        }
+        content(firstMissingPackItemID, downloadLanguagePack)
+    }
+}
+
 /// One photo full-screen with its memories, where this person writes theirs
 /// (mock-ups B1–B3, C10, N4, motion E1–E4, and Item 106 Option 1):
 /// - Single persistent fixed-viewport `ZStack` media stage anchored at physical
@@ -23,6 +161,7 @@ struct WritingPage: View {
     @Environment(PhoneActions.self) private var actions
     @Environment(PhoneThumbnails.self) private var thumbnails
     @Environment(PhoneRouter.self) private var router
+    @Environment(PhonePeople.self) private var people: PhonePeople?
     @Environment(\.writingSupplementary) private var writingSupplementary
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
@@ -78,6 +217,7 @@ struct WritingPage: View {
     @State private var fixedSafeTop: CGFloat = Self.currentWindowMetrics().safeTop
     @State private var fixedSafeBottom: CGFloat = Self.currentWindowMetrics().safeBottom
     @State private var bottomOverlayHeight: CGFloat = 0
+    @State private var readingContentHeight: CGFloat = 0
     @State private var loadedAspectRatioByPhotoID: [String: Double] = [:]
     @State private var pendingFocusOnTypingAppear = false
     @State private var hasConsumedInitialWriteEntry = false
@@ -558,7 +698,18 @@ struct WritingPage: View {
             await playEntrance()
         }
         .sheet(item: $presentingVersions) { (history: WritingMemoryVersionHistory) in
-            EarlierVersionsSheet(history: history)
+            EarlierVersionsSheet(
+                history: history,
+                glossary: TranslationGlossary.fromAuthorNames(
+                    myName: myName,
+                    partnerName: partnerName,
+                    personNames: people?.people.map(\.name) ?? []
+                ),
+                onOpenAISettings: {
+                    presentingVersions = nil
+                    router.showSettings()
+                }
+            )
         }
         .sheet(isPresented: $isShowingExpandedEditor) {
             WritingExpandedComposerSheet(text: draftBinding)
@@ -1275,6 +1426,7 @@ struct WritingPage: View {
 
             readingStack(
                 memories: memories,
+                coarsePlaceName: placeState.displayedPlace,
                 arrival: arrival,
                 aiStatusMark: aiStatusMark,
                 aiLastOrganizedAt: aiLastOrganizedAt,
@@ -1283,16 +1435,24 @@ struct WritingPage: View {
         }
         .padding(.vertical, 2)
         .frame(maxWidth: .infinity, alignment: .leading)
-
-        return ViewThatFits(in: .vertical) {
-            content
-                .fixedSize(horizontal: false, vertical: true)
-
-            ScrollView(.vertical, showsIndicators: false) {
-                content
+        .onGeometryChange(for: CGFloat.self) { (proxy: GeometryProxy) -> CGFloat in
+            proxy.size.height
+        } action: { (measuredHeight: CGFloat) in
+            if abs(measuredHeight - readingContentHeight) > 0.5 {
+                readingContentHeight = measuredHeight
             }
-            .scrollBounceBehavior(.basedOnSize)
         }
+
+        let resolvedScrollHeight: CGFloat? = {
+            guard readingContentHeight > 0 else { return nil }
+            return maxHeight > 0 ? min(readingContentHeight, maxHeight) : readingContentHeight
+        }()
+
+        return ScrollView(.vertical, showsIndicators: false) {
+            content
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(height: resolvedScrollHeight)
         .phoneGlassPanel(solid: true)
         .onGeometryChange(for: CGFloat.self) { (proxy: GeometryProxy) -> CGFloat in
             proxy.size.height
@@ -1308,33 +1468,43 @@ struct WritingPage: View {
 
     private func readingStack(
         memories: [WritingMemoryItem],
+        coarsePlaceName: String?,
         arrival: CommentsNotificationArrival?,
         aiStatusMark: WritingAIStatusMarkState,
         aiLastOrganizedAt: Date?,
         versionsByMemoryID: [String: WritingMemoryVersionHistory]
     ) -> some View {
         let hasOwn: Bool = memories.contains(where: \.isOwn)
+        let pageTranslationItems: [TranslationItemInput] = PhoneWritingTranslationSupport.partnerTranslationItems(
+            memories: memories,
+            commentsByMemoryID: { (id: String) in actions.comments(for: id) }
+        )
         return VStack(alignment: .leading, spacing: 12) {
             if !memories.isEmpty {
-                VStack(alignment: .leading, spacing: 14) {
-                    ForEach(Array(memories.enumerated()), id: \.element.id) { (index: Int, item: WritingMemoryItem) in
-                        if index > 0 {
-                            Rectangle()
-                                .fill(Paper.line)
-                                .frame(height: 0.5)
-                                .accessibilityHidden(true)
+                WritingMemoriesTranslationList(pageTranslationItems: pageTranslationItems) { firstMissingPackItemID, downloadLanguagePack in
+                    VStack(alignment: .leading, spacing: 14) {
+                        ForEach(Array(memories.enumerated()), id: \.element.id) { (index: Int, item: WritingMemoryItem) in
+                            if index > 0 {
+                                Rectangle()
+                                    .fill(Paper.line)
+                                    .frame(height: 0.5)
+                                    .accessibilityHidden(true)
+                            }
+                            memoryRow(
+                                item,
+                                coarsePlaceName: coarsePlaceName,
+                                firstMissingPackItemID: firstMissingPackItemID,
+                                onDownloadLanguagePack: downloadLanguagePack,
+                                arrival: arrival?.memoryID == item.memoryID ? arrival : nil,
+                                history: versionsByMemoryID[item.memoryID],
+                                aiStatusMark: item.isOwn ? aiStatusMark : .hidden,
+                                aiLastOrganizedAt: item.isOwn ? aiLastOrganizedAt : nil
+                            )
                         }
-                        memoryRow(
-                            item,
-                            arrival: arrival?.memoryID == item.memoryID ? arrival : nil,
-                            history: versionsByMemoryID[item.memoryID],
-                            aiStatusMark: item.isOwn ? aiStatusMark : .hidden,
-                            aiLastOrganizedAt: item.isOwn ? aiLastOrganizedAt : nil
-                        )
                     }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("writing.memory")
                 }
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("writing.memory")
             }
 
             if !hasOwn {
@@ -1372,6 +1542,9 @@ struct WritingPage: View {
     @ViewBuilder
     private func memoryRow(
         _ item: WritingMemoryItem,
+        coarsePlaceName: String?,
+        firstMissingPackItemID: String?,
+        onDownloadLanguagePack: @escaping @MainActor (TranslationLanguage, TranslationLanguage) async throws -> Void,
         arrival: CommentsNotificationArrival?,
         history: WritingMemoryVersionHistory?,
         aiStatusMark: WritingAIStatusMarkState,
@@ -1437,12 +1610,31 @@ struct WritingPage: View {
                         .padding(.top, 2)
                     }
                 } else {
-                    Text(item.text)
-                        .font(PaperType.memory)
-                        .foregroundStyle(Paper.ink)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .accessibilityIdentifier(identifier)
+                    let translationItemID: String = PhoneWritingTranslationSupport.memoryItemID(for: item)
+                    TranslatedTextBlock(
+                        itemID: translationItemID,
+                        text: item.text,
+                        author: .partner,
+                        presentation: .expanded,
+                        font: PaperType.memory,
+                        foregroundStyle: Paper.ink,
+                        translationContext: {
+                            PhoneWritingTranslationSupport.memoryContext(
+                                memoryID: translationItemID,
+                                comments: item.memoryID.isEmpty ? [] : actions.comments(for: item.memoryID),
+                                coarsePlaceName: coarsePlaceName
+                            )
+                        },
+                        onDownloadLanguagePack: onDownloadLanguagePack,
+                        onOpenAISettings: { router.showSettings() },
+                        accessibilityIDPrefix: identifier,
+                        showsLanguagePackPrompt: PhoneWritingTranslationSupport.showsLanguagePackPrompt(
+                            for: translationItemID,
+                            firstMissingItemID: firstMissingPackItemID
+                        ),
+                        aiNotConfiguredMessage: PhoneTranslationGuidance.aiNotConfiguredMessage,
+                        aiNotConfiguredActionTitle: PhoneTranslationGuidance.aiNotConfiguredActionTitle
+                    )
                 }
 
                 if item.isUnsent {
@@ -1465,6 +1657,18 @@ struct WritingPage: View {
                     highlight: arrival?.highlight ?? .none,
                     alwaysShowsComposer: arrival != nil,
                     defaultComposerTarget: arrival?.composerTarget,
+                    showsAuthorAvatar: true,
+                    coarsePlaceName: coarsePlaceName,
+                    showsLanguagePackPrompt: { (commentID: String) in
+                        PhoneWritingTranslationSupport.showsLanguagePackPrompt(
+                            for: commentID,
+                            firstMissingItemID: firstMissingPackItemID
+                        )
+                    },
+                    onDownloadLanguagePack: onDownloadLanguagePack,
+                    aiNotConfiguredMessage: PhoneTranslationGuidance.aiNotConfiguredMessage,
+                    aiNotConfiguredActionTitle: PhoneTranslationGuidance.aiNotConfiguredActionTitle,
+                    onOpenAISettings: { router.showSettings() },
                     activeTarget: $activeCommentTarget,
                     focusedTarget: $focusedCommentTarget
                 )
@@ -1485,8 +1689,14 @@ struct WritingPage: View {
         item: WritingMemoryItem,
         arrival: CommentsNotificationArrival?
     ) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(AuthorNames.label(isOwn: item.isOwn, myName: myName, partnerName: partnerName))
+        let authorLabel: String = AuthorNames.label(isOwn: item.isOwn, myName: myName, partnerName: partnerName)
+        return HStack(alignment: .center, spacing: 6) {
+            PhoneAuthorInlineAvatar(
+                face: PhoneAuthorInlineAvatar.faceImage(isOwn: item.isOwn, people: people),
+                name: authorLabel,
+                isOwn: item.isOwn
+            )
+            Text(authorLabel)
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(item.isOwn ? Paper.accent : Paper.partner)
                 .fixedSize(horizontal: false, vertical: true)

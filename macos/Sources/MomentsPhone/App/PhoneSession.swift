@@ -21,6 +21,8 @@ final class PhoneSession {
     let thumbnails: PhoneThumbnails
     let actions: PhoneActions
     let people: PhonePeople
+    let translationSessionHost: TranslationSessionHostController
+    let translationCoordinator: TranslationCoordinator
     /// Sharing and sync; nil for an in-memory library, which never reaches
     /// iCloud.
     let sharing: SharingController?
@@ -74,6 +76,8 @@ final class PhoneSession {
         commentDraftsDefaults: UserDefaults? = nil,
         autosaveDelay: Duration = PhoneActions.defaultAutosaveDelay,
         onLocalSave: ((Set<SyncRecordKey>, Set<SyncRecordKey>) -> Void)? = nil,
+        translationSessionHost: TranslationSessionHostController,
+        translationCoordinator: TranslationCoordinator,
         demo: DemoSeeder.SharedChapters?
     ) {
         self.container = container
@@ -81,6 +85,8 @@ final class PhoneSession {
         self.notes = notes
         self.status = status
         self.sharing = sharing
+        self.translationSessionHost = translationSessionHost
+        self.translationCoordinator = translationCoordinator
         self.demo = demo
         shelf = ChapterShelf(store: store)
         people = PhonePeople(
@@ -127,13 +133,17 @@ final class PhoneSession {
         avatars: PersonAvatarFiles? = nil,
         authorNamesDefaults: UserDefaults? = nil,
         commentDraftsDefaults: UserDefaults? = nil,
-        autosaveDelay: Duration = PhoneActions.defaultAutosaveDelay
+        autosaveDelay: Duration = PhoneActions.defaultAutosaveDelay,
+        translationSessionHost: TranslationSessionHostController,
+        translationCoordinator: TranslationCoordinator
     ) {
         self.container = container
         self.store = store
         self.notes = notes
         self.status = status
         self.sharing = sharing
+        self.translationSessionHost = translationSessionHost
+        self.translationCoordinator = translationCoordinator
         shelf = ChapterShelf(store: store)
         people = PhonePeople(
             store: store,
@@ -241,6 +251,15 @@ final class PhoneSession {
         let status = PhoneStatus(sharing: sharing, network: network)
         status.accountHint = PhoneSession.hint(answer)
         let avatarFiles = PersonAvatarFiles(folder: library.folder.appending(path: "PersonAvatars", directoryHint: .isDirectory))
+        let translationSessionHost = TranslationSessionHostController()
+        let translationCache = TranslationCache(
+            directoryURL: TranslationCache.directoryURL(storeFolder: library.folder)
+        )
+        _ = translationCache.reconcileLibraryIdentity(storeFolder: library.folder, defaults: defaults)
+        let translationCoordinator = TranslationCoordinator(
+            engine: AppleTranslationEngine(hostBridge: translationSessionHost),
+            cache: translationCache
+        )
         #if DEBUG
         let session = PhoneSession(
             container: container,
@@ -252,6 +271,8 @@ final class PhoneSession {
             avatars: avatarFiles,
             authorNamesDefaults: defaults,
             commentDraftsDefaults: defaults,
+            translationSessionHost: translationSessionHost,
+            translationCoordinator: translationCoordinator,
             demo: nil
         )
         #else
@@ -264,7 +285,9 @@ final class PhoneSession {
             thumbnailCache: .shared,
             avatars: avatarFiles,
             authorNamesDefaults: defaults,
-            commentDraftsDefaults: defaults
+            commentDraftsDefaults: defaults,
+            translationSessionHost: translationSessionHost,
+            translationCoordinator: translationCoordinator
         )
         #endif
         session.library = library
@@ -757,6 +780,20 @@ final class PhoneSession {
             initialSyncInProgress: initialSync
         )
         let cache = ThumbnailCache(directory: nil, photos: nil)
+        let translationSessionHost = TranslationSessionHostController()
+        // Non-translation UI tests and unit-test hosts MUST NEVER construct
+        // a live `AppleTranslationEngine` or `CloudAITranslationEngine`, nor
+        // leak per-launch UUID cache folders under /tmp.
+        let noOpCache = TranslationCache(
+            directoryURL: FileManager.default.temporaryDirectory
+                .appending(path: "MomentsPhone-NoOp-Translation", directoryHint: .isDirectory)
+        )
+        let translationCoordinator = TranslationCoordinator(
+            engine: PhoneUITestNoOpTranslationEngine(),
+            cache: noOpCache,
+            cloudEngineProvider: { PhoneIsolatedUnavailableCloudEngine() },
+            transitionGate: nil
+        )
         return PhoneSession(
             container: container,
             store: store,
@@ -766,6 +803,8 @@ final class PhoneSession {
             thumbnailCache: cache,
             autosaveDelay: autosaveDelay,
             onLocalSave: onLocalSave,
+            translationSessionHost: translationSessionHost,
+            translationCoordinator: translationCoordinator,
             demo: demo
         )
     }
@@ -783,6 +822,45 @@ final class PhoneSession {
 }
 
 #if DEBUG
+/// Stub cloud engine injected into in-memory/test `PhoneSession` instances so
+/// tests and demo scenarios never construct a real `CloudAITranslationEngine`
+/// or touch `AIKeychain`.
+private struct PhoneIsolatedUnavailableCloudEngine: TranslationEngine {
+    let engineTier: TranslationEngineTier = .cloudAI(modelID: "")
+    let providerDisplayName: String = "AI"
+
+    func availability(from source: TranslationLanguage, to target: TranslationLanguage) async -> TranslationAvailability {
+        .unsupported
+    }
+
+    func translate(_ request: TranslationRequest) async throws -> TranslationResult {
+        throw TranslationEngineError.engineUnavailable(reason: "AI not configured in isolated PhoneSession")
+    }
+
+    func translateBatch(_ requests: [TranslationRequest]) async throws -> [TranslationResult] {
+        throw TranslationEngineError.engineUnavailable(reason: "AI not configured in isolated PhoneSession")
+    }
+}
+
+/// No-op translation engine used in non-translation UI tests and unit-test
+/// hosts (`PhoneSession.openInMemory`) so tests never touch `Translation.framework`
+/// or pollute unrelated screenshots with missing-pack download prompts.
+private struct PhoneUITestNoOpTranslationEngine: TranslationEngine {
+    let engineTier: TranslationEngineTier = .appleHighFidelity
+    let providerDisplayName: String = "Apple"
+
+    func availability(from source: TranslationLanguage, to target: TranslationLanguage) async -> TranslationAvailability {
+        .unsupported
+    }
+
+    func translate(_ request: TranslationRequest) async throws -> TranslationResult {
+        throw TranslationEngineError.engineUnavailable(reason: "Translation disabled in non-translation test host")
+    }
+
+    func translateBatch(_ requests: [TranslationRequest]) async throws -> [TranslationResult] {
+        throw TranslationEngineError.engineUnavailable(reason: "Translation disabled in non-translation test host")
+    }
+}
 /// Synthetic, zero-network organizer used strictly by DEBUG UI tests via
 /// `-MomentsPhoneTestAI <mode>` to verify sending, organized, failure, retry,
 /// and non-blocking dismissal without touching any real AI service.
