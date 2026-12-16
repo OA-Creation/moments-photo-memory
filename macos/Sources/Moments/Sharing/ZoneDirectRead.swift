@@ -95,6 +95,144 @@ enum ZoneDirectRead {
             return .other
         }
     }
+
+    /// Rate-limit or transient busy error that calls for retry-after backoff
+    /// during multi-zone batched direct reads.
+    enum ThrottleKind: Equatable, Sendable {
+        case requestRateLimited(retryAfter: TimeInterval?)
+        case zoneBusy(retryAfter: TimeInterval?)
+    }
+
+    static func throttleKind(of error: Error) -> ThrottleKind? {
+        guard let ckError = error as? CKError else { return nil }
+        switch ckError.code {
+        case .requestRateLimited: return .requestRateLimited(retryAfter: ckError.retryAfterSeconds)
+        case .zoneBusy: return .zoneBusy(retryAfter: ckError.retryAfterSeconds)
+        case .partialFailure:
+            guard let partial = ckError.partialErrorsByItemID?.values else { return nil }
+            var rateLimit: TimeInterval?
+            var sawRateLimit = false
+            var zoneBusy: TimeInterval?
+            var sawZoneBusy = false
+            for inner in partial {
+                switch throttleKind(of: inner) {
+                case .requestRateLimited(let retry):
+                    sawRateLimit = true
+                    if let retry { rateLimit = max(rateLimit ?? 0, retry) }
+                case .zoneBusy(let retry):
+                    sawZoneBusy = true
+                    if let retry { zoneBusy = max(zoneBusy ?? 0, retry) }
+                case nil: break
+                }
+            }
+            if sawRateLimit { return .requestRateLimited(retryAfter: rateLimit) }
+            if sawZoneBusy { return .zoneBusy(retryAfter: zoneBusy) }
+            return nil
+        default: return nil
+        }
+    }
+
+    /// Batching and retry-after backoff policy for multi-zone direct reads
+    /// when ``DailyCirclesFlag`` is enabled.
+    struct BatchThrottlePolicy: Equatable, Sendable {
+        var maxZonesPerBatch: Int = 3
+        var interBatchDelay: TimeInterval = 0.5
+        var defaultRetryAfter: TimeInterval = 5
+        var maxRetriesPerZone: Int = 2
+        var maxSingleBackoff: TimeInterval = 60
+
+        func backoffSeconds(for throttle: ThrottleKind) -> TimeInterval {
+            switch throttle {
+            case .requestRateLimited(let seconds), .zoneBusy(let seconds):
+                if let seconds, seconds > 0 { return seconds }
+                return max(0, defaultRetryAfter)
+            }
+        }
+    }
+
+    struct BatchRunReport: Equatable, Sendable {
+        var batchesRun: Int = 0
+        var batches: [[CKRecordZone.ID]] = []
+        var interBatchSleeps: [TimeInterval] = []
+        var backoffSleeps: [TimeInterval] = []
+        var stoppedEarlyForRateLimit: Bool = false
+        var rateLimitWaitSeconds: TimeInterval = 0
+    }
+
+    /// Reads `zoneIDs` sequentially when `dailyCirclesEnabled` is `false`
+    /// (legacy behavior unchanged), or in throttled batches with
+    /// `.requestRateLimited` / `.zoneBusy` retry-after backoff when `true`.
+    @discardableResult
+    static func runBatched(
+        zoneIDs: [CKRecordZone.ID],
+        dailyCirclesEnabled: Bool = DailyCirclesFlag.isEnabled,
+        policy: BatchThrottlePolicy = BatchThrottlePolicy(),
+        shouldContinue: () async -> Bool = { true },
+        sleep: (TimeInterval) async -> Void = { seconds in
+            guard seconds > 0 else { return }
+            try? await Task.sleep(for: .seconds(seconds))
+        },
+        readZone: (CKRecordZone.ID, Int) async -> Error?,
+        onFinalFailure: (CKRecordZone.ID, Error) async -> Void = { _, _ in }
+    ) async -> BatchRunReport {
+        var report = BatchRunReport()
+        guard !zoneIDs.isEmpty else { return report }
+        if !dailyCirclesEnabled {
+            var attempted: [CKRecordZone.ID] = []
+            for zoneID in zoneIDs {
+                guard await shouldContinue() else { break }
+                attempted.append(zoneID)
+                if let error = await readZone(zoneID, 0) { await onFinalFailure(zoneID, error) }
+            }
+            if !attempted.isEmpty { report.batches = [attempted]; report.batchesRun = 1 }
+            return report
+        }
+
+        let batchSize = max(1, policy.maxZonesPerBatch)
+        for (batchIndex, start) in stride(from: 0, to: zoneIDs.count, by: batchSize).enumerated() {
+            guard await shouldContinue() else { break }
+            if batchIndex > 0, policy.interBatchDelay > 0 {
+                report.interBatchSleeps.append(policy.interBatchDelay)
+                await sleep(policy.interBatchDelay)
+                guard await shouldContinue() else { break }
+            }
+            var batchAttempted: [CKRecordZone.ID] = []
+            var stopPass = false
+            for zoneID in zoneIDs[start..<min(start + batchSize, zoneIDs.count)] {
+                guard await shouldContinue() else { stopPass = true; break }
+                batchAttempted.append(zoneID)
+                var attempt = 0
+                while true {
+                    guard let error = await readZone(zoneID, attempt) else { break }
+                    guard let throttle = throttleKind(of: error) else {
+                        await onFinalFailure(zoneID, error)
+                        break
+                    }
+                    let wait = policy.backoffSeconds(for: throttle)
+                    if case .requestRateLimited = throttle {
+                        report.rateLimitWaitSeconds = max(report.rateLimitWaitSeconds, wait)
+                    }
+                    if attempt < policy.maxRetriesPerZone, wait <= policy.maxSingleBackoff {
+                        attempt += 1
+                        report.backoffSleeps.append(wait)
+                        await sleep(wait)
+                        guard await shouldContinue() else { stopPass = true; break }
+                        continue
+                    }
+                    await onFinalFailure(zoneID, error)
+                    if case .requestRateLimited = throttle {
+                        report.stoppedEarlyForRateLimit = true
+                        stopPass = true
+                    }
+                    break
+                }
+                if stopPass { break }
+            }
+            if !batchAttempted.isEmpty { report.batches.append(batchAttempted); report.batchesRun += 1 }
+            if stopPass { break }
+        }
+        return report
+    }
 }
 
 /// How often the app reads the zone itself: at most once per `minimumGap`,
@@ -104,6 +242,11 @@ enum ZoneDirectRead {
 struct ZoneDirectReadGate {
     var minimumGap: TimeInterval = 15
     private(set) var notBefore: Date = .distantPast
+
+    /// Whether a read may start at `now` without advancing `notBefore`.
+    func isReady(now: Date) -> Bool {
+        !(now < notBefore)
+    }
 
     /// Whether a read may start now; if so, the next waits `minimumGap`.
     mutating func take(now: Date) -> Bool {

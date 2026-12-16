@@ -1,0 +1,659 @@
+import CloudKit
+import Foundation
+import MomentsCore
+import os
+import SwiftData
+import XCTest
+@testable import Moments
+
+/// S2 step 4 tests: dynamic `.circle(id:)` slot registration/unregistration on
+/// `CloudSyncEngine` and multi-zone batched/throttled `ZoneDirectRead`, all
+/// gated behind `DailyCirclesFlag`.
+final class CloudSyncEngineCircleSlotsAndDirectReadTests: XCTestCase {
+    private var folder: URL!
+    private var defaultsSuiteName: String!
+    private var defaults: UserDefaults!
+    private var containers: [ModelContainer] = []
+    private let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+    private let ownKey = Data(repeating: 0x4A, count: 32)
+    private let accounts = SyncAccountMap(currentAccountID: "_owner", partnerAccountID: "_partner")
+    private let sharedZoneID = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: CKCurrentUserDefaultName)
+    private let ownZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+    private let ownPreviewsZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownPreviewsZoneName, ownerName: CKCurrentUserDefaultName)
+
+    override func setUpWithError() throws {
+        folder = FileManager.default.temporaryDirectory
+            .appending(path: "CloudSyncEngineCircleSlotsTests-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defaultsSuiteName = "com.moments.tests.s2-4.\(UUID().uuidString)"
+        defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsSuiteName))
+    }
+
+    override func tearDown() {
+        containers.removeAll()
+        if let defaultsSuiteName {
+            UserDefaults().removePersistentDomain(forName: defaultsSuiteName)
+        }
+        try? FileManager.default.removeItem(at: folder)
+        super.tearDown()
+    }
+
+    private func dir(_ name: String) -> URL {
+        folder.appending(path: name, directoryHint: .isDirectory)
+    }
+
+    private func circleZoneID(_ id: String, ownerName: String = CKCurrentUserDefaultName) -> CKRecordZone.ID {
+        CKRecordZone.ID(zoneName: SyncStateStore.circleZoneName(for: id), ownerName: ownerName)
+    }
+
+    private func makeCircleDailyCK(id: String, author: String, remark: String, zoneID: CKRecordZone.ID) throws -> CKRecord {
+        try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+            from: SyncRecord(type: .dailyMoment, id: id, fields: [
+                "authorAccountID": .string(author), "authorDisplayName": .string(author),
+                "captureDate": .date(t0), "createdAt": .date(t0), "updatedAt": .date(t0),
+                "mediaKindRaw": .string("photo"), "remarkText": .string(remark),
+                SyncSchema.idField: .string(id), SyncSchema.formatField: .int(1)
+            ]),
+            space: .circle,
+            recordName: SyncRecordName.make(type: .dailyMoment, id: id),
+            zoneID: zoneID, systemFields: nil, assetFile: { _ in nil }
+        ))
+    }
+
+    private func makeSharedTripCK(id: String, name: String, zoneID: CKRecordZone.ID) throws -> CKRecord {
+        try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+            from: SyncRecord(type: .trip, id: id, fields: [
+                "name": .string(name),
+                "updatedAt": .date(t0),
+                "updatedBy": .string("_partner"),
+                SyncSchema.idField: .string(id),
+                SyncSchema.formatField: .int(1)
+            ]),
+            space: .shared,
+            recordName: SyncRecordName.make(type: .trip, id: id),
+            zoneID: zoneID, systemFields: nil, assetFile: { _ in nil }
+        ))
+    }
+
+    @MainActor
+    private func seedLibrary(in container: ModelContainer) throws {
+        let ctx = container.mainContext
+        let sharedTrip = Trip(id: "t-shared", name: "Porto", updatedAt: t0, updatedBy: MomentsAccount.localID)
+        let privateTrip = Trip(id: "t-private", name: "Private Notes", updatedAt: t0, updatedBy: MomentsAccount.localID)
+        let ownShared = MediaItem(id: "m-shared", captureDate: t0, width: 800, height: 600, title: "", trip: sharedTrip, updatedAt: t0, updatedBy: MomentsAccount.localID)
+        ownShared.ownerAccountID = MomentsAccount.localID
+        let ownPrivate = MediaItem(id: "m-private", captureDate: t0, width: 800, height: 600, title: "", trip: privateTrip, updatedAt: t0, updatedBy: MomentsAccount.localID)
+        ownPrivate.ownerAccountID = MomentsAccount.localID
+        let mem = Memory(id: "mem-shared", text: "River walk", author: .me, authorAccountID: MomentsAccount.localID, createdAt: t0, updatedAt: t0, updatedBy: MomentsAccount.localID, mediaItem: ownShared)
+        [sharedTrip, privateTrip].forEach(ctx.insert)
+        [ownShared, ownPrivate].forEach(ctx.insert)
+        ctx.insert(mem)
+        try ctx.save()
+    }
+
+    // MARK: - 1. Flag Off: Zero Circle Registration & Identical Direct-Read Behavior
+
+    @MainActor
+    func testDailyCirclesFlagOffRegistersZeroCircleSlotsAndLeavesDirectReadUnchanged() async throws {
+        XCTAssertFalse(DailyCirclesFlag.isEnabled(in: defaults))
+        let flagProvider: @Sendable () -> Bool = { [defaults = self.defaults!] in
+            DailyCirclesFlag.isEnabled(in: defaults)
+        }
+
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(container)
+        let initCircleFolder = dir("flag-off-init-circle")
+        let dynamicCircleFolder = dir("flag-off-dynamic-circle")
+
+        // Even if a circle registration is passed at init while the flag is off,
+        // it is filtered out and zero circle folders are created on disk.
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: container,
+            scope: .privateDatabase,
+            zones: [
+                .init(kind: .partnerShared, zoneID: sharedZoneID, stateFolder: dir("flag-off-shared")),
+                .init(kind: .own, zoneID: ownZoneID, stateFolder: dir("flag-off-own"), recordNameKey: ownKey),
+                .init(kind: .circle(id: "c-init"), zoneID: circleZoneID("c-init"), stateFolder: initCircleFolder)
+            ],
+            excludedZoneIDs: [ownPreviewsZoneID],
+            accounts: accounts,
+            previews: SharedPreviewFiles(folder: dir("flag-off-previews")),
+            dailyCirclesEnabled: flagProvider
+        )
+
+        let initZones = await engine.registeredZoneIDs
+        let initCircles = await engine.registeredCircleZoneIDs
+        XCTAssertEqual(initZones, [sharedZoneID, ownZoneID])
+        XCTAssertTrue(initCircles.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: initCircleFolder.path))
+
+        // Dynamic registration while flag is off is a clean no-op with zero side effects.
+        let registered = try await engine.registerCircleSlot(
+            .init(kind: .circle(id: "c-dyn"), zoneID: circleZoneID("c-dyn"), stateFolder: dynamicCircleFolder)
+        )
+        XCTAssertFalse(registered)
+        let zonesAfter = await engine.registeredZoneIDs
+        let circlesAfter = await engine.registeredCircleZoneIDs
+        XCTAssertEqual(zonesAfter, [sharedZoneID, ownZoneID])
+        XCTAssertTrue(circlesAfter.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dynamicCircleFolder.path))
+
+        // Direct read with flag off: sequential, zero batch sleeps, zero retry-after sleeps.
+        let readCalls = OSAllocatedUnfairLock<[(CKRecordZone.ID, Int)]>(initialState: [])
+        let sleeps = OSAllocatedUnfairLock<[TimeInterval]>(initialState: [])
+        await engine.testConfigureDirectRead(
+            policy: .init(maxZonesPerBatch: 1, interBatchDelay: 1.0, defaultRetryAfter: 5, maxRetriesPerZone: 2, maxSingleBackoff: 60),
+            now: { [t0] in t0 },
+            sleep: { seconds in sleeps.withLock { $0.append(seconds) } },
+            handler: { zoneID, attempt in
+                readCalls.withLock { $0.append((zoneID, attempt)) }
+                return CKError(.requestRateLimited, userInfo: [CKErrorRetryAfterKey: 2.0])
+            }
+        )
+        let report = await engine.readZoneDirectly()
+        XCTAssertEqual(report, ZoneDirectRead.BatchRunReport())
+        XCTAssertEqual(readCalls.withLock { $0.map(\.0) }, [sharedZoneID, ownZoneID])
+        XCTAssertEqual(readCalls.withLock { $0.map(\.1) }, [0, 0])
+        XCTAssertTrue(sleeps.withLock { $0.isEmpty }, "flag-off direct read must never sleep or retry")
+    }
+
+    // MARK: - 2. Flag On: Register 3 Circles, Unregister 1, Fixed Slots Untouched
+
+    @MainActor
+    func testRegisterThreeOwnedCirclesAndUnregisterOneLeavesSharedOwnAndOwnPreviewsUntouched() async throws {
+        DailyCirclesFlag.setEnabled(true, in: defaults)
+        let flagProvider: @Sendable () -> Bool = { [defaults = self.defaults!] in
+            DailyCirclesFlag.isEnabled(in: defaults)
+        }
+
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(container)
+        try seedLibrary(in: container)
+
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: container,
+            scope: .privateDatabase,
+            zones: [
+                .init(kind: .partnerShared, zoneID: sharedZoneID, stateFolder: dir("iso-shared")),
+                .init(kind: .own, zoneID: ownZoneID, stateFolder: dir("iso-own"), recordNameKey: ownKey)
+            ],
+            excludedZoneIDs: [ownPreviewsZoneID],
+            accounts: accounts,
+            previews: SharedPreviewFiles(folder: dir("iso-previews")),
+            dailyCirclesEnabled: flagProvider
+        )
+
+        // Populate base records + archived systemFields on shared and own.
+        let initialReconcile = await engine.reconcile(sharingScope: .selectedTrips(["t-shared"]))
+        _ = await engine.testSendAndConfirmNextBatch(forZoneID: sharedZoneID, now: t0)
+        _ = await engine.testSendAndConfirmNextBatch(forZoneID: ownZoneID, now: t0)
+
+        // Create fresh pending changes on both shared and own, plus a fetch trouble on shared.
+        let extraSharedTrip = Trip(id: "t-pending-shared", name: "Pending Shared", updatedAt: t0.addingTimeInterval(60), updatedBy: MomentsAccount.localID)
+        let extraPrivateTrip = Trip(id: "t-pending-own", name: "Pending Own", updatedAt: t0.addingTimeInterval(60), updatedBy: MomentsAccount.localID)
+        container.mainContext.insert(extraSharedTrip)
+        container.mainContext.insert(extraPrivateTrip)
+        try container.mainContext.save()
+        _ = await engine.reconcile(
+            sharingScope: .selectedTrips(["t-shared", "t-pending-shared"]),
+            localChanges: SyncLocalChanges(saved: [extraSharedTrip.persistentModelID, extraPrivateTrip.persistentModelID])
+        )
+        await engine.testSeedFetchTrouble(.offline, in: .shared)
+
+        // Capture exact fixed-slot baselines before any circle mutations.
+        let sharedStatusBefore = await engine.status(for: sharedZoneID)
+        let ownStatusBefore = await engine.status(for: ownZoneID)
+        let sharedPendingBefore = await engine.testPendingKeys(for: sharedZoneID)
+        let ownPendingBefore = await engine.testPendingKeys(for: ownZoneID)
+        let sharedKeysBefore = await engine.currentZoneKeys(zoneID: sharedZoneID)
+        let ownKeysBefore = await engine.currentZoneKeys(zoneID: ownZoneID)
+        let sharedTripSysBeforeData = await engine.testBaseSystemFields(for: SyncRecordKey(.trip, "t-shared"), in: sharedZoneID)
+        let ownTripSysBeforeData = await engine.testBaseSystemFields(for: SyncRecordKey(.trip, "t-private"), in: ownZoneID)
+        let sharedTripSysBefore = try XCTUnwrap(sharedTripSysBeforeData)
+        let ownTripSysBefore = try XCTUnwrap(ownTripSysBeforeData)
+        XCTAssertEqual(sharedPendingBefore.saves, [SyncRecordKey(.trip, "t-pending-shared")])
+        XCTAssertTrue(ownPendingBefore.saves.contains(SyncRecordKey(.trip, "t-pending-own")))
+        XCTAssertEqual(sharedStatusBefore.trouble, .offline)
+        let excludedBefore = await engine.excludedZoneIDs
+        XCTAssertEqual(excludedBefore, [ownPreviewsZoneID])
+
+        // Register 3 owned circle slots dynamically.
+        let c1 = circleZoneID("circle-1")
+        let c2 = circleZoneID("circle-2")
+        let c3 = circleZoneID("circle-3")
+        let c2Folder = dir("iso-c2")
+        let reg1 = try await engine.registerCircleSlot(.init(kind: .circle(id: "circle-1"), zoneID: c1, stateFolder: dir("iso-c1")))
+        let reg2 = try await engine.registerCircleSlot(.init(kind: .circle(id: "circle-2"), zoneID: c2, stateFolder: c2Folder))
+        let reg3 = try await engine.registerCircleSlot(.init(kind: .circle(id: "circle-3"), zoneID: c3, stateFolder: dir("iso-c3")))
+        XCTAssertTrue(reg1)
+        XCTAssertTrue(reg2)
+        XCTAssertTrue(reg3)
+        // Idempotent duplicate registration returns false without touching anything.
+        let reg2Again = try await engine.registerCircleSlot(.init(kind: .circle(id: "circle-2"), zoneID: c2, stateFolder: c2Folder))
+        XCTAssertFalse(reg2Again)
+
+        // Non-circle and excluded zones are rejected by registerCircleSlot.
+        do {
+            _ = try await engine.registerCircleSlot(.init(kind: .ownPreviews, zoneID: ownPreviewsZoneID, stateFolder: dir("iso-bad-prev")))
+            XCTFail("expected previewZoneNotAllowedInSyncEngine")
+        } catch let error as CloudSyncEngineError {
+            XCTAssertEqual(error, .previewZoneNotAllowedInSyncEngine)
+        }
+        do {
+            _ = try await engine.registerCircleSlot(.init(kind: .partnerShared, zoneID: sharedZoneID, stateFolder: dir("iso-bad-shared")))
+            XCTFail("expected invalidCircleZoneName")
+        } catch let error as CloudSyncEngineError {
+            XCTAssertEqual(error, .invalidCircleZoneName(sharedZoneID.zoneName))
+        }
+
+        let circles3 = await engine.registeredCircleZoneIDs
+        XCTAssertEqual(circles3, [c1, c2, c3])
+
+        // Fetch one daily moment into each of the 3 circles.
+        await engine.testApplyFetched(modifications: [
+            try makeCircleDailyCK(id: "dm-c1", author: "_friend1", remark: "Circle 1", zoneID: c1),
+            try makeCircleDailyCK(id: "dm-c2", author: "_friend2", remark: "Circle 2", zoneID: c2),
+            try makeCircleDailyCK(id: "dm-c3", author: "_friend3", remark: "Circle 3", zoneID: c3)
+        ])
+        let c1Keys = await engine.currentZoneKeys(zoneID: c1)
+        let c2Keys = await engine.currentZoneKeys(zoneID: c2)
+        let c3Keys = await engine.currentZoneKeys(zoneID: c3)
+        XCTAssertEqual(c1Keys, [SyncRecordKey(.dailyMoment, "dm-c1")])
+        XCTAssertEqual(c2Keys, [SyncRecordKey(.dailyMoment, "dm-c2")])
+        XCTAssertEqual(c3Keys, [SyncRecordKey(.dailyMoment, "dm-c3")])
+
+        // Unregister 1 circle (circle-2) with forgetState: true; fixed slots cannot be unregistered.
+        let unregShared = try await engine.unregisterCircleSlot(zoneID: sharedZoneID, forgetState: true)
+        let unregOwn = try await engine.unregisterCircleSlot(zoneID: ownZoneID, forgetState: true)
+        let unregPreviews = try await engine.unregisterCircleSlot(zoneID: ownPreviewsZoneID, forgetState: true)
+        let unregC2 = try await engine.unregisterCircleSlot(circleID: "circle-2", forgetState: true)
+        let unregC2Again = try await engine.unregisterCircleSlot(circleID: "circle-2", forgetState: true)
+        XCTAssertFalse(unregShared)
+        XCTAssertFalse(unregOwn)
+        XCTAssertFalse(unregPreviews)
+        XCTAssertTrue(unregC2)
+        XCTAssertFalse(unregC2Again)
+
+        let circlesAfter = await engine.registeredCircleZoneIDs
+        XCTAssertEqual(circlesAfter, [c1, c3])
+        let c1KeysAfter = await engine.currentZoneKeys(zoneID: c1)
+        let c3KeysAfter = await engine.currentZoneKeys(zoneID: c3)
+        XCTAssertEqual(c1KeysAfter, [SyncRecordKey(.dailyMoment, "dm-c1")])
+        XCTAssertEqual(c3KeysAfter, [SyncRecordKey(.dailyMoment, "dm-c3")])
+        let c2KindAfter = await engine.slotKind(for: c2)
+        XCTAssertNil(c2KindAfter)
+
+        // Assert moments-shared, moments-own, and moments-own-previews are completely unchanged.
+        let sharedStatusAfter = await engine.status(for: sharedZoneID)
+        let ownStatusAfter = await engine.status(for: ownZoneID)
+        let sharedPendingAfter = await engine.testPendingKeys(for: sharedZoneID)
+        let ownPendingAfter = await engine.testPendingKeys(for: ownZoneID)
+        let sharedKeysAfter = await engine.currentZoneKeys(zoneID: sharedZoneID)
+        let ownKeysAfter = await engine.currentZoneKeys(zoneID: ownZoneID)
+        let sharedTripSysAfter = await engine.testBaseSystemFields(for: SyncRecordKey(.trip, "t-shared"), in: sharedZoneID)
+        let ownTripSysAfter = await engine.testBaseSystemFields(for: SyncRecordKey(.trip, "t-private"), in: ownZoneID)
+
+        XCTAssertEqual(sharedStatusAfter, sharedStatusBefore)
+        XCTAssertEqual(ownStatusAfter, ownStatusBefore)
+        XCTAssertEqual(sharedPendingAfter.saves, sharedPendingBefore.saves)
+        XCTAssertEqual(sharedPendingAfter.deletes, sharedPendingBefore.deletes)
+        XCTAssertEqual(ownPendingAfter.saves, ownPendingBefore.saves)
+        XCTAssertEqual(ownPendingAfter.deletes, ownPendingBefore.deletes)
+        XCTAssertEqual(sharedKeysAfter, sharedKeysBefore)
+        XCTAssertEqual(ownKeysAfter, ownKeysBefore)
+        XCTAssertEqual(sharedTripSysAfter, sharedTripSysBefore)
+        XCTAssertEqual(ownTripSysAfter, ownTripSysBefore)
+        let excludedAfter = await engine.excludedZoneIDs
+        XCTAssertEqual(excludedAfter, [ownPreviewsZoneID])
+        let fetchScope = CloudSyncEngine.fetchChangesScope(requested: .all, excludedZoneIDs: excludedAfter)
+        if case .allExcluding(let excluded) = fetchScope {
+            XCTAssertEqual(Set(excluded), [ownPreviewsZoneID])
+        } else {
+            XCTFail("expected own-previews to remain excluded")
+        }
+        let afterReconcile = await engine.reconcile(sharingScope: .selectedTrips(["t-shared", "t-pending-shared"]))
+        XCTAssertEqual(afterReconcile.desiredOwnMediaIDs, initialReconcile.desiredOwnMediaIDs)
+    }
+
+    @MainActor
+    func testInvitedCirclesOnSharedDatabaseRegisterUnregisterAndLogNoOwnerInfo() async throws {
+        DailyCirclesFlag.setEnabled(true, in: defaults)
+        let flagProvider: @Sendable () -> Bool = { [defaults = self.defaults!] in
+            DailyCirclesFlag.isEnabled(in: defaults)
+        }
+
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(container)
+        let partnerAccounts = SyncAccountMap(currentAccountID: "_partner", partnerAccountID: "_owner")
+        let partnerSharedZone = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: "_owner")
+        let secretOwnerA = "_secret-owner-alpha-991"
+        let secretOwnerB = "_secret-owner-beta-992"
+        let invitedA = circleZoneID("inv-a", ownerName: secretOwnerA)
+        let invitedB = circleZoneID("inv-b", ownerName: secretOwnerB)
+
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: container,
+            scope: .sharedDatabase,
+            zones: [.init(kind: .partnerShared, zoneID: partnerSharedZone, stateFolder: dir("inv-shared"))],
+            accounts: partnerAccounts,
+            previews: SharedPreviewFiles(folder: dir("inv-previews")),
+            dailyCirclesEnabled: flagProvider
+        )
+
+        await engine.testApplyFetched(modifications: [try makeSharedTripCK(id: "t-couple", name: "Couple", zoneID: partnerSharedZone)])
+        let coupleSysBeforeData = await engine.testBaseSystemFields(for: SyncRecordKey(.trip, "t-couple"), in: partnerSharedZone)
+        let coupleSysBefore = try XCTUnwrap(coupleSysBeforeData)
+        let coupleKeysBefore = await engine.currentZoneKeys(zoneID: partnerSharedZone)
+
+        let regA = try await engine.registerCircleSlot(.init(kind: .circle(id: "inv-a"), zoneID: invitedA, stateFolder: dir("inv-ca")))
+        let regB = try await engine.registerCircleSlot(.init(kind: .circle(id: "inv-b"), zoneID: invitedB, stateFolder: dir("inv-cb")))
+        XCTAssertTrue(regA)
+        XCTAssertTrue(regB)
+        let registered = await engine.registeredCircleZoneIDs
+        XCTAssertEqual(registered, [invitedA, invitedB])
+
+        await engine.testApplyFetched(modifications: [
+            try makeCircleDailyCK(id: "dm-inv-a", author: secretOwnerA, remark: "Hi A", zoneID: invitedA),
+            try makeCircleDailyCK(id: "dm-inv-b", author: secretOwnerB, remark: "Hi B", zoneID: invitedB)
+        ])
+
+        let unregA = try await engine.unregisterCircleSlot(zoneID: invitedA, forgetState: true)
+        XCTAssertTrue(unregA)
+        let remaining = await engine.registeredCircleZoneIDs
+        XCTAssertEqual(remaining, [invitedB])
+        let coupleKeysAfter = await engine.currentZoneKeys(zoneID: partnerSharedZone)
+        let coupleSysAfter = await engine.testBaseSystemFields(for: SyncRecordKey(.trip, "t-couple"), in: partnerSharedZone)
+        XCTAssertEqual(coupleKeysAfter, coupleKeysBefore)
+        XCTAssertEqual(coupleSysAfter, coupleSysBefore)
+
+        // Diagnostics journal must never contain ownerName or account identifiers.
+        let recentLines = MomentsLog.journal.recent.map(\.codeLine).joined(separator: "\n")
+        XCTAssertFalse(recentLines.contains(secretOwnerA))
+        XCTAssertFalse(recentLines.contains(secretOwnerB))
+
+        // Circle-only shared engine: unregistering the last circle must not crash status lookup.
+        let circleOnlyContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(circleOnlyContainer)
+        let onlyEngine = try CloudSyncEngine.makeForTesting(
+            container: circleOnlyContainer,
+            scope: .sharedDatabase,
+            zones: [.init(kind: .circle(id: "solo"), zoneID: circleZoneID("solo", ownerName: secretOwnerA), stateFolder: dir("solo-c"))],
+            accounts: partnerAccounts,
+            previews: SharedPreviewFiles(folder: dir("solo-p")),
+            dailyCirclesEnabled: flagProvider
+        )
+        let unregSolo = try await onlyEngine.unregisterCircleSlot(circleID: "solo", forgetState: true)
+        XCTAssertTrue(unregSolo)
+        let emptyStatus = await onlyEngine.status
+        XCTAssertEqual(emptyStatus, CloudSyncEngine.Status())
+    }
+
+    // MARK: - 3. Circle Zone Deletion (`zoneNotFound`) Must Not Affect Partner Share
+
+    @MainActor
+    func testRegisteredCircleZoneNotFoundViaSendAndDirectReadDoesNotEndPartnerShare() async throws {
+        DailyCirclesFlag.setEnabled(true, in: defaults)
+        let flagProvider: @Sendable () -> Bool = { [defaults = self.defaults!] in
+            DailyCirclesFlag.isEnabled(in: defaults)
+        }
+
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(container)
+        let partnerAccounts = SyncAccountMap(currentAccountID: "_partner", partnerAccountID: "_owner")
+        let partnerSharedZone = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: "_owner")
+        let friendCircle1 = circleZoneID("gone-1", ownerName: "_friend1")
+        let friendCircle2 = circleZoneID("live-2", ownerName: "_friend2")
+
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: container,
+            scope: .sharedDatabase,
+            zones: [.init(kind: .partnerShared, zoneID: partnerSharedZone, stateFolder: dir("znf-shared"))],
+            accounts: partnerAccounts,
+            previews: SharedPreviewFiles(folder: dir("znf-previews")),
+            dailyCirclesEnabled: flagProvider
+        )
+        let shareEndedCount = OSAllocatedUnfairLock<Int>(initialState: 0)
+        await engine.setShareEndedHandler { shareEndedCount.withLock { $0 += 1 } }
+
+        await engine.testApplyFetched(modifications: [try makeSharedTripCK(id: "t-couple-safe", name: "Safe", zoneID: partnerSharedZone)])
+        let keysBefore = await engine.currentZoneKeys(zoneID: partnerSharedZone)
+        let sysBeforeData = await engine.testBaseSystemFields(for: SyncRecordKey(.trip, "t-couple-safe"), in: partnerSharedZone)
+        let sysBefore = try XCTUnwrap(sysBeforeData)
+
+        let regGone = try await engine.registerCircleSlot(.init(kind: .circle(id: "gone-1"), zoneID: friendCircle1, stateFolder: dir("znf-c1")))
+        let regLive = try await engine.registerCircleSlot(.init(kind: .circle(id: "live-2"), zoneID: friendCircle2, stateFolder: dir("znf-c2")))
+        XCTAssertTrue(regGone)
+        XCTAssertTrue(regLive)
+
+        // 1. Send-path handleZoneNotFound on dynamically registered circle does not end partner share.
+        await engine.testSimulateZoneNotFound(.zoneNotFound, forZoneID: friendCircle1)
+        await engine.testSimulateZoneNotFound(.userDeletedZone, forZoneID: friendCircle1)
+        XCTAssertEqual(shareEndedCount.withLock { $0 }, 0)
+
+        // 2. Direct-read zoneNotFound on dynamically registered circle does not end partner share,
+        //    and subsequent circle still gets read.
+        let readZones = OSAllocatedUnfairLock<[CKRecordZone.ID]>(initialState: [])
+        await engine.testConfigureDirectRead(
+            policy: .init(maxZonesPerBatch: 3, interBatchDelay: 0.5, defaultRetryAfter: 5, maxRetriesPerZone: 1, maxSingleBackoff: 60),
+            now: { [t0] in t0 },
+            sleep: { _ in },
+            handler: { zoneID, _ in
+                readZones.withLock { $0.append(zoneID) }
+                return zoneID == friendCircle1 ? CKError(.zoneNotFound) : nil
+            }
+        )
+        _ = await engine.readZoneDirectly()
+        XCTAssertEqual(readZones.withLock { $0 }, [partnerSharedZone, friendCircle1, friendCircle2])
+        XCTAssertEqual(shareEndedCount.withLock { $0 }, 0)
+        let keysAfterCircleGone = await engine.currentZoneKeys(zoneID: partnerSharedZone)
+        let sysAfterCircleGone = await engine.testBaseSystemFields(for: SyncRecordKey(.trip, "t-couple-safe"), in: partnerSharedZone)
+        XCTAssertEqual(keysAfterCircleGone, keysBefore)
+        XCTAssertEqual(sysAfterCircleGone, sysBefore)
+
+        // 3. Control: partnerShared itself hitting zoneNotFound still ends the couple share.
+        await engine.testSimulateZoneNotFound(.zoneNotFound, forZoneID: partnerSharedZone)
+        XCTAssertEqual(shareEndedCount.withLock { $0 }, 1)
+    }
+
+    // MARK: - 4. ZoneDirectRead Batching, Throttling & Rate-Limit Backoff
+
+    func testZoneDirectReadBatchesAndInterBatchDelaysAndFlagOffParity() async {
+        let zones = (1...7).map { circleZoneID("b-\($0)") }
+
+        // Flag OFF: single pass, 0 inter-batch sleeps, 0 retries on rate limit.
+        var offSleeps: [TimeInterval] = []
+        var offFailures: [CKRecordZone.ID] = []
+        let offReport = await ZoneDirectRead.runBatched(
+            zoneIDs: zones,
+            dailyCirclesEnabled: false,
+            policy: .init(maxZonesPerBatch: 3, interBatchDelay: 0.5, defaultRetryAfter: 5, maxRetriesPerZone: 2, maxSingleBackoff: 60),
+            sleep: { offSleeps.append($0) },
+            readZone: { zoneID, _ in
+                zoneID == zones[1] ? CKError(.requestRateLimited, userInfo: [CKErrorRetryAfterKey: 3.0]) : nil
+            },
+            onFinalFailure: { zoneID, _ in offFailures.append(zoneID) }
+        )
+        XCTAssertEqual(offReport.batchesRun, 1)
+        XCTAssertEqual(offReport.batches, [zones])
+        XCTAssertTrue(offSleeps.isEmpty)
+        XCTAssertTrue(offReport.interBatchSleeps.isEmpty)
+        XCTAssertTrue(offReport.backoffSleeps.isEmpty)
+        XCTAssertEqual(offFailures, [zones[1]])
+
+        // Flag ON: 7 zones with maxZonesPerBatch=3 -> [3, 3, 1] and 2 inter-batch sleeps of 0.5s.
+        var onSleeps: [TimeInterval] = []
+        let onReport = await ZoneDirectRead.runBatched(
+            zoneIDs: zones,
+            dailyCirclesEnabled: true,
+            policy: .init(maxZonesPerBatch: 3, interBatchDelay: 0.5, defaultRetryAfter: 5, maxRetriesPerZone: 2, maxSingleBackoff: 60),
+            sleep: { onSleeps.append($0) },
+            readZone: { _, _ in nil }
+        )
+        XCTAssertEqual(onReport.batchesRun, 3)
+        XCTAssertEqual(onReport.batches, [Array(zones[0..<3]), Array(zones[3..<6]), [zones[6]]])
+        XCTAssertEqual(onReport.interBatchSleeps, [0.5, 0.5])
+        XCTAssertEqual(onSleeps, [0.5, 0.5])
+        XCTAssertTrue(onReport.backoffSleeps.isEmpty)
+        XCTAssertFalse(onReport.stoppedEarlyForRateLimit)
+    }
+
+    func testZoneDirectReadBacksOffOnRequestRateLimitedZoneBusyAndPartialFailure() async {
+        let z1 = circleZoneID("rl-1")
+        let z2 = circleZoneID("rl-2")
+        let z3 = circleZoneID("rl-3")
+        let z4 = circleZoneID("rl-4")
+
+        // Verify throttleKind unwrapping for direct & partialFailure errors.
+        let partialRateLimit = CKError(
+            .partialFailure,
+            userInfo: [CKPartialErrorsByItemIDKey: [z1: CKError(.requestRateLimited, userInfo: [CKErrorRetryAfterKey: 4.5])]]
+        )
+        XCTAssertEqual(ZoneDirectRead.throttleKind(of: partialRateLimit), .requestRateLimited(retryAfter: 4.5))
+        let partialBusy = CKError(
+            .partialFailure,
+            userInfo: [CKPartialErrorsByItemIDKey: [z2: CKError(.zoneBusy, userInfo: [CKErrorRetryAfterKey: 1.5])]]
+        )
+        XCTAssertEqual(ZoneDirectRead.throttleKind(of: partialBusy), .zoneBusy(retryAfter: 1.5))
+        XCTAssertNil(ZoneDirectRead.throttleKind(of: CKError(.zoneNotFound)))
+
+        // 1. Recoverable requestRateLimited (with retryAfter) + zoneBusy (with and without retryAfter).
+        //    z2 fails once with requestRateLimited(2.5), succeeds on retry 1.
+        //    z3 fails twice with zoneBusy(no retryAfter -> fallback 5.0), exhausts retries (maxRetriesPerZone=1),
+        //    reports final failure for z3 ONLY, and z4 still runs!
+        var sleeps: [TimeInterval] = []
+        var attempts: [CKRecordZone.ID: Int] = [:]
+        var finalFailures: [CKRecordZone.ID] = []
+        let report = await ZoneDirectRead.runBatched(
+            zoneIDs: [z1, z2, z3, z4],
+            dailyCirclesEnabled: true,
+            policy: .init(maxZonesPerBatch: 2, interBatchDelay: 0.25, defaultRetryAfter: 5.0, maxRetriesPerZone: 1, maxSingleBackoff: 60),
+            sleep: { sleeps.append($0) },
+            readZone: { zoneID, attempt in
+                attempts[zoneID, default: 0] += 1
+                if zoneID == z2 && attempt == 0 {
+                    return CKError(.requestRateLimited, userInfo: [CKErrorRetryAfterKey: 2.5])
+                }
+                if zoneID == z3 {
+                    return CKError(.zoneBusy) // omits retryAfter -> fallback 5.0
+                }
+                return nil
+            },
+            onFinalFailure: { zoneID, _ in finalFailures.append(zoneID) }
+        )
+        XCTAssertEqual(report.batchesRun, 2)
+        XCTAssertEqual(report.batches, [[z1, z2], [z3, z4]])
+        XCTAssertEqual(attempts[z1], 1)
+        XCTAssertEqual(attempts[z2], 2)
+        XCTAssertEqual(attempts[z3], 2)
+        XCTAssertEqual(attempts[z4], 1)
+        XCTAssertEqual(report.backoffSleeps, [2.5, 5.0])
+        XCTAssertEqual(report.interBatchSleeps, [0.25])
+        XCTAssertEqual(sleeps, [2.5, 0.25, 5.0])
+        XCTAssertEqual(finalFailures, [z3])
+        XCTAssertFalse(report.stoppedEarlyForRateLimit)
+
+        // 2. Unrecovered requestRateLimited stops remaining zones immediately.
+        var abortAttempts: [CKRecordZone.ID] = []
+        var abortFailures: [CKRecordZone.ID] = []
+        let abortReport = await ZoneDirectRead.runBatched(
+            zoneIDs: [z1, z2, z3, z4],
+            dailyCirclesEnabled: true,
+            policy: .init(maxZonesPerBatch: 2, interBatchDelay: 0.5, defaultRetryAfter: 5.0, maxRetriesPerZone: 1, maxSingleBackoff: 30),
+            sleep: { _ in },
+            readZone: { zoneID, _ in
+                abortAttempts.append(zoneID)
+                if zoneID == z2 {
+                    // retryAfter=120 exceeds maxSingleBackoff=30 -> stop immediately without sleeping 120s.
+                    return CKError(.requestRateLimited, userInfo: [CKErrorRetryAfterKey: 120.0])
+                }
+                return nil
+            },
+            onFinalFailure: { zoneID, _ in abortFailures.append(zoneID) }
+        )
+        XCTAssertTrue(abortReport.stoppedEarlyForRateLimit)
+        XCTAssertEqual(abortReport.rateLimitWaitSeconds, 120.0)
+        XCTAssertTrue(abortReport.backoffSleeps.isEmpty)
+        XCTAssertEqual(abortAttempts, [z1, z2])
+        XCTAssertEqual(abortFailures, [z2])
+    }
+
+    @MainActor
+    func testEngineReadZoneDirectlyEnforcesBatchesAndSharedRateLimitGateAcrossPasses() async throws {
+        DailyCirclesFlag.setEnabled(true, in: defaults)
+        let flagProvider: @Sendable () -> Bool = { [defaults = self.defaults!] in
+            DailyCirclesFlag.isEnabled(in: defaults)
+        }
+
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(container)
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: container,
+            scope: .privateDatabase,
+            zones: [
+                .init(kind: .partnerShared, zoneID: sharedZoneID, stateFolder: dir("eng-dr-shared")),
+                .init(kind: .own, zoneID: ownZoneID, stateFolder: dir("eng-dr-own"), recordNameKey: ownKey)
+            ],
+            excludedZoneIDs: [ownPreviewsZoneID],
+            accounts: accounts,
+            previews: SharedPreviewFiles(folder: dir("eng-dr-previews")),
+            dailyCirclesEnabled: flagProvider
+        )
+        let c1 = circleZoneID("dr-1")
+        let c2 = circleZoneID("dr-2")
+        let c3 = circleZoneID("dr-3")
+        let regDR1 = try await engine.registerCircleSlot(.init(kind: .circle(id: "dr-1"), zoneID: c1, stateFolder: dir("eng-dr-c1")))
+        let regDR2 = try await engine.registerCircleSlot(.init(kind: .circle(id: "dr-2"), zoneID: c2, stateFolder: dir("eng-dr-c2")))
+        let regDR3 = try await engine.registerCircleSlot(.init(kind: .circle(id: "dr-3"), zoneID: c3, stateFolder: dir("eng-dr-c3")))
+        XCTAssertTrue(regDR1)
+        XCTAssertTrue(regDR2)
+        XCTAssertTrue(regDR3)
+
+        let clock = OSAllocatedUnfairLock<Date>(initialState: t0)
+        let sleeps = OSAllocatedUnfairLock<[TimeInterval]>(initialState: [])
+        let calls = OSAllocatedUnfairLock<[(CKRecordZone.ID, Int)]>(initialState: [])
+        let shouldRateLimitC1 = OSAllocatedUnfairLock<Bool>(initialState: true)
+
+        await engine.testConfigureDirectRead(
+            policy: .init(maxZonesPerBatch: 2, interBatchDelay: 0.5, defaultRetryAfter: 5, maxRetriesPerZone: 1, maxSingleBackoff: 30),
+            now: { clock.withLock { $0 } },
+            sleep: { seconds in
+                sleeps.withLock { $0.append(seconds) }
+                clock.withLock { $0 = $0.addingTimeInterval(seconds) }
+            },
+            handler: { zoneID, attempt in
+                calls.withLock { $0.append((zoneID, attempt)) }
+                if zoneID == c1 && shouldRateLimitC1.withLock({ $0 }) {
+                    return CKError(.requestRateLimited, userInfo: [CKErrorRetryAfterKey: 45.0])
+                }
+                return nil
+            }
+        )
+
+        // Pass 1: [shared, own] succeed in batch 1, inter-batch sleep 0.5s, batch 2 hits c1 rate limit (45s > 30s cap)
+        // -> stops early before reading c2/c3 and arms shared gate for 45s.
+        let report1 = await engine.readZoneDirectly()
+        XCTAssertEqual(report1.batchesRun, 2)
+        XCTAssertEqual(report1.batches, [[sharedZoneID, ownZoneID], [c1]])
+        XCTAssertEqual(report1.interBatchSleeps, [0.5])
+        XCTAssertTrue(report1.stoppedEarlyForRateLimit)
+        XCTAssertEqual(report1.rateLimitWaitSeconds, 45.0)
+        XCTAssertEqual(sleeps.withLock { $0 }, [0.5])
+
+        // Pass 2 (20s later, still inside 45s shared rate-limit backoff): skipped completely!
+        clock.withLock { $0 = $0.addingTimeInterval(20) }
+        let callsBeforePass2 = calls.withLock { $0.count }
+        let report2 = await engine.readZoneDirectly()
+        XCTAssertEqual(report2.batchesRun, 0)
+        XCTAssertEqual(calls.withLock { $0.count }, callsBeforePass2)
+
+        // Pass 3 (30s later -> 50s total since rate limit): shared gate released, all 5 zones read in 3 batches [2, 2, 1].
+        shouldRateLimitC1.withLock { $0 = false }
+        clock.withLock { $0 = $0.addingTimeInterval(30) }
+        sleeps.withLock { $0.removeAll() }
+        let report3 = await engine.readZoneDirectly()
+        XCTAssertEqual(report3.batchesRun, 3)
+        XCTAssertEqual(report3.batches, [[sharedZoneID, ownZoneID], [c1, c2], [c3]])
+        XCTAssertEqual(report3.interBatchSleeps, [0.5, 0.5])
+        XCTAssertFalse(report3.stoppedEarlyForRateLimit)
+    }
+}
