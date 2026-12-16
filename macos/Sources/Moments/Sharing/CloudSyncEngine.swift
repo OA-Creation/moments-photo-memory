@@ -3562,7 +3562,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         case .privateDatabase:
             return slot.state.isZonePendingDeletion
         case .sharedDatabase:
-            return slot.fetchedSinceStart || slot.state.engineState(for: scope) != nil
+            return slot.fetchedSinceStart || slot.directReadToken.load() != nil || slot.directReadToken.expired
         }
     }
 

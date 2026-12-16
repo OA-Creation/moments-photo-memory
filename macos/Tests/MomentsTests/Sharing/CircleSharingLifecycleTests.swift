@@ -1201,6 +1201,44 @@ final class CircleSharingLifecycleTests: XCTestCase {
         XCTAssertEqual(try ModelContext(partContainer).fetch(FetchDescriptor<DailyCircle>()).map(\.id), ["fresh-join"])
         XCTAssertEqual(coupleEnded.withLock { $0 }, 0)
 
+        // Round-2 regression A: broadcasting engine-shared.state into a fresh circle folder (.stateUpdate)
+        // must NOT trick shouldEndCircleForZoneGone into purging on a propagation .zoneNotFound.
+        let freshStateFolder = SyncStateStore.circleEngineFolder(accountFolder: partStore.folder, circleID: "fresh-join")
+        try SyncStateStore(folder: freshStateFolder).saveEngineState(Data("broadcast-state-update".utf8), for: .sharedDatabase)
+        await partSharedEngine.testSimulateZoneNotFound(.zoneNotFound, forZoneID: freshZone)
+        nowTime = nowTime.addingTimeInterval(600)
+        let snapAfterBroadcast = nowTime
+        await partSharedEngine.testConfigureDirectRead(
+            policy: .init(maxZonesPerBatch: 3, interBatchDelay: 0, defaultRetryAfter: 1, maxRetriesPerZone: 0, maxSingleBackoff: 10),
+            now: { snapAfterBroadcast },
+            sleep: { _ in },
+            handler: { zoneID, _ in zoneID == freshZone ? CKError(.zoneNotFound) : nil }
+        )
+        _ = await partSharedEngine.readZoneDirectly()
+        try await Task.sleep(for: .milliseconds(50))
+        let zonesAfterEngineStateBroadcast = await partSharedEngine.registeredCircleZoneIDs
+        XCTAssertEqual(zonesAfterEngineStateBroadcast, [freshZone], "broadcast engine-shared.state alone must not cause false dissolution on zoneNotFound")
+        XCTAssertEqual(try ModelContext(partContainer).fetch(FetchDescriptor<DailyCircle>()).map(\.id), ["fresh-join"])
+        XCTAssertEqual(try ModelContext(partContainer).fetch(FetchDescriptor<DailyMoment>()).map(\.id), ["dm-fj"])
+        XCTAssertEqual(coupleEnded.withLock { $0 }, 0)
+
+        // Round-2 regression B: an empty circle with a server-confirmed directReadToken (expired or saved)
+        // and fetchedSinceStart == false, empty allBaseKeys MUST still clean up on .zoneNotFound without touching partnerShared.
+        _ = try await partController.acceptCircleInvitation(.init(zoneName: "moments-circle-cold-empty", zoneOwnerName: "_friendQ", ownerAccountID: "_friendQ"))
+        let coldEmptyZone = CKRecordZone.ID(zoneName: "moments-circle-cold-empty", ownerName: "_friendQ")
+        let coldEmptyFolder = SyncStateStore.circleEngineFolder(accountFolder: partStore.folder, circleID: "cold-empty")
+        ZoneChangeTokenFile(stateFolder: coldEmptyFolder, scope: SyncDatabaseScope.sharedDatabase.rawValue).noteExpired()
+        await partSharedEngine.testSimulateZoneNotFound(.zoneNotFound, forZoneID: coldEmptyZone)
+        for _ in 0..<40 {
+            let zones = await partSharedEngine.registeredCircleZoneIDs
+            if !zones.contains(coldEmptyZone) { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let zonesAfterColdEmptyGone = await partSharedEngine.registeredCircleZoneIDs
+        XCTAssertEqual(zonesAfterColdEmptyGone, [freshZone], "cold-start empty circle with expired directReadToken must clean up on zoneNotFound")
+        XCTAssertEqual(try ModelContext(partContainer).fetch(FetchDescriptor<DailyCircle>()).map(\.id), ["fresh-join"])
+        XCTAssertEqual(coupleEnded.withLock { $0 }, 0)
+
         // Once initial sync establishes a base, .zoneNotFound dissolves only this circle.
         await partSharedEngine.testApplyFetched(modifications: [try makeCircleMetaCK(circleID: "fresh-join", name: "Fresh", ownerAccountID: "_friendP", zoneID: freshZone)])
         await partSharedEngine.testSimulateZoneNotFound(.zoneNotFound, forZoneID: freshZone)
