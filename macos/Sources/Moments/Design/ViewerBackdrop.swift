@@ -1,0 +1,263 @@
+import AppKit
+import QuartzCore
+import SwiftUI
+
+/// Appearance-aware styling for the Mac photo viewer's native HUD blur backdrop
+/// and floating card chrome, matching `Paper`'s light warm-paper palette and
+/// dark "paper at night" palette.
+struct ViewerBackdropStyle: Equatable {
+    let colorScheme: ColorScheme
+    let appearanceName: NSAppearance.Name
+    let material: NSVisualEffectView.Material
+    let blendingMode: NSVisualEffectView.BlendingMode
+    let state: NSVisualEffectView.State
+
+    let tintCanvasColor: Color
+    let tintCanvasOpacity: Double
+    let tintShadowColor: Color
+    let tintShadowOpacity: Double
+
+    let reducedTransparencyBaseColor: Color
+    let reducedTransparencyBaseOpacity: Double
+    let reducedTransparencyShadowOpacity: Double
+
+    let cardCornerRadius: CGFloat
+    let cardBorderColor: Color
+    let cardBorderOpacity: Double
+
+    let cardFillComponents: RGBAComponents
+    let cardShadowComponents: RGBAComponents
+    let cardShadowOpacity: Float
+    let cardShadowRadius: CGFloat
+    /// Core Animation shadow offset (Quartz bottom-up Y on macOS).
+    let cardShadowOffset: CGSize
+
+    struct RGBAComponents: Equatable {
+        let red: CGFloat
+        let green: CGFloat
+        let blue: CGFloat
+        let alpha: CGFloat
+
+        var cgColor: CGColor {
+            CGColor(srgbRed: red, green: green, blue: blue, alpha: alpha)
+        }
+    }
+
+    var cardFillColor: CGColor { cardFillComponents.cgColor }
+    var cardShadowColor: CGColor { cardShadowComponents.cgColor }
+
+    /// Exact "paper at night" dark values from `Paper.swift` / `docs/design/ui.md`,
+    /// kept here because `Paper.pair` resolves to the light value on macOS.
+    private static let darkCanvas = Color(red: 0.122, green: 0.102, blue: 0.090)
+    private static let darkInk = Color(red: 0.941, green: 0.898, blue: 0.855)
+    private static let darkShadow = Color(red: 0.000, green: 0.000, blue: 0.000)
+
+    static func resolved(for colorScheme: ColorScheme) -> ViewerBackdropStyle {
+        switch colorScheme {
+        case .dark:
+            return ViewerBackdropStyle(
+                colorScheme: .dark,
+                appearanceName: .darkAqua,
+                material: .hudWindow,
+                blendingMode: .withinWindow,
+                state: .active,
+                tintCanvasColor: darkCanvas,
+                tintCanvasOpacity: 0.42,
+                tintShadowColor: darkShadow,
+                tintShadowOpacity: 0.28,
+                reducedTransparencyBaseColor: darkCanvas,
+                reducedTransparencyBaseOpacity: 0.95,
+                reducedTransparencyShadowOpacity: 0.20,
+                cardCornerRadius: PaperRadius.panel,
+                cardBorderColor: darkInk,
+                cardBorderOpacity: 0.10,
+                cardFillComponents: RGBAComponents(red: 0.122, green: 0.102, blue: 0.090, alpha: 1),
+                cardShadowComponents: RGBAComponents(red: 0, green: 0, blue: 0, alpha: 1),
+                cardShadowOpacity: 0.48,
+                cardShadowRadius: 28,
+                cardShadowOffset: CGSize(width: 0, height: -10)
+            )
+        case .light:
+            fallthrough
+        @unknown default:
+            return ViewerBackdropStyle(
+                colorScheme: .light,
+                appearanceName: .aqua,
+                material: .hudWindow,
+                blendingMode: .withinWindow,
+                state: .active,
+                tintCanvasColor: Paper.canvas,
+                tintCanvasOpacity: 0.32,
+                tintShadowColor: Paper.shadow,
+                tintShadowOpacity: 0.10,
+                reducedTransparencyBaseColor: Paper.well,
+                reducedTransparencyBaseOpacity: 0.94,
+                reducedTransparencyShadowOpacity: 0.08,
+                cardCornerRadius: PaperRadius.panel,
+                cardBorderColor: Paper.shadow,
+                cardBorderOpacity: 0.10,
+                cardFillComponents: RGBAComponents(red: 0.984, green: 0.945, blue: 0.918, alpha: 1),
+                cardShadowComponents: RGBAComponents(red: 0.227, green: 0.165, blue: 0.141, alpha: 1),
+                cardShadowOpacity: 0.20,
+                cardShadowRadius: 24,
+                cardShadowOffset: CGSize(width: 0, height: -8)
+            )
+        }
+    }
+}
+
+/// Full-window native HUD blur backdrop behind the floating `PhotoViewer` card.
+///
+/// Uses `NSVisualEffectView(.hudWindow, .withinWindow, state: .active)` so
+/// WindowServer blurs the app's grid and sidebar on the GPU without bleeding
+/// desktop wallpaper or flashing sharp when the window loses focus. Binds
+/// `NSAppearance` explicitly to `@Environment(\.colorScheme)` so light-only
+/// macOS windows never show a mismatched dark frame in System Dark Mode, while
+/// adapting automatically when rendered in a dark appearance. Falls back to an
+/// opaque warm veil when Reduce Transparency is enabled.
+struct ViewerBackdropView: View {
+    @Environment(\.colorScheme) private var environmentColorScheme
+    @Environment(\.accessibilityReduceTransparency) private var environmentReduceTransparency
+
+    var colorSchemeOverride: ColorScheme?
+    var reduceTransparencyOverride: Bool?
+
+    private var effectiveColorScheme: ColorScheme {
+        colorSchemeOverride ?? environmentColorScheme
+    }
+
+    private var effectiveReduceTransparency: Bool {
+        reduceTransparencyOverride ?? environmentReduceTransparency
+    }
+
+    var body: some View {
+        let style = ViewerBackdropStyle.resolved(for: effectiveColorScheme)
+        ZStack {
+            if effectiveReduceTransparency {
+                style.reducedTransparencyBaseColor
+                    .opacity(style.reducedTransparencyBaseOpacity)
+                style.tintShadowColor
+                    .opacity(style.reducedTransparencyShadowOpacity)
+            } else {
+                ViewerBackdropVisualEffectView(style: style)
+                style.tintCanvasColor
+                    .opacity(style.tintCanvasOpacity)
+                style.tintShadowColor
+                    .opacity(style.tintShadowOpacity)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+/// `NSVisualEffectView` wrapper configured for `ViewerBackdropStyle`.
+struct ViewerBackdropVisualEffectView: NSViewRepresentable {
+    let style: ViewerBackdropStyle
+
+    func makeNSView(context: Context) -> PassThroughVisualEffectView {
+        let view = PassThroughVisualEffectView()
+        apply(style, to: view)
+        return view
+    }
+
+    func updateNSView(_ nsView: PassThroughVisualEffectView, context: Context) {
+        apply(style, to: nsView)
+    }
+
+    func apply(_ style: ViewerBackdropStyle, to view: NSVisualEffectView) {
+        if view.material != style.material {
+            view.material = style.material
+        }
+        if view.blendingMode != style.blendingMode {
+            view.blendingMode = style.blendingMode
+        }
+        if view.state != style.state {
+            view.state = style.state
+        }
+        if view.appearance?.name != style.appearanceName {
+            view.appearance = NSAppearance(named: style.appearanceName)
+        }
+    }
+}
+
+final class PassThroughVisualEffectView: NSVisualEffectView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+/// Hardware-composited rounded card backdrop with an explicit `CALayer.shadowPath`
+/// so `.scale(0.985 -> 1.0)` entrance and exit transitions scale on the GPU
+/// without forcing RenderBox to software-blur a full-window shadow every frame.
+struct ViewerCardShadow: NSViewRepresentable {
+    let style: ViewerBackdropStyle
+
+    func makeNSView(context: Context) -> ViewerCardShadowView {
+        ViewerCardShadowView(style: style)
+    }
+
+    func updateNSView(_ nsView: ViewerCardShadowView, context: Context) {
+        nsView.apply(style: style)
+    }
+}
+
+final class ViewerCardShadowView: NSView {
+    private var currentStyle: ViewerBackdropStyle
+    private var lastShadowSize: CGSize = .zero
+    private var lastShadowRadius: CGFloat = .zero
+
+    init(style: ViewerBackdropStyle) {
+        self.currentStyle = style
+        super.init(frame: .zero)
+        wantsLayer = true
+        configureLayer()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func apply(style: ViewerBackdropStyle) {
+        guard currentStyle != style else { return }
+        currentStyle = style
+        configureLayer()
+        updateShadowPathIfNeeded()
+    }
+
+    override func layout() {
+        super.layout()
+        configureLayer()
+        updateShadowPathIfNeeded()
+    }
+
+    private func updateShadowPathIfNeeded() {
+        guard let layer else { return }
+        let size = bounds.size
+        let radius = currentStyle.cardCornerRadius
+        guard size.width > 0, size.height > 0,
+              size != lastShadowSize || radius != lastShadowRadius else { return }
+        lastShadowSize = size
+        lastShadowRadius = radius
+        let r = min(radius, min(size.width, size.height) / 2)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.shadowPath = CGPath(roundedRect: bounds, cornerWidth: r, cornerHeight: r, transform: nil)
+        CATransaction.commit()
+    }
+
+    private func configureLayer() {
+        guard let layer else { return }
+        layer.masksToBounds = false
+        layer.backgroundColor = currentStyle.cardFillColor
+        layer.cornerRadius = currentStyle.cardCornerRadius
+        layer.cornerCurve = .continuous
+        layer.shadowColor = currentStyle.cardShadowColor
+        layer.shadowOpacity = currentStyle.cardShadowOpacity
+        layer.shadowRadius = currentStyle.cardShadowRadius
+        // Core Animation shadowOffset uses Quartz bottom-up Y on macOS.
+        layer.shadowOffset = currentStyle.cardShadowOffset
+    }
+}

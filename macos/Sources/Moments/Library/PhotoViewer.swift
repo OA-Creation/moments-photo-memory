@@ -20,6 +20,7 @@ struct PhotoViewer: View {
     @Environment(LibraryStore.self) private var store
     @Environment(\.modelContext) private var modelContext
     @Environment(\.undoManager) private var undoManager
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(ViewerFlight.self) private var flight: ViewerFlight?
     @Environment(ViewerCommands.self) private var viewerCommands: ViewerCommands?
@@ -87,6 +88,7 @@ struct PhotoViewer: View {
     /// monitor) kept out of `@State` so Frame 0 and pointer movement never
     /// invalidate `PhotoViewer.body`.
     @State private var runtimeBox = ViewerRuntimeBox()
+    @State private var shellSize: CGSize = .zero
     @State private var areaSize: CGSize = .zero
     @State private var responderObserver = ViewerResponderObserver()
     @State private var isFirstResponderText = false
@@ -132,6 +134,7 @@ struct PhotoViewer: View {
         _isFavorite = State(initialValue: initialItem?.isFavorite ?? false)
         _paging = State(initialValue: initialPaging)
         if initialBounds.width > 0, initialBounds.height > 0 {
+            _shellSize = State(initialValue: initialBounds.size)
             let showsThumbnails = UserDefaults.standard.bool(forKey: ViewerFilmstripStorage.key)
             let bottomInset: CGFloat = showsThumbnails ? PhotoFilmstripLayout.Metrics.mac.barHeight + 1 : 0
             _areaSize = State(initialValue: MacHeroLayout.viewerImageAreaSize(
@@ -180,6 +183,28 @@ struct PhotoViewer: View {
     /// takes 127 pt in a 900×600 window.
     static func showsStackStrip(hasMultipleStackMembers: Bool, showingFilmstrip: Bool) -> Bool {
         hasMultipleStackMembers && !showingFilmstrip
+    }
+
+    /// Collapses the floating zoom bar at 1.0× fit and keeps it persistently
+    /// visible once the photo is zoomed in.
+    static func showsZoomBar(isVideo: Bool, hasImage: Bool, zoomState: PhotoZoomState) -> Bool {
+        !isVideo && hasImage && zoomState.isZoomed
+    }
+
+    /// Maps `⌘=` / `⌘+` (+1) and `⌘-` (-1) keyboard shortcuts so zoom works
+    /// even when the floating zoom bar is collapsed at 1.0× fit.
+    static func zoomShortcutDirection(
+        modifiers: NSEvent.ModifierFlags,
+        charactersIgnoringModifiers: String?
+    ) -> Int? {
+        guard let key = charactersIgnoringModifiers else { return nil }
+        if (modifiers == .command || modifiers == [.command, .shift]), (key == "=" || key == "+") {
+            return 1
+        }
+        if modifiers == .command, key == "-" {
+            return -1
+        }
+        return nil
     }
 
     /// Restores keyboard focus to the viewer when a text input or popover gives
@@ -277,8 +302,10 @@ struct PhotoViewer: View {
     }
 
     private var viewerShell: some View {
-        ZStack {
-            // Transparent hit target around the card; a click there closes it.
+        let backdropStyle = ViewerBackdropStyle.resolved(for: colorScheme)
+        let cardPadding = MacHeroLayout.viewerCardPadding(for: shellSize)
+        return ZStack {
+            // Transparent hit target over the blurred margin; a click there closes it.
             Color.clear
                 .contentShape(Rectangle())
                 .onTapGesture { close() }
@@ -297,19 +324,29 @@ struct PhotoViewer: View {
                 }
             }
             .background(Paper.canvas)
-            .clipShape(RoundedRectangle(cornerRadius: PaperRadius.card, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: PaperRadius.card, style: .continuous).strokeBorder(Paper.shadow.opacity(0.08)))
+            .clipShape(RoundedRectangle(cornerRadius: backdropStyle.cardCornerRadius, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: backdropStyle.cardCornerRadius, style: .continuous)
+                    .strokeBorder(backdropStyle.cardBorderColor.opacity(backdropStyle.cardBorderOpacity))
+            )
             // Hardware-composited rounded card shadow (`CALayer.shadowPath`) so
             // `.scale(0.985 -> 1.0)` entrance/exit transitions never re-blur a
             // full-window radius-24 shadow through RenderBox every frame.
-            .background { ViewerCardShadow() }
+            .background { ViewerCardShadow(style: backdropStyle) }
             // Undo for a person changed in the column, over the card.
             .overlay(alignment: .bottom) { CorrectionUndoBar() }
-            // Like a file preview in Claude: the card covers the window, sidebar
-            // included, with a narrow margin.
-            .padding(10)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("viewer")
+            // Floating card inset by 3% of the window's shorter side (clamped
+            // 12–40 pt), over the native HUD blur backdrop in PhotoViewerOverlay.
+            .padding(cardPadding)
+        }
+        .onGeometryChange(for: CGSize.self) { proxy in
+            proxy.size
+        } action: { size in
+            if size.width > 0, size.height > 0, shellSize != size {
+                shellSize = size
+            }
         }
         .coordinateSpace(name: Self.shellCoordinateSpace)
         .focusable()
@@ -330,6 +367,9 @@ struct PhotoViewer: View {
             }
             if image == nil {
                 image = Self.bestCachedImage(for: request.itemID)
+            }
+            if shellSize == .zero, let bounds = flight?.bounds, bounds.width > 0, bounds.height > 0 {
+                shellSize = bounds.size
             }
             if areaSize == .zero, let bounds = flight?.bounds, bounds.width > 0, bounds.height > 0 {
                 let bottomInset: CGFloat = showingThumbnails ? PhotoFilmstripLayout.Metrics.mac.barHeight + 1 : 0
@@ -532,7 +572,7 @@ struct PhotoViewer: View {
                 .accessibilityIdentifier("viewer.info")
                 .help(infoLabel)
                 if item.kind != .video, item.deletedAt == nil {
-                    headerButton("envelope", label: String(localized: "Make Postcard"), identifier: "viewer.postcard") {
+                    headerButton("photo.artframe", label: String(localized: "Make Postcard"), identifier: "viewer.postcard") {
                         isMakingPostcard = true
                     }
                     .help(String(localized: "Make Postcard"))
@@ -626,15 +666,18 @@ struct PhotoViewer: View {
             } action: { size in
                 if areaSize != size { areaSize = size }
             }
+            let zoomBarVisible = Self.showsZoomBar(isVideo: player != nil, hasImage: image != nil, zoomState: zoomState)
             VStack(spacing: 10) {
                 StackChangeUndoBar()
                 if let originalProblem, pageOffset == 0 {
                     originalNote(originalProblem)
                 }
-                if player == nil, image != nil {
+                if zoomBarVisible {
                     zoomBar
+                        .transition(.opacity)
                 }
             }
+            .animation(zoomBarVisible ? Motion.fadeIn : Motion.fadeOut, value: zoomBarVisible)
             .padding(.bottom, 16)
         }
         .background(Paper.well)
@@ -669,13 +712,11 @@ struct PhotoViewer: View {
         }
     }
 
-    /// A small floating bar under the photo, like Claude's file preview.
+    /// A small floating bar under the photo while zoomed in (collapsed at 1.0× fit).
     private var zoomBar: some View {
         HStack(spacing: 2) {
-            zoomButton("minus.magnifyingglass", label: String(localized: "Zoom out"), enabled: !hasModalOverlay && zoomState.isZoomed) { performZoom(by: 1 / 1.5) }
-                .keyboardShortcut("-", modifiers: .command)
-            zoomButton("plus.magnifyingglass", label: String(localized: "Zoom in"), enabled: !hasModalOverlay && zoomState != .maximum) { performZoom(by: 1.5) }
-                .keyboardShortcut("=", modifiers: .command)
+            zoomButton("minus.magnifyingglass", label: String(localized: "Zoom out"), identifier: "viewer.zoomOut", enabled: !hasModalOverlay && zoomState.isZoomed) { performZoom(by: 1 / 1.5) }
+            zoomButton("plus.magnifyingglass", label: String(localized: "Zoom in"), identifier: "viewer.zoomIn", enabled: !hasModalOverlay && zoomState != .maximum) { performZoom(by: 1.5) }
         }
         .padding(4)
         .background {
@@ -684,9 +725,11 @@ struct PhotoViewer: View {
                 .shadow(color: Paper.shadow.opacity(0.12), radius: 8, y: 2)
         }
         .overlay(RoundedRectangle(cornerRadius: PaperRadius.group, style: .continuous).strokeBorder(Paper.shadow.opacity(0.08)))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("viewer.zoomBar")
     }
 
-    private func zoomButton(_ symbol: String, label: String, enabled: Bool, action: @escaping () -> Void) -> some View {
+    private func zoomButton(_ symbol: String, label: String, identifier: String, enabled: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .foregroundStyle(LibraryPalette.ink)
@@ -697,6 +740,7 @@ struct PhotoViewer: View {
         .disabled(!enabled)
         .help(label)
         .accessibilityLabel(label)
+        .accessibilityIdentifier(identifier)
     }
 
  
@@ -958,8 +1002,21 @@ struct PhotoViewer: View {
             }
             // Popovers (the date editor) and menus handle their own keys.
             guard let window = event.window, window.styleMask.contains(.titled) else { return false }
-            // Text fields keep ⌘I, ⌘↑, Z, ., ⌥S, and Esc for themselves.
+            // Text fields keep ⌘I, ⌘↑, ⌘=/⌘-, Z, ., ⌥S, and Esc for themselves.
             guard !(window.firstResponder is NSText), !isEditingText else { return false }
+            // ⌘=/⌘+ zooms in and ⌘- zooms out even while the zoom bar is collapsed at 1.0×.
+            if let zoomDirection = Self.zoomShortcutDirection(
+                modifiers: modifiers,
+                charactersIgnoringModifiers: event.charactersIgnoringModifiers
+            ) {
+                guard canZoomPhoto else { return false }
+                if zoomDirection > 0 {
+                    if zoomState != .maximum { performZoom(by: 1.5) }
+                } else {
+                    if zoomState.isZoomed { performZoom(by: 1 / 1.5) }
+                }
+                return true
+            }
             // ⌘I shows or hides the info column (matches Apple Photos).
             if modifiers == .command,
                event.charactersIgnoringModifiers?.lowercased() == "i" {
@@ -2377,58 +2434,6 @@ private final class ViewerRuntimeBox {
     var hoverLocation: CGPoint?
     var openedAt = Date()
     var eventMonitor: Any?
-}
-
-/// Hardware-composited rounded card backdrop with an explicit `CALayer.shadowPath`
-/// so `.scale(0.985 -> 1.0)` entrance and exit transitions scale on the GPU
-/// without forcing RenderBox to software-blur a full-window shadow every frame.
-private struct ViewerCardShadow: NSViewRepresentable {
-    func makeNSView(context: Context) -> ViewerCardShadowView { ViewerCardShadowView() }
-    func updateNSView(_ nsView: ViewerCardShadowView, context: Context) {}
-}
-
-private final class ViewerCardShadowView: NSView {
-    private var lastShadowSize: CGSize = .zero
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        wantsLayer = true
-        configureLayer()
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) is not supported")
-    }
-
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-    override func layout() {
-        super.layout()
-        configureLayer()
-        guard let layer else { return }
-        let size = bounds.size
-        guard size != lastShadowSize, size.width > 0, size.height > 0 else { return }
-        lastShadowSize = size
-        let r = min(PaperRadius.card, min(size.width, size.height) / 2)
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        layer.shadowPath = CGPath(roundedRect: bounds, cornerWidth: r, cornerHeight: r, transform: nil)
-        CATransaction.commit()
-    }
-
-    private func configureLayer() {
-        guard let layer else { return }
-        layer.masksToBounds = false
-        layer.backgroundColor = Paper.cgColor(Paper.canvas)
-        layer.cornerRadius = PaperRadius.card
-        layer.cornerCurve = .continuous
-        layer.shadowColor = Paper.cgColor(Paper.shadow)
-        layer.shadowOpacity = 0.22
-        layer.shadowRadius = 24
-        // Core Animation shadowOffset uses Quartz bottom-up Y on macOS.
-        layer.shadowOffset = CGSize(width: 0, height: -8)
-    }
 }
 
 struct ViewerResponderState: Equatable {

@@ -143,6 +143,7 @@ iPhone 上是系统文字档的衬线版，跟着系统的字号设置走；页�
 | 人脸头像 | `FaceCropView`（在 `People/PeopleScanning.swift`） | 同一个人在所有地方用同一张脸 |
 | 行内小图标 | `.inlineIcon()` | 居中对齐的一行里，图标和字对齐 |
 | 滚动数字 | `.rollingDigits(_:)` | 照片张数等动态数字：等宽不跳，变值时用 `Motion.quick` 滚到新数字；减弱动态效果时原地切换不滚动 |
+| 大图模糊背板 | `ViewerBackdropView`（在 `Design/ViewerBackdrop.swift`） | Mac 大图浮卡背后的系统原生 HUD 材质（`NSVisualEffectView(.hudWindow, .withinWindow, state: .active)`）加暖纸/暖夜面纱，显式绑定外观防系统深浅错配；开启「降低透明度」时自动退回不透明暖底 |
 
 **同类统一的其他规则**
 
