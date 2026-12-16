@@ -86,7 +86,7 @@ enum ZoneDirectRead {
         case .changeTokenExpired:
             return .tokenExpired
         case .requestRateLimited, .zoneBusy, .serviceUnavailable, .networkFailure, .networkUnavailable:
-            return .wait(seconds: error.retryAfterSeconds ?? 0)
+            return .wait(seconds: finitePositive(error.retryAfterSeconds) ?? 0)
         case .partialFailure:
             // A read of one zone reports its zone's error inside.
             let inner = error.partialErrorsByItemID?.values.first
@@ -95,6 +95,198 @@ enum ZoneDirectRead {
             return .other
         }
     }
+
+    private static func finitePositive(_ seconds: TimeInterval?) -> TimeInterval? {
+        guard let seconds, seconds.isFinite, seconds > 0 else { return nil }
+        return seconds
+    }
+
+    /// Converts wait seconds to a log-safe integer count (rounded up),
+    /// clamping strictly below `Int.max` (`Int32.max`) so `Double(Int.max)`
+    /// rounding up to `2^63` can never trap at runtime.
+    static func safeLogWaitSeconds(_ seconds: TimeInterval) -> Int {
+        guard seconds.isFinite, seconds > 0 else { return 0 }
+        let rounded = seconds.rounded(.up)
+        guard rounded.isFinite else { return Int(Int32.max) }
+        return Int(min(rounded, Double(Int32.max)))
+    }
+
+    /// Rate-limit or transient busy error that calls for retry-after backoff
+    /// during multi-zone batched direct reads.
+    enum ThrottleKind: Equatable, Sendable {
+        case requestRateLimited(retryAfter: TimeInterval?)
+        case zoneBusy(retryAfter: TimeInterval?)
+    }
+
+    static func throttleKind(of error: Error) -> ThrottleKind? {
+        guard let ckError = error as? CKError else { return nil }
+        switch ckError.code {
+        case .requestRateLimited: return .requestRateLimited(retryAfter: finitePositive(ckError.retryAfterSeconds))
+        case .zoneBusy: return .zoneBusy(retryAfter: finitePositive(ckError.retryAfterSeconds))
+        case .partialFailure:
+            guard let partial = ckError.partialErrorsByItemID?.values else { return nil }
+            var rateLimit: TimeInterval?
+            var sawRateLimit = false
+            var zoneBusy: TimeInterval?
+            var sawZoneBusy = false
+            for inner in partial {
+                switch throttleKind(of: inner) {
+                case .requestRateLimited(let retry):
+                    sawRateLimit = true
+                    if let retry { rateLimit = max(rateLimit ?? 0, retry) }
+                case .zoneBusy(let retry):
+                    sawZoneBusy = true
+                    if let retry { zoneBusy = max(zoneBusy ?? 0, retry) }
+                case nil: break
+                }
+            }
+            if sawRateLimit { return .requestRateLimited(retryAfter: rateLimit) }
+            if sawZoneBusy { return .zoneBusy(retryAfter: zoneBusy) }
+            return nil
+        default: return nil
+        }
+    }
+
+    /// Batching and retry-after backoff policy for multi-zone direct reads
+    /// when ``DailyCirclesFlag`` is enabled.
+    struct BatchThrottlePolicy: Equatable, Sendable {
+        var maxZonesPerBatch: Int = 3
+        var interBatchDelay: TimeInterval = 0.5
+        var defaultRetryAfter: TimeInterval = 5
+        var maxRetriesPerZone: Int = 2
+        var maxSingleBackoff: TimeInterval = 60
+        var maxSharedGateBackoff: TimeInterval = ZoneDirectReadGate.maxWaitSeconds
+
+        init(
+            maxZonesPerBatch: Int = 3,
+            interBatchDelay: TimeInterval = 0.5,
+            defaultRetryAfter: TimeInterval = 5,
+            maxRetriesPerZone: Int = 2,
+            maxSingleBackoff: TimeInterval = 60,
+            maxSharedGateBackoff: TimeInterval = ZoneDirectReadGate.maxWaitSeconds
+        ) {
+            self.maxZonesPerBatch = maxZonesPerBatch
+            self.interBatchDelay = interBatchDelay
+            self.defaultRetryAfter = defaultRetryAfter
+            self.maxRetriesPerZone = maxRetriesPerZone
+            self.maxSingleBackoff = maxSingleBackoff
+            self.maxSharedGateBackoff = maxSharedGateBackoff
+        }
+
+        var effectiveMaxSharedGateBackoff: TimeInterval {
+            let inlineCap = maxSingleBackoff.isFinite ? max(0, maxSingleBackoff) : 60
+            let sharedCap = maxSharedGateBackoff.isFinite ? max(0, maxSharedGateBackoff) : ZoneDirectReadGate.maxWaitSeconds
+            return max(inlineCap, sharedCap)
+        }
+
+        var effectiveMaxSingleBackoff: TimeInterval {
+            let inlineCap = maxSingleBackoff.isFinite ? max(0, maxSingleBackoff) : 60
+            return min(inlineCap, effectiveMaxSharedGateBackoff)
+        }
+
+        func rawBackoffSeconds(for throttle: ThrottleKind) -> TimeInterval {
+            switch throttle {
+            case .requestRateLimited(let seconds), .zoneBusy(let seconds):
+                if let seconds, seconds.isFinite, seconds > 0 {
+                    return seconds
+                }
+                return defaultRetryAfter.isFinite ? max(0, defaultRetryAfter) : 0
+            }
+        }
+
+        func backoffSeconds(for throttle: ThrottleKind) -> TimeInterval {
+            min(rawBackoffSeconds(for: throttle), effectiveMaxSharedGateBackoff)
+        }
+    }
+
+    struct BatchRunReport: Equatable, Sendable {
+        var batchesRun: Int = 0
+        var batches: [[CKRecordZone.ID]] = []
+        var interBatchSleeps: [TimeInterval] = []
+        var backoffSleeps: [TimeInterval] = []
+        var stoppedEarlyForRateLimit: Bool = false
+        var rateLimitWaitSeconds: TimeInterval = 0
+    }
+
+    /// Reads `zoneIDs` sequentially when `dailyCirclesEnabled` is `false`
+    /// (legacy behavior unchanged), or in throttled batches with
+    /// `.requestRateLimited` / `.zoneBusy` retry-after backoff when `true`.
+    @discardableResult
+    static func runBatched(
+        zoneIDs: [CKRecordZone.ID],
+        dailyCirclesEnabled: Bool = DailyCirclesFlag.isEnabled,
+        policy: BatchThrottlePolicy = BatchThrottlePolicy(),
+        shouldContinue: () async -> Bool = { true },
+        sleep: (TimeInterval) async -> Void = { seconds in
+            guard seconds.isFinite, seconds > 0, !Task.isCancelled else { return }
+            try? await Task.sleep(for: .seconds(seconds))
+        },
+        readZone: (CKRecordZone.ID, Int) async -> Error?,
+        onFinalFailure: (CKRecordZone.ID, Error) async -> Void = { _, _ in }
+    ) async -> BatchRunReport {
+        var report = BatchRunReport()
+        guard !zoneIDs.isEmpty else { return report }
+        if !dailyCirclesEnabled {
+            var attempted: [CKRecordZone.ID] = []
+            for zoneID in zoneIDs {
+                guard !Task.isCancelled, await shouldContinue() else { break }
+                attempted.append(zoneID)
+                let error = await readZone(zoneID, 0)
+                guard !Task.isCancelled else { break }
+                if let error { await onFinalFailure(zoneID, error) }
+            }
+            if !attempted.isEmpty { report.batches = [attempted]; report.batchesRun = 1 }
+            return report
+        }
+
+        let batchSize = max(1, policy.maxZonesPerBatch)
+        let maxInline = policy.effectiveMaxSingleBackoff
+        let interBatch = policy.interBatchDelay.isFinite ? max(0, policy.interBatchDelay) : 0
+        for (batchIndex, start) in stride(from: 0, to: zoneIDs.count, by: batchSize).enumerated() {
+            guard !Task.isCancelled, await shouldContinue() else { break }
+            if batchIndex > 0, interBatch > 0 {
+                report.interBatchSleeps.append(interBatch)
+                await sleep(interBatch)
+                guard !Task.isCancelled, await shouldContinue() else { break }
+            }
+            var batchAttempted: [CKRecordZone.ID] = []
+            var stopPass = false
+            for zoneID in zoneIDs[start..<min(start + batchSize, zoneIDs.count)] {
+                guard !Task.isCancelled, await shouldContinue() else { stopPass = true; break }
+                batchAttempted.append(zoneID)
+                var attempt = 0
+                while true {
+                    let error = await readZone(zoneID, attempt)
+                    guard !Task.isCancelled else { stopPass = true; break }
+                    guard let error else { break }
+                    guard let throttle = throttleKind(of: error) else {
+                        await onFinalFailure(zoneID, error)
+                        break
+                    }
+                    let rawWait = policy.rawBackoffSeconds(for: throttle)
+                    let wait = min(rawWait, policy.effectiveMaxSharedGateBackoff)
+                    if attempt < policy.maxRetriesPerZone, rawWait <= maxInline {
+                        attempt += 1
+                        report.backoffSleeps.append(wait)
+                        await sleep(wait)
+                        guard !Task.isCancelled, await shouldContinue() else { stopPass = true; break }
+                        continue
+                    }
+                    await onFinalFailure(zoneID, error)
+                    if case .requestRateLimited = throttle {
+                        report.stoppedEarlyForRateLimit = true
+                        report.rateLimitWaitSeconds = wait
+                        stopPass = true
+                    }
+                    break
+                }
+                if stopPass { break }
+            }
+            if !batchAttempted.isEmpty { report.batches.append(batchAttempted); report.batchesRun += 1 }
+            if stopPass { break }
+        }
+        return report
+    }
 }
 
 /// How often the app reads the zone itself: at most once per `minimumGap`,
@@ -102,20 +294,89 @@ enum ZoneDirectRead {
 /// for a sync every few seconds on both Macs; without this, the reads ran
 /// into CloudKit's rate limit (which the engine's own sends then share).
 struct ZoneDirectReadGate {
+    /// Default upper bound for bounded shared gates (e.g. multi-circle batching)
+    /// so malformed `retryAfter` values or large clock jumps never lock forever.
+    static let maxWaitSeconds: TimeInterval = 300
+
     var minimumGap: TimeInterval = 15
+    /// Optional upper bound on a single hold; `nil` (default) preserves valid
+    /// finite CloudKit waits verbatim for legacy single-zone callers.
+    var maxHold: TimeInterval? = nil
     private(set) var notBefore: Date = .distantPast
+    private var lastObservedNow: Date?
+
+    init(minimumGap: TimeInterval = 15, maxHold: TimeInterval? = nil) {
+        self.minimumGap = minimumGap
+        self.maxHold = maxHold
+    }
+
+    private var effectiveGap: TimeInterval {
+        minimumGap.isFinite ? max(0, minimumGap) : 15
+    }
+
+    private var effectiveMaxHold: TimeInterval? {
+        guard let maxHold, maxHold.isFinite else { return nil }
+        return max(effectiveGap, maxHold)
+    }
+
+    private func adjustedNotBefore(at now: Date) -> Date {
+        var candidate = notBefore
+        if let last = lastObservedNow, now < last, Date.distantPast < candidate {
+            let rollback = last.timeIntervalSince(now)
+            if let cap = effectiveMaxHold, rollback > cap {
+                return .distantPast
+            }
+            candidate = candidate.addingTimeInterval(-rollback)
+        }
+        if let cap = effectiveMaxHold, candidate.timeIntervalSince(now) > cap {
+            return .distantPast
+        }
+        return candidate
+    }
+
+    /// Preserves remaining hold duration across small backward wall-clock steps
+    /// (such as NTP adjustments) by shifting `notBefore` by the rollback offset,
+    /// while self-healing to `.distantPast` when rollback or remaining wait
+    /// exceeds `maxHold`.
+    mutating func healClockRollbackIfNeeded(now: Date) {
+        notBefore = adjustedNotBefore(at: now)
+        lastObservedNow = now
+    }
+
+    /// Whether a read may start at `now` without advancing `notBefore`.
+    func isReady(now: Date) -> Bool {
+        !(now < adjustedNotBefore(at: now))
+    }
 
     /// Whether a read may start now; if so, the next waits `minimumGap`.
     mutating func take(now: Date) -> Bool {
+        healClockRollbackIfNeeded(now: now)
         guard !(now < notBefore) else { return false }
-        notBefore = now.addingTimeInterval(minimumGap)
+        notBefore = now.addingTimeInterval(effectiveGap)
         return true
     }
 
     /// CloudKit asked to wait `seconds` before asking again.
     mutating func wait(_ seconds: TimeInterval, now: Date) {
-        let until = now.addingTimeInterval(max(seconds, minimumGap))
+        healClockRollbackIfNeeded(now: now)
+        let sanitized: TimeInterval
+        if seconds.isFinite, seconds > 0 {
+            if let cap = effectiveMaxHold {
+                sanitized = min(seconds, cap)
+            } else {
+                sanitized = seconds
+            }
+        } else {
+            sanitized = 0
+        }
+        let until = now.addingTimeInterval(max(sanitized, effectiveGap))
         if notBefore < until { notBefore = until }
+    }
+
+    /// Clears any pending hold (for example when the sync engine restarts).
+    mutating func reset() {
+        notBefore = .distantPast
+        lastObservedNow = nil
     }
 }
 
