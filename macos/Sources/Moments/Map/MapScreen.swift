@@ -78,15 +78,13 @@ struct MapScreen: View {
     /// Cached nearest-place index built off `@MainActor` and reused across
     /// zoom/year/filter updates whenever places did not change.
     @State private var cachedPlaceIndex: (serial: Int, placeRevision: Int, index: NearestPlaceIndex)?
-    /// Index of the leftmost visible card in `bottomStrip` for mouse arrow stepping.
-    @State private var stripScrollAnchorIndex = 0
     /// Photos whose pin stands where a person put it, not the camera.
     @State private var manualIDs: Set<String> = []
     /// The hand-set coordinates, read again only when the store changed, not
     /// when the zoom moves the pins to another level.
-    /// Keyed on both revisions: a save that changes only an override moves
-    /// `groupSourcesRevision`, not `revision`.
-    @State private var manualCoordinates: (revision: Int, overrides: Int, points: [String: GeoPoint])?
+    /// Keyed on serial and both revisions: a save that changes only an override
+    /// moves `groupSourcesRevision`, not `revision`.
+    @State private var manualCoordinates: (serial: Int, revision: Int, overrides: Int, points: [String: GeoPoint])?
     /// Moves when a save changed only hand-set coordinates (a partner's
     /// sync, an Undo), which does not move `store.revision`, so the pins
     /// are built again. Not every override save: most change no coordinate.
@@ -127,25 +125,86 @@ struct MapScreen: View {
         return hasher.finalize()
     }
 
+    struct MapStoreVersion: Equatable, Sendable {
+        let serial: Int
+        let revision: Int
+        let placeRevision: Int
+        let overridesRevision: Int
+    }
+
+    struct MapBuildWritebackDecision: Equatable, Sendable {
+        let shouldApplySnapshot: Bool
+        let shouldCacheManualCoordinates: Bool
+        let shouldScheduleManualRefresh: Bool
+    }
+
+    /// Decides whether an off-main snapshot build may commit its snapshot and
+    /// caches given the store version captured before `Task.detached` vs the
+    /// live store version when returning to `@MainActor`.
+    static func buildWritebackDecision(
+        captured: MapStoreVersion,
+        current: MapStoreVersion,
+        usedCachedManualPoints: Bool
+    ) -> MapBuildWritebackDecision {
+        guard current.serial == captured.serial,
+              current.revision == captured.revision,
+              current.placeRevision == captured.placeRevision else {
+            return MapBuildWritebackDecision(
+                shouldApplySnapshot: false,
+                shouldCacheManualCoordinates: false,
+                shouldScheduleManualRefresh: false
+            )
+        }
+        let overridesMatched = current.overridesRevision == captured.overridesRevision
+        return MapBuildWritebackDecision(
+            shouldApplySnapshot: true,
+            shouldCacheManualCoordinates: !usedCachedManualPoints && overridesMatched,
+            shouldScheduleManualRefresh: !overridesMatched
+        )
+    }
+
+    /// Decides whether an off-main `refreshManualCoordinates()` result may
+    /// update `manualCoordinates` without overwriting a newer store state.
+    static func shouldAcceptManualRefresh(
+        captured: MapStoreVersion,
+        current: MapStoreVersion
+    ) -> Bool {
+        current.serial == captured.serial
+            && current.revision == captured.revision
+            && current.overridesRevision == captured.overridesRevision
+    }
+
+    private var currentStoreVersion: MapStoreVersion {
+        MapStoreVersion(
+            serial: store.serial,
+            revision: store.revision,
+            placeRevision: store.placeRevision,
+            overridesRevision: store.groupSourcesRevision
+        )
+    }
+
     /// After a save that may have changed only overrides: reads the
     /// hand-set coordinates off the main thread and rebuilds pins when they moved.
-    private func refreshManualCoordinates() {
-        guard manualCoordinates != nil else { return }
+    private func refreshManualCoordinates(baselinePoints: [String: GeoPoint]? = nil) {
+        guard let fallbackPrevious = baselinePoints ?? manualCoordinates?.points else { return }
+        let captured = currentStoreVersion
+        if let cached = manualCoordinates,
+           cached.serial == captured.serial,
+           cached.revision == captured.revision,
+           cached.overrides == captured.overridesRevision {
+            return
+        }
         manualRefreshTask?.cancel()
         let container = modelContext.container
-        let revision = store.revision
-        let overrides = store.groupSourcesRevision
         manualRefreshTask = Task {
             let points = await Task.detached(priority: .userInitiated) {
                 ManualLocationIndex.coordinates(in: container)
             }.value
             guard !Task.isCancelled else { return }
-            await MainActor.run {
-                guard store.groupSourcesRevision == overrides else { return }
-                let previous = manualCoordinates?.points
-                manualCoordinates = (revision, overrides, points)
-                if let previous, points != previous { manualGeneration &+= 1 }
-            }
+            guard Self.shouldAcceptManualRefresh(captured: captured, current: currentStoreVersion) else { return }
+            let previous = manualCoordinates?.points ?? fallbackPrevious
+            manualCoordinates = (captured.serial, captured.revision, captured.overridesRevision, points)
+            if points != previous { manualGeneration &+= 1 }
         }
     }
 
@@ -197,28 +256,26 @@ struct MapScreen: View {
             #endif
             let scopeGeneration: Int = selection.mapScopeGeneration
             let scopedIDs: Set<String>? = Self.shownIDs(scope: selection.mapScope?.itemIDs, filtered: selection.filteredItemIDs)
-            let storeSerial = store.serial
-            let storeRevision = store.revision
-            let overridesRevision = store.groupSourcesRevision
-            let placeRevision = store.placeRevision
+            let container = modelContext.container
+            // Wait for `MapPhotoSource.facts` first so `photoReplica` can catch
+            // up before we snapshot store versions and read `placeTable()`.
+            guard let facts = await MapPhotoSource.facts(from: store) else { return }
+            guard !Task.isCancelled else { return }
+            let capturedVersion = currentStoreVersion
             let cachedManualPoints: [String: GeoPoint]? = {
                 guard let cached = manualCoordinates,
-                      cached.revision == storeRevision,
-                      cached.overrides == overridesRevision else { return nil }
+                      cached.serial == capturedVersion.serial,
+                      cached.revision == capturedVersion.revision,
+                      cached.overrides == capturedVersion.overridesRevision else { return nil }
                 return cached.points
             }()
             let reusedPlaceIndex: NearestPlaceIndex? = {
                 guard let cached = cachedPlaceIndex,
-                      cached.serial == storeSerial,
-                      cached.placeRevision == placeRevision else { return nil }
+                      cached.serial == capturedVersion.serial,
+                      cached.placeRevision == capturedVersion.placeRevision else { return nil }
                 return cached.index
             }()
             let placeTable: PlaceTable? = reusedPlaceIndex == nil ? store.photoReplica.placeTable() : nil
-            let container = modelContext.container
-            // The photos as values. From the replica's records when it can
-            // answer: no model is read, and the order, pins, manual coordinates,
-            // nearest-place index, and footprints are all built off `@MainActor`.
-            guard let facts = await MapPhotoSource.facts(from: store) else { return }
             let delta = latitudeDelta
             let model = viewModel
             let requestedYear = selectedYear
@@ -250,17 +307,29 @@ struct MapScreen: View {
                 )
             }.value
             guard !Task.isCancelled else { return }
+            let liveVersion = currentStoreVersion
+            let writeback = Self.buildWritebackDecision(
+                captured: capturedVersion,
+                current: liveVersion,
+                usedCachedManualPoints: cachedManualPoints != nil
+            )
+            guard writeback.shouldApplySnapshot else { return }
             if availableYears != built.years { availableYears = built.years }
             if selectedYear != built.effectiveYear { selectedYear = built.effectiveYear }
-            if cachedManualPoints == nil {
-                manualCoordinates = (storeRevision, overridesRevision, built.manual)
+            if writeback.shouldCacheManualCoordinates {
+                manualCoordinates = (
+                    capturedVersion.serial,
+                    capturedVersion.revision,
+                    capturedVersion.overridesRevision,
+                    built.manual
+                )
             }
             if reusedPlaceIndex == nil {
-                cachedPlaceIndex = (storeSerial, placeRevision, built.placeIndex)
+                cachedPlaceIndex = (capturedVersion.serial, capturedVersion.placeRevision, built.placeIndex)
             }
-            if itemsByIDKey?.serial != storeSerial || itemsByIDKey?.revision != storeRevision {
+            if itemsByIDKey?.serial != capturedVersion.serial || itemsByIDKey?.revision != capturedVersion.revision {
                 itemsByID = store.itemsByID
-                itemsByIDKey = (storeSerial, storeRevision)
+                itemsByIDKey = (capturedVersion.serial, capturedVersion.revision)
             }
             manualIDs = Set(built.manual.keys)
             clusterNames = built.names
@@ -270,6 +339,9 @@ struct MapScreen: View {
             refreshPinCounts()
             let input: FootprintsInput = built.footprints
             if worldInput?.signature != input.signature { worldInput = input }
+            if writeback.shouldScheduleManualRefresh {
+                refreshManualCoordinates(baselinePoints: built.manual)
+            }
             #if DEBUG
             let segmentCount: Int = isWorldView ? globeSegments.count : visibleSegments.count
             let clusterCount: Int = isWorldView ? worldClusters.count : visibleClusters.count
@@ -868,65 +940,15 @@ struct MapScreen: View {
                 .padding(.trailing, 6)
                 .padding(.top, 8)
 
-                let items = selectedItems
-                ScrollViewReader { proxy in
-                    HStack(spacing: 4) {
-                        if items.count > 4 {
-                            Button {
-                                stepStrip(by: -3, items: items, proxy: proxy)
-                            } label: {
-                                Image(systemName: "chevron.left")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(Paper.muted)
-                                    .frame(width: 24, height: 75)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(stripScrollAnchorIndex <= 0)
-                            .help(String(localized: "Previous photo"))
-                            .accessibilityLabel(String(localized: "Previous photo"))
-                            .accessibilityIdentifier("map.panel.scroll.previous")
-                        }
-                        ScrollView(.horizontal) {
-                            LazyHStack(spacing: 10) {
-                                ForEach(items) { item in
-                                    MapStripPhotoButton(
-                                        item: item,
-                                        onOpen: { open(itemID: item.id) },
-                                        onShowInMoments: { selection.revealInLibrary(item.id) },
-                                        onOpenChapter: item.tripID.map { tripID in { selection.showTrip(tripID) } }
-                                    )
-                                    .id(item.id)
-                                }
-                            }
-                            .padding(.horizontal, items.count > 4 ? 4 : 12)
-                            .padding(.bottom, 12)
-                        }
-                        .scrollIndicators(.hidden)
-                        .frame(height: Self.photoRowHeight)
-                        if items.count > 4 {
-                            Button {
-                                stepStrip(by: 3, items: items, proxy: proxy)
-                            } label: {
-                                Image(systemName: "chevron.right")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(Paper.muted)
-                                    .frame(width: 24, height: 75)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(stripScrollAnchorIndex >= max(0, items.count - 4))
-                            .help(String(localized: "Next photo"))
-                            .accessibilityLabel(String(localized: "Next photo"))
-                            .accessibilityIdentifier("map.panel.scroll.next")
-                        }
-                    }
-                    .padding(.horizontal, items.count > 4 ? 4 : 0)
-                    .onChange(of: selectedCluster.id) { _, _ in stripScrollAnchorIndex = 0 }
-                    .onChange(of: items.count) { _, newCount in
-                        stripScrollAnchorIndex = min(stripScrollAnchorIndex, max(0, newCount - 4))
-                    }
-                }
+                MapBottomStripScrollRow(
+                    clusterID: selectedCluster.id,
+                    items: selectedItems,
+                    rowHeight: Self.photoRowHeight,
+                    reduceMotion: reduceMotion,
+                    onOpen: { open(itemID: $0) },
+                    onShowInMoments: { selection.revealInLibrary($0) },
+                    onOpenChapter: { selection.showTrip($0) }
+                )
             }
             .frame(maxWidth: 720)
             // Opaque: map labels must not show through the photo strip.
@@ -949,15 +971,6 @@ struct MapScreen: View {
         let nextAnchor = min(max(0, currentAnchor + delta), maxAnchor)
         let targetIndex = delta > 0 ? min(nextAnchor + visibleCount - 1, count - 1) : nextAnchor
         return StripStep(anchorIndex: nextAnchor, scrollTargetIndex: targetIndex)
-    }
-
-    private func stepStrip(by delta: Int, items: [MediaItem], proxy: ScrollViewProxy) {
-        guard let step = Self.stripStep(currentAnchor: stripScrollAnchorIndex, delta: delta, count: items.count) else { return }
-        stripScrollAnchorIndex = step.anchorIndex
-        let targetID = items[step.scrollTargetIndex].id
-        withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) {
-            proxy.scrollTo(targetID, anchor: delta < 0 ? .leading : .trailing)
-        }
     }
 
     /// Slim warm-glass year-filter pill bar along the bottom of the map
@@ -1009,15 +1022,7 @@ struct MapScreen: View {
     private func resetMapFilters() {
         selectedYear = nil
         if selection.libraryFiltersActive {
-            let filters = LibraryFilterState.shared
-            filters.query = ""
-            filters.typeRaw = LibraryMediaTypeFilter.all.rawValue
-            filters.fromDateInterval = 0
-            filters.toDateInterval = 0
-            filters.placeFilterID = ""
-            filters.tripFilterKey = ""
-            filters.memoryFilterRaw = LibraryMemoryFilter.all.rawValue
-            filters.personFilterID = ""
+            LibraryFilterState.shared.clearFilters(includingSearch: true)
         }
     }
 
@@ -1060,16 +1065,10 @@ struct MapScreen: View {
     }
 
     /// Background fallback when `PhotoReplica`'s `PlaceTable` is unavailable:
-    /// reads `Place` rows on a fresh `ModelContext` off `@MainActor`.
+    /// reads `Place` and override rows in two batch fetches on a fresh
+    /// `ModelContext` off `@MainActor`.
     nonisolated static func buildPlaceIndex(in container: ModelContainer) -> NearestPlaceIndex {
-        let context = ModelContext(container)
-        let places = (try? context.fetch(FetchDescriptor<Place>(sortBy: [SortDescriptor(\.id)]))) ?? []
-        let entries: [NearestPlaceIndex.Entry] = places.compactMap { place in
-            guard let latitude = place.latitude, let longitude = place.longitude,
-                  let name = PlaceDisplayName.resolvedName(of: place) else { return nil }
-            return NearestPlaceIndex.Entry(point: GeoPoint(latitude: latitude, longitude: longitude), name: name)
-        }
-        return NearestPlaceIndex(entries: entries)
+        TripsScreen.placeIndex(in: ModelContext(container))
     }
 
     /// Localized VoiceOver label for a map strip card (avoids reading raw filenames/UUIDs).
@@ -1708,7 +1707,150 @@ private struct MapPlaceListRow: View {
     }
 }
 
-private struct MapStripPhotoButton: View {
+/// Value state for `MapBottomStripScrollRow`'s paging arrows so closing and
+/// reopening the strip or switching places always resets the anchor to `0`.
+struct MapStripScrollState: Equatable {
+    private(set) var clusterID: String?
+    private(set) var anchorIndex: Int = 0
+
+    mutating func open(clusterID: String) {
+        self.clusterID = clusterID
+        self.anchorIndex = 0
+    }
+
+    mutating func close() {
+        clusterID = nil
+        anchorIndex = 0
+    }
+
+    mutating func clamp(itemCount: Int, visibleCount: Int = 4) {
+        anchorIndex = min(anchorIndex, max(0, itemCount - visibleCount))
+    }
+
+    mutating func step(by delta: Int, itemCount: Int, visibleCount: Int = 4) -> Int? {
+        guard let step = MapScreen.stripStep(
+            currentAnchor: anchorIndex,
+            delta: delta,
+            count: itemCount,
+            visibleCount: visibleCount
+        ) else { return nil }
+        anchorIndex = step.anchorIndex
+        return step.scrollTargetIndex
+    }
+
+    var isPreviousDisabled: Bool { anchorIndex <= 0 }
+
+    func isNextDisabled(itemCount: Int, visibleCount: Int = 4) -> Bool {
+        anchorIndex >= max(0, itemCount - visibleCount)
+    }
+}
+
+/// Owns the bottom photo strip's scroll anchor so closing and reopening the
+/// strip (or switching clusters) always starts cleanly at index `0`.
+struct MapBottomStripScrollRow: View {
+    let clusterID: String
+    let items: [MediaItem]
+    let rowHeight: CGFloat
+    let reduceMotion: Bool
+    let onOpen: (String) -> Void
+    let onShowInMoments: (String) -> Void
+    let onOpenChapter: (String) -> Void
+
+    @State private var scrollState = MapStripScrollState()
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            HStack(spacing: 4) {
+                if items.count > 4 {
+                    MapStripStepButton(
+                        systemImage: "chevron.left",
+                        label: String(localized: "Previous photo"),
+                        identifier: "map.panel.scroll.previous",
+                        isDisabled: scrollState.isPreviousDisabled
+                    ) {
+                        stepStrip(by: -3, proxy: proxy)
+                    }
+                }
+                ScrollView(.horizontal) {
+                    LazyHStack(spacing: 10) {
+                        ForEach(items) { item in
+                            MapStripPhotoButton(
+                                item: item,
+                                onOpen: { onOpen(item.id) },
+                                onShowInMoments: { onShowInMoments(item.id) },
+                                onOpenChapter: item.tripID.map { tripID in { onOpenChapter(tripID) } }
+                            )
+                            .id(item.id)
+                        }
+                    }
+                    .padding(.horizontal, items.count > 4 ? 4 : 12)
+                    .padding(.bottom, 12)
+                }
+                .scrollIndicators(.hidden)
+                .frame(height: rowHeight)
+                if items.count > 4 {
+                    MapStripStepButton(
+                        systemImage: "chevron.right",
+                        label: String(localized: "Next photo"),
+                        identifier: "map.panel.scroll.next",
+                        isDisabled: scrollState.isNextDisabled(itemCount: items.count)
+                    ) {
+                        stepStrip(by: 3, proxy: proxy)
+                    }
+                }
+            }
+            .padding(.horizontal, items.count > 4 ? 4 : 0)
+            .onAppear { scrollState.open(clusterID: clusterID) }
+            .onDisappear { scrollState.close() }
+            .onChange(of: clusterID, initial: true) { _, nextID in
+                scrollState.open(clusterID: nextID)
+            }
+            .onChange(of: items.count) { _, newCount in
+                scrollState.clamp(itemCount: newCount)
+            }
+        }
+    }
+
+    private func stepStrip(by delta: Int, proxy: ScrollViewProxy) {
+        guard let targetIndex = scrollState.step(by: delta, itemCount: items.count) else { return }
+        let targetID = items[targetIndex].id
+        withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) {
+            proxy.scrollTo(targetID, anchor: delta < 0 ? .leading : .trailing)
+        }
+    }
+}
+
+private struct MapStripStepButton: View {
+    let systemImage: String
+    let label: String
+    let identifier: String
+    let isDisabled: Bool
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Paper.muted)
+                .opacity(isDisabled ? 0.35 : 1)
+                .frame(width: 24, height: 75)
+                .background(
+                    !isDisabled && isHovered ? Paper.wellHover : Color.clear,
+                    in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(isDisabled)
+        .onHover { isHovered = $0 }
+        .help(label)
+        .accessibilityLabel(label)
+        .accessibilityIdentifier(identifier)
+    }
+}
+
+struct MapStripPhotoButton: View {
     let item: MediaItem
     let onOpen: () -> Void
     let onShowInMoments: () -> Void
@@ -1754,11 +1896,7 @@ private struct MapStripPhotoButton: View {
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(MapScreen.stripCardAccessibilityLabel(kind: item.kind, captureDate: item.effectiveCaptureDate))
                 .accessibilityIdentifier("map.panel.photo.\(item.id)")
-                if let date = item.effectiveCaptureDate {
-                    Text(date, format: .dateTime.year().month().day())
-                        .font(.caption2)
-                        .foregroundStyle(isHovered ? Paper.ink : Paper.muted)
-                }
+                Self.dateCaptionView(for: item.effectiveCaptureDate, isHovered: isHovered)
             }
             .frame(width: 112, alignment: .leading)
         }
@@ -1771,6 +1909,18 @@ private struct MapStripPhotoButton: View {
             if let onOpenChapter {
                 Button("Open Chapter", action: onOpenChapter)
             }
+        }
+    }
+
+    /// Visible date caption beneath the thumbnail, hidden from VoiceOver
+    /// because the thumbnail `ZStack` already speaks kind + capture date once.
+    @ViewBuilder
+    static func dateCaptionView(for date: Date?, isHovered: Bool) -> some View {
+        if let date {
+            Text(date, format: .dateTime.year().month().day())
+                .font(.caption2)
+                .foregroundStyle(isHovered ? Paper.ink : Paper.muted)
+                .accessibilityHidden(true)
         }
     }
 }

@@ -1,5 +1,7 @@
+import AppKit
 import Foundation
 import SwiftData
+import SwiftUI
 import XCTest
 @testable import Moments
 import MomentsCore
@@ -239,6 +241,12 @@ final class MapPhotoSourceTests: XCTestCase {
         let spot = Place(id: "spot-1", name: "Synthetic Garden", kind: .spot, latitude: 35.681, longitude: 139.761, parent: city)
         let unlocated = Place(id: "spot-none", name: "No Coords", kind: .spot)
         [city, spot, unlocated].forEach(context.insert)
+        context.insert(PlaceOverride(
+            id: "ov-rename-spot",
+            placeID: spot.id,
+            nameOverride: "Renamed Garden",
+            place: spot
+        ))
         try context.save()
 
         let expected = NearestPlaceIndex(places: [city, spot, unlocated])
@@ -248,8 +256,161 @@ final class MapPhotoSourceTests: XCTestCase {
 
         let probe = GeoPoint(latitude: 35.6812, longitude: 139.7612)
         XCTAssertEqual(built.nearestName(to: probe, within: 1_500), expected.nearestName(to: probe, within: 1_500))
-        XCTAssertEqual(built.nearestName(to: probe, within: 1_500), "Synthetic Garden")
+        XCTAssertEqual(built.nearestName(to: probe, within: 1_500), "Renamed Garden")
         XCTAssertNil(built.nearestName(to: GeoPoint(latitude: 0, longitude: 0), within: 1_500))
+    }
+
+    func testBuildWritebackAndManualRefreshRejectStaleVersionsAndScheduleOverrideCatchUp() {
+        let baseVersion = MapScreen.MapStoreVersion(serial: 2, revision: 10, placeRevision: 4, overridesRevision: 7)
+
+        // Exact version match caches manual coordinates only when freshly read.
+        XCTAssertEqual(
+            MapScreen.buildWritebackDecision(captured: baseVersion, current: baseVersion, usedCachedManualPoints: false),
+            MapScreen.MapBuildWritebackDecision(
+                shouldApplySnapshot: true,
+                shouldCacheManualCoordinates: true,
+                shouldScheduleManualRefresh: false
+            )
+        )
+        XCTAssertEqual(
+            MapScreen.buildWritebackDecision(captured: baseVersion, current: baseVersion, usedCachedManualPoints: true),
+            MapScreen.MapBuildWritebackDecision(
+                shouldApplySnapshot: true,
+                shouldCacheManualCoordinates: false,
+                shouldScheduleManualRefresh: false
+            )
+        )
+
+        // Override-only bump during initial load or rebuild must not overwrite newer
+        // overrides and must trigger a follow-up refresh even if manual cache was nil.
+        let newerOverrides = MapScreen.MapStoreVersion(serial: 2, revision: 10, placeRevision: 4, overridesRevision: 8)
+        XCTAssertEqual(
+            MapScreen.buildWritebackDecision(captured: baseVersion, current: newerOverrides, usedCachedManualPoints: false),
+            MapScreen.MapBuildWritebackDecision(
+                shouldApplySnapshot: true,
+                shouldCacheManualCoordinates: false,
+                shouldScheduleManualRefresh: true
+            )
+        )
+
+        // Stale serial, revision, or placeRevision must reject snapshot and cache writebacks.
+        for staleCurrent in [
+            MapScreen.MapStoreVersion(serial: 3, revision: 10, placeRevision: 4, overridesRevision: 7),
+            MapScreen.MapStoreVersion(serial: 2, revision: 11, placeRevision: 4, overridesRevision: 7),
+            MapScreen.MapStoreVersion(serial: 2, revision: 10, placeRevision: 5, overridesRevision: 7)
+        ] {
+            XCTAssertEqual(
+                MapScreen.buildWritebackDecision(captured: baseVersion, current: staleCurrent, usedCachedManualPoints: false),
+                MapScreen.MapBuildWritebackDecision(
+                    shouldApplySnapshot: false,
+                    shouldCacheManualCoordinates: false,
+                    shouldScheduleManualRefresh: false
+                )
+            )
+        }
+
+        // Manual refresh accepts only when serial, revision, and overridesRevision all match.
+        XCTAssertTrue(MapScreen.shouldAcceptManualRefresh(captured: baseVersion, current: baseVersion))
+        XCTAssertFalse(MapScreen.shouldAcceptManualRefresh(
+            captured: baseVersion,
+            current: MapScreen.MapStoreVersion(serial: 3, revision: 10, placeRevision: 4, overridesRevision: 7)
+        ))
+        XCTAssertFalse(MapScreen.shouldAcceptManualRefresh(
+            captured: baseVersion,
+            current: MapScreen.MapStoreVersion(serial: 2, revision: 11, placeRevision: 4, overridesRevision: 7)
+        ))
+        XCTAssertFalse(MapScreen.shouldAcceptManualRefresh(
+            captured: baseVersion,
+            current: MapScreen.MapStoreVersion(serial: 2, revision: 10, placeRevision: 4, overridesRevision: 8)
+        ))
+    }
+
+    func testBottomStripScrollStateResetsOnCloseReopenAndClusterSwitch() {
+        var state = MapStripScrollState()
+        state.open(clusterID: "cluster-A")
+        XCTAssertEqual(state.anchorIndex, 0)
+        XCTAssertTrue(state.isPreviousDisabled)
+        XCTAssertFalse(state.isNextDisabled(itemCount: 8))
+
+        // Step forward twice (0 -> 3 -> 4) to the end of an 8-photo strip.
+        XCTAssertEqual(state.step(by: 3, itemCount: 8), 6)
+        XCTAssertEqual(state.anchorIndex, 3)
+        XCTAssertFalse(state.isPreviousDisabled)
+        XCTAssertFalse(state.isNextDisabled(itemCount: 8))
+
+        XCTAssertEqual(state.step(by: 3, itemCount: 8), 7)
+        XCTAssertEqual(state.anchorIndex, 4)
+        XCTAssertTrue(state.isNextDisabled(itemCount: 8))
+
+        // Closing and reopening the same cluster must reset anchor to 0 so Next works again.
+        state.close()
+        XCTAssertNil(state.clusterID)
+        XCTAssertEqual(state.anchorIndex, 0)
+        state.open(clusterID: "cluster-A")
+        XCTAssertEqual(state.anchorIndex, 0)
+        XCTAssertTrue(state.isPreviousDisabled)
+        XCTAssertFalse(state.isNextDisabled(itemCount: 8))
+
+        // Stepping forward and switching directly to another cluster also resets to 0.
+        XCTAssertEqual(state.step(by: 3, itemCount: 8), 6)
+        XCTAssertEqual(state.anchorIndex, 3)
+        state.open(clusterID: "cluster-B")
+        XCTAssertEqual(state.anchorIndex, 0)
+        XCTAssertTrue(state.isPreviousDisabled)
+        XCTAssertFalse(state.isNextDisabled(itemCount: 6))
+
+        // Shrinking itemCount clamps the anchor cleanly without going negative.
+        XCTAssertEqual(state.step(by: 3, itemCount: 8), 6)
+        state.clamp(itemCount: 5)
+        XCTAssertEqual(state.anchorIndex, 1)
+    }
+
+    func testMapStripPhotoButtonHidesVisibleDateTextFromVoiceOver() throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        self.container = container
+        let context = container.mainContext
+        let item = MediaItem(id: "strip-vo-1", captureDate: base)
+        context.insert(item)
+        try context.save()
+
+        // The ZStack label speaks the capture date once.
+        let cardLabel = MapScreen.stripCardAccessibilityLabel(kind: item.kind, captureDate: item.effectiveCaptureDate)
+        XCTAssertEqual(cardLabel.components(separatedBy: "2024").count - 1, 1)
+
+        // Compare the `AccessibilityAttachmentModifier` attached to `dateCaptionView`
+        // directly against reference `.accessibilityHidden(true)` / `(false)` views
+        // so removing or toggling `.accessibilityHidden(true)` fails immediately.
+        func normalizedAccessibilityModifierDump(_ view: Any) -> String? {
+            func findModifier(_ value: Any, depth: Int = 0) -> Any? {
+                guard depth < 12 else { return nil }
+                if String(reflecting: type(of: value)) == "SwiftUI.AccessibilityAttachmentModifier" {
+                    return value
+                }
+                for child in Mirror(reflecting: value).children {
+                    if let found = findModifier(child.value, depth: depth + 1) { return found }
+                }
+                return nil
+            }
+            guard let modifier = findModifier(view) else { return nil }
+            var text = ""
+            dump(modifier, to: &text)
+            // Strip object-identity `#N` counters and anonymous context pointers so structural equality is deterministic.
+            return text
+                .replacingOccurrences(of: #" #\d+"#, with: "", options: .regularExpression)
+                .replacingOccurrences(of: #"\$[0-9a-fA-F]+"#, with: "$ADDR", options: .regularExpression)
+        }
+
+        let actual = normalizedAccessibilityModifierDump(
+            MapStripPhotoButton.dateCaptionView(for: item.effectiveCaptureDate, isHovered: false)
+        )
+        let expectedHidden = try XCTUnwrap(normalizedAccessibilityModifierDump(Text("ref").accessibilityHidden(true)))
+        let expectedVisible = try XCTUnwrap(normalizedAccessibilityModifierDump(Text("ref").accessibilityHidden(false)))
+        XCTAssertNotEqual(expectedHidden, expectedVisible)
+        XCTAssertEqual(
+            actual,
+            expectedHidden,
+            "MapStripPhotoButton.dateCaptionView must apply .accessibilityHidden(true) to avoid VoiceOver reading the date twice"
+        )
     }
 
     func testMapScreenPolishHelpersCoverFilteredEmptyStateLabelsAndStripSteps() {
