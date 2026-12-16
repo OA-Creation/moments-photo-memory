@@ -55,7 +55,26 @@ struct PhotoInfoPanel: View {
     /// The order of each face's "Who is this?", kept up to date by a task so
     /// drawing the column never reads every face in the library.
     @State private var faceMenuOrder = FaceMenuOrder()
+    @State private var dayWeather: DayWeatherSnapshot?
+    @State private var weatherSettingsToken = 0
     @FocusState private var field: Field?
+
+    private let weatherService: WeatherKitService
+
+    private struct WeatherTaskKey: Equatable {
+        let request: WeatherRequest?
+        let settingsToken: Int
+    }
+
+    private var weatherRequest: WeatherRequest? {
+        guard let location = item.mapLocation else { return nil }
+        return WeatherRequest.make(
+            latitude: location.latitude,
+            longitude: location.longitude,
+            captureDate: item.effectiveCaptureDate,
+            timeZone: item.captureTimeZone
+        )
+    }
 
     private enum Field: Hashable {
         case place, tripName, faceName
@@ -69,7 +88,8 @@ struct PhotoInfoPanel: View {
         entrance: Bool = false,
         isInFlight: Bool = false,
         autoFocusReply: Bool = false,
-        onConsumeAutoFocusReply: (() -> Void)? = nil
+        onConsumeAutoFocusReply: (() -> Void)? = nil,
+        weatherService: WeatherKitService = .shared
     ) {
         self.item = item
         self.counterpartItems = counterpartItems
@@ -79,7 +99,17 @@ struct PhotoInfoPanel: View {
         self.isInFlight = isInFlight
         self.autoFocusReply = autoFocusReply
         self.onConsumeAutoFocusReply = onConsumeAutoFocusReply
+        self.weatherService = weatherService
         _placeText = State(initialValue: item.namedPlace ?? "")
+        let initialWeatherRequest = item.mapLocation.flatMap { location in
+            WeatherRequest.make(
+                latitude: location.latitude,
+                longitude: location.longitude,
+                captureDate: item.effectiveCaptureDate,
+                timeZone: item.captureTimeZone
+            )
+        }
+        _dayWeather = State(initialValue: initialWeatherRequest.flatMap { weatherService.cachedWeather(for: $0) })
     }
 
     var body: some View {
@@ -87,8 +117,13 @@ struct PhotoInfoPanel: View {
         let hasPeople: Bool = !shownFaces.visible.isEmpty || !shownFaces.ignored.isEmpty
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                dateSection
-                    .entrance(0, active: entrance)
+                VStack(alignment: .leading, spacing: 4) {
+                    dateSection
+                    if let dayWeather {
+                        WeatherBadge(snapshot: dayWeather)
+                    }
+                }
+                .entrance(0, active: entrance)
                 row(String(localized: "Place")) {
                     // The name is typed over in place. Under it, the small
                     // map opens the large one at this photo, and the link
@@ -177,6 +212,25 @@ struct PhotoInfoPanel: View {
             if !faces.isEmpty {
                 people = PhotoInfoPanelCache.loadPeople(in: modelContext, store: store)
             }
+        }
+        .task(id: WeatherTaskKey(request: weatherRequest, settingsToken: weatherSettingsToken)) {
+            guard WeatherSettings.isEnabled(), let request = weatherRequest else {
+                dayWeather = nil
+                return
+            }
+            if let cached = weatherService.cachedWeather(for: request) {
+                dayWeather = cached
+                return
+            }
+            dayWeather = nil
+            await TransitionFreezeGate.shared.waitUntilSettled()
+            guard !Task.isCancelled else { return }
+            let fetched = await weatherService.weather(for: request)
+            guard !Task.isCancelled else { return }
+            dayWeather = fetched
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .weatherSettingsDidChange)) { _ in
+            weatherSettingsToken &+= 1
         }
         .onChange(of: item.namedPlace) { _, name in
             // The AI or another screen corrected the place while the field was idle.

@@ -193,3 +193,9 @@ Translation/TranslationSearchFeeder.swift
 Translation/TranslationSessionHost.swift
 Translation/TranslationSettings.swift
 Translation/TranslationSyncBridge.swift
+
+# Weather
+Weather/WeatherBadge.swift
+Weather/WeatherCache.swift
+Weather/WeatherKitService.swift
+Weather/WeatherSettings.swift
