@@ -78,6 +78,35 @@ final class MomentsViewerZoomUITests: XCTestCase {
         zoomedCentre.doubleClick()
         XCTAssertTrue(viewer.waitForNonExistence(timeout: timeout), "A double click while zoomed did not close the viewer")
         capture(app, "viewer-zoom-03b-double-click-zoomed-closed")
+        app.terminate()
+
+        // While viewing a non-cover burst shot: double click routes through PhotoViewer.close()
+        // and flies back into the stack's grid cell.
+        let burstApp = XCUIApplication()
+        burstApp.launchArguments = ["-MomentsUITesting", "-MomentsUITestGestures", "-MomentsUITestForceMotion",
+                                    "-MomentsUITestBurst", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        burstApp.launch()
+        burstApp.activate()
+        XCTAssertTrue(burstApp.wait(for: .runningForeground, timeout: timeout))
+        XCTAssertTrue(burstApp.windows.firstMatch.waitForExistence(timeout: timeout))
+        let burstTrace = burstApp.descendants(matching: .any).matching(identifier: "debug.viewerFlight").firstMatch
+        XCTAssertTrue(burstTrace.waitForExistence(timeout: timeout))
+        let burstPhoto = burstApp.descendants(matching: .any).matching(identifier: "library.photo.demo-burst-1").firstMatch
+        XCTAssertTrue(burstPhoto.waitForExistence(timeout: timeout))
+        burstPhoto.doubleClick()
+        let burstImage = burstApp.descendants(matching: .any).matching(identifier: "viewer.image").firstMatch
+        XCTAssertTrue(burstImage.waitForExistence(timeout: timeout))
+        settle(1.0)
+        // Advance to shot 2 of the burst (not the cover cell in the grid), then double-click close.
+        burstApp.typeKey(.rightArrow, modifierFlags: [])
+        settle(0.4)
+        burstImage.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).doubleClick()
+        let burstViewer = burstApp.descendants(matching: .any).matching(identifier: "viewer").firstMatch
+        XCTAssertTrue(burstViewer.waitForNonExistence(timeout: timeout), "Double click on burst shot did not close viewer")
+        XCTAssertTrue(wait(for: burstTrace, NSPredicate(format: "label CONTAINS %@", "close:landed")),
+                      "Double-click close on burst shot did not fly back to the stack cell: \(burstTrace.label)")
+        XCTAssertTrue(burstTrace.label.contains("close:flew "), "Expected close:flew for burst shot in \(burstTrace.label)")
+        burstApp.terminate()
     }
 
     func testTwoFingersSidewaysTurnThePageAtFitAndPanAZoomedPhoto() throws {

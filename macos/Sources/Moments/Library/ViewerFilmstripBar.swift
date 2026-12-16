@@ -255,7 +255,26 @@ final class FilmstripDocumentView: NSView {
     #if DEBUG
     private(set) var thumbnailLoadRequestCount = 0
     var materializedTileCount: Int { visibleTiles.count }
+    var activeAutoScrollTimerForTests: Timer? { autoScrollTimer }
+    func startEdgeAutoScrollForTests(pointerXInViewport: Double, viewportWidth: Double) {
+        isScrubbing = true
+        lastPointerInScrollView = NSPoint(x: pointerXInViewport, y: 10)
+        updateEdgeAutoScroll(pointerXInViewport: pointerXInViewport, viewportWidth: viewportWidth)
+    }
     #endif
+
+    deinit {
+        autoScrollTimer?.invalidate()
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil {
+            stopEdgeAutoScroll()
+            isScrubbing = false
+            lastPointerInScrollView = nil
+        }
+    }
 
     override var isFlipped: Bool { true }
 
@@ -596,9 +615,13 @@ final class FilmstripDocumentView: NSView {
         let speed = layoutModel.edgeAutoScrollSpeed(pointerXInViewport: pointerXInViewport, viewportWidth: viewportWidth)
         if abs(speed) > 0.1 {
             if autoScrollTimer == nil {
-                autoScrollTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+                autoScrollTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] timer in
                     MainActor.assumeIsolated {
-                        self?.stepEdgeAutoScroll()
+                        guard let self else {
+                            timer.invalidate()
+                            return
+                        }
+                        self.stepEdgeAutoScroll()
                     }
                 }
             }

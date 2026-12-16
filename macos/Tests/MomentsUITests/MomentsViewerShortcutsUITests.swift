@@ -100,10 +100,12 @@ final class MomentsViewerShortcutsUITests: XCTestCase {
         let image = openFirstPhoto(app)
         let viewer = element(in: app, identifier: "viewer")
         let favorite = element(in: app, identifier: "viewer.favorite")
+        let infoButton = element(in: app, identifier: "viewer.info")
         let place = app.textFields["viewer.place"]
         let date = app.buttons["viewer.date"]
         XCTAssertTrue(place.waitForExistence(timeout: timeout), "Place text field is missing")
         XCTAssertTrue(date.waitForExistence(timeout: timeout), "Date button is missing")
+        XCTAssertEqual(infoButton.value as? String, "1")
 
         // SwiftUI reports the field with its scroll view's frame, which has no
         // hit point; click the place line by its position under the date.
@@ -111,13 +113,148 @@ final class MomentsViewerShortcutsUITests: XCTestCase {
         settle(0.3)
         app.typeText("z.")
         app.typeKey(.upArrow, modifierFlags: .command)
+        app.typeKey("i", modifierFlags: .command)
         settle(0.4)
 
         XCTAssertTrue(viewer.exists, "⌘↑ closed the viewer while typing in a text field")
         XCTAssertEqual(image.value as? String, "100%", "Z zoomed the photo while typing in a text field")
         XCTAssertEqual(favorite.value as? String, "0", "Period toggled favorite while typing in a text field")
+        XCTAssertEqual(infoButton.value as? String, "1", "⌘I hid the info column while typing in a text field")
+        XCTAssertTrue(date.exists && place.exists, "Info column controls vanished when pressing ⌘I in a text field")
         let typed = (place.value as? String) ?? ""
         XCTAssertTrue(typed.contains("z."), "Text field did not receive 'z.': got '\(typed)'")
+
+        // Leaving the field with Esc restores viewer shortcuts, including ⌘I.
+        app.typeKey(.escape, modifierFlags: [])
+        settle(0.3)
+        app.typeKey("i", modifierFlags: .command)
+        XCTAssertTrue(date.waitForNonExistence(timeout: timeout), "⌘I did not work after leaving the text field")
+    }
+
+    func testModalSheetBlocksViewerShortcutsAndDisablesMenus() {
+        let app = launch(extra: ["-MomentsUITestUnlocated"])
+        let unlocated = element(in: app, identifier: "library.photo.demo-unlocated-1")
+        XCTAssertTrue(unlocated.waitForExistence(timeout: timeout), "Unlocated demo photo is missing")
+        app.assertForeground()
+        unlocated.doubleClick()
+
+        let image = element(in: app, identifier: "viewer.image")
+        let viewer = element(in: app, identifier: "viewer")
+        let favorite = element(in: app, identifier: "viewer.favorite")
+        let infoButton = element(in: app, identifier: "viewer.info")
+        let filmstrip = element(in: app, identifier: "viewer.filmstrip")
+        XCTAssertTrue(image.waitForExistence(timeout: timeout), "Unlocated photo did not open in viewer")
+        settle(0.8)
+
+        // Open ManualLocationSheet from the viewer's info panel.
+        let setLocation = element(in: app, identifier: "viewer.location.set")
+        XCTAssertTrue(setLocation.waitForExistence(timeout: timeout), "Missing Set on Map… button in viewer")
+        setLocation.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+        let locationSearch = element(in: app, identifier: "location.search")
+        XCTAssertTrue(locationSearch.waitForExistence(timeout: timeout), "ManualLocationSheet did not open")
+        settle(0.3)
+
+        // Viewer menu items must be disabled while ManualLocationSheet is open.
+        let imageMenu = app.menuBars.menuBarItems["图像"]
+        XCTAssertTrue(imageMenu.waitForExistence(timeout: timeout))
+        imageMenu.click()
+        XCTAssertFalse(imageMenu.menuItems["关闭检视器"].isEnabled, "关闭检视器 stayed enabled during ManualLocationSheet")
+        XCTAssertFalse(imageMenu.menuItems["收藏"].isEnabled, "收藏 stayed enabled during ManualLocationSheet")
+        app.typeKey(.escape, modifierFlags: [])
+        settle(0.2)
+
+        let viewMenu = app.menuBars.menuBarItems["显示"]
+        XCTAssertTrue(viewMenu.waitForExistence(timeout: timeout))
+        viewMenu.click()
+        XCTAssertFalse(viewMenu.menuItems["缩放"].isEnabled, "缩放 stayed enabled during ManualLocationSheet")
+        XCTAssertFalse(viewMenu.menuItems["隐藏信息"].isEnabled, "隐藏信息 stayed enabled during ManualLocationSheet")
+        XCTAssertFalse(viewMenu.menuItems["显示缩略图"].isEnabled, "显示缩略图 stayed enabled during ManualLocationSheet")
+        app.typeKey(.escape, modifierFlags: [])
+        settle(0.2)
+
+        // Pressing viewer shortcuts while the sheet is open must not affect the viewer.
+        app.typeKey("i", modifierFlags: .command)
+        app.typeKey("s", modifierFlags: .option)
+        app.typeKey(.upArrow, modifierFlags: .command)
+        settle(0.3)
+        XCTAssertTrue(viewer.exists, "⌘↑ closed viewer while ManualLocationSheet was open")
+        XCTAssertEqual(infoButton.value as? String, "1", "⌘I toggled info while ManualLocationSheet was open")
+        XCTAssertFalse(filmstrip.exists, "⌥S opened filmstrip while ManualLocationSheet was open")
+        XCTAssertEqual(favorite.value as? String, "0", "Favorite changed while ManualLocationSheet was open")
+
+        // Dismiss the sheet with Esc; viewer stays open and shortcuts resume.
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(locationSearch.waitForNonExistence(timeout: timeout), "Esc did not dismiss ManualLocationSheet")
+        settle(0.3)
+        XCTAssertTrue(viewer.exists, "Dismissing ManualLocationSheet also closed the viewer")
+        app.typeKey(".", modifierFlags: [])
+        XCTAssertTrue(wait(for: favorite, value: "1"), "Viewer shortcuts did not resume after dismissing ManualLocationSheet")
+        app.terminate()
+    }
+
+    func testCommentComposerEscRestoresViewerArrowPagingFocus() {
+        let app = launch()
+        let firstPhoto = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "library.photo.")).element(boundBy: 0)
+        XCTAssertTrue(firstPhoto.waitForExistence(timeout: timeout), "The Library shows no photos")
+        let photoID = String(firstPhoto.identifier.dropFirst("library.photo.".count))
+        let memoryField = element(in: app, identifier: "library.memory.\(photoID)")
+        XCTAssertTrue(memoryField.waitForExistence(timeout: timeout), "Missing memory field for \(photoID)")
+        app.assertForeground()
+        memoryField.click()
+        memoryField.typeText("Synthetic memory for comment focus check")
+        memoryField.typeKey(.return, modifierFlags: [])
+        settle(1.5)
+
+        firstPhoto.doubleClick()
+        let image = element(in: app, identifier: "viewer.image")
+        let viewer = element(in: app, identifier: "viewer")
+        XCTAssertTrue(image.waitForExistence(timeout: timeout), "Photo did not open in viewer")
+        settle(1.0)
+
+        let counter = element(in: app, identifier: "viewer.counter")
+        XCTAssertTrue(counter.waitForExistence(timeout: timeout))
+        let initialCounter = counter.value as? String ?? ""
+
+        let writeBackPredicate = NSPredicate(
+            format: "identifier BEGINSWITH %@ OR label == %@ OR title == %@",
+            "library.comment.new.", "留言", "留言"
+        )
+        let writeBack = app.descendants(matching: .any).matching(writeBackPredicate).firstMatch
+        XCTAssertTrue(
+            writeBack.waitForExistence(timeout: timeout),
+            "Missing Write back button on photo memory (comments: \(app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "library.comments.")).count))"
+        )
+        // Scroll the info column if the button sits below the visible fold.
+        if writeBack.frame.maxY > viewer.frame.maxY - 12 {
+            let date = app.buttons["viewer.date"]
+            if date.exists {
+                date.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).scroll(byDeltaX: 0, deltaY: -300)
+                settle(0.3)
+            }
+        }
+        writeBack.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+
+        let composerHint = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label == %@ OR value == %@", "回车发出 · Esc 取消", "回车发出 · Esc 取消")).firstMatch
+        XCTAssertTrue(composerHint.waitForExistence(timeout: timeout), "CommentComposer did not open")
+        settle(0.3)
+
+        // ⌘I must not hide the info panel while typing in CommentComposer.
+        let infoButton = element(in: app, identifier: "viewer.info")
+        app.typeKey("i", modifierFlags: .command)
+        settle(0.3)
+        XCTAssertEqual(infoButton.value as? String, "1", "⌘I hid info panel while CommentComposer was focused")
+
+        // Esc cancels CommentComposer and immediately restores viewer focus so → pages.
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(composerHint.waitForNonExistence(timeout: timeout), "Esc did not cancel CommentComposer")
+        settle(0.3)
+        XCTAssertTrue(viewer.exists, "Esc closed viewer instead of only cancelling CommentComposer")
+
+        app.typeKey(.rightArrow, modifierFlags: [])
+        XCTAssertTrue(wait(for: counter, valueNot: initialCounter), "Arrow-key paging did not resume immediately after cancelling CommentComposer with Esc")
+        app.terminate()
     }
 
     func testMenusDisplayLocalizedTitlesAndShortcuts() {
@@ -275,13 +412,13 @@ final class MomentsViewerShortcutsUITests: XCTestCase {
 
     // MARK: Helpers
 
-    private func launch(language: String = "zh-Hans", locale: String = "zh_CN") -> XCUIApplication {
+    private func launch(language: String = "zh-Hans", locale: String = "zh_CN", extra: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = [
             "-MomentsUITesting",
             "-AppleLanguages", "(\(language))",
             "-AppleLocale", locale
-        ]
+        ] + extra
         app.launch()
         app.activate()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: timeout))

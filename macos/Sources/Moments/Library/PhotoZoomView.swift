@@ -66,7 +66,7 @@ struct PhotoZoomView: NSViewRepresentable {
             onDoubleClickClose()
             return
         }
-        guard let selection, selection.viewerRequest != nil, selection.pendingDeletion == nil else { return }
+        guard let selection, selection.viewerRequest != nil, !selection.hasViewerModal else { return }
         let cellID = selection.focusedItemID ?? photoID
         flight?.closeCurrent(photoID, into: cellID, image: image, reduceMotion: reduceMotion, isZoomed: isZoomed)
         selection.viewerRequest = nil
@@ -426,6 +426,7 @@ final class PhotoZoomScrollView: NSScrollView {
 
     override func mouseDown(with event: NSEvent) {
         if event.clickCount == 2 {
+            guard window?.attachedSheet == nil, window?.sheetParent == nil, NSApp.modalWindow == nil else { return }
             endPress()
             if dragStart != nil {
                 dragStart = nil

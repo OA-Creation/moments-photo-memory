@@ -431,6 +431,10 @@ final class SelectionModel {
 
     /// Photos waiting for "Delete from Moments?" to be confirmed; the window shows the alert.
     var pendingDeletion: PendingDeletion?
+    /// True while a window-level sheet or delete confirmation is presented over the viewer.
+    var hasViewerModal: Bool {
+        pendingDeletion != nil || locationItemIDs != nil || dateAdjustmentItemIDs != nil
+    }
     /// The last move to Recently Deleted, for the window's Undo bar.
     var lastDeletion: DeletionNotice?
 

@@ -90,6 +90,7 @@ struct PhotoViewer: View {
     @State private var areaSize: CGSize = .zero
     @State private var responderObserver = ViewerResponderObserver()
     @State private var isFirstResponderText = false
+    @State private var isSheetOrModalKeyWindow = false
     /// Whether the right-hand info column is visible (toggled by ⌘I).
     @State private var showingInfo = true
     /// Whether the bottom thumbnail strip is visible (toggled by ⌥S).
@@ -150,17 +151,54 @@ struct PhotoViewer: View {
 
     /// A text field or text view in this window is being typed in.
     private var isTyping: Bool {
-        isEditingText || isFirstResponderText || Self.isTextOrPopoverKeyWindow()
+        isEditingText || isFirstResponderText || Self.responderState().isTextOrPopover
+    }
+
+    /// A modal sheet or delete confirmation alert is presented over the viewer.
+    private var hasModalOverlay: Bool {
+        Self.hasModalOverlay(
+            isMakingPostcard: isMakingPostcard,
+            hasPendingDeletion: selection.pendingDeletion != nil,
+            hasLocationSheet: selection.locationItemIDs != nil,
+            hasDateAdjustmentSheet: selection.dateAdjustmentItemIDs != nil,
+            hasAttachedSheet: isSheetOrModalKeyWindow
+        )
+    }
+
+    static func hasModalOverlay(
+        isMakingPostcard: Bool,
+        hasPendingDeletion: Bool,
+        hasLocationSheet: Bool,
+        hasDateAdjustmentSheet: Bool,
+        hasAttachedSheet: Bool = false
+    ) -> Bool {
+        isMakingPostcard || hasPendingDeletion || hasLocationSheet || hasDateAdjustmentSheet || hasAttachedSheet
+    }
+
+    /// Shows the burst stack strip only when the bottom filmstrip is closed,
+    /// because the filmstrip already expands burst shots and stacking both bars
+    /// takes 127 pt in a 900×600 window.
+    static func showsStackStrip(hasMultipleStackMembers: Bool, showingFilmstrip: Bool) -> Bool {
+        hasMultipleStackMembers && !showingFilmstrip
+    }
+
+    /// Restores keyboard focus to the viewer when a text input or popover gives
+    /// up focus while no other editor or modal overlay is active.
+    static func shouldRestoreFocus(
+        wasActive: Bool,
+        isActive: Bool,
+        isOtherEditingActive: Bool,
+        hasModalOverlay: Bool
+    ) -> Bool {
+        wasActive && !isActive && !isOtherEditingActive && !hasModalOverlay
     }
 
     private var canZoomPhoto: Bool {
         player == nil && image != nil
     }
 
-    private static func isTextOrPopoverKeyWindow() -> Bool {
-        guard let window = NSApp.keyWindow else { return false }
-        if !window.styleMask.contains(.titled) { return true }
-        return window.firstResponder is NSText
+    private static func responderState() -> ViewerResponderState {
+        ViewerResponderObserver.currentState()
     }
 
     /// The request as it is now. The event monitor keeps the copy of this view
@@ -337,20 +375,36 @@ struct PhotoViewer: View {
             guard !Task.isCancelled else { return }
             hasEntered = true
         }
-        // When a field in the column lets go of the keyboard, the arrows page again.
+        // When a field in the column (including CommentComposer or a popover)
+        // lets go of the keyboard, the arrows page again.
         .onChange(of: isEditingText) { _, editing in
-            if !editing { isFocused = true }
+            if !editing && !hasModalOverlay { isFocused = true }
             syncCommands()
         }
-        .onChange(of: isMakingPostcard) { _, _ in syncCommands() }
-        .onChange(of: selection.pendingDeletion != nil) { _, _ in syncCommands() }
+        .onChange(of: isFirstResponderText) { wasActive, active in
+            if Self.shouldRestoreFocus(
+                wasActive: wasActive,
+                isActive: active,
+                isOtherEditingActive: isEditingText,
+                hasModalOverlay: hasModalOverlay
+            ) {
+                isFocused = true
+            }
+            syncCommands()
+        }
+        .onChange(of: hasModalOverlay) { wasModal, isModal in
+            if wasModal && !isModal && !isTyping {
+                isFocused = true
+            }
+            syncCommands()
+        }
         .onChange(of: player != nil) { _, _ in syncCommands() }
         .onChange(of: image != nil) { _, _ in syncCommands() }
         .onChange(of: showingThumbnails) { _, _ in syncCommands() }
         // Key presses reach these handlers even while a field in the column
         // has the keyboard; then the keys are the field's own.
-        .onKeyPress(.leftArrow) { !isTyping && page(-1) ? .handled : .ignored }
-        .onKeyPress(.rightArrow) { !isTyping && page(1) ? .handled : .ignored }
+        .onKeyPress(.leftArrow) { !hasModalOverlay && !isTyping && page(-1) ? .handled : .ignored }
+        .onKeyPress(.rightArrow) { !hasModalOverlay && !isTyping && page(1) ? .handled : .ignored }
         #if DEBUG
         // The page probe turns pages the way the right arrow does.
         .onReceive(NotificationCenter.default.publisher(for: PageProbe.pageViewer)) { _ in
@@ -362,12 +416,12 @@ struct PhotoViewer: View {
         }
         // Delete asks first, ⌘⌫ deletes at once; the next photo opens.
         .onKeyPress(keys: [.delete, .deleteForward]) { press in
-            guard !isTyping, item?.deletedAt == nil else { return .ignored }
+            guard !hasModalOverlay, !isTyping, item?.deletedAt == nil else { return .ignored }
             deleteOpenPhoto(confirm: !press.modifiers.contains(.command))
             return .handled
         }
         .onReceive(NotificationCenter.default.publisher(for: .momentsDeleteWithoutAsking)) { _ in
-            guard !isTyping, !isMakingPostcard, selection.pendingDeletion == nil, item?.deletedAt == nil else { return }
+            guard !hasModalOverlay, !isTyping, item?.deletedAt == nil else { return }
             deleteOpenPhoto(confirm: false)
         }
         .task(id: "\(request.itemID)#\(reloads)") {
@@ -587,14 +641,19 @@ struct PhotoViewer: View {
         .contentShape(Rectangle())
         .onHover { isHovering = $0 }
         .safeAreaInset(edge: .bottom, spacing: 0) {
+            let showsFilmstrip = showingThumbnails && !paging.orderedItemIDs.isEmpty
+            let showsStack = Self.showsStackStrip(
+                hasMultipleStackMembers: stack != nil && stackMembers.count > 1,
+                showingFilmstrip: showsFilmstrip
+            )
             VStack(spacing: 0) {
-                if let stack, stackMembers.count > 1 {
+                if showsStack, let stack {
                     ViewerStackStrip(stack: stack, members: stackMembers, currentID: live.itemID) { id in
                         showShot(id)
                     }
                     .background(Paper.well)
                 }
-                if showingThumbnails, !paging.orderedItemIDs.isEmpty {
+                if showsFilmstrip {
                     ViewerFilmstripBar(
                         itemIDs: paging.orderedItemIDs,
                         orderGeneration: pagingGeneration,
@@ -613,9 +672,9 @@ struct PhotoViewer: View {
     /// A small floating bar under the photo, like Claude's file preview.
     private var zoomBar: some View {
         HStack(spacing: 2) {
-            zoomButton("minus.magnifyingglass", label: String(localized: "Zoom out"), enabled: zoomState.isZoomed) { performZoom(by: 1 / 1.5) }
+            zoomButton("minus.magnifyingglass", label: String(localized: "Zoom out"), enabled: !hasModalOverlay && zoomState.isZoomed) { performZoom(by: 1 / 1.5) }
                 .keyboardShortcut("-", modifiers: .command)
-            zoomButton("plus.magnifyingglass", label: String(localized: "Zoom in"), enabled: zoomState != .maximum) { performZoom(by: 1.5) }
+            zoomButton("plus.magnifyingglass", label: String(localized: "Zoom in"), enabled: !hasModalOverlay && zoomState != .maximum) { performZoom(by: 1.5) }
                 .keyboardShortcut("=", modifiers: .command)
         }
         .padding(4)
@@ -661,6 +720,7 @@ struct PhotoViewer: View {
     }
 
     private func performZoom(by factor: Double) {
+        guard !hasModalOverlay else { return }
         interruptOpenFlightForZoom()
         zoomController.zoom(by: factor)
     }
@@ -689,7 +749,7 @@ struct PhotoViewer: View {
 
     /// Toggles between the current zoom level and 100% actual pixels (`Z` in Apple Photos).
     private func toggleActualSizeZoom() {
-        guard canZoomPhoto else { return }
+        guard !hasModalOverlay, canZoomPhoto else { return }
         if zoomController.scrollView == nil {
             interruptOpenFlightForZoom()
         }
@@ -725,7 +785,7 @@ struct PhotoViewer: View {
 
     /// Toggles favorite on the open photo and any folded duplicate counterparts (`.` in Apple Photos).
     private func toggleFavorite() {
-        guard let item, item.deletedAt == nil else { return }
+        guard !hasModalOverlay, let item, item.deletedAt == nil else { return }
         let counterparts = counterpartItems(for: item)
         let favorited = ([item] + counterparts).filter(\.isFavorite)
         let nextValue: Bool
@@ -752,7 +812,7 @@ struct PhotoViewer: View {
 
     /// Shows or hides the bottom thumbnail strip (`⌥S` in Apple Photos).
     private func toggleThumbnails() {
-        guard !isMakingPostcard, selection.pendingDeletion == nil else { return }
+        guard !hasModalOverlay else { return }
         let next = !showingThumbnails
         let animation = reduceMotion ? (next ? Motion.fadeIn : Motion.fadeOut) : Motion.move
         withAnimation(animation) {
@@ -763,7 +823,7 @@ struct PhotoViewer: View {
 
     /// Shows or hides the right-hand info column (`⌘I` in Apple Photos).
     private func toggleInfo() {
-        guard !isMakingPostcard, selection.pendingDeletion == nil else { return }
+        guard !hasModalOverlay else { return }
         hasEntered = true
         hasSettledOpenFlight = true
         let next = !showingInfo
@@ -786,10 +846,20 @@ struct PhotoViewer: View {
     }
 
     private func startResponderObserver() {
-        isFirstResponderText = Self.isTextOrPopoverKeyWindow()
-        responderObserver.start { active in
-            if isFirstResponderText != active {
-                isFirstResponderText = active
+        let initial = Self.responderState()
+        isFirstResponderText = initial.isTextOrPopover
+        isSheetOrModalKeyWindow = initial.isSheetOrModal
+        responderObserver.start { state in
+            var changed = false
+            if isFirstResponderText != state.isTextOrPopover {
+                isFirstResponderText = state.isTextOrPopover
+                changed = true
+            }
+            if isSheetOrModalKeyWindow != state.isSheetOrModal {
+                isSheetOrModalKeyWindow = state.isSheetOrModal
+                changed = true
+            }
+            if changed {
                 syncCommands()
             }
         }
@@ -798,22 +868,23 @@ struct PhotoViewer: View {
     private func registerCommands() {
         guard let viewerCommands else { return }
         viewerCommands.close = {
-            guard !isTyping, !isMakingPostcard, selection.pendingDeletion == nil else { return }
+            guard !isTyping, !hasModalOverlay else { return }
             close()
         }
         viewerCommands.toggleZoom = {
-            guard !isTyping, !isMakingPostcard, selection.pendingDeletion == nil else { return }
+            guard !isTyping, !hasModalOverlay else { return }
             toggleActualSizeZoom()
         }
         viewerCommands.toggleFavorite = {
-            guard !isTyping, !isMakingPostcard, selection.pendingDeletion == nil else { return }
+            guard !isTyping, !hasModalOverlay else { return }
             toggleFavorite()
         }
         viewerCommands.toggleInfo = {
+            guard !isTyping, !hasModalOverlay else { return }
             toggleInfo()
         }
         viewerCommands.toggleThumbnails = {
-            guard !isTyping, !isMakingPostcard, selection.pendingDeletion == nil else { return }
+            guard !isTyping, !hasModalOverlay else { return }
             toggleThumbnails()
         }
         syncCommands()
@@ -825,7 +896,7 @@ struct PhotoViewer: View {
         if viewerCommands.isOpen != isOpen { viewerCommands.isOpen = isOpen }
         let typing = isTyping
         if viewerCommands.isTyping != typing { viewerCommands.isTyping = typing }
-        let modal = isMakingPostcard || selection.pendingDeletion != nil
+        let modal = hasModalOverlay
         if viewerCommands.isModalPresented != modal { viewerCommands.isModalPresented = modal }
         if viewerCommands.isFavorite != isFavorite { viewerCommands.isFavorite = isFavorite }
         if viewerCommands.isShowingInfo != showingInfo { viewerCommands.isShowingInfo = showingInfo }
@@ -872,10 +943,11 @@ struct PhotoViewer: View {
     }
 
     private func handle(_ event: NSEvent) -> Bool {
-        guard selection.viewerRequest != nil, !isMakingPostcard else { return false }
+        guard selection.viewerRequest != nil, !hasModalOverlay else { return false }
+        if let window = event.window, window.sheetParent != nil || window.attachedSheet != nil {
+            return false
+        }
         if event.type == .keyDown {
-            // Esc and viewer shortcuts yield to the "Delete from Moments?" alert.
-            guard selection.pendingDeletion == nil else { return false }
             let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
             // ⌘[ is the window's Back, and the open photo is the first
             // thing it leaves, wherever the keyboard is.
@@ -886,14 +958,14 @@ struct PhotoViewer: View {
             }
             // Popovers (the date editor) and menus handle their own keys.
             guard let window = event.window, window.styleMask.contains(.titled) else { return false }
+            // Text fields keep ⌘I, ⌘↑, Z, ., ⌥S, and Esc for themselves.
+            guard !(window.firstResponder is NSText), !isEditingText else { return false }
             // ⌘I shows or hides the info column (matches Apple Photos).
             if modifiers == .command,
                event.charactersIgnoringModifiers?.lowercased() == "i" {
                 toggleInfo()
                 return true
             }
-            // Text fields keep ⌘↑, Z, ., ⌥S, and Esc for themselves.
-            guard !(window.firstResponder is NSText), !isEditingText else { return false }
             // ⌥S shows or hides the bottom thumbnail strip (matches Apple Photos).
             if modifiers == .option, event.charactersIgnoringModifiers?.lowercased() == "s" {
                 toggleThumbnails()
@@ -1195,7 +1267,8 @@ struct PhotoViewer: View {
                         title: title,
                         canPressForLivePhoto: currentLivePhotoSource != nil,
                         onZoomStateChange: { zoomState = $0 },
-                        onPressAtFit: { pressLivePhoto($0) }
+                        onPressAtFit: { pressLivePhoto($0) },
+                        onDoubleClickClose: { close() }
                     )
                 }
                 if isPlayingLivePhoto, !zoomState.isZoomed {
@@ -1464,7 +1537,7 @@ struct PhotoViewer: View {
     }
 
     private func handleSpaceKey(_ press: KeyPress) -> KeyPress.Result {
-        guard !isTyping else { return .ignored }
+        guard !hasModalOverlay, !isTyping else { return .ignored }
         switch Self.spaceAction(
             isVideo: item?.kind == .video,
             isLivePhoto: currentLivePhotoSource != nil,
@@ -1496,7 +1569,15 @@ struct PhotoViewer: View {
     }
 
     private func close() {
-        flight?.close(live.itemID, into: gridCell(live.itemID, in: paging), by: viewerID, image: image, reduceMotion: reduceMotion, isZoomed: zoomState.isZoomed)
+        guard selection.viewerRequest != nil, !hasModalOverlay else { return }
+        flight?.close(
+            live.itemID,
+            into: gridCell(live.itemID, in: paging),
+            by: viewerID,
+            image: image,
+            reduceMotion: reduceMotion,
+            isZoomed: zoomState.isZoomed || zoomController.isZoomed
+        )
         selection.viewerRequest = nil
     }
 
@@ -2218,7 +2299,7 @@ final class ViewerCommands {
     var canClose: Bool { isOpen && !isModalPresented && !isTyping }
     var canZoom: Bool { isOpen && !isModalPresented && !isTyping && canZoomPhoto }
     var canFavorite: Bool { isOpen && !isModalPresented && !isTyping && canFavoritePhoto }
-    var canToggleInfo: Bool { isOpen && !isModalPresented }
+    var canToggleInfo: Bool { isOpen && !isModalPresented && !isTyping }
     var canToggleThumbnails: Bool { isOpen && !isModalPresented && !isTyping }
 
     func reset() {
@@ -2350,36 +2431,54 @@ private final class ViewerCardShadowView: NSView {
     }
 }
 
-/// Watches the key window's `firstResponder` so `ViewerCommands` disables
-/// typing-conflicting menu shortcuts (`⌘↑`, `Z`, `.`) immediately when a text
-/// field or popover takes focus.
+struct ViewerResponderState: Equatable {
+    var isTextOrPopover: Bool
+    var isSheetOrModal: Bool
+}
+
+/// Watches the key window's `firstResponder` and sheet lifecycle so
+/// `ViewerCommands` disables typing-conflicting and modal-conflicting menu
+/// shortcuts immediately when a text field, popover, or sheet takes focus.
 @MainActor
 final class ViewerResponderObserver {
-    private var keyWindowObservers: [NSObjectProtocol] = []
+    private var windowObservers: [NSObjectProtocol] = []
     private var firstResponderObservation: NSKeyValueObservation?
     private weak var observedWindow: NSWindow?
-    private var onChange: ((Bool) -> Void)?
+    private var onChange: ((ViewerResponderState) -> Void)?
 
-    func start(onChange: @escaping (Bool) -> Void) {
+    static func currentState() -> ViewerResponderState {
+        guard let window = NSApp.keyWindow else {
+            return ViewerResponderState(isTextOrPopover: false, isSheetOrModal: NSApp.modalWindow != nil)
+        }
+        let isSheet = window.sheetParent != nil || window.attachedSheet != nil || NSApp.modalWindow != nil
+        let isPopover = !isSheet && !window.styleMask.contains(.titled)
+        let isText = !isSheet && (window.firstResponder is NSText)
+        return ViewerResponderState(isTextOrPopover: isPopover || isText, isSheetOrModal: isSheet)
+    }
+
+    func start(onChange: @escaping (ViewerResponderState) -> Void) {
         stop()
         self.onChange = onChange
         let center = NotificationCenter.default
-        keyWindowObservers = [
-            center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.attachToKeyWindow() }
-            },
-            center.addObserver(forName: NSWindow.didResignKeyNotification, object: nil, queue: .main) { [weak self] _ in
+        let names: [Notification.Name] = [
+            NSWindow.didBecomeKeyNotification,
+            NSWindow.didResignKeyNotification,
+            NSWindow.willBeginSheetNotification,
+            NSWindow.didEndSheetNotification
+        ]
+        windowObservers = names.map { name in
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.attachToKeyWindow() }
             }
-        ]
+        }
         attachToKeyWindow()
     }
 
     func stop() {
-        for token in keyWindowObservers {
+        for token in windowObservers {
             NotificationCenter.default.removeObserver(token)
         }
-        keyWindowObservers.removeAll()
+        windowObservers.removeAll()
         firstResponderObservation?.invalidate()
         firstResponderObservation = nil
         observedWindow = nil
@@ -2402,11 +2501,6 @@ final class ViewerResponderObserver {
     }
 
     private func report() {
-        guard let window = NSApp.keyWindow else {
-            onChange?(false)
-            return
-        }
-        let active = !window.styleMask.contains(.titled) || (window.firstResponder is NSText)
-        onChange?(active)
+        onChange?(Self.currentState())
     }
 }
