@@ -21,10 +21,18 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
     var symbol: String {
         switch self {
         case .general: "gearshape"
-        case .sharing: "person.2"
-        case .aiFilms: "sparkles.tv"
-        case .backupAbout: "externaldrive"
+        case .sharing: "icloud"
+        case .aiFilms: "film"
+        case .backupAbout: "archivebox"
         }
+    }
+
+    var selectedSymbol: String {
+        "\(symbol).fill"
+    }
+
+    func symbol(selected: Bool) -> String {
+        selected ? selectedSymbol : symbol
     }
 
     var accessibilityIdentifier: String {
@@ -133,7 +141,7 @@ struct SettingsView: View {
                     }
                 }
                 .tabItem {
-                    Label(tab.title, systemImage: tab.symbol)
+                    Label(tab.title, systemImage: tab.symbol(selected: selectedTab == tab))
                         .accessibilityIdentifier(tab.accessibilityIdentifier)
                 }
                 .tag(tab)

@@ -15,9 +15,27 @@ final class SettingsTopTabsAndLanguageTests: XCTestCase {
             [.general, .sharing, .aiFilms, .backupAbout]
         )
         XCTAssertEqual(SettingsTab.general.symbol, "gearshape")
-        XCTAssertEqual(SettingsTab.sharing.symbol, "person.2")
-        XCTAssertEqual(SettingsTab.aiFilms.symbol, "sparkles.tv")
-        XCTAssertEqual(SettingsTab.backupAbout.symbol, "externaldrive")
+        XCTAssertEqual(SettingsTab.sharing.symbol, "icloud")
+        XCTAssertEqual(SettingsTab.aiFilms.symbol, "film")
+        XCTAssertEqual(SettingsTab.backupAbout.symbol, "archivebox")
+
+        XCTAssertEqual(SettingsTab.general.selectedSymbol, "gearshape.fill")
+        XCTAssertEqual(SettingsTab.sharing.selectedSymbol, "icloud.fill")
+        XCTAssertEqual(SettingsTab.aiFilms.selectedSymbol, "film.fill")
+        XCTAssertEqual(SettingsTab.backupAbout.selectedSymbol, "archivebox.fill")
+
+        for tab in SettingsTab.allCases {
+            XCTAssertEqual(tab.symbol(selected: false), tab.symbol)
+            XCTAssertEqual(tab.symbol(selected: true), tab.selectedSymbol)
+            XCTAssertNotNil(
+                NSImage(systemSymbolName: tab.symbol, accessibilityDescription: nil),
+                "Missing SF Symbol \(tab.symbol)"
+            )
+            XCTAssertNotNil(
+                NSImage(systemSymbolName: tab.selectedSymbol, accessibilityDescription: nil),
+                "Missing SF Symbol \(tab.selectedSymbol)"
+            )
+        }
 
         XCTAssertEqual(SettingsTab.general.accessibilityIdentifier, "settings.tab.general")
         XCTAssertEqual(SettingsTab.sharing.accessibilityIdentifier, "settings.tab.sharing")
