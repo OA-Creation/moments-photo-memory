@@ -5,6 +5,33 @@ import SwiftData
 import SwiftUI
 import UIKit
 
+/// Builds a `TranslationGlossary` from visible library people and configured
+/// `AuthorNames` (`myName` / `partnerName`), excluding generic fallback labels
+/// so personal names and nicknames stay protected during Apple offline and
+/// Cloud AI translation.
+enum PhoneTranslationGlossary {
+    static func make(
+        people: [PhonePeople.Entry],
+        myName: String,
+        partnerName: String
+    ) -> TranslationGlossary {
+        let personNames: [String] = people.map(\.name)
+        let fallbacks: Set<String> = [
+            "me", "partner",
+            String(localized: "Me").trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+            String(localized: "Partner").trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+        ]
+        var nicknames: [String] = []
+        for raw in [myName, partnerName] {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty, !fallbacks.contains(trimmed.lowercased()) {
+                nicknames.append(trimmed)
+            }
+        }
+        return TranslationGlossary(personNames: personNames, nicknames: nicknames)
+    }
+}
+
 /// Read-only people projection for iPhone pages (Recent avatar strip,
 /// Chapters / Moments / ChapterRead people filter sheets, and Settings partner
 /// avatar), backed by synced `Person`, `FaceObservation`, `LocalDecision`
@@ -40,6 +67,11 @@ final class PhonePeople {
     /// People mapped for `RecentPage`'s `.environment(\.recentPeople, ...)` slot.
     var recentPeople: [RecentPersonItem] {
         people.map(\.recentItem)
+    }
+
+    /// Protected person names and configured nicknames for translation calls.
+    func translationGlossary(myName: String, partnerName: String) -> TranslationGlossary {
+        PhoneTranslationGlossary.make(people: people, myName: myName, partnerName: partnerName)
     }
 
     @ObservationIgnored private let store: LibraryStore

@@ -173,4 +173,543 @@ final class TranslationEnginePhoneTests: XCTestCase {
         XCTAssertEqual(prepareCalls, 0)
         XCTAssertEqual(engine.batchCalls, 0)
     }
+
+    func testWritingPagePartnerTranslationItemsExcludeOwnMemoriesAndOwnComments() {
+        let memories: [WritingMemoryItem] = [
+            WritingMemoryItem(
+                id: "own-1",
+                memoryID: "mem-own",
+                text: "Best hot cocoa by the river!",
+                isOwn: true,
+                isUnsent: false,
+                isOpened: false
+            ),
+            WritingMemoryItem(
+                id: "partner-1",
+                memoryID: "mem-partner",
+                text: "Am Kamogawa war der Wind etwas kühl.",
+                isOwn: false,
+                isUnsent: false,
+                isOpened: true
+            ),
+        ]
+        let now = Date()
+        let commentsByMemoryID: [String: [PhoneComment]] = [
+            "mem-own": [
+                PhoneComment(
+                    id: "c-partner-on-own",
+                    memoryID: "mem-own",
+                    parentCommentID: nil,
+                    text: "Nächstes Mal nehmen wir noch Zimtschnecken mit!",
+                    isOwn: false,
+                    createdAt: now,
+                    updatedAt: now
+                ),
+                PhoneComment(
+                    id: "c-own-reply",
+                    memoryID: "mem-own",
+                    parentCommentID: "c-partner-on-own",
+                    text: "Deal!",
+                    isOwn: true,
+                    createdAt: now.addingTimeInterval(60),
+                    updatedAt: now.addingTimeInterval(60)
+                ),
+            ],
+            "mem-partner": [
+                PhoneComment(
+                    id: "c-partner-root",
+                    memoryID: "mem-partner",
+                    parentCommentID: nil,
+                    text: "Und die Laternen gingen kurz darauf an.",
+                    isOwn: false,
+                    createdAt: now,
+                    updatedAt: now
+                ),
+            ],
+        ]
+
+        let items = PhoneWritingTranslationSupport.partnerTranslationItems(
+            memories: memories,
+            commentsByMemoryID: { commentsByMemoryID[$0] ?? [] }
+        )
+
+        XCTAssertEqual(items.map(\.id), ["c-partner-on-own", "mem-partner", "c-partner-root"])
+        XCTAssertTrue(items.allSatisfy { $0.author == .partner })
+    }
+
+    func testWritingPageMissingLanguagePackPromptsOnlyFirstItemAndDownloadRetriesWholePage() async throws {
+        let engine = PhoneStubTranslationEngine()
+        engine.availabilityStatus = .supported
+        let cache = TranslationCache(
+            directoryURL: tempRoot.appendingPathComponent("WritingMissingPack", isDirectory: true)
+        )
+        var prepareCalls = 0
+
+        let coordinator = TranslationCoordinator(
+            engine: engine,
+            cache: cache,
+            settingsDefaults: defaults,
+            targetLanguageProvider: { .chineseSimplified },
+            languagePackPreparer: { _, _ in
+                prepareCalls += 1
+                engine.availabilityStatus = .installed
+            },
+            cloudEngineProvider: { PhoneUnavailableCloudEngine() },
+            transitionGate: nil
+        )
+
+        let memories: [WritingMemoryItem] = [
+            WritingMemoryItem(
+                id: "partner-1",
+                memoryID: "mem-partner",
+                text: "Am Kamogawa war der Wind etwas kühl, aber der heiße Kakao war wunderbar.",
+                isOwn: false,
+                isUnsent: false,
+                isOpened: false
+            ),
+        ]
+        let now = Date()
+        let comments: [PhoneComment] = [
+            PhoneComment(
+                id: "c-1",
+                memoryID: "mem-partner",
+                parentCommentID: nil,
+                text: "Nächstes Mal nehmen wir noch Zimtschnecken mit!",
+                isOwn: false,
+                createdAt: now,
+                updatedAt: now
+            ),
+            PhoneComment(
+                id: "c-2",
+                memoryID: "mem-partner",
+                parentCommentID: "c-1",
+                text: "Kurz vor Sonnenuntergang riss der Himmel wieder auf.",
+                isOwn: false,
+                createdAt: now.addingTimeInterval(30),
+                updatedAt: now.addingTimeInterval(30)
+            ),
+        ]
+
+        let pageItems = PhoneWritingTranslationSupport.partnerTranslationItems(
+            memories: memories,
+            commentsByMemoryID: { $0 == "mem-partner" ? comments : [] }
+        )
+        XCTAssertEqual(pageItems.map(\.id), ["mem-partner", "c-1", "c-2"])
+
+        for item in pageItems {
+            let state = await coordinator.translate(item)
+            XCTAssertEqual(state, .needsLanguagePack(source: .german, target: .chineseSimplified))
+        }
+
+        // Only the first missing-pack item on the page displays the inline download prompt.
+        let firstMissing = PhoneWritingTranslationSupport.firstMissingLanguagePackItemID(
+            in: pageItems,
+            coordinator: coordinator
+        )
+        XCTAssertEqual(firstMissing, "mem-partner")
+        XCTAssertTrue(PhoneWritingTranslationSupport.showsLanguagePackPrompt(for: "mem-partner", firstMissingItemID: firstMissing))
+        XCTAssertFalse(PhoneWritingTranslationSupport.showsLanguagePackPrompt(for: "c-1", firstMissingItemID: firstMissing))
+        XCTAssertFalse(PhoneWritingTranslationSupport.showsLanguagePackPrompt(for: "c-2", firstMissingItemID: firstMissing))
+
+        // Tapping download on that first item prepares the pack once and retries the whole page.
+        try await PhoneWritingTranslationSupport.downloadLanguagePackAndRetryPage(
+            from: .german,
+            to: .chineseSimplified,
+            pageItems: pageItems,
+            coordinator: coordinator
+        )
+
+        XCTAssertEqual(prepareCalls, 1)
+        for item in pageItems {
+            XCTAssertEqual(
+                coordinator.state(for: item).translatedResult?.translatedText,
+                "iPhoneZH(\(item.text))"
+            )
+        }
+        XCTAssertNil(
+            PhoneWritingTranslationSupport.firstMissingLanguagePackItemID(
+                in: pageItems,
+                coordinator: coordinator
+            )
+        )
+    }
+
+    func testWritingPageGuidanceUsesIPhoneAISettingsPathAndScopedContext() {
+        let message = PhoneTranslationGuidance.aiNotConfiguredMessage
+        let actionTitle = PhoneTranslationGuidance.aiNotConfiguredActionTitle
+        let aiSectionTitle = String(localized: "Organize with AI")
+
+        XCTAssertFalse(message.isEmpty)
+        XCTAssertTrue(actionTitle.contains(aiSectionTitle), "expected iPhone AI section title in \(actionTitle)")
+        XCTAssertFalse(actionTitle.contains("AI & Films"), "iPhone guidance must not reference Mac's AI & Films tab")
+
+        let block = TranslatedTextBlock(
+            itemID: "mem-partner",
+            text: "Am Kamogawa war der Wind etwas kühl.",
+            author: .partner,
+            showsLanguagePackPrompt: false,
+            aiNotConfiguredMessage: message,
+            aiNotConfiguredActionTitle: actionTitle
+        )
+        XCTAssertFalse(block.showsLanguagePackPrompt)
+        XCTAssertEqual(block.aiNotConfiguredMessage, message)
+        XCTAssertEqual(block.aiNotConfiguredActionTitle, actionTitle)
+
+        let now = Date()
+        let replies = [
+            PhoneComment(id: "c1", memoryID: "mem-partner", parentCommentID: nil, text: "Ja, sehr schön!", isOwn: false, createdAt: now, updatedAt: now),
+            PhoneComment(id: "c2", memoryID: "mem-partner", parentCommentID: "c1", text: "Me too!", isOwn: true, createdAt: now.addingTimeInterval(10), updatedAt: now.addingTimeInterval(10)),
+        ]
+        let context = PhoneWritingTranslationSupport.memoryContext(
+            memoryID: "mem-partner",
+            comments: replies,
+            coarsePlaceName: "Kyoto"
+        )
+        XCTAssertEqual(context.coarsePlaceName, "Kyoto")
+        XCTAssertEqual(context.authorRoleDescription, "partner memory")
+        XCTAssertEqual(context.surroundingComments, ["Ja, sehr schön!", "Me too!"])
+
+        XCTAssertEqual(PhoneAuthorInlineAvatar.initial(for: "lina"), "L")
+        XCTAssertEqual(PhoneAuthorInlineAvatar.initial(for: "  对方 "), "对")
+        XCTAssertEqual(PhoneAuthorInlineAvatar.initial(for: "我"), "我")
+        XCTAssertEqual(PhoneAuthorInlineAvatar.initial(for: "   "), "")
+
+        // EarlierVersionsSheet translates partner revisions and keeps own revisions untouched.
+        XCTAssertTrue(EarlierVersionsTranslationRule.shouldTranslate(isOwn: false))
+        XCTAssertFalse(EarlierVersionsTranslationRule.shouldTranslate(isOwn: true))
+        XCTAssertEqual(EarlierVersionsTranslationRule.currentItemID(memoryID: "mem-1"), "earlier.current.mem-1")
+        XCTAssertEqual(EarlierVersionsTranslationRule.revisionItemID(versionID: "rev-1"), "earlier.revision.rev-1")
+    }
+
+    func testInMemoryPhoneSessionUsesNoOpAndUnavailableCloudEngines() async throws {
+        let session = try PhoneSession.openInMemory(scenario: nil, startsStore: false)
+        let input = TranslationItemInput(
+            id: "noop-test",
+            text: "Am Kamogawa war der Wind etwas kühl.",
+            author: .partner
+        )
+        let state = await session.translationCoordinator.translate(input, targetLanguage: .chineseSimplified)
+        XCTAssertEqual(
+            state,
+            .unsupported(source: .german, target: .chineseSimplified),
+            "in-memory test session must use no-op engine, never real AppleTranslationEngine"
+        )
+
+        do {
+            _ = try await session.translationCoordinator.refineWithCloudAI(
+                input,
+                context: nil,
+                targetLanguage: .chineseSimplified
+            )
+            XCTFail("in-memory test session must never call real CloudAITranslationEngine")
+        } catch let error as TranslationEngineError {
+            guard case .engineUnavailable = error else {
+                XCTFail("unexpected TranslationEngineError: \(error)")
+                return
+            }
+        }
+    }
+
+    func testChapterTitleTranslationShowsOriginalCaptionOnlyForPartnerNamedChapters() async {
+        // Ownership resolution rule: explicit updatedBy wins; otherwise shared chapters
+        // received from partner count as partner-named while own chapters stay untouched.
+        XCTAssertTrue(
+            PhoneActions.isPartnerNamedChapter(updatedBy: "partner-account", isShared: true, isShareOwner: true)
+        )
+        XCTAssertFalse(
+            PhoneActions.isPartnerNamedChapter(updatedBy: MomentsAccount.localID, isShared: true, isShareOwner: false)
+        )
+        XCTAssertTrue(
+            PhoneActions.isPartnerNamedChapter(updatedBy: nil, isShared: true, isShareOwner: false)
+        )
+        XCTAssertFalse(
+            PhoneActions.isPartnerNamedChapter(updatedBy: nil, isShared: true, isShareOwner: true)
+        )
+        XCTAssertFalse(
+            PhoneActions.isPartnerNamedChapter(updatedBy: nil, isShared: false, isShareOwner: false)
+        )
+
+        let engine = PhoneStubTranslationEngine()
+        let cache = TranslationCache(
+            directoryURL: tempRoot.appendingPathComponent("ChapterTitle", isDirectory: true)
+        )
+        let coordinator = TranslationCoordinator(
+            engine: engine,
+            cache: cache,
+            settingsDefaults: defaults,
+            targetLanguageProvider: { .chineseSimplified },
+            cloudEngineProvider: { PhoneUnavailableCloudEngine() },
+            transitionGate: nil
+        )
+        let glossary = PhoneTranslationGlossary.make(
+            people: [],
+            myName: "Alex",
+            partnerName: "Lina"
+        )
+        let rawTitle = "Herbst in Kyoto mit dir"
+        let titleItemID = ChapterReadTranslationSupport.chapterTitleItemID(
+            for: "trip-kyoto",
+            fallbackTitle: rawTitle
+        )
+        XCTAssertEqual(titleItemID, "trip.title.trip-kyoto")
+
+        // Before translation, no "Original: …" caption is shown.
+        XCTAssertNil(
+            ChapterReadTranslationSupport.originalTitleCaption(
+                rawTitle: rawTitle,
+                chapterID: "trip-kyoto",
+                isPartnerNamedTitle: true,
+                glossary: glossary,
+                coordinator: coordinator
+            )
+        )
+
+        _ = await coordinator.translate(
+            TranslationItemInput(
+                id: titleItemID,
+                text: rawTitle,
+                author: .partner,
+                glossary: glossary
+            )
+        )
+
+        // Own chapter title never translates or shows an original-title caption.
+        XCTAssertEqual(
+            ChapterReadTranslationSupport.resolvedChapterTitle(
+                rawTitle: rawTitle,
+                chapterID: "trip-kyoto",
+                isPartnerNamedTitle: false,
+                glossary: glossary,
+                coordinator: coordinator
+            ),
+            rawTitle
+        )
+        XCTAssertNil(
+            ChapterReadTranslationSupport.originalTitleCaption(
+                rawTitle: rawTitle,
+                chapterID: "trip-kyoto",
+                isPartnerNamedTitle: false,
+                glossary: glossary,
+                coordinator: coordinator
+            )
+        )
+
+        // Partner-named chapter title resolves to translated text (shared by Recent
+        // unwritten cards & ChapterRead) and shows the localized "Original: <title>" caption.
+        XCTAssertEqual(
+            ChapterReadTranslationSupport.resolvedChapterTitle(
+                rawTitle: rawTitle,
+                chapterID: "trip-kyoto",
+                isPartnerNamedTitle: true,
+                glossary: glossary,
+                coordinator: coordinator
+            ),
+            "iPhoneZH(\(rawTitle))"
+        )
+        let caption = ChapterReadTranslationSupport.originalTitleCaption(
+            rawTitle: rawTitle,
+            chapterID: "trip-kyoto",
+            isPartnerNamedTitle: true,
+            glossary: glossary,
+            coordinator: coordinator
+        )
+        XCTAssertNotNil(caption)
+        XCTAssertTrue(caption?.contains(rawTitle) == true, "expected raw title in caption: \(String(describing: caption))")
+
+        // Turning auto-translate off returns raw title and suppresses the caption cleanly.
+        coordinator.setAutoTranslateEnabled(false)
+        XCTAssertEqual(
+            ChapterReadTranslationSupport.resolvedChapterTitle(
+                rawTitle: rawTitle,
+                chapterID: "trip-kyoto",
+                isPartnerNamedTitle: true,
+                glossary: glossary,
+                coordinator: coordinator
+            ),
+            rawTitle
+        )
+        XCTAssertNil(
+            ChapterReadTranslationSupport.originalTitleCaption(
+                rawTitle: rawTitle,
+                chapterID: "trip-kyoto",
+                isPartnerNamedTitle: true,
+                glossary: glossary,
+                coordinator: coordinator
+            )
+        )
+
+        // Whole-chapter memories use a light card with same-line trailing footnote
+        // only when a translation footnote is present; day memories stay uncarded.
+        XCTAssertTrue(ChapterReadTripMemoryCardRule.usesLightCard(for: .trip))
+        XCTAssertFalse(ChapterReadTripMemoryCardRule.usesLightCard(for: .day))
+        XCTAssertFalse(ChapterReadTripMemoryCardRule.showsTrailingFootnote(.none))
+        XCTAssertTrue(
+            ChapterReadTripMemoryCardRule.showsTrailingFootnote(
+                .showingTranslation(providerDisplayName: "Apple", sourceLanguage: .german)
+            )
+        )
+    }
+
+    func testChapterReadMissingLanguagePackDeduplicatesToFirstItemPerPageWithoutSubscribingParent() async {
+        let engine = PhoneStubTranslationEngine()
+        engine.availabilityStatus = .supported
+        let cache = TranslationCache(
+            directoryURL: tempRoot.appendingPathComponent("ChapterReadDedup", isDirectory: true)
+        )
+        let coordinator = TranslationCoordinator(
+            engine: engine,
+            cache: cache,
+            settingsDefaults: defaults,
+            targetLanguageProvider: { .chineseSimplified },
+            cloudEngineProvider: { PhoneUnavailableCloudEngine() },
+            transitionGate: nil
+        )
+
+        let items: [TranslationItemInput] = [
+            TranslationItemInput(id: "trip-mem-1", text: "Fünf ganze Tage kaum aufs Handy geschaut.", author: .partner),
+            TranslationItemInput(id: "photo-mem-1", text: "Am Kamogawa war der Wind etwas kühl.", author: .partner),
+            TranslationItemInput(id: "comment-1", text: "Nächsten Herbst kommen wir wieder.", author: .partner),
+        ]
+        for item in items {
+            let state = await coordinator.translate(item)
+            XCTAssertEqual(state, .needsLanguagePack(source: .german, target: .chineseSimplified))
+        }
+
+        XCTAssertTrue(
+            ChapterReadTranslationSupport.showsLanguagePackPrompt(
+                for: "trip-mem-1",
+                in: items,
+                coordinator: coordinator
+            )
+        )
+        XCTAssertFalse(
+            ChapterReadTranslationSupport.showsLanguagePackPrompt(
+                for: "photo-mem-1",
+                in: items,
+                coordinator: coordinator
+            )
+        )
+        XCTAssertFalse(
+            ChapterReadTranslationSupport.showsLanguagePackPrompt(
+                for: "comment-1",
+                in: items,
+                coordinator: coordinator
+            )
+        )
+
+        // Task key on RecentUnwrittenCardChip changes on defaultEngine and languagePackRevision.
+        let keyApple0 = RecentUnwrittenCardTranslationRule.taskKey(
+            chapterID: "journeyB",
+            chapterName: "Herbst in Kyoto",
+            isPartnerNamedChapter: true,
+            targetLanguageCode: "zh-Hans",
+            isAutoTranslateEnabled: true,
+            defaultEngine: .apple,
+            glossaryFingerprint: "none",
+            languagePackRevision: 0
+        )
+        let keyCloud0 = RecentUnwrittenCardTranslationRule.taskKey(
+            chapterID: "journeyB",
+            chapterName: "Herbst in Kyoto",
+            isPartnerNamedChapter: true,
+            targetLanguageCode: "zh-Hans",
+            isAutoTranslateEnabled: true,
+            defaultEngine: .cloudAI,
+            glossaryFingerprint: "none",
+            languagePackRevision: 0
+        )
+        let keyApple1 = RecentUnwrittenCardTranslationRule.taskKey(
+            chapterID: "journeyB",
+            chapterName: "Herbst in Kyoto",
+            isPartnerNamedChapter: true,
+            targetLanguageCode: "zh-Hans",
+            isAutoTranslateEnabled: true,
+            defaultEngine: .apple,
+            glossaryFingerprint: "none",
+            languagePackRevision: 1
+        )
+        XCTAssertNotEqual(keyApple0, keyCloud0)
+        XCTAssertNotEqual(keyApple0, keyApple1)
+    }
+
+    func testRecentUpdateRowUsesCompactPureTranslationWithoutFootnoteOrMenu() {
+        let standardPresentation = RecentUpdateTranslationSupport.presentation(isAccessibilitySize: false)
+        XCTAssertEqual(standardPresentation, .compact(lineLimit: 2))
+        XCTAssertEqual(
+            RecentUpdateTranslationSupport.presentation(isAccessibilitySize: true),
+            .compact(lineLimit: 3)
+        )
+
+        let result = TranslationResult(
+            id: "recent-1",
+            translatedText: "鸭川旁边的风有点凉，但手里捧着热可可就笑出声了。",
+            sourceLanguage: .german,
+            targetLanguage: .chineseSimplified,
+            engineTier: .appleHighFidelity,
+            providerDisplayName: "Apple"
+        )
+        let model = TranslatedTextDisplayModel.make(
+            originalText: "Am Kamogawa war der Wind etwas kühl, aber mit dem heißen Kakao mussten wir lachen.",
+            author: .partner,
+            presentation: standardPresentation,
+            state: .translated(result),
+            isAutoTranslateEnabled: true,
+            showingOriginal: false,
+            isDownloadingPack: false,
+            isRefiningWithAI: false,
+            notice: .none
+        )
+
+        XCTAssertEqual(model.renderedText, result.translatedText)
+        XCTAssertEqual(model.footnote, .none)
+        XCTAssertFalse(model.showsContextMenu)
+        XCTAssertFalse(model.showsRefineWithAIAction)
+
+        let item = RecentUpdateRow.Single(
+            id: "recent-1",
+            kind: .comment,
+            chapterID: "trip-kyoto",
+            chapterName: "Kyoto",
+            photoID: "p-1",
+            memoryID: "m-1",
+            preview: "Nächstes Mal nehmen wir noch Zimtschnecken mit!",
+            date: Date(),
+            isUnread: true
+        )
+        let context = RecentUpdateTranslationSupport.context(for: item)
+        XCTAssertEqual(context.authorRoleDescription, "partner reply")
+        XCTAssertEqual(context.coarsePlaceName, "Kyoto")
+    }
+
+    func testPhoneTranslationGlossaryProtectsPeopleNamesAndFiltersFallbackLabels() {
+        let entries: [PhonePeople.Entry] = [
+            PhonePeople.Entry(id: "p1", name: "Lina", photoCount: 12, relation: nil, avatarFileURL: nil),
+            PhonePeople.Entry(id: "p2", name: "Momo", photoCount: 4, relation: nil, avatarFileURL: nil),
+        ]
+        let glossary = PhoneTranslationGlossary.make(
+            people: entries,
+            myName: "Me",
+            partnerName: "Linchen"
+        )
+        XCTAssertEqual(Set(glossary.personNames), Set(["Lina", "Momo"]))
+        XCTAssertEqual(glossary.nicknames, ["Linchen"])
+        XCTAssertFalse(glossary.nicknames.contains("Me"))
+
+        let items = PhoneWritingTranslationSupport.partnerTranslationItems(
+            memories: [
+                WritingMemoryItem(
+                    id: "partner-1",
+                    memoryID: "mem-1",
+                    text: "Lina und Momo am Fluss.",
+                    isOwn: false,
+                    isUnsent: false,
+                    isOpened: false
+                ),
+            ],
+            glossary: glossary,
+            commentsByMemoryID: { _ in [] }
+        )
+        XCTAssertEqual(items.count, 1)
+        XCTAssertEqual(items[0].glossary, glossary)
+    }
 }

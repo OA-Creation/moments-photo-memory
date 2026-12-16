@@ -556,20 +556,11 @@ struct TranslatedTextBlock: View {
             actionTask = nil
         }
         .task(id: translationTaskKey) {
-            guard let coordinator,
-                  author == .partner,
-                  coordinator.isAutoTranslateEnabled,
-                  coordinator.state(for: automaticInput) == .idle
-            else {
-                return
-            }
-            if coordinator.defaultEngine == .cloudAI {
-                await TransitionFreezeGate.shared.waitUntilSettled()
-                guard !Task.isCancelled else { return }
-                try? await Task.sleep(for: Self.cloudAutoTranslateDebounce)
-                guard !Task.isCancelled else { return }
-            }
-            _ = await coordinator.translate(automaticInput)
+            guard let coordinator else { return }
+            _ = await Self.runAutomaticTranslationIfNeeded(
+                input: automaticInput,
+                coordinator: coordinator
+            )
         }
         .task(id: inkRevealKey) {
             guard shouldDeferInk else { return }
@@ -577,6 +568,33 @@ struct TranslatedTextBlock: View {
             guard !Task.isCancelled else { return }
             inkWaitElapsed = true
         }
+    }
+
+    /// Starts or joins an automatic translation for a partner-authored item.
+    /// Joining when already `.translating` attaches this view's task as a waiter on the
+    /// coordinator's in-flight slot so a disappearing sibling view cannot cancel the shared work.
+    @MainActor
+    static func runAutomaticTranslationIfNeeded(
+        input: TranslationItemInput,
+        coordinator: TranslationCoordinator,
+        cloudDebounce: Duration = cloudAutoTranslateDebounce
+    ) async -> TranslationItemState? {
+        guard input.author == .partner, coordinator.isAutoTranslateEnabled else {
+            return nil
+        }
+        let state = coordinator.state(for: input)
+        guard state == .idle || state == .translating else {
+            return nil
+        }
+        if state == .idle && coordinator.defaultEngine == .cloudAI {
+            await TransitionFreezeGate.shared.waitUntilSettled()
+            guard !Task.isCancelled else { return nil }
+            if cloudDebounce > .zero {
+                try? await Task.sleep(for: cloudDebounce)
+                guard !Task.isCancelled else { return nil }
+            }
+        }
+        return await coordinator.translate(input)
     }
 
     // MARK: - Subviews

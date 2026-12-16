@@ -2,15 +2,56 @@ import MomentsCore
 import SwiftUI
 import UIKit
 
+/// Presentation and selection logic for the iPhone Settings › Language
+/// translation controls (auto-translate toggle and default translation engine).
+enum PhoneLanguageTranslationPresentation {
+    struct State: Equatable {
+        let isAutoTranslateEnabled: Bool
+        let showsDefaultEnginePicker: Bool
+        let selectedEngine: TranslationDefaultEngine
+        let isAppleSelectable: Bool
+        let isCloudAISelectable: Bool
+        let showsAIConfigurationHint: Bool
+    }
+
+    @MainActor
+    static func state(for model: TranslationSettingsModel) -> State {
+        State(
+            isAutoTranslateEnabled: model.isAutoTranslateEnabled,
+            showsDefaultEnginePicker: model.isAutoTranslateEnabled,
+            selectedEngine: model.effectiveDefaultEngine,
+            isAppleSelectable: true,
+            isCloudAISelectable: model.isCloudAIConfigured,
+            showsAIConfigurationHint: model.isAutoTranslateEnabled && !model.isCloudAIConfigured
+        )
+    }
+
+    /// Applies an engine tap from the iPhone Settings Language section.
+    /// Returns `true` when the engine is selectable and applied, `false` when
+    /// blocked (for example tapping `.cloudAI` while cloud AI is unconfigured).
+    @MainActor
+    @discardableResult
+    static func selectEngine(
+        _ engine: TranslationDefaultEngine,
+        in model: TranslationSettingsModel
+    ) -> Bool {
+        guard engine == .apple || model.isCloudAIConfigured else { return false }
+        model.defaultEngine = engine
+        return true
+    }
+}
+
 /// Settings, opened from the avatar at the top right of every tab (mock-up A7,
-/// packages U7 and S5). Three sections: recording together & sync status, AI
+/// packages U7 and S5). Sections: recording together & sync status, AI
 /// organizing (toggle + model configuration sheet synced via iCloud Keychain),
-/// and about & diagnostics. Reads only from the shared environment
-/// (`PhoneStatus`, `ChapterShelf`) and shared `AISettings`; presentation rules
-/// live in `PhoneSettingsRule`.
+/// language & automatic translation, and about & diagnostics. Reads only from
+/// the shared environment (`PhoneStatus`, `ChapterShelf`) and shared
+/// `AISettings` / `TranslationSettingsModel`; presentation rules live in
+/// `PhoneSettingsRule`.
 struct SettingsPage: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(PhoneStatus.self) private var status
     @Environment(ChapterShelf.self) private var shelf
     @Environment(PhonePeople.self) private var people: PhonePeople?
@@ -24,31 +65,74 @@ struct SettingsPage: View {
     @State private var measuredFootprintBytes: Int64? = nil
     @State private var mediaCacheBudget: MediaCacheBudget = MediaCacheBudget.current()
     @State private var footprintRevision = 0
+    @State private var translationSettings: TranslationSettingsModel
 
     private var partnerAutoSave: PartnerPhotosAutoSaveController {
         PartnerPhotosAutoSaveController.shared
     }
 
     /// Optional partner face image; nil until the app wiring supplies it.
-    var partnerFace: Image? = nil
+    var partnerFace: Image?
     /// Optional sync details not yet exposed on `PhoneStatus` (supplied once
     /// the app wiring exposes them).
-    var lastSync: Date? = nil
-    var storageFull: Bool = false
-    var syncError: String? = nil
-    var isSyncing: Bool = false
+    var lastSync: Date?
+    var storageFull: Bool
+    var syncError: String?
+    var isSyncing: Bool
     /// Optional override for triggering manual sync (used by tests); defaults
     /// to `status.syncNow()`.
-    var onSyncNow: (() -> Void)? = nil
+    var onSyncNow: (() -> Void)?
     /// Optional override for active app language display name (used by tests/previews).
-    var activeLanguageName: String? = nil
+    var activeLanguageName: String?
     /// Optional override for opening iOS App Settings (used by tests); defaults
     /// to opening `UIApplication.openSettingsURLString`.
-    var onOpenAppSettings: (() -> Void)? = nil
+    var onOpenAppSettings: (() -> Void)?
+    /// Optional override for opening iPhone's AI model settings (used by tests);
+    /// defaults to presenting `PhoneAIModelSheet`.
+    var onOpenAISettings: (() -> Void)?
     /// Optional override for local iCloud sync cache bytes (used by tests/previews).
-    var syncFootprintBytes: Int64? = nil
+    var syncFootprintBytes: Int64?
+
+    @MainActor
+    init(
+        partnerFace: Image? = nil,
+        lastSync: Date? = nil,
+        storageFull: Bool = false,
+        syncError: String? = nil,
+        isSyncing: Bool = false,
+        onSyncNow: (() -> Void)? = nil,
+        activeLanguageName: String? = nil,
+        onOpenAppSettings: (() -> Void)? = nil,
+        onOpenAISettings: (() -> Void)? = nil,
+        syncFootprintBytes: Int64? = nil,
+        translationDefaults: UserDefaults = TranslationSettings.store,
+        cloudAIConfiguredProvider: @escaping () -> Bool = { TranslationSettings.isCloudAIConfigured() }
+    ) {
+        self.partnerFace = partnerFace
+        self.lastSync = lastSync
+        self.storageFull = storageFull
+        self.syncError = syncError
+        self.isSyncing = isSyncing
+        self.onSyncNow = onSyncNow
+        self.activeLanguageName = activeLanguageName
+        self.onOpenAppSettings = onOpenAppSettings
+        self.onOpenAISettings = onOpenAISettings
+        self.syncFootprintBytes = syncFootprintBytes
+        self._translationSettings = State(
+            initialValue: TranslationSettingsModel(
+                defaults: translationDefaults,
+                cloudAIConfiguredProvider: cloudAIConfiguredProvider
+            )
+        )
+    }
 
     static let languageAccessibilityIdentifier = "settings.language"
+    static let autoTranslateAccessibilityIdentifier = "settings.language.autoTranslate"
+    static let defaultEngineAppleAccessibilityIdentifier = "settings.language.engine.apple"
+    static let defaultEngineCloudAIAccessibilityIdentifier = "settings.language.engine.cloudAI"
+    static let defaultEngineAIHintAccessibilityIdentifier = "settings.language.engine.aiHint"
+    static let defaultEngineSetupAIAccessibilityIdentifier = "settings.language.engine.setupAI"
+    static let autoTranslateStatusAccessibilityIdentifier = "settings.language.autoTranslateStatus"
     static let cloudFootprintAccessibilityIdentifier = "settings.cloud-footprint"
     static let partnerAutoSaveAccessibilityIdentifier = PartnerPhotosAutoSaveController.toggleAccessibilityIdentifier
     static let cacheBudgetPickerAccessibilityIdentifier = PartnerPhotosAutoSaveController.cacheBudgetPickerAccessibilityIdentifier
@@ -126,6 +210,13 @@ struct SettingsPage: View {
             AISettings.syncWithKeychain()
             mediaCacheBudget = MediaCacheBudget.current()
             partnerAutoSave.refreshFromStore()
+            translationSettings.reload()
+        }
+        .onChange(of: aiEnabled) { (_: Bool, _: Bool) in
+            translationSettings.reload()
+        }
+        .onChange(of: aiEngineRaw) { (_: String, _: String) in
+            translationSettings.reload()
         }
         .task(id: "\(effectiveLastSync?.timeIntervalSinceReferenceDate ?? 0)-\(footprintRevision)") {
             guard syncFootprintBytes == nil else { return }
@@ -144,7 +235,9 @@ struct SettingsPage: View {
             syncFeedbackTask?.cancel()
             syncFeedbackTask = nil
         }
-        .sheet(isPresented: $showsAIModel) {
+        .sheet(isPresented: $showsAIModel, onDismiss: {
+            translationSettings.reload()
+        }) {
             PhoneAIModelSheet()
         }
         .sheet(item: $shownDiagnostics) { (shown: ShownDiagnosticsReport) in
@@ -637,52 +730,239 @@ struct SettingsPage: View {
     }
 
     private var languageSection: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Button {
-                openAppLanguageSettings()
-            } label: {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) {
-                        Text("Language")
-                            .font(.body)
-                            .foregroundStyle(Paper.ink)
-                        Spacer(minLength: 8)
-                        Text(verbatim: resolvedLanguageName)
-                            .font(.subheadline)
-                            .foregroundStyle(Paper.muted)
-                            .lineLimit(1)
-                        Image(systemName: "chevron.forward")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(Paper.muted)
-                            .accessibilityHidden(true)
-                    }
-                    HStack(spacing: 8) {
-                        VStack(alignment: .leading, spacing: 4) {
+        let translationState: PhoneLanguageTranslationPresentation.State =
+            PhoneLanguageTranslationPresentation.state(for: translationSettings)
+        return VStack(alignment: .leading, spacing: 8) {
+            sectionHeader("Language")
+
+            VStack(alignment: .leading, spacing: 0) {
+                Button {
+                    openAppLanguageSettings()
+                } label: {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
                             Text("Language")
                                 .font(.body)
                                 .foregroundStyle(Paper.ink)
-                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 8)
                             Text(verbatim: resolvedLanguageName)
                                 .font(.subheadline)
                                 .foregroundStyle(Paper.muted)
-                                .fixedSize(horizontal: false, vertical: true)
+                                .lineLimit(1)
+                            Image(systemName: "chevron.forward")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(Paper.muted)
+                                .accessibilityHidden(true)
                         }
-                        Spacer(minLength: 8)
-                        Image(systemName: "chevron.forward")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(Paper.muted)
-                            .accessibilityHidden(true)
+                        HStack(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Language")
+                                    .font(.body)
+                                    .foregroundStyle(Paper.ink)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Text(verbatim: resolvedLanguageName)
+                                    .font(.subheadline)
+                                    .foregroundStyle(Paper.muted)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer(minLength: 8)
+                            Image(systemName: "chevron.forward")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(Paper.muted)
+                                .accessibilityHidden(true)
+                        }
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 14)
+                    .frame(minHeight: Self.languageRowMinHeight)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier(Self.languageAccessibilityIdentifier)
+
+                rowDivider
+
+                Toggle(
+                    isOn: Binding(
+                        get: { translationSettings.isAutoTranslateEnabled },
+                        set: { next in
+                            withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                                translationSettings.isAutoTranslateEnabled = next
+                            }
+                        }
+                    )
+                ) {
+                    Text("Translate into my language", tableName: "Translation")
+                        .font(.body)
+                        .foregroundStyle(Paper.ink)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(.horizontal, 16)
-                .padding(.vertical, 14)
+                .padding(.vertical, 12)
                 .frame(minHeight: Self.languageRowMinHeight)
-                .contentShape(Rectangle())
+                .accessibilityIdentifier(Self.autoTranslateAccessibilityIdentifier)
+
+                if translationState.showsDefaultEnginePicker {
+                    rowDivider
+                    defaultTranslationEngineGroup(translationState)
+                }
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier(Self.languageAccessibilityIdentifier)
+            .phoneGroup()
+
+            languageTranslationFooter(translationState)
         }
-        .phoneGroup()
+    }
+
+    private func defaultTranslationEngineGroup(
+        _ state: PhoneLanguageTranslationPresentation.State
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Default translation", tableName: "Translation")
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(Paper.muted)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+                .padding(.bottom, 2)
+
+            translationEngineOptionRow(
+                engine: .apple,
+                title: String(localized: "Apple offline translation (Default)", table: "Translation"),
+                isSelected: state.selectedEngine == .apple,
+                isEnabled: state.isAppleSelectable,
+                identifier: Self.defaultEngineAppleAccessibilityIdentifier
+            )
+
+            translationEngineOptionRow(
+                engine: .cloudAI,
+                title: String(localized: "My AI", table: "Translation"),
+                isSelected: state.selectedEngine == .cloudAI,
+                isEnabled: state.isCloudAISelectable,
+                identifier: Self.defaultEngineCloudAIAccessibilityIdentifier
+            )
+
+            if state.showsAIConfigurationHint {
+                let aiSectionTitle = String(localized: "Organize with AI")
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(
+                        String(
+                            localized: "Set up a cloud model in \(aiSectionTitle) to use My AI.",
+                            table: "Translation"
+                        )
+                    )
+                    .font(.footnote)
+                    .foregroundStyle(Paper.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                    Button {
+                        openAISettings()
+                    } label: {
+                        Text("Set up AI", tableName: "Translation")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(Paper.accent)
+                            .frame(minHeight: PhoneMetrics.control, alignment: .leading)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier(Self.defaultEngineSetupAIAccessibilityIdentifier)
+                }
+                .padding(.leading, 48)
+                .padding(.trailing, 16)
+                .padding(.bottom, 4)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier(Self.defaultEngineAIHintAccessibilityIdentifier)
+            }
+        }
+        .padding(.bottom, 8)
+    }
+
+    private func translationEngineOptionRow(
+        engine: TranslationDefaultEngine,
+        title: String,
+        isSelected: Bool,
+        isEnabled: Bool,
+        identifier: String
+    ) -> some View {
+        Button {
+            guard isEnabled else { return }
+            withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                PhoneLanguageTranslationPresentation.selectEngine(engine, in: translationSettings)
+            }
+        } label: {
+            HStack(alignment: .center, spacing: 12) {
+                Image(systemName: isSelected ? "largecircle.fill.circle" : "circle")
+                    .font(.body)
+                    .foregroundStyle(isSelected ? Paper.accent : Paper.muted)
+                    .frame(width: 20, alignment: .center)
+                    .accessibilityHidden(true)
+                Text(title)
+                    .font(.body)
+                    .foregroundStyle(isEnabled ? Paper.ink : Paper.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .frame(minHeight: PhoneMetrics.control)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!isEnabled)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityIdentifier(identifier)
+    }
+
+    @ViewBuilder
+    private func languageTranslationFooter(
+        _ state: PhoneLanguageTranslationPresentation.State
+    ) -> some View {
+        if state.isAutoTranslateEnabled {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(
+                    "Automatically translates memories and replies your partner writes in another language. What you write stays as written.",
+                    tableName: "Translation"
+                )
+                .font(.footnote)
+                .foregroundStyle(Paper.muted)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 4)
+
+                if state.selectedEngine == .cloudAI {
+                    PaperStatus(
+                        .done,
+                        String(
+                            localized: "Uses your configured AI service automatically for partner memories and replies.",
+                            table: "Translation"
+                        )
+                    )
+                    .font(.footnote)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 4)
+                    .accessibilityIdentifier(Self.autoTranslateStatusAccessibilityIdentifier)
+                } else {
+                    PaperStatus(
+                        .done,
+                        String(
+                            localized: "Uses Apple offline translation by default. Touch and hold any item to refine with your AI.",
+                            table: "Translation"
+                        )
+                    )
+                    .font(.footnote)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 4)
+                    .accessibilityIdentifier(Self.autoTranslateStatusAccessibilityIdentifier)
+                }
+            }
+        } else {
+            Text(
+                "Automatic translation is off. Memories and replies stay in their original language (you can still touch and hold to translate with AI).",
+                tableName: "Translation"
+            )
+            .font(.footnote)
+            .foregroundStyle(Paper.muted)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 4)
+            .accessibilityIdentifier(Self.autoTranslateStatusAccessibilityIdentifier)
+        }
     }
 
     func openAppLanguageSettings() {
@@ -692,6 +972,14 @@ struct SettingsPage: View {
         }
         guard let url = Self.appSettingsURL else { return }
         UIApplication.shared.open(url)
+    }
+
+    func openAISettings() {
+        if let onOpenAISettings {
+            onOpenAISettings()
+            return
+        }
+        showsAIModel = true
     }
 
     static func cloudFootprintCaption(bytes: Int64) -> String {
