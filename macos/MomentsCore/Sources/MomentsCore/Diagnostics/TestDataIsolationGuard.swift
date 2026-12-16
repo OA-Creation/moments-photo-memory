@@ -69,9 +69,18 @@ public enum TestDataIsolationGuard {
             }
         }
         let home = normalizedPath(homeDirectory)
-        for (subpath, needle) in [("/Library/Containers", "moments"), ("/Library/Group Containers", "moments")] {
-            let base = home + subpath
-            if isInside(candidate, directory: base), candidate.dropFirst(base.count).lowercased().contains(needle) { return true }
+        let containers = home + "/Library/Containers"
+        if isInside(candidate, directory: containers) {
+            let suffix = candidate.dropFirst(containers.count)
+            let containerID = suffix.drop(while: { $0 == "/" }).prefix(while: { $0 != "/" }).lowercased()
+            let isTestRunnerContainer = containerID.count > ".xctrunner".count && containerID.hasSuffix(".xctrunner")
+            if !isTestRunnerContainer && suffix.lowercased().contains("moments") {
+                return true
+            }
+        }
+        let groupContainers = home + "/Library/Group Containers"
+        if isInside(candidate, directory: groupContainers), candidate.dropFirst(groupContainers.count).lowercased().contains("moments") {
+            return true
         }
         return isInside(candidate, directory: "/Users/Shared/MomentsLab")
     }
