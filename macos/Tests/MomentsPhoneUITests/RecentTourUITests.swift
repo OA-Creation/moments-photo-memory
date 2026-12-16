@@ -50,6 +50,14 @@ final class RecentTourUITests: PhoneTourCase {
         } else {
             missing("06", "最近（照片权限被拒）", "底栏没有「最近」")
         }
+
+        // Stage 2: soft-prompt Photos guidance before system prompt (#13).
+        relaunchWithArgs(scenario: "empty", more: ["-MomentsPhonePhotosAccess", "notDetermined"])
+        if openTab("tab.recent") {
+            shot("07", "最近（照片权限软提示）", when: "recent.photos.softPrompt", else: "照片权限未询问状态没有出现软提示卡")
+        } else {
+            missing("07", "最近（照片权限软提示）", "底栏没有「最近」")
+        }
         finish()
     }
 

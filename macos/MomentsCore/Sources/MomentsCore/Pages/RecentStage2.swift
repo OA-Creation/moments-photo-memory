@@ -31,6 +31,12 @@ public enum RecentPhotoAuthorization: String, Equatable, Hashable, Sendable {
     public var needsRequest: Bool {
         self == .notDetermined
     }
+
+    /// True when the Recent page should present the gentle explanation card
+    /// before triggering the system Photos permission sheet.
+    public var showsSoftPrompt: Bool {
+        self == .notDetermined
+    }
 }
 
 /// Who wrote a memory on a photo (mock-up A1): terracotta for me, plum for my

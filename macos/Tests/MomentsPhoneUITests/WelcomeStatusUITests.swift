@@ -3,11 +3,11 @@ import XCTest
 /// First-launch welcome screens (C1–C3) and status notices (C6, C7, C11)
 /// across all eight synthetic `DemoScenario` states.
 final class WelcomeStatusUITests: PhoneUITestCase {
-    func testSignedOutShowsWelcomeCardAndOpenSettingsButton() {
+    func testSignedOutShowsWelcomeCardWithOneStepGuide() {
         launch(scenario: "signedOut")
         expect("welcome.signIn", "signed-out phone did not show the welcome screen")
-        let openSettings: XCUIElement = expect("welcome.openSettings", "welcome screen is missing the Open Settings button")
-        XCTAssertTrue(openSettings.isEnabled, "Open Settings button should be enabled")
+        expect("welcome.signIn.guide", "welcome screen is missing the one-step iCloud sign-in guidance card")
+        XCTAssertNil(find("welcome.openSettings", timeout: 1), "signed-out welcome card must not show a misleading Open Settings button")
         XCTAssertNil(find("status.offline", timeout: 1), "signed-out screen should not show offline notice")
         XCTAssertNil(find("status.syncing", timeout: 1), "signed-out screen should not show syncing notice")
         XCTAssertNil(find("status.updateNeeded", timeout: 1), "signed-out screen should not show update notice")
