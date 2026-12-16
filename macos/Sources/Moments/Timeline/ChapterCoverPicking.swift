@@ -289,6 +289,10 @@ final class ChapterCoverRunner {
     /// one question is asked about the whole chapter. `shelfIsComplete`
     /// says every kind of chapter has been built: only then are chapters
     /// missing for a month forgotten.
+    ///
+    /// Returns the chapter IDs for which cloud AI chose a cover photo during
+    /// this pass (empty when AI was not asked, failed, or returned no choice).
+    @discardableResult
     func run(
         chapters: [TimelineTrip],
         chosen: [String: String],
@@ -299,8 +303,9 @@ final class ChapterCoverRunner {
         context: ModelContext?,
         askAI: Bool,
         shelfIsComplete: Bool = false,
-        manualAI: Bool = false
-    ) async {
+        manualAI: Bool = false,
+        forceReaskAI: Bool = false
+    ) async -> Set<String> {
         pass &+= 1
         let current: Int = pass
         let stored: ChapterCoverBook = ChapterCoverStore.book(defaults: tools.decisions)
@@ -321,6 +326,7 @@ final class ChapterCoverRunner {
         func stopped() -> Bool { Task.isCancelled || pass != current }
 
         var shownCovers: Set<String> = []
+        var aiPickedChapters: Set<String> = []
         for trip in live {
             if MainThreadTurns.mustWait { await MainThreadTurns.waitForBudget() }
             guard !stopped(), var book else { break }
@@ -341,7 +347,7 @@ final class ChapterCoverRunner {
             if book.needsPick(
                 trip.id,
                 photoIDs: ids,
-                chosenByHand: !manualAI && handID != nil,
+                chosenByHand: handID != nil,
                 signalDigest: signalDigest,
                 currentRulesVersion: CoverRanking.rulesVersion
             ),
@@ -395,9 +401,12 @@ final class ChapterCoverRunner {
                 self.book = book
             }
 
-            if let asking = asker, let pick = self.book?.picks[trip.id],
-               manualAI ? pick.shortlist.count > 1 : (handID == nil && self.book?.needsAI(trip.id, setup: asking.setup) == true) {
+            if handID == nil, let asking = asker, let pick = self.book?.picks[trip.id],
+               forceReaskAI ? pick.shortlist.count > 1 : (self.book?.needsAI(trip.id, setup: asking.setup) == true) {
                 let reply: Answer? = await answer(from: asking, about: trip, pick: pick, photoIDs: Set(ids), images: images, itemByID: itemByID, memories: memories)
+                if case .chose(let chosenID?) = reply, pick.shortlist.contains(chosenID) {
+                    aiPickedChapters.insert(trip.id)
+                }
                 if reply == .later || reply == .refused { asker = nil }
                 guard !stopped() else { break }
             }
@@ -424,6 +433,7 @@ final class ChapterCoverRunner {
            latest.prune(keeping: Set(live.map(\.id)), covers: shownCovers, today: today) {
             book = latest
         }
+        return aiPickedChapters
     }
 
     enum Answer: Equatable {

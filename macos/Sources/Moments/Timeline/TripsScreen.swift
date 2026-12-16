@@ -1018,7 +1018,7 @@ struct TripsScreen: View {
         guard !items.isEmpty else { return }
         let index: PeopleFaceIndex = await store.peopleIndex()
         guard !Task.isCancelled else { return }
-        await Self.coverRunner.run(
+        let updated = await Self.coverRunner.run(
             chapters: [chapter],
             chosen: [:],
             itemByID: itemByID,
@@ -1028,10 +1028,11 @@ struct TripsScreen: View {
             context: modelContext,
             askAI: true,
             shelfIsComplete: false,
-            manualAI: true
+            manualAI: true,
+            forceReaskAI: true
         )
         guard !Task.isCancelled else { return }
-        if ChapterCoverStore.book().picks[chapter.id]?.byAI == true {
+        if updated.contains(chapter.id) {
             actions.resetCover(chapter.id)
         }
     }
@@ -1042,6 +1043,7 @@ struct TripsScreen: View {
             await judgeChapters(targetTrips: [model], manual: true)
             guard !Task.isCancelled else { return }
         }
+        guard !actions.hasManualCover(chapter.id) else { return }
         await pickCoverWithAI(for: chapter)
     }
 

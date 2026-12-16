@@ -271,7 +271,7 @@ final class PersonalPlanManualAITests: XCTestCase {
         XCTAssertNotNil(ChapterCoverStore.book(defaults: defaults).focus[afterVision.itemID], "On-device Vision saliency focus must remain automatic")
 
         // 2. Personal plan: explicit manual trigger (`manualAI: true`) calls cloud AI and records its choice.
-        await personalRunner.run(
+        let pickedIDs = await personalRunner.run(
             chapters: [trip],
             chosen: [:],
             itemByID: items,
@@ -281,6 +281,7 @@ final class PersonalPlanManualAITests: XCTestCase {
             manualAI: true
         )
         XCTAssertEqual(personalAICalls, 1, "Manual cover pick button on personal plan must invoke cloud AI")
+        XCTAssertEqual(pickedIDs, [trip.id])
         let afterManualAI = try XCTUnwrap(ChapterCoverStore.book(defaults: defaults).picks[trip.id])
         XCTAssertTrue(afterManualAI.byAI)
         XCTAssertTrue(afterManualAI.askedAI)
@@ -293,7 +294,7 @@ final class PersonalPlanManualAITests: XCTestCase {
             paygAICalls += 1
             return "2"
         }
-        await paygRunner.run(
+        let paygPickedIDs = await paygRunner.run(
             chapters: [paygTrip],
             chosen: [:],
             itemByID: paygItems,
@@ -302,9 +303,138 @@ final class PersonalPlanManualAITests: XCTestCase {
             askAI: true
         )
         XCTAssertEqual(paygAICalls, 1, "PAYG plan must keep automatic cloud cover picking")
+        XCTAssertEqual(paygPickedIDs, [paygTrip.id])
         let paygPick = try XCTUnwrap(ChapterCoverStore.book(defaults: defaults).picks[paygTrip.id])
         XCTAssertTrue(paygPick.byAI)
         XCTAssertEqual(paygPick.itemID, paygPick.shortlist[1])
+    }
+
+    func testManualShelfAndSingleChapterCoverPickRespectManualCoversAndFailures() async throws {
+        let (manualTrip, manualItems) = try makeCoverChapter(id: "trip-manual")
+        let (alreadyAITrip, alreadyAIItems) = try makeCoverChapter(id: "trip-already-ai")
+        let (freshTrip, freshItems) = try makeCoverChapter(id: "trip-fresh")
+        let allItems = manualItems
+            .merging(alreadyAIItems) { first, _ in first }
+            .merging(freshItems) { first, _ in first }
+
+        // Seed `alreadyAITrip` as already picked by AI in an earlier pass.
+        var seedCalls = 0
+        let seedRunner = makeCoverRunner(requiresManual: true) { _, _ in
+            seedCalls += 1
+            return "2"
+        }
+        let seeded = await seedRunner.run(
+            chapters: [alreadyAITrip],
+            chosen: [:],
+            itemByID: allItems,
+            memories: [],
+            context: nil,
+            askAI: true,
+            manualAI: true
+        )
+        XCTAssertEqual(seedCalls, 1)
+        XCTAssertEqual(seeded, [alreadyAITrip.id])
+
+        // 1. Shelf-wide manual organize (`manualAI: true`, `forceReaskAI: false`):
+        //    skips user-chosen cover AND already-AI-picked chapter; only asks `freshTrip`.
+        var shelfCalls = 0
+        let shelfRunner = makeCoverRunner(requiresManual: true) { _, _ in
+            shelfCalls += 1
+            return "2"
+        }
+        let manualChoice = [manualTrip.id: "\(manualTrip.id)-p0"]
+        let shelfUpdated = await shelfRunner.run(
+            chapters: [manualTrip, alreadyAITrip, freshTrip],
+            chosen: manualChoice,
+            itemByID: allItems,
+            memories: [],
+            context: nil,
+            askAI: true,
+            manualAI: true
+        )
+        XCTAssertEqual(shelfCalls, 1, "Shelf manual organize must skip hand-chosen and already-AI-picked chapters")
+        XCTAssertEqual(shelfUpdated, [freshTrip.id])
+        XCTAssertNil(ChapterCoverStore.book(defaults: defaults).picks[manualTrip.id], "Hand-chosen chapter must not be overwritten")
+
+        // 2. Single-chapter organize with a hand-chosen cover passed in `chosen` must also never call AI.
+        var singleWithManualCalls = 0
+        let singleRunner = makeCoverRunner(requiresManual: true) { _, _ in
+            singleWithManualCalls += 1
+            return "2"
+        }
+        let singleWithManualUpdated = await singleRunner.run(
+            chapters: [manualTrip],
+            chosen: manualChoice,
+            itemByID: allItems,
+            memories: [],
+            context: nil,
+            askAI: true,
+            shelfIsComplete: false,
+            manualAI: true,
+            forceReaskAI: true
+        )
+        XCTAssertEqual(singleWithManualCalls, 0, "Hand-chosen cover must never be overwritten when passed in chosen")
+        XCTAssertTrue(singleWithManualUpdated.isEmpty)
+
+        // 3. Single-chapter "Let AI pick a cover" (`chosen: [:]`, `forceReaskAI: true`) when AI fails
+        //    on a chapter that had an older `byAI == true` record must return empty so the caller
+        //    keeps the user's current manual cover instead of calling resetCover.
+        var failCalls = 0
+        let failingRunner = makeCoverRunner(requiresManual: true) { _, _ in
+            failCalls += 1
+            throw ChapterCoverAI.Failure.later
+        }
+        XCTAssertEqual(ChapterCoverStore.book(defaults: defaults).picks[alreadyAITrip.id]?.byAI, true)
+        let failedUpdate = await failingRunner.run(
+            chapters: [alreadyAITrip],
+            chosen: [:],
+            itemByID: allItems,
+            memories: [],
+            context: nil,
+            askAI: true,
+            shelfIsComplete: false,
+            manualAI: true,
+            forceReaskAI: true
+        )
+        XCTAssertEqual(failCalls, 1)
+        XCTAssertTrue(failedUpdate.isEmpty, "Failed manual AI cover pick must not report chapter as updated even with older byAI == true")
+
+        // Same when AI responds with no valid choice (`.chose(nil)`).
+        let emptyChoiceRunner = makeCoverRunner(requiresManual: true) { _, _ in "" }
+        let emptyChoiceUpdate = await emptyChoiceRunner.run(
+            chapters: [alreadyAITrip],
+            chosen: [:],
+            itemByID: allItems,
+            memories: [],
+            context: nil,
+            askAI: true,
+            shelfIsComplete: false,
+            manualAI: true,
+            forceReaskAI: true
+        )
+        XCTAssertTrue(emptyChoiceUpdate.isEmpty, "No-choice AI response must not clear the user's manual cover")
+
+        // When AI DOES succeed on forced re-pick (`forceReaskAI: true`), it returns the chapter ID and updates the pick.
+        var forceSuccessCalls = 0
+        let forceSuccessRunner = makeCoverRunner(requiresManual: true) { _, _ in
+            forceSuccessCalls += 1
+            return "3"
+        }
+        let forcedUpdate = await forceSuccessRunner.run(
+            chapters: [alreadyAITrip],
+            chosen: [:],
+            itemByID: allItems,
+            memories: [],
+            context: nil,
+            askAI: true,
+            shelfIsComplete: false,
+            manualAI: true,
+            forceReaskAI: true
+        )
+        XCTAssertEqual(forceSuccessCalls, 1)
+        XCTAssertEqual(forcedUpdate, [alreadyAITrip.id])
+        let updatedPick = try XCTUnwrap(ChapterCoverStore.book(defaults: defaults).picks[alreadyAITrip.id])
+        XCTAssertEqual(updatedPick.itemID, updatedPick.shortlist[2])
     }
 
     // MARK: - Path 3: Memory Organizing & Background Retries
