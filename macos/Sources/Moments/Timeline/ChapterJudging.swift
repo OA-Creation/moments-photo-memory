@@ -732,13 +732,14 @@ private final class ChapterJudgePass {
         }
         /// The model was asked about this trip itself.
         let asked = question.prompt != nil
-        if asksAgain, asked, !stopped {
+        let stopsOnHoldUp = asksAgain || manual
+        if stopsOnHoldUp, asked, !stopped {
             if let missed {
                 MomentsLog.error(.ai, "chapter-judge-missed", error: missed)
                 if heldUp == nil, ModelMiss.holdsUpThePass(missed, after: previousMiss) {
                     heldUp = missed
                     // The setup's or the service's own say: its wait counts from now.
-                    if ModelMiss.holdsUpThePass(missed) { missedAt = tools.now() }
+                    if asksAgain, ModelMiss.holdsUpThePass(missed) { missedAt = tools.now() }
                 }
             }
             previousMiss = missed
@@ -749,7 +750,7 @@ private final class ChapterJudgePass {
         guard stands(entry.trip) else { return next }
         // Stopped while the pass goes on (its session went away): the
         // trip stays as it was, to be asked next time.
-        if asksAgain, stopped { return next }
+        if stopsOnHoldUp, stopped { return next }
         record(verdict, for: entry, missed: missed, asked: asked)
         return next
     }
@@ -761,7 +762,7 @@ private final class ChapterJudgePass {
     private func notAsked(_ index: Int, _ question: Question?) async {
         let entry = work[index]
         defer { step() }
-        guard let heldUp, stands(entry.trip) else { return }
+        guard asksAgain, let heldUp, stands(entry.trip) else { return }
         if markAgain(entry, heldUp) { return }
         var ready = question
         if ready == nil { ready = await self.question(for: entry, asking: false) }
@@ -787,6 +788,11 @@ private final class ChapterJudgePass {
         // The person may have answered meanwhile; their answer stays.
         var book = ChapterJudgeStore.book(defaults: decisions)
         guard book.enabled, wanted(book, entry.trip.id, entry.signature) else { return }
+        // On a manual personal-plan pass without automatic retries, a failed
+        // request must not downgrade an existing verdict (such as `.model`) to `.rules`.
+        if manual, missed != nil, !asksAgain, book.verdicts[entry.trip.id] != nil {
+            return
+        }
         if asksAgain, let missed {
             book.record(verdict, for: entry.trip.id, signature: entry.signature, now: tools.now(),
                         missed: missed, missedAt: missTime(), heldUp: !asked)

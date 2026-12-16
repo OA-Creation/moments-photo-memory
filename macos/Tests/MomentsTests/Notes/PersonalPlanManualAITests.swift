@@ -155,7 +155,8 @@ final class PersonalPlanManualAITests: XCTestCase {
         XCTAssertEqual(afterManual.verdict(for: trips[0].id)?.source, .model)
         XCTAssertEqual(afterManual.verdict(for: trips[1].id)?.kind, .homeVisit, "Single-chapter manual run must not prune other chapters")
 
-        // 3. Personal plan: a failing manual pass must NOT record automatic retry schedules.
+        // 3. Personal plan: a failing manual pass must NOT record automatic retry schedules
+        //    and must preserve the existing `.model` verdict instead of overwriting with `.rules`.
         personalTools.answer = { _, _ in
             personalCalls += 1
             throw AIFailure.http(status: 503)
@@ -170,6 +171,12 @@ final class PersonalPlanManualAITests: XCTestCase {
         )
         XCTAssertEqual(personalCalls, 2)
         let afterFailedManual = ChapterJudgeStore.book(defaults: defaults)
+        XCTAssertEqual(
+            afterFailedManual.verdict(for: trips[0].id)?.source,
+            .model,
+            "Failed manual judging must not overwrite an existing .model verdict with .rules"
+        )
+        XCTAssertEqual(afterFailedManual.verdict(for: trips[0].id)?.kind, .trip)
         XCTAssertTrue(afterFailedManual.misses(among: trips.map(\.id)).isEmpty, "Personal plan must not record automatic retry misses")
         XCTAssertTrue(afterFailedManual.askAgainTimes(among: trips.map(\.id)).isEmpty, "Personal plan must not schedule timed retries")
 
@@ -188,6 +195,52 @@ final class PersonalPlanManualAITests: XCTestCase {
             Set(trips.map(\.id)),
             "PAYG plan must keep miss tracking for automatic retries"
         )
+    }
+
+    func testManualBatchJudgingShortCircuitsOnServiceErrorsAndPreservesModelVerdicts() async throws {
+        let trips = try makeTrips(count: 3)
+        let failures: [(label: String, error: AIFailure)] = [
+            ("401", AIFailure.http(status: 401)),
+            ("402", AIFailure.http(status: 402)),
+            ("503", AIFailure.http(status: 503)),
+            ("offline", AIFailure.network(code: -1009)),
+        ]
+
+        for (label, failure) in failures {
+            defaults.removeObject(forKey: ChapterJudgeStore.key)
+            // Seed newest chapter (asked first) and another chapter with existing `.model` verdicts.
+            var seeded = ChapterJudgeStore.book(defaults: defaults)
+            seeded.record(
+                ChapterVerdict(kind: .businessTrip, confidence: .high, source: .model, modelReason: "Earlier AI"),
+                for: trips[2].id,
+                signature: "old-sig-2",
+                now: Date(timeIntervalSince1970: 1_799_000_000)
+            )
+            seeded.record(
+                ChapterVerdict(kind: .homeVisit, confidence: .high, source: .model, modelReason: "Earlier AI"),
+                for: trips[0].id,
+                signature: "old-sig-0",
+                now: Date(timeIntervalSince1970: 1_799_000_000)
+            )
+            ChapterJudgeStore.save(seeded, defaults: defaults)
+
+            var calls = 0
+            let tools = makeJudgeTools(requiresManual: true) { _ in
+                calls += 1
+                throw failure
+            }
+            let runner = ChapterJudgeRunner(tools: tools)
+            await runner.run(trips: trips, places: KnownPlaceBook(), found: [], manual: true)
+
+            XCTAssertEqual(calls, 1, "Manual batch judging must stop after the first \(label) failure instead of requesting every chapter")
+            let after = ChapterJudgeStore.book(defaults: defaults)
+            XCTAssertEqual(after.verdict(for: trips[2].id)?.source, .model, "\(label): failed chapter must keep its existing .model verdict")
+            XCTAssertEqual(after.verdict(for: trips[2].id)?.kind, .businessTrip, "\(label): failed chapter must keep its .model kind")
+            XCTAssertEqual(after.verdict(for: trips[0].id)?.source, .model, "\(label): unasked chapter must keep its existing .model verdict")
+            XCTAssertNil(after.verdict(for: trips[1].id), "\(label): unasked chapter without prior verdict must stay untouched")
+            XCTAssertTrue(after.misses(among: trips.map(\.id)).isEmpty, "\(label): personal plan must not record automatic retry misses")
+            XCTAssertTrue(after.askAgainTimes(among: trips.map(\.id)).isEmpty, "\(label): personal plan must not schedule timed retries")
+        }
     }
 
     // MARK: - Path 2: Cloud Cover Picking (On-Device Vision Stays Automatic)
