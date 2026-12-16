@@ -53,6 +53,12 @@ final class SyncLibrarySnapshot {
         String(describing: LocalDecision.self)
     ]
 
+    private let dailyCirclesEnabled: @Sendable () -> Bool
+
+    init(dailyCirclesEnabled: @escaping @Sendable () -> Bool = { DailyCirclesFlag.isEnabled }) {
+        self.dailyCirclesEnabled = dailyCirclesEnabled
+    }
+
     private var rows: [SyncRecordType: [PersistentIdentifier: SyncRecord]] = [:]
     /// Decision-backed records (`.peopleGroup`, `.knownPlaceBook`), keyed by
     /// record ID rather than a single SwiftData row.
@@ -161,7 +167,7 @@ final class SyncLibrarySnapshot {
             for model in models { byRow[model.persistentModelID] = encode(model) }
             fresh[type] = byRow
         }
-        let decisions = try SyncModelCoding.decisionSnapshot(in: context)
+        let decisions = try SyncModelCoding.decisionSnapshot(in: context, dailyCirclesEnabled: dailyCirclesEnabled())
         add(.place, try context.fetch(FetchDescriptor<Place>())) { SyncModelCoding.record($0) }
         add(.tag, try context.fetch(FetchDescriptor<Tag>())) { SyncModelCoding.record($0) }
         add(.userGroup, try context.fetch(FetchDescriptor<UserGroup>())) { SyncModelCoding.record($0) }
@@ -247,7 +253,7 @@ final class SyncLibrarySnapshot {
         var personDecisionsChanged = false
         var tripDecisionsChanged = false
         if decisionSaved {
-            let decisions = try SyncModelCoding.decisionSnapshot(in: context)
+            let decisions = try SyncModelCoding.decisionSnapshot(in: context, dailyCirclesEnabled: dailyCirclesEnabled())
             personDecisionsChanged = decisions.relations != relationsByPerson || decisions.keyFaces != keyFacesByPerson
             tripDecisionsChanged = decisions.coverChoices != coverChoicesByTrip || decisions.coverFocuses != coverFocusesByTrip
             relationsByPerson = decisions.relations
@@ -412,6 +418,23 @@ final class SyncLibrarySnapshot {
         var unknownRows = false
 
         do {
+            let localDecisionEntity = String(describing: LocalDecision.self)
+            let deletedLocalDecision = changes.deleted.contains { $0.entityName == localDecisionEntity }
+            if dailyCirclesEnabled(), deletedLocalDecision {
+                let bindingRecordID = CrossDeviceSyncKeys.personRecipientBindingsRecordID
+                let hadBinding = !isLoaded || decisionRecords[.peopleGroup]?[bindingRecordID] != nil
+                if hadBinding {
+                    let bindingKeyName = PeopleDecisionKeys.recipientBindings
+                    let stillPresent = try SyncModelCoding.find(
+                        LocalDecision.self,
+                        #Predicate { $0.key == bindingKeyName },
+                        in: context
+                    ) != nil
+                    if !stillPresent {
+                        deletedKeys.insert(SyncRecordKey(.peopleGroup, bindingRecordID))
+                    }
+                }
+            }
             if isLoaded {
                 if changes.deleted.contains(where: { Self.deletionsReadWhole.contains($0.entityName) }) {
                     for id in changes.deleted {
@@ -434,10 +457,10 @@ final class SyncLibrarySnapshot {
             let byEntity = Dictionary(grouping: changes.saved, by: \.entityName)
             let needsDecisions = byEntity[String(describing: Person.self)] != nil
                 || byEntity[String(describing: Trip.self)] != nil
-                || byEntity[String(describing: LocalDecision.self)] != nil
+                || byEntity[localDecisionEntity] != nil
             let decisions: SyncModelCoding.DecisionSnapshot? =
-                needsDecisions ? try SyncModelCoding.decisionSnapshot(in: context) : nil
-            if let decisions, byEntity[String(describing: LocalDecision.self)] != nil {
+                needsDecisions ? try SyncModelCoding.decisionSnapshot(in: context, dailyCirclesEnabled: dailyCirclesEnabled()) : nil
+            if let decisions, byEntity[localDecisionEntity] != nil {
                 for group in decisions.peopleGroups { savedKeys.insert(group.key) }
                 if let book = decisions.knownPlaceBook { savedKeys.insert(book.key) }
                 if isLoaded {

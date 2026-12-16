@@ -297,6 +297,208 @@ public struct PersonRecipientBindings: Equatable, Sendable {
             hasNonPartnerBoundToPartner: hasNonPartnerBoundToPartner
         )
     }
+
+    // MARK: - Cross-device own-zone sync codec & three-way merge
+
+    public static let decisionKey = "moments.people.recipientBindings"
+    public static let syncedRecordID = "moments.decision:moments.people.recipientBindings"
+
+    /// Deterministic UTF-8 JSON encoding containing only config fields
+    /// (`personID`, `target`, `autoSend`, `updatedAt`). Never carries face
+    /// embeddings, prototypes, SFace outputs, or display names.
+    public func encodeJSONData() -> Data? {
+        let sorted = values.values.sorted { $0.personID < $1.personID }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        return try? encoder.encode(sorted)
+    }
+
+    public func encodeJSONString() -> String? {
+        encodeJSONData().map { String(decoding: $0, as: UTF8.self) }
+    }
+
+    public static func decodeJSON(_ data: Data) -> PersonRecipientBindings {
+        decodeStrictJSON(data) ?? PersonRecipientBindings()
+    }
+
+    public static func decodeJSON(_ string: String?) -> PersonRecipientBindings {
+        guard let string, let data = string.data(using: .utf8) else { return PersonRecipientBindings() }
+        return decodeJSON(data)
+    }
+
+    /// Strict decoder that returns `nil` on malformed JSON so a corrupted
+    /// wire payload never overwrites valid local bindings.
+    public static func decodeStrictJSON(_ data: Data) -> PersonRecipientBindings? {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        guard let list = try? decoder.decode([PersonRecipientBinding].self, from: data) else {
+            return nil
+        }
+        return PersonRecipientBindings(list: list)
+    }
+
+    public static func decodeStrictJSON(_ string: String) -> PersonRecipientBindings? {
+        guard let data = string.data(using: .utf8) else { return nil }
+        return decodeStrictJSON(data)
+    }
+
+    /// Per-person last-modified three-way merge of synced recipient bindings
+    /// across the same person's own devices (`moments-own`).
+    ///
+    /// - Disjoint edits on different people both survive.
+    /// - When `baseJSON` is provided, deletions relative to `base` propagate
+    ///   cleanly instead of resurrecting deleted bindings.
+    /// - When both sides modified the same person, the later modification time
+    ///   wins (`binding.updatedAt`, then record-level stamp, then a symmetric
+    ///   tie-breaker where deletion wins over edit and `autoSend == false`
+    ///   wins over `true`) so every device converges identically.
+    public static func mergeSyncedJSON(
+        baseJSON: String?,
+        localJSON: String?,
+        serverJSON: String?,
+        localStamp: Date?,
+        serverStamp: Date?
+    ) -> String {
+        enum ParsedBindings {
+            case valid([String: PersonRecipientBinding])
+            case corrupted
+        }
+        func parse(_ raw: String?) -> ParsedBindings {
+            guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+                return .valid([:])
+            }
+            guard let decoded = decodeStrictJSON(trimmed) else { return .corrupted }
+            return .valid(decoded.values)
+        }
+
+        let parsedBase = baseJSON.map(parse)
+        let parsedLocal = parse(localJSON)
+        let parsedServer = parse(serverJSON)
+
+        let local: [String: PersonRecipientBinding]
+        let server: [String: PersonRecipientBinding]
+        switch (parsedLocal, parsedServer) {
+        case (.valid(let l), .corrupted):
+            return PersonRecipientBindings(l).encodeJSONString() ?? "[]"
+        case (.corrupted, .valid(let s)):
+            return PersonRecipientBindings(s).encodeJSONString() ?? "[]"
+        case (.corrupted, .corrupted):
+            if case .some(.valid(let b)) = parsedBase {
+                return PersonRecipientBindings(b).encodeJSONString() ?? "[]"
+            }
+            return "[]"
+        case (.valid(let l), .valid(let s)):
+            local = l
+            server = s
+        }
+
+        let hasBase: Bool
+        let base: [String: PersonRecipientBinding]
+        switch parsedBase {
+        case .some(.valid(let b)):
+            hasBase = true
+            base = b
+        case .some(.corrupted), .none:
+            hasBase = false
+            base = [:]
+        }
+
+        let allIDs = Set(base.keys).union(local.keys).union(server.keys)
+        var merged: [String: PersonRecipientBinding] = [:]
+
+        for personID in allIDs {
+            let b = base[personID]
+            let l = local[personID]
+            let s = server[personID]
+
+            if l == s {
+                if let value = l { merged[personID] = value }
+                continue
+            }
+
+            if hasBase {
+                if l == b {
+                    if let value = s { merged[personID] = value }
+                    continue
+                }
+                if s == b {
+                    if let value = l { merged[personID] = value }
+                    continue
+                }
+                switch (l, s) {
+                case (.some(let lv), .some(let sv)):
+                    merged[personID] = resolveConflict(local: lv, server: sv, localStamp: localStamp, serverStamp: serverStamp)
+                case (nil, .some(let sv)):
+                    if !deleteWins(deleteStamp: localStamp, against: sv, editRecordStamp: serverStamp) {
+                        merged[personID] = sv
+                    }
+                case (.some(let lv), nil):
+                    if !deleteWins(deleteStamp: serverStamp, against: lv, editRecordStamp: localStamp) {
+                        merged[personID] = lv
+                    }
+                case (nil, nil):
+                    break
+                }
+            } else {
+                switch (l, s) {
+                case (.some(let lv), nil):
+                    merged[personID] = lv
+                case (nil, .some(let sv)):
+                    merged[personID] = sv
+                case (.some(let lv), .some(let sv)):
+                    merged[personID] = resolveConflict(local: lv, server: sv, localStamp: localStamp, serverStamp: serverStamp)
+                case (nil, nil):
+                    break
+                }
+            }
+        }
+
+        return PersonRecipientBindings(merged).encodeJSONString() ?? "[]"
+    }
+
+    private static func resolveConflict(
+        local: PersonRecipientBinding,
+        server: PersonRecipientBinding,
+        localStamp: Date?,
+        serverStamp: Date?
+    ) -> PersonRecipientBinding {
+        if server.updatedAt < local.updatedAt { return local }
+        if local.updatedAt < server.updatedAt { return server }
+        switch (localStamp, serverStamp) {
+        case (.some(let l), .some(let s)):
+            if s < l { return local }
+            if l < s { return server }
+        case (.some, nil):
+            return local
+        case (nil, .some):
+            return server
+        case (nil, nil):
+            break
+        }
+        if local.target != server.target {
+            return PersonRecipientTarget.sortsBefore(local.target, server.target) ? local : server
+        }
+        if local.autoSend != server.autoSend {
+            return local.autoSend ? server : local
+        }
+        return local
+    }
+
+    private static func deleteWins(
+        deleteStamp: Date?,
+        against edited: PersonRecipientBinding,
+        editRecordStamp: Date?
+    ) -> Bool {
+        guard let deleteStamp else { return false }
+        let delSec = floor(deleteStamp.timeIntervalSince1970)
+        let editSec = floor(edited.updatedAt.timeIntervalSince1970)
+        if delSec > editSec { return true }
+        if delSec < editSec { return false }
+        let delTime = deleteStamp.timeIntervalSinceReferenceDate
+        let editTime = editRecordStamp?.timeIntervalSinceReferenceDate ?? edited.updatedAt.timeIntervalSinceReferenceDate
+        return !(delTime < editTime)
+    }
 }
 
 /// Ensures async face matching never overwrites a recipient chosen by hand.

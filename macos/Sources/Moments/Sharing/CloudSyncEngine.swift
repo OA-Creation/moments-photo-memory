@@ -542,11 +542,13 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             accounts: accounts,
             orphans: SyncOrphanLinks(file: orphanFolder.appending(path: "orphans.json")),
             previews: previews,
-            avatars: ownAvatars
+            avatars: ownAvatars,
+            dailyCirclesEnabled: dailyCirclesEnabled
         )
 
         var builtSlots: [ZoneSlot] = []
         builtSlots.reserveCapacity(resolvedRegistrations.count)
+        let bindingKey = SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.personRecipientBindingsRecordID)
         for item in resolvedRegistrations {
             let slot = try ZoneSlot(
                 registration: item.registration,
@@ -557,6 +559,14 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 deviceID: deviceID,
                 appVersion: appVersion
             )
+            if slot.kind == .own {
+                slot.coordinator.ignoresKey = { key in
+                    key == bindingKey && !dailyCirclesEnabled()
+                }
+                if slot.coordinator.discardIgnoredPending() {
+                    try? slot.coordinator.flush()
+                }
+            }
             builtSlots.append(slot)
         }
 
@@ -1372,11 +1382,18 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         slot.kind.dailyCircleID
     }
 
-    /// Rejects cross-zone inbound daily records before they can enter
-    /// `slot.state.base` or overwrite/link against another zone's local rows.
+    /// Rejects cross-zone inbound daily records and flag-disabled own-zone
+    /// recipient-binding records before they can enter `slot.state.base` or
+    /// overwrite/link against local rows.
     private func inboundRecordMatchesSlot(_ record: SyncRecord, slot: ZoneSlot) -> Bool {
-        guard let expectedCircleID = dailyCircleID(for: slot) else { return true }
         let wireID = record.fields[SyncSchema.idField]?.stringValue ?? record.id
+        if slot.kind == .own,
+           !isDailyCirclesEnabled,
+           record.type == .peopleGroup,
+           CrossDeviceSyncKeys.decisionKey(fromSyncedRecordID: wireID) == CrossDeviceSyncKeys.personRecipientBindingsKey {
+            return false
+        }
+        guard let expectedCircleID = dailyCircleID(for: slot) else { return true }
         let localID = accounts.localID(wireID, type: record.type)
         switch record.type {
         case .circleMeta:
@@ -2264,7 +2281,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 otherZonesHold: otherZonesHold,
                 previews: previews,
                 avatars: store.avatars,
-                photosSource: photosSource
+                photosSource: photosSource,
+                dailyCirclesEnabled: isDailyCirclesEnabled
             )
             guard !forgotten else { return eviction }
             if eviction.evictedAny || context.hasChanges {
@@ -2423,6 +2441,12 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 slot.fetchBroughtShare = true
             }
             guard let type = SyncWireNames.decode(recordTypeName: deletion.type, in: slot.space) else { continue }
+            if slot.kind == .own,
+               !isDailyCirclesEnabled,
+               type == .peopleGroup,
+               slot.coordinator.localKey(type: type, recordName: deletion.id.recordName)?.id == CrossDeviceSyncKeys.personRecipientBindingsRecordID {
+                continue
+            }
             store.withApplyCircleID(dailyCircleID(for: slot)) {
                 slot.coordinator.fetchedDeletion(type: type, recordName: deletion.id.recordName)
             }

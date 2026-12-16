@@ -63,6 +63,9 @@ final class SwiftDataSyncStore: SyncLocalStore {
     /// Where <=256 px person avatars live; nil in tests or callers that do not
     /// sync own-zone person avatars.
     let avatars: PersonAvatarFiles?
+    /// Gates `DailyCirclesFlag`-guarded synced decisions so flag-off devices
+    /// perform zero reads, writes, or deletions for them.
+    let dailyCirclesEnabled: @Sendable () -> Bool
     private(set) var accounts: SyncAccountMap
     private(set) var isApplyingRemoteChanges = false
     /// Errors while applying are kept for the status line, not thrown into
@@ -80,13 +83,16 @@ final class SwiftDataSyncStore: SyncLocalStore {
         accounts: SyncAccountMap,
         orphans: SyncOrphanLinks,
         previews: SharedPreviewFiles? = nil,
-        avatars: PersonAvatarFiles? = nil
+        avatars: PersonAvatarFiles? = nil,
+        dailyCirclesEnabled: @escaping @Sendable () -> Bool = { DailyCirclesFlag.isEnabled }
     ) {
         self.context = context
         self.accounts = accounts
         self.orphans = orphans
         self.previews = previews
         self.avatars = avatars
+        self.dailyCirclesEnabled = dailyCirclesEnabled
+        self.snapshot = SyncLibrarySnapshot(dailyCirclesEnabled: dailyCirclesEnabled)
     }
 
     func updateAccounts(_ accounts: SyncAccountMap) {
@@ -95,7 +101,11 @@ final class SwiftDataSyncStore: SyncLocalStore {
 
     func record(for key: SyncRecordKey) -> SyncRecord? {
         if key.type == .previewAsset { return previewRecord(id: key.id) }
-        guard let record = try? SyncModelCoding.record(for: key, in: context) else { return nil }
+        guard let record = try? SyncModelCoding.record(
+            for: key,
+            in: context,
+            dailyCirclesEnabled: dailyCirclesEnabled()
+        ) else { return nil }
         return attachLocalExtras(record)
     }
 
@@ -171,7 +181,7 @@ final class SwiftDataSyncStore: SyncLocalStore {
 
     /// The library as sync records, read whole once and then only where a
     /// save changed it (``noteLocalChanges(_:)``).
-    let snapshot = SyncLibrarySnapshot()
+    let snapshot: SyncLibrarySnapshot
     /// The preview record of each photo with a preview file, by photo id,
     /// kept with the snapshot; nil until the first whole read.
     private var previewByMedia: [String: SyncRecord]?
@@ -332,7 +342,8 @@ final class SwiftDataSyncStore: SyncLocalStore {
             orphans: orphans,
             avatars: avatars,
             mediaChildLinkBatch: activeMediaLinkBatch,
-            defaultDailyCircleID: activeDailyCircleID
+            defaultDailyCircleID: activeDailyCircleID,
+            dailyCirclesEnabled: dailyCirclesEnabled()
         )
     }
 
