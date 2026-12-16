@@ -244,10 +244,23 @@ enum PhoneMediaViewerGesturePolicy {
     /// of the viewport along an axis where the photo is smaller than it
     /// (letterbox bars stay even while zooming), else at the content's own
     /// centre so it can pan edge to edge.
-    static func centeredContentCenter(contentSize: CGSize, viewportSize: CGSize) -> CGPoint {
+    static func centeredContentCenter(
+        contentSize: CGSize,
+        viewportSize: CGSize,
+        verticalOffset: CGFloat = 0
+    ) -> CGPoint {
         let insetX: CGFloat = max((viewportSize.width - contentSize.width) * 0.5, 0)
         let insetY: CGFloat = max((viewportSize.height - contentSize.height) * 0.5, 0)
-        return CGPoint(x: contentSize.width * 0.5 + insetX, y: contentSize.height * 0.5 + insetY)
+        let appliedOffsetY: CGFloat
+        if verticalOffset.isFinite, contentSize.height < viewportSize.height {
+            appliedOffsetY = min(max(verticalOffset, -insetY), insetY)
+        } else {
+            appliedOffsetY = 0
+        }
+        return CGPoint(
+            x: contentSize.width * 0.5 + insetX,
+            y: contentSize.height * 0.5 + insetY + appliedOffsetY
+        )
     }
 
     /// The rectangle (in the fitted photo's own coordinates) a double tap at

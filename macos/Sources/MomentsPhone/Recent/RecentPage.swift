@@ -476,7 +476,7 @@ struct RecentPage: View {
                 LazyHStack(spacing: 12) {
                     ForEach(chapters) { (chapter: RecentUnwrittenChapter) in
                         RecentUnwrittenCardView(chapter: chapter) {
-                            router.recentPath.append(.photo(chapter.photoID, memoryID: nil))
+                            router.recentPath.append(.photo(chapter.photoID, memoryID: nil, opensForWriting: true))
                         }
                     }
                 }

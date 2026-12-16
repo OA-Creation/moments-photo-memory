@@ -1,6 +1,29 @@
 import MomentsCore
 import SwiftUI
 
+/// Preserves a compact visual height (24–28pt) in layout so inline links and
+/// pill actions never bloat cards or cover photos, while keeping the
+/// interactive control's hit target and accessibility frame at least
+/// `PhoneMetrics.control` (44pt). At accessibility Dynamic Type sizes the
+/// layout height grows naturally with the label.
+struct CompactInlineHitArea<Visual: View, Control: View>: View {
+    var visualMinWidth: CGFloat? = nil
+    var visualMinHeight: CGFloat = 24
+    var alignment: Alignment = .leading
+    @ViewBuilder var visual: () -> Visual
+    @ViewBuilder var control: () -> Control
+
+    var body: some View {
+        visual()
+            .frame(minWidth: visualMinWidth, minHeight: visualMinHeight, alignment: alignment)
+            .hidden()
+            .accessibilityHidden(true)
+            .overlay(alignment: alignment) {
+                control()
+            }
+    }
+}
+
 /// Small terracotta dot shown beside the partner's name on the entry they
 /// newly wrote when arriving from a notification (mock-up B6).
 struct CommentNewDot: View {
@@ -57,30 +80,38 @@ struct CommentEntryRow: View {
                 .accessibilityIdentifier("comments.row.\(comment.id)")
 
             HStack(spacing: 12) {
-                Button(action: onReply) {
+                CompactInlineHitArea(visualMinWidth: PhoneMetrics.control, visualMinHeight: 24, alignment: .leading) {
                     Text("Reply")
                         .font(.footnote.weight(.medium))
-                        .foregroundStyle(Paper.accent)
-                        .padding(.vertical, 8)
-                        .frame(minWidth: PhoneMetrics.control, minHeight: PhoneMetrics.control, alignment: .leading)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.borderless)
-                .accessibilityIdentifier("comments.reply.\(comment.id)")
-
-                if comment.isOwn {
-                    Button {
-                        confirmsDelete = true
-                    } label: {
-                        Text("Delete")
-                            .font(.footnote)
-                            .foregroundStyle(Paper.muted)
-                            .padding(.vertical, 8)
+                } control: {
+                    Button(action: onReply) {
+                        Text("Reply")
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(Paper.accent)
                             .frame(minWidth: PhoneMetrics.control, minHeight: PhoneMetrics.control, alignment: .leading)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.borderless)
-                    .accessibilityIdentifier("comments.delete.\(comment.id)")
+                    .accessibilityIdentifier("comments.reply.\(comment.id)")
+                }
+
+                if comment.isOwn {
+                    CompactInlineHitArea(visualMinWidth: PhoneMetrics.control, visualMinHeight: 24, alignment: .leading) {
+                        Text("Delete")
+                            .font(.footnote)
+                    } control: {
+                        Button {
+                            confirmsDelete = true
+                        } label: {
+                            Text("Delete")
+                                .font(.footnote)
+                                .foregroundStyle(Paper.muted)
+                                .frame(minWidth: PhoneMetrics.control, minHeight: PhoneMetrics.control, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityIdentifier("comments.delete.\(comment.id)")
+                    }
                 }
             }
         }
@@ -291,18 +322,22 @@ struct MemoryCommentsBlock: View {
                 }
             } else {
                 HStack(spacing: 12) {
-                    Button {
-                        openComposer(topLevelTarget)
-                    } label: {
+                    CompactInlineHitArea(visualMinWidth: PhoneMetrics.control, visualMinHeight: 26, alignment: .leading) {
                         Text("Write back")
                             .font(.footnote.weight(.medium))
-                            .foregroundStyle(Paper.accent)
-                            .padding(.vertical, 8)
-                            .frame(minWidth: PhoneMetrics.control, minHeight: PhoneMetrics.control, alignment: .leading)
-                            .contentShape(Rectangle())
+                    } control: {
+                        Button {
+                            openComposer(topLevelTarget)
+                        } label: {
+                            Text("Write back")
+                                .font(.footnote.weight(.medium))
+                                .foregroundStyle(Paper.accent)
+                                .frame(minWidth: PhoneMetrics.control, minHeight: PhoneMetrics.control, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityIdentifier("comments.writeBack.\(memoryID)")
                     }
-                    .buttonStyle(.borderless)
-                    .accessibilityIdentifier("comments.writeBack.\(memoryID)")
 
                     if showsOpenPhoto, let openPhotoRoute {
                         openPhotoLink(openPhotoRoute)
@@ -379,16 +414,20 @@ struct MemoryCommentsBlock: View {
     }
 
     private func openPhotoLink(_ route: PhoneRoute) -> some View {
-        NavigationLink(value: route) {
+        CompactInlineHitArea(visualMinWidth: PhoneMetrics.control, visualMinHeight: 26, alignment: .leading) {
             Text("Open photo")
                 .font(.footnote)
-                .foregroundStyle(Paper.muted)
-                .padding(.vertical, 8)
-                .frame(minWidth: PhoneMetrics.control, minHeight: PhoneMetrics.control, alignment: .leading)
-                .contentShape(Rectangle())
+        } control: {
+            NavigationLink(value: route) {
+                Text("Open photo")
+                    .font(.footnote)
+                    .foregroundStyle(Paper.muted)
+                    .frame(minWidth: PhoneMetrics.control, minHeight: PhoneMetrics.control, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("chapter.comment.reply")
         }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("chapter.comment.reply")
     }
 
     private func openComposer(_ target: CommentsComposerTarget) {

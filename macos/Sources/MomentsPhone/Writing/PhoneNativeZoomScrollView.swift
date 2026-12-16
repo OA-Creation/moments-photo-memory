@@ -335,9 +335,47 @@ final class PhoneZoomingScrollView: UIScrollView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    /// Resting vertical offset (`<= 0`) applied only to the fitted photo's
+    /// center inside `bounds` (safe-area centering above the bottom card or
+    /// keyboard-up glide) so `bounds` and all gesture hit-testing stay locked
+    /// to the full screen.
+    private(set) var restingVerticalOffset: CGFloat = 0
+
     override func layoutSubviews() {
         super.layoutSubviews()
         centerZoomContainer()
+    }
+
+    func setRestingVerticalOffset(_ offset: CGFloat, animated: Bool) {
+        let target: CGFloat = offset.isFinite ? offset : 0
+        guard abs(target - restingVerticalOffset) > 0.5 else { return }
+        restingVerticalOffset = target
+        guard !PhoneMediaViewerGesturePolicy.isZoomed(zoomScale) else { return }
+        let apply = {
+            self.centerZoomContainer()
+        }
+        if animated && window != nil && zoomContainerView.bounds.width > 0 {
+            UIView.animate(
+                withDuration: 0.28,
+                delay: 0,
+                usingSpringWithDamping: 0.92,
+                initialSpringVelocity: 0,
+                options: [.beginFromCurrentState, .allowUserInteraction],
+                animations: apply
+            )
+        } else {
+            apply()
+        }
+    }
+
+    private var effectiveRestingVerticalOffset: CGFloat {
+        guard restingVerticalOffset != 0 else { return 0 }
+        let minScale: CGFloat = PhoneMediaViewerGesturePolicy.minimumZoomScale
+        if zoomScale <= minScale {
+            return restingVerticalOffset
+        }
+        let progress: CGFloat = min(1, max(0, (zoomScale - minScale) / 0.15))
+        return restingVerticalOffset * (1 - progress)
     }
 
     /// Sizes the zoomed layer (at the fitted scale) to `fitted` and centres it
@@ -347,7 +385,8 @@ final class PhoneZoomingScrollView: UIScrollView {
         zoomContainerView.transform = .identity
         let centered: CGPoint = PhoneMediaViewerGesturePolicy.centeredContentCenter(
             contentSize: fitted,
-            viewportSize: bounds.size
+            viewportSize: bounds.size,
+            verticalOffset: effectiveRestingVerticalOffset
         )
         zoomContainerView.bounds = CGRect(origin: .zero, size: fitted)
         zoomContainerView.center = centered
@@ -359,7 +398,8 @@ final class PhoneZoomingScrollView: UIScrollView {
     func centerZoomContainer() {
         zoomContainerView.center = PhoneMediaViewerGesturePolicy.centeredContentCenter(
             contentSize: zoomContainerView.frame.size,
-            viewportSize: bounds.size
+            viewportSize: bounds.size,
+            verticalOffset: effectiveRestingVerticalOffset
         )
     }
 
@@ -428,6 +468,7 @@ struct PhonePhotoPagerView: UIViewRepresentable {
     let isRightToLeft: Bool
     let thumbnails: PhoneThumbnails
     let activePlaybackOverlay: AnyView?
+    var restingVerticalOffset: CGFloat = 0
     var knownAspectRatio: ((String) -> Double?)? = nil
     let onActivePhotoIDChange: (String) -> Void
     let onBrightnessChange: (Double?) -> Void
@@ -481,6 +522,7 @@ struct PhonePhotoPagerView: UIViewRepresentable {
                 isRightToLeft: isRightToLeft,
                 thumbnails: thumbnails,
                 activePlaybackOverlay: activePlaybackOverlay,
+                restingVerticalOffset: restingVerticalOffset,
                 knownAspectRatio: knownAspectRatio,
                 onActivePhotoIDChange: onActivePhotoIDChange,
                 onBrightnessChange: onBrightnessChange,
@@ -508,6 +550,7 @@ struct PhonePhotoPagerConfiguration {
     let isRightToLeft: Bool
     let thumbnails: PhoneThumbnails
     let activePlaybackOverlay: AnyView?
+    var restingVerticalOffset: CGFloat = 0
     var knownAspectRatio: ((String) -> Double?)? = nil
     let onActivePhotoIDChange: (String) -> Void
     let onBrightnessChange: (Double?) -> Void
@@ -807,6 +850,7 @@ final class PhonePhotoPagerContainerView: UIView, UICollectionViewDataSource, UI
             reduceMotion: config.reduceMotion,
             thumbnails: config.thumbnails,
             overlay: cellOverlay,
+            restingVerticalOffset: isActive ? config.restingVerticalOffset : 0,
             knownAspectRatio: config.knownAspectRatio?(pageID),
             onBrightnessChange: { [weak self] (brightness: Double?) in
                 guard let self, self.currentPhotoID == pageID else { return }
@@ -1019,6 +1063,7 @@ final class PhonePhotoPagerCell: UICollectionViewCell {
         sharpVisible = false
         sampledBrightnessPhotoID = nil
         scrollView.accessibilityIdentifier = nil
+        scrollView.setRestingVerticalOffset(0, animated: false)
         scrollView.setZoomScale(PhoneMediaViewerGesturePolicy.minimumZoomScale, animated: false)
     }
 
@@ -1049,6 +1094,7 @@ final class PhonePhotoPagerCell: UICollectionViewCell {
         reduceMotion: Bool,
         thumbnails: PhoneThumbnails,
         overlay: AnyView?,
+        restingVerticalOffset: CGFloat = 0,
         knownAspectRatio: Double? = nil,
         onBrightnessChange: @escaping (Double?) -> Void,
         onAspectRatioChange: @escaping (Double) -> Void,
@@ -1085,6 +1131,9 @@ final class PhonePhotoPagerCell: UICollectionViewCell {
             loadedKey = nil
             brightnessTask?.cancel()
             brightnessTask = nil
+            scrollView.setRestingVerticalOffset(restingVerticalOffset, animated: false)
+        } else {
+            scrollView.setRestingVerticalOffset(restingVerticalOffset, animated: !reduceMotion)
         }
 
         let targetLongEdge: Int = PhoneThumbnails.quantizedScreenLongEdge(for: viewportSize, scale: displayScale)

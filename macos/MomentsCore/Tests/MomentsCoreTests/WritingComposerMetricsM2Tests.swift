@@ -163,4 +163,103 @@ final class WritingComposerMetricsM2Tests: XCTestCase {
         XCTAssertEqual(WritingComposerMetrics.neighborPrefetchIDs(around: "missing", in: ids, radius: 1), [])
         XCTAssertEqual(WritingComposerMetrics.neighborPrefetchIDs(around: "p2", in: ids, radius: 0), [])
     }
+
+    func testReadingPhotoVerticalOffsetCentersInVisibleSafeBandAndClampsToTopClearance() {
+        let windowW = 402.0
+        let windowH = 874.0
+        let topClearance = 122.0 // safeTop 62 + control 44 + 16
+        let bottomOverlay = 250.0
+
+        // Visible band [122, 624] -> visible center = 373 vs resting center 437 -> -64pt
+        let squareOffset = WritingComposerMetrics.readingPhotoVerticalOffset(
+            windowWidth: windowW,
+            windowHeight: windowH,
+            imageAspectRatio: 1.0,
+            topClearance: topClearance,
+            bottomOverlayHeight: bottomOverlay
+        )
+        XCTAssertEqual(squareOffset, -64.0, accuracy: 0.01)
+
+        // 4:3 landscape photo also centers cleanly at -64pt
+        let landscapeOffset = WritingComposerMetrics.readingPhotoVerticalOffset(
+            windowWidth: windowW,
+            windowHeight: windowH,
+            imageAspectRatio: 4.0 / 3.0,
+            topClearance: topClearance,
+            bottomOverlayHeight: bottomOverlay
+        )
+        XCTAssertEqual(landscapeOffset, -64.0, accuracy: 0.01)
+
+        // 3:4 portrait photo: fittedH = 536, restingTopY = 169 -> clamped so top sits at topClearance (-47pt)
+        let portrait34Offset = WritingComposerMetrics.readingPhotoVerticalOffset(
+            windowWidth: windowW,
+            windowHeight: windowH,
+            imageAspectRatio: 3.0 / 4.0,
+            topClearance: topClearance,
+            bottomOverlayHeight: bottomOverlay
+        )
+        XCTAssertEqual(portrait34Offset, -47.0, accuracy: 0.01)
+
+        // 9:16 tall portrait photo: restingTopY = 79.7 < 122 -> stays at 0 (never pushed down)
+        let tallPortraitOffset = WritingComposerMetrics.readingPhotoVerticalOffset(
+            windowWidth: windowW,
+            windowHeight: windowH,
+            imageAspectRatio: 9.0 / 16.0,
+            topClearance: topClearance,
+            bottomOverlayHeight: bottomOverlay
+        )
+        XCTAssertEqual(tallPortraitOffset, 0.0, accuracy: 0.001)
+
+        // Zero or invalid bottom overlay returns 0 cleanly
+        XCTAssertEqual(
+            WritingComposerMetrics.readingPhotoVerticalOffset(
+                windowWidth: windowW,
+                windowHeight: windowH,
+                imageAspectRatio: 1.0,
+                topClearance: topClearance,
+                bottomOverlayHeight: 0
+            ),
+            0.0
+        )
+    }
+
+    func testTopBarOverlapsPhotoDetectsTallPortraitsAndRespectsPhotoOffset() {
+        let windowW = 402.0
+        let windowH = 874.0
+        let topBarBottomY = 114.0 // safeTop 62 + 8 + control 44
+
+        // Landscape & square resting/safe-centered stay below the top bar
+        XCTAssertFalse(WritingComposerMetrics.topBarOverlapsPhoto(
+            windowWidth: windowW,
+            windowHeight: windowH,
+            imageAspectRatio: 4.0 / 3.0,
+            photoOffsetY: -64,
+            topBarBottomY: topBarBottomY
+        ))
+        XCTAssertFalse(WritingComposerMetrics.topBarOverlapsPhoto(
+            windowWidth: windowW,
+            windowHeight: windowH,
+            imageAspectRatio: 1.0,
+            photoOffsetY: -64,
+            topBarBottomY: topBarBottomY
+        ))
+
+        // Tall 9:16 portrait extends behind the top bar -> uses .onPhoto contrast glass
+        XCTAssertTrue(WritingComposerMetrics.topBarOverlapsPhoto(
+            windowWidth: windowW,
+            windowHeight: windowH,
+            imageAspectRatio: 9.0 / 16.0,
+            photoOffsetY: 0,
+            topBarBottomY: topBarBottomY
+        ))
+
+        // Invalid dimensions return false cleanly
+        XCTAssertFalse(WritingComposerMetrics.topBarOverlapsPhoto(
+            windowWidth: 0,
+            windowHeight: windowH,
+            imageAspectRatio: 9.0 / 16.0,
+            photoOffsetY: 0,
+            topBarBottomY: topBarBottomY
+        ))
+    }
 }

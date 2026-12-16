@@ -235,7 +235,7 @@ private struct PhoneSessionView: View {
     private var momentsZoomPhotoRoute: PhonePhotoZoomRoute? {
         guard router.tab == .moments,
               router.momentsPath.count == 1,
-              case .photo(let photoID, let memoryID) = router.momentsPath[0] else {
+              case .photo(let photoID, let memoryID, _) = router.momentsPath[0] else {
             return nil
         }
         return PhonePhotoZoomRoute(photoID: photoID, memoryID: memoryID)
@@ -470,8 +470,8 @@ private struct PhoneSessionView: View {
                         .phoneInteractivePopEnabled()
                         .phoneSidewaysSwipeGuard()
                 }
-            case .photo(let photoID, let memoryID):
-                WritingPage(photoID: photoID, memoryID: memoryID)
+            case .photo(let photoID, let memoryID, let opensForWriting):
+                WritingPage(photoID: photoID, memoryID: memoryID, opensForWriting: opensForWriting)
                     .phoneInteractivePopEnabled()
             }
         }
@@ -694,7 +694,7 @@ enum PhonePartnerActivityTracker {
 
     @MainActor
     static func isViewingPhoto(_ photoID: String, on router: PhoneRouter) -> Bool {
-        if case .photo(let currentID, _) = router.rootPath.last {
+        if case .photo(let currentID, _, _) = router.rootPath.last {
             return currentID == photoID
         }
         return false
