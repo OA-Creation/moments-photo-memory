@@ -1156,6 +1156,215 @@ final class MomentsGridViewTests: XCTestCase {
         XCTAssertNil(weakLinkSession, "PhoneZoomDisplayLinkSession must not retain itself through CADisplayLink")
     }
 
+    func testReduceMotionFallbackDismissGuardReusesTouchCounterAndBlocksPinchAndMultiTouch() throws {
+        let registry = PhonePhotoZoomSourceRegistry()
+        let session = PhonePhotoZoomSession(initialPhotoID: "D0030", usesSystemZoom: false)
+        let controller = PhonePhotoZoomHostingController(
+            rootView: AnyView(Color.clear),
+            session: session,
+            registry: registry,
+            freezeToken: nil,
+            reduceMotionEnabled: true
+        )
+        controller.loadViewIfNeeded()
+
+        XCTAssertTrue(controller.usesReducedMotionCrossDissolve)
+        XCTAssertFalse(session.usesSystemZoom)
+        XCTAssertEqual(session.hasMultipleTouchesProvider?(), false)
+        XCTAssertEqual(session.hasPresentedViewControllerProvider?(), false)
+
+        // Two-finger pinch sets both `hasMultipleTouches` and `hadMultipleTouchesInCurrentSequence`,
+        // and keeps blocking fallback dismissal even if one finger lifts a frame before the other.
+        let touch1 = UITouch()
+        let touch2 = UITouch()
+        let event = UIEvent()
+        controller.touchCounter.touchesBegan([touch1], with: event)
+        XCTAssertFalse(controller.touchCounter.hasMultipleTouches)
+        XCTAssertFalse(controller.touchCounter.hadMultipleTouchesInCurrentSequence)
+        XCTAssertEqual(session.hasMultipleTouchesProvider?(), false)
+
+        controller.touchCounter.touchesBegan([touch2], with: event)
+        XCTAssertTrue(controller.touchCounter.hasMultipleTouches)
+        XCTAssertTrue(controller.touchCounter.hadMultipleTouchesInCurrentSequence)
+        XCTAssertEqual(session.hasMultipleTouchesProvider?(), true)
+
+        controller.touchCounter.touchesEnded([touch2], with: event)
+        XCTAssertFalse(controller.touchCounter.hasMultipleTouches)
+        XCTAssertTrue(controller.touchCounter.hadMultipleTouchesInCurrentSequence)
+        XCTAssertEqual(
+            session.hasMultipleTouchesProvider?(),
+            true,
+            "lifting one finger of a pinch early must keep blocking fallback pull-down until all fingers lift"
+        )
+
+        controller.touchCounter.touchesEnded([touch1], with: event)
+        XCTAssertFalse(controller.touchCounter.hasMultipleTouches)
+        XCTAssertFalse(controller.touchCounter.hadMultipleTouchesInCurrentSequence)
+        XCTAssertEqual(session.hasMultipleTouchesProvider?(), false)
+
+        // PhotoDismissPanGesture.Coordinator rejects multi-touch pans directly and
+        // delegates single-finger drags through PhotoZoomDismissPolicy.shouldBeginFallbackPan.
+        var isPinching = false
+        var isZoomed = false
+        var isEditorFocused = false
+        let coordinator = PhotoDismissPanGesture.Coordinator { start, translation, touchCount, hasActiveTextInput in
+            PhotoZoomDismissPolicy.shouldBeginFallbackPan(
+                touchCount: touchCount,
+                hasMultipleTouches: session.hasMultipleTouchesProvider?() ?? false,
+                isZoomed: isZoomed,
+                isPinching: isPinching,
+                isEditorFocused: isEditorFocused || hasActiveTextInput,
+                hasPresentedSheet: session.hasPresentedViewControllerProvider?() ?? false,
+                startX: Double(start.x),
+                viewportWidth: 402,
+                translationX: Double(translation.width),
+                translationY: Double(translation.height),
+                isRightToLeft: false
+            )
+        }
+
+        let pan = SyntheticPhotoDismissPanRecognizer()
+        pan.syntheticLocation = CGPoint(x: 200, y: 360)
+        pan.syntheticTranslation = CGPoint(x: 4, y: 28)
+
+        pan.syntheticTouchCount = 2
+        XCTAssertFalse(coordinator.gestureRecognizerShouldBegin(pan), "two-finger pinch must never begin fallback pull-down")
+
+        pan.syntheticTouchCount = 0
+        XCTAssertFalse(coordinator.gestureRecognizerShouldBegin(pan), "zero-touch pan must never begin fallback pull-down")
+
+        pan.syntheticTouchCount = 1
+        XCTAssertTrue(coordinator.gestureRecognizerShouldBegin(pan), "single-finger downward pull at rest must begin")
+
+        isPinching = true
+        XCTAssertFalse(coordinator.gestureRecognizerShouldBegin(pan), "active pinch/rubber-band must block fallback pull-down")
+        isPinching = false
+
+        isZoomed = true
+        XCTAssertFalse(coordinator.gestureRecognizerShouldBegin(pan), "zoomed photo must block fallback pull-down")
+        isZoomed = false
+
+        isEditorFocused = true
+        XCTAssertFalse(coordinator.gestureRecognizerShouldBegin(pan), "focused keyboard must block fallback pull-down")
+        isEditorFocused = false
+
+        // Touch counter multi-touch sequence blocks even when pan reports 1 remaining finger.
+        controller.touchCounter.touchesBegan([touch1, touch2], with: event)
+        controller.touchCounter.touchesEnded([touch2], with: event)
+        XCTAssertFalse(coordinator.gestureRecognizerShouldBegin(pan), "touch counter multi-touch sequence must block remaining single touch")
+        controller.touchCounter.touchesEnded([touch1], with: event)
+        XCTAssertTrue(coordinator.gestureRecognizerShouldBegin(pan), "next single-finger pull-down works after all fingers lift")
+
+        // Reduce-motion `.crossDissolve` dismiss reveals an off-screen paged-to photo N in the Moments grid.
+        let gridController = try makeGrid(sectionSizes: [40, 60], tier: .threeColumns, reduceMotion: true)
+        let gridRegistry = PhonePhotoZoomSourceRegistry()
+        gridRegistry.momentsGrid = gridController
+        let initialOffsetY: CGFloat = gridController.collectionView.contentOffset.y
+        let pagedSession = PhonePhotoZoomSession(initialPhotoID: "s0-1", usesSystemZoom: false)
+        let pagedHost = PhonePhotoZoomHostingController(
+            rootView: AnyView(Color.clear),
+            session: pagedSession,
+            registry: gridRegistry,
+            freezeToken: nil,
+            reduceMotionEnabled: true
+        )
+        gridController.present(pagedHost, animated: false)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        pagedSession.activePhotoID = "s1-42"
+        gridController.dismiss(animated: false)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertGreaterThan(
+            gridController.collectionView.contentOffset.y,
+            initialOffsetY + 200,
+            "dismissing Reduce Motion cross-dissolve after paging to photo N must reveal photo N in the Moments grid"
+        )
+    }
+
+    func testFallbackDismissKeyboardGuardAppliesOnlyToMomentsModalRoute() throws {
+        XCTAssertTrue(
+            WritingPage.blocksKeyboardDismissOnFallbackPan(hasZoomSession: true),
+            "Moments modal route (zoomSession != nil) must guard pull-down dismissal while keyboard is focused"
+        )
+        XCTAssertFalse(
+            WritingPage.blocksKeyboardDismissOnFallbackPan(hasZoomSession: false),
+            "NavigationStack route (zoomSession == nil) must keep pull-down auto-save while typing"
+        )
+
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 402, height: 874)
+        let rootVC = UIViewController()
+        let textView = UITextView(frame: CGRect(x: 16, y: 200, width: 320, height: 80))
+        rootVC.view.addSubview(textView)
+        window.rootViewController = rootVC
+        window.makeKeyAndVisible()
+        windows.append(window)
+
+        textView.becomeFirstResponder()
+        defer { textView.resignFirstResponder() }
+        XCTAssertTrue(
+            PhoneInteractivePopCoordinator.hasActiveTextInputFirstResponder(in: window),
+            "test fixture must have an active UIKit text-input first responder"
+        )
+
+        var isPinching = false
+        func makeCoordinator(hasZoomSession: Bool, isEditorFocused: Bool) -> PhotoDismissPanGesture.Coordinator {
+            let blocksKeyboard: Bool = WritingPage.blocksKeyboardDismissOnFallbackPan(hasZoomSession: hasZoomSession)
+            return PhotoDismissPanGesture.Coordinator { start, translation, touchCount, hasActiveTextInput in
+                PhotoZoomDismissPolicy.shouldBeginFallbackPan(
+                    touchCount: touchCount,
+                    hasMultipleTouches: false,
+                    isZoomed: false,
+                    isPinching: isPinching,
+                    isEditorFocused: isEditorFocused || hasActiveTextInput,
+                    blocksWhenEditorFocused: blocksKeyboard,
+                    hasPresentedSheet: false,
+                    startX: Double(start.x),
+                    viewportWidth: 402,
+                    translationX: Double(translation.width),
+                    translationY: Double(translation.height),
+                    isRightToLeft: false
+                )
+            }
+        }
+
+        let pan = SyntheticPhotoDismissPanRecognizer()
+        pan.syntheticTouchCount = 1
+        pan.syntheticLocation = CGPoint(x: 200, y: 360)
+        pan.syntheticTranslation = CGPoint(x: 0, y: 32)
+        rootVC.view.addGestureRecognizer(pan)
+
+        // Moments modal route (`zoomSession != nil`): blocked by active keyboard/editor focus.
+        let modalCoordinator = makeCoordinator(hasZoomSession: true, isEditorFocused: true)
+        XCTAssertFalse(
+            modalCoordinator.gestureRecognizerShouldBegin(pan),
+            "Moments modal route must block pull-down dismissal when keyboard is focused"
+        )
+        let modalFirstResponderOnly = makeCoordinator(hasZoomSession: true, isEditorFocused: false)
+        XCTAssertFalse(
+            modalFirstResponderOnly.gestureRecognizerShouldBegin(pan),
+            "Moments modal route must also block via live UIKit text-input first responder"
+        )
+
+        // NavigationStack route (`zoomSession == nil`): allowed while typing, still guarded against pinch & multi-touch.
+        let navStackCoordinator = makeCoordinator(hasZoomSession: false, isEditorFocused: true)
+        XCTAssertTrue(
+            navStackCoordinator.gestureRecognizerShouldBegin(pan),
+            "NavigationStack route must allow single-finger pull-down dismissal while typing"
+        )
+        isPinching = true
+        XCTAssertFalse(
+            navStackCoordinator.gestureRecognizerShouldBegin(pan),
+            "NavigationStack route must still block pull-down dismissal during an active pinch"
+        )
+        isPinching = false
+        pan.syntheticTouchCount = 2
+        XCTAssertFalse(
+            navStackCoordinator.gestureRecognizerShouldBegin(pan),
+            "NavigationStack route must still block multi-touch pull-down dismissal"
+        )
+    }
+
     func testZoomSourceViewResolvesFoldedDuplicateIDToPrimaryCell() async throws {
         let wasReplicaEnabled = PhotoReplica.isEnabled
         PhotoReplica.isEnabled = true
@@ -1363,6 +1572,24 @@ final class MomentsGridViewTests: XCTestCase {
                 )
             }
         )
+    }
+}
+
+private final class SyntheticPhotoDismissPanRecognizer: UIPanGestureRecognizer {
+    var syntheticTouchCount: Int = 1
+    var syntheticLocation: CGPoint = .zero
+    var syntheticTranslation: CGPoint = .zero
+
+    override var numberOfTouches: Int {
+        syntheticTouchCount
+    }
+
+    override func location(in view: UIView?) -> CGPoint {
+        syntheticLocation
+    }
+
+    override func translation(in view: UIView?) -> CGPoint {
+        syntheticTranslation
     }
 }
 

@@ -387,6 +387,78 @@ public enum PhotoZoomDismissPolicy {
         // Upward drag never dismisses the photo.
         return false
     }
+
+    /// Whether `PhotoDismissPanGesture` should block or cancel an in-flight
+    /// pull-down (multi-touch, zoomed, pinching, modal sheet, or—on the
+    /// Moments modal route where `blocksWhenEditorFocused` is `true`—focused
+    /// keyboard). `NavigationStack` routes pass `blocksWhenEditorFocused: false`
+    /// so pulling down while typing still auto-saves and dismisses.
+    public static func shouldBlockFallbackPan(
+        hasMultipleTouches: Bool,
+        isZoomed: Bool,
+        isPinching: Bool,
+        isEditorFocused: Bool,
+        blocksWhenEditorFocused: Bool = true,
+        hasPresentedSheet: Bool
+    ) -> Bool {
+        hasMultipleTouches
+            || isZoomed
+            || isPinching
+            || (blocksWhenEditorFocused && isEditorFocused)
+            || hasPresentedSheet
+    }
+
+    /// Pure gesture gating rule for `PhotoDismissPanGesture` (used under Reduce
+    /// Motion from Moments and on `NavigationStack` routes): shares the exact
+    /// single-finger, non-pinching, non-zoomed, non-sheet guards of
+    /// `shouldBegin(...)` (plus the focused-keyboard guard when
+    /// `blocksWhenEditorFocused` is `true`, i.e. the Moments modal route),
+    /// while allowing only downward (including diagonal downward) drags so
+    /// leading-edge back swipes and horizontal paging stay untouched.
+    public static func shouldBeginFallbackPan(
+        touchCount: Int,
+        hasMultipleTouches: Bool,
+        isZoomed: Bool,
+        isPinching: Bool,
+        isEditorFocused: Bool,
+        blocksWhenEditorFocused: Bool = true,
+        hasPresentedSheet: Bool,
+        startX: Double,
+        viewportWidth: Double,
+        translationX: Double,
+        translationY: Double,
+        isRightToLeft: Bool,
+        leadingEdgeBand: Double = 36
+    ) -> Bool {
+        guard touchCount == 1,
+              !hasMultipleTouches,
+              startX.isFinite,
+              viewportWidth.isFinite,
+              translationX.isFinite,
+              translationY.isFinite else {
+            return false
+        }
+        let leadingDistance: Double = isRightToLeft
+            ? max(0, viewportWidth - startX)
+            : max(0, startX)
+        if leadingDistance < leadingEdgeBand && abs(translationX) >= abs(translationY) {
+            return false
+        }
+        return shouldBegin(
+            willBegin: true,
+            isZoomed: isZoomed,
+            isPinching: isPinching,
+            isEditorFocused: blocksWhenEditorFocused && isEditorFocused,
+            hasPresentedSheet: hasPresentedSheet,
+            locationX: startX,
+            viewportWidth: viewportWidth,
+            velocityX: translationX,
+            velocityY: translationY,
+            isRightToLeft: isRightToLeft,
+            hasMultiplePages: true,
+            leadingEdgeBand: leadingEdgeBand
+        )
+    }
 }
 
 /// Pure presentation metrics for the unified 120Hz iPhone `WritingPage`
