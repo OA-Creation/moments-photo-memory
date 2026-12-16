@@ -209,11 +209,25 @@ private struct StaggeredEntrance: ViewModifier {
 
 extension View {
     /// A count that rolls smoothly to its new digits without shifting width.
+    /// Under Reduce Motion, digits stay monospaced and switch in place.
     func rollingDigits<V: BinaryInteger>(_ value: V) -> some View {
-        self
+        modifier(RollingDigitsModifier(value: value))
+    }
+}
+
+struct RollingDigitsModifier<V: BinaryInteger>: ViewModifier {
+    let value: V
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    static func usesNumericTransition(reduceMotion: Bool) -> Bool {
+        !reduceMotion
+    }
+
+    func body(content: Content) -> some View {
+        content
             .monospacedDigit()
-            .contentTransition(.numericText(value: Double(value)))
-            .animation(Motion.quick, value: value)
+            .contentTransition(Self.usesNumericTransition(reduceMotion: reduceMotion) ? .numericText(value: Double(value)) : .identity)
+            .animation(Motion.animation(Motion.quick, reduceMotion: reduceMotion), value: value)
     }
 }
 

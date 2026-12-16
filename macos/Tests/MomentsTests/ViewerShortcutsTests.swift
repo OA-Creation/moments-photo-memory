@@ -85,12 +85,12 @@ final class ViewerShortcutsTests: XCTestCase {
         XCTAssertTrue(commands.canToggleInfo)
         XCTAssertTrue(commands.canToggleThumbnails)
 
-        // While typing in a text field, ⌘↑ / Z / . / ⌥S disable so the field keeps them, while ⌘I stays available.
+        // While typing in a text field, ⌘I / ⌘↑ / Z / . / ⌥S all disable so the field keeps them.
         commands.isTyping = true
         XCTAssertFalse(commands.canClose)
         XCTAssertFalse(commands.canZoom)
         XCTAssertFalse(commands.canFavorite)
-        XCTAssertTrue(commands.canToggleInfo)
+        XCTAssertFalse(commands.canToggleInfo)
         XCTAssertFalse(commands.canToggleThumbnails)
 
         // While a modal sheet or delete alert is open, none of the viewer shortcuts run.
@@ -110,5 +110,111 @@ final class ViewerShortcutsTests: XCTestCase {
         XCTAssertFalse(commands.canClose)
         XCTAssertFalse(commands.canToggleInfo)
         XCTAssertFalse(commands.canToggleThumbnails)
+    }
+
+    func testHasModalOverlayAndSelectionViewerModalCoverAllSheetsAndAlerts() {
+        let selection = SelectionModel()
+        XCTAssertFalse(selection.hasViewerModal)
+
+        selection.pendingDeletion = PendingDeletion(itemIDs: ["p1"], othersCount: 0)
+        XCTAssertTrue(selection.hasViewerModal)
+        selection.pendingDeletion = nil
+        XCTAssertFalse(selection.hasViewerModal)
+
+        selection.locationItemIDs = ["p1"]
+        XCTAssertTrue(selection.hasViewerModal)
+        selection.locationItemIDs = nil
+        XCTAssertFalse(selection.hasViewerModal)
+
+        selection.dateAdjustmentItemIDs = ["p1"]
+        XCTAssertTrue(selection.hasViewerModal)
+        selection.dateAdjustmentItemIDs = nil
+        XCTAssertFalse(selection.hasViewerModal)
+
+        XCTAssertFalse(PhotoViewer.hasModalOverlay(
+            isMakingPostcard: false,
+            hasPendingDeletion: false,
+            hasLocationSheet: false,
+            hasDateAdjustmentSheet: false,
+            hasAttachedSheet: false
+        ))
+        XCTAssertTrue(PhotoViewer.hasModalOverlay(
+            isMakingPostcard: true,
+            hasPendingDeletion: false,
+            hasLocationSheet: false,
+            hasDateAdjustmentSheet: false
+        ))
+        XCTAssertTrue(PhotoViewer.hasModalOverlay(
+            isMakingPostcard: false,
+            hasPendingDeletion: true,
+            hasLocationSheet: false,
+            hasDateAdjustmentSheet: false
+        ))
+        XCTAssertTrue(PhotoViewer.hasModalOverlay(
+            isMakingPostcard: false,
+            hasPendingDeletion: false,
+            hasLocationSheet: true,
+            hasDateAdjustmentSheet: false
+        ))
+        XCTAssertTrue(PhotoViewer.hasModalOverlay(
+            isMakingPostcard: false,
+            hasPendingDeletion: false,
+            hasLocationSheet: false,
+            hasDateAdjustmentSheet: true
+        ))
+        XCTAssertTrue(PhotoViewer.hasModalOverlay(
+            isMakingPostcard: false,
+            hasPendingDeletion: false,
+            hasLocationSheet: false,
+            hasDateAdjustmentSheet: false,
+            hasAttachedSheet: true
+        ))
+    }
+
+    func testShowsStackStripHidesWhenFilmstripIsVisible() {
+        XCTAssertTrue(PhotoViewer.showsStackStrip(hasMultipleStackMembers: true, showingFilmstrip: false))
+        XCTAssertFalse(PhotoViewer.showsStackStrip(hasMultipleStackMembers: true, showingFilmstrip: true))
+        XCTAssertFalse(PhotoViewer.showsStackStrip(hasMultipleStackMembers: false, showingFilmstrip: false))
+        XCTAssertFalse(PhotoViewer.showsStackStrip(hasMultipleStackMembers: false, showingFilmstrip: true))
+    }
+
+    func testShouldRestoreFocusAfterTextResponderResigns() {
+        XCTAssertTrue(PhotoViewer.shouldRestoreFocus(
+            wasActive: true,
+            isActive: false,
+            isOtherEditingActive: false,
+            hasModalOverlay: false
+        ))
+        XCTAssertFalse(PhotoViewer.shouldRestoreFocus(
+            wasActive: false,
+            isActive: false,
+            isOtherEditingActive: false,
+            hasModalOverlay: false
+        ))
+        XCTAssertFalse(PhotoViewer.shouldRestoreFocus(
+            wasActive: true,
+            isActive: true,
+            isOtherEditingActive: false,
+            hasModalOverlay: false
+        ))
+        XCTAssertFalse(PhotoViewer.shouldRestoreFocus(
+            wasActive: true,
+            isActive: false,
+            isOtherEditingActive: true,
+            hasModalOverlay: false
+        ))
+        XCTAssertFalse(PhotoViewer.shouldRestoreFocus(
+            wasActive: true,
+            isActive: false,
+            isOtherEditingActive: false,
+            hasModalOverlay: true
+        ))
+    }
+
+    func testRollingDigitsRespectsReduceMotion() {
+        XCTAssertTrue(RollingDigitsModifier<Int>.usesNumericTransition(reduceMotion: false))
+        XCTAssertFalse(RollingDigitsModifier<Int>.usesNumericTransition(reduceMotion: true))
+        XCTAssertNotNil(Motion.animation(Motion.quick, reduceMotion: false))
+        XCTAssertNil(Motion.animation(Motion.quick, reduceMotion: true))
     }
 }

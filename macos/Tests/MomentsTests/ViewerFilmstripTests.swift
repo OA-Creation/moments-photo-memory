@@ -96,4 +96,54 @@ final class ViewerFilmstripTests: XCTestCase {
         }
         XCTAssertEqual(selected, ["p-5", "p-6", "p-7", "p-8"])
     }
+
+    func testEdgeAutoScrollTimerInvalidatesOnWindowRemovalAndDeinit() {
+        let ids = (0..<100).map { "p-\($0)" }
+
+        // 1. Removing the document view from its window stops the 60 Hz auto-scroll timer.
+        let container = FilmstripContainerView(frame: NSRect(x: 0, y: 0, width: 800, height: 56))
+        container.layoutSubtreeIfNeeded()
+        container.configure(
+            itemIDs: ids,
+            orderGeneration: 1,
+            currentID: ids[50],
+            activeAspectRatio: 4.0 / 3.0,
+            reduceMotion: true,
+            resolveItem: { _ in nil },
+            onSelect: { _ in }
+        )
+        container.layoutSubtreeIfNeeded()
+
+        let doc = container.documentView
+        doc.startEdgeAutoScrollForTests(pointerXInViewport: 10, viewportWidth: 800)
+        weak var windowRemovedTimer = doc.activeAutoScrollTimerForTests
+        XCTAssertNotNil(windowRemovedTimer, "Expected edge auto-scroll timer to start near viewport edge")
+        XCTAssertTrue(windowRemovedTimer?.isValid == true)
+
+        doc.viewWillMove(toWindow: nil)
+        XCTAssertNil(doc.activeAutoScrollTimerForTests)
+        XCTAssertFalse(windowRemovedTimer?.isValid == true, "Edge auto-scroll timer must invalidate when leaving window")
+
+        // 2. Deallocating the filmstrip while edge auto-scrolling invalidates the timer instead of leaking.
+        weak var deinitTimer: Timer?
+        autoreleasepool {
+            let transient = FilmstripContainerView(frame: NSRect(x: 0, y: 0, width: 800, height: 56))
+            transient.layoutSubtreeIfNeeded()
+            transient.configure(
+                itemIDs: ids,
+                orderGeneration: 1,
+                currentID: ids[50],
+                activeAspectRatio: 4.0 / 3.0,
+                reduceMotion: true,
+                resolveItem: { _ in nil },
+                onSelect: { _ in }
+            )
+            transient.layoutSubtreeIfNeeded()
+            transient.documentView.startEdgeAutoScrollForTests(pointerXInViewport: 10, viewportWidth: 800)
+            deinitTimer = transient.documentView.activeAutoScrollTimerForTests
+            XCTAssertTrue(deinitTimer?.isValid == true)
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertFalse(deinitTimer?.isValid == true, "Edge auto-scroll timer leaked after FilmstripDocumentView deallocated")
+    }
 }

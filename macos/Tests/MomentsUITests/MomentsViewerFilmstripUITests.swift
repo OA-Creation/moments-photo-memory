@@ -208,6 +208,38 @@ final class MomentsViewerFilmstripUITests: XCTestCase {
         stressApp.terminate()
     }
 
+    func testBurstViewerHidesStackStripWhenFilmstripIsShownInSmallWindow() {
+        let app = launch(extra: ["-MomentsUITestSmallWindow", "-MomentsUITestBurst"])
+        let burstCell = element(in: app, identifier: "library.photo.demo-burst-1")
+        XCTAssertTrue(burstCell.waitForExistence(timeout: timeout), "Synthetic burst stack did not load")
+        app.assertForeground()
+        burstCell.doubleClick()
+
+        let image = element(in: app, identifier: "viewer.image")
+        let viewer = element(in: app, identifier: "viewer")
+        let stackStrip = element(in: app, identifier: "viewer.stack")
+        let filmstrip = element(in: app, identifier: "viewer.filmstrip")
+        XCTAssertTrue(image.waitForExistence(timeout: timeout), "Burst did not open in viewer")
+        XCTAssertTrue(stackStrip.waitForExistence(timeout: timeout), "Stack strip should show while filmstrip is off")
+        XCTAssertFalse(filmstrip.exists, "Filmstrip should start hidden")
+        settle(0.4)
+
+        // Pressing ⌥S opens the filmstrip and hides the duplicate stack strip so they never stack to 127 pt.
+        app.typeKey("s", modifierFlags: .option)
+        XCTAssertTrue(filmstrip.waitForExistence(timeout: timeout), "⌥S did not show the filmstrip on a burst")
+        XCTAssertTrue(stackStrip.waitForNonExistence(timeout: timeout), "Stack strip stayed visible above filmstrip in small window")
+        settle(0.4)
+        XCTAssertTrue(viewer.frame.contains(filmstrip.frame), "Filmstrip spills outside 900×600 burst viewer")
+        XCTAssertFalse(image.frame.intersects(filmstrip.frame), "Filmstrip overlaps burst photo in 900×600 window")
+        capture(app, "viewer-filmstrip-07-burst-small-window")
+
+        // Hiding the filmstrip restores the stack strip.
+        app.typeKey("s", modifierFlags: .option)
+        XCTAssertTrue(filmstrip.waitForNonExistence(timeout: timeout), "Second ⌥S did not hide the filmstrip")
+        XCTAssertTrue(stackStrip.waitForExistence(timeout: timeout), "Stack strip did not return after hiding filmstrip")
+        app.terminate()
+    }
+
     // MARK: Helpers
 
     private func launch(
