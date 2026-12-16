@@ -137,6 +137,189 @@ final class PersonBindingCacheTests: XCTestCase {
         XCTAssertEqual(sources["p-partner"]?.confirmedSamples.map(\.observationID), ["o-high", "o-low"])
     }
 
+    // MARK: - Reentrancy, cancellation & flag-off disk-I/O guarantees
+
+    func testRefreshReentrancyDoesNotResurrectInvalidatedOrClearedVectors() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(path: "BoundPersonReentrancy-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+
+        let cacheFile = tempDir.appending(path: "prototypes-v1.json")
+        let photo = try XCTUnwrap(Self.makeSyntheticCGImage(width: 200, height: 200, seed: 11))
+        let stubEmbedder = ConstantEmbedder(vector: Self.unitVector(0.2))
+        let faceRect = CGRect(x: 0.2, y: 0.2, width: 0.4, height: 0.4)
+        let cache = BoundPersonPrototypeCache(
+            fileURL: cacheFile,
+            embedder: stubEmbedder,
+            detectFaces: { _ in [FaceCandidate(rect: faceRect, quality: 0.9, points: FaceAlignment.template)] }
+        )
+
+        let friendSource = BoundPersonSampleSource(
+            personID: "p-friend",
+            confirmedSamples: [BoundPersonConfirmedSample(observationID: "o-f1", mediaID: "m-f1", quality: 0.9, rect: faceRect)],
+            avatarFileURL: nil
+        )
+
+        // Part A: invalidate(personID:) while refresh is suspended in photoLoader must prevent resurrection.
+        let gateA = AsyncSuspendGate()
+        let refreshTaskA = Task {
+            await cache.refresh(
+                boundPersonIDs: ["p-friend"],
+                sources: ["p-friend": friendSource],
+                dailyCirclesEnabled: true,
+                photoLoader: { _ in
+                    await gateA.enterAndWait()
+                    return photo
+                }
+            )
+        }
+        await gateA.waitUntilEntered()
+        await cache.invalidate(personID: "p-friend", dailyCirclesEnabled: true)
+        await gateA.release()
+        _ = await refreshTaskA.value
+
+        let friendAfterInvalidate = await cache.prototype(for: "p-friend", dailyCirclesEnabled: true)
+        XCTAssertNil(friendAfterInvalidate, "Invalidated person must not resurrect after in-flight refresh resumes")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cacheFile.path), "Disk cache must not be written after stale refresh")
+
+        // Part B: clear() while refresh is suspended must prevent resurrection and leave disk empty.
+        let partnerSource = BoundPersonSampleSource(
+            personID: "p-partner",
+            confirmedSamples: [BoundPersonConfirmedSample(
+                observationID: "o-p1", mediaID: "m-p1", quality: 0.9, rect: faceRect,
+                localEmbedding: Self.unitVector(0.0)
+            )],
+            avatarFileURL: nil
+        )
+        _ = await cache.refresh(boundPersonIDs: ["p-partner"], sources: ["p-partner": partnerSource], dailyCirclesEnabled: true)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: cacheFile.path))
+
+        let gateB = AsyncSuspendGate()
+        let refreshTaskB = Task {
+            await cache.refresh(
+                boundPersonIDs: ["p-partner", "p-friend"],
+                sources: ["p-partner": partnerSource, "p-friend": friendSource],
+                dailyCirclesEnabled: true,
+                photoLoader: { _ in
+                    await gateB.enterAndWait()
+                    return photo
+                }
+            )
+        }
+        await gateB.waitUntilEntered()
+        await cache.clear()
+        await gateB.release()
+        _ = await refreshTaskB.value
+
+        let afterClear = await cache.prototypes(for: ["p-partner", "p-friend"], dailyCirclesEnabled: true)
+        XCTAssertTrue(afterClear.isEmpty, "Cleared prototypes must stay empty after stale refresh resumes")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cacheFile.path), "Cache file must remain deleted after clear()")
+
+        // Part C: unbinding the last person deletes prototypes-v1.json instead of leaving an empty file.
+        _ = await cache.refresh(boundPersonIDs: ["p-partner"], sources: ["p-partner": partnerSource], dailyCirclesEnabled: true)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: cacheFile.path))
+        await cache.invalidate(personID: "p-partner", dailyCirclesEnabled: true)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cacheFile.path))
+    }
+
+    func testCancelledRefreshExitsEarlyWithoutDeletingExistingCachedPrototype() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(path: "BoundPersonCancel-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+
+        let cacheFile = tempDir.appending(path: "prototypes-v1.json")
+        let faceRect = CGRect(x: 0.2, y: 0.2, width: 0.4, height: 0.4)
+        let originalVec = Self.unitVector(0.1)
+        let cache = BoundPersonPrototypeCache(fileURL: cacheFile, embedder: ConstantEmbedder(vector: Self.unitVector(0.8)))
+
+        let initialSource = BoundPersonSampleSource(
+            personID: "p-partner",
+            confirmedSamples: [BoundPersonConfirmedSample(
+                observationID: "o-1", mediaID: "m-1", quality: 0.9, rect: faceRect, localEmbedding: originalVec
+            )],
+            avatarFileURL: nil
+        )
+        _ = await cache.refresh(boundPersonIDs: ["p-partner"], sources: ["p-partner": initialSource], dailyCirclesEnabled: true)
+        let beforeRaw = await cache.prototype(for: "p-partner", dailyCirclesEnabled: true)
+        let beforeProto = try XCTUnwrap(beforeRaw)
+
+        // Trigger a refresh with a new fingerprint that suspends in photoLoader, then cancel it.
+        let updatedSource = BoundPersonSampleSource(
+            personID: "p-partner",
+            confirmedSamples: [BoundPersonConfirmedSample(observationID: "o-2", mediaID: "m-2", quality: 0.95, rect: faceRect)],
+            avatarFileURL: nil
+        )
+        let gate = AsyncSuspendGate()
+        let task = Task {
+            await cache.refresh(
+                boundPersonIDs: ["p-partner"],
+                sources: ["p-partner": updatedSource],
+                dailyCirclesEnabled: true,
+                photoLoader: { _ in
+                    await gate.enterAndWait()
+                    return nil
+                }
+            )
+        }
+        await gate.waitUntilEntered()
+        task.cancel()
+        await gate.release()
+        _ = await task.value
+
+        let afterProto = await cache.prototype(for: "p-partner", dailyCirclesEnabled: true)
+        XCTAssertEqual(afterProto, beforeProto, "Cancelling refresh must keep existing cached prototype intact")
+
+        let reloaded = BoundPersonPrototypeCache(fileURL: cacheFile, embedder: ConstantEmbedder(vector: originalVec))
+        let diskProto = await reloaded.prototype(for: "p-partner", dailyCirclesEnabled: true)
+        XCTAssertEqual(diskProto, beforeProto, "Cancelling refresh must not erase persisted prototype on disk")
+    }
+
+    func testFlagOffPerformsZeroDiskReadsOrWritesIncludingInvalidate() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(path: "BoundPersonFlagOff-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+
+        let cacheFile = tempDir.appending(path: "prototypes-v1.json")
+        let faceRect = CGRect(x: 0.2, y: 0.2, width: 0.4, height: 0.4)
+        let source = BoundPersonSampleSource(
+            personID: "p-partner",
+            confirmedSamples: [BoundPersonConfirmedSample(
+                observationID: "o-1", mediaID: "m-1", quality: 0.9, rect: faceRect,
+                localEmbedding: Self.unitVector(0.0)
+            )],
+            avatarFileURL: nil
+        )
+
+        // Seed a persisted cache file while flag is enabled.
+        let seeder = BoundPersonPrototypeCache(fileURL: cacheFile, embedder: ConstantEmbedder(vector: Self.unitVector(0.0)))
+        _ = await seeder.refresh(boundPersonIDs: ["p-partner"], sources: ["p-partner": source], dailyCirclesEnabled: true)
+        let originalBytes = try Data(contentsOf: cacheFile)
+
+        // Fresh cache with default DailyCirclesFlag off: every read/refresh/invalidate is a zero-I/O no-op.
+        let cache = BoundPersonPrototypeCache(fileURL: cacheFile, embedder: ConstantEmbedder(vector: Self.unitVector(0.0)))
+        XCTAssertFalse(DailyCirclesFlag.isEnabled)
+        let singleOff = await cache.prototype(for: "p-partner")
+        let listOff = await cache.prototypes(for: ["p-partner"])
+        let refreshOff = await cache.refresh(boundPersonIDs: [], sources: [:])
+        await cache.invalidate(personID: "p-partner")
+
+        XCTAssertNil(singleOff)
+        XCTAssertTrue(listOff.isEmpty)
+        XCTAssertTrue(refreshOff.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: cacheFile), originalBytes, "Flag-off calls must not rewrite or delete cache file")
+
+        // Enabling flag later still sees the untouched persisted entry (proving invalidate did not mutate or load/rewrite).
+        let stillOnDisk = await cache.prototype(for: "p-partner", dailyCirclesEnabled: true)
+        XCTAssertEqual(stillOnDisk?.personID, "p-partner")
+
+        // clear() unconditionally removes residual cache files even when the flag is off (for account switch/restore).
+        await cache.clear()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cacheFile.path))
+    }
+
     private static func unitVector(_ angle: Double, dimension: Int = 128) -> [Float] {
         var v = Array(repeating: Float(0), count: dimension)
         v[0] = Float(cos(angle))
@@ -162,5 +345,42 @@ final class PersonBindingCacheTests: XCTestCase {
             bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
             provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent
         )
+    }
+}
+
+private final class ConstantEmbedder: FaceEmbedder, @unchecked Sendable {
+    let isAvailable = true
+    private let vector: [Float]
+    init(vector: [Float]) { self.vector = vector }
+    func embedding(for crop: CGImage) throws -> [Float] { vector }
+}
+
+private actor AsyncSuspendGate {
+    private var entered = false
+    private var released = false
+    private var enteredWaiter: CheckedContinuation<Void, Never>?
+    private var releaseWaiter: CheckedContinuation<Void, Never>?
+
+    func enterAndWait() async {
+        entered = true
+        enteredWaiter?.resume()
+        enteredWaiter = nil
+        guard !released else { return }
+        await withCheckedContinuation { continuation in
+            releaseWaiter = continuation
+        }
+    }
+
+    func waitUntilEntered() async {
+        guard !entered else { return }
+        await withCheckedContinuation { continuation in
+            enteredWaiter = continuation
+        }
+    }
+
+    func release() {
+        released = true
+        releaseWaiter?.resume()
+        releaseWaiter = nil
     }
 }

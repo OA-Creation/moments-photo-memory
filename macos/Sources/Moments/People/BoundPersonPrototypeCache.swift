@@ -97,6 +97,10 @@ actor BoundPersonPrototypeCache {
     private var cachedEmbedder: (any FaceEmbedder)?
     private var entries: [String: CachedEntry] = [:]
     private var loadedFromDisk = false
+    /// Monotonically incremented on every `refresh`, `invalidate`, or `clear`
+    /// so an in-flight `refresh` that suspends across an `await` can never
+    /// resurrect an invalidated or cleared prototype into memory or disk.
+    private var mutationEpoch: UInt64 = 0
 
     static var defaultFileURL: URL {
         let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
@@ -149,8 +153,11 @@ actor BoundPersonPrototypeCache {
         dailyCirclesEnabled: Bool = DailyCirclesFlag.isEnabled,
         photoLoader: PhotoImageLoader = { _ in nil }
     ) async -> [BoundPersonPrototype] {
-        guard dailyCirclesEnabled else { return [] }
+        guard dailyCirclesEnabled, !Task.isCancelled else { return [] }
         loadFromDiskIfNeeded()
+
+        mutationEpoch &+= 1
+        let runEpoch = mutationEpoch
 
         var changed = false
         for cachedID in Array(entries.keys) where !boundPersonIDs.contains(cachedID) {
@@ -160,32 +167,51 @@ actor BoundPersonPrototypeCache {
 
         let sortedIDs = boundPersonIDs.sorted()
         for personID in sortedIDs {
-            if Task.isCancelled { break }
+            if Task.isCancelled || mutationEpoch != runEpoch { break }
             guard let source = sources[personID] else {
                 if entries.removeValue(forKey: personID) != nil { changed = true }
                 continue
             }
             if entries[personID]?.fingerprint == source.fingerprint { continue }
-            if let computed = await computePrototype(for: source, photoLoader: photoLoader) {
+            let computed = await computePrototype(for: source, photoLoader: photoLoader)
+            // Cancellation must exit early without deleting any existing cached prototype.
+            if Task.isCancelled { break }
+            // A concurrent `invalidate`, `clear`, or newer `refresh` superseded this run:
+            // discard stale computed vectors and do not touch memory or disk.
+            guard mutationEpoch == runEpoch else {
+                return sortedIDs.compactMap { entries[$0]?.prototype }
+            }
+            if let computed {
                 entries[personID] = CachedEntry(prototype: computed, fingerprint: source.fingerprint)
                 changed = true
             } else if entries.removeValue(forKey: personID) != nil {
                 changed = true
             }
         }
-        if changed { persistToDisk() }
+        if changed, mutationEpoch == runEpoch { persistToDisk() }
         return sortedIDs.compactMap { entries[$0]?.prototype }
     }
 
-    func invalidate(personID: String) {
+    func invalidate(
+        personID: String,
+        dailyCirclesEnabled: Bool = DailyCirclesFlag.isEnabled
+    ) {
+        guard dailyCirclesEnabled else { return }
+        mutationEpoch &+= 1
         loadFromDiskIfNeeded()
         if entries.removeValue(forKey: personID) != nil { persistToDisk() }
     }
 
+    /// Unconditionally wipes in-memory prototypes and deletes any on-disk cache
+    /// file (never reads or writes) so account switches and library restores
+    /// always leave zero residual face vectors on disk.
     func clear() {
+        mutationEpoch &+= 1
         entries = [:]
         loadedFromDisk = true
-        try? FileManager.default.removeItem(at: fileURL)
+        if FileManager.default.fileExists(atPath: fileURL.path) {
+            try? FileManager.default.removeItem(at: fileURL)
+        }
     }
 
     /// Collects up to 10 confirmed face observations (distinct photos) and synced
@@ -277,10 +303,11 @@ actor BoundPersonPrototypeCache {
                 }
             }
         }
+        if Task.isCancelled { return nil }
         if let proto = BoundPersonMatcherRules.buildPrototype(personID: source.personID, embeddings: vectors, source: .confirmedPhotos) {
             return proto
         }
-        guard let avatarURL = source.avatarFileURL else { return nil }
+        guard !Task.isCancelled, let avatarURL = source.avatarFileURL else { return nil }
         let embedder = resolveEmbedder()
         guard embedder.isAvailable else { return nil }
         let detect = detectFaces
@@ -288,7 +315,7 @@ actor BoundPersonPrototypeCache {
             let img = ImageDecoding.thumbnail(at: avatarURL, maxPixelSize: PersonAvatarFiles.maxPixelSize)
                 ?? ImageDecoding.image(at: avatarURL)
             return img.flatMap { Self.embedFaceImage($0, embedder: embedder, detect: detect) }
-        } }) else { return nil }
+        } }), !Task.isCancelled else { return nil }
         return BoundPersonMatcherRules.buildPrototype(personID: source.personID, embeddings: [avatarVec], source: .avatarFallback)
     }
 
@@ -350,6 +377,12 @@ actor BoundPersonPrototypeCache {
     }
 
     private func persistToDisk() {
+        if entries.isEmpty {
+            if FileManager.default.fileExists(atPath: fileURL.path) {
+                try? FileManager.default.removeItem(at: fileURL)
+            }
+            return
+        }
         let folder = fileURL.deletingLastPathComponent()
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
