@@ -150,12 +150,12 @@ struct ManualLocationSheet: View {
                 .keyboardShortcut(.cancelAction)
                 .accessibilityIdentifier("location.cancel")
             Button(confirmTitle) { apply() }
+                .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
                 .disabled(pin == nil || targets.isEmpty)
                 .accessibilityIdentifier("location.done")
         }
         .frame(minWidth: 624, idealWidth: 720, maxWidth: 960, minHeight: 440, idealHeight: 500, maxHeight: 720)
-        .background(Paper.raised)
         .onAppear(perform: start)
         .task(id: query) { await searchAfterPause() }
     }
@@ -198,7 +198,7 @@ struct ManualLocationSheet: View {
             case .idle:
                 EmptyView()
             case .loading:
-                WaitingIndicator(explanation: String(localized: "Searching…"))
+                WaitingLine(text: String(localized: "Searching…"))
             case .results(let results):
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(Array(results.enumerated()), id: \.element.id) { index, result in
@@ -216,27 +216,9 @@ struct ManualLocationSheet: View {
 
     private func resultRow(_ result: PlaceSearchResult) -> some View {
         let isChosen = pin?.source == .search(name: result.name) && pin?.point == result.point
-        return Button {
+        return LocationSearchResultRow(result: result, isChosen: isChosen) {
             drop(result.point, label: result.name, source: .search(name: result.name), zoom: true)
-        } label: {
-            VStack(alignment: .leading, spacing: 1) {
-                Text(result.name)
-                    .foregroundStyle(Paper.ink)
-                    .lineLimit(1)
-                if !result.detail.isEmpty {
-                    Text(result.detail)
-                        .font(.caption)
-                        .foregroundStyle(Paper.muted)
-                        .lineLimit(1)
-                }
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(isChosen ? Paper.well : Color.clear, in: RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous))
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
     }
 
     @ViewBuilder
@@ -507,5 +489,38 @@ struct ManualLocationSheet: View {
         return interval < 0
             ? String(localized: "\(amount) earlier")
             : String(localized: "\(amount) later")
+    }
+}
+
+private struct LocationSearchResultRow: View {
+    let result: PlaceSearchResult
+    let isChosen: Bool
+    let action: () -> Void
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(result.name)
+                    .foregroundStyle(Paper.ink)
+                    .lineLimit(1)
+                if !result.detail.isEmpty {
+                    Text(result.detail)
+                        .font(.caption)
+                        .foregroundStyle(Paper.muted)
+                        .lineLimit(1)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                isChosen ? Paper.well : (isHovering ? Paper.wellHover : Color.clear),
+                in: RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovering = $0 }
     }
 }

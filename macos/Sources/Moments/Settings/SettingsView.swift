@@ -97,6 +97,8 @@ struct SettingsView: View {
     /// Target section from `SettingsJump` awaiting a single layout-settled scroll.
     @State private var pendingScrollSection: String?
     @State private var scrollNonce = 0
+    /// Measured Form content heights per tab, used to adapt window height smoothly.
+    @State private var measuredHeights: [SettingsTab: CGFloat] = [:]
 
     private let languageLaunch: AppLanguage
     private let languageLoad: () -> AppLanguage
@@ -132,6 +134,15 @@ struct SettingsView: View {
                     .formStyle(.grouped)
                     .scrollContentBackground(.hidden)
                     .background(Paper.canvas)
+                    .onScrollGeometryChange(for: CGFloat.self) { geometry in
+                        geometry.contentSize.height
+                    } action: { _, newHeight in
+                        guard selectedTab == tab, newHeight.isFinite, newHeight > 0 else { return }
+                        let previous = measuredHeights[tab] ?? 0
+                        if abs(newHeight - previous) >= 2 {
+                            measuredHeights[tab] = newHeight
+                        }
+                    }
                     .task(id: scrollNonce) {
                         guard selectedTab == tab, let section = pendingScrollSection else { return }
                         await Task.yield()
@@ -150,7 +161,7 @@ struct SettingsView: View {
         .background(Paper.canvas)
         .background { tabShortcuts }
         .tint(Paper.accent)
-        .frame(width: SettingsLayout.width, height: SettingsLayout.height)
+        .frame(width: SettingsLayout.width, height: activeHeight)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("settings.page")
         // A section asked for elsewhere ("Go to Settings" under a
@@ -207,6 +218,15 @@ struct SettingsView: View {
         }
     }
 
+    private var activeHeight: CGFloat {
+        SettingsLayout.resolvedHeight(
+            for: selectedTab,
+            hasStore: hasStore,
+            measuredContentHeight: measuredHeights[selectedTab],
+            screenVisibleHeight: NSScreen.main?.visibleFrame.height
+        )
+    }
+
     private func consumeJump() {
         guard let section = SettingsJump.take() else { return }
         let targetTab = SettingsTab.tab(forJumpSection: section)
@@ -218,10 +238,58 @@ struct SettingsView: View {
     }
 }
 
-/// Settings is its own window, as on every Mac, at one fixed size.
+/// Settings is its own window, as on every Mac, adapting its height to the
+/// selected tab while keeping a steady width and capping at `maxHeight` so
+/// very long expanded tabs scroll cleanly.
 enum SettingsLayout {
     static let width: CGFloat = 600
-    /// Content height under the system toolbar tabs (the toolbar sits outside
-    /// this frame); longer expanded states scroll.
+    /// Default fallback content height under the system toolbar tabs.
     static let height: CGFloat = 516
+    static let minHeight: CGFloat = 240
+    static let maxHeight: CGFloat = 680
+
+    /// Initial content height per tab before the grouped Form reports its
+    /// measured content height, avoiding dead whitespace on short tabs and
+    /// unnecessary clipping on taller tabs.
+    static func defaultHeight(for tab: SettingsTab, hasStore: Bool) -> CGFloat {
+        switch tab {
+        case .general:
+            return hasStore ? 480 : 320
+        case .sharing:
+            return hasStore ? 500 : 250
+        case .aiFilms:
+            return hasStore ? 580 : 420
+        case .backupAbout:
+            return hasStore ? 400 : 360
+        }
+    }
+
+    /// Clamps a desired height into `[minHeight, maxHeight]` and keeps it
+    /// comfortably inside the active screen's visible frame when known.
+    static func clampedHeight(_ desired: CGFloat, screenVisibleHeight: CGFloat? = nil) -> CGFloat {
+        guard desired.isFinite, desired > 0 else { return height }
+        let ceiling: CGFloat
+        if let screenVisibleHeight, screenVisibleHeight.isFinite, screenVisibleHeight > 0 {
+            ceiling = min(maxHeight, max(minHeight, floor(screenVisibleHeight - 140)))
+        } else {
+            ceiling = maxHeight
+        }
+        return min(max(ceil(desired), minHeight), ceiling)
+    }
+
+    /// Resolves the window content height for the currently selected tab.
+    static func resolvedHeight(
+        for tab: SettingsTab,
+        hasStore: Bool,
+        measuredContentHeight: CGFloat? = nil,
+        screenVisibleHeight: CGFloat? = nil
+    ) -> CGFloat {
+        let desired: CGFloat
+        if let measuredContentHeight, measuredContentHeight.isFinite, measuredContentHeight > 0 {
+            desired = measuredContentHeight
+        } else {
+            desired = defaultHeight(for: tab, hasStore: hasStore)
+        }
+        return clampedHeight(desired, screenVisibleHeight: screenVisibleHeight)
+    }
 }
