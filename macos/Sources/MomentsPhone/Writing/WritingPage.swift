@@ -635,13 +635,25 @@ struct WritingPage: View {
     }
 
     private func videoControlsBar(dragFadeOpacity: Double) -> some View {
-        PhoneVideoControlsBar(
+        let fallbackDuration: Double = playbackInfo?.duration ?? 0
+        let effectiveDuration: Double = videoController.duration > 0 ? videoController.duration : fallbackDuration
+        return PhoneVideoControlsBar(
             isPlaying: videoController.isPlaying,
             isMuted: videoController.isMuted,
-            durationText: PhoneMediaDurationFormat.text(for: playbackInfo?.duration),
+            durationText: PhoneMediaDurationFormat.text(for: effectiveDuration > 0 ? effectiveDuration : nil),
+            currentTime: videoController.currentTime,
+            duration: effectiveDuration,
             onTogglePlayPause: { videoController.togglePlayPause() },
-            onToggleMute: { videoController.toggleMute() }
+            onToggleMute: { videoController.toggleMute() },
+            onBeginScrubbing: { videoController.beginScrubbing() },
+            onScrub: { (seconds: Double) in
+                videoController.scrub(to: seconds, fallbackDuration: fallbackDuration)
+            },
+            onEndScrubbing: { (seconds: Double) in
+                videoController.endScrubbing(at: seconds, fallbackDuration: fallbackDuration)
+            }
         )
+        .padding(.horizontal, PhoneMetrics.screenInset)
         .opacity(dragFadeOpacity)
     }
 
