@@ -564,7 +564,7 @@ struct WritingAIFailureRow: View {
 
     private var actionButtons: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            CompactInlineHitArea(visualMinHeight: 24, alignment: .leading) {
+            CompactInlineHitArea(visualMinWidth: PhoneMetrics.control, visualMinHeight: 24, alignment: .leading) {
                 Text("Retry")
                     .underline()
                     .font(.caption.weight(.medium))
@@ -584,7 +584,7 @@ struct WritingAIFailureRow: View {
             }
 
             if !reason.fixesItself {
-                CompactInlineHitArea(visualMinHeight: 24, alignment: .leading) {
+                CompactInlineHitArea(visualMinWidth: PhoneMetrics.control, visualMinHeight: 24, alignment: .leading) {
                     Text("Go to Settings")
                         .underline()
                         .lineLimit(1)

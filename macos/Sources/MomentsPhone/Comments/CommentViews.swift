@@ -7,6 +7,7 @@ import SwiftUI
 /// `PhoneMetrics.control` (44pt). At accessibility Dynamic Type sizes the
 /// layout height grows naturally with the label.
 struct CompactInlineHitArea<Visual: View, Control: View>: View {
+    var visualMinWidth: CGFloat? = nil
     var visualMinHeight: CGFloat = 24
     var alignment: Alignment = .leading
     @ViewBuilder var visual: () -> Visual
@@ -14,7 +15,7 @@ struct CompactInlineHitArea<Visual: View, Control: View>: View {
 
     var body: some View {
         visual()
-            .frame(minHeight: visualMinHeight, alignment: alignment)
+            .frame(minWidth: visualMinWidth, minHeight: visualMinHeight, alignment: alignment)
             .hidden()
             .accessibilityHidden(true)
             .overlay(alignment: alignment) {
@@ -79,7 +80,7 @@ struct CommentEntryRow: View {
                 .accessibilityIdentifier("comments.row.\(comment.id)")
 
             HStack(spacing: 12) {
-                CompactInlineHitArea(visualMinHeight: 24, alignment: .leading) {
+                CompactInlineHitArea(visualMinWidth: PhoneMetrics.control, visualMinHeight: 24, alignment: .leading) {
                     Text("Reply")
                         .font(.footnote.weight(.medium))
                 } control: {
@@ -95,7 +96,7 @@ struct CommentEntryRow: View {
                 }
 
                 if comment.isOwn {
-                    CompactInlineHitArea(visualMinHeight: 24, alignment: .leading) {
+                    CompactInlineHitArea(visualMinWidth: PhoneMetrics.control, visualMinHeight: 24, alignment: .leading) {
                         Text("Delete")
                             .font(.footnote)
                     } control: {
@@ -321,7 +322,7 @@ struct MemoryCommentsBlock: View {
                 }
             } else {
                 HStack(spacing: 12) {
-                    CompactInlineHitArea(visualMinHeight: 26, alignment: .leading) {
+                    CompactInlineHitArea(visualMinWidth: PhoneMetrics.control, visualMinHeight: 26, alignment: .leading) {
                         Text("Write back")
                             .font(.footnote.weight(.medium))
                     } control: {
@@ -413,7 +414,7 @@ struct MemoryCommentsBlock: View {
     }
 
     private func openPhotoLink(_ route: PhoneRoute) -> some View {
-        CompactInlineHitArea(visualMinHeight: 26, alignment: .leading) {
+        CompactInlineHitArea(visualMinWidth: PhoneMetrics.control, visualMinHeight: 26, alignment: .leading) {
             Text("Open photo")
                 .font(.footnote)
         } control: {

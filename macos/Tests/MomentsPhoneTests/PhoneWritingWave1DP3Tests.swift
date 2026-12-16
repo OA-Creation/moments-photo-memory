@@ -1,4 +1,6 @@
 import MomentsCore
+import SwiftUI
+import UIKit
 import XCTest
 @testable import MomentsPhone
 
@@ -103,5 +105,72 @@ final class PhoneWritingWave1DP3Tests: XCTestCase {
             hasActiveTextInputFirstResponder: true,
             isInLeadingEdgeBand: true
         ))
+    }
+
+    func testSideBySideCompactInlineHitAreasKeep44ptTargetsWithoutHorizontalOverlap() {
+        var firstFrame: CGRect = .zero
+        var secondFrame: CGRect = .zero
+
+        let row = HStack(spacing: 10) {
+            CompactInlineHitArea(visualMinWidth: PhoneMetrics.control, visualMinHeight: 24, alignment: .leading) {
+                Text(verbatim: "回复")
+                    .font(.footnote.weight(.medium))
+            } control: {
+                Button(action: {}) {
+                    Text(verbatim: "回复")
+                        .font(.footnote.weight(.medium))
+                        .frame(minWidth: PhoneMetrics.control, minHeight: PhoneMetrics.control, alignment: .leading)
+                        .background(
+                            GeometryReader { proxy in
+                                Color.clear.onAppear { firstFrame = proxy.frame(in: .global) }
+                            }
+                        )
+                }
+                .buttonStyle(.plain)
+            }
+
+            CompactInlineHitArea(visualMinWidth: PhoneMetrics.control, visualMinHeight: 24, alignment: .leading) {
+                Text(verbatim: "删除")
+                    .font(.footnote)
+            } control: {
+                Button(action: {}) {
+                    Text(verbatim: "删除")
+                        .font(.footnote)
+                        .frame(minWidth: PhoneMetrics.control, minHeight: PhoneMetrics.control, alignment: .leading)
+                        .background(
+                            GeometryReader { proxy in
+                                Color.clear.onAppear { secondFrame = proxy.frame(in: .global) }
+                            }
+                        )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(16)
+
+        let windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window: UIWindow = windowScene.map { UIWindow(windowScene: $0) }
+            ?? UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 200))
+        window.frame = CGRect(x: 0, y: 0, width: 393, height: 200)
+        let host = UIHostingController(rootView: row)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        for _ in 0..<6 {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+        }
+
+        XCTAssertGreaterThanOrEqual(firstFrame.width, PhoneMetrics.control - 0.5)
+        XCTAssertGreaterThanOrEqual(firstFrame.height, PhoneMetrics.control - 0.5)
+        XCTAssertGreaterThanOrEqual(secondFrame.width, PhoneMetrics.control - 0.5)
+        XCTAssertGreaterThanOrEqual(secondFrame.height, PhoneMetrics.control - 0.5)
+        XCTAssertLessThanOrEqual(
+            firstFrame.maxX,
+            secondFrame.minX,
+            "adjacent short Chinese buttons must not overlap horizontally (first=\(firstFrame), second=\(secondFrame))"
+        )
     }
 }
