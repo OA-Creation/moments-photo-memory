@@ -24,5 +24,9 @@
 	<array>
 		<string>$(AppIdentifierPrefix)com.momentsphotomemory.Moments</string>
 	</array>
+	<!-- WeatherKit: optional on-demand historical weather for a photo's day
+	     using only a 0.1-degree (~10 km) coarse coordinate and calendar day. -->
+	<key>com.apple.developer.weatherkit</key>
+	<true/>
 </dict>
 </plist>
