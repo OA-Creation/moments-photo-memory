@@ -2,6 +2,7 @@
 import CoreGraphics
 import Foundation
 import MomentsCore
+import Photos
 import SwiftData
 import Vision
 
@@ -26,10 +27,58 @@ enum ScreenImageSweep {
         let bookmark: Data?
         let pixelWidth: Int
         let pixelHeight: Int
+        let updatedAt: Date
+
+        init(
+            id: String,
+            photosLocalIdentifier: String?,
+            bookmark: Data?,
+            pixelWidth: Int,
+            pixelHeight: Int,
+            updatedAt: Date = .distantPast
+        ) {
+            self.id = id
+            self.photosLocalIdentifier = photosLocalIdentifier
+            self.bookmark = bookmark
+            self.pixelWidth = pixelWidth
+            self.pixelHeight = pixelHeight
+            self.updatedAt = updatedAt
+        }
 
         var stackPhoto: PhotoStackAnalyzer.PendingPhoto {
             PhotoStackAnalyzer.PendingPhoto(id: id, photosLocalIdentifier: photosLocalIdentifier, bookmark: bookmark)
         }
+    }
+
+    /// Lightweight pixel/edit fingerprint so `VisionClassificationCache` never
+    /// serves pre-edit labels after an Apple Photos edit or an in-place folder
+    /// file change.
+    nonisolated static func contentVersion(
+        photosLocalIdentifier: String?,
+        bookmark: Data?,
+        pixelWidth: Int,
+        pixelHeight: Int,
+        updatedAt: Date
+    ) -> String {
+        if let localID = photosLocalIdentifier {
+            let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+            if status == .authorized || status == .limited,
+               let asset = PHAsset.fetchAssets(withLocalIdentifiers: [localID], options: nil).firstObject {
+                let modifiedMs = Int64((asset.modificationDate?.timeIntervalSinceReferenceDate ?? 0) * 1_000)
+                return "pk:\(modifiedMs):\(asset.pixelWidth)x\(asset.pixelHeight)"
+            }
+        }
+        if let bookmark, let resolved = try? OriginalMediaBookmark.resolve(bookmark) {
+            let scoped = resolved.url.startAccessingSecurityScopedResource()
+            defer { if scoped { resolved.url.stopAccessingSecurityScopedResource() } }
+            if let values = try? resolved.url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]) {
+                let modifiedMs = Int64((values.contentModificationDate?.timeIntervalSinceReferenceDate ?? 0) * 1_000)
+                let size = values.fileSize ?? 0
+                return "file:\(modifiedMs):\(size):\(pixelWidth)x\(pixelHeight)"
+            }
+        }
+        let updatedMs = Int64(updatedAt.timeIntervalSinceReferenceDate * 1_000)
+        return "m:\(pixelWidth)x\(pixelHeight):\(updatedMs)"
     }
 
     /// What one pass did.
@@ -63,7 +112,7 @@ enum ScreenImageSweep {
         let handPlaced = handPlacedIDs(context: context, decisions: decisions, among: nil)
         return candidates.compactMap { (item: MediaItem) -> PendingPhoto? in
             guard ScreenImageJudge.shouldCheck(facts(of: item, handPlaced: handPlaced.contains(item.id), readingRelationships: true)) else { return nil }
-            return PendingPhoto(id: item.id, photosLocalIdentifier: item.photosLocalIdentifier, bookmark: item.originalBookmarkData, pixelWidth: item.width, pixelHeight: item.height)
+            return PendingPhoto(id: item.id, photosLocalIdentifier: item.photosLocalIdentifier, bookmark: item.originalBookmarkData, pixelWidth: item.width, pixelHeight: item.height, updatedAt: item.updatedAt)
         }
     }
 
@@ -156,9 +205,17 @@ enum ScreenImageSweep {
             let outcome: VisionClassificationOutcome
             if let classificationCache {
                 let stackPhoto = photo.stackPhoto
+                let version = contentVersion(
+                    photosLocalIdentifier: photo.photosLocalIdentifier,
+                    bookmark: photo.bookmark,
+                    pixelWidth: photo.pixelWidth,
+                    pixelHeight: photo.pixelHeight,
+                    updatedAt: photo.updatedAt
+                )
                 outcome = await classificationCache.classifyImage(
                     mediaID: photo.id,
                     revision: VNClassifyImageRequest.currentRevision,
+                    contentVersion: version,
                     load: { await load(stackPhoto) },
                     classify: classify
                 )

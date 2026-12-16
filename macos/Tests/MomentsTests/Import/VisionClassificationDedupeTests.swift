@@ -205,4 +205,58 @@ final class VisionClassificationDedupeTests: XCTestCase {
         XCTAssertEqual(loadCounts.count, 4, "Overlapping photos must decode only once across both sweeps")
         XCTAssertEqual(visionCounts.count, 4, "Overlapping photos must run VNClassifyImageRequest only once")
     }
+
+    func testPhotoEditAndInPlaceFileChangeInvalidateCachedVisionClassification() async throws {
+        // 1. Editing an in-place folder file updates mtime + byte size -> changes contentVersion.
+        let fileURL = FileManager.default.temporaryDirectory.appending(path: "vision-edit-\(UUID().uuidString).bin")
+        defer { try? FileManager.default.removeItem(at: fileURL) }
+        try Data("pre-edit-bytes".utf8).write(to: fileURL)
+        let bookmark = Data((OriginalMediaBookmark.pathFallbackPrefix + fileURL.path).utf8)
+        let beforeVersion = ScreenImageSweep.contentVersion(
+            photosLocalIdentifier: nil,
+            bookmark: bookmark,
+            pixelWidth: 1_000,
+            pixelHeight: 800,
+            updatedAt: Date(timeIntervalSince1970: 1_700_000_000)
+        )
+
+        try Data("post-edit-different-pixel-bytes-longer".utf8).write(to: fileURL)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_700_000_500)], ofItemAtPath: fileURL.path)
+        let afterVersion = ScreenImageSweep.contentVersion(
+            photosLocalIdentifier: nil,
+            bookmark: bookmark,
+            pixelWidth: 1_000,
+            pixelHeight: 800,
+            updatedAt: Date(timeIntervalSince1970: 1_700_000_000)
+        )
+        XCTAssertNotEqual(beforeVersion, afterVersion, "In-place file edits must change contentVersion")
+
+        // 2. ThumbnailCache.followPhotosEdits invalidates VisionClassificationCache.shared.
+        await VisionClassificationCache.shared.removeAll()
+        let calls = SweepCallCounter()
+        let preEdit = await VisionClassificationCache.shared.classify(
+            mediaID: "edit-photo-1",
+            revision: VNClassifyImageRequest.currentRevision,
+            contentVersion: "same-version"
+        ) {
+            calls.record()
+            return .classified([VisionClassificationObservation(identifier: "screenshot", confidence: 0.95)])
+        }
+        XCTAssertEqual(preEdit, .classified([VisionClassificationObservation(identifier: "screenshot", confidence: 0.95)]))
+        XCTAssertEqual(calls.count, 1)
+
+        await ThumbnailCache.shared.followPhotosEdits(redo: ["edit-photo-1"], ifSavedBefore: [:])
+
+        let postEdit = await VisionClassificationCache.shared.classify(
+            mediaID: "edit-photo-1",
+            revision: VNClassifyImageRequest.currentRevision,
+            contentVersion: "same-version"
+        ) {
+            calls.record()
+            return .classified([VisionClassificationObservation(identifier: "beach", confidence: 0.92)])
+        }
+        XCTAssertEqual(postEdit, .classified([VisionClassificationObservation(identifier: "beach", confidence: 0.92)]))
+        XCTAssertEqual(calls.count, 2, "followPhotosEdits must invalidate VisionClassificationCache.shared")
+        await VisionClassificationCache.shared.removeAll()
+    }
 }

@@ -20,6 +20,25 @@ enum VisualSceneSweep {
         let id: String
         let photosLocalIdentifier: String?
         let bookmark: Data?
+        let pixelWidth: Int
+        let pixelHeight: Int
+        let updatedAt: Date
+
+        init(
+            id: String,
+            photosLocalIdentifier: String?,
+            bookmark: Data?,
+            pixelWidth: Int = 0,
+            pixelHeight: Int = 0,
+            updatedAt: Date = .distantPast
+        ) {
+            self.id = id
+            self.photosLocalIdentifier = photosLocalIdentifier
+            self.bookmark = bookmark
+            self.pixelWidth = pixelWidth
+            self.pixelHeight = pixelHeight
+            self.updatedAt = updatedAt
+        }
 
         var stackPhoto: PhotoStackAnalyzer.PendingPhoto {
             PhotoStackAnalyzer.PendingPhoto(
@@ -60,7 +79,10 @@ enum VisualSceneSweep {
             return PendingPhoto(
                 id: item.id,
                 photosLocalIdentifier: item.photosLocalIdentifier,
-                bookmark: item.originalBookmarkData
+                bookmark: item.originalBookmarkData,
+                pixelWidth: item.width,
+                pixelHeight: item.height,
+                updatedAt: item.updatedAt
             )
         }
     }
@@ -120,9 +142,17 @@ enum VisualSceneSweep {
             let classified: VisionClassificationOutcome
             if let classificationCache {
                 let stackPhoto = photo.stackPhoto
+                let version = ScreenImageSweep.contentVersion(
+                    photosLocalIdentifier: photo.photosLocalIdentifier,
+                    bookmark: photo.bookmark,
+                    pixelWidth: photo.pixelWidth,
+                    pixelHeight: photo.pixelHeight,
+                    updatedAt: photo.updatedAt
+                )
                 classified = await classificationCache.classifyImage(
                     mediaID: photo.id,
                     revision: VNClassifyImageRequest.currentRevision,
+                    contentVersion: version,
                     load: { await load(stackPhoto) },
                     classify: classify
                 )

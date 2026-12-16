@@ -1279,6 +1279,7 @@ final class ThumbnailCache {
         // The Mac's photo viewer keeps its own few full-size copies.
         PhotoViewerImageCache.shared.forget(changed)
         #endif
+        await VisionClassificationCache.shared.invalidate(mediaIDs: changed)
     }
 
     /// Removes disk thumbnails for `redo` and `ifSavedBefore`. Uses O(1) direct

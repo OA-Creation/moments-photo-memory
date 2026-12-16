@@ -174,4 +174,124 @@ final class BackgroundWorkGateTests: XCTestCase {
         let clearedCount = await cache.cachedCount
         XCTAssertEqual(clearedCount, 0)
     }
+
+    func testVisionClassificationCacheContentVersionAndInvalidateForceReclassification() async {
+        let cache = VisionClassificationCache(capacity: 8, minimumCachedConfidence: 0.05)
+        let runs = AtomicInt()
+
+        let v1 = await cache.classify(mediaID: "photo-1", revision: 1, contentVersion: "v1") {
+            runs.increment()
+            return .classified([VisionClassificationObservation(identifier: "screenshot", confidence: 0.95)])
+        }
+        XCTAssertEqual(v1, .classified([VisionClassificationObservation(identifier: "screenshot", confidence: 0.95)]))
+        XCTAssertEqual(runs.current, 1)
+
+        // Same contentVersion hits cache.
+        _ = await cache.classify(mediaID: "photo-1", revision: 1, contentVersion: "v1") {
+            runs.increment()
+            return .classified([VisionClassificationObservation(identifier: "beach", confidence: 0.9)])
+        }
+        XCTAssertEqual(runs.current, 1)
+
+        // Edited photo changes contentVersion -> must re-classify, never reuse pre-edit labels.
+        let v2 = await cache.classify(mediaID: "photo-1", revision: 1, contentVersion: "v2") {
+            runs.increment()
+            return .classified([VisionClassificationObservation(identifier: "beach", confidence: 0.92)])
+        }
+        XCTAssertEqual(v2, .classified([VisionClassificationObservation(identifier: "beach", confidence: 0.92)]))
+        XCTAssertEqual(runs.current, 2)
+
+        // Explicit invalidate(mediaIDs:) clears all versions for that mediaID.
+        await cache.invalidate(mediaIDs: ["photo-1"])
+        let v2Again = await cache.classify(mediaID: "photo-1", revision: 1, contentVersion: "v2") {
+            runs.increment()
+            return .classified([VisionClassificationObservation(identifier: "sunset", confidence: 0.88)])
+        }
+        XCTAssertEqual(v2Again, .classified([VisionClassificationObservation(identifier: "sunset", confidence: 0.88)]))
+        XCTAssertEqual(runs.current, 3)
+    }
+
+    func testVisionClassificationCacheInvalidateDuringInFlightPreventsStaleCoalescingAndOverwrite() async {
+        let cache = VisionClassificationCache(capacity: 8, minimumCachedConfidence: 0.05)
+        let startedA = AsyncStream<Void>.makeStream()
+        let releaseA = AsyncStream<Void>.makeStream()
+        let startedB = AsyncStream<Void>.makeStream()
+        let releaseB = AsyncStream<Void>.makeStream()
+        let runs = AtomicInt()
+
+        let taskA = Task {
+            await cache.classify(mediaID: "photo-race", revision: 1, contentVersion: "v1") {
+                runs.increment()
+                startedA.continuation.yield()
+                for await _ in releaseA.stream { break }
+                return .classified([VisionClassificationObservation(identifier: "stale", confidence: 0.95)])
+            }
+        }
+        for await _ in startedA.stream { break }
+
+        // Invalidate while taskA is suspended in-flight.
+        await cache.invalidate(mediaIDs: ["photo-race"])
+
+        // Caller B arrives after invalidation -> must NOT coalesce onto stale taskA.
+        let taskB = Task {
+            await cache.classify(mediaID: "photo-race", revision: 1, contentVersion: "v1") {
+                runs.increment()
+                startedB.continuation.yield()
+                for await _ in releaseB.stream { break }
+                return .classified([VisionClassificationObservation(identifier: "fresh", confidence: 0.91)])
+            }
+        }
+        for await _ in startedB.stream { break }
+        XCTAssertEqual(runs.current, 2, "Post-invalidation caller must launch fresh compute")
+
+        // Caller C arrives while taskB is in-flight -> must coalesce onto taskB even after stale taskA finishes.
+        releaseA.continuation.yield()
+        let outcomeA = await taskA.value
+        XCTAssertEqual(outcomeA, .classified([VisionClassificationObservation(identifier: "stale", confidence: 0.95)]))
+
+        let taskC = Task {
+            await cache.classify(mediaID: "photo-race", revision: 1, contentVersion: "v1") {
+                runs.increment()
+                return .classified([VisionClassificationObservation(identifier: "unexpected-third", confidence: 0.9)])
+            }
+        }
+        try? await Task.sleep(nanoseconds: 25_000_000)
+        releaseB.continuation.yield()
+
+        let (outcomeB, outcomeC) = await (taskB.value, taskC.value)
+        let fresh = VisionClassificationOutcome.classified([VisionClassificationObservation(identifier: "fresh", confidence: 0.91)])
+        XCTAssertEqual(outcomeB, fresh)
+        XCTAssertEqual(outcomeC, fresh, "Stale taskA completion must not delete taskB from inFlight")
+        XCTAssertEqual(runs.current, 2)
+
+        // Subsequent cache lookup must return fresh, never stale.
+        let cachedOutcome = await cache.classify(mediaID: "photo-race", revision: 1, contentVersion: "v1") {
+            runs.increment()
+            return .classified([])
+        }
+        XCTAssertEqual(cachedOutcome, fresh)
+        XCTAssertEqual(runs.current, 2)
+    }
+
+    func testVisionClassificationCacheReinsertionAfterInvalidationIsNotPrematurelyEvicted() async {
+        let cache = VisionClassificationCache(capacity: 2, minimumCachedConfidence: 0.05)
+        let runs = AtomicInt()
+
+        _ = await cache.classify(mediaID: "k1", revision: 1) { runs.increment(); return .classified([VisionClassificationObservation(identifier: "a", confidence: 0.9)]) }
+        _ = await cache.classify(mediaID: "k2", revision: 1) { runs.increment(); return .classified([VisionClassificationObservation(identifier: "b", confidence: 0.9)]) }
+
+        // Invalidate k1 and re-insert it (so k2 is now the oldest live entry, k1 is newest).
+        await cache.invalidate(mediaIDs: ["k1"])
+        _ = await cache.classify(mediaID: "k1", revision: 1) { runs.increment(); return .classified([VisionClassificationObservation(identifier: "a2", confidence: 0.9)]) }
+
+        // Inserting k3 should evict k2 (oldest), NOT the freshly re-inserted k1.
+        _ = await cache.classify(mediaID: "k3", revision: 1) { runs.increment(); return .classified([VisionClassificationObservation(identifier: "c", confidence: 0.9)]) }
+
+        let k1Hit = await cache.classify(mediaID: "k1", revision: 1) {
+            runs.increment()
+            return .classified([VisionClassificationObservation(identifier: "missed", confidence: 0.9)])
+        }
+        XCTAssertEqual(k1Hit, .classified([VisionClassificationObservation(identifier: "a2", confidence: 0.9)]))
+        XCTAssertEqual(runs.current, 4, "Freshly re-inserted k1 must still be cached")
+    }
 }
