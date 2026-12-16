@@ -194,6 +194,11 @@ final class TranslationCoordinator {
     /// Language pairs currently running an explicit user-triggered download.
     private(set) var downloadingPairs: Set<TranslationLanguagePair> = []
 
+    /// Monotonic revision bumped whenever an offline language pack finishes
+    /// downloading (or stale `.needsLanguagePack` entries are cleared) so
+    /// sibling `TranslatedTextBlock` views on the same screen retry automatically.
+    private(set) var languagePackRevision: Int = 0
+
     init(
         engine: any TranslationEngine,
         cache: TranslationCache = .shared,
@@ -768,9 +773,25 @@ final class TranslationCoordinator {
 
         try await downloadTask.value
 
+        clearNeedsLanguagePack(from: source, to: target)
+
         if !retryItems.isEmpty {
             _ = await prewarmChapter(retryItems, targetLanguage: target, waitForTransition: false)
         }
+    }
+
+    /// Removes cached `.needsLanguagePack` states matching `(source, target)`
+    /// and bumps `languagePackRevision` so every visible `TranslatedTextBlock`
+    /// on the same page retries automatically once the pack is ready.
+    func clearNeedsLanguagePack(from source: TranslationLanguage, to target: TranslationLanguage) {
+        for (key, state) in statesByLookupKey {
+            if case .needsLanguagePack(let s, let t) = state,
+               s.isSameLanguage(as: source),
+               t.isSameLanguage(as: target) {
+                statesByLookupKey.removeValue(forKey: key)
+            }
+        }
+        languagePackRevision &+= 1
     }
 
     // MARK: - Single-Item Cloud AI Refinement

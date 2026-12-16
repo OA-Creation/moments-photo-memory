@@ -347,6 +347,7 @@ struct TranslatedTextBlock: View {
     @State private var isDownloadingCustom = false
     @State private var inlineNotice: TranslatedTextDisplayModel.InlineNotice = .none
     @State private var inkWaitElapsed = false
+    @State private var manualRefinedResult: TranslationResult?
     @State private var actionTask: Task<Void, Never>?
 
     init(
@@ -417,9 +418,28 @@ struct TranslatedTextBlock: View {
         )
     }
 
+    /// Resolves the active display state for a block. When automatic
+    /// translation is off, `coordinator.state(for: automaticInput)` returns
+    /// `.original`; an explicit manual "Refine with my AI" result must still
+    /// display until the text/item changes.
+    static func resolveDisplayState(
+        coordinatorState: TranslationItemState,
+        isAutoTranslateEnabled: Bool,
+        manualRefinedResult: TranslationResult?
+    ) -> TranslationItemState {
+        if !isAutoTranslateEnabled, let manualRefinedResult {
+            return .translated(manualRefinedResult)
+        }
+        return coordinatorState
+    }
+
     private var currentState: TranslationItemState {
-        guard let coordinator else { return .original }
-        return coordinator.state(for: automaticInput)
+        let baseState = coordinator?.state(for: automaticInput) ?? .original
+        return Self.resolveDisplayState(
+            coordinatorState: baseState,
+            isAutoTranslateEnabled: isAutoTranslateEnabled,
+            manualRefinedResult: manualRefinedResult
+        )
     }
 
     private var isAutoTranslateEnabled: Bool {
@@ -466,7 +486,8 @@ struct TranslatedTextBlock: View {
 
     private var translationTaskKey: String {
         let target = coordinator?.targetLanguage.canonicalCode ?? ""
-        return "\(itemID)|\(text)|\(author.rawValue)|\(target)|\(isAutoTranslateEnabled)|\(glossary.fingerprint)"
+        let packRevision = coordinator?.languagePackRevision ?? 0
+        return "\(itemID)|\(text)|\(author.rawValue)|\(target)|\(isAutoTranslateEnabled)|\(glossary.fingerprint)|\(packRevision)"
     }
 
     var body: some View {
@@ -488,6 +509,16 @@ struct TranslatedTextBlock: View {
         .onChange(of: text) { _, _ in
             showingOriginal = false
             inlineNotice = .none
+            manualRefinedResult = nil
+        }
+        .onChange(of: itemID) { _, _ in
+            showingOriginal = false
+            inlineNotice = .none
+            manualRefinedResult = nil
+            inkWaitElapsed = false
+        }
+        .onChange(of: inkRevealKey) { _, _ in
+            inkWaitElapsed = false
         }
         .onDisappear {
             actionTask?.cancel()
@@ -553,7 +584,7 @@ struct TranslatedTextBlock: View {
                 HStack(spacing: 4) {
                     Text(String(localized: "Translated by \(provider)", table: "Translation"))
                         .foregroundStyle(Paper.muted)
-                    Text("·")
+                    Text(verbatim: "·")
                         .foregroundStyle(Paper.muted)
                         .accessibilityHidden(true)
                     Button {
@@ -572,7 +603,7 @@ struct TranslatedTextBlock: View {
                 HStack(spacing: 4) {
                     Text(String(localized: "\(langName) original", table: "Translation"))
                         .foregroundStyle(Paper.muted)
-                    Text("·")
+                    Text(verbatim: "·")
                         .foregroundStyle(Paper.muted)
                         .accessibilityHidden(true)
                     Button {
@@ -745,6 +776,7 @@ struct TranslatedTextBlock: View {
                 do {
                     try await onDownloadLanguagePack(source, target)
                     if let coordinator {
+                        coordinator.clearNeedsLanguagePack(from: source, to: target)
                         _ = await coordinator.translate(manualInput, forceRefresh: true)
                     }
                 } catch TranslationEngineError.cancelled, is CancellationError {
@@ -778,15 +810,16 @@ struct TranslatedTextBlock: View {
         actionTask = Task { @MainActor in
             defer { isRefiningWithAI = false }
             do {
+                let refined: TranslationResult
                 if let onRefineWithAI {
-                    let refined = try await onRefineWithAI(input, context)
+                    refined = try await onRefineWithAI(input, context)
                     coordinator?.storeOverride(
                         refined,
                         forSourceText: text,
                         glossary: glossary
                     )
                 } else if let coordinator {
-                    _ = try await coordinator.refineWithCloudAI(
+                    refined = try await coordinator.refineWithCloudAI(
                         input,
                         context: context,
                         sourceLanguage: existingSource
@@ -795,6 +828,7 @@ struct TranslatedTextBlock: View {
                     inlineNotice = .aiNotConfigured
                     return
                 }
+                manualRefinedResult = refined
                 withAnimation(Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion)) {
                     showingOriginal = false
                 }

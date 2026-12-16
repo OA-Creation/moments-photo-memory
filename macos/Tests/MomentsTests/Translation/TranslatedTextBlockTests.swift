@@ -464,4 +464,113 @@ final class TranslatedTextBlockTests: XCTestCase {
         XCTAssertEqual(block.itemID, "m1")
         XCTAssertEqual(block.author, .partner)
     }
+
+    func testManualAIRefinementDisplaysWhenAutoTranslateIsOff() {
+        let cache = TranslationCache(
+            directoryURL: tempRoot.appendingPathComponent("ManualRefineAutoOff", isDirectory: true),
+            maxAge: 90 * 86_400,
+            maxBytes: 20 * 1_024 * 1_024
+        )
+        let engine = BlockStubEngine()
+        TranslationSettings.setAutoTranslateEnabled(false, in: defaults)
+        let coordinator = TranslationCoordinator(
+            engine: engine,
+            cache: cache,
+            settingsDefaults: defaults,
+            targetLanguageProvider: { .chineseSimplified },
+            transitionGate: nil
+        )
+
+        let original = "Am Kamogawa war der Wind etwas kühl, aber mit dem heißen Kakao mussten wir lachen."
+        let automaticInput = TranslationItemInput(id: "m-off", text: original, author: .partner, trigger: .automatic)
+        let refined = makeResult(
+            id: "m-off",
+            translatedText: "鸭川的风有些凉，捧着热可可的我们忍不住笑了起来。",
+            tier: .cloudAI(modelID: "claude-sonnet-4"),
+            provider: "Claude"
+        )
+        coordinator.storeOverride(refined, forSourceText: original)
+
+        // Automatic lookup returns `.original` while auto-translate is off.
+        let baseState = coordinator.state(for: automaticInput)
+        XCTAssertEqual(baseState, .original)
+
+        // Manual AI refinement still resolves to `.translated(refined)` and displays with toggleable footnote.
+        let resolved = TranslatedTextBlock.resolveDisplayState(
+            coordinatorState: baseState,
+            isAutoTranslateEnabled: coordinator.isAutoTranslateEnabled,
+            manualRefinedResult: refined
+        )
+        XCTAssertEqual(resolved, .translated(refined))
+
+        let display = TranslatedTextDisplayModel.make(
+            originalText: original,
+            author: .partner,
+            presentation: .expanded,
+            state: resolved,
+            isAutoTranslateEnabled: false,
+            showingOriginal: false,
+            isDownloadingPack: false,
+            isRefiningWithAI: false,
+            notice: .none
+        )
+        XCTAssertEqual(display.renderedText, refined.translatedText)
+        XCTAssertTrue(display.isShowingTranslation)
+        XCTAssertTrue(display.canToggleOriginal)
+        XCTAssertEqual(
+            display.footnote,
+            .showingTranslation(providerDisplayName: "Claude", sourceLanguage: .german)
+        )
+    }
+
+    func testLanguagePackDownloadClearsSiblingNeedsLanguagePackStatesAndBumpsRevision() async throws {
+        let cache = TranslationCache(
+            directoryURL: tempRoot.appendingPathComponent("SiblingPackDownload", isDirectory: true),
+            maxAge: 90 * 86_400,
+            maxBytes: 20 * 1_024 * 1_024
+        )
+        let engine = BlockStubEngine(availabilityStatus: .supported)
+        let coordinator = TranslationCoordinator(
+            engine: engine,
+            cache: cache,
+            settingsDefaults: defaults,
+            targetLanguageProvider: { .chineseSimplified },
+            languagePackPreparer: { _, _ in
+                engine.availabilityStatus = .installed
+            },
+            transitionGate: nil
+        )
+
+        let item1 = TranslationItemInput(
+            id: "m-pack-1",
+            text: "Am Kamogawa war der Wind etwas kühl, aber der Kakao war heiß.",
+            author: .partner
+        )
+        let item2 = TranslationItemInput(
+            id: "m-pack-2",
+            text: "Kurz vor Sonnenuntergang riss der Himmel auf und alle Laternen gingen an.",
+            author: .partner
+        )
+
+        let state1 = await coordinator.translate(item1)
+        let state2 = await coordinator.translate(item2)
+        XCTAssertEqual(state1, .needsLanguagePack(source: .german, target: .chineseSimplified))
+        XCTAssertEqual(state2, .needsLanguagePack(source: .german, target: .chineseSimplified))
+        let revisionBefore = coordinator.languagePackRevision
+
+        // Download initiated from item1 only retries item1 directly, yet must clear item2's stale
+        // `.needsLanguagePack` state and bump `languagePackRevision` so sibling blocks retry cleanly.
+        try await coordinator.requestLanguagePackDownload(
+            from: .german,
+            to: .chineseSimplified,
+            retryItems: [item1]
+        )
+
+        XCTAssertGreaterThan(coordinator.languagePackRevision, revisionBefore)
+        XCTAssertEqual(coordinator.state(for: item1).translatedResult?.translatedText, "译:\(item1.text)")
+        XCTAssertEqual(coordinator.state(for: item2), .idle)
+
+        let retriedState2 = await coordinator.translate(item2)
+        XCTAssertEqual(retriedState2.translatedResult?.translatedText, "译:\(item2.text)")
+    }
 }
