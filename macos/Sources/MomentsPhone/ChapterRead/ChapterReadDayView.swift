@@ -35,14 +35,8 @@ struct ChapterReadDaySection: View {
     @Environment(\.locale) private var locale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    @State private var activeReplyTarget: InlineReplyTarget?
-    @State private var replyDraft = ""
-    @FocusState private var isReplyFocused: Bool
-
-    private struct InlineReplyTarget: Equatable {
-        let memoryID: String
-        let parentCommentID: String?
-    }
+    @State private var activeCommentTarget: CommentsComposerTarget?
+    @FocusState private var focusedCommentTarget: CommentsComposerTarget?
 
     var body: some View {
         let space: String = scrollSpaceName
@@ -198,9 +192,7 @@ struct ChapterReadDaySection: View {
 
     private func memoryEntry(_ memory: TimelineMemorySnippet, on photo: TimelineItemSnapshot) -> some View {
         let author: String = AuthorNames.label(isOwn: memory.isOwn, myName: myName, partnerName: partnerName)
-        let threads: [PhoneCommentThread] = memory.memoryID.isEmpty ? [] : actions.commentThreads(for: memory.memoryID)
         let isUnsent: Bool = !memory.memoryID.isEmpty && status.unsentMemoryIDs.contains(memory.memoryID)
-        let rootTarget = InlineReplyTarget(memoryID: memory.memoryID, parentCommentID: nil)
 
         return VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -220,155 +212,18 @@ struct ChapterReadDaySection: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("chapter.memory")
 
-            if !threads.isEmpty {
-                VStack(alignment: .leading, spacing: 10) {
-                    ForEach(threads) { (thread: PhoneCommentThread) in
-                        commentThreadView(thread, photoID: photo.id, memoryID: memory.memoryID)
-                    }
-                }
+            if !memory.memoryID.isEmpty {
+                MemoryCommentsBlock(
+                    memoryID: memory.memoryID,
+                    entryContainerIdentifier: "chapter.comment",
+                    openPhotoRoute: PhoneRoute.photo(photo.id, memoryID: memory.memoryID),
+                    activeTarget: $activeCommentTarget,
+                    focusedTarget: $focusedCommentTarget
+                )
                 .padding(.top, 4)
-            } else if !memory.memoryID.isEmpty {
-                if activeReplyTarget == rootTarget {
-                    inlineReplyComposer(for: rootTarget)
-                        .padding(.top, 4)
-                } else {
-                    Button {
-                        openInlineReply(to: rootTarget)
-                    } label: {
-                        Text("Write back…")
-                            .font(.footnote.weight(.medium))
-                            .foregroundStyle(Paper.accent)
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.top, 2)
-                    .accessibilityIdentifier("chapter.memory.inlineReply")
-                }
             }
         }
         .padding(.top, 2)
-    }
-
-    private func commentThreadView(_ thread: PhoneCommentThread, photoID: String, memoryID: String) -> some View {
-        let items: [PhoneComment] = [thread.root] + thread.replies
-        let threadTarget = InlineReplyTarget(memoryID: memoryID, parentCommentID: thread.root.id)
-        return HStack(alignment: .top, spacing: 10) {
-            Capsule()
-                .fill(Paper.rule)
-                .frame(width: 2)
-                .accessibilityHidden(true)
-
-            VStack(alignment: .leading, spacing: 8) {
-                ForEach(items) { (comment: PhoneComment) in
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Text(verbatim: AuthorNames.label(isOwn: comment.isOwn, myName: myName, partnerName: partnerName))
-                                .font(.footnote.weight(.semibold))
-                                .foregroundStyle(comment.isOwn ? Paper.accent : Paper.partner)
-                            Text(comment.createdAt, format: .dateTime.month().day().locale(locale))
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(Paper.muted)
-                        }
-                        Text(verbatim: comment.text)
-                            .font(PaperType.comment)
-                            .foregroundStyle(Paper.ink)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier("chapter.comment")
-                }
-
-                if activeReplyTarget == threadTarget {
-                    inlineReplyComposer(for: threadTarget)
-                } else {
-                    HStack(spacing: 12) {
-                        Button {
-                            openInlineReply(to: threadTarget)
-                        } label: {
-                            Text("Write back…")
-                                .font(.footnote.weight(.medium))
-                                .foregroundStyle(Paper.accent)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("chapter.comment.inlineReply")
-
-                        NavigationLink(value: PhoneRoute.photo(photoID, memoryID: memoryID)) {
-                            Text("Open photo")
-                                .font(.footnote)
-                                .foregroundStyle(Paper.muted)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("chapter.comment.reply")
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(.leading, 4)
-    }
-
-    private func openInlineReply(to target: InlineReplyTarget) {
-        replyDraft = actions.commentDraft(for: target.memoryID, parentCommentID: target.parentCommentID)
-        withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
-            activeReplyTarget = target
-        }
-        isReplyFocused = true
-    }
-
-    private func inlineReplyComposer(for target: InlineReplyTarget) -> some View {
-        let trimmed: String = replyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let fieldShape = RoundedRectangle(cornerRadius: PhoneRadius.field, style: .continuous)
-        return HStack(alignment: .bottom, spacing: 8) {
-            TextField("Write back…", text: $replyDraft, axis: .vertical)
-                .textFieldStyle(.plain)
-                .font(PaperType.comment)
-                .foregroundStyle(Paper.ink)
-                .lineLimit(1...4)
-                .focused($isReplyFocused)
-                .onChange(of: replyDraft) { (_: String, updated: String) in
-                    actions.setCommentDraft(updated, for: target.memoryID, parentCommentID: target.parentCommentID)
-                }
-                .accessibilityIdentifier("chapter.inlineReply.field")
-
-            Button {
-                isReplyFocused = false
-                withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
-                    activeReplyTarget = nil
-                }
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(Paper.muted)
-                    .frame(minWidth: 28, minHeight: 28)
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Close")
-            .accessibilityIdentifier("chapter.inlineReply.cancel")
-
-            Button {
-                guard !trimmed.isEmpty else { return }
-                if actions.addComment(trimmed, to: target.memoryID, replyingTo: target.parentCommentID) != nil {
-                    replyDraft = ""
-                    isReplyFocused = false
-                    withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
-                        activeReplyTarget = nil
-                    }
-                }
-            } label: {
-                Text("Send")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(trimmed.isEmpty ? Paper.muted : Paper.accent)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 4)
-            }
-            .buttonStyle(.plain)
-            .disabled(trimmed.isEmpty)
-            .accessibilityIdentifier("chapter.inlineReply.send")
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(Paper.well, in: fieldShape)
-        .accessibilityIdentifier("chapter.inlineReply.composer")
     }
 
     @ViewBuilder
@@ -471,7 +326,7 @@ struct ChapterReadDaySection: View {
                     onToggleStack(stackID)
                 }
             } label: {
-                Label(String(localized: "Stack of \(slot.count) photos"), systemImage: "square.on.square")
+                Label(String(localized: "Expand \(slot.count) burst photos"), systemImage: "square.on.square")
             }
         } else if let collapseStackID, let onToggleStack {
             Button {
@@ -479,7 +334,7 @@ struct ChapterReadDaySection: View {
                     onToggleStack(collapseStackID)
                 }
             } label: {
-                Label("Close", systemImage: "rectangle.compress.vertical")
+                Label("Collapse burst", systemImage: "rectangle.compress.vertical")
             }
         }
     }
@@ -509,16 +364,42 @@ struct ChapterReadDaySection: View {
     }
 
     private func photoAccessibilityLabel(_ photo: TimelineItemSnapshot, placeName: String?) -> String {
+        ChapterReadAccessibility.photoLabel(
+            placeName: placeName,
+            title: photo.title,
+            date: photo.date,
+            isVideo: photo.kindRaw == MediaKind.video.rawValue,
+            locale: locale
+        )
+    }
+}
+
+/// Pure VoiceOver label formatter for photos and videos in `ChapterReadDayView`:
+/// combines place (or title) and capture date when available, and falls back to
+/// localized "Photo" / "Video" so VoiceOver never reads a raw UUID.
+enum ChapterReadAccessibility {
+    static func photoLabel(
+        placeName: String?,
+        title: String,
+        date: Date?,
+        isVideo: Bool,
+        locale: Locale
+    ) -> String {
         var parts: [String] = []
-        if let placeName, !placeName.isEmpty {
-            parts.append(placeName)
-        } else if !photo.title.isEmpty {
-            parts.append(photo.title)
+        let trimmedPlace: String? = placeName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedTitle: String = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let trimmedPlace, !trimmedPlace.isEmpty {
+            parts.append(trimmedPlace)
+        } else if !trimmedTitle.isEmpty {
+            parts.append(trimmedTitle)
         }
-        if let date = photo.date {
+        if let date {
             parts.append(date.formatted(.dateTime.month().day().hour().minute().locale(locale)))
         }
-        return parts.isEmpty ? photo.id : parts.joined(separator: ", ")
+        if parts.isEmpty {
+            return isVideo ? String(localized: "Video") : String(localized: "Photo")
+        }
+        return parts.joined(separator: ", ")
     }
 }
 
@@ -631,12 +512,13 @@ private struct ChapterReadInteractiveTile<ContextMenuContent: View>: View {
                     .foregroundStyle(.white)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
-                    .contentShape(Capsule())
+                    .glassEffect(PhoneGlass.onPhoto.glass(interactive: true), in: Capsule())
+                    .padding(8)
+                    .frame(minWidth: PhoneMetrics.control, minHeight: PhoneMetrics.control, alignment: .topTrailing)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .glassEffect(PhoneGlass.onPhoto.glass(interactive: true), in: Capsule())
-                .padding(8)
-                .accessibilityLabel(String(localized: "Stack of \(slot.count) photos"))
+                .accessibilityLabel(String(localized: "Expand \(slot.count) burst photos"))
                 .accessibilityIdentifier("chapter.stack.badge")
             } else if let collapseStackID, let onToggleStack {
                 Button {
@@ -649,12 +531,13 @@ private struct ChapterReadInteractiveTile<ContextMenuContent: View>: View {
                         .foregroundStyle(.white)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
-                        .contentShape(Capsule())
+                        .glassEffect(PhoneGlass.onPhoto.glass(interactive: true), in: Capsule())
+                        .padding(8)
+                        .frame(minWidth: PhoneMetrics.control, minHeight: PhoneMetrics.control, alignment: .topTrailing)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .glassEffect(PhoneGlass.onPhoto.glass(interactive: true), in: Capsule())
-                .padding(8)
-                .accessibilityLabel("Close")
+                .accessibilityLabel("Collapse burst")
                 .accessibilityIdentifier("chapter.stack.collapse")
             }
         }

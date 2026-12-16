@@ -33,6 +33,67 @@ final class ChapterReadUITests: PhoneUITestCase {
         expect("writing.memory.opened", "tapping Reply did not open the photo page at that memory")
     }
 
+    func testInlineCommentComposerCanBeCancelledAndKeepsOpenPhotoReachable() {
+        launch(open: "chapter/journeyB")
+
+        let scrollView: XCUIElement = app.scrollViews.firstMatch
+        XCTAssertTrue(scrollView.waitForExistence(timeout: timeout), "the chapter scroll view did not appear")
+        for _ in 0..<6 {
+            if let writeBack = find("comments.writeBack.demo-memory-D0017-me", timeout: 1),
+               writeBack.isHittable,
+               let openPhoto = find("chapter.comment.reply", timeout: 1),
+               openPhoto.isHittable {
+                break
+            }
+            scrollView.swipeUp()
+            settle(0.3)
+        }
+
+        let writeBack: XCUIElement = expect(
+            "comments.writeBack.demo-memory-D0017-me",
+            "Write back button did not appear under the commented memory"
+        )
+        let openPhoto: XCUIElement = expect(
+            "chapter.comment.reply",
+            "Open photo button did not appear under the commented memory"
+        )
+        let minimumTouchTarget: CGFloat = 43.9
+        XCTAssertGreaterThanOrEqual(writeBack.frame.width, minimumTouchTarget, "Write back touch target width must be at least 44pt")
+        XCTAssertGreaterThanOrEqual(writeBack.frame.height, minimumTouchTarget, "Write back touch target height must be at least 44pt")
+        XCTAssertGreaterThanOrEqual(openPhoto.frame.width, minimumTouchTarget, "Open photo touch target width must be at least 44pt")
+        XCTAssertGreaterThanOrEqual(openPhoto.frame.height, minimumTouchTarget, "Open photo touch target height must be at least 44pt")
+
+        writeBack.tap()
+
+        let field: XCUIElement = expect("comments.composer.field", "tapping Write back did not open the inline composer")
+        let cancel: XCUIElement = expect("comments.composer.cancel", "the inline composer must offer a close/cancel button")
+        XCTAssertGreaterThanOrEqual(cancel.frame.width, minimumTouchTarget, "Cancel button touch target width must be at least 44pt")
+        XCTAssertGreaterThanOrEqual(cancel.frame.height, minimumTouchTarget, "Cancel button touch target height must be at least 44pt")
+
+        let openPhotoWhileComposing: XCUIElement = expect(
+            "chapter.comment.reply",
+            "opening the top-level composer must keep Open photo reachable"
+        )
+        XCTAssertTrue(openPhotoWhileComposing.exists, "Open photo disappeared while the top-level composer was open")
+
+        cancel.tap()
+
+        XCTAssertTrue(
+            field.waitForNonExistence(timeout: timeout),
+            "tapping Close did not collapse the inline composer"
+        )
+        _ = expect(
+            "comments.writeBack.demo-memory-D0017-me",
+            "Write back did not reappear after cancelling the inline composer"
+        )
+        let openPhotoAfterCancel: XCUIElement = expect(
+            "chapter.comment.reply",
+            "Open photo did not remain reachable after cancelling the inline composer"
+        )
+        openPhotoAfterCancel.tap()
+        expect("writing.memory.opened", "tapping Open photo after cancelling did not open the photo page at that memory")
+    }
+
     func testChapterReadFilterSheetFiltersPhotos() {
         launch(open: "chapter/journeyB")
 

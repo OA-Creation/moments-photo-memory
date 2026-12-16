@@ -28,6 +28,7 @@ struct CommentEntryRow: View {
 
     @AppStorage(AuthorNames.myNameKey) private var myName = ""
     @AppStorage(AuthorNames.partnerNameKey) private var partnerName = ""
+    @Environment(\.locale) private var locale
     @State private var confirmsDelete = false
 
     private var authorLabel: String {
@@ -56,24 +57,30 @@ struct CommentEntryRow: View {
                 .accessibilityIdentifier("comments.row.\(comment.id)")
 
             HStack(spacing: 12) {
-                Button("Reply", action: onReply)
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(Paper.accent)
-                    .buttonStyle(.borderless)
-                    .padding(.vertical, 8)
-                    .frame(minHeight: PhoneMetrics.control)
-                    .contentShape(Rectangle())
-                    .accessibilityIdentifier("comments.reply.\(comment.id)")
+                Button(action: onReply) {
+                    Text("Reply")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(Paper.accent)
+                        .padding(.vertical, 8)
+                        .frame(minWidth: PhoneMetrics.control, minHeight: PhoneMetrics.control, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityIdentifier("comments.reply.\(comment.id)")
 
                 if comment.isOwn {
-                    Button("Delete") { confirmsDelete = true }
-                        .font(.footnote)
-                        .foregroundStyle(Paper.muted)
-                        .buttonStyle(.borderless)
-                        .padding(.vertical, 8)
-                        .frame(minHeight: PhoneMetrics.control)
-                        .contentShape(Rectangle())
-                        .accessibilityIdentifier("comments.delete.\(comment.id)")
+                    Button {
+                        confirmsDelete = true
+                    } label: {
+                        Text("Delete")
+                            .font(.footnote)
+                            .foregroundStyle(Paper.muted)
+                            .padding(.vertical, 8)
+                            .frame(minWidth: PhoneMetrics.control, minHeight: PhoneMetrics.control, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityIdentifier("comments.delete.\(comment.id)")
                 }
             }
         }
@@ -107,7 +114,7 @@ struct CommentEntryRow: View {
     }
 
     private var dateText: some View {
-        Text(comment.createdAt, format: .dateTime.month().day())
+        Text(comment.createdAt, format: .dateTime.month().day().locale(locale))
             .font(.caption)
             .monospacedDigit()
             .foregroundStyle(Paper.muted)
@@ -121,6 +128,7 @@ struct CommentEntryRow: View {
 struct CommentComposerBar: View {
     let target: CommentsComposerTarget
     @FocusState.Binding var focusedTarget: CommentsComposerTarget?
+    var onCancel: (() -> Void)? = nil
     let onSent: () -> Void
 
     @Environment(PhoneActions.self) private var actions
@@ -140,7 +148,7 @@ struct CommentComposerBar: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: PhoneRadius.field, style: .continuous)
-        HStack(alignment: .bottom, spacing: 8) {
+        HStack(alignment: .bottom, spacing: onCancel == nil ? 8 : 4) {
             TextField("", text: draftBinding, prompt: Text("Write back…"), axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(PaperType.comment)
@@ -155,10 +163,30 @@ struct CommentComposerBar: View {
                 .accessibilityLabel("Write back")
                 .accessibilityIdentifier("comments.composer.field")
 
-            PhoneGlassButton("Send", symbol: "arrow.up", glass: .prominent, iconOnly: true, action: send)
-                .disabled(!canSend)
-                .opacity(canSend ? 1 : 0.45)
-                .accessibilityIdentifier("comments.composer.send")
+            if let onCancel {
+                Button(action: onCancel) {
+                    Image(systemName: "xmark")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Paper.muted)
+                        .frame(minWidth: PhoneMetrics.control, minHeight: PhoneMetrics.control)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Close")
+                .accessibilityIdentifier("comments.composer.cancel")
+            }
+
+            PhoneGlassButton(
+                "Send",
+                symbol: "arrow.up",
+                glass: .prominent,
+                iconOnly: true,
+                isInteractiveGlass: canSend,
+                action: send
+            )
+            .disabled(!canSend)
+            .opacity(canSend ? 1 : 0.45)
+            .accessibilityIdentifier("comments.composer.send")
         }
         .padding(4)
         .background(Paper.well, in: shape)
@@ -173,6 +201,20 @@ struct CommentComposerBar: View {
     }
 }
 
+/// Pure presentation rules for `MemoryCommentsBlock` and `CommentComposerBar`:
+/// on-demand inline composers expose a close/cancel button (unlike always-open
+/// notification arrivals in mock-up B6), and "Open photo" stays reachable
+/// whenever a route and thread exist even while the top-level composer is open.
+enum MemoryCommentsPresentation {
+    static func showsCancelButton(alwaysShowsComposer: Bool) -> Bool {
+        !alwaysShowsComposer
+    }
+
+    static func showsOpenPhotoLink(hasOpenPhotoRoute: Bool, hasThreads: Bool) -> Bool {
+        hasOpenPhotoRoute && hasThreads
+    }
+}
+
 /// All comment threads under a single memory, indented with a quiet warm rule
 /// on the leading edge (mock-up A4b), plus an inline composer or "Write back"
 /// trigger. Reusable by ChapterRead (U2), Writing (U3) and CommentsSection.
@@ -181,6 +223,8 @@ struct MemoryCommentsBlock: View {
     var highlight: CommentsNewHighlight = .none
     var alwaysShowsComposer: Bool = false
     var defaultComposerTarget: CommentsComposerTarget? = nil
+    var entryContainerIdentifier: String? = nil
+    var openPhotoRoute: PhoneRoute? = nil
     @Binding var activeTarget: CommentsComposerTarget?
     @FocusState.Binding var focusedTarget: CommentsComposerTarget?
 
@@ -224,22 +268,46 @@ struct MemoryCommentsBlock: View {
                 }
             }
 
+            let cancelAction: (() -> Void)? = MemoryCommentsPresentation.showsCancelButton(
+                alwaysShowsComposer: alwaysShowsComposer
+            ) ? cancelComposer : nil
+            let showsOpenPhoto: Bool = MemoryCommentsPresentation.showsOpenPhotoLink(
+                hasOpenPhotoRoute: openPhotoRoute != nil,
+                hasThreads: !threads.isEmpty
+            )
+
             if showsBottomComposer {
-                CommentComposerBar(target: bottomComposerTarget, focusedTarget: $focusedTarget) {
+                CommentComposerBar(
+                    target: bottomComposerTarget,
+                    focusedTarget: $focusedTarget,
+                    onCancel: cancelAction
+                ) {
                     finishSending()
                 }
                 .transition(.opacity)
-            } else {
-                Button("Write back") {
-                    openComposer(topLevelTarget)
+
+                if showsOpenPhoto, let openPhotoRoute {
+                    openPhotoLink(openPhotoRoute)
                 }
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(Paper.accent)
-                .buttonStyle(.borderless)
-                .padding(.vertical, 8)
-                .frame(minHeight: PhoneMetrics.control)
-                .contentShape(Rectangle())
-                .accessibilityIdentifier("comments.writeBack.\(memoryID)")
+            } else {
+                HStack(spacing: 12) {
+                    Button {
+                        openComposer(topLevelTarget)
+                    } label: {
+                        Text("Write back")
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(Paper.accent)
+                            .padding(.vertical, 8)
+                            .frame(minWidth: PhoneMetrics.control, minHeight: PhoneMetrics.control, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityIdentifier("comments.writeBack.\(memoryID)")
+
+                    if showsOpenPhoto, let openPhotoRoute {
+                        openPhotoLink(openPhotoRoute)
+                    }
+                }
             }
         }
     }
@@ -255,23 +323,19 @@ struct MemoryCommentsBlock: View {
         )
 
         VStack(alignment: .leading, spacing: 8) {
-            CommentEntryRow(
+            commentEntryView(
                 comment: thread.root,
-                isHighlighted: highlight == .comment(thread.root.id),
-                partnerRepliesStay: CommentsRule.partnerRepliesStayAfterDeleting(commentID: thread.root.id, in: entries),
-                onReply: { openComposer(CommentsComposerTarget(memoryID: memoryID, parentCommentID: thread.root.id)) },
-                onDelete: { deleteComment(id: thread.root.id) }
+                entries: entries,
+                onReply: { openComposer(CommentsComposerTarget(memoryID: memoryID, parentCommentID: thread.root.id)) }
             )
 
             if !thread.replies.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(thread.replies) { (reply: PhoneComment) in
-                        CommentEntryRow(
+                        commentEntryView(
                             comment: reply,
-                            isHighlighted: highlight == .comment(reply.id),
-                            partnerRepliesStay: CommentsRule.partnerRepliesStayAfterDeleting(commentID: reply.id, in: entries),
-                            onReply: { openComposer(CommentsComposerTarget(memoryID: memoryID, parentCommentID: reply.id)) },
-                            onDelete: { deleteComment(id: reply.id) }
+                            entries: entries,
+                            onReply: { openComposer(CommentsComposerTarget(memoryID: memoryID, parentCommentID: reply.id)) }
                         )
                     }
                 }
@@ -279,7 +343,11 @@ struct MemoryCommentsBlock: View {
             }
 
             if showsThreadComposer, let target = activeTarget {
-                CommentComposerBar(target: target, focusedTarget: $focusedTarget) {
+                CommentComposerBar(
+                    target: target,
+                    focusedTarget: $focusedTarget,
+                    onCancel: cancelComposer
+                ) {
                     finishSending()
                 }
                 .padding(.leading, 12)
@@ -288,11 +356,53 @@ struct MemoryCommentsBlock: View {
         }
     }
 
+    @ViewBuilder
+    private func commentEntryView(
+        comment: PhoneComment,
+        entries: [CommentsEntryInfo],
+        onReply: @escaping () -> Void
+    ) -> some View {
+        let row = CommentEntryRow(
+            comment: comment,
+            isHighlighted: highlight == .comment(comment.id),
+            partnerRepliesStay: CommentsRule.partnerRepliesStayAfterDeleting(commentID: comment.id, in: entries),
+            onReply: onReply,
+            onDelete: { deleteComment(id: comment.id) }
+        )
+        if let entryContainerIdentifier {
+            row
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier(entryContainerIdentifier)
+        } else {
+            row
+        }
+    }
+
+    private func openPhotoLink(_ route: PhoneRoute) -> some View {
+        NavigationLink(value: route) {
+            Text("Open photo")
+                .font(.footnote)
+                .foregroundStyle(Paper.muted)
+                .padding(.vertical, 8)
+                .frame(minWidth: PhoneMetrics.control, minHeight: PhoneMetrics.control, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("chapter.comment.reply")
+    }
+
     private func openComposer(_ target: CommentsComposerTarget) {
         withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) {
             activeTarget = target
         }
         focusedTarget = target
+    }
+
+    private func cancelComposer() {
+        focusedTarget = nil
+        withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+            activeTarget = nil
+        }
     }
 
     private func finishSending() {
