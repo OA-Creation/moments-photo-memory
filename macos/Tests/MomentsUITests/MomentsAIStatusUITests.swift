@@ -218,6 +218,33 @@ final class MomentsAIStatusUITests: XCTestCase {
         XCTAssertNotNil(find("settings.ai-model", timeout: 5), "Manual entry TextField did not reappear")
     }
 
+    func testPersonalCodingPlanShowsUpdatedManualTriggerTermsNotice() throws {
+        openSettings()
+        let provider = try XCTUnwrap(find("settings.ai-provider"), "Provider picker is missing")
+        reveal(provider)
+        provider.click()
+        let codingMenuItem = app.menuItems.matching(NSPredicate(format: "title CONTAINS %@", "Coding Plan (China)")).firstMatch
+        XCTAssertTrue(codingMenuItem.waitForExistence(timeout: 5), "Coding Plan (China) preset menu item missing")
+        codingMenuItem.click()
+        settle(0.4)
+        XCTAssertFalse(
+            settingsTexts(containing: "chapter judging, AI cover picking, and retries run only when you click a button", timeout: 5).isEmpty,
+            "Personal coding plan must show the updated manual-trigger terms notice"
+        )
+        keepShot("personal-plan-notice")
+
+        reveal(provider)
+        provider.click()
+        let openAIMenuItem = app.menuItems.matching(NSPredicate(format: "title CONTAINS %@", "OpenAI")).firstMatch
+        XCTAssertTrue(openAIMenuItem.waitForExistence(timeout: 5), "OpenAI preset menu item missing")
+        openAIMenuItem.click()
+        settle(0.4)
+        XCTAssertTrue(
+            settingsTexts(containing: "chapter judging, AI cover picking, and retries run only when you click a button", timeout: 1).isEmpty,
+            "Pay-as-you-go preset must not show the personal coding-plan terms notice"
+        )
+    }
+
     private func clickTestConnection(file: StaticString = #filePath, line: UInt = #line) {
         guard let test = find("settings.ai-test") else {
             XCTFail("Settings has no Test connection", file: file, line: line)

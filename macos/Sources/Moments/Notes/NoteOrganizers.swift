@@ -89,11 +89,14 @@ public struct AISettings: Equatable, Sendable {
     public static var setupWorksAt: Date? { store.object(forKey: setupWorksAtKey) as? Date }
 
     /// Settings › AI found the setup working: noted for later (only while
-    /// chapters the model missed are asked again, `ChapterJudgeMisses`), and
+    /// chapters the model missed are asked again, `ChapterJudgeMisses`, and
+    /// not under a personal coding plan that requires manual triggers), and
     /// said to whatever is open now.
     @MainActor
     public static func noteSetupWorks(now: Date = .now) {
-        if ChapterJudgeMisses.isEnabled { store.set(now, forKey: setupWorksAtKey) }
+        if ChapterJudgeMisses.isEnabled && !AISettings.load().requiresManualTriggerForAutomaticAI {
+            store.set(now, forKey: setupWorksAtKey)
+        }
         NotificationCenter.default.post(name: .aiSetupWorks, object: nil)
     }
 
@@ -150,6 +153,30 @@ public struct AISettings: Equatable, Sendable {
             presetID: presetID.isEmpty ? nil : presetID,
             baseURL: baseURL
         )
+    }
+
+    /// True when the active cloud endpoint is a personal coding subscription whose
+    /// terms restrict unattended background/automatic calls; pay-as-you-go API keys,
+    /// unknown custom endpoints, and on-device models return false and keep full automation.
+    public var requiresManualTriggerForAutomaticAI: Bool {
+        engine == .cloud && resolvedPreset?.requiresManualTriggerForAutomaticAI == true
+    }
+
+    /// Convenience helper for SwiftUI views observing raw `@AppStorage` keys.
+    public static func requiresManualTrigger(
+        engineRaw: String,
+        providerID: String,
+        presetID: String,
+        baseURL: String
+    ) -> Bool {
+        let engine = AIEngine(rawValue: engineRaw) ?? defaultEngine
+        guard engine == .cloud else { return false }
+        let preset = AIProviderCatalog.resolvePreset(
+            providerID: providerID.isEmpty ? nil : providerID,
+            presetID: presetID.isEmpty ? nil : presetID,
+            baseURL: baseURL
+        )
+        return preset?.requiresManualTriggerForAutomaticAI == true
     }
 
     public init() {}
@@ -614,7 +641,10 @@ extension AIProviderTermsNotice {
     public var localizedMessage: String {
         switch self {
         case .codingPlanPersonalUse:
-            return String(localized: "Provider terms limit this plan to personal use in interactive tools. Moments organizes a memory after you finish writing it, and after you open Chapters or import photos it automatically judges chapter types and picks covers, retrying later if something fails. If you are unsure this fits the terms, use a pay-as-you-go API instead.")
+            return String(
+                localized: "Provider terms limit this plan to personal use in interactive tools. Moments organizes a memory after you finish writing it; chapter judging, AI cover picking, and retries run only when you click a button. For automatic background organizing, use a pay-as-you-go API instead.",
+                table: "Settings"
+            )
         case .periodQuotaWindow:
             return String(localized: "This plan uses a rolling quota window (for example 5-hour or weekly). When it runs out, Moments waits for it to reset.")
         }

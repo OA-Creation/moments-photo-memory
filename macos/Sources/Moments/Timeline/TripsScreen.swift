@@ -112,6 +112,11 @@ struct TripsScreen: View {
     /// whether another was asked for meanwhile.
     @State private var judgePacing = JudgePassPacing()
     @AppStorage(AISettings.enabledKey, store: AISettings.store) private var aiEnabled = true
+    @AppStorage(AISettings.engineKey, store: AISettings.store) private var aiEngineRaw = AISettings.defaultEngine.rawValue
+    @AppStorage(AISettings.baseURLKey, store: AISettings.store) private var aiBaseURL = ""
+    @AppStorage(AISettings.providerIDKey, store: AISettings.store) private var aiProviderID = ""
+    @AppStorage(AISettings.presetIDKey, store: AISettings.store) private var aiPresetID = ""
+    @State private var isOrganizingChaptersManually = false
     @State private var asking: [ChapterQuestion] = []
     /// Which question is open and what was typed, kept while a photo is large.
     @State private var askProgress = ChapterAskProgressBox()
@@ -174,6 +179,7 @@ struct TripsScreen: View {
             let frequentLabelsHash: Int
             let joinOffersHash: Int
             let newPhotoOffersHash: Int
+            let showsManualAIControls: Bool
         }
 
         struct Snapshot {
@@ -510,6 +516,7 @@ struct TripsScreen: View {
         hasher.combine(store.writtenTextRevision)
         hasher.combine(receivedTripIDs)
         hasher.combine(placeBook.longStaysThatLookLikeTravel == nil)
+        hasher.combine(showsManualAIControls)
         hasher.combine(chapters.count)
         for chapter in chapters {
             hasher.combine(chapter.id)
@@ -708,7 +715,11 @@ struct TripsScreen: View {
                 } else {
                     TripShelfChrome(
                         chapterCount: chapters.filter { !$0.isUnsorted }.count,
-                        onNew: { isCreatingTrip = true }
+                        onNew: { isCreatingTrip = true },
+                        onOrganizeWithAI: showsManualAIControls ? {
+                            Task { await organizeAllChaptersManually() }
+                        } : nil,
+                        isOrganizingWithAI: isOrganizingChaptersManually || judge.isRunning
                     )
                 }
             }
@@ -810,9 +821,10 @@ struct TripsScreen: View {
             .interactiveDismissDisabled()
         }
         // One pass at a time: asking missed chapters again restarts it.
-        .task(id: JudgePass(revision: store.photoPlaceRevision, again: judgeAgain)) {
+        .task(id: JudgePass(revision: store.photoPlaceRevision, again: judgeAgain, manualOnly: requiresManualTriggerForAutomaticAI)) {
+            let manualOnly = requiresManualTriggerForAutomaticAI
             // Kept only while chapters the model missed are asked again.
-            let paced = ChapterJudgeMisses.isEnabled
+            let paced = ChapterJudgeMisses.isEnabled && !manualOnly
             let started = Date.now
             if paced { judgePacing.started(at: started) }
             defer {
@@ -830,6 +842,7 @@ struct TripsScreen: View {
                 guard !Task.isCancelled else { return }
                 placesRevision = store.photoPlaceRevision
             }
+            guard !manualOnly else { return }
             await judgeChapters()
         }
         .task(id: judgeAgainTimes) {
@@ -846,7 +859,8 @@ struct TripsScreen: View {
         .onReceive(NotificationCenter.default.publisher(for: .aiSetupWorks)) { _ in
             // Chapters the model missed are asked again now, or right after
             // the pass under way, which may miss some yet.
-            guard ChapterJudgeMisses.isEnabled, aiEnabled, judgeMisses != nil || judgePacing.passStart != nil else { return }
+            guard ChapterJudgeMisses.isEnabled, aiEnabled, !requiresManualTriggerForAutomaticAI,
+                  judgeMisses != nil || judgePacing.passStart != nil else { return }
             if judgePacing.ask() { judgeAgain &+= 1 }
         }
         .task(id: staysKey) {
@@ -926,6 +940,21 @@ struct TripsScreen: View {
         .task(id: wantedBuild) { refreshNewPhotoOffers() }
     }
 
+    /// True when the active cloud plan requires explicit user triggers for
+    /// automatic AI work (personal coding plans).
+    private var requiresManualTriggerForAutomaticAI: Bool {
+        AISettings.requiresManualTrigger(
+            engineRaw: aiEngineRaw,
+            providerID: aiProviderID,
+            presetID: aiPresetID,
+            baseURL: aiBaseURL
+        )
+    }
+
+    private var showsManualAIControls: Bool {
+        aiEnabled && requiresManualTriggerForAutomaticAI
+    }
+
     /// An import is bringing photos in: covers are picked as they arrive,
     /// but the AI is asked only once the chapter is whole.
     private var isImporting: Bool {
@@ -943,6 +972,7 @@ struct TripsScreen: View {
         }
         hasher.combine(coverStore)
         hasher.combine(isImporting)
+        hasher.combine(requiresManualTriggerForAutomaticAI)
         hasher.combine(documentKey != 0)
         hasher.combine(shelfIsComplete)
         hasher.combine(store.favoriteRevision)
@@ -978,8 +1008,65 @@ struct TripsScreen: View {
             ourPhotos: ChapterCoverRunner.ourPhotos(index: index, relations: store.relations),
             stackIndex: stacks?.index ?? .empty,
             context: modelContext,
-            askAI: !isImporting,
+            askAI: !isImporting && !requiresManualTriggerForAutomaticAI,
             shelfIsComplete: shelfIsComplete
+        )
+    }
+
+    /// User-triggered cloud AI cover pick for a single chapter (personal-plan button).
+    private func pickCoverWithAI(for chapter: TimelineTrip) async {
+        guard !items.isEmpty else { return }
+        let index: PeopleFaceIndex = await store.peopleIndex()
+        guard !Task.isCancelled else { return }
+        let updated = await Self.coverRunner.run(
+            chapters: [chapter],
+            chosen: [:],
+            itemByID: itemByID,
+            memories: memories,
+            ourPhotos: ChapterCoverRunner.ourPhotos(index: index, relations: store.relations),
+            stackIndex: stacks?.index ?? .empty,
+            context: modelContext,
+            askAI: true,
+            shelfIsComplete: false,
+            manualAI: true,
+            forceReaskAI: true
+        )
+        guard !Task.isCancelled else { return }
+        if updated.contains(chapter.id) {
+            actions.resetCover(chapter.id)
+        }
+    }
+
+    /// User-triggered AI chapter organization (type judging + cover pick) for one chapter.
+    private func organizeChapterManually(_ chapter: TimelineTrip, model: Trip?) async {
+        if let model {
+            await judgeChapters(targetTrips: [model], manual: true)
+            guard !Task.isCancelled else { return }
+        }
+        guard !actions.hasManualCover(chapter.id) else { return }
+        await pickCoverWithAI(for: chapter)
+    }
+
+    /// User-triggered AI organization across all chapters on the shelf.
+    private func organizeAllChaptersManually() async {
+        guard !isOrganizingChaptersManually else { return }
+        isOrganizingChaptersManually = true
+        defer { isOrganizingChaptersManually = false }
+        await judgeChapters(manual: true)
+        guard !Task.isCancelled else { return }
+        let index: PeopleFaceIndex = await store.peopleIndex()
+        guard !Task.isCancelled else { return }
+        await Self.coverRunner.run(
+            chapters: allChapters,
+            chosen: TripCoverChoice.decode(coverStore),
+            itemByID: itemByID,
+            memories: memories,
+            ourPhotos: ChapterCoverRunner.ourPhotos(index: index, relations: store.relations),
+            stackIndex: stacks?.index ?? .empty,
+            context: modelContext,
+            askAI: true,
+            shelfIsComplete: shelfIsComplete,
+            manualAI: true
         )
     }
 
@@ -1602,7 +1689,8 @@ struct TripsScreen: View {
             frequentPlacesCount: frequentPlaces.count,
             frequentLabelsHash: frequentHasher.finalize(),
             joinOffersHash: joinHasher.finalize(),
-            newPhotoOffersHash: newOffersHasher.finalize()
+            newPhotoOffersHash: newOffersHasher.finalize(),
+            showsManualAIControls: showsManualAIControls
         )
         if !store.hasUnsavedEdits, shelfMemo.key == memoKey, let cached = shelfMemo.snapshot {
             return cached
@@ -1831,7 +1919,13 @@ struct TripsScreen: View {
                     _ = SharedTripJoining.takeOutOwnPhotos(from: trip, session: session)
                 }
             },
-            isReceived: { receivedTripIDs.contains($0) }
+            isReceived: { receivedTripIDs.contains($0) },
+            organizeChapterWithAI: showsManualAIControls ? { chapter, model in
+                Task { await organizeChapterManually(chapter, model: model) }
+            } : nil,
+            pickCoverWithAI: showsManualAIControls ? { chapter in
+                await pickCoverWithAI(for: chapter)
+            } : nil
         )
     }
 
@@ -2067,13 +2161,14 @@ struct TripsScreen: View {
     private struct JudgePass: Equatable {
         let revision: Int
         let again: Int
+        let manualOnly: Bool
     }
 
     /// Chapters whose kind the model couldn't judge, and why (its newest
     /// miss): they show the rules' kind until it is asked again and
     /// answers (12-05 review, item 7). Nothing while AI is off.
     private var judgeMisses: (count: Int, failure: AIFailure)? {
-        guard ChapterJudgeMisses.isEnabled, aiEnabled else { return nil }
+        guard ChapterJudgeMisses.isEnabled, aiEnabled, !requiresManualTriggerForAutomaticAI else { return nil }
         let misses = judgeBook.misses(among: trips.map(\.id))
         guard let newest = misses.values.max(by: { $0.at < $1.at }) else { return nil }
         return (misses.count, newest.failure)
@@ -2081,14 +2176,14 @@ struct TripsScreen: View {
 
     /// When chapters the model missed are asked again by themselves.
     private var judgeAgainTimes: [Date] {
-        guard ChapterJudgeMisses.isEnabled, aiEnabled else { return [] }
+        guard ChapterJudgeMisses.isEnabled, aiEnabled, !requiresManualTriggerForAutomaticAI else { return [] }
         return judgeBook.askAgainTimes(among: trips.map(\.id))
     }
 
     /// True when a chapter the model missed came due after `started`: read
     /// from the book as saved, which the page's copy may not show yet.
     private func judgeCameDue(since started: Date) -> Bool {
-        guard ChapterJudgeMisses.isEnabled, aiEnabled else { return false }
+        guard ChapterJudgeMisses.isEnabled, aiEnabled, !requiresManualTriggerForAutomaticAI else { return false }
         return ChapterJudgeStore.book().cameDue(among: trips.map(\.id), after: started, by: .now)
     }
 
@@ -2168,7 +2263,7 @@ struct TripsScreen: View {
 
     /// Judges the trips that need it, then settles the ones it is sure were
     /// ordinary days.
-    private func judgeChapters() async {
+    private func judgeChapters(targetTrips: [Trip]? = nil, manual: Bool = false) async {
         guard !items.isEmpty else { return }
         // UI tests judge for real only with the test's own AI service.
         let arguments = ProcessInfo.processInfo.arguments
@@ -2183,7 +2278,14 @@ struct TripsScreen: View {
             judgeBook = ChapterJudgeStore.change { $0.askLevel = .less }
         }
         #endif
-        await judge.run(trips: trips, places: KnownPlaceStore.book(), found: foundPlaces, store: store)
+        await judge.run(
+            trips: targetTrips ?? trips,
+            places: KnownPlaceStore.book(),
+            found: foundPlaces,
+            store: store,
+            manual: manual,
+            pruneMissing: targetTrips == nil
+        )
         guard !Task.isCancelled else { return }
         settleOrdinaryDays()
     }
@@ -2692,6 +2794,10 @@ struct TripActions {
     var takeOutOwnPhotos: (Trip) -> Void = { _ in }
     /// A trip the other person shared with this Mac.
     var isReceived: (String) -> Bool = { _ in false }
+    /// Explicit manual AI trigger for one chapter (personal coding plans).
+    var organizeChapterWithAI: ((TimelineTrip, Trip?) -> Void)? = nil
+    /// Explicit manual cloud AI cover pick for one chapter (personal coding plans).
+    var pickCoverWithAI: ((TimelineTrip) async -> Void)? = nil
 }
 
 /// A trip's kind as the chapter judge left it, for its page.
@@ -2905,6 +3011,8 @@ enum ChapterShelfFilter {
 private struct TripShelfChrome: View {
     let chapterCount: Int
     let onNew: () -> Void
+    var onOrganizeWithAI: (() -> Void)? = nil
+    var isOrganizingWithAI: Bool = false
     @AppStorage(LibraryFilterKeys.query) private var query = ""
 
     var body: some View {
@@ -2915,6 +3023,16 @@ private struct TripShelfChrome: View {
             .navigationTitle(String(localized: "Chapters"))
             .navigationSubtitle(String(localized: "\(chapterCount) chapters"))
             .toolbar {
+                if let onOrganizeWithAI {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button(action: onOrganizeWithAI) {
+                            Label(String(localized: "Let AI organize chapters", table: "Settings"), systemImage: "sparkles")
+                        }
+                        .disabled(isOrganizingWithAI)
+                        .help(String(localized: "Let AI organize chapters", table: "Settings"))
+                        .accessibilityIdentifier("trips.aiOrganize")
+                    }
+                }
                 // On Chapters, + starts a chapter, followed by Filter.
                 ToolbarItem(placement: .primaryAction) {
                     Button(action: onNew) {
@@ -3426,6 +3544,15 @@ private struct TripCoverCard: View {
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { onOpen() }
         .accessibilityIdentifier("trips.card.\(trip.id)")
+        .contextMenu {
+            if !trip.isUnsorted, let organize = actions.organizeChapterWithAI {
+                Button {
+                    organize(trip, target?.trip)
+                } label: {
+                    Label(String(localized: "Let AI organize this chapter", table: "Settings"), systemImage: "sparkles")
+                }
+            }
+        }
     }
 
     private func content(printScale: CGFloat, showsMap: Bool) -> some View {
@@ -3557,6 +3684,12 @@ private struct TripCoverCard: View {
                     onReset: {
                         actions.resetCover(trip.id)
                         isPickingCover = false
+                    },
+                    onPickWithAI: actions.pickCoverWithAI.map { pick in
+                        {
+                            await pick(trip)
+                            isPickingCover = false
+                        }
                     }
                 )
             }
@@ -3591,168 +3724,6 @@ private struct TripCoverCard: View {
         } else {
             line
         }
-    }
-}
-
-/// Warm-paper cover picker shared by the shelf card front print and the
-/// chapter detail cover: Vision-ranked suggested covers first, then all
-/// photos in the chapter, plus a reset back to automatic selection.
-struct TripCoverPicker: View {
-    let photos: [MediaItem]
-    let shortlistIDs: [String]
-    let memoryItemIDs: Set<String>
-    let current: String?
-    let canResetToAutomatic: Bool
-    let onPick: (MediaItem) -> Void
-    let onReset: () -> Void
-    @Environment(\.modelContext) private var modelContext
-    @State private var favoriteIDs: Set<String> = []
-
-    private static let tileSize: CGFloat = 76
-    private static let gridSpacing: CGFloat = 6
-    private static let gridWidth: CGFloat = 4 * tileSize + 3 * gridSpacing
-    private let columns = Array(repeating: GridItem(.fixed(tileSize), spacing: gridSpacing), count: 4)
-
-    private var suggestedPhotos: [MediaItem] {
-        guard !shortlistIDs.isEmpty else { return [] }
-        let byID = Dictionary(photos.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        return shortlistIDs.prefix(CoverRanking.shortlistSize).compactMap { byID[$0] }
-    }
-
-    /// Caps the picker's scroll height so it fits cleanly inside compact
-    /// (652pt-tall) windows below the cover without protruding past the bottom edge.
-    static func maxScrollHeight(windowHeight: CGFloat?) -> CGFloat {
-        guard let windowHeight, windowHeight > 0 else { return 296 }
-        let coverHeight = min(
-            ChapterCoverMetrics.maximumHeight,
-            max(ChapterCoverMetrics.minimumHeight, (windowHeight * ChapterCoverMetrics.pageShare).rounded())
-        )
-        return min(360, max(180, windowHeight - coverHeight - 104))
-    }
-
-    private func estimatedHeight(suggestedCount: Int) -> CGFloat {
-        let allRows = CGFloat((photos.count + 3) / 4)
-        var total = allRows * (Self.tileSize + Self.gridSpacing) + 28
-        if suggestedCount > 0 {
-            let suggestedRows = CGFloat((suggestedCount + 3) / 4)
-            total += suggestedRows * (Self.tileSize + Self.gridSpacing) + 42
-        }
-        let windowHeight = NSApp.mainWindow?.contentLayoutRect.height ?? NSApp.keyWindow?.contentLayoutRect.height
-        return min(max(total, 110), Self.maxScrollHeight(windowHeight: windowHeight))
-    }
-
-    var body: some View {
-        let suggested = suggestedPhotos
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Text(String(localized: "Choose the cover"))
-                    .font(.headline)
-                    .foregroundStyle(Paper.ink)
-                Spacer(minLength: 8)
-                Button(action: onReset) {
-                    Text(String(localized: "Use automatic cover"))
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(canResetToAutomatic ? Paper.accent : Paper.muted.opacity(0.6))
-                }
-                .buttonStyle(.plain)
-                .disabled(!canResetToAutomatic)
-                .accessibilityIdentifier("chapter.cover.reset")
-            }
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    if !suggested.isEmpty {
-                        VStack(alignment: .leading, spacing: 8) {
-                            sectionHeader(String(localized: "Suggested covers"), count: suggested.count)
-                            LazyVGrid(columns: columns, spacing: Self.gridSpacing) {
-                                ForEach(suggested, id: \.id) { item in
-                                    coverTile(item: item, identifierPrefix: "trips.cover.suggested", showBadges: true)
-                                }
-                            }
-                        }
-                        Paper.line
-                            .frame(height: 1)
-                    }
-
-                    VStack(alignment: .leading, spacing: 8) {
-                        sectionHeader(String(localized: "All photos"), count: photos.count)
-                        LazyVGrid(columns: columns, spacing: Self.gridSpacing) {
-                            ForEach(photos, id: \.id) { item in
-                                coverTile(item: item, identifierPrefix: "trips.cover.pick", showBadges: false)
-                            }
-                        }
-                    }
-                }
-            }
-            .frame(width: Self.gridWidth, height: estimatedHeight(suggestedCount: suggested.count))
-        }
-        .padding(14)
-        .background(Paper.raised)
-        .task {
-            favoriteIDs = ChapterCoverRunner.favoriteIDs(modelContext)
-        }
-    }
-
-    private func sectionHeader(_ title: String, count: Int) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(title)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(Paper.muted)
-            Spacer(minLength: 8)
-            Text(verbatim: "\(count)")
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(Paper.muted)
-        }
-    }
-
-    private func coverTile(item: MediaItem, identifierPrefix: String, showBadges: Bool) -> some View {
-        let isCurrent = item.id == current
-        let shape = RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous)
-        return Button { onPick(item) } label: {
-            ThumbnailView(item: item, width: Int(Self.tileSize), height: Int(Self.tileSize))
-                .frame(width: Self.tileSize, height: Self.tileSize)
-                .clipShape(shape)
-                .overlay {
-                    if isCurrent {
-                        shape.stroke(Paper.accent, lineWidth: 2.5)
-                    }
-                }
-                .overlay(alignment: .topTrailing) {
-                    if isCurrent {
-                        Circle()
-                            .fill(Paper.accent)
-                            .frame(width: 18, height: 18)
-                            .overlay {
-                                Image(systemName: "checkmark")
-                                    .font(.caption2.weight(.bold))
-                                    .foregroundStyle(.white)
-                            }
-                            .shadow(color: Paper.shadow.opacity(0.25), radius: 2, y: 1)
-                            .padding(5)
-                    }
-                }
-                .overlay(alignment: .bottomTrailing) {
-                    if showBadges && (favoriteIDs.contains(item.id) || memoryItemIDs.contains(item.id)) {
-                        HStack(spacing: 3) {
-                            if favoriteIDs.contains(item.id) {
-                                Image(systemName: "heart.fill")
-                            }
-                            if memoryItemIDs.contains(item.id) {
-                                Image(systemName: "text.quote")
-                            }
-                        }
-                        .font(.caption2)
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 3)
-                        .background(Paper.shadow.opacity(0.55), in: Capsule())
-                        .padding(4)
-                    }
-                }
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(item.title)
-        .accessibilityIdentifier("\(identifierPrefix).\(item.id)")
     }
 }
 
@@ -4044,6 +4015,13 @@ private struct TripDetailView: View {
                     actions.resetCover(trip.id)
                     isPickingCover = false
                     isPickingCoverFromMore = false
+                },
+                onPickWithAI: actions.pickCoverWithAI.map { pick in
+                    {
+                        await pick(trip)
+                        isPickingCover = false
+                        isPickingCoverFromMore = false
+                    }
                 }
             )
         )
@@ -4590,6 +4568,15 @@ private struct TripDetailView: View {
                         help: String(localized: "Merge, make a book or delete"),
                         style: .toolbar
                     ) {
+                        if !trip.isUnsorted, let organize = actions.organizeChapterWithAI {
+                            TrailingMenuItem.action(
+                                title: String(localized: "Let AI organize this chapter", table: "Settings"),
+                                identifier: "trips.more.aiOrganize"
+                            ) {
+                                organize(trip, model)
+                            }
+                            TrailingMenuItem.divider
+                        }
                         if canChangeCover {
                             if hasPhotosToPickCover {
                                 TrailingMenuItem.action(

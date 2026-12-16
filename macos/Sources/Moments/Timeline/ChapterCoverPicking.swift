@@ -230,6 +230,8 @@ final class ChapterCoverRunner {
         var focus: @Sendable (CGImage) -> CoverFocus? = { (image: CGImage) -> CoverFocus? in ChapterCoverLooks.focus(of: image) }
         var asker: () -> ChapterCoverAI.Asker? = { ChapterCoverAI.asker() }
         var today: () -> Int = { ChapterCoverBook.day(of: Date()) }
+        /// True when the active cloud plan requires explicit user triggers for cloud AI cover picking.
+        var requiresManualTrigger: () -> Bool = { AISettings.load().requiresManualTriggerForAutomaticAI }
     }
 
     private let tools: Tools
@@ -287,6 +289,10 @@ final class ChapterCoverRunner {
     /// one question is asked about the whole chapter. `shelfIsComplete`
     /// says every kind of chapter has been built: only then are chapters
     /// missing for a month forgotten.
+    ///
+    /// Returns the chapter IDs for which cloud AI chose a cover photo during
+    /// this pass (empty when AI was not asked, failed, or returned no choice).
+    @discardableResult
     func run(
         chapters: [TimelineTrip],
         chosen: [String: String],
@@ -296,8 +302,10 @@ final class ChapterCoverRunner {
         stackIndex: PhotoStackIndex = .empty,
         context: ModelContext?,
         askAI: Bool,
-        shelfIsComplete: Bool = false
-    ) async {
+        shelfIsComplete: Bool = false,
+        manualAI: Bool = false,
+        forceReaskAI: Bool = false
+    ) async -> Set<String> {
         pass &+= 1
         let current: Int = pass
         let stored: ChapterCoverBook = ChapterCoverStore.book(defaults: tools.decisions)
@@ -309,12 +317,16 @@ final class ChapterCoverRunner {
         defer { save(now: true) }
         let live: [TimelineTrip] = chapters.filter { (trip: TimelineTrip) -> Bool in !trip.isUnsorted && !trip.orderedItems.isEmpty }
         let splitFavorites: (mine: Set<String>, partner: Set<String>) = context.map(Self.splitFavoriteIDs) ?? ([], [])
+        // Personal coding plans keep on-device Vision shortlist automatic while
+        // requiring an explicit manual click (`manualAI: true`) to ask cloud AI.
+        let allowAI = askAI && (manualAI || !tools.requiresManualTrigger())
         // After the AI could not be reached, the rest waits for a later pass.
-        var asker: ChapterCoverAI.Asker? = askAI ? tools.asker() : nil
+        var asker: ChapterCoverAI.Asker? = allowAI ? tools.asker() : nil
         let today: Int = tools.today()
         func stopped() -> Bool { Task.isCancelled || pass != current }
 
         var shownCovers: Set<String> = []
+        var aiPickedChapters: Set<String> = []
         for trip in live {
             if MainThreadTurns.mustWait { await MainThreadTurns.waitForBudget() }
             guard !stopped(), var book else { break }
@@ -390,8 +402,11 @@ final class ChapterCoverRunner {
             }
 
             if handID == nil, let asking = asker, let pick = self.book?.picks[trip.id],
-               self.book?.needsAI(trip.id, setup: asking.setup) == true {
+               forceReaskAI ? pick.shortlist.count > 1 : (self.book?.needsAI(trip.id, setup: asking.setup) == true) {
                 let reply: Answer? = await answer(from: asking, about: trip, pick: pick, photoIDs: Set(ids), images: images, itemByID: itemByID, memories: memories)
+                if case .chose(let chosenID?) = reply, pick.shortlist.contains(chosenID) {
+                    aiPickedChapters.insert(trip.id)
+                }
                 if reply == .later || reply == .refused { asker = nil }
                 guard !stopped() else { break }
             }
@@ -418,6 +433,7 @@ final class ChapterCoverRunner {
            latest.prune(keeping: Set(live.map(\.id)), covers: shownCovers, today: today) {
             book = latest
         }
+        return aiPickedChapters
     }
 
     enum Answer: Equatable {

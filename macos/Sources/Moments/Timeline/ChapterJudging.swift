@@ -400,6 +400,8 @@ final class ChapterJudgeRunner {
         /// When Settings › AI last found the setup working.
         var setupWorksAt: @MainActor () -> Date? = { AISettings.setupWorksAt }
         var now: @MainActor () -> Date = { Date.now }
+        /// True when the active cloud plan requires manual user triggers for automatic AI calls.
+        var requiresManualTrigger: @MainActor () -> Bool = { AISettings.load().requiresManualTriggerForAutomaticAI }
     }
 
     /// Trips being judged in this pass, and how many are done.
@@ -461,7 +463,16 @@ final class ChapterJudgeRunner {
     /// the next answer fails the same way; a refusal never does. Asked
     /// again, trips held up go first. Off, or with the rules alone, a trip
     /// marked by an earlier run is judged again once, unmarked, as before.
-    func run(trips: [Trip], places: KnownPlaceBook, found: [FoundPlace], store: LibraryStore? = nil) async {
+    func run(
+        trips: [Trip],
+        places: KnownPlaceBook,
+        found: [FoundPlace],
+        store: LibraryStore? = nil,
+        manual: Bool = false,
+        pruneMissing: Bool = true
+    ) async {
+        let manualOnly = tools.requiresManualTrigger()
+        guard manual || !manualOnly else { return }
         let decisions = tools.decisions()
         var book = ChapterJudgeStore.book(defaults: decisions)
         guard book.enabled, !trips.isEmpty else { return }
@@ -482,7 +493,9 @@ final class ChapterJudgeRunner {
             decisions: decisions,
             engine: engine,
             // With no model, judging with the rules alone takes the marks off.
-            asksAgain: tools.asksAgain() && engine != .rules,
+            // Under personal coding plans, automatic miss retries stay disabled.
+            asksAgain: tools.asksAgain() && engine != .rules && !manualOnly,
+            manual: manual,
             setupWorksAt: tools.setupWorksAt(),
             bases: bases,
             names: ChapterEvidenceBuilder.privateNames(places: places, found: found)
@@ -516,8 +529,10 @@ final class ChapterJudgeRunner {
             }
             work.append(ChapterJudgePass.Entry(trip: trip, items: items, stops: stops, calendar: calendar, signature: signature, rank: rank))
         }
-        book.prune(keeping: Set(tripIDs))
-        ChapterJudgeStore.save(book, defaults: decisions)
+        if pruneMissing {
+            book.prune(keeping: Set(tripIDs))
+            ChapterJudgeStore.save(book, defaults: decisions)
+        }
         guard !work.isEmpty else { return }
         // Newest first: what was just imported is judged first. Asked again,
         // trips a failure held up go before the ones that failed themselves,
@@ -569,6 +584,7 @@ private final class ChapterJudgePass {
     }
 
     let asksAgain: Bool
+    private let manual: Bool
     private let tools: ChapterJudgeRunner.Tools
     private let decisions: any DecisionStore
     private let engine: ChapterJudgeEngine
@@ -593,6 +609,7 @@ private final class ChapterJudgePass {
         decisions: any DecisionStore,
         engine: ChapterJudgeEngine,
         asksAgain: Bool,
+        manual: Bool = false,
         setupWorksAt: Date?,
         bases: [EvidenceBase],
         names: [String]
@@ -601,6 +618,7 @@ private final class ChapterJudgePass {
         self.decisions = decisions
         self.engine = engine
         self.asksAgain = asksAgain
+        self.manual = manual
         self.setupWorksAt = setupWorksAt
         self.bases = bases
         self.names = names
@@ -608,7 +626,12 @@ private final class ChapterJudgePass {
 
     /// The photos changed, or the model missed it and it is time to ask
     /// again; off, a mark left by an earlier run is taken off once.
+    /// An explicit manual pass judges any chapter the person did not already
+    /// decide by hand.
     func wanted(_ book: ChapterJudgeBook, _ id: String, _ signature: String) -> Bool {
+        if manual {
+            return book.verdicts[id]?.verdict.source != .person
+        }
         if book.needsJudging(id, signature: signature) { return true }
         guard asksAgain else { return book.hasMiss(id) }
         return book.asksAgain(id, now: tools.now(), setupWorksAt: setupWorksAt)
@@ -709,13 +732,14 @@ private final class ChapterJudgePass {
         }
         /// The model was asked about this trip itself.
         let asked = question.prompt != nil
-        if asksAgain, asked, !stopped {
+        let stopsOnHoldUp = asksAgain || manual
+        if stopsOnHoldUp, asked, !stopped {
             if let missed {
                 MomentsLog.error(.ai, "chapter-judge-missed", error: missed)
                 if heldUp == nil, ModelMiss.holdsUpThePass(missed, after: previousMiss) {
                     heldUp = missed
                     // The setup's or the service's own say: its wait counts from now.
-                    if ModelMiss.holdsUpThePass(missed) { missedAt = tools.now() }
+                    if asksAgain, ModelMiss.holdsUpThePass(missed) { missedAt = tools.now() }
                 }
             }
             previousMiss = missed
@@ -726,7 +750,7 @@ private final class ChapterJudgePass {
         guard stands(entry.trip) else { return next }
         // Stopped while the pass goes on (its session went away): the
         // trip stays as it was, to be asked next time.
-        if asksAgain, stopped { return next }
+        if stopsOnHoldUp, stopped { return next }
         record(verdict, for: entry, missed: missed, asked: asked)
         return next
     }
@@ -738,7 +762,7 @@ private final class ChapterJudgePass {
     private func notAsked(_ index: Int, _ question: Question?) async {
         let entry = work[index]
         defer { step() }
-        guard let heldUp, stands(entry.trip) else { return }
+        guard asksAgain, let heldUp, stands(entry.trip) else { return }
         if markAgain(entry, heldUp) { return }
         var ready = question
         if ready == nil { ready = await self.question(for: entry, asking: false) }
@@ -764,6 +788,11 @@ private final class ChapterJudgePass {
         // The person may have answered meanwhile; their answer stays.
         var book = ChapterJudgeStore.book(defaults: decisions)
         guard book.enabled, wanted(book, entry.trip.id, entry.signature) else { return }
+        // On a manual personal-plan pass without automatic retries, a failed
+        // request must not downgrade an existing verdict (such as `.model`) to `.rules`.
+        if manual, missed != nil, !asksAgain, book.verdicts[entry.trip.id] != nil {
+            return
+        }
         if asksAgain, let missed {
             book.record(verdict, for: entry.trip.id, signature: entry.signature, now: tools.now(),
                         missed: missed, missedAt: missTime(), heldUp: !asked)
