@@ -124,6 +124,7 @@ struct ChapterNewSheet: View {
                 onCreate(name, chosenType, isCustom ? customSymbol : nil, start, max(start, end))
                 dismiss()
             }
+            .buttonStyle(.borderedProminent)
             .keyboardShortcut(.defaultAction)
             .disabled(isCustom && customLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             .accessibilityIdentifier("trips.new.create")
@@ -183,7 +184,7 @@ struct ChapterNewSheet: View {
             }
         }
         VStack(alignment: .leading, spacing: 3) {
-            Text(String(localized: "Will add \(preview.joining) · will take out \(0)"))
+            Text(Self.joiningPreviewText(count: preview.joining))
             if preview.elsewhere > 0 {
                 Text(String(localized: "\(preview.elsewhere) in other chapters stay there"))
                     .foregroundStyle(Paper.muted)
@@ -193,6 +194,10 @@ struct ChapterNewSheet: View {
         .foregroundStyle(Paper.ink)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("trips.new.preview")
+    }
+
+    static func joiningPreviewText(count: Int) -> String {
+        String(localized: "Will add \(count) photos", table: "MainWindow")
     }
 
     /// The preset kinds, the tags already used, and "Other…" for a new tag.

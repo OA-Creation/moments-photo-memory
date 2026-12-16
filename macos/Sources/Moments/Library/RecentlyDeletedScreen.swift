@@ -13,6 +13,7 @@ import SwiftUI
 struct RecentlyDeletedScreen: View {
     @Environment(SelectionModel.self) private var shared
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(LibraryStore.self) private var store
     private var items: [MediaItem] { store.deletedItems }
     @State private var selected: Set<String> = []
@@ -146,14 +147,16 @@ struct RecentlyDeletedScreen: View {
                 identifier: "recently-deleted.recover",
                 showsTitle: showsTitles
             ) {
-                withAnimation(Motion.quick) {
+                withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
                     RecentlyDeleted.recover(targets, context: modelContext)
                     selected = []
                 }
             }
+            .buttonStyle(.borderedProminent)
             actionButton(
                 selected.isEmpty ? String(localized: "Delete All") : String(localized: "Delete"),
                 icon: "trash",
+                role: .destructive,
                 identifier: "recently-deleted.delete",
                 showsTitle: showsTitles
             ) {
@@ -164,8 +167,15 @@ struct RecentlyDeletedScreen: View {
         .disabled(targets.isEmpty)
     }
 
-    private func actionButton(_ title: String, icon: String, identifier: String, showsTitle: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+    private func actionButton(
+        _ title: String,
+        icon: String,
+        role: ButtonRole? = nil,
+        identifier: String,
+        showsTitle: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(role: role, action: action) {
             if showsTitle {
                 Label(title, systemImage: icon)
             } else {
@@ -193,10 +203,7 @@ struct RecentlyDeletedScreen: View {
                 }
                 .overlay(alignment: .bottomLeading) {
                     if item.kind == .video {
-                        Image(systemName: "video.fill")
-                            .font(.caption)
-                            .foregroundStyle(.white)
-                            .shadow(color: Paper.shadow.opacity(0.4), radius: 2)
+                        videoBadge(for: item)
                             .padding(7)
                     }
                 }
@@ -223,11 +230,37 @@ struct RecentlyDeletedScreen: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(item.title.isEmpty ? String(localized: "Photo") : item.title)
-        .accessibilityValue(isSelected ? "Selected" : "Not selected")
+        .accessibilityLabel(item.title.isEmpty ? (item.kind == .video ? String(localized: "Video", table: "MainWindow") : String(localized: "Photo")) : item.title)
+        .accessibilityValue(Self.selectionAccessibilityValue(isSelected: isSelected))
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction { click(item.id) }
         .accessibilityIdentifier("recently-deleted.photo.\(item.id)")
+    }
+
+    @ViewBuilder
+    private func videoBadge(for item: MediaItem) -> some View {
+        if let durationText = LibraryMediaDurationFormat.text(for: item.duration) {
+            HStack(spacing: 3) {
+                Image(systemName: "play.fill")
+                    .font(.caption2)
+                Text(verbatim: durationText)
+                    .font(.caption2.weight(.semibold))
+                    .monospacedDigit()
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .background(Paper.shadow.opacity(0.45), in: Capsule())
+        } else {
+            Image(systemName: "video.fill")
+                .font(.caption)
+                .foregroundStyle(.white)
+                .shadow(color: Paper.shadow.opacity(0.4), radius: 2)
+        }
+    }
+
+    static func selectionAccessibilityValue(isSelected: Bool) -> String {
+        isSelected ? String(localized: "Selected") : String(localized: "Not selected")
     }
 
     private func menuTargets(_ item: MediaItem) -> [MediaItem] {
@@ -335,7 +368,7 @@ struct RecentlyDeletedScreen: View {
                 }
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(item.title.isEmpty ? String(localized: "Photo") : item.title)
-                .accessibilityValue(isSelected ? "Selected" : "Not selected")
+                .accessibilityValue(Self.selectionAccessibilityValue(isSelected: isSelected))
                 .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
                 .accessibilityAction { screenClick(item.id, order: order) }
                 .accessibilityIdentifier("recently-deleted.screen-image.\(item.id)")
@@ -355,7 +388,7 @@ struct RecentlyDeletedScreen: View {
 
     private func bringBack(_ ids: [String]) {
         let targets: [MediaItem] = ids.compactMap { (id: String) -> MediaItem? in store.itemsByID[id] }
-        withAnimation(Motion.quick) {
+        withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
             ScreenImageRecordStore.bringBack(targets, context: modelContext)
             screenSelected.subtract(ids)
             // At once, not after the decision's write a moment later.

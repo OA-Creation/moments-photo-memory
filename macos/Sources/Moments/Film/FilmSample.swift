@@ -1,5 +1,4 @@
 import AVFoundation
-import AVKit
 import MomentsCore
 import SwiftData
 import SwiftUI
@@ -27,7 +26,7 @@ struct FilmSampleSheet: View {
                 ZStack {
                     Paper.well
                     if let player {
-                        VideoPlayer(player: player)
+                        FilmBorderlessVideoView(player: player)
                     }
                 }
                 .aspectRatio(16.0 / 9.0, contentMode: .fit)
@@ -82,6 +81,7 @@ struct FilmSampleSheet: View {
                 Task { await director.takeSample(trip, container: container) }
                 onClose()
             }
+            .buttonStyle(.borderedProminent)
             .keyboardShortcut(.defaultAction)
             .disabled(style == nil)
             .accessibilityIdentifier("film.sample.take")
