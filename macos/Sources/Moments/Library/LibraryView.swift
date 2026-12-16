@@ -3594,40 +3594,33 @@ private struct LibraryPhotoMenuContent: View {
     }
 }
 
-/// The other person's words. Arriving while you look (`InkReveal`), they
-/// come in like ink, once; otherwise plain text, with no renderer. Not in
-/// the grid while the photo viewer covers it, or the ink would dry where
-/// nobody sees it.
+/// The other person's words. In the grid (`!isLarge`) renders at most two lines
+/// of clean translation with zero buttons or footnotes; in expanded views
+/// (`isLarge`) renders `TranslatedTextBlock` with the quiet footnote, context
+/// menu, and `InkReveal` handoff.
 private struct PartnerMemoryText: View {
     @Environment(SelectionModel.self) private var selection: SelectionModel?
     let memoryID: String
     let text: String
     let isLarge: Bool
-    /// Latched once the words are armed, so a later redraw (after the ink
-    /// disarms them) does not cut the ink short.
-    @State private var inks: Bool
-
-    init(memoryID: String, text: String, isLarge: Bool) {
-        self.memoryID = memoryID
-        self.text = text
-        self.isLarge = isLarge
-        _inks = State(initialValue: InkReveal.isArmed(InkReveal.memoryKey(memoryID)))
-    }
+    var glossary: TranslationGlossary = .empty
+    var translationContext: (() -> TranslationContext)? = nil
 
     var body: some View {
         let key: String = InkReveal.memoryKey(memoryID)
-        Group {
-            if inks, isLarge || selection?.viewerRequest == nil {
-                InkRevealText(text: text, once: key).id(key)
-            } else {
-                Text(text)
-            }
-        }
-        // Armed after the line was already up: the words arrived while the
-        // page was showing them.
-        .onChange(of: InkReveal.isArmed(key)) { _, armed in
-            if armed { inks = true }
-        }
+        TranslatedTextBlock(
+            itemID: memoryID,
+            text: text,
+            author: .partner,
+            glossary: glossary,
+            presentation: isLarge ? .expanded : .compact(lineLimit: MemoryEditor.gridLines),
+            font: PaperType.memory,
+            foregroundStyle: LibraryPalette.ink,
+            inkRevealKey: (isLarge || selection?.viewerRequest == nil) ? key : nil,
+            textSelectionEnabled: isLarge,
+            translationContext: translationContext,
+            accessibilityIDPrefix: "library.memory.other.\(memoryID)"
+        )
     }
 }
 
@@ -3650,6 +3643,9 @@ struct PhotoMemories: View {
     /// Called once `autoFocusReply` is consumed so subsequent `⌘I` toggles do
     /// not reopen the reply composer.
     var onConsumeAutoFocusReply: (() -> Void)? = nil
+    /// Named people known in the viewer/library context, protected from
+    /// translation alongside `myName` and `partnerName`.
+    var personNames: [String] = []
 
     var body: some View {
         let allMemories = item.memories
@@ -3671,7 +3667,8 @@ struct PhotoMemories: View {
                 others: others,
                 isLarge: isLarge,
                 autoReplyMemoryID: autoReplyID,
-                onConsumeAutoFocusReply: onConsumeAutoFocusReply
+                onConsumeAutoFocusReply: onConsumeAutoFocusReply,
+                personNames: personNames
             )
         }
     }
@@ -3692,7 +3689,9 @@ struct PhotoMemories: View {
                         memory: own,
                         isLarge: true,
                         autoFocusReply: autoReplyMemoryID == own.id,
-                        onConsumeAutoFocusReply: autoReplyMemoryID == own.id ? onConsumeAutoFocusReply : nil
+                        onConsumeAutoFocusReply: autoReplyMemoryID == own.id ? onConsumeAutoFocusReply : nil,
+                        coarsePlaceName: item.effectivePlaceName,
+                        personNames: personNames
                     )
                         .padding(.leading, 12)
                 }
@@ -3730,6 +3729,7 @@ struct PhotoMemories: View {
 /// Only built when a photo also has another person's (or older) memories, so
 /// ordinary grid photos never register `@AppStorage` observers for author names.
 private struct PhotoMemoriesWithOthers: View {
+    @Environment(\.modelContext) private var modelContext
     @AppStorage(AuthorNames.myNameKey) private var myName = ""
     @AppStorage(AuthorNames.partnerNameKey) private var partnerName = ""
     let item: MediaItem
@@ -3739,13 +3739,59 @@ private struct PhotoMemoriesWithOthers: View {
     let isLarge: Bool
     var autoReplyMemoryID: String? = nil
     var onConsumeAutoFocusReply: (() -> Void)? = nil
+    var personNames: [String] = []
+
+    private var translationGlossary: TranslationGlossary {
+        TranslationGlossary.fromAuthorNames(
+            myName: myName,
+            partnerName: partnerName,
+            personNames: personNames
+        )
+    }
 
     @ViewBuilder
     private func memoryText(_ memory: Memory) -> some View {
         if memory.isOwn {
             Text(memory.text)
+                .font(.system(.body, design: .serif))
+                .foregroundStyle(LibraryPalette.ink)
+                .lineLimit(isLarge ? nil : MemoryEditor.gridLines)
+                .truncationMode(.tail)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("library.memory.other.\(memory.id)")
         } else {
-            PartnerMemoryText(memoryID: memory.id, text: memory.text, isLarge: isLarge)
+            let coarsePlace = item.effectivePlaceName
+            let targetMemoryID = memory.id
+            let photoID = item.id
+            PartnerMemoryText(
+                memoryID: memory.id,
+                text: memory.text,
+                isLarge: isLarge,
+                glossary: translationGlossary,
+                translationContext: isLarge ? {
+                    let replies = (try? modelContext.fetch(
+                        FetchDescriptor<Comment>(
+                            predicate: #Predicate { $0.memoryID == targetMemoryID },
+                            sortBy: [SortDescriptor(\Comment.createdAt)]
+                        )
+                    )) ?? []
+                    return CloudAITranslationEngine.makePhotoContext(
+                        forPhotoID: photoID,
+                        replies: replies.map {
+                            CloudAITranslationEngine.SamePhotoReply(
+                                id: $0.id,
+                                mediaID: photoID,
+                                text: $0.text,
+                                createdAt: $0.createdAt
+                            )
+                        },
+                        authorRoleDescription: "partner memory",
+                        coarsePlaceName: coarsePlace
+                    )
+                } : nil
+            )
         }
     }
 
@@ -3756,16 +3802,6 @@ private struct PhotoMemoriesWithOthers: View {
                 VStack(alignment: .leading, spacing: 2) {
                     MemoryByline(memory: memory, showsName: showsNames, name: name(isOwn: memory.isOwn))
                     memoryText(memory)
-                        .font(.system(.body, design: .serif))
-                        .foregroundStyle(LibraryPalette.ink)
-                        // In the grid at most two lines, like your own; the
-                        // viewer shows it all.
-                        .lineLimit(isLarge ? nil : MemoryEditor.gridLines)
-                        .truncationMode(.tail)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .accessibilityIdentifier("library.memory.other.\(memory.id)")
                     // Comments grow right under the memory (issue #28).
                     gridOrLargeComments(memory)
                         .padding(.leading, isLarge ? 12 : 0)
@@ -3803,7 +3839,9 @@ private struct PhotoMemoriesWithOthers: View {
                 memory: memory,
                 isLarge: true,
                 autoFocusReply: autoReplyMemoryID == memory.id,
-                onConsumeAutoFocusReply: autoReplyMemoryID == memory.id ? onConsumeAutoFocusReply : nil
+                onConsumeAutoFocusReply: autoReplyMemoryID == memory.id ? onConsumeAutoFocusReply : nil,
+                coarsePlaceName: item.effectivePlaceName,
+                personNames: personNames
             )
         } else if let watchedCounts = state.commentCounts {
             if let count = watchedCounts.countsByMemoryID[memory.id], count > 0 {

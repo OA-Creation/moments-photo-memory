@@ -19,6 +19,7 @@ struct LanguageSettingsSection: View {
     let relaunch: @MainActor () -> Void
 
     @State private var selectedLanguage: AppLanguage
+    @State private var translationSettings: TranslationSettingsModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @MainActor
@@ -26,13 +27,15 @@ struct LanguageSettingsSection: View {
         launchLanguage: AppLanguage = AppLanguage.atLaunch,
         loadLanguage: @escaping () -> AppLanguage = { AppLanguage.chosen() },
         saveLanguage: @escaping (AppLanguage) -> Void = { AppLanguage.choose($0) },
-        relaunch: @escaping @MainActor () -> Void = { AppLanguage.relaunch() }
+        relaunch: @escaping @MainActor () -> Void = { AppLanguage.relaunch() },
+        translationDefaults: UserDefaults = TranslationSettings.store
     ) {
         self.launchLanguage = launchLanguage
         self.loadLanguage = loadLanguage
         self.saveLanguage = saveLanguage
         self.relaunch = relaunch
         self._selectedLanguage = State(initialValue: loadLanguage())
+        self._translationSettings = State(initialValue: TranslationSettingsModel(defaults: translationDefaults))
     }
 
     private var needsRelaunch: Bool {
@@ -62,6 +65,7 @@ struct LanguageSettingsSection: View {
             .id(SettingsJump.language)
             .onAppear {
                 selectedLanguage = loadLanguage()
+                translationSettings.reload()
             }
 
             if needsRelaunch {
@@ -92,6 +96,45 @@ struct LanguageSettingsSection: View {
                 .transition(.opacity.combined(with: .move(edge: .top)))
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("settings.language.relaunch-banner")
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle(isOn: $translationSettings.isAutoTranslateEnabled) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Translate into my language", tableName: "Translation")
+                            .foregroundStyle(Paper.ink)
+                        Text(
+                            "Automatically translates memories and replies your partner writes in another language. What you write stays as written.",
+                            tableName: "Translation"
+                        )
+                        .font(.caption)
+                        .foregroundStyle(Paper.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .toggleStyle(.switch)
+                .accessibilityIdentifier("settings.language.autoTranslate")
+
+                if translationSettings.isAutoTranslateEnabled {
+                    PaperStatus(
+                        .done,
+                        String(
+                            localized: "Uses Apple offline translation by default. Right-click any item to refine with your AI.",
+                            table: "Translation"
+                        )
+                    )
+                    .font(.caption)
+                    .accessibilityIdentifier("settings.language.autoTranslateStatus")
+                } else {
+                    Text(
+                        "Automatic translation is off. Memories and replies stay in their original language (you can still right-click to translate with AI).",
+                        tableName: "Translation"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(Paper.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("settings.language.autoTranslateStatus")
+                }
             }
         }
     }

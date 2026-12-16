@@ -3897,6 +3897,7 @@ private struct TripDetailView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.locale) private var locale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.translationCoordinator) private var translationCoordinator
     @State private var exportingBook = false
     @State private var filmPanel: FilmPanel?
     @State private var filmSetupPopover = ClampedPopoverState()
@@ -4207,20 +4208,26 @@ private struct TripDetailView: View {
         }
     }
 
+    private var isPartnerNamedTitle: Bool {
+        isReceived || (model?.updatedBy.map { !$0.isEmpty && !AuthorNames.isLocal($0) } ?? false)
+    }
+
     var body: some View {
         #if DEBUG
         let _ = ScrollProbe.count("chapter.page.body")
         #endif
+        let chapterGlossary = TranslationGlossary.fromAuthorNames(myName: myName, partnerName: partnerName)
         ScrollViewReader { scrollProxy in
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
             // The card's print in front, grown into the page's cover.
             if let cover {
-                ChapterCover(
-                    tripID: trip.id,
+                TranslatedChapterCover(
+                    trip: trip,
+                    isPartnerNamedTitle: isPartnerNamedTitle,
+                    summary: TripText.summaryLine(trip, visits: frequent?.visitDays),
+                    glossary: chapterGlossary,
                     item: cover,
-                    name: TripText.name(trip),
-                    detail: TripText.summaryLine(trip, visits: frequent?.visitDays),
                     shared: isTogether,
                     ownFace: ownFace,
                     partnerFace: partnerFace,
@@ -4632,6 +4639,15 @@ private struct TripDetailView: View {
             await TransitionFreezeGate.shared.waitUntilSettled()
             guard !Task.isCancelled else { return }
             if makesFilms { FilmDirector.shared.follow() }
+            if let coordinator = translationCoordinator, coordinator.isAutoTranslateEnabled {
+                let items = ChapterTranslationSupport.prewarmItems(
+                    trip: trip,
+                    memories: memories,
+                    isReceived: isPartnerNamedTitle,
+                    glossary: chapterGlossary
+                )
+                if !items.isEmpty { _ = await coordinator.prewarmChapter(items, waitForTransition: false) }
+            }
         }
         .task(id: chapterCommentsKey) {
             let memoryIDs = Set(trip.orderedItems.flatMap { $0.memories.map(\.memoryID).filter { !$0.isEmpty } })
@@ -5285,10 +5301,23 @@ struct TripPlaceBlock: View {
                             .foregroundStyle(accent)
                         Spacer(minLength: 4)
                     }
-                    Text(memory.text)
-                        .font(PaperType.memory)
-                        .foregroundStyle(Paper.ink)
-                        .fixedSize(horizontal: false, vertical: true)
+                    if memory.isOwn {
+                        Text(memory.text)
+                            .font(PaperType.memory)
+                            .foregroundStyle(Paper.ink)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        TranslatedTextBlock(
+                            itemID: refID,
+                            text: memory.text,
+                            author: .partner,
+                            glossary: TranslationGlossary.fromAuthorNames(myName: myName, partnerName: partnerName),
+                            presentation: .expanded,
+                            font: PaperType.memory,
+                            foregroundStyle: Paper.ink,
+                            accessibilityIDPrefix: "trips.featuredMemory.\(refID)"
+                        )
+                    }
 
                     if !threads.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
@@ -5335,31 +5364,14 @@ struct TripPlaceBlock: View {
     }
 
     private func inlineCommentRow(_ comment: ChapterCommentSnapshot, photoID: String) -> some View {
-        let authorLabel = AuthorNames.label(isOwn: comment.isOwn, myName: myName, partnerName: partnerName)
-        let accent = comment.isOwn ? Paper.accent : Paper.partner
-        return Button {
-            onOpen(photoID)
-        } label: {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 5) {
-                    if !comment.isOwn {
-                        PartnerAvatarView(face: partnerFace, name: authorLabel, size: 14)
-                    }
-                    Text(authorLabel)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(accent)
-                }
-                Text(comment.text)
-                    .font(PaperType.comment)
-                    .foregroundStyle(Paper.ink)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .multilineTextAlignment(.leading)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("trips.comment.\(comment.id)")
+        ChapterInlineCommentRow(
+            comment: comment,
+            photoID: photoID,
+            partnerFace: partnerFace,
+            myName: myName,
+            partnerName: partnerName,
+            onOpen: onOpen
+        )
     }
 
     static func photoAccessibilityLabel(title: String, kindRaw: String) -> String {

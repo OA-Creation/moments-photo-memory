@@ -23,6 +23,50 @@
         }
       }
     },
+    "Automatic translation is off. Memories and replies stay in their original language (you can still right-click to translate with AI)." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Automatische Übersetzung ist aus. Erinnerungen und Antworten bleiben im Original (Rechtsklick für KI-Übersetzung weiterhin möglich)."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Automatic translation is off. Memories and replies stay in their original language (you can still right-click to translate with AI)."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已关闭自动翻译，所有回忆与留言将直接显示原文（仍可右键单条精译）。"
+          }
+        }
+      }
+    },
+    "Automatically translates memories and replies your partner writes in another language. What you write stays as written." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Übersetzt Erinnerungen und Antworten deines Partners in einer anderen Sprache automatisch. Was du schreibst, bleibt im Original."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Automatically translates memories and replies your partner writes in another language. What you write stays as written."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自动把对方用其他语言写的回忆和留言译成你的语言；你自己写的内容默认保留原文。"
+          }
+        }
+      }
+    },
     "Copy original" : {
       "localizations" : {
         "de" : {
@@ -151,6 +195,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "前往设置 › AI 与动画"
+          }
+        }
+      }
+    },
+    "Original: %@" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Original: %@"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Original: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "原文：%@"
           }
         }
       }
@@ -287,6 +353,28 @@
         }
       }
     },
+    "Translate into my language" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Automatisch übersetzen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Translate into my language"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自动翻译成我的语言"
+          }
+        }
+      }
+    },
     "Translated by %@" : {
       "localizations" : {
         "de" : {
@@ -305,6 +393,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "由 %@ 翻译"
+          }
+        }
+      }
+    },
+    "Uses Apple offline translation by default. Right-click any item to refine with your AI." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Standardmäßig offline über Apple. Mit Rechtsklick kannst du einzelne Einträge mit deiner KI übersetzen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Uses Apple offline translation by default. Right-click any item to refine with your AI."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "默认由 Apple 离线翻译，不联网也能用；右键单条可「用我的 AI 精译」。"
           }
         }
       }

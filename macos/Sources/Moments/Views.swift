@@ -960,6 +960,8 @@ private struct PartnerActivityWatcher: View {
 
 private struct SidebarSettingsButton: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(AuthorNames.myNameKey) private var myName = ""
+    @AppStorage(AuthorNames.partnerNameKey) private var partnerName = ""
     @State private var isHovered = false
 
     var body: some View {
@@ -1123,6 +1125,8 @@ private struct PartnerActivityRow: View {
     let locale: Locale
     let action: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(AuthorNames.myNameKey) private var myName = ""
+    @AppStorage(AuthorNames.partnerNameKey) private var partnerName = ""
     @State private var isHovered = false
 
     var body: some View {
@@ -1157,11 +1161,16 @@ private struct PartnerActivityRow: View {
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(Paper.muted)
                     }
-                    Text(entry.text)
-                        .font(PaperType.comment)
-                        .foregroundStyle(Paper.ink)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
+                    TranslatedTextBlock(
+                        itemID: entry.id,
+                        text: entry.text,
+                        author: .partner,
+                        glossary: TranslationGlossary.fromAuthorNames(myName: myName, partnerName: partnerName),
+                        presentation: .compact(lineLimit: 2),
+                        font: PaperType.comment,
+                        foregroundStyle: Paper.ink
+                    )
+                    .multilineTextAlignment(.leading)
                 }
             }
             .padding(8)

@@ -138,3 +138,19 @@ final class TranslationSettingsModel {
         }
     }
 }
+
+extension TranslationGlossary {
+    /// Builds a protected-names glossary from the couple's own display names
+    /// (`myName` / `partnerName`) plus any additional named people (for example
+    /// `Person.name` entries known in the current photo or library context).
+    static func fromAuthorNames(
+        myName: String,
+        partnerName: String,
+        personNames: [String] = []
+    ) -> TranslationGlossary {
+        TranslationGlossary(
+            personNames: personNames,
+            nicknames: [myName, partnerName]
+        )
+    }
+}

@@ -114,6 +114,7 @@ struct MemoryHistory: View {
         MemoryRecordHistoryPopover(
             recordID: memory.id,
             authorName: name,
+            isOwn: memory.isOwn,
             currentText: memory.text,
             currentUpdatedAt: memory.updatedAt,
             revisions: older,
@@ -130,6 +131,7 @@ struct RecordConflictHistoryButton: View {
     @Environment(\.modelContext) private var modelContext
     let recordID: String
     let authorName: String
+    let isOwn: Bool
     let currentText: String
     let currentUpdatedAt: Date
     let canRestore: Bool
@@ -146,6 +148,7 @@ struct RecordConflictHistoryButton: View {
         let id = collectionMemory.id
         self.recordID = id
         self.authorName = authorName
+        self.isOwn = AuthorNames.isLocal(collectionMemory.authorAccountID)
         self.currentText = collectionMemory.text
         self.currentUpdatedAt = collectionMemory.updatedAt
         self.canRestore = canRestore && AuthorNames.isLocal(collectionMemory.authorAccountID)
@@ -165,6 +168,7 @@ struct RecordConflictHistoryButton: View {
         let id = photoNote.id
         self.recordID = id
         self.authorName = authorName
+        self.isOwn = AuthorNames.isLocal(photoNote.authorAccountID)
         self.currentText = photoNote.text
         self.currentUpdatedAt = photoNote.updatedAt
         self.canRestore = canRestore && AuthorNames.isLocal(photoNote.authorAccountID)
@@ -184,6 +188,7 @@ struct RecordConflictHistoryButton: View {
         let id = placeNote.id
         self.recordID = id
         self.authorName = authorName
+        self.isOwn = AuthorNames.isLocal(placeNote.authorAccountID)
         self.currentText = placeNote.text
         self.currentUpdatedAt = placeNote.updatedAt
         self.canRestore = canRestore && AuthorNames.isLocal(placeNote.authorAccountID)
@@ -210,6 +215,7 @@ struct RecordConflictHistoryButton: View {
                     MemoryRecordHistoryPopover(
                         recordID: recordID,
                         authorName: authorName,
+                        isOwn: isOwn,
                         currentText: currentText,
                         currentUpdatedAt: currentUpdatedAt,
                         revisions: orderedRevisions,
@@ -227,8 +233,11 @@ struct RecordConflictHistoryButton: View {
 /// Shared popover showing the live version and every earlier/conflict revision,
 /// with an optional 1-click "Recover" button on each earlier version.
 private struct MemoryRecordHistoryPopover: View {
+    @AppStorage(AuthorNames.myNameKey) private var myName = ""
+    @AppStorage(AuthorNames.partnerNameKey) private var partnerName = ""
     let recordID: String
     let authorName: String
+    let isOwn: Bool
     let currentText: String
     let currentUpdatedAt: Date
     let revisions: [MemoryRevision]
@@ -243,13 +252,14 @@ private struct MemoryRecordHistoryPopover: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     version(
+                        versionID: "\(recordID).current",
                         label: Text(String(localized: "Now")) + Text(verbatim: " · ") + Text(currentUpdatedAt, format: .dateTime.month().day().hour().minute()),
                         text: currentText,
                         revision: nil
                     )
                     ForEach(revisions, id: \.id) { revision in
                         Divider()
-                        version(label: label(for: revision), text: revision.text, revision: revision)
+                        version(versionID: revision.id, label: label(for: revision), text: revision.text, revision: revision)
                     }
                 }
             }
@@ -269,7 +279,7 @@ private struct MemoryRecordHistoryPopover: View {
         return Text(String(localized: "\(dateText) · Version from another device"))
     }
 
-    private func version(label: Text, text: String, revision: MemoryRevision?) -> some View {
+    private func version(versionID: String, label: Text, text: String, revision: MemoryRevision?) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 label
@@ -284,11 +294,25 @@ private struct MemoryRecordHistoryPopover: View {
                         .accessibilityIdentifier("library.conflictHistory.restore.\(revision.id)")
                 }
             }
-            Text(text)
-                .font(.system(.body, design: .serif))
-                .foregroundStyle(Paper.ink)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
+            if isOwn {
+                Text(text)
+                    .font(PaperType.memory)
+                    .foregroundStyle(Paper.ink)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                TranslatedTextBlock(
+                    itemID: versionID,
+                    text: text,
+                    author: .partner,
+                    glossary: TranslationGlossary.fromAuthorNames(myName: myName, partnerName: partnerName),
+                    presentation: .expanded,
+                    font: PaperType.memory,
+                    foregroundStyle: Paper.ink,
+                    textSelectionEnabled: true,
+                    accessibilityIDPrefix: "library.memory.history.\(versionID)"
+                )
+            }
         }
     }
 }
@@ -302,18 +326,24 @@ struct MemoryComments: View {
     var isLarge = false
     var autoFocusReply = false
     var onConsumeAutoFocusReply: (() -> Void)? = nil
+    var coarsePlaceName: String? = nil
+    var personNames: [String] = []
     @Query private var comments: [Comment]
 
     init(
         memory: Memory,
         isLarge: Bool = false,
         autoFocusReply: Bool = false,
-        onConsumeAutoFocusReply: (() -> Void)? = nil
+        onConsumeAutoFocusReply: (() -> Void)? = nil,
+        coarsePlaceName: String? = nil,
+        personNames: [String] = []
     ) {
         self.memory = memory
         self.isLarge = isLarge
         self.autoFocusReply = autoFocusReply
         self.onConsumeAutoFocusReply = onConsumeAutoFocusReply
+        self.coarsePlaceName = coarsePlaceName
+        self.personNames = personNames
         let memoryID = memory.id
         _comments = Query(filter: #Predicate<Comment> { $0.memoryID == memoryID }, sort: \Comment.createdAt)
     }
@@ -324,7 +354,9 @@ struct MemoryComments: View {
                 memoryID: memory.id,
                 comments: comments,
                 autoFocusReply: autoFocusReply,
-                onConsumeAutoFocusReply: onConsumeAutoFocusReply
+                onConsumeAutoFocusReply: onConsumeAutoFocusReply,
+                coarsePlaceName: coarsePlaceName,
+                personNames: personNames
             )
         } else if !comments.isEmpty {
             MemoryCommentsPopoverButton(memory: memory, count: comments.count, preloadedComments: comments)
@@ -386,6 +418,8 @@ private struct CommentThreadList: View {
     let comments: [Comment]
     var autoFocusReply = false
     var onConsumeAutoFocusReply: (() -> Void)? = nil
+    var coarsePlaceName: String? = nil
+    var personNames: [String] = []
     /// The comment being answered, or `memoryID` for a new comment.
     @State private var composingFor: String?
 
@@ -393,12 +427,16 @@ private struct CommentThreadList: View {
         memoryID: String,
         comments: [Comment],
         autoFocusReply: Bool = false,
-        onConsumeAutoFocusReply: (() -> Void)? = nil
+        onConsumeAutoFocusReply: (() -> Void)? = nil,
+        coarsePlaceName: String? = nil,
+        personNames: [String] = []
     ) {
         self.memoryID = memoryID
         self.comments = comments
         self.autoFocusReply = autoFocusReply
         self.onConsumeAutoFocusReply = onConsumeAutoFocusReply
+        self.coarsePlaceName = coarsePlaceName
+        self.personNames = personNames
         _composingFor = State(initialValue: autoFocusReply ? memoryID : nil)
     }
 
@@ -406,9 +444,9 @@ private struct CommentThreadList: View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(CommentThreads.threads(comments)) { thread in
                 VStack(alignment: .leading, spacing: 6) {
-                    CommentRow(comment: thread.root, comments: comments) { composingFor = thread.root.id }
+                    CommentRow(comment: thread.root, comments: comments, coarsePlaceName: coarsePlaceName, personNames: personNames) { composingFor = thread.root.id }
                     ForEach(thread.replies, id: \.id) { reply in
-                        CommentRow(comment: reply, comments: comments) { composingFor = reply.id }
+                        CommentRow(comment: reply, comments: comments, coarsePlaceName: coarsePlaceName, personNames: personNames) { composingFor = reply.id }
                     }
                     .padding(.leading, 16)
                     if let parentID = composingFor, parentID != memoryID,
@@ -454,6 +492,8 @@ private struct CommentRow: View {
     @AppStorage(AuthorNames.partnerNameKey) private var partnerName = ""
     let comment: Comment
     let comments: [Comment]
+    var coarsePlaceName: String? = nil
+    var personNames: [String] = []
     let reply: () -> Void
     @State private var confirmsDelete = false
     @State private var isHoveringDelete = false
@@ -470,12 +510,46 @@ private struct CommentRow: View {
             }
             .font(.caption)
             .lineLimit(1)
-            Text(comment.text)
-                .font(.system(.callout, design: .serif))
-                .foregroundStyle(Paper.ink)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            if isOwn {
+                Text(comment.text)
+                    .font(PaperType.comment)
+                    .foregroundStyle(Paper.ink)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                TranslatedTextBlock(
+                    itemID: comment.id,
+                    text: comment.text,
+                    author: .partner,
+                    glossary: TranslationGlossary.fromAuthorNames(
+                        myName: myName,
+                        partnerName: partnerName,
+                        personNames: personNames
+                    ),
+                    presentation: .expanded,
+                    font: PaperType.comment,
+                    foregroundStyle: Paper.ink,
+                    textSelectionEnabled: true,
+                    translationContext: {
+                        CloudAITranslationEngine.makePhotoContext(
+                            forPhotoID: comment.memoryID,
+                            excludingReplyID: comment.id,
+                            replies: comments.map {
+                                CloudAITranslationEngine.SamePhotoReply(
+                                    id: $0.id,
+                                    mediaID: comment.memoryID,
+                                    text: $0.text,
+                                    createdAt: $0.createdAt
+                                )
+                            },
+                            authorRoleDescription: "partner reply",
+                            coarsePlaceName: coarsePlaceName
+                        )
+                    },
+                    accessibilityIDPrefix: "library.comment.\(comment.id)"
+                )
+            }
             HStack(spacing: 12) {
                 Button(String(localized: "Reply"), action: reply)
                     .foregroundStyle(Paper.accent)

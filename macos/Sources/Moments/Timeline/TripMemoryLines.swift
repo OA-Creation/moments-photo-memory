@@ -1,3 +1,4 @@
+import MomentsCore
 import SwiftUI
 import SwiftData
 
@@ -114,10 +115,24 @@ struct TripMemoryLines: View {
                     .foregroundStyle(isOwn ? Paper.accent : Paper.partner)
                     .accessibilityHidden(true)
             }
-            Text(memory.text)
-                .font(.system(.body, design: .serif))
-                .foregroundStyle(Paper.ink)
-                .fixedSize(horizontal: false, vertical: true)
+            if isOwn {
+                Text(memory.text)
+                    .font(PaperType.memory)
+                    .foregroundStyle(Paper.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                TranslatedTextBlock(
+                    itemID: memory.id,
+                    text: memory.text,
+                    author: .partner,
+                    glossary: TranslationGlossary.fromAuthorNames(myName: myName, partnerName: partnerName),
+                    presentation: .expanded,
+                    font: PaperType.memory,
+                    foregroundStyle: Paper.ink,
+                    textSelectionEnabled: true,
+                    accessibilityIDPrefix: "trips.memory.\(memory.id)"
+                )
+            }
             Text(verbatim: "— \(AuthorNames.label(isOwn: isOwn, myName: myName, partnerName: partnerName))")
                 .font(.caption)
                 .foregroundStyle(isOwn ? Paper.accent : Paper.partner)
@@ -247,5 +262,196 @@ private struct DeletedCollectionMemory {
         )
         memory.updatedAt = updatedAt
         return memory
+    }
+}
+
+// MARK: - Chapter Translation Helpers
+
+/// Translates partner-authored chapter titles, chapter memories, and featured
+/// photo memories/replies while keeping `TripsScreen.swift` lean.
+@MainActor
+enum ChapterTranslationSupport {
+    /// Resolves the chapter cover title and optional `Original: <title>` detail
+    /// prefix for received partner chapters (Q1-A). Own titles stay as written.
+    static func coverTitle(
+        trip: TimelineTrip,
+        isReceived: Bool,
+        glossary: TranslationGlossary = .empty,
+        coordinator: TranslationCoordinator?
+    ) -> (name: String, originalPrefix: String?) {
+        let rawName = TripText.name(trip)
+        guard isReceived,
+              let coordinator,
+              coordinator.isAutoTranslateEnabled,
+              !rawName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else {
+            return (rawName, nil)
+        }
+        let input = TranslationItemInput(
+            id: "trip.title.\(trip.id)",
+            text: rawName,
+            author: .partner,
+            glossary: glossary
+        )
+        if case .translated(let result) = coordinator.state(for: input),
+           result.translatedText != rawName
+        {
+            return (result.translatedText, String(localized: "Original: \(rawName)", table: "Translation"))
+        }
+        return (rawName, nil)
+    }
+
+    static func coverDetail(originalPrefix: String?, summary: String?) -> String? {
+        switch (originalPrefix, summary) {
+        case (let prefix?, let summary?): return "\(prefix) · \(summary)"
+        case (let prefix?, nil): return prefix
+        case (nil, let summary?): return summary
+        case (nil, nil): return nil
+        }
+    }
+
+    /// Collects all partner-written strings in a chapter for L1 batch pre-warm.
+    static func prewarmItems(
+        trip: TimelineTrip,
+        memories: [CollectionMemory],
+        isReceived: Bool,
+        glossary: TranslationGlossary = .empty
+    ) -> [TranslationItemInput] {
+        var items: [TranslationItemInput] = []
+        if isReceived {
+            let rawName = TripText.name(trip)
+            if !rawName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                items.append(TranslationItemInput(id: "trip.title.\(trip.id)", text: rawName, author: .partner, glossary: glossary))
+            }
+        }
+        for memory in memories where !AuthorNames.isLocal(memory.authorAccountID) {
+            items.append(TranslationItemInput(id: memory.id, text: memory.text, author: .partner, glossary: glossary))
+        }
+        for photo in trip.orderedItems {
+            for memory in photo.memories where !memory.isOwn {
+                let refID = memory.memoryID.isEmpty ? memory.id : memory.memoryID
+                items.append(TranslationItemInput(id: refID, text: memory.text, author: .partner, glossary: glossary))
+            }
+        }
+        return items
+    }
+}
+
+/// Inline reply row under a featured chapter photo, rendering partner replies
+/// through shared `TranslatedTextBlock` so tapping "Show original" toggles in
+/// place without navigating away.
+struct ChapterInlineCommentRow: View {
+    let comment: ChapterCommentSnapshot
+    let photoID: String
+    let partnerFace: FaceObservation?
+    let myName: String
+    let partnerName: String
+    let onOpen: (String) -> Void
+
+    var body: some View {
+        let authorLabel = AuthorNames.label(isOwn: comment.isOwn, myName: myName, partnerName: partnerName)
+        let accent = comment.isOwn ? Paper.accent : Paper.partner
+        VStack(alignment: .leading, spacing: 2) {
+            Button {
+                onOpen(photoID)
+            } label: {
+                HStack(spacing: 5) {
+                    if !comment.isOwn {
+                        PartnerAvatarView(face: partnerFace, name: authorLabel, size: 14)
+                    }
+                    Text(authorLabel)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(accent)
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if comment.isOwn {
+                Button {
+                    onOpen(photoID)
+                } label: {
+                    Text(comment.text)
+                        .font(PaperType.comment)
+                        .foregroundStyle(Paper.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            } else {
+                TranslatedTextBlock(
+                    itemID: comment.id,
+                    text: comment.text,
+                    author: .partner,
+                    glossary: TranslationGlossary.fromAuthorNames(myName: myName, partnerName: partnerName),
+                    presentation: .expanded,
+                    font: PaperType.comment,
+                    foregroundStyle: Paper.ink,
+                    accessibilityIDPrefix: "trips.comment.\(comment.id)"
+                )
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityIdentifier("trips.comment.\(comment.id)")
+    }
+}
+
+/// Isolates `@Environment(\.translationCoordinator)` observation for the
+/// chapter cover title so scrolling never triggers `TripDetailView.body`
+/// re-evaluation whenever individual memories or replies finish translating.
+struct TranslatedChapterCover<DateLine: View>: View {
+    @Environment(\.translationCoordinator) private var translationCoordinator
+    let trip: TimelineTrip
+    let isPartnerNamedTitle: Bool
+    let summary: String?
+    let glossary: TranslationGlossary
+    let item: MediaItem
+    let shared: Bool
+    let ownFace: FaceObservation?
+    let partnerFace: FaceObservation?
+    let myName: String
+    let partnerName: String
+    let entering: Bool
+    let canChangeCover: Bool
+    let canPickCover: Bool
+    let isPickingCover: Binding<Bool>
+    let coverPickerContent: () -> AnyView
+    let manualFocus: CoverFocus?
+    let onSaveFocus: (CoverFocus) -> Void
+    let onRepositioningChange: (Bool) -> Void
+    @ViewBuilder let dateLine: () -> DateLine
+
+    var body: some View {
+        let coverTitle = ChapterTranslationSupport.coverTitle(
+            trip: trip,
+            isReceived: isPartnerNamedTitle,
+            glossary: glossary,
+            coordinator: translationCoordinator
+        )
+        ChapterCover(
+            tripID: trip.id,
+            item: item,
+            name: coverTitle.name,
+            detail: ChapterTranslationSupport.coverDetail(
+                originalPrefix: coverTitle.originalPrefix,
+                summary: summary
+            ),
+            shared: shared,
+            ownFace: ownFace,
+            partnerFace: partnerFace,
+            myName: myName,
+            partnerName: partnerName,
+            entering: entering,
+            canChangeCover: canChangeCover,
+            canPickCover: canPickCover,
+            isPickingCover: isPickingCover,
+            coverPickerContent: coverPickerContent,
+            manualFocus: manualFocus,
+            onSaveFocus: onSaveFocus,
+            onRepositioningChange: onRepositioningChange,
+            dateLine: dateLine
+        )
     }
 }
