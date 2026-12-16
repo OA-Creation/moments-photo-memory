@@ -521,4 +521,97 @@ final class LibrarySearchIndexTranslationTests: XCTestCase {
         // Immediate search drains rewriteOnly synchronously and finds the new translation.
         XCTAssertEqual(found("零阻塞漫步", in: fixture), ["p1"])
     }
+
+    func testConcurrentReadOnlySnapshotsWithClearAllAndArchiveAsideKeepWriterHealthy() async throws {
+        let cache = makeCache()
+        let feeder = TranslationSearchFeeder()
+        feeder.attach(cache: cache, loadSynchronously: true)
+        let archiveDir = tempRoot.appendingPathComponent("ConcurrentArchive", isDirectory: true)
+        try FileManager.default.createDirectory(at: archiveDir, withIntermediateDirectories: true)
+
+        for i in 0..<80 {
+            storeEntry(in: cache, source: "Vorlauf \(i)", translated: "预置\(i)")
+        }
+
+        let readerTask = Task.detached(priority: .utility) {
+            for _ in 0..<40 {
+                _ = cache.translationSnapshotBySourceHash()
+            }
+        }
+        let writerTask = Task.detached(priority: .userInitiated) {
+            for round in 0..<10 {
+                cache.store(
+                    result: TranslationResult(
+                        id: "w-\(round)", translatedText: "写入第\(round)轮",
+                        sourceLanguage: .german, targetLanguage: .chineseSimplified,
+                        engineTier: .appleHighFidelity, providerDisplayName: "Apple"
+                    ),
+                    sourceText: "Writer round \(round)"
+                )
+                if round % 2 == 0 {
+                    cache.clearAll()
+                } else {
+                    try? cache.archiveAside(into: archiveDir)
+                }
+            }
+            cache.clearAll()
+        }
+
+        await readerTask.value
+        await writerTask.value
+
+        // Primary writer must remain completely healthy after concurrent snapshot/reset stress.
+        let postSource = "Nach dem Stresstest am See."
+        storeEntry(in: cache, source: postSource, translated: "压测后湖边正常写入。")
+        XCTAssertEqual(cache.bestEntry(sourceText: postSource, targetLanguage: .chineseSimplified)?.translatedText, "压测后湖边正常写入。")
+
+        let postHash = TranslationCacheKey.hashText(postSource)
+        let converged = await waitUntil(timeout: 2) {
+            feeder.termsBySourceHash == [postHash: ["压测后湖边正常写入。"]]
+        }
+        XCTAssertTrue(converged, "Feeder must hold only post-stress entry with zero resurrected stale data")
+    }
+
+    func testLargeBatchOver256PhotosImmediateSearchNeverDropsDeferredRewrites() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        self.container = container
+        let context = container.mainContext
+        let cache = makeCache()
+
+        let tripTitle = "Alpenüberquerung Sommerreise"
+        let trip = Trip(id: "trip-alps", name: tripTitle)
+        context.insert(trip)
+        let baseDate = Date(timeIntervalSince1970: 1_715_947_200)
+        for i in 0..<300 {
+            let item = MediaItem(
+                id: String(format: "bulk-%03d", i),
+                captureDate: baseDate.addingTimeInterval(Double(i * 60)),
+                tripID: trip.id,
+                localDayKey: "2024-05-17"
+            )
+            item.trip = trip
+            context.insert(item)
+        }
+        try context.save()
+        let store = LibraryStore()
+        store.start(context: context)
+        let fixture = Fixture(store: store, context: context)
+
+        TranslationSearchFeeder.shared.attach(cache: cache, loadSynchronously: true)
+        XCTAssertEqual(found("Alpenüberquerung", in: fixture).count, 300)
+        LibrarySearchIndex.finishReading()
+
+        // 1. Applying translation touches 300 (> 256) photos via budget: 0 -> enqueueInBackground.
+        // Yield once so backgroundEnqueueTask enters `await Task.detached` with in-flight batch,
+        // then search immediately; `takeRewriteOnly()` must preserve all 300 IDs.
+        storeEntry(in: cache, source: tripTitle, translated: "阿尔卑斯徒步夏旅")
+        await Task.yield()
+        XCTAssertEqual(found("阿尔卑斯徒步", in: fixture).count, 300, "Immediate search must not drop >256 in-flight deferred rewrites")
+
+        // 2. Clearing cache touches 300 (> 256) photos via budget: 0 -> enqueueInBackground.
+        // Yield once into `await Task.detached`, then search immediately; zero stale hits may survive.
+        cache.clearAll()
+        await Task.yield()
+        XCTAssertEqual(found("阿尔卑斯徒步", in: fixture), [], "Immediate search after clearAll must drop all >256 stale hits")
+    }
 }

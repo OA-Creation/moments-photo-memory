@@ -494,7 +494,9 @@ enum LibrarySearchIndex {
             $0.pending.isEmpty && !$0.fullReadRequested
                 && $0.membershipsTask == nil && $0.writtenTask == nil && $0.tagsTask == nil
                 && $0.placeAncestorsTask == nil
-                && $0.backgroundEnqueueTask == nil && $0.deferredReadIDs.isEmpty && $0.deferredRewriteIDs.isEmpty
+                && $0.backgroundEnqueueTask == nil
+                && $0.deferredReadIDs.isEmpty && $0.deferredRewriteIDs.isEmpty
+                && $0.inFlightDeferredReadIDs.isEmpty && $0.inFlightDeferredRewriteIDs.isEmpty
         } ?? false
     }
     /// The longest a slice of a full read took, for the 50,000-photo test.
@@ -668,6 +670,11 @@ enum LibrarySearchIndex {
         /// calls during background refreshes.
         var deferredReadIDs: Set<String> = []
         var deferredRewriteIDs: Set<String> = []
+        /// Batches currently being sorted off-main by `backgroundEnqueueTask`;
+        /// preserved here so cancellation (`takeRewriteOnly` / `drainDeferredQueuesSynchronously`)
+        /// never drops in-flight updates.
+        var inFlightDeferredReadIDs: Set<String> = []
+        var inFlightDeferredRewriteIDs: Set<String> = []
         var backgroundEnqueueTask: Task<Void, Never>?
 
         /// Photos whose fields wait to be read, oldest first.
@@ -740,6 +747,8 @@ enum LibrarySearchIndex {
                     self.deferredReadIDs = []
                     self.deferredRewriteIDs = []
                     if readBatch.isEmpty && rewriteBatch.isEmpty { break }
+                    self.inFlightDeferredReadIDs = readBatch
+                    self.inFlightDeferredRewriteIDs = rewriteBatch
                     let chunks: [String: Int] = self.index.chunksByID
                     let ordered: (read: [String], rewrite: [String]) = await Task.detached(priority: .utility) { () -> (read: [String], rewrite: [String]) in
                         func sortByChunk(_ batch: Set<String>) -> [String] {
@@ -765,6 +774,8 @@ enum LibrarySearchIndex {
                         return (read: readOrder, rewrite: rewriteOrder)
                     }.value
                     guard !Task.isCancelled, self.store != nil else { return }
+                    self.inFlightDeferredReadIDs = []
+                    self.inFlightDeferredRewriteIDs = []
                     self.appendPreordered(ordered.read, rewriteOnly: false)
                     self.appendPreordered(ordered.rewrite, rewriteOnly: true)
                     LibrarySearchIndex.scheduleSlices(self)
@@ -793,15 +804,17 @@ enum LibrarySearchIndex {
         func drainDeferredQueuesSynchronously() {
             backgroundEnqueueTask?.cancel()
             backgroundEnqueueTask = nil
-            if !deferredReadIDs.isEmpty {
-                let ids: Set<String> = deferredReadIDs
-                deferredReadIDs = []
-                enqueue(ids, rewriteOnly: false)
+            let readIDs = deferredReadIDs.union(inFlightDeferredReadIDs)
+            deferredReadIDs = []
+            inFlightDeferredReadIDs = []
+            if !readIDs.isEmpty {
+                enqueue(readIDs, rewriteOnly: false)
             }
-            if !deferredRewriteIDs.isEmpty {
-                let ids: Set<String> = deferredRewriteIDs
-                deferredRewriteIDs = []
-                enqueue(ids, rewriteOnly: true)
+            let rewriteIDs = deferredRewriteIDs.union(inFlightDeferredRewriteIDs)
+            deferredRewriteIDs = []
+            inFlightDeferredRewriteIDs = []
+            if !rewriteIDs.isEmpty {
+                enqueue(rewriteIDs, rewriteOnly: true)
             }
         }
 
@@ -1116,15 +1129,18 @@ enum LibrarySearchIndex {
         func takeRewriteOnly() -> Set<String> {
             backgroundEnqueueTask?.cancel()
             backgroundEnqueueTask = nil
-            if !deferredReadIDs.isEmpty {
-                let ids: Set<String> = deferredReadIDs
-                deferredReadIDs = []
-                enqueue(ids, rewriteOnly: false)
+            let readIDs = deferredReadIDs.union(inFlightDeferredReadIDs)
+            deferredReadIDs = []
+            inFlightDeferredReadIDs = []
+            if !readIDs.isEmpty {
+                enqueue(readIDs, rewriteOnly: false)
             }
             var taken: Set<String> = rewriteOnly
-            if !deferredRewriteIDs.isEmpty {
+            if !deferredRewriteIDs.isEmpty || !inFlightDeferredRewriteIDs.isEmpty {
                 taken.formUnion(deferredRewriteIDs)
+                taken.formUnion(inFlightDeferredRewriteIDs)
                 deferredRewriteIDs = []
+                inFlightDeferredRewriteIDs = []
             }
             guard !taken.isEmpty else { return [] }
             if !rewriteOnly.isEmpty {
@@ -1180,6 +1196,8 @@ enum LibrarySearchIndex {
             backgroundEnqueueTask = nil
             deferredReadIDs = []
             deferredRewriteIDs = []
+            inFlightDeferredReadIDs = []
+            inFlightDeferredRewriteIDs = []
         }
 
         /// Works out the people's words of each photo again where they can
