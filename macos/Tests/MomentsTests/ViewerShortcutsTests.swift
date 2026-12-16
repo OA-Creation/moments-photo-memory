@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import MomentsCore
 import XCTest
@@ -216,5 +217,134 @@ final class ViewerShortcutsTests: XCTestCase {
         XCTAssertFalse(RollingDigitsModifier<Int>.usesNumericTransition(reduceMotion: true))
         XCTAssertNotNil(Motion.animation(Motion.quick, reduceMotion: false))
         XCTAssertNil(Motion.animation(Motion.quick, reduceMotion: true))
+    }
+
+    func testShouldHandleKeyEventFiltersOutPopoversAndSeparateTitledWindows() {
+        let mainWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 900, height: 600),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: true
+        )
+        let settingsWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 600, height: 480),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: true
+        )
+        let popoverWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 300, height: 200),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: true
+        )
+        XCTAssertTrue(PhotoViewer.shouldHandleKeyEvent(in: mainWindow, hostWindow: mainWindow))
+        XCTAssertFalse(PhotoViewer.shouldHandleKeyEvent(in: settingsWindow, hostWindow: mainWindow))
+        XCTAssertFalse(PhotoViewer.shouldHandleKeyEvent(in: popoverWindow, hostWindow: mainWindow))
+        XCTAssertFalse(PhotoViewer.shouldHandleKeyEvent(in: nil, hostWindow: mainWindow))
+        XCTAssertTrue(PhotoViewer.shouldHandleKeyEvent(in: mainWindow, hostWindow: nil))
+    }
+
+    func testViewerInitialFocusSetsOnOpenAndClearsOnDeletion() {
+        let selection = SelectionModel()
+        selection.openViewer("p1", in: ["p1", "p2"], initialFocus: .reply)
+        XCTAssertEqual(selection.viewerRequest?.initialFocus, .reply)
+        let afterDelete = selection.viewerRequest?.without(["p1"])
+        XCTAssertEqual(afterDelete?.itemID, "p2")
+        XCTAssertNil(afterDelete?.initialFocus)
+    }
+
+    func testAutoReplyTargetMemoryPrefersLatestPartnerMemoryThenFallsBackToOwn() {
+        let own = Memory(id: "m-own", text: "My note", author: .me, mediaID: "p1")
+        let partner1 = Memory(id: "m-partner-1", text: "First partner note", author: .partner, mediaID: "p1")
+        let partner2 = Memory(id: "m-partner-2", text: "Latest partner note", author: .partner, mediaID: "p1")
+
+        XCTAssertEqual(PhotoInfoPanel.autoReplyTargetMemoryID(orderedMemories: [own, partner1, partner2]), "m-partner-2")
+        XCTAssertEqual(PhotoInfoPanel.autoReplyTargetMemoryID(orderedMemories: [own]), "m-own")
+        XCTAssertNil(PhotoInfoPanel.autoReplyTargetMemoryID(orderedMemories: []))
+    }
+
+    func testImageCacheCancelsInFlightDecodeWhenLastWaiterCancels() async {
+        let cancelled = expectation(description: "Underlying decode observed cancellation")
+        let started = expectation(description: "Underlying decode started")
+        let cache = PhotoViewerImageCache(maxConcurrentLoads: 2) { _, _ in
+            started.fulfill()
+            do {
+                try await Task.sleep(for: .seconds(5))
+                return nil
+            } catch {
+                cancelled.fulfill()
+                return nil
+            }
+        }
+        let item = MediaItem(id: "fast-page-1", kind: .photo)
+        let waiter = Task { await cache.load(item, allowDownload: true) }
+        await fulfillment(of: [started], timeout: 2)
+        waiter.cancel()
+        await fulfillment(of: [cancelled], timeout: 2)
+        let result = await waiter.value
+        XCTAssertNil(result)
+    }
+
+    func testImageCacheKeepsDecodeAliveUntilAllWaitersCancelAndPrioritizesActiveLoad() async {
+        var startedOrder: [String] = []
+        var continuations: [String: CheckedContinuation<PhotoViewerImageCache.DecodedImage?, Never>] = [:]
+        let firstStarted = expectation(description: "p-first started")
+        let highStarted = expectation(description: "p-high started")
+        let cache = PhotoViewerImageCache(maxConcurrentLoads: 1) { item, _ in
+            startedOrder.append(item.id)
+            if item.id == "p-first" { firstStarted.fulfill() }
+            if item.id == "p-high" { highStarted.fulfill() }
+            return await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    continuations[item.id] = continuation
+                }
+            } onCancel: {
+                Task { @MainActor in
+                    continuations.removeValue(forKey: item.id)?.resume(returning: nil)
+                }
+            }
+        }
+
+        let first = MediaItem(id: "p-first", kind: .photo)
+        let lowQueued = MediaItem(id: "p-low", kind: .photo)
+        let highQueued = MediaItem(id: "p-high", kind: .photo)
+
+        // Two waiters share `first`; cancelling one must keep decode alive for the other.
+        let waiterA = Task { await cache.load(first, allowDownload: false) }
+        let waiterB = Task { await cache.load(first, allowDownload: false) }
+        await fulfillment(of: [firstStarted], timeout: 2)
+        XCTAssertEqual(startedOrder, ["p-first"])
+
+        // Queue a low-priority neighbour load first, then a high-priority active load.
+        let lowTask = Task { await cache.load(lowQueued, allowDownload: false) }
+        try? await Task.sleep(for: .milliseconds(20))
+        let highTask = Task { await cache.load(highQueued, allowDownload: true) }
+        try? await Task.sleep(for: .milliseconds(20))
+
+        // Cancel one waiter of `first` and cancel the queued low-priority task before it starts.
+        waiterA.cancel()
+        lowTask.cancel()
+        try? await Task.sleep(for: .milliseconds(20))
+
+        // Finish `first`: waiterB must still receive the image, and `p-high` must start next (never `p-low`).
+        let sample = NSImage(size: NSSize(width: 20, height: 20))
+        continuations.removeValue(forKey: "p-first")?.resume(returning: .init(image: sample, shouldCache: true))
+        let resultB = await waiterB.value
+        XCTAssertNotNil(resultB)
+
+        await fulfillment(of: [highStarted], timeout: 2)
+        XCTAssertEqual(startedOrder, ["p-first", "p-high"])
+        continuations.removeValue(forKey: "p-high")?.resume(returning: .init(image: sample, shouldCache: true))
+        let highResult = await highTask.value
+        XCTAssertNotNil(highResult)
+        let lowResult = await lowTask.value
+        XCTAssertNil(lowResult)
+    }
+
+    func testWhereaboutsAsyncResolvesWithoutBlockingMainActor() async {
+        let item = MediaItem(id: "async-missing-1", kind: .video)
+        let whereabouts = await OriginalAvailability.whereaboutsAsync(of: item)
+        XCTAssertEqual(whereabouts, .nowhere)
     }
 }

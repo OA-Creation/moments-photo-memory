@@ -1109,7 +1109,7 @@ private struct PartnerActivityPopoverOverlay: View {
         if let mediaID = entry.mediaID {
             let order: [String] = store.regularItems.map(\.id)
             selection.select(mediaID)
-            selection.openViewer(mediaID, in: order.contains(mediaID) ? order : [mediaID])
+            selection.openViewer(mediaID, in: order.contains(mediaID) ? order : [mediaID], initialFocus: .reply)
         } else if let tripID = entry.tripID {
             onOpenChapter(tripID)
         }

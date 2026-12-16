@@ -23,11 +23,18 @@ struct NavigationStop: Equatable {
     var viewerRequest: ViewerRequest?
 }
 
+/// Optional field to focus right after opening the large photo viewer.
+enum ViewerInitialFocus: Equatable {
+    case memory
+    case reply
+}
+
 /// A request to show photos in the large viewer, with the order to page through.
 struct ViewerRequest: Equatable {
     var itemIDs: [String]
     var itemID: String
     var showInfo: Bool = false
+    var initialFocus: ViewerInitialFocus? = nil
 
     /// The same request once `ids` are deleted: the open photo moves on to
     /// the next one left (or the one before); `nil` when none is left.
@@ -137,11 +144,16 @@ final class SelectionModel {
         }
     }
 
-    func openViewer(_ itemID: String, in itemIDs: [String], showInfo: Bool = false) {
+    func openViewer(_ itemID: String, in itemIDs: [String], showInfo: Bool = false, initialFocus: ViewerInitialFocus? = nil) {
         if viewerRequest == nil {
             onOpenViewerEntry?.handler(itemID)
         }
-        viewerRequest = ViewerRequest(itemIDs: itemIDs.isEmpty ? [itemID] : itemIDs, itemID: itemID, showInfo: showInfo)
+        viewerRequest = ViewerRequest(
+            itemIDs: itemIDs.isEmpty ? [itemID] : itemIDs,
+            itemID: itemID,
+            showInfo: showInfo,
+            initialFocus: initialFocus
+        )
     }
     /// The trip open on the Trips screen, kept while visiting other screens.
     var openTripID: String?

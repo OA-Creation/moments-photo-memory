@@ -300,18 +300,20 @@ private struct MemoryRecordHistoryPopover: View {
 struct MemoryComments: View {
     let memory: Memory
     var isLarge = false
+    var autoFocusReply = false
     @Query private var comments: [Comment]
 
-    init(memory: Memory, isLarge: Bool = false) {
+    init(memory: Memory, isLarge: Bool = false, autoFocusReply: Bool = false) {
         self.memory = memory
         self.isLarge = isLarge
+        self.autoFocusReply = autoFocusReply
         let memoryID = memory.id
         _comments = Query(filter: #Predicate<Comment> { $0.memoryID == memoryID }, sort: \Comment.createdAt)
     }
 
     var body: some View {
         if isLarge {
-            CommentThreadList(memoryID: memory.id, comments: comments)
+            CommentThreadList(memoryID: memory.id, comments: comments, autoFocusReply: autoFocusReply)
         } else if !comments.isEmpty {
             MemoryCommentsPopoverButton(memory: memory, count: comments.count, preloadedComments: comments)
         }
@@ -354,8 +356,16 @@ struct MemoryCommentsPopoverButton: View {
 private struct CommentThreadList: View {
     let memoryID: String
     let comments: [Comment]
+    var autoFocusReply = false
     /// The comment being answered, or `memoryID` for a new comment.
     @State private var composingFor: String?
+
+    init(memoryID: String, comments: [Comment], autoFocusReply: Bool = false) {
+        self.memoryID = memoryID
+        self.comments = comments
+        self.autoFocusReply = autoFocusReply
+        _composingFor = State(initialValue: autoFocusReply ? memoryID : nil)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -384,6 +394,11 @@ private struct CommentThreadList: View {
             }
         }
         .accessibilityIdentifier("library.comments.\(memoryID)")
+        .onChange(of: autoFocusReply) { _, focus in
+            if focus, composingFor == nil {
+                composingFor = memoryID
+            }
+        }
     }
 }
 

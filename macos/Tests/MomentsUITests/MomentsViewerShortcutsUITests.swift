@@ -112,12 +112,13 @@ final class MomentsViewerShortcutsUITests: XCTestCase {
         date.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 1)).withOffset(CGVector(dx: 30, dy: 47)).click()
         settle(0.3)
         app.typeText("z.")
+        app.typeKey("=", modifierFlags: .command)
         app.typeKey(.upArrow, modifierFlags: .command)
         app.typeKey("i", modifierFlags: .command)
         settle(0.4)
 
         XCTAssertTrue(viewer.exists, "⌘↑ closed the viewer while typing in a text field")
-        XCTAssertEqual(image.value as? String, "100%", "Z zoomed the photo while typing in a text field")
+        XCTAssertEqual(image.value as? String, "100%", "Z or ⌘= zoomed the photo while typing in a text field")
         XCTAssertEqual(favorite.value as? String, "0", "Period toggled favorite while typing in a text field")
         XCTAssertEqual(infoButton.value as? String, "1", "⌘I hid the info column while typing in a text field")
         XCTAssertTrue(date.exists && place.exists, "Info column controls vanished when pressing ⌘I in a text field")
@@ -173,11 +174,13 @@ final class MomentsViewerShortcutsUITests: XCTestCase {
         settle(0.2)
 
         // Pressing viewer shortcuts while the sheet is open must not affect the viewer.
+        app.typeKey("=", modifierFlags: .command)
         app.typeKey("i", modifierFlags: .command)
         app.typeKey("s", modifierFlags: .option)
         app.typeKey(.upArrow, modifierFlags: .command)
         settle(0.3)
         XCTAssertTrue(viewer.exists, "⌘↑ closed viewer while ManualLocationSheet was open")
+        XCTAssertEqual(image.value as? String, "100%", "⌘= zoomed photo while ManualLocationSheet was open")
         XCTAssertEqual(infoButton.value as? String, "1", "⌘I toggled info while ManualLocationSheet was open")
         XCTAssertFalse(filmstrip.exists, "⌥S opened filmstrip while ManualLocationSheet was open")
         XCTAssertEqual(favorite.value as? String, "0", "Favorite changed while ManualLocationSheet was open")
@@ -190,6 +193,30 @@ final class MomentsViewerShortcutsUITests: XCTestCase {
         app.typeKey(".", modifierFlags: [])
         XCTAssertTrue(wait(for: favorite, value: "1"), "Viewer shortcuts did not resume after dismissing ManualLocationSheet")
         app.terminate()
+    }
+
+    func testMKeyOpensInfoColumnAndFocusesMemoryEditor() {
+        let app = launch()
+        let image = openFirstPhoto(app)
+        let viewer = element(in: app, identifier: "viewer")
+        let infoButton = element(in: app, identifier: "viewer.info")
+        let favorite = element(in: app, identifier: "viewer.favorite")
+        XCTAssertTrue(infoButton.waitForExistence(timeout: timeout))
+        XCTAssertEqual(infoButton.value as? String, "1")
+
+        // Hide the info column with ⌘I, then press M to reopen it and jump straight into the memory box.
+        app.typeKey("i", modifierFlags: .command)
+        XCTAssertTrue(wait(for: infoButton, value: "0"), "⌘I did not hide info column before M test")
+        app.typeKey("m", modifierFlags: [])
+        XCTAssertTrue(wait(for: infoButton, value: "1"), "M key did not reopen the info column")
+        settle(0.5)
+
+        // While the memory editor is focused, typing 'z.' writes text instead of zooming or favoriting.
+        app.typeText("z.")
+        settle(0.3)
+        XCTAssertTrue(viewer.exists, "Viewer closed unexpectedly while typing after M")
+        XCTAssertEqual(image.value as? String, "100%", "Memory editor was not focused after M (Z zoomed the photo)")
+        XCTAssertEqual(favorite.value as? String, "0", "Memory editor was not focused after M (. toggled favorite)")
     }
 
     func testCommentComposerEscRestoresViewerArrowPagingFocus() {

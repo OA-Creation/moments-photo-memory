@@ -298,6 +298,14 @@ final class MomentsViewerZoomUITests: XCTestCase {
         XCTAssertTrue(zoomOut.waitForNonExistence(timeout: timeout), "Zoom bar did not collapse after returning to 1.0×")
         XCTAssertFalse(zoomIn.exists, "Zoom in button remained visible at 1.0×")
 
+        // ⌘= then ⌘- via keyboard also shows and collapses the zoom bar cleanly.
+        app.typeKey("=", modifierFlags: .command)
+        XCTAssertTrue(wait(for: image, valueNot: "100%"), "Second ⌘= did not zoom in")
+        XCTAssertTrue(zoomOut.waitForExistence(timeout: timeout), "Zoom bar did not reappear on second ⌘=")
+        app.typeKey("-", modifierFlags: .command)
+        XCTAssertTrue(wait(for: image, value: "100%"), "⌘- did not return photo to 100%")
+        XCTAssertTrue(zoomOut.waitForNonExistence(timeout: timeout), "Zoom bar did not collapse after ⌘- back to 1.0×")
+
         // Clicking the blurred backdrop margin outside the floating card closes the viewer.
         let marginX = max(4, leftInset / 2)
         let marginPoint = window.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
