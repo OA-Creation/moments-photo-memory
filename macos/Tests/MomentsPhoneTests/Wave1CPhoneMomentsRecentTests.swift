@@ -517,6 +517,269 @@ final class Wave1CPhoneMomentsRecentTests: XCTestCase {
         print("WAVE1C_BENCH_S12: gate_peak=\(peak)/4 started_after_cancel=\(started)/24 own_preview_rpcs_before=20 after=\(batchCalls) cloud_id_ipcs_before=16 after=\(cloudBatchCalls)")
     }
 
+    func testOwnPreviewBatchCancelOneKeepsRemaining23AndCancelsOnlyWhenAllCancelled() async throws {
+        actor BatchControl {
+            var batches: [[String]] = []
+            var cancelledBatches = 0
+            private var startedContinuation: CheckedContinuation<Void, Never>?
+            private var releaseContinuation: CheckedContinuation<Void, Never>?
+            private var isReleased = false
+
+            func resetForNextBatch() {
+                startedContinuation = nil
+                releaseContinuation = nil
+                isReleased = false
+            }
+
+            func recordStart(_ ids: [String]) {
+                batches.append(ids)
+                startedContinuation?.resume()
+                startedContinuation = nil
+            }
+
+            func waitForBatchStart(expectedCount: Int) async {
+                if batches.count >= expectedCount { return }
+                await withCheckedContinuation { continuation in
+                    startedContinuation = continuation
+                }
+            }
+
+            func waitUntilReleased() async {
+                if isReleased { return }
+                await withCheckedContinuation { continuation in
+                    releaseContinuation = continuation
+                }
+            }
+
+            func release() {
+                isReleased = true
+                releaseContinuation?.resume()
+                releaseContinuation = nil
+            }
+
+            func recordCancelled() {
+                cancelledBatches += 1
+            }
+        }
+
+        // Part A: 24 photos share one batchTask; cancelling 1 photo must only drop
+        // that waiter and keep the remaining 23 (plus a re-requested waiter for photo 0)
+        // completing in the same batch without cancelling batchTask.
+        let control = BatchControl()
+        let scheduler = PhoneOwnPreviewFetchScheduler(
+            singleFetcher: nil,
+            batchFetcher: { ids in
+                await control.recordStart(ids)
+                await control.waitUntilReleased()
+                if Task.isCancelled {
+                    await control.recordCancelled()
+                    return [:]
+                }
+                var out: [String: URL] = [:]
+                for id in ids {
+                    out[id] = URL(fileURLWithPath: "/tmp/\(id).jpg")
+                }
+                return out
+            },
+            maxConcurrency: 3,
+            maxBatchSize: 24,
+            batchWindow: .milliseconds(50)
+        )
+
+        let ids = (0..<24).map { "batch24-\($0)" }
+        let tasks: [Task<URL?, Never>] = ids.map { id in
+            Task { await scheduler.fetch(mediaID: id, priority: .visible) }
+        }
+
+        await control.waitForBatchStart(expectedCount: 1)
+        let firstBatch = await control.batches
+        XCTAssertEqual(firstBatch.count, 1)
+        XCTAssertEqual(firstBatch[0].count, 24)
+
+        // Cancel only the first photo in the 24-photo batch.
+        tasks[0].cancel()
+        let cancelledResult = await tasks[0].value
+        XCTAssertNil(cancelledResult, "cancelled single waiter must resolve promptly to nil")
+
+        // Re-requesting the same photo while the batch is still running re-attaches
+        // to the live batch without starting a second RPC.
+        let reRequestedTask = Task { await scheduler.fetch(mediaID: ids[0], priority: .visible) }
+        await Task.yield()
+
+        await control.release()
+
+        var succeeded = 0
+        for idx in 1..<24 {
+            let url = await tasks[idx].value
+            XCTAssertEqual(url?.lastPathComponent, "\(ids[idx]).jpg", "remaining photo \(idx) must not be cancelled")
+            if url != nil { succeeded += 1 }
+        }
+        XCTAssertEqual(succeeded, 23)
+        let reRequestedURL = await reRequestedTask.value
+        XCTAssertEqual(reRequestedURL?.lastPathComponent, "\(ids[0]).jpg")
+        let cancelledAfterSingle = await control.cancelledBatches
+        let totalBatchesAfterPartA = await control.batches.count
+        XCTAssertEqual(cancelledAfterSingle, 0, "cancelling 1 of 24 waiters must not cancel the shared batchTask")
+        XCTAssertEqual(totalBatchesAfterPartA, 1, "re-attaching during an active batch must not issue a second RPC")
+
+        // Part B: cancelling ALL 24 waiters in a batch must cancel the shared batchTask.
+        let cancelAllControl = BatchControl()
+        let cancelAllScheduler = PhoneOwnPreviewFetchScheduler(
+            singleFetcher: nil,
+            batchFetcher: { ids in
+                await cancelAllControl.recordStart(ids)
+                do {
+                    try await Task.sleep(for: .seconds(5))
+                } catch {
+                    await cancelAllControl.recordCancelled()
+                    return [:]
+                }
+                return [:]
+            },
+            maxConcurrency: 3,
+            maxBatchSize: 24,
+            batchWindow: .milliseconds(50)
+        )
+
+        let cancelAllTasks: [Task<URL?, Never>] = (0..<24).map { idx in
+            Task { await cancelAllScheduler.fetch(mediaID: "allcancel-\(idx)", priority: .visible) }
+        }
+        await cancelAllControl.waitForBatchStart(expectedCount: 1)
+        for task in cancelAllTasks {
+            task.cancel()
+        }
+        for task in cancelAllTasks {
+            let result = await task.value
+            XCTAssertNil(result)
+        }
+        let deadline = Date().addingTimeInterval(2)
+        while await cancelAllControl.cancelledBatches == 0 && Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        let cancelledAllCount = await cancelAllControl.cancelledBatches
+        XCTAssertEqual(cancelledAllCount, 1, "cancelling every waiter in a batch must cancel the shared batchTask")
+    }
+
+    func testBatchTimersCancelAndFireMutuallyExclusiveRace() async throws {
+        actor Recorder {
+            var batches: [[String]] = []
+            func record(_ ids: [String]) { batches.append(ids) }
+            func count() -> Int { batches.count }
+            func snapshot() -> [[String]] { batches }
+        }
+
+        // 1. PhoneOwnPreviewFetchScheduler: immediate maxBatchSize flush cancels timer T1;
+        //    even if T1 wakes up from sleep and calls flushBatchTimer(generation: staleGen)
+        //    after T2 has started for the next batch, T1 must be rejected so the next batch
+        //    still coalesces cleanly under T2.
+        let previewRecorder = Recorder()
+        let scheduler = PhoneOwnPreviewFetchScheduler(
+            singleFetcher: nil,
+            batchFetcher: { ids in
+                await previewRecorder.record(ids)
+                var out: [String: URL] = [:]
+                for id in ids { out[id] = URL(fileURLWithPath: "/tmp/\(id).jpg") }
+                return out
+            },
+            maxConcurrency: 3,
+            maxBatchSize: 4,
+            batchWindow: .milliseconds(160)
+        )
+
+        let a0 = Task { await scheduler.fetch(mediaID: "a0") }
+        let a1 = Task { await scheduler.fetch(mediaID: "a1") }
+        let waitDeadline1 = Date().addingTimeInterval(2)
+        while await scheduler.currentBatchTimerGeneration == 0 && Date() < waitDeadline1 {
+            try? await Task.sleep(for: .milliseconds(2))
+        }
+        let stalePreviewGen = await scheduler.currentBatchTimerGeneration
+        XCTAssertGreaterThan(stalePreviewGen, 0)
+
+        // Reaching maxBatchSize cancels T1 and flushes batch 1 immediately.
+        let a2 = Task { await scheduler.fetch(mediaID: "a2") }
+        let a3 = Task { await scheduler.fetch(mediaID: "a3") }
+        let waitDeadline2 = Date().addingTimeInterval(2)
+        while await previewRecorder.count() < 1 && Date() < waitDeadline2 {
+            try? await Task.sleep(for: .milliseconds(2))
+        }
+
+        // Start batch 2 (starts timer T2), then simulate T1 arriving late from a
+        // cancel-vs-fire race before b1/b2 arrive inside T2's window.
+        let b0 = Task { await scheduler.fetch(mediaID: "b0") }
+        let waitDeadline3 = Date().addingTimeInterval(2)
+        while await scheduler.currentBatchTimerGeneration <= stalePreviewGen + 1 && Date() < waitDeadline3 {
+            try? await Task.sleep(for: .milliseconds(2))
+        }
+        await scheduler.flushBatchTimer(generation: stalePreviewGen)
+        try? await Task.sleep(for: .milliseconds(25))
+        let countBeforeB1 = await previewRecorder.count()
+        XCTAssertEqual(countBeforeB1, 1, "stale cancelled timer must not flush batch 2 prematurely or clobber T2")
+
+        let b1 = Task { await scheduler.fetch(mediaID: "b1") }
+        let b2 = Task { await scheduler.fetch(mediaID: "b2") }
+
+        for task in [a0, a1, a2, a3, b0, b1, b2] {
+            let url = await task.value
+            XCTAssertNotNil(url)
+        }
+        let previewBatches = await previewRecorder.snapshot()
+        XCTAssertEqual(previewBatches.count, 2, "batch 2 items must coalesce into 1 batch despite T1 cancel/fire race")
+        XCTAssertEqual(Set(previewBatches[0]), Set(["a0", "a1", "a2", "a3"]))
+        XCTAssertEqual(Set(previewBatches[1]), Set(["b0", "b1", "b2"]))
+
+        // 2. PhoneCloudIdentifierBatcher: same cancel-vs-fire mutual exclusion when
+        //    reaching chunkSize cancels timer T1 before T2 starts for the next batch.
+        let cloudRecorder = Recorder()
+        let batcher = PhoneCloudIdentifierBatcher(
+            batchResolver: { ids in
+                await cloudRecorder.record(ids)
+                var out: [String: String] = [:]
+                for id in ids { out[id] = "LID/\(id)" }
+                return out
+            },
+            coalesceWindow: .milliseconds(160),
+            chunkSize: 4
+        )
+
+        let c0 = Task { await batcher.resolve("c0") }
+        let c1 = Task { await batcher.resolve("c1") }
+        let waitDeadline4 = Date().addingTimeInterval(2)
+        while await batcher.currentFlushGeneration == 0 && Date() < waitDeadline4 {
+            try? await Task.sleep(for: .milliseconds(2))
+        }
+        let staleCloudGen = await batcher.currentFlushGeneration
+        XCTAssertGreaterThan(staleCloudGen, 0)
+
+        let c2 = Task { await batcher.resolve("c2") }
+        let c3 = Task { await batcher.resolve("c3") }
+        let waitDeadline5 = Date().addingTimeInterval(2)
+        while await cloudRecorder.count() < 1 && Date() < waitDeadline5 {
+            try? await Task.sleep(for: .milliseconds(2))
+        }
+
+        let d0 = Task { await batcher.resolve("d0") }
+        let waitDeadline6 = Date().addingTimeInterval(2)
+        while await batcher.currentFlushGeneration <= staleCloudGen + 1 && Date() < waitDeadline6 {
+            try? await Task.sleep(for: .milliseconds(2))
+        }
+        await batcher.timerFired(generation: staleCloudGen)
+        try? await Task.sleep(for: .milliseconds(25))
+        let cloudCountBeforeD1 = await cloudRecorder.count()
+        XCTAssertEqual(cloudCountBeforeD1, 1, "stale cancelled cloud batch timer must not flush batch 2 prematurely")
+
+        let d1 = Task { await batcher.resolve("d1") }
+        let d2 = Task { await batcher.resolve("d2") }
+
+        for (task, id) in [(c0, "c0"), (c1, "c1"), (c2, "c2"), (c3, "c3"), (d0, "d0"), (d1, "d1"), (d2, "d2")] {
+            let resolved = await task.value
+            XCTAssertEqual(resolved, "LID/\(id)")
+        }
+        let cloudBatches = await cloudRecorder.snapshot()
+        XCTAssertEqual(cloudBatches.count, 2, "cloud batch 2 items must coalesce into 1 IPC despite T1 cancel/fire race")
+        XCTAssertEqual(Set(cloudBatches[0]), Set(["c0", "c1", "c2", "c3"]))
+        XCTAssertEqual(Set(cloudBatches[1]), Set(["d0", "d1", "d2"]))
+    }
+
     // MARK: - #41 (iOS-6.3): Batch share export progress, cancel & offline empty result
 
     func testMomentsShareExporterReportsProgressCancelsAndHandlesOfflineZero() async throws {

@@ -98,6 +98,12 @@ final class PhotoSearchIndexTests: XCTestCase {
         XCTAssertEqual(index.matchingIDs(for: "恋人 日本 去年10月", calendar: utcCalendar, now: now), ["kyoto-oct"])
     }
 
+    private static func elapsedMilliseconds(since start: ContinuousClock.Instant) -> Double {
+        let duration: Duration = ContinuousClock.now - start
+        let (seconds, attoseconds) = duration.components
+        return Double(seconds) * 1_000.0 + Double(attoseconds) / 1e15
+    }
+
     func testBenchmark50kPhotoSearchBeforeNaiveFoldingVsIndexedCorpus() {
         let count = 50_000
         let now = date(2026, 12, 15)
@@ -126,7 +132,7 @@ final class PhotoSearchIndexTests: XCTestCase {
         let queries = ["kyoto", "sunset", "arashiyama", "2025", "loved"]
 
         // BEFORE: old naive per-keystroke linear folding + Calendar.component over 50k entries
-        let beforeStart = CFAbsoluteTimeGetCurrent()
+        let beforeStart: ContinuousClock.Instant = .now
         var beforeHits = 0
         for q in queries {
             let token = q.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
@@ -158,19 +164,19 @@ final class PhotoSearchIndexTests: XCTestCase {
                 if matched { beforeHits += 1 }
             }
         }
-        let beforeAvgMs = ((CFAbsoluteTimeGetCurrent() - beforeStart) * 1000.0) / Double(queries.count)
+        let beforeAvgMs = Self.elapsedMilliseconds(since: beforeStart) / Double(queries.count)
 
         // AFTER: pre-folded PhotoSearchIndex (built once off-main-thread)
-        let buildStart = CFAbsoluteTimeGetCurrent()
+        let buildStart: ContinuousClock.Instant = .now
         let index = PhotoSearchIndex(documents: docs, calendar: utcCalendar)
-        let buildMs = (CFAbsoluteTimeGetCurrent() - buildStart) * 1000.0
+        let buildMs = Self.elapsedMilliseconds(since: buildStart)
 
-        let afterStart = CFAbsoluteTimeGetCurrent()
+        let afterStart: ContinuousClock.Instant = .now
         var afterHits = 0
         for q in queries {
             afterHits += index.matchingIDs(for: q, calendar: utcCalendar, now: now)?.count ?? 0
         }
-        let afterAvgMs = ((CFAbsoluteTimeGetCurrent() - afterStart) * 1000.0) / Double(queries.count)
+        let afterAvgMs = Self.elapsedMilliseconds(since: afterStart) / Double(queries.count)
 
         XCTAssertGreaterThan(beforeHits, 0)
         XCTAssertGreaterThan(afterHits, 0)

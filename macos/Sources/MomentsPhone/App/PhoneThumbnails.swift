@@ -45,8 +45,14 @@ actor PhoneOwnPreviewFetchScheduler {
     }
 
     private struct InFlightEntry {
-        let task: Task<Void, Never>
+        let jobID: UUID
         var waiters: [Waiter]
+    }
+
+    private struct InFlightJob {
+        let task: Task<Void, Never>
+        let allMediaIDs: [String]
+        var liveMediaIDs: Set<String>
     }
 
     private let singleFetcher: (@Sendable (String) async -> URL?)?
@@ -57,9 +63,11 @@ actor PhoneOwnPreviewFetchScheduler {
 
     private var queued: [String: QueuedEntry] = [:]
     private var inFlight: [String: InFlightEntry] = [:]
+    private var activeJobs: [UUID: InFlightJob] = [:]
     private var activeWorkers = 0
     private var nextSequence: UInt64 = 0
     private var batchTimerTask: Task<Void, Never>?
+    private var batchTimerGeneration: UInt64 = 0
 
     init(
         singleFetcher: (@Sendable (String) async -> URL?)?,
@@ -105,6 +113,10 @@ actor PhoneOwnPreviewFetchScheduler {
         if var running = inFlight[mediaID] {
             running.waiters.append(waiter)
             inFlight[mediaID] = running
+            if var job = activeJobs[running.jobID] {
+                job.liveMediaIDs.insert(mediaID)
+                activeJobs[running.jobID] = job
+            }
             return
         }
         nextSequence &+= 1
@@ -132,6 +144,9 @@ actor PhoneOwnPreviewFetchScheduler {
             let removed = entry.waiters.remove(at: idx)
             if entry.waiters.isEmpty {
                 queued.removeValue(forKey: mediaID)
+                if queued.isEmpty {
+                    cancelBatchTimer()
+                }
             } else {
                 queued[mediaID] = entry
             }
@@ -142,8 +157,21 @@ actor PhoneOwnPreviewFetchScheduler {
            let idx = entry.waiters.firstIndex(where: { $0.id == waiterID }) {
             let removed = entry.waiters.remove(at: idx)
             if entry.waiters.isEmpty {
-                inFlight.removeValue(forKey: mediaID)
-                entry.task.cancel()
+                inFlight[mediaID] = entry
+                if var job = activeJobs[entry.jobID] {
+                    job.liveMediaIDs.remove(mediaID)
+                    if job.liveMediaIDs.isEmpty {
+                        activeJobs.removeValue(forKey: entry.jobID)
+                        for id in job.allMediaIDs where inFlight[id]?.jobID == entry.jobID {
+                            inFlight.removeValue(forKey: id)
+                        }
+                        job.task.cancel()
+                    } else {
+                        activeJobs[entry.jobID] = job
+                    }
+                } else {
+                    inFlight.removeValue(forKey: mediaID)
+                }
             } else {
                 inFlight[mediaID] = entry
             }
@@ -156,15 +184,10 @@ actor PhoneOwnPreviewFetchScheduler {
             let batchLimit = min(maxConcurrency, Self.defaultMaxBatchConcurrency)
             guard activeWorkers < batchLimit, !queued.isEmpty else { return }
             if queued.count >= maxBatchSize || batchWindow <= .zero {
-                batchTimerTask?.cancel()
-                batchTimerTask = nil
+                cancelBatchTimer()
                 dispatchNextBatch()
             } else if batchTimerTask == nil {
-                let delay = batchWindow
-                batchTimerTask = Task {
-                    try? await Task.sleep(for: delay)
-                    await self.flushBatchTimer()
-                }
+                startBatchTimer()
             }
             return
         }
@@ -173,7 +196,33 @@ actor PhoneOwnPreviewFetchScheduler {
         }
     }
 
-    private func flushBatchTimer() {
+    private func startBatchTimer() {
+        guard batchTimerTask == nil else { return }
+        batchTimerGeneration &+= 1
+        let generation = batchTimerGeneration
+        let delay = batchWindow
+        batchTimerTask = Task { [weak self] in
+            do {
+                try await Task.sleep(for: delay)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            await self?.flushBatchTimer(generation: generation)
+        }
+    }
+
+    private func cancelBatchTimer() {
+        batchTimerGeneration &+= 1
+        batchTimerTask?.cancel()
+        batchTimerTask = nil
+    }
+
+    var currentBatchTimerGeneration: UInt64 { batchTimerGeneration }
+
+    func flushBatchTimer(generation: UInt64) {
+        guard generation == batchTimerGeneration, batchTimerTask != nil else { return }
+        batchTimerGeneration &+= 1
         batchTimerTask = nil
         dispatchNextBatch()
     }
@@ -200,17 +249,21 @@ actor PhoneOwnPreviewFetchScheduler {
             return
         }
         activeWorkers += 1
+        let jobID = UUID()
         let mediaID = entry.mediaID
         let task = Task<Void, Never> {
             let url = await singleFetcher(mediaID)
-            await self.finishSingleWorker(mediaID: mediaID, url: url)
+            await self.finishSingleWorker(jobID: jobID, mediaID: mediaID, url: url)
         }
-        inFlight[mediaID] = InFlightEntry(task: task, waiters: entry.waiters)
+        activeJobs[jobID] = InFlightJob(task: task, allMediaIDs: [mediaID], liveMediaIDs: [mediaID])
+        inFlight[mediaID] = InFlightEntry(jobID: jobID, waiters: entry.waiters)
     }
 
-    private func finishSingleWorker(mediaID: String, url: URL?) {
+    private func finishSingleWorker(jobID: UUID, mediaID: String, url: URL?) {
         activeWorkers = max(0, activeWorkers - 1)
-        if let entry = inFlight.removeValue(forKey: mediaID) {
+        activeJobs.removeValue(forKey: jobID)
+        if inFlight[mediaID]?.jobID == jobID,
+           let entry = inFlight.removeValue(forKey: mediaID) {
             for waiter in entry.waiters {
                 waiter.continuation.resume(returning: url)
             }
@@ -229,25 +282,28 @@ actor PhoneOwnPreviewFetchScheduler {
             }
             guard !batch.isEmpty else { break }
             activeWorkers += 1
+            let jobID = UUID()
             let mediaIDs = batch.map(\.mediaID)
             let batchTask = Task<Void, Never> {
                 let results = await batchFetcher(mediaIDs)
-                await self.finishBatchWorker(mediaIDs: mediaIDs, results: results)
+                await self.finishBatchWorker(jobID: jobID, mediaIDs: mediaIDs, results: results)
             }
+            activeJobs[jobID] = InFlightJob(task: batchTask, allMediaIDs: mediaIDs, liveMediaIDs: Set(mediaIDs))
             for entry in batch {
-                inFlight[entry.mediaID] = InFlightEntry(task: batchTask, waiters: entry.waiters)
+                inFlight[entry.mediaID] = InFlightEntry(jobID: jobID, waiters: entry.waiters)
             }
         }
     }
 
-    private func finishBatchWorker(mediaIDs: [String], results: [String: URL]) {
+    private func finishBatchWorker(jobID: UUID, mediaIDs: [String], results: [String: URL]) {
         activeWorkers = max(0, activeWorkers - 1)
+        activeJobs.removeValue(forKey: jobID)
         for mediaID in mediaIDs {
-            if let entry = inFlight.removeValue(forKey: mediaID) {
-                let url = results[mediaID]
-                for waiter in entry.waiters {
-                    waiter.continuation.resume(returning: url)
-                }
+            guard inFlight[mediaID]?.jobID == jobID,
+                  let entry = inFlight.removeValue(forKey: mediaID) else { continue }
+            let url = results[mediaID]
+            for waiter in entry.waiters {
+                waiter.continuation.resume(returning: url)
             }
         }
         scheduleDispatch()
@@ -267,15 +323,19 @@ actor PhoneCloudIdentifierBatcher {
 
     private let batchResolver: @Sendable ([String]) async -> [String: String]
     private let coalesceWindow: Duration
+    private let chunkSize: Int
     private var pending: [String: [Waiter]] = [:]
     private var flushTask: Task<Void, Never>?
+    private var flushGeneration: UInt64 = 0
 
     init(
         batchResolver: @escaping @Sendable ([String]) async -> [String: String],
-        coalesceWindow: Duration = defaultCoalesceWindow
+        coalesceWindow: Duration = defaultCoalesceWindow,
+        chunkSize: Int = PhoneCloudIdentifierBatcher.chunkSize
     ) {
         self.batchResolver = batchResolver
         self.coalesceWindow = coalesceWindow
+        self.chunkSize = max(1, chunkSize)
     }
 
     /// Resolves a batch of `cloudIDs` immediately (used by viewport prefetch).
@@ -309,6 +369,9 @@ actor PhoneCloudIdentifierBatcher {
         let removed = waiters.remove(at: idx)
         if waiters.isEmpty {
             pending.removeValue(forKey: cloudID)
+            if pending.isEmpty {
+                cancelFlushTimer()
+            }
         } else {
             pending[cloudID] = waiters
         }
@@ -316,22 +379,38 @@ actor PhoneCloudIdentifierBatcher {
     }
 
     private func scheduleFlush() {
-        if pending.count >= Self.chunkSize || coalesceWindow <= .zero {
-            flushTask?.cancel()
-            flushTask = nil
+        if pending.count >= chunkSize || coalesceWindow <= .zero {
+            cancelFlushTimer()
             let snapshot = drainPending()
             runFlush(snapshot)
             return
         }
         guard flushTask == nil else { return }
+        flushGeneration &+= 1
+        let generation = flushGeneration
         let delay = coalesceWindow
-        flushTask = Task {
-            try? await Task.sleep(for: delay)
-            await self.timerFired()
+        flushTask = Task { [weak self] in
+            do {
+                try await Task.sleep(for: delay)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            await self?.timerFired(generation: generation)
         }
     }
 
-    private func timerFired() {
+    private func cancelFlushTimer() {
+        flushGeneration &+= 1
+        flushTask?.cancel()
+        flushTask = nil
+    }
+
+    var currentFlushGeneration: UInt64 { flushGeneration }
+
+    func timerFired(generation: UInt64) {
+        guard generation == flushGeneration, flushTask != nil else { return }
+        flushGeneration &+= 1
         flushTask = nil
         let snapshot = drainPending()
         runFlush(snapshot)
