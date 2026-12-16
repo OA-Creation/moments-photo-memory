@@ -5,6 +5,439 @@ import Observation
 @preconcurrency import Photos
 import SwiftData
 
+/// Bounded concurrency, priority-queued, cancellable, and batch-coalescing
+/// scheduler for on-demand CloudKit own-zone preview fetches on iPhone.
+///
+/// Prevents scrolling rapidly past hundreds of cloud-only photos from flooding
+/// CloudKit with unbounded single-record RPCs:
+/// - caps concurrent single fetches at `maxConcurrency` (default 6);
+/// - prioritizes visible tiles (LIFO: where the user stopped scrolling first)
+///   ahead of prefetch tiles;
+/// - drops queued offscreen requests and cancels unshared in-flight tasks
+///   immediately on cancellation;
+/// - coalesces requests into batches of up to `maxBatchSize` when a batch
+///   fetcher is supplied.
+actor PhoneOwnPreviewFetchScheduler {
+    enum Priority: Int, Comparable, Sendable {
+        case prefetch = 0
+        case visible = 1
+
+        static func < (lhs: Priority, rhs: Priority) -> Bool {
+            lhs.rawValue < rhs.rawValue
+        }
+    }
+
+    static let defaultMaxConcurrency = 6
+    static let defaultMaxBatchSize = 24
+    static let defaultMaxBatchConcurrency = 3
+    static let defaultBatchWindow: Duration = .milliseconds(25)
+
+    private struct Waiter {
+        let id: UUID
+        let continuation: CheckedContinuation<URL?, Never>
+    }
+
+    private struct QueuedEntry {
+        let mediaID: String
+        var priority: Priority
+        var sequence: UInt64
+        var waiters: [Waiter]
+    }
+
+    private struct InFlightEntry {
+        let jobID: UUID
+        var waiters: [Waiter]
+    }
+
+    private struct InFlightJob {
+        let task: Task<Void, Never>
+        let allMediaIDs: [String]
+        var liveMediaIDs: Set<String>
+    }
+
+    private let singleFetcher: (@Sendable (String) async -> URL?)?
+    private let batchFetcher: (@Sendable ([String]) async -> [String: URL])?
+    private let maxConcurrency: Int
+    private let maxBatchSize: Int
+    private let batchWindow: Duration
+
+    private var queued: [String: QueuedEntry] = [:]
+    private var inFlight: [String: InFlightEntry] = [:]
+    private var activeJobs: [UUID: InFlightJob] = [:]
+    private var activeWorkers = 0
+    private var nextSequence: UInt64 = 0
+    private var batchTimerTask: Task<Void, Never>?
+    private var batchTimerGeneration: UInt64 = 0
+
+    init(
+        singleFetcher: (@Sendable (String) async -> URL?)?,
+        batchFetcher: (@Sendable ([String]) async -> [String: URL])? = nil,
+        maxConcurrency: Int = defaultMaxConcurrency,
+        maxBatchSize: Int = defaultMaxBatchSize,
+        batchWindow: Duration = defaultBatchWindow
+    ) {
+        self.singleFetcher = singleFetcher
+        self.batchFetcher = batchFetcher
+        self.maxConcurrency = max(1, maxConcurrency)
+        self.maxBatchSize = max(1, maxBatchSize)
+        self.batchWindow = batchWindow
+    }
+
+    var isConfigured: Bool {
+        batchFetcher != nil || singleFetcher != nil
+    }
+
+    func fetch(mediaID: String, priority: Priority = .visible) async -> URL? {
+        guard !mediaID.isEmpty, isConfigured, !Task.isCancelled else { return nil }
+        let waiterID = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<URL?, Never>) in
+                enqueue(mediaID: mediaID, priority: priority, waiterID: waiterID, continuation: continuation)
+            }
+        } onCancel: {
+            Task { await self.cancelWaiter(mediaID: mediaID, waiterID: waiterID) }
+        }
+    }
+
+    private func enqueue(
+        mediaID: String,
+        priority: Priority,
+        waiterID: UUID,
+        continuation: CheckedContinuation<URL?, Never>
+    ) {
+        if Task.isCancelled {
+            continuation.resume(returning: nil)
+            return
+        }
+        let waiter = Waiter(id: waiterID, continuation: continuation)
+        if var running = inFlight[mediaID] {
+            running.waiters.append(waiter)
+            inFlight[mediaID] = running
+            if var job = activeJobs[running.jobID] {
+                job.liveMediaIDs.insert(mediaID)
+                activeJobs[running.jobID] = job
+            }
+            return
+        }
+        nextSequence &+= 1
+        if var existing = queued[mediaID] {
+            if priority > existing.priority {
+                existing.priority = priority
+            }
+            existing.sequence = nextSequence
+            existing.waiters.append(waiter)
+            queued[mediaID] = existing
+        } else {
+            queued[mediaID] = QueuedEntry(
+                mediaID: mediaID,
+                priority: priority,
+                sequence: nextSequence,
+                waiters: [waiter]
+            )
+        }
+        scheduleDispatch()
+    }
+
+    private func cancelWaiter(mediaID: String, waiterID: UUID) {
+        if var entry = queued[mediaID],
+           let idx = entry.waiters.firstIndex(where: { $0.id == waiterID }) {
+            let removed = entry.waiters.remove(at: idx)
+            if entry.waiters.isEmpty {
+                queued.removeValue(forKey: mediaID)
+                if queued.isEmpty {
+                    cancelBatchTimer()
+                }
+            } else {
+                queued[mediaID] = entry
+            }
+            removed.continuation.resume(returning: nil)
+            return
+        }
+        if var entry = inFlight[mediaID],
+           let idx = entry.waiters.firstIndex(where: { $0.id == waiterID }) {
+            let removed = entry.waiters.remove(at: idx)
+            if entry.waiters.isEmpty {
+                inFlight[mediaID] = entry
+                if var job = activeJobs[entry.jobID] {
+                    job.liveMediaIDs.remove(mediaID)
+                    if job.liveMediaIDs.isEmpty {
+                        activeJobs.removeValue(forKey: entry.jobID)
+                        for id in job.allMediaIDs where inFlight[id]?.jobID == entry.jobID {
+                            inFlight.removeValue(forKey: id)
+                        }
+                        job.task.cancel()
+                    } else {
+                        activeJobs[entry.jobID] = job
+                    }
+                } else {
+                    inFlight.removeValue(forKey: mediaID)
+                }
+            } else {
+                inFlight[mediaID] = entry
+            }
+            removed.continuation.resume(returning: nil)
+        }
+    }
+
+    private func scheduleDispatch() {
+        if batchFetcher != nil {
+            let batchLimit = min(maxConcurrency, Self.defaultMaxBatchConcurrency)
+            guard activeWorkers < batchLimit, !queued.isEmpty else { return }
+            if queued.count >= maxBatchSize || batchWindow <= .zero {
+                cancelBatchTimer()
+                dispatchNextBatch()
+            } else if batchTimerTask == nil {
+                startBatchTimer()
+            }
+            return
+        }
+        while activeWorkers < maxConcurrency, let next = popNextQueued() {
+            startSingleWorker(entry: next)
+        }
+    }
+
+    private func startBatchTimer() {
+        guard batchTimerTask == nil else { return }
+        batchTimerGeneration &+= 1
+        let generation = batchTimerGeneration
+        let delay = batchWindow
+        batchTimerTask = Task { [weak self] in
+            do {
+                try await Task.sleep(for: delay)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            await self?.flushBatchTimer(generation: generation)
+        }
+    }
+
+    private func cancelBatchTimer() {
+        batchTimerGeneration &+= 1
+        batchTimerTask?.cancel()
+        batchTimerTask = nil
+    }
+
+    var currentBatchTimerGeneration: UInt64 { batchTimerGeneration }
+
+    func flushBatchTimer(generation: UInt64) {
+        guard generation == batchTimerGeneration, batchTimerTask != nil else { return }
+        batchTimerGeneration &+= 1
+        batchTimerTask = nil
+        dispatchNextBatch()
+    }
+
+    private func popNextQueued() -> QueuedEntry? {
+        guard !queued.isEmpty else { return nil }
+        let best = queued.values.max { lhs, rhs in
+            if lhs.priority != rhs.priority { return lhs.priority < rhs.priority }
+            // Within `.visible`, LIFO serves where the user stopped scrolling first;
+            // within `.prefetch`, FIFO warms nearest upcoming rows first.
+            if lhs.priority == .visible {
+                return lhs.sequence < rhs.sequence
+            }
+            return lhs.sequence > rhs.sequence
+        }
+        guard let best else { return nil }
+        queued.removeValue(forKey: best.mediaID)
+        return best
+    }
+
+    private func startSingleWorker(entry: QueuedEntry) {
+        guard let singleFetcher else {
+            for waiter in entry.waiters { waiter.continuation.resume(returning: nil) }
+            return
+        }
+        activeWorkers += 1
+        let jobID = UUID()
+        let mediaID = entry.mediaID
+        let task = Task<Void, Never> {
+            let url = await singleFetcher(mediaID)
+            await self.finishSingleWorker(jobID: jobID, mediaID: mediaID, url: url)
+        }
+        activeJobs[jobID] = InFlightJob(task: task, allMediaIDs: [mediaID], liveMediaIDs: [mediaID])
+        inFlight[mediaID] = InFlightEntry(jobID: jobID, waiters: entry.waiters)
+    }
+
+    private func finishSingleWorker(jobID: UUID, mediaID: String, url: URL?) {
+        activeWorkers = max(0, activeWorkers - 1)
+        activeJobs.removeValue(forKey: jobID)
+        if inFlight[mediaID]?.jobID == jobID,
+           let entry = inFlight.removeValue(forKey: mediaID) {
+            for waiter in entry.waiters {
+                waiter.continuation.resume(returning: url)
+            }
+        }
+        scheduleDispatch()
+    }
+
+    private func dispatchNextBatch() {
+        guard let batchFetcher else { return }
+        let batchLimit = min(maxConcurrency, Self.defaultMaxBatchConcurrency)
+        while activeWorkers < batchLimit && !queued.isEmpty {
+            var batch: [QueuedEntry] = []
+            batch.reserveCapacity(min(maxBatchSize, queued.count))
+            while batch.count < maxBatchSize, let next = popNextQueued() {
+                batch.append(next)
+            }
+            guard !batch.isEmpty else { break }
+            activeWorkers += 1
+            let jobID = UUID()
+            let mediaIDs = batch.map(\.mediaID)
+            let batchTask = Task<Void, Never> {
+                let results = await batchFetcher(mediaIDs)
+                await self.finishBatchWorker(jobID: jobID, mediaIDs: mediaIDs, results: results)
+            }
+            activeJobs[jobID] = InFlightJob(task: batchTask, allMediaIDs: mediaIDs, liveMediaIDs: Set(mediaIDs))
+            for entry in batch {
+                inFlight[entry.mediaID] = InFlightEntry(jobID: jobID, waiters: entry.waiters)
+            }
+        }
+    }
+
+    private func finishBatchWorker(jobID: UUID, mediaIDs: [String], results: [String: URL]) {
+        activeWorkers = max(0, activeWorkers - 1)
+        activeJobs.removeValue(forKey: jobID)
+        for mediaID in mediaIDs {
+            guard inFlight[mediaID]?.jobID == jobID,
+                  let entry = inFlight.removeValue(forKey: mediaID) else { continue }
+            let url = results[mediaID]
+            for waiter in entry.waiters {
+                waiter.continuation.resume(returning: url)
+            }
+        }
+        scheduleDispatch()
+    }
+}
+
+/// Coalesces concurrent `photosCloudIdentifier -> photosLocalIdentifier`
+/// lookups into window-level batch PhotoKit IPC calls instead of 1 IPC per tile.
+actor PhoneCloudIdentifierBatcher {
+    static let defaultCoalesceWindow: Duration = .milliseconds(12)
+    static let chunkSize = 256
+
+    private struct Waiter {
+        let id: UUID
+        let continuation: CheckedContinuation<String?, Never>
+    }
+
+    private let batchResolver: @Sendable ([String]) async -> [String: String]
+    private let coalesceWindow: Duration
+    private let chunkSize: Int
+    private var pending: [String: [Waiter]] = [:]
+    private var flushTask: Task<Void, Never>?
+    private var flushGeneration: UInt64 = 0
+
+    init(
+        batchResolver: @escaping @Sendable ([String]) async -> [String: String],
+        coalesceWindow: Duration = defaultCoalesceWindow,
+        chunkSize: Int = PhoneCloudIdentifierBatcher.chunkSize
+    ) {
+        self.batchResolver = batchResolver
+        self.coalesceWindow = coalesceWindow
+        self.chunkSize = max(1, chunkSize)
+    }
+
+    /// Resolves a batch of `cloudIDs` immediately (used by viewport prefetch).
+    func resolveBatch(_ cloudIDs: [String]) async -> [String: String] {
+        guard !cloudIDs.isEmpty, !Task.isCancelled else { return [:] }
+        return await batchResolver(cloudIDs)
+    }
+
+    /// Resolves a single `cloudID`, coalescing concurrent tile lookups that
+    /// arrive within `coalesceWindow` into one batch IPC call.
+    func resolve(_ cloudID: String) async -> String? {
+        guard !cloudID.isEmpty, !Task.isCancelled else { return nil }
+        let waiterID = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<String?, Never>) in
+                if Task.isCancelled {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                pending[cloudID, default: []].append(Waiter(id: waiterID, continuation: continuation))
+                scheduleFlush()
+            }
+        } onCancel: {
+            Task { await self.cancelWaiter(cloudID: cloudID, waiterID: waiterID) }
+        }
+    }
+
+    private func cancelWaiter(cloudID: String, waiterID: UUID) {
+        guard var waiters = pending[cloudID],
+              let idx = waiters.firstIndex(where: { $0.id == waiterID }) else { return }
+        let removed = waiters.remove(at: idx)
+        if waiters.isEmpty {
+            pending.removeValue(forKey: cloudID)
+            if pending.isEmpty {
+                cancelFlushTimer()
+            }
+        } else {
+            pending[cloudID] = waiters
+        }
+        removed.continuation.resume(returning: nil)
+    }
+
+    private func scheduleFlush() {
+        if pending.count >= chunkSize || coalesceWindow <= .zero {
+            cancelFlushTimer()
+            let snapshot = drainPending()
+            runFlush(snapshot)
+            return
+        }
+        guard flushTask == nil else { return }
+        flushGeneration &+= 1
+        let generation = flushGeneration
+        let delay = coalesceWindow
+        flushTask = Task { [weak self] in
+            do {
+                try await Task.sleep(for: delay)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            await self?.timerFired(generation: generation)
+        }
+    }
+
+    private func cancelFlushTimer() {
+        flushGeneration &+= 1
+        flushTask?.cancel()
+        flushTask = nil
+    }
+
+    var currentFlushGeneration: UInt64 { flushGeneration }
+
+    func timerFired(generation: UInt64) {
+        guard generation == flushGeneration, flushTask != nil else { return }
+        flushGeneration &+= 1
+        flushTask = nil
+        let snapshot = drainPending()
+        runFlush(snapshot)
+    }
+
+    private func drainPending() -> [String: [Waiter]] {
+        let snapshot = pending
+        pending.removeAll(keepingCapacity: true)
+        return snapshot
+    }
+
+    private func runFlush(_ snapshot: [String: [Waiter]]) {
+        guard !snapshot.isEmpty else { return }
+        let cloudIDs = Array(snapshot.keys)
+        let resolver = batchResolver
+        Task {
+            let resolved = await resolver(cloudIDs)
+            for (cloudID, waiters) in snapshot {
+                let localID = resolved[cloudID]
+                for waiter in waiters {
+                    waiter.continuation.resume(returning: localID)
+                }
+            }
+        }
+    }
+}
+
 /// Read-only thumbnail loader for iPhone pages, backed by the shared
 /// `ThumbnailCache` (`ThumbnailImage` is `UIImage` on iOS). Pages ask by
 /// photo ID and pixel size without touching `MediaItem` or the store; in
@@ -16,8 +449,8 @@ final class PhoneThumbnails {
     @ObservationIgnored private let store: LibraryStore
     @ObservationIgnored private let context: ModelContext
     @ObservationIgnored private let cache: ThumbnailCache
-    @ObservationIgnored private let fetchOwnPreview: (@Sendable (String) async -> URL?)?
-    @ObservationIgnored private let resolveCloudIdentifier: (@Sendable (String) async -> String?)?
+    @ObservationIgnored private let ownPreviewScheduler: PhoneOwnPreviewFetchScheduler
+    @ObservationIgnored private let cloudIdentifierBatcher: PhoneCloudIdentifierBatcher
     /// Positive `photosCloudIdentifier -> photosLocalIdentifier` mappings
     /// resolved on this iPhone. Negative misses are never cached so newly
     /// synced iCloud Photos assets resolve cleanly on retry.
@@ -33,13 +466,43 @@ final class PhoneThumbnails {
         context: ModelContext,
         cache: ThumbnailCache,
         fetchOwnPreview: (@Sendable (String) async -> URL?)? = nil,
-        resolveCloudIdentifier: (@Sendable (String) async -> String?)? = nil
+        fetchOwnPreviewsBatch: (@Sendable ([String]) async -> [String: URL])? = nil,
+        resolveCloudIdentifier: (@Sendable (String) async -> String?)? = nil,
+        resolveCloudIdentifiers: (@Sendable ([String]) async -> [String: String])? = nil,
+        maxOwnPreviewConcurrency: Int = PhoneOwnPreviewFetchScheduler.defaultMaxConcurrency,
+        ownPreviewBatchWindow: Duration = PhoneOwnPreviewFetchScheduler.defaultBatchWindow,
+        cloudIdentifierBatchWindow: Duration = PhoneCloudIdentifierBatcher.defaultCoalesceWindow
     ) {
         self.store = store
         self.context = context
         self.cache = cache
-        self.fetchOwnPreview = fetchOwnPreview
-        self.resolveCloudIdentifier = resolveCloudIdentifier
+        self.ownPreviewScheduler = PhoneOwnPreviewFetchScheduler(
+            singleFetcher: fetchOwnPreview,
+            batchFetcher: fetchOwnPreviewsBatch,
+            maxConcurrency: maxOwnPreviewConcurrency,
+            batchWindow: ownPreviewBatchWindow
+        )
+        let batchResolver: @Sendable ([String]) async -> [String: String]
+        if let resolveCloudIdentifiers {
+            batchResolver = resolveCloudIdentifiers
+        } else if let resolveCloudIdentifier {
+            batchResolver = { cloudIDs in
+                var mapped: [String: String] = [:]
+                for cloudID in cloudIDs {
+                    if Task.isCancelled { break }
+                    if let localID = await resolveCloudIdentifier(cloudID), !localID.isEmpty {
+                        mapped[cloudID] = localID
+                    }
+                }
+                return mapped
+            }
+        } else {
+            batchResolver = Self.defaultResolveCloudIdentifiers
+        }
+        self.cloudIdentifierBatcher = PhoneCloudIdentifierBatcher(
+            batchResolver: batchResolver,
+            coalesceWindow: resolveCloudIdentifier != nil && resolveCloudIdentifiers == nil ? .zero : cloudIdentifierBatchWindow
+        )
     }
 
     /// How many times `photoID` was updated in Apple Photos, for `.task(id:)`.
@@ -165,6 +628,22 @@ final class PhoneThumbnails {
         height: Int,
         onOpportunisticPreview: (@MainActor @Sendable (ThumbnailImage) -> Void)? = nil
     ) async -> ThumbnailImage? {
+        await loadImage(
+            for: photoID,
+            width: width,
+            height: height,
+            priority: .visible,
+            onOpportunisticPreview: onOpportunisticPreview
+        )
+    }
+
+    private func loadImage(
+        for photoID: String,
+        width: Int,
+        height: Int,
+        priority: PhoneOwnPreviewFetchScheduler.Priority,
+        onOpportunisticPreview: (@MainActor @Sendable (ThumbnailImage) -> Void)? = nil
+    ) async -> ThumbnailImage? {
         guard width > 0, height > 0, let item: MediaItem = liveItem(id: photoID) else { return nil }
         if let decoded = cache.cachedImage(for: photoID, width: width, height: height) {
             if missingSyncedPreviewIDs.remove(photoID) != nil {
@@ -196,8 +675,7 @@ final class PhoneThumbnails {
             if let cachedLocalID = resolvedLocalIDByCloudID[cloudID] {
                 mappedLocalID = cachedLocalID
             } else {
-                let lookup = resolveCloudIdentifier ?? Self.defaultResolveCloudIdentifier
-                let resolvedID = await lookup(cloudID)
+                let resolvedID = await cloudIdentifierBatcher.resolve(cloudID)
                 if let resolvedID, !resolvedID.isEmpty {
                     resolvedLocalIDByCloudID[cloudID] = resolvedID
                     mappedLocalID = resolvedID
@@ -216,6 +694,7 @@ final class PhoneThumbnails {
                 )
             }
         }
+        guard !Task.isCancelled else { return nil }
         let isSyncedPhoto: Bool = SyncModelCoding.isFromZone(item)
         let isSyncedWithoutLocalOriginal: Bool = resolved.photosLocalIdentifier == nil
             && resolved.bookmark == nil
@@ -223,7 +702,7 @@ final class PhoneThumbnails {
         var fetchedOwnPreviewNow = false
         if resolved.sharedPreview == nil, isSyncedWithoutLocalOriginal {
             if isOwnPhoto,
-               let fetchedURL = await fetchOwnPreview?(photoID) {
+               let fetchedURL = await ownPreviewScheduler.fetch(mediaID: photoID, priority: priority) {
                 fetchedOwnPreviewNow = true
                 resolved = ThumbnailSource(
                     id: resolved.id,
@@ -233,10 +712,12 @@ final class PhoneThumbnails {
                     isSyncedPhoto: true
                 )
             } else {
-                // Keep showing tile loading/retry feedback until the real
-                // preview is ready, and remember this photo so cells retry once
-                // own-zone transport connects, sync finishes, or network returns.
-                missingSyncedPreviewIDs.insert(photoID)
+                if !Task.isCancelled {
+                    // Keep showing tile loading/retry feedback until the real
+                    // preview is ready, and remember this photo so cells retry once
+                    // own-zone transport connects, sync finishes, or network returns.
+                    missingSyncedPreviewIDs.insert(photoID)
+                }
                 return nil
             }
         }
@@ -261,12 +742,13 @@ final class PhoneThumbnails {
             onOpportunisticPreview: onOpportunisticPreview
         )
         if decoded == nil,
+           !Task.isCancelled,
            isSyncedWithoutLocalOriginal,
            !fetchedOwnPreviewNow,
            let previousPreview = resolved.sharedPreview,
            !FileManager.default.fileExists(atPath: previousPreview.path),
            isOwnPhoto,
-           let refetchedURL = await fetchOwnPreview?(photoID) {
+           let refetchedURL = await ownPreviewScheduler.fetch(mediaID: photoID, priority: priority) {
             fetchedOwnPreviewNow = true
             resolved = ThumbnailSource(
                 id: resolved.id,
@@ -291,6 +773,7 @@ final class PhoneThumbnails {
         // example deleted from this iPhone's Photos or Optimize Storage failure),
         // fall back cleanly to on-demand CloudKit OwnPreviewTransport.
         if decoded == nil,
+           !Task.isCancelled,
            !fetchedOwnPreviewNow,
            isSyncedPhoto,
            isOwnPhoto,
@@ -298,7 +781,7 @@ final class PhoneThumbnails {
             if let resolvedCloudKey {
                 resolvedLocalIDByCloudID.removeValue(forKey: resolvedCloudKey)
             }
-            if let fallbackURL = await fetchOwnPreview?(photoID) {
+            if let fallbackURL = await ownPreviewScheduler.fetch(mediaID: photoID, priority: priority) {
                 fetchedOwnPreviewNow = true
                 let previewOnly = ThumbnailSource(
                     id: resolved.id,
@@ -327,7 +810,7 @@ final class PhoneThumbnails {
             }
             return decoded
         }
-        if resolved.hasOriginal || isSyncedPhoto {
+        if !Task.isCancelled, (resolved.hasOriginal || isSyncedPhoto) {
             missingSyncedPreviewIDs.insert(photoID)
         }
         return nil
@@ -437,6 +920,11 @@ final class PhoneThumbnails {
         }
         guard !pending.isEmpty, !Task.isCancelled else { return }
 
+        // Batch-resolve unresolved `photosCloudIdentifier`s across the entire
+        // prefetch window in one PhotoKit IPC before launching tile tasks.
+        await preResolveCloudIdentifiers(for: pending)
+        guard !Task.isCancelled else { return }
+
         let limit: Int = min(MomentsGridPrefetchPolicy.clampedConcurrency(maxConcurrency), pending.count)
         let width: Int = pixelSize.width
         let height: Int = pixelSize.height
@@ -452,7 +940,7 @@ final class PhoneThumbnails {
                 nextIndex += 1
                 group.addTask { @MainActor [weak self] in
                     guard let self, !Task.isCancelled else { return }
-                    _ = await self.image(for: photoID, width: width, height: height)
+                    _ = await self.loadImage(for: photoID, width: width, height: height, priority: .prefetch)
                 }
             }
 
@@ -466,7 +954,7 @@ final class PhoneThumbnails {
                     nextIndex += 1
                     group.addTask { @MainActor [weak self] in
                         guard let self, !Task.isCancelled else { return }
-                        _ = await self.image(for: photoID, width: width, height: height)
+                        _ = await self.loadImage(for: photoID, width: width, height: height, priority: .prefetch)
                     }
                 }
             }
@@ -515,16 +1003,57 @@ final class PhoneThumbnails {
         )
     }
 
-    private static func defaultResolveCloudIdentifier(_ cloudID: String) async -> String? {
-        let status: PHAuthorizationStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
-        guard status == .authorized || status == .limited else { return nil }
-        return await Task.detached(priority: .userInitiated) {
-            let identifier = PHCloudIdentifier(stringValue: cloudID)
-            let mappings = PHPhotoLibrary.shared().localIdentifierMappings(for: [identifier])
-            if case .success(let localID) = mappings[identifier], !localID.isEmpty {
-                return localID
+    /// Resolves `photosCloudIdentifier -> photosLocalIdentifier` in one batch
+    /// for every own synced photo in `photoIDs` that lacks a local identifier
+    /// and is not yet cached, eliminating per-tile PhotoKit IPC storms.
+    func preResolveCloudIdentifiers(for photoIDs: [String]) async {
+        guard cache.canReadPhotos, !photoIDs.isEmpty, !Task.isCancelled else { return }
+        var unresolvedCloudIDs: [String] = []
+        var seen = Set<String>()
+        for photoID in photoIDs {
+            guard let item: MediaItem = liveItem(id: photoID) else { continue }
+            guard SyncModelCoding.isOwnPhoto(item),
+                  item.photosLocalIdentifier == nil,
+                  SharedPreviewFiles.previewURL(for: item) == nil,
+                  let cloudID = item.photosCloudIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !cloudID.isEmpty,
+                  resolvedLocalIDByCloudID[cloudID] == nil,
+                  seen.insert(cloudID).inserted else {
+                continue
             }
-            return nil
+            unresolvedCloudIDs.append(cloudID)
+        }
+        guard !unresolvedCloudIDs.isEmpty, !Task.isCancelled else { return }
+        let resolved = await cloudIdentifierBatcher.resolveBatch(unresolvedCloudIDs)
+        guard !Task.isCancelled else { return }
+        for (cloudID, localID) in resolved where !localID.isEmpty {
+            resolvedLocalIDByCloudID[cloudID] = localID
+        }
+    }
+
+    private static func defaultResolveCloudIdentifiers(_ cloudIDs: [String]) async -> [String: String] {
+        guard !cloudIDs.isEmpty else { return [:] }
+        let status: PHAuthorizationStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        guard status == .authorized || status == .limited else { return [:] }
+        return await Task.detached(priority: .userInitiated) {
+            var resolved: [String: String] = [:]
+            resolved.reserveCapacity(cloudIDs.count)
+            let chunkSize = PhoneCloudIdentifierBatcher.chunkSize
+            var offset = 0
+            while offset < cloudIDs.count {
+                if Task.isCancelled { break }
+                let end = min(offset + chunkSize, cloudIDs.count)
+                let slice = cloudIDs[offset..<end]
+                let identifiers = slice.map { PHCloudIdentifier(stringValue: $0) }
+                let mappings = PHPhotoLibrary.shared().localIdentifierMappings(for: identifiers)
+                for (cloudID, identifier) in zip(slice, identifiers) {
+                    if case .success(let localID) = mappings[identifier], !localID.isEmpty {
+                        resolved[cloudID] = localID
+                    }
+                }
+                offset = end
+            }
+            return resolved
         }.value
     }
 

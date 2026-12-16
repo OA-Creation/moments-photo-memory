@@ -197,22 +197,24 @@ struct PhoneGlassChip<Leading: View>: View {
     var symbol: String?
     var glass: PhoneGlass = .regular
     var size: Size = .regular
+    var isInteractive: Bool = false
     @ViewBuilder var leading: Leading
 
-    init(_ titleKey: LocalizedStringKey, symbol: String? = nil, glass: PhoneGlass = .regular, size: Size = .regular, @ViewBuilder leading: () -> Leading) {
-        self.init(title: Text(titleKey), symbol: symbol, glass: glass, size: size, leading: leading())
+    init(_ titleKey: LocalizedStringKey, symbol: String? = nil, glass: PhoneGlass = .regular, size: Size = .regular, isInteractive: Bool = false, @ViewBuilder leading: () -> Leading) {
+        self.init(title: Text(titleKey), symbol: symbol, glass: glass, size: size, isInteractive: isInteractive, leading: leading())
     }
 
     @_disfavoredOverload
-    init<S: StringProtocol>(_ title: S, symbol: String? = nil, glass: PhoneGlass = .regular, size: Size = .regular, @ViewBuilder leading: () -> Leading) {
-        self.init(title: Text(title), symbol: symbol, glass: glass, size: size, leading: leading())
+    init<S: StringProtocol>(_ title: S, symbol: String? = nil, glass: PhoneGlass = .regular, size: Size = .regular, isInteractive: Bool = false, @ViewBuilder leading: () -> Leading) {
+        self.init(title: Text(title), symbol: symbol, glass: glass, size: size, isInteractive: isInteractive, leading: leading())
     }
 
-    private init(title: Text, symbol: String?, glass: PhoneGlass, size: Size, leading: Leading) {
+    private init(title: Text, symbol: String?, glass: PhoneGlass, size: Size, isInteractive: Bool, leading: Leading) {
         self.title = title
         self.symbol = symbol
         self.glass = glass
         self.size = size
+        self.isInteractive = isInteractive
         self.leading = leading
     }
 
@@ -233,19 +235,19 @@ struct PhoneGlassChip<Leading: View>: View {
         .foregroundStyle(glass.foreground)
         .padding(.horizontal, size == .regular ? 12 : 10)
         .frame(minHeight: size == .regular ? PhoneMetrics.chip : PhoneMetrics.smallChip)
-        .glassEffect(glass.glass(interactive: false), in: Capsule())
+        .glassEffect(glass.glass(interactive: isInteractive), in: Capsule())
         .accessibilityElement(children: .combine)
     }
 }
 
 extension PhoneGlassChip where Leading == EmptyView {
-    init(_ titleKey: LocalizedStringKey, symbol: String? = nil, glass: PhoneGlass = .regular, size: Size = .regular) {
-        self.init(titleKey, symbol: symbol, glass: glass, size: size, leading: { EmptyView() })
+    init(_ titleKey: LocalizedStringKey, symbol: String? = nil, glass: PhoneGlass = .regular, size: Size = .regular, isInteractive: Bool = false) {
+        self.init(titleKey, symbol: symbol, glass: glass, size: size, isInteractive: isInteractive, leading: { EmptyView() })
     }
 
     @_disfavoredOverload
-    init<S: StringProtocol>(_ title: S, symbol: String? = nil, glass: PhoneGlass = .regular, size: Size = .regular) {
-        self.init(title, symbol: symbol, glass: glass, size: size, leading: { EmptyView() })
+    init<S: StringProtocol>(_ title: S, symbol: String? = nil, glass: PhoneGlass = .regular, size: Size = .regular, isInteractive: Bool = false) {
+        self.init(title, symbol: symbol, glass: glass, size: size, isInteractive: isInteractive, leading: { EmptyView() })
     }
 }
 

@@ -112,7 +112,7 @@ final class MomentsGridSelectionDriver: NSObject, UIGestureRecognizerDelegate {
     private var interruptedDragBaseline: (at: CFTimeInterval, baselineSelection: Set<String>)?
     private var lastMultiTouchCancelAt: CFTimeInterval = -.infinity
     private var lastTouchViewportPoint: CGPoint?
-    private var displayLink: CADisplayLink?
+    nonisolated(unsafe) private var displayLink: CADisplayLink?
     private var lastTickTimestamp: CFTimeInterval?
     /// True while a one-finger slide-selection pan is in flight.
     private(set) var isDragging = false
@@ -136,6 +136,10 @@ final class MomentsGridSelectionDriver: NSObject, UIGestureRecognizerDelegate {
     init(controller: MomentsGridController) {
         self.controller = controller
         super.init()
+    }
+
+    deinit {
+        displayLink?.invalidate()
     }
 
     func attach(to collectionView: UICollectionView) {
@@ -494,7 +498,10 @@ final class MomentsGridSelectionDriver: NSObject, UIGestureRecognizerDelegate {
     private func startAutoScrollIfNeeded() {
         guard displayLink == nil else { return }
         lastTickTimestamp = nil
-        let link = CADisplayLink(target: self, selector: #selector(tickAutoScroll(_:)))
+        let proxy = MomentsGridDisplayLinkProxy(owner: self) { [weak self] link in
+            self?.tickAutoScroll(link)
+        }
+        let link = CADisplayLink(target: proxy, selector: #selector(MomentsGridDisplayLinkProxy.tick(_:)))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
         link.add(to: .main, forMode: .common)
         displayLink = link
@@ -506,7 +513,6 @@ final class MomentsGridSelectionDriver: NSObject, UIGestureRecognizerDelegate {
         lastTickTimestamp = nil
     }
 
-    @objc
     private func tickAutoScroll(_ link: CADisplayLink) {
         let now: CFTimeInterval = link.timestamp
         let dt: Double

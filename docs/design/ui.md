@@ -251,7 +251,8 @@ iPhone 版（`macos/Sources/MomentsPhone/`）用的是同一套规范：同一�
 |---|---|---|
 | 浮在页面或照片上的按钮 | `PhoneGlassButton` | 系统的液态玻璃，44 高，按下会轻弹。只有图标时是圆的（`iconOnly`，标题照样给，读屏念它），有字时是胶囊。`.regular` 在纸上；`.prominent` 是一页唯一的主操作（强调色玻璃、白字）；`.onPhoto` 压在照片上（更透、暗一点、白字）。挨着的几个放进 `GlassEffectContainer` |
 | 回答页面的按钮 | `PhoneActionButton` | 主回答是强调色玻璃、白字；第二个回答是不带玻璃的强调色字（`.plain`）。`.large` 占满宽、52 高，放页面或弹出面板底部；`.small` 40 高，放提示卡和卡片里 |
-| 小标 | `PhoneGlassChip` | 玻璃胶囊，32 高：照片上的篇章名、「还没写的」；卡片上的「共享中」用 `.small`（26 高）。前面可以放头像 |
+| 小标 | `PhoneGlassChip` | 玻璃胶囊，32 高：照片上的篇章名、「还没写的」；卡片上的「共享中」用 `.small`（26 高）。前面可以放头像；可点按跳转的胶囊（如「最近」里的篇章芯片）传 `isInteractive: true` 启用系统玻璃按压形变 |
+| 缩略图加载与失败重试 | `PhoneTileLoadingView`、`PhoneTileRetryButton` | iPhone 缩略图使用柔和呼吸占位（时刻网格用 `MotionTiming.breath` 0.9 秒，卡片占位 `PhoneTileLoadingView` 用 1.15 秒，开启「减弱动态效果」时保持静止）；iCloud 拉图失败时叠加 `PhoneTileRetryButton`，可见按钮保持紧凑，隐形点击热区扩展至 44×44 点（`PhoneMetrics.control`） |
 | 照片上的面板 | `phoneGlassPanel()` | 写回忆、读回忆时压在全屏照片上的玻璃，圆角 34；`solid: true` 更实，长字好读 |
 | 底栏 | `phoneTabBar()` | 系统的玻璃底栏，选中的是强调色；往下滚时收起，往上滚时回来。在页面上横滑切到相邻的标签，快滑和慢滑一样（maple 2026-12-13）：快滑时起手读不到的距离和速度用允许起手那一刻看到的补上（`PhoneNativeTabSwipeStart`），手指在系统开始切页动画之前就抬起时，松手等动画开始后再交给它（`PhoneTabSwipeInteraction`） |
 | 卡片、列表 | `phoneCard()` | 比底色亮一档、圆角 26、柔和阴影，不描边；夜里阴影深一些，再加一圈很淡的亮边 |

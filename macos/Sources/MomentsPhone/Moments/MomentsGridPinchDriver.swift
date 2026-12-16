@@ -177,6 +177,30 @@ final class MomentsGridPinchRecognizer: UIPinchGestureRecognizer {
     }
 }
 
+/// Breaks the `CADisplayLink -> target` retain cycle so a pinch settle or
+/// slide-selection auto-scroll link never retains its driver or keeps firing
+/// at 120 Hz after the driver deallocates.
+final class MomentsGridDisplayLinkProxy: NSObject {
+    private weak var owner: AnyObject?
+    private let handler: @MainActor (CADisplayLink) -> Void
+
+    init(owner: AnyObject, handler: @escaping @MainActor (CADisplayLink) -> Void) {
+        self.owner = owner
+        self.handler = handler
+        super.init()
+    }
+
+    @objc func tick(_ link: CADisplayLink) {
+        guard owner != nil else {
+            link.invalidate()
+            return
+        }
+        MainActor.assumeIsolated {
+            handler(link)
+        }
+    }
+}
+
 /// Drives one pinch, and the 9 → 5 tap, on the Moments grid: follows the
 /// fingers on a canvas over the collection view, then lays the collection
 /// view out in the settled tier under the canvas and glides the canvas
@@ -212,7 +236,7 @@ final class MomentsGridPinchDriver: NSObject, UIGestureRecognizerDelegate {
     private var session: Session?
     private var settle: Settle?
     private var geometries: [MomentsGridZoomTier: MomentsGridGeometry] = [:]
-    private var displayLink: CADisplayLink?
+    nonisolated(unsafe) private var displayLink: CADisplayLink?
     private var lastEndedAt: Date = .distantPast
 
     init(controller: MomentsGridController) {
@@ -220,8 +244,22 @@ final class MomentsGridPinchDriver: NSObject, UIGestureRecognizerDelegate {
         super.init()
     }
 
+    deinit {
+        displayLink?.invalidate()
+    }
+
     /// A pinch (or a 9 → 5 tap) is being drawn.
     var isActive: Bool { session != nil }
+
+    /// True while a settle `CADisplayLink` is running.
+    var isSettling: Bool { displayLink != nil }
+
+    /// Stops any in-flight pinch or settle glide immediately (e.g. when the
+    /// Moments grid disappears during a tab switch or dismissal).
+    func cancelIfActive() {
+        guard session != nil || settle != nil || displayLink != nil else { return }
+        finish()
+    }
 
     /// True while two or more live touches are currently down on the grid.
     var hasMultipleLiveTouches: Bool { recognizer?.twoFingerViewportMidpoint != nil }
@@ -435,13 +473,16 @@ final class MomentsGridPinchDriver: NSObject, UIGestureRecognizerDelegate {
             start: CACurrentMediaTime(),
             duration: tempo.duration
         )
-        let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
+        displayLink?.invalidate()
+        let proxy = MomentsGridDisplayLinkProxy(owner: self) { [weak self] link in
+            self?.tick(link)
+        }
+        let link = CADisplayLink(target: proxy, selector: #selector(MomentsGridDisplayLinkProxy.tick(_:)))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
         link.add(to: .main, forMode: .common)
         displayLink = link
     }
 
-    @objc
     private func tick(_ link: CADisplayLink) {
         guard let settle, var session else {
             finish()

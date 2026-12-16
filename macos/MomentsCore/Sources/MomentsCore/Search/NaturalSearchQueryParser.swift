@@ -311,6 +311,24 @@ public enum NaturalSearchQueryParser {
             return .range(start: pack(year, month, 1), end: pack(year, month, daysInMonth(year, month)), fallbackText: "\(first) \(second)")
         }
 
+        // Relative Chinese two-word month expressions ("去年 10月", "去年 十月", "今年 5月")
+        if first == "去年" || first == "今年" {
+            if second.hasSuffix("月"),
+               let month = parseChineseOrArabicMonth(String(second.dropLast())) {
+                let y = first == "去年" ? today.year - 1 : today.year
+                return .range(start: pack(y, month, 1), end: pack(y, month, daysInMonth(y, month)), fallbackText: nil)
+            }
+        }
+
+        // Relative English/German two-word month expressions ("last October", "this May", "letzten Oktober", "diesen Mai")
+        if (first == "last" || first == "letzten"), let month = monthNumber(second) {
+            let y = month >= today.month ? today.year - 1 : today.year
+            return .range(start: pack(y, month, 1), end: pack(y, month, daysInMonth(y, month)), fallbackText: nil)
+        }
+        if (first == "this" || first == "diesen"), let month = monthNumber(second) {
+            return .range(start: pack(today.year, month, 1), end: pack(today.year, month, daysInMonth(today.year, month)), fallbackText: nil)
+        }
+
         // Relative English/German two-word dates
         let pair = "\(first) \(second)"
         switch pair {
@@ -364,8 +382,8 @@ public enum NaturalSearchQueryParser {
             return numeric
         }
 
-        // 3. Chinese absolute date ("2026年5月", "2026年05月", "2026年11月15日", "11月", "五月")
-        if let chinese = parseChineseDate(word) {
+        // 3. Chinese absolute & relative date ("2026年5月", "2026年05月", "2026年11月15日", "11月", "五月", "去年10月", "去年十月")
+        if let chinese = parseChineseDate(word, today: today) {
             return chinese
         }
 
@@ -455,7 +473,21 @@ public enum NaturalSearchQueryParser {
         return nil
     }
 
-    private static func parseChineseDate(_ word: String) -> SearchDateFilter? {
+    private static func parseChineseDate(_ word: String, today: CalendarDay) -> SearchDateFilter? {
+        // Relative Chinese year + month ("去年10月", "去年十月", "今年5月", "今年十二月")
+        if word.hasPrefix("去年") || word.hasPrefix("今年") {
+            let isLastYear = word.hasPrefix("去年")
+            let rest = String(word.dropFirst(2))
+            if rest.hasSuffix("月"),
+               let month = parseChineseOrArabicMonth(String(rest.dropLast())) {
+                let year = isLastYear ? today.year - 1 : today.year
+                return .range(
+                    start: pack(year, month, 1),
+                    end: pack(year, month, daysInMonth(year, month)),
+                    fallbackText: nil
+                )
+            }
+        }
         // "2026年", "2026年5月", "2026年05月", "2026年11月15日", "2026年11月15号"
         if let yearIdx = word.firstIndex(of: "年") {
             let yearStr = String(word[..<yearIdx])

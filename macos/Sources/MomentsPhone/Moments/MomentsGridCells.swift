@@ -19,8 +19,14 @@ import UIKit
 /// in; only another photo clears it.
 @MainActor
 final class MomentsPhotoTileView: UIView {
+    /// Gentle warm-paper breathing half-cycle duration (shared `MotionTiming.breath`).
+    static let breathingDuration: TimeInterval = MotionTiming.breath
+
     private let surface = UIView()
     private let imageView = UIImageView()
+    private let failedOverlay = UIView()
+    private let failedIcon = UIImageView()
+    private let retryButton = UIButton(type: .system)
     private let selectionWash = UIView()
     private let heart = UIImageView()
     private let writerDot = MomentsWriterDotView()
@@ -31,7 +37,9 @@ final class MomentsPhotoTileView: UIView {
     private(set) var tier: MomentsGridZoomTier = .defaultTier
     private(set) var isSelecting = false
     private(set) var isTileSelected = false
+    private(set) var isShowingFailedState = false
     private var hasMediaBadge = false
+    private var loadFailed = false
     private var slot = ThumbnailSlot<UIImage>()
     /// The edition the slot's picture was loaded at.
     private var slotEdition: Int?
@@ -52,6 +60,39 @@ final class MomentsPhotoTileView: UIView {
         imageView.contentMode = .scaleAspectFill
         imageView.clipsToBounds = true
         surface.addSubview(imageView)
+
+        failedOverlay.isHidden = true
+        failedOverlay.isUserInteractionEnabled = true
+        failedIcon.image = UIImage(systemName: "arrow.clockwise.icloud")
+        failedIcon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(textStyle: .body, scale: .medium)
+        failedIcon.tintColor = UIColor(Paper.muted)
+        failedIcon.contentMode = .scaleAspectFit
+        failedOverlay.addSubview(failedIcon)
+
+        var retryConfig = UIButton.Configuration.filled()
+        retryConfig.title = String(localized: "Retry")
+        retryConfig.image = UIImage(systemName: "arrow.clockwise")
+        retryConfig.imagePadding = 4
+        retryConfig.cornerStyle = .capsule
+        retryConfig.baseBackgroundColor = UIColor(Paper.raised)
+        retryConfig.baseForegroundColor = UIColor(Paper.ink)
+        retryConfig.contentInsets = NSDirectionalEdgeInsets(top: 5, leading: 10, bottom: 5, trailing: 10)
+        retryConfig.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(textStyle: .caption2)
+        retryConfig.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var outgoing = incoming
+            let base = UIFont.preferredFont(forTextStyle: .caption2)
+            let semibold = base.fontDescriptor.addingAttributes([
+                .traits: [UIFontDescriptor.TraitKey.weight: UIFont.Weight.semibold],
+            ])
+            outgoing.font = UIFont(descriptor: semibold, size: 0)
+            return outgoing
+        }
+        retryButton.configuration = retryConfig
+        retryButton.accessibilityIdentifier = "phone.tile.retry"
+        retryButton.addTarget(self, action: #selector(retryTapped), for: .touchUpInside)
+        failedOverlay.addSubview(retryButton)
+        surface.addSubview(failedOverlay)
+
         selectionWash.isHidden = true
         surface.addSubview(selectionWash)
 
@@ -68,7 +109,40 @@ final class MomentsPhotoTileView: UIView {
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (tile: MomentsPhotoTileView, _: UITraitCollection) in
             Self.dropShadow(on: tile.heart, opacity: 0.45, radius: 2)
             tile.updateSelectionWashColor()
+            tile.updateFailedColors()
         }
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard isShowingFailedState, !isSelecting, !retryButton.isHidden, bounds.contains(point) else {
+            return nil
+        }
+        // Expand invisible hit target to 44×44 pt (`PhoneMetrics.control`) so
+        // tapping Retry never triggers cell navigation while keeping taps
+        // elsewhere on the tile free for opening the photo.
+        let minSide: CGFloat = PhoneMetrics.control
+        let visualFrame: CGRect = retryButton.frame
+        let dx: CGFloat = max(0, (minSide - visualFrame.width) / 2)
+        let dy: CGFloat = max(0, (minSide - visualFrame.height) / 2)
+        let hitRect: CGRect = visualFrame.insetBy(dx: -dx, dy: -dy)
+        let pointInFailed: CGPoint = convert(point, to: failedOverlay)
+        return hitRect.contains(pointInFailed) ? retryButton : nil
+    }
+
+    private func updateFailedColors() {
+        failedIcon.tintColor = UIColor(Paper.muted)
+        var config = retryButton.configuration
+        config?.baseBackgroundColor = UIColor(Paper.raised)
+        config?.baseForegroundColor = UIColor(Paper.ink)
+        retryButton.configuration = config
+    }
+
+    @objc private func retryTapped() {
+        guard let photoID, let thumbnails else { return }
+        loadFailed = false
+        updateFailedState()
+        thumbnails.retry(photoID: photoID)
+        refreshPicture()
     }
 
     @available(*, unavailable)
@@ -107,6 +181,7 @@ final class MomentsPhotoTileView: UIView {
             cancelLoad()
             slot.begin(photo.id)
             slotEdition = nil
+            loadFailed = false
         }
         photoID = photo.id
         self.tier = tier
@@ -158,6 +233,7 @@ final class MomentsPhotoTileView: UIView {
         // Hide the bottom-trailing media badge when the selection checkmark
         // occupies that corner, matching Apple Photos.
         mediaBadge.isHidden = !hasMediaBadge || showSelected
+        updateFailedState()
     }
 
     private func updateSelectionWashColor() {
@@ -218,8 +294,10 @@ final class MomentsPhotoTileView: UIView {
         photoID = nil
         slot = ThumbnailSlot<UIImage>()
         slotEdition = nil
+        loadFailed = false
         imageView.layer.removeAllAnimations()
         imageView.image = nil
+        updateFailedState()
         updateBreathing()
     }
 
@@ -228,6 +306,8 @@ final class MomentsPhotoTileView: UIView {
         guard key != loadKey || loadTask == nil else { return }
         loadTask?.cancel()
         loadKey = key
+        loadFailed = false
+        updateFailedState()
         let scale: CGFloat = displayScale
         loadTask = Task { @MainActor [weak self, weak thumbnails] in
             guard let thumbnails else { return }
@@ -242,12 +322,21 @@ final class MomentsPhotoTileView: UIView {
                     guard let self, self.photoID == photoID, self.slot.acceptsPreview(for: photoID) else { return }
                     let best: UIImage? = thumbnails?.bestCachedImage(for: photoID)
                     guard self.imageView.image == nil, best == nil || best === preview else { return }
+                    self.loadFailed = false
                     self.show(preview, animated: true)
                 }
             )
             guard let self, !Task.isCancelled, self.photoID == photoID else { return }
             self.loadTask = nil
-            guard let loaded else { return }
+            guard let loaded else {
+                if self.imageView.image == nil {
+                    self.loadFailed = true
+                    self.updateFailedState()
+                    self.updateBreathing()
+                }
+                return
+            }
+            self.loadFailed = false
             self.slot.finish(photoID, loaded: loaded)
             self.slotEdition = edition
             self.show(loaded, animated: true)
@@ -280,7 +369,23 @@ final class MomentsPhotoTileView: UIView {
             imageView.alpha = 1
             imageView.image = picture
         }
+        if picture != nil {
+            loadFailed = false
+        }
+        updateFailedState()
         updateBreathing()
+    }
+
+    private func updateFailedState() {
+        let showFailed: Bool = loadFailed && imageView.image == nil
+        isShowingFailedState = showFailed
+        failedOverlay.isHidden = !showFailed
+        let showRetryPill: Bool = showFailed && !isSelecting && (tier == .oneColumn || tier == .threeColumns)
+        retryButton.isHidden = !showRetryPill
+        isUserInteractionEnabled = showRetryPill
+        if showFailed {
+            setNeedsLayout()
+        }
     }
 
     // MARK: The grey tile breathing while it waits
@@ -298,7 +403,7 @@ final class MomentsPhotoTileView: UIView {
     }
 
     private func updateBreathing() {
-        let wanted: Bool = imageView.image == nil && !reduceMotion && window != nil
+        let wanted: Bool = imageView.image == nil && !loadFailed && !reduceMotion && window != nil
         guard wanted != isBreathing else { return }
         isBreathing = wanted
         let key = Self.breathingAnimationKey
@@ -309,7 +414,7 @@ final class MomentsPhotoTileView: UIView {
         let breath = CABasicAnimation(keyPath: "opacity")
         breath.fromValue = 1.0
         breath.toValue = 0.58
-        breath.duration = MotionTiming.breath
+        breath.duration = Self.breathingDuration
         breath.autoreverses = true
         breath.repeatCount = .infinity
         breath.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
@@ -322,6 +427,35 @@ final class MomentsPhotoTileView: UIView {
         super.layoutSubviews()
         surface.frame = bounds
         imageView.frame = surface.bounds
+        failedOverlay.frame = surface.bounds
+        if !failedOverlay.isHidden {
+            let iconSize = failedIcon.sizeThatFits(surface.bounds.size)
+            if retryButton.isHidden {
+                failedIcon.frame = CGRect(
+                    x: (surface.bounds.width - iconSize.width) / 2,
+                    y: (surface.bounds.height - iconSize.height) / 2,
+                    width: iconSize.width,
+                    height: iconSize.height
+                )
+            } else {
+                let buttonSize = retryButton.sizeThatFits(surface.bounds.size)
+                let spacing: CGFloat = 6
+                let totalHeight = iconSize.height + spacing + buttonSize.height
+                let topY = max(4, (surface.bounds.height - totalHeight) / 2)
+                failedIcon.frame = CGRect(
+                    x: (surface.bounds.width - iconSize.width) / 2,
+                    y: topY,
+                    width: iconSize.width,
+                    height: iconSize.height
+                )
+                retryButton.frame = CGRect(
+                    x: (surface.bounds.width - buttonSize.width) / 2,
+                    y: topY + iconSize.height + spacing,
+                    width: buttonSize.width,
+                    height: buttonSize.height
+                )
+            }
+        }
         selectionWash.frame = surface.bounds
         let inset: CGFloat = tier == .fiveColumns ? 4 : 6
         heart.sizeToFit()

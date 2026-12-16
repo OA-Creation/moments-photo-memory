@@ -332,11 +332,20 @@ public struct SearchCorpus: Sendable {
             }
             return fallbackBlocks?.contains(block) == true
         }
+        let allowTextFallbackWhenDated: Bool
+        switch filter {
+        case .months, .weekends:
+            allowTextFallbackWhenDated = true
+        case .range:
+            allowTextFallbackWhenDated = false
+        }
         if let candidates {
             for block in candidates {
                 let day = packedDays[block]
                 if day > 0 {
-                    if filter.matches(packedDay: day) { found.insert(block) }
+                    if filter.matches(packedDay: day) || (allowTextFallbackWhenDated && textMatchesFallback(block)) {
+                        found.insert(block)
+                    }
                 } else if textMatchesFallback(block) {
                     found.insert(block)
                 }
@@ -345,7 +354,9 @@ public struct SearchCorpus: Sendable {
             for block in 0..<ids.count {
                 let day = packedDays[block]
                 if day > 0 {
-                    if filter.matches(packedDay: day) { found.insert(block) }
+                    if filter.matches(packedDay: day) || (allowTextFallbackWhenDated && textMatchesFallback(block)) {
+                        found.insert(block)
+                    }
                 } else if textMatchesFallback(block) {
                     found.insert(block)
                 }
