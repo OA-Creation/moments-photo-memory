@@ -169,6 +169,15 @@ final class TranslationUITests: PhoneUITestCase {
         let toggleInCard = card.buttons.matching(NSPredicate(format: "label CONTAINS %@", "显示原文")).firstMatch
         XCTAssertFalse(toggleInCard.exists, "Recent card must not show Show original button")
 
+        // "Not written yet" horizontal card for the partner-named chapter shows translated title without footnote.
+        let translatedUnwrittenCard = app.buttons.matching(
+            NSPredicate(format: "identifier == %@ AND label CONTAINS %@", "recent.unwritten.card", "京都秋日")
+        ).firstMatch
+        XCTAssertTrue(
+            translatedUnwrittenCard.waitForExistence(timeout: timeout),
+            "Recent 'Not written yet' card should show translated partner chapter title '京都秋日'"
+        )
+
         captureShot("05-recent-pure-translation")
     }
 

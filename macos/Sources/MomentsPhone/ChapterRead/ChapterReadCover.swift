@@ -46,6 +46,38 @@ enum ChapterReadTranslationSupport {
         chapterID.isEmpty ? "trip.title.\(fallbackTitle)" : "trip.title.\(chapterID)"
     }
 
+    /// Resolves the displayed chapter title for a leaf view: returns the cached
+    /// translation when `isPartnerNamedTitle`, automatic translation is on, and
+    /// a translation is available; otherwise returns `rawTitle` unchanged.
+    @MainActor
+    static func resolvedChapterTitle(
+        rawTitle: String,
+        chapterID: String,
+        isPartnerNamedTitle: Bool,
+        glossary: TranslationGlossary = .empty,
+        coordinator: TranslationCoordinator?
+    ) -> String {
+        guard isPartnerNamedTitle,
+              let coordinator,
+              coordinator.isAutoTranslateEnabled,
+              !rawTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else {
+            return rawTitle
+        }
+        let input = TranslationItemInput(
+            id: chapterTitleItemID(for: chapterID, fallbackTitle: rawTitle),
+            text: rawTitle,
+            author: .partner,
+            glossary: glossary
+        )
+        if case .translated(let result) = coordinator.state(for: input),
+           !result.translatedText.isEmpty
+        {
+            return result.translatedText
+        }
+        return rawTitle
+    }
+
     /// Returns `"Original: <title>"` (localized via `Translation.xcstrings`) only
     /// when a partner-named chapter title has a distinct translated title and
     /// automatic translation is enabled.
@@ -57,24 +89,14 @@ enum ChapterReadTranslationSupport {
         glossary: TranslationGlossary = .empty,
         coordinator: TranslationCoordinator?
     ) -> String? {
-        guard isPartnerNamedTitle,
-              let coordinator,
-              coordinator.isAutoTranslateEnabled,
-              !rawTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        else {
-            return nil
-        }
-        let input = TranslationItemInput(
-            id: chapterTitleItemID(for: chapterID, fallbackTitle: rawTitle),
-            text: rawTitle,
-            author: .partner,
-            glossary: glossary
+        let resolved = resolvedChapterTitle(
+            rawTitle: rawTitle,
+            chapterID: chapterID,
+            isPartnerNamedTitle: isPartnerNamedTitle,
+            glossary: glossary,
+            coordinator: coordinator
         )
-        guard case .translated(let result) = coordinator.state(for: input),
-              result.translatedText != rawTitle
-        else {
-            return nil
-        }
+        guard resolved != rawTitle else { return nil }
         return String(localized: "Original: \(rawTitle)", table: "Translation")
     }
 

@@ -285,8 +285,92 @@ struct RecentUpdateRowView: View {
 /// One large horizontal card in the "Not written yet" strip (mock-up A2):
 /// rounded 22 photo with a bottom-leading glass chip ("Chapter · N not written
 /// yet"). Tapping opens the first unwritten photo in that chapter to write.
+/// Pure task-key helper for `RecentUnwrittenCardChip` so the leaf re-evaluates
+/// whenever the target language, auto-translate switch, default engine,
+/// glossary, or downloaded language-pack revision changes.
+enum RecentUnwrittenCardTranslationRule {
+    static func taskKey(
+        chapterID: String,
+        chapterName: String,
+        isPartnerNamedChapter: Bool,
+        targetLanguageCode: String,
+        isAutoTranslateEnabled: Bool,
+        defaultEngine: TranslationDefaultEngine,
+        glossaryFingerprint: String,
+        languagePackRevision: Int
+    ) -> String {
+        "\(chapterID)|\(chapterName)|\(isPartnerNamedChapter)|\(targetLanguageCode)|\(isAutoTranslateEnabled)|\(defaultEngine.rawValue)|\(glossaryFingerprint)|\(languagePackRevision)"
+    }
+}
+
+/// Isolated leaf view for the glass title chip on `RecentUnwrittenCardView` so
+/// `RecentUnwrittenCardView.body` and `RecentThumbnailView` never subscribe to
+/// `TranslationCoordinator.statesByLookupKey`. Honors `TransitionFreezeGate`
+/// and the 180 ms cloud AI dwell debounce on fast horizontal scrolls.
+private struct RecentUnwrittenCardChip: View {
+    let chapter: RecentUnwrittenChapter
+    let glossary: TranslationGlossary
+    let isPartnerNamedChapter: Bool
+
+    @Environment(\.translationCoordinator) private var translationCoordinator
+
+    private var translationTaskKey: String {
+        RecentUnwrittenCardTranslationRule.taskKey(
+            chapterID: chapter.chapterID,
+            chapterName: chapter.chapterName,
+            isPartnerNamedChapter: isPartnerNamedChapter,
+            targetLanguageCode: translationCoordinator?.targetLanguage.canonicalCode ?? "",
+            isAutoTranslateEnabled: translationCoordinator?.isAutoTranslateEnabled ?? false,
+            defaultEngine: translationCoordinator?.defaultEngine ?? .apple,
+            glossaryFingerprint: glossary.fingerprint,
+            languagePackRevision: translationCoordinator?.languagePackRevision ?? 0
+        )
+    }
+
+    var body: some View {
+        let displayedChapterName: String = ChapterReadTranslationSupport.resolvedChapterTitle(
+            rawTitle: chapter.chapterName,
+            chapterID: chapter.chapterID,
+            isPartnerNamedTitle: isPartnerNamedChapter,
+            glossary: glossary,
+            coordinator: translationCoordinator
+        )
+        let chipText: String = String(localized: "\(displayedChapterName) · \(chapter.unwrittenCount) not written yet")
+        PhoneGlassChip(chipText)
+            .task(id: translationTaskKey) {
+                guard isPartnerNamedChapter,
+                      let coordinator = translationCoordinator,
+                      coordinator.isAutoTranslateEnabled,
+                      !chapter.chapterName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                else {
+                    return
+                }
+                let input = TranslationItemInput(
+                    id: ChapterReadTranslationSupport.chapterTitleItemID(
+                        for: chapter.chapterID,
+                        fallbackTitle: chapter.chapterName
+                    ),
+                    text: chapter.chapterName,
+                    author: .partner,
+                    glossary: glossary
+                )
+                let state = coordinator.state(for: input)
+                guard state == .idle || state == .translating else { return }
+                if state == .idle && coordinator.defaultEngine == .cloudAI {
+                    await TransitionFreezeGate.shared.waitUntilSettled()
+                    guard !Task.isCancelled else { return }
+                    try? await Task.sleep(for: TranslatedTextBlock.cloudAutoTranslateDebounce)
+                    guard !Task.isCancelled else { return }
+                }
+                _ = await coordinator.translate(input)
+            }
+    }
+}
+
 struct RecentUnwrittenCardView: View {
     let chapter: RecentUnwrittenChapter
+    var glossary: TranslationGlossary = .empty
+    var isPartnerNamedChapter: Bool = false
     let action: () -> Void
 
     @Environment(PhoneThumbnails.self) private var thumbnails
@@ -294,7 +378,6 @@ struct RecentUnwrittenCardView: View {
     private static let cardSize = CGSize(width: 268, height: 208)
 
     var body: some View {
-        let chipText: String = String(localized: "\(chapter.chapterName) · \(chapter.unwrittenCount) not written yet")
         ZStack(alignment: .bottomTrailing) {
             Button(action: action) {
                 RecentThumbnailView(
@@ -304,14 +387,16 @@ struct RecentUnwrittenCardView: View {
                     onPhaseChange: { tilePhase = $0 }
                 )
                 .overlay(alignment: .bottomLeading) {
-                    PhoneGlassChip(chipText)
-                        .padding(12)
-                        .accessibilityHidden(true)
+                    RecentUnwrittenCardChip(
+                        chapter: chapter,
+                        glossary: glossary,
+                        isPartnerNamedChapter: isPartnerNamedChapter
+                    )
+                    .padding(12)
                 }
                 .contentShape(RoundedRectangle(cornerRadius: PhoneRadius.photo, style: .continuous))
             }
             .buttonStyle(RecentCardPressStyle())
-            .accessibilityLabel(chipText)
             .accessibilityIdentifier("recent.unwritten.card")
 
             if tilePhase == .failed {

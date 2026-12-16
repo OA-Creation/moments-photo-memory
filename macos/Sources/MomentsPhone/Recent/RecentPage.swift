@@ -434,11 +434,15 @@ struct RecentPage: View {
             .accessibilityIdentifier("recent.title")
     }
 
-    private func whatsNewSection(updates: [RecentUpdateRow], partnerName: String) -> some View {
-        let translationGlossary: TranslationGlossary = people?.translationGlossary(
+    private var recentTranslationGlossary: TranslationGlossary {
+        people?.translationGlossary(
             myName: storedMyName,
             partnerName: storedPartnerName
         ) ?? PhoneTranslationGlossary.make(people: [], myName: storedMyName, partnerName: storedPartnerName)
+    }
+
+    private func whatsNewSection(updates: [RecentUpdateRow], partnerName: String) -> some View {
+        let translationGlossary: TranslationGlossary = recentTranslationGlossary
         let sharedChapterIDs = Set(shelf.cards.filter(\.isShared).map(\.id))
 
         return VStack(alignment: .leading, spacing: 10) {
@@ -488,7 +492,10 @@ struct RecentPage: View {
     }
 
     private func unwrittenSection(chapters: [RecentUnwrittenChapter]) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let translationGlossary: TranslationGlossary = recentTranslationGlossary
+        let sharedChapterIDs = Set(shelf.cards.filter(\.isShared).map(\.id))
+
+        return VStack(alignment: .leading, spacing: 10) {
             Text("Not written yet")
                 .font(.footnote.weight(.medium))
                 .foregroundStyle(Paper.muted)
@@ -499,7 +506,16 @@ struct RecentPage: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(spacing: 12) {
                     ForEach(chapters) { (chapter: RecentUnwrittenChapter) in
-                        RecentUnwrittenCardView(chapter: chapter) {
+                        let isPartnerChapter: Bool = actions.isChapterNamedByPartner(
+                            chapter.chapterID,
+                            isShared: sharedChapterIDs.contains(chapter.chapterID),
+                            isShareOwner: status.isShareOwner
+                        )
+                        RecentUnwrittenCardView(
+                            chapter: chapter,
+                            glossary: translationGlossary,
+                            isPartnerNamedChapter: isPartnerChapter
+                        ) {
                             router.recentPath.append(.photo(chapter.photoID, memoryID: nil, opensForWriting: true))
                         }
                     }

@@ -473,7 +473,17 @@ final class TranslationEnginePhoneTests: XCTestCase {
             )
         )
 
-        // Own chapter title never shows an original-title caption.
+        // Own chapter title never translates or shows an original-title caption.
+        XCTAssertEqual(
+            ChapterReadTranslationSupport.resolvedChapterTitle(
+                rawTitle: rawTitle,
+                chapterID: "trip-kyoto",
+                isPartnerNamedTitle: false,
+                glossary: glossary,
+                coordinator: coordinator
+            ),
+            rawTitle
+        )
         XCTAssertNil(
             ChapterReadTranslationSupport.originalTitleCaption(
                 rawTitle: rawTitle,
@@ -484,7 +494,18 @@ final class TranslationEnginePhoneTests: XCTestCase {
             )
         )
 
-        // Partner-named chapter title shows the localized "Original: <title>" caption.
+        // Partner-named chapter title resolves to translated text (shared by Recent
+        // unwritten cards & ChapterRead) and shows the localized "Original: <title>" caption.
+        XCTAssertEqual(
+            ChapterReadTranslationSupport.resolvedChapterTitle(
+                rawTitle: rawTitle,
+                chapterID: "trip-kyoto",
+                isPartnerNamedTitle: true,
+                glossary: glossary,
+                coordinator: coordinator
+            ),
+            "iPhoneZH(\(rawTitle))"
+        )
         let caption = ChapterReadTranslationSupport.originalTitleCaption(
             rawTitle: rawTitle,
             chapterID: "trip-kyoto",
@@ -495,8 +516,18 @@ final class TranslationEnginePhoneTests: XCTestCase {
         XCTAssertNotNil(caption)
         XCTAssertTrue(caption?.contains(rawTitle) == true, "expected raw title in caption: \(String(describing: caption))")
 
-        // Turning auto-translate off suppresses the caption cleanly.
+        // Turning auto-translate off returns raw title and suppresses the caption cleanly.
         coordinator.setAutoTranslateEnabled(false)
+        XCTAssertEqual(
+            ChapterReadTranslationSupport.resolvedChapterTitle(
+                rawTitle: rawTitle,
+                chapterID: "trip-kyoto",
+                isPartnerNamedTitle: true,
+                glossary: glossary,
+                coordinator: coordinator
+            ),
+            rawTitle
+        )
         XCTAssertNil(
             ChapterReadTranslationSupport.originalTitleCaption(
                 rawTitle: rawTitle,
