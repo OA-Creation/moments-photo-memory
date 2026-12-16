@@ -531,6 +531,11 @@ final class DailyPromotionServiceTests: XCTestCase {
         XCTAssertTrue(context.hasChanges, "Caller context must still hold its unsaved edits after preview-copy failure")
         XCTAssertEqual(unrelatedTrip.name, "Unsaved User Rename")
         XCTAssertEqual(try context.fetch(FetchDescriptor<Trip>(predicate: #Predicate { $0.id == "trip-unsaved-draft" })).count, 1)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<Trip>()).count, 3, "Caller context must have zero leaked chapters after preview-copy failure")
+        XCTAssertTrue(try context.fetch(FetchDescriptor<MediaItem>()).isEmpty)
+        XCTAssertTrue(try context.fetch(FetchDescriptor<Memory>()).isEmpty)
+        XCTAssertNil(moment.promotedMediaID)
+        XCTAssertNil(moment.promotedTripID)
         let afterPreviewFailStore = ModelContext(container)
         XCTAssertEqual(try afterPreviewFailStore.fetch(FetchDescriptor<Trip>()).count, 2)
         XCTAssertTrue(try afterPreviewFailStore.fetch(FetchDescriptor<MediaItem>()).isEmpty)
@@ -553,6 +558,11 @@ final class DailyPromotionServiceTests: XCTestCase {
         XCTAssertTrue(context.hasChanges, "Caller context must still hold its unsaved edits after save failure")
         XCTAssertEqual(unrelatedTrip.name, "Unsaved User Rename")
         XCTAssertEqual(try context.fetch(FetchDescriptor<Trip>(predicate: #Predicate { $0.id == "trip-unsaved-draft" })).count, 1)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<Trip>()).count, 3, "Caller context must have zero leaked chapters after save failure")
+        XCTAssertTrue(try context.fetch(FetchDescriptor<MediaItem>()).isEmpty)
+        XCTAssertTrue(try context.fetch(FetchDescriptor<Memory>()).isEmpty)
+        XCTAssertNil(moment.promotedMediaID)
+        XCTAssertNil(moment.promotedTripID)
         let afterSaveFailStore = ModelContext(container)
         XCTAssertEqual(try afterSaveFailStore.fetch(FetchDescriptor<Trip>()).count, 2)
         XCTAssertTrue(try afterSaveFailStore.fetch(FetchDescriptor<MediaItem>()).isEmpty)
@@ -560,6 +570,18 @@ final class DailyPromotionServiceTests: XCTestCase {
         XCTAssertNil(try SyncModelCoding.find(DailyMoment.self, #Predicate { $0.id == "dm-ok" }, in: afterSaveFailStore)?.promotedMediaID)
         let filesAfterSaveFail = try Set(FileManager.default.contentsOfDirectory(atPath: writableDir.path))
         XCTAssertEqual(filesAfterSaveFail, filesBeforeSaveFail, "Copied preview must be removed when workContext save fails")
+
+        // Caller's context must still save its own edits cleanly afterward with zero leaked promotion rows.
+        try context.save()
+        let committedStore = ModelContext(container)
+        XCTAssertEqual(try committedStore.fetch(FetchDescriptor<Trip>()).count, 3)
+        XCTAssertEqual(try SyncModelCoding.find(Trip.self, #Predicate { $0.id == "trip-unrelated" }, in: committedStore)?.name, "Unsaved User Rename")
+        XCTAssertNotNil(try SyncModelCoding.find(Trip.self, #Predicate { $0.id == "trip-unsaved-draft" }, in: committedStore))
+        XCTAssertTrue(try committedStore.fetch(FetchDescriptor<MediaItem>()).isEmpty)
+        XCTAssertTrue(try committedStore.fetch(FetchDescriptor<Memory>()).isEmpty)
+        let committedMoment = try SyncModelCoding.find(DailyMoment.self, #Predicate { $0.id == "dm-ok" }, in: committedStore)
+        XCTAssertNil(committedMoment?.promotedMediaID)
+        XCTAssertNil(committedMoment?.promotedTripID)
     }
 
     // MARK: - 6. CloudSyncEngine Syncs Promoted Media Strictly By Chapter Scope

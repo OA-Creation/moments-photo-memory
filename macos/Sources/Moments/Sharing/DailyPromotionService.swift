@@ -136,6 +136,12 @@ enum DailyPromotionService {
             for: moment, in: trip, previews: previews,
             captureDate: captureDate, calendar: calendar, now: now, in: workContext
         )
+        var saved = false
+        defer {
+            if !saved, let writtenPreviewID {
+                previews?.remove(mediaID: writtenPreviewID)
+            }
+        }
         let memoryID = try migrateWords(for: moment, onto: mediaItem, includeReplies: includeReplies, in: workContext)
 
         // Local-only promotion markers; never touch `moment.updatedAt` or synced fields.
@@ -143,8 +149,8 @@ enum DailyPromotionService {
         moment.promotedTripID = trip.id
         do {
             try saveWorkContext(workContext)
+            saved = true
         } catch {
-            if let writtenPreviewID { previews?.remove(mediaID: writtenPreviewID) }
             MomentsLog.error(.sharing, "daily-promote-save-failed", error: error)
             throw DailyPromotionError.saveFailed
         }
