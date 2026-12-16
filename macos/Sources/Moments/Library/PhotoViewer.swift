@@ -1007,7 +1007,12 @@ struct PhotoViewer: View {
     private func installEventMonitor() {
         guard runtimeBox.eventMonitor == nil else { return }
         runtimeBox.eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .keyDown, .magnify]) { event in
-            let consumed = MainActor.assumeIsolated { handle(event) }
+            let consumed = MainActor.assumeIsolated {
+                #if DEBUG
+                FlashProbe.noteEventIfNeeded(event)
+                #endif
+                return handle(event)
+            }
             return consumed ? nil : event
         }
     }

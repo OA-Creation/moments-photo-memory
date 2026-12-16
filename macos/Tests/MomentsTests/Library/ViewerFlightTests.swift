@@ -374,4 +374,30 @@ final class ViewerFlightTests: XCTestCase {
         XCTAssertLessThan(portraitWithStrip.height, portraitNoStrip.height, "Visible filmstrip must shrink height-constrained photo")
         XCTAssertLessThan(portraitWithStrip.midY, portraitNoStrip.midY, "Visible filmstrip must shift portrait photo center upward")
     }
+
+    func testIsClosingFlightNonObservedTracksClosingFlightsOnly() throws {
+        let flight = makeFlight()
+        let viewer = UUID()
+        flight.setCell("a", frame: cell)
+
+        XCTAssertFalse(flight.isClosingFlightNonObserved)
+        flight.open("a", reduceMotion: false)
+        XCTAssertFalse(flight.isClosingFlightNonObserved)
+        flight.photoMoved(photo, by: viewer)
+        let openID = try XCTUnwrap(flight.shot?.id)
+        flight.land(openID, closing: false)
+        XCTAssertFalse(flight.isClosingFlightNonObserved)
+
+        flight.close("a", into: "a", by: viewer, image: nil, reduceMotion: false, isZoomed: false)
+        XCTAssertTrue(flight.isClosingFlightNonObserved)
+        let closeID = try XCTUnwrap(flight.shot?.id)
+        flight.land(closeID, closing: true)
+        XCTAssertFalse(flight.isClosingFlightNonObserved)
+
+        // Zoomed or Reduce Motion closes fade instead of flying.
+        flight.open("a", reduceMotion: false)
+        flight.photoMoved(photo, by: UUID())
+        flight.closeCurrent("a", into: "a", image: nil, reduceMotion: true, isZoomed: false)
+        XCTAssertFalse(flight.isClosingFlightNonObserved)
+    }
 }

@@ -130,4 +130,24 @@ final class ViewerBackdropTests: XCTestCase {
             "Reduce Transparency must not mount any NSVisualEffectView"
         )
     }
+
+    func testVisualEffectVisibilityLifecycleDeactivatesAndHidesWhenClosed() {
+        let view = PassThroughVisualEffectView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        let light = ViewerBackdropStyle.resolved(for: .light)
+
+        view.apply(style: light, isVisible: false)
+        XCTAssertTrue(view.isHidden)
+        XCTAssertEqual(view.state, .inactive)
+        XCTAssertEqual(view.alphaValue, 0, accuracy: 0.001)
+
+        view.apply(style: light, isVisible: true)
+        XCTAssertFalse(view.isHidden)
+        XCTAssertEqual(view.state, .active)
+        XCTAssertEqual(view.alphaValue, 1, accuracy: 0.001)
+
+        view.apply(style: light, isVisible: false)
+        XCTAssertTrue(view.isHidden)
+        XCTAssertEqual(view.state, .inactive)
+        XCTAssertEqual(view.alphaValue, 0, accuracy: 0.001)
+    }
 }
