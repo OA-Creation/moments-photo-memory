@@ -4,9 +4,6 @@ import AppKit
 #else
 import UIKit
 #endif
-#if canImport(Darwin)
-import Darwin
-#endif
 import Foundation
 import ImageIO
 import MomentsCore
@@ -18,25 +15,16 @@ import Vision
 /// print) and how good a shot it is. Derived on this Mac only; never synced.
 struct PhotoStackAnalysis: Codable, Equatable, Sendable {
     var featurePrint: [Float]?
-    /// Compact visual burst identifier retained after historical 8 KB
-    /// `featurePrint` vectors are unloaded from RAM.
-    var visualClusterID: String?
     var quality: StackQuality?
     /// Set while Vision keeps returning an error on this photo: the failed
     /// tries so far. Such an entry holds no measurement, and the photo is
     /// measured again (`ScanRetry`).
     var failedTries: Int?
 
-    private enum CodingKeys: String, CodingKey { case featurePrint, visualClusterID, quality, failedTries }
+    private enum CodingKeys: String, CodingKey { case featurePrint, quality, failedTries }
 
-    init(
-        featurePrint: [Float]?,
-        quality: StackQuality?,
-        failedTries: Int? = nil,
-        visualClusterID: String? = nil
-    ) {
+    init(featurePrint: [Float]?, quality: StackQuality?, failedTries: Int? = nil) {
         self.featurePrint = featurePrint
-        self.visualClusterID = visualClusterID
         self.quality = quality
         self.failedTries = failedTries
     }
@@ -48,7 +36,6 @@ struct PhotoStackAnalysis: Codable, Equatable, Sendable {
         featurePrint = data.map { bytes in
             bytes.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
         }
-        visualClusterID = try container.decodeIfPresent(String.self, forKey: .visualClusterID)
         quality = try container.decodeIfPresent(StackQuality.self, forKey: .quality)
         failedTries = try container.decodeIfPresent(Int.self, forKey: .failedTries)
     }
@@ -58,7 +45,6 @@ struct PhotoStackAnalysis: Codable, Equatable, Sendable {
         if let featurePrint {
             try container.encode(featurePrint.withUnsafeBufferPointer { Data(buffer: $0) }, forKey: .featurePrint)
         }
-        try container.encodeIfPresent(visualClusterID, forKey: .visualClusterID)
         try container.encodeIfPresent(quality, forKey: .quality)
         try container.encodeIfPresent(failedTries, forKey: .failedTries)
     }
@@ -122,137 +108,6 @@ final class PhotoStackAnalysisStore {
         return MomentsPersistence.appDataFolder
             .appending(path: "Analysis", directoryHint: .isDirectory)
             .appending(path: "photo-stacks-v1.plist")
-    }
-
-    /// Maximum number of recent burst-candidate photos whose 8 KB Vision
-    /// `featurePrint` vectors remain resident in memory (~2 MB cap).
-    static let defaultRetainedVectorLimit = 256
-    /// Photos older than this age have their `featurePrint` vectors compacted
-    /// into lightweight `visualClusterID` tags once their burst chain is complete.
-    static let defaultHistoricalAge: TimeInterval = 7 * 86_400
-
-    /// Number of entries currently holding an 8 KB `featurePrint` vector in RAM.
-    var retainedFeaturePrintCount: Int {
-        entries.values.reduce(into: 0) { count, entry in
-            if entry.featurePrint != nil { count += 1 }
-        }
-    }
-
-    /// Computes which historical `featurePrint` vectors can be safely unloaded
-    /// and the compact `visualClusterID` each compacted entry should keep.
-    nonisolated static func compactionPlan(
-        entries: [String: PhotoStackAnalysis],
-        photos: [StackPhoto],
-        detector: PhotoStackDetector = PhotoStackDetector(),
-        now: Date = Date(),
-        historicalAge: TimeInterval = defaultHistoricalAge,
-        maxRetainedVectors: Int = defaultRetainedVectorLimit
-    ) -> [String: String] {
-        let ordered = photos.filter { $0.captureDate != nil }.sorted {
-            let l = $0.captureDate!, r = $1.captureDate!
-            return l != r ? l < r : $0.id < $1.id
-        }
-        guard !ordered.isEmpty else { return [:] }
-        var keepVectorIDs = Set<String>()
-        if maxRetainedVectors > 0 {
-            for photo in ordered.reversed() where keepVectorIDs.count < maxRetainedVectors {
-                guard let date = photo.captureDate,
-                      entries[photo.id]?.featurePrint != nil,
-                      now.timeIntervalSince(date) < historicalAge else { continue }
-                keepVectorIDs.insert(photo.id)
-            }
-        }
-        var chains: [[StackPhoto]] = []
-        for photo in ordered {
-            if let prev = chains.last?.last?.captureDate, let date = photo.captureDate,
-               date.timeIntervalSince(prev) <= detector.maximumGap {
-                chains[chains.count - 1].append(photo)
-            } else {
-                chains.append([photo])
-            }
-        }
-        var plan: [String: String] = [:]
-        for chain in chains {
-            guard chain.contains(where: { entries[$0.id]?.featurePrint != nil }),
-                  !chain.contains(where: { keepVectorIDs.contains($0.id) }) else { continue }
-            if chain.count > 1, !chain.allSatisfy({ entries[$0.id].map { $0.failedTries == nil } ?? false }) {
-                continue
-            }
-            let measured = chain.map { p in
-                let e = entries[p.id]
-                return StackPhoto(id: p.id, captureDate: p.captureDate, perceptualHash: p.perceptualHash,
-                                  featurePrint: e?.featurePrint, visualClusterID: e?.visualClusterID, quality: e?.quality)
-            }
-            let clusterIDs = detector.visualClusterIDs(for: measured)
-            for photo in chain where entries[photo.id]?.featurePrint != nil {
-                plan[photo.id] = clusterIDs[photo.id] ?? "vc-\(photo.id)"
-            }
-        }
-        return plan
-    }
-
-    /// Replaces historical `featurePrint` vectors with their compact
-    /// `visualClusterID` tags and saves the shrunk file once.
-    @discardableResult
-    func compactHistoricalFeaturePrints(
-        photos: [StackPhoto],
-        detector: PhotoStackDetector = PhotoStackDetector(),
-        now: Date = Date(),
-        historicalAge: TimeInterval = defaultHistoricalAge,
-        maxRetainedVectors: Int = defaultRetainedVectorLimit
-    ) -> Int {
-        guard retainedFeaturePrintCount > 0 else { return 0 }
-        return applyCompactionPlan(Self.compactionPlan(
-            entries: entries, photos: photos, detector: detector,
-            now: now, historicalAge: historicalAge, maxRetainedVectors: maxRetainedVectors
-        ))
-    }
-
-    /// Off-main variant used after full-library detection so large libraries
-    /// compact historical vectors without blocking the main thread.
-    func compactHistoricalFeaturePrintsInBackground(
-        photos: [StackPhoto],
-        detector: PhotoStackDetector = PhotoStackDetector(),
-        now: Date = Date(),
-        historicalAge: TimeInterval = defaultHistoricalAge,
-        maxRetainedVectors: Int = defaultRetainedVectorLimit
-    ) {
-        guard retainedFeaturePrintCount > maxRetainedVectors else { return }
-        let snapshot = entries
-        Task { [weak self] in
-            let plan = await Task.detached(priority: .utility) {
-                Self.compactionPlan(
-                    entries: snapshot, photos: photos, detector: detector,
-                    now: now, historicalAge: historicalAge, maxRetainedVectors: maxRetainedVectors
-                )
-            }.value
-            guard !Task.isCancelled, let self, !plan.isEmpty else { return }
-            _ = self.applyCompactionPlan(plan)
-        }
-    }
-
-    @discardableResult
-    private func applyCompactionPlan(_ plan: [String: String]) -> Int {
-        guard !plan.isEmpty else { return 0 }
-        var unloaded = 0
-        for (id, clusterID) in plan {
-            guard var entry = entries[id], entry.featurePrint != nil, entry.failedTries == nil else { continue }
-            entry.featurePrint = nil
-            entry.visualClusterID = clusterID
-            entry.quality?.visualClusterID = clusterID
-            entries[id] = entry
-            unloaded += 1
-        }
-        if unloaded > 0 {
-            hasUnsaved = true
-            save()
-            #if canImport(Darwin)
-            if unloaded >= Self.defaultRetainedVectorLimit {
-                malloc_zone_pressure_relief(nil, 0)
-            }
-            #endif
-        }
-        return unloaded
     }
 
     /// Photos measured, so a run does not measure them again: every entry
@@ -370,24 +225,10 @@ final class PhotoStackAnalyzer {
     @ObservationIgnored private var runAgain = false
     @ObservationIgnored private let store: PhotoStackAnalysisStore
     @ObservationIgnored private let maximumGap: TimeInterval
-    @ObservationIgnored private let detector: PhotoStackDetector
-    @ObservationIgnored private let gate: BackgroundWorkGate
-    @ObservationIgnored private let loadImageOverride: (@Sendable (PendingPhoto) async -> CGImage?)?
-    @ObservationIgnored private let measureOverride: (@Sendable (CGImage) -> (analysis: PhotoStackAnalysis, failed: Bool))?
 
-    init(
-        store: PhotoStackAnalysisStore = .shared,
-        maximumGap: TimeInterval = PhotoStackDetector().maximumGap,
-        gate: BackgroundWorkGate = .shared,
-        loadImage: (@Sendable (PendingPhoto) async -> CGImage?)? = nil,
-        measure: (@Sendable (CGImage) -> (analysis: PhotoStackAnalysis, failed: Bool))? = nil
-    ) {
+    init(store: PhotoStackAnalysisStore = .shared, maximumGap: TimeInterval = PhotoStackDetector().maximumGap) {
         self.store = store
         self.maximumGap = maximumGap
-        self.detector = PhotoStackDetector(maximumGap: maximumGap)
-        self.gate = gate
-        self.loadImageOverride = loadImage
-        self.measureOverride = measure
     }
 
     func configure(container: ModelContainer) {
@@ -403,30 +244,23 @@ final class PhotoStackAnalyzer {
         isRunning = true
         let store = store
         let gap = maximumGap
-        let detector = detector
-        let gate = gate
-        let load = loadImageOverride ?? { await Self.loadImage($0) }
-        let measure = measureOverride ?? { Self.measure($0) }
         task = Task { @MainActor [weak self] in
             await store.loaded()
             let known = store.measuredIDs
-            let (pending, allStackPhotos, allIDs) = await Task.detached(priority: .utility) {
-                Self.scanPlan(container: container, known: known, maximumGap: gap)
+            let (pending, allIDs) = await Task.detached(priority: .utility) {
+                Self.pendingPhotos(container: container, known: known, maximumGap: gap)
             }.value
-            var measuredSinceCompact = 0
             for batch in stride(from: 0, to: pending.count, by: 12) {
                 guard !Task.isCancelled else { break }
-                guard await gate.waitIfPaused() else { break }
                 let slice = Array(pending[batch..<min(batch + 12, pending.count)])
                 let (results, failed) = await Task.detached(priority: .utility) { () async -> ([String: PhotoStackAnalysis], [String: PhotoStackAnalysis]) in
                     var results: [String: PhotoStackAnalysis] = [:]
                     var failed: [String: PhotoStackAnalysis] = [:]
                     for photo in slice {
                         guard !Task.isCancelled else { break }
-                        guard await gate.waitIfPaused() else { break }
-                        if let image = await load(photo) {
+                        if let image = await Self.loadImage(photo) {
                             // Vision on its lane: the wait holds no task's thread.
-                            let measured = await VisionLane.run { measure(image) }
+                            let measured = await VisionLane.run { PhotoStackAnalyzer.measure(image) }
                             if measured.failed {
                                 failed[photo.id] = measured.analysis
                             } else {
@@ -441,14 +275,6 @@ final class PhotoStackAnalyzer {
                 guard !Task.isCancelled else { break }
                 store.merge(results, interval: 30)
                 store.recordFailures(failed, interval: 30)
-                measuredSinceCompact += results.count
-                if measuredSinceCompact >= PhotoStackAnalysisStore.defaultRetainedVectorLimit {
-                    measuredSinceCompact = 0
-                    store.compactHistoricalFeaturePrints(photos: allStackPhotos, detector: detector)
-                }
-            }
-            if !Task.isCancelled, !allStackPhotos.isEmpty {
-                store.compactHistoricalFeaturePrints(photos: allStackPhotos, detector: detector)
             }
             store.finish(keeping: Task.isCancelled ? nil : allIDs)
             guard let self else { return }
@@ -483,40 +309,24 @@ final class PhotoStackAnalyzer {
     /// neighbour within the burst gap.
     /// Also returns every photo's id, so results for deleted ones can go.
     nonisolated static func pendingPhotos(container: ModelContainer, known: Set<String>, maximumGap: TimeInterval) -> ([PendingPhoto], Set<String>?) {
-        let plan = scanPlan(container: container, known: known, maximumGap: maximumGap)
-        return (plan.pending, plan.allIDs)
-    }
-
-    nonisolated private static func scanPlan(
-        container: ModelContainer,
-        known: Set<String>,
-        maximumGap: TimeInterval
-    ) -> (pending: [PendingPhoto], allStackPhotos: [StackPhoto], allIDs: Set<String>?) {
         let context = ModelContext(container)
         // Live Photos stack too; only videos never do.
         let videoKind = MediaKind.video.rawValue
         let descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate { $0.isScreenshot == false && $0.kindRaw != videoKind })
-        guard let items = try? context.fetch(descriptor) else { return ([], [], nil) }
+        guard let items = try? context.fetch(descriptor) else { return ([], nil) }
         let dated = items
             .compactMap { item -> (MediaItem, Date)? in item.effectiveCaptureDate.map { (item, $0) } }
             .sorted { $0.1 < $1.1 }
         var result: [PendingPhoto] = []
-        var stackPhotos: [StackPhoto] = []
-        stackPhotos.reserveCapacity(dated.count)
         for (index, entry) in dated.enumerated() {
             let item = entry.0
-            stackPhotos.append(StackPhoto(
-                id: item.id,
-                captureDate: entry.1,
-                perceptualHash: StackPhoto.hash(fromHex: item.perceptualHash)
-            ))
             guard !known.contains(item.id), item.photosLocalIdentifier != nil || item.originalBookmarkData != nil else { continue }
             let before = index > 0 && entry.1.timeIntervalSince(dated[index - 1].1) <= maximumGap
             let after = index + 1 < dated.count && dated[index + 1].1.timeIntervalSince(entry.1) <= maximumGap
             guard before || after else { continue }
             result.append(PendingPhoto(id: item.id, photosLocalIdentifier: item.photosLocalIdentifier, bookmark: item.originalBookmarkData))
         }
-        return (result, stackPhotos, Set(items.map(\.id)))
+        return (result, Set(items.map(\.id)))
     }
 
     /// A copy about 1,000 pixels across: enough for faces and sharpness.

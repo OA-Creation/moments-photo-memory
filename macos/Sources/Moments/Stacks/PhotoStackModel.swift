@@ -43,9 +43,6 @@ final class PhotoStackModel {
     /// background refresh never puts older ones back.
     @ObservationIgnored private var photosVersion = 0
     @ObservationIgnored private var decisionsVersion = 0
-    /// True only when `photos` represents the full live library (never a filtered subset),
-    /// so historical `featurePrint` vectors can be safely compacted after detection.
-    @ObservationIgnored private var hasFullLibraryPhotos = false
     /// The photos key a screen's source key last stood for, so a visit that
     /// passes the same source key skips hashing every photo. Cleared when it
     /// would grow past `memoLimit`.
@@ -170,8 +167,7 @@ final class PhotoStackModel {
             records: records,
             waits: waits,
             photosKey: photosKey,
-            storePhotos: isStoreList ? storePhotos : nil,
-            isFullLibrary: isStoreList
+            storePhotos: isStoreList ? storePhotos : nil
         )
     }
 
@@ -180,8 +176,7 @@ final class PhotoStackModel {
         records: [UserGroup],
         waits: Bool,
         photosKey: Int,
-        storePhotos: (@Sendable () -> [StackPhoto])? = nil,
-        isFullLibrary: Bool = false
+        storePhotos: (@Sendable () -> [StackPhoto])? = nil
     ) -> PhotoStackIndex {
         let decisionsKey = Self.key(of: records)
         guard photosKey != self.photosKey || decisionsKey != self.decisionsKey || analysis.revision != detectedRevision else {
@@ -189,7 +184,6 @@ final class PhotoStackModel {
         }
         let isFirst = detectedRevision == nil
         if photosKey != self.photosKey {
-            hasFullLibraryPhotos = isFullLibrary
             if let storePhotos {
                 pendingPhotos = storePhotos
                 if waits || isFirst {
@@ -255,7 +249,6 @@ final class PhotoStackModel {
                 self.duplicateCandidates = snapshot.duplicateCandidates
                 self.pendingDuplicateCandidates = nil
                 self.photosKey = snapshot.photosKey
-                self.hasFullLibraryPhotos = true
                 self.photosVersion += 1
                 changed = true
             }
@@ -343,9 +336,6 @@ final class PhotoStackModel {
             }.value
             guard !Task.isCancelled else { return }
             self?.apply(next.index, duplicates: next.duplicates)
-            if let model = self, model.hasFullLibraryPhotos {
-                analysis.compactHistoricalFeaturePrintsInBackground(photos: current, detector: detector)
-            }
         }
     }
 
@@ -377,7 +367,6 @@ final class PhotoStackModel {
                 captureDate: photo.captureDate,
                 perceptualHash: photo.perceptualHash,
                 featurePrint: entry.featurePrint,
-                visualClusterID: entry.visualClusterID,
                 quality: entry.quality
             )
         }

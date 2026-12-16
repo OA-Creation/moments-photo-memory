@@ -9,9 +9,6 @@ public struct StackPhoto: Identifiable, Equatable, Sendable {
     public let perceptualHash: UInt64?
     /// Vision's image feature print, once the photo has been analysed.
     public let featurePrint: [Float]?
-    /// Compact visual burst identifier derived from `featurePrint` before the
-    /// 8 KB vector is unloaded for historical photos.
-    public let visualClusterID: String?
     public let quality: StackQuality?
 
     public init(
@@ -19,19 +16,13 @@ public struct StackPhoto: Identifiable, Equatable, Sendable {
         captureDate: Date?,
         perceptualHash: UInt64? = nil,
         featurePrint: [Float]? = nil,
-        visualClusterID: String? = nil,
         quality: StackQuality? = nil
     ) {
         self.id = id
         self.captureDate = captureDate
         self.perceptualHash = perceptualHash
         self.featurePrint = featurePrint
-        self.visualClusterID = visualClusterID
         self.quality = quality
-    }
-
-    var effectiveVisualClusterID: String? {
-        visualClusterID ?? quality?.visualClusterID
     }
 
     /// Parses the hexadecimal hash stored on a media item.
@@ -50,23 +41,12 @@ public struct StackQuality: Codable, Equatable, Sendable {
     public var faceQuality: Double
     /// Share of faces with both eyes open, 0...1; 0 without faces.
     public var eyesOpen: Double
-    /// Compact visual burst cluster ID retained after historical `featurePrint`
-    /// vectors are unloaded from memory so callers passing `quality` alone keep
-    /// identical Vision-based burst grouping.
-    public var visualClusterID: String?
 
-    public init(
-        sharpness: Double,
-        faceCount: Int = 0,
-        faceQuality: Double = 0,
-        eyesOpen: Double = 0,
-        visualClusterID: String? = nil
-    ) {
+    public init(sharpness: Double, faceCount: Int = 0, faceQuality: Double = 0, eyesOpen: Double = 0) {
         self.sharpness = sharpness
         self.faceCount = faceCount
         self.faceQuality = faceQuality
         self.eyesOpen = eyesOpen
-        self.visualClusterID = visualClusterID
     }
 }
 
@@ -385,59 +365,16 @@ public struct PhotoStackDetector: Sendable {
     }
 
     /// Neighbouring shots look alike: by feature print when both have one,
-    /// by compacted visual cluster ID once historical vectors are unloaded,
-    /// otherwise by difference hash. Without any of them they never stack.
+    /// otherwise by difference hash. Without either they never stack.
     public func similar(_ lhs: StackPhoto, _ rhs: StackPhoto) -> Bool {
         if let left = lhs.featurePrint, let right = rhs.featurePrint,
            let distance = Self.cosineDistance(left, right) {
             return distance <= featurePrintDistance
         }
-        if let leftID = lhs.effectiveVisualClusterID, let rightID = rhs.effectiveVisualClusterID {
-            return leftID == rightID
-        }
         if let left = lhs.perceptualHash, let right = rhs.perceptualHash {
             return (left ^ right).nonzeroBitCount <= hashDistance
         }
         return false
-    }
-
-    /// Computes compact visual cluster IDs for photos whose `featurePrint`
-    /// vectors are about to be unloaded. Consecutive photos in the same visual
-    /// burst receive the same ID; distinct neighbours receive different IDs.
-    public func visualClusterIDs(for photos: [StackPhoto]) -> [String: String] {
-        let ordered = photos
-            .filter { $0.captureDate != nil }
-            .sorted(by: Self.canonicalOrder)
-        var result: [String: String] = [:]
-        var run: [StackPhoto] = []
-        func closeRun() {
-            guard let anchor = run.first else { return }
-            let clusterID = "vc-\(anchor.id)"
-            for member in run {
-                result[member.id] = clusterID
-            }
-            run.removeAll(keepingCapacity: true)
-        }
-        for photo in ordered {
-            guard let right = photo.featurePrint else {
-                closeRun()
-                continue
-            }
-            if let last = run.last, let first = run.first,
-               let date = photo.captureDate, let lastDate = last.captureDate, let firstDate = first.captureDate,
-               date.timeIntervalSince(lastDate) <= maximumGap,
-               date.timeIntervalSince(firstDate) <= maximumSpan,
-               let left = last.featurePrint,
-               let distance = Self.cosineDistance(left, right),
-               distance <= featurePrintDistance {
-                run.append(photo)
-            } else {
-                closeRun()
-                run = [photo]
-            }
-        }
-        closeRun()
-        return result
     }
 
     static func cosineDistance(_ lhs: [Float], _ rhs: [Float]) -> Double? {
