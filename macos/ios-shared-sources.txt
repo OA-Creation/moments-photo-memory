@@ -115,12 +115,14 @@ Notes/NoteSuggestions.swift
 Notes/PhotoNoteService.swift
 
 # People
+People/BoundPersonPrototypeCache.swift
 People/PeopleDecisionKeys.swift
 People/PeopleEngine.swift
 People/PeopleGroups.swift
 People/PeopleMediaDescriptor.swift
 People/PeopleRelations.swift
 People/PeopleStoreActions.swift
+People/PersonBindingStore.swift
 
 # Places
 Places/FrequentPlaceStore.swift
