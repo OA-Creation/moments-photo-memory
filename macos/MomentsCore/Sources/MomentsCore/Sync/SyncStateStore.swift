@@ -89,11 +89,13 @@ public final class SyncStateStore {
         public var record: SyncRecord
         public var recordName: String
         public var systemFields: Data?
+        public var recordChangeTag: String?
 
-        public init(record: SyncRecord, recordName: String, systemFields: Data?) {
+        public init(record: SyncRecord, recordName: String, systemFields: Data?, recordChangeTag: String? = nil) {
             self.record = record
             self.recordName = recordName
             self.systemFields = systemFields
+            self.recordChangeTag = recordChangeTag
         }
     }
 
@@ -102,6 +104,11 @@ public final class SyncStateStore {
     public static let ownPreviewsZoneName = "moments-own-previews"
     public static let circleZonePrefix = "moments-circle-"
     public static let shardCount = 256
+    #if os(iOS)
+    public static let defaultMaxResidentShards = 16
+    #else
+    public static let defaultMaxResidentShards = 32
+    #endif
 
     /// Builds the CloudKit custom zone name for a daily sharing circle.
     public static func circleZoneName(for circleID: String) -> String {
@@ -109,15 +116,61 @@ public final class SyncStateStore {
     }
 
     public let folder: URL
+    public let scaleEnabled: Bool
+    public let maxResidentShards: Int
     private let fileManager = FileManager.default
-    private var shards: [Int: [String: BaseEntry]] = [:]
+    private var baseLRU = ShardLRU<[String: BaseEntry]>()
+    private var baseIndex: [SyncRecordKey: BaseMeta]?
     private var names: [String: SyncRecordKey]?
     private var namesDirty = false
+    private var nameLRU = ShardLRU<[String: SyncRecordKey]>()
+    private var dirtyNameShards = Set<Int>()
+    private var legacyNamesChecked = false
     private var dirtyShards = Set<Int>()
     /// Where this engine is after a restore, once read.
     private var restoreStage: RestoreStage?
     /// When the library was restored, read with ``restoreStage``.
     private var restoredAtValue: Date?
+    var beforeWriteMigratedNameShard: ((Int) throws -> Void)?
+    private(set) var baseShardDiskLoads = 0
+    private(set) var bytesWrittenToNames = 0
+    private(set) var bytesWrittenToPending = 0
+    var residentBaseShardCount: Int { baseLRU.entries.count }
+    var residentNameShardCount: Int { nameLRU.entries.count }
+
+    private struct BaseMeta {
+        var recordName: String
+        var recordChangeTag: String?
+    }
+
+    private struct ShardLRU<Value> {
+        var entries: [Int: Value] = [:]
+        private var order: [Int] = []
+
+        mutating func set(_ index: Int, value: Value) {
+            entries[index] = value
+            touch(index)
+        }
+
+        mutating func touch(_ index: Int) {
+            if order.last == index { return }
+            if let pos = order.firstIndex(of: index) { order.remove(at: pos) }
+            order.append(index)
+        }
+
+        mutating func evict(limit: Int, pinned: Set<Int>) {
+            guard order.count > limit else { return }
+            var remaining = order.count
+            order.removeAll { index in
+                guard remaining > limit, !pinned.contains(index) else { return false }
+                entries.removeValue(forKey: index)
+                remaining -= 1
+                return true
+            }
+        }
+
+        mutating func removeAll() { entries.removeAll(); order.removeAll() }
+    }
 
     private enum RestoreStage {
         case none
@@ -129,9 +182,15 @@ public final class SyncStateStore {
 
     /// `folder` should be account-specific, so signing in with another
     /// iCloud account never reuses this account's state.
-    public init(folder: URL) throws {
+    public init(
+        folder: URL,
+        scaleEnabled: Bool = SyncScaleFlag.isEnabled,
+        maxResidentShards: Int = SyncStateStore.defaultMaxResidentShards
+    ) throws {
         TestDataIsolationGuard.assertSafeFileURL(folder, purpose: "SyncStateStore")
         self.folder = folder
+        self.scaleEnabled = scaleEnabled
+        self.maxResidentShards = max(1, maxResidentShards)
         // A forget after a restore that stopped partway is finished before
         // anything reads what it left (``forgetProgressAfterRestore(root:restoredAt:fileManager:)``).
         try Self.finishForgetting(in: folder, fileManager: fileManager)
@@ -491,7 +550,9 @@ public final class SyncStateStore {
     }
 
     public func savePending(_ queue: SyncPendingQueue) throws {
-        try save(queue, to: "pending.json")
+        let data = try Self.encoder.encode(queue)
+        try writeAtomically(data, to: folder.appendingPathComponent("pending.json"))
+        bytesWrittenToPending += data.count
     }
 
     /// Keys dropped by this zone while another zone on this device still holds
@@ -544,39 +605,78 @@ public final class SyncStateStore {
         shard(Self.shardIndex(key))[Self.storageKey(key)]
     }
 
-    public func setBase(_ record: SyncRecord, recordName: String, systemFields: Data?) {
+    public func hasBase(for key: SyncRecordKey) -> Bool {
+        if scaleEnabled { return ensureBaseIndex()[key] != nil }
+        return baseEntry(for: key) != nil
+    }
+
+    public var hasAnyBase: Bool {
+        if scaleEnabled { return !ensureBaseIndex().isEmpty }
+        for index in 0..<Self.shardCount where !shard(index).isEmpty {
+            return true
+        }
+        return false
+    }
+
+    public func baseRecordName(for key: SyncRecordKey) -> String? {
+        if scaleEnabled { return ensureBaseIndex()[key]?.recordName }
+        return baseEntry(for: key)?.recordName
+    }
+
+    public func baseChangeTag(for key: SyncRecordKey) -> String? {
+        if scaleEnabled { return ensureBaseIndex()[key]?.recordChangeTag }
+        return baseEntry(for: key)?.recordChangeTag
+    }
+
+    public func setBase(_ record: SyncRecord, recordName: String, systemFields: Data?, recordChangeTag: String? = nil) {
         let index = Self.shardIndex(record.key)
         var contents = shard(index)
-        contents[Self.storageKey(record.key)] = BaseEntry(record: record, recordName: recordName, systemFields: systemFields)
-        shards[index] = contents
+        let storedTag = scaleEnabled ? recordChangeTag : nil
+        contents[Self.storageKey(record.key)] = BaseEntry(record: record, recordName: recordName, systemFields: systemFields, recordChangeTag: storedTag)
+        baseLRU.set(index, value: contents)
         dirtyShards.insert(index)
-        if SyncRecordName.isHashed(recordName) || OwnZoneRecordName.isKeyed(recordName) {
-            var map = loadNames()
-            if map[Self.nameKey(record.type, recordName)] != record.key {
-                map[Self.nameKey(record.type, recordName)] = record.key
-                names = map
-                namesDirty = true
-            }
+        if scaleEnabled, baseIndex != nil {
+            baseIndex?[record.key] = BaseMeta(recordName: recordName, recordChangeTag: storedTag)
         }
+        updateNameMapping(type: record.type, recordName: recordName, key: record.key)
     }
 
     public func removeBase(_ key: SyncRecordKey) {
         let index = Self.shardIndex(key)
         var contents = shard(index)
         guard let removed = contents.removeValue(forKey: Self.storageKey(key)) else { return }
-        shards[index] = contents
+        baseLRU.set(index, value: contents)
         dirtyShards.insert(index)
-        if SyncRecordName.isHashed(removed.recordName) || OwnZoneRecordName.isKeyed(removed.recordName) {
+        baseIndex?.removeValue(forKey: key)
+        updateNameMapping(type: key.type, recordName: removed.recordName, key: nil)
+    }
+
+    private func updateNameMapping(type: SyncRecordType, recordName: String, key: SyncRecordKey?) {
+        guard SyncRecordName.isHashed(recordName) || OwnZoneRecordName.isKeyed(recordName) else { return }
+        let lookupKey = Self.nameKey(type, recordName)
+        if scaleEnabled {
+            try? migrateLegacyNamesIfNeeded()
+            let idx = Self.nameShardIndex(lookupKey)
+            var shard = nameShard(idx)
+            guard shard[lookupKey] != key else { return }
+            shard[lookupKey] = key
+            nameLRU.set(idx, value: shard)
+            dirtyNameShards.insert(idx)
+        } else {
             var map = loadNames()
-            map[Self.nameKey(key.type, removed.recordName)] = nil
-            names = map
-            namesDirty = true
+            if key == nil || map[lookupKey] != key {
+                map[lookupKey] = key
+                names = map
+                namesDirty = true
+            }
         }
     }
 
     /// Every record this account has a server version of. Loads all shards
-    /// once; later calls use the cached shards.
+    /// once; later calls use the cached shards (or the lightweight in-memory
+    /// index when `scaleEnabled` is on).
     public func allBaseKeys() -> [SyncRecordKey] {
+        if scaleEnabled { return Array(ensureBaseIndex().keys) }
         var keys: [SyncRecordKey] = []
         for index in 0..<Self.shardCount {
             keys.append(contentsOf: shard(index).values.map(\.record.key))
@@ -584,44 +684,133 @@ public final class SyncStateStore {
         return keys
     }
 
+    /// Drops all non-dirty base and name shards from memory (e.g. on memory pressure).
+    /// Dirty shards stay pinned until ``flushBases()`` persists them.
+    public func evictCleanShards() {
+        guard scaleEnabled else { return }
+        baseLRU.evict(limit: 0, pinned: dirtyShards)
+        nameLRU.evict(limit: 0, pinned: dirtyNameShards)
+    }
+
     /// The local key behind a record name made from an unsafe ID. A deletion
     /// from the server only names the record, so the mapping is remembered.
     public func key(type: SyncRecordType, hashedRecordName: String) -> SyncRecordKey? {
-        loadNames()[Self.nameKey(type, hashedRecordName)]
+        let lookupKey = Self.nameKey(type, hashedRecordName)
+        if !scaleEnabled { return loadNames()[lookupKey] }
+        try? migrateLegacyNamesIfNeeded()
+        if let found = nameShard(Self.nameShardIndex(lookupKey))[lookupKey] {
+            return hasBase(for: found) ? found : nil
+        }
+        if !legacyNamesChecked, let found = load([String: SyncRecordKey].self, from: "names.json")?[lookupKey] {
+            return hasBase(for: found) ? found : nil
+        }
+        return nil
     }
 
     private func loadNames() -> [String: SyncRecordKey] {
         if let names { return names }
+        if fileManager.fileExists(atPath: namesDirectoryURL.path) {
+            var merged: [String: SyncRecordKey] = [:]
+            let files = ((try? fileManager.contentsOfDirectory(atPath: namesDirectoryURL.path)) ?? []).filter { $0.hasSuffix(".json") }.sorted()
+            for file in files {
+                if let data = try? Data(contentsOf: namesDirectoryURL.appendingPathComponent(file)),
+                   let part = try? Self.decoder.decode([String: SyncRecordKey].self, from: data) {
+                    merged.merge(part) { _, new in new }
+                }
+            }
+            if let legacy = load([String: SyncRecordKey].self, from: "names.json") {
+                merged.merge(legacy) { _, new in new }
+            }
+            names = merged
+            namesDirty = true
+            return merged
+        }
         let loaded = load([String: SyncRecordKey].self, from: "names.json") ?? [:]
         names = loaded
         return loaded
+    }
+
+    /// Two-phase idempotent migration from single-file `names.json` to `names/<00..ff>.json`.
+    func migrateLegacyNamesIfNeeded() throws {
+        guard scaleEnabled, !legacyNamesChecked else { return }
+        let legacyURL = folder.appendingPathComponent("names.json")
+        guard fileManager.fileExists(atPath: legacyURL.path) else { legacyNamesChecked = true; return }
+        let legacyMap = load([String: SyncRecordKey].self, from: "names.json") ?? [:]
+        var buckets: [Int: [String: SyncRecordKey]] = [:]
+        for (nameKey, recordKey) in legacyMap {
+            buckets[Self.nameShardIndex(nameKey), default: [:]][nameKey] = recordKey
+        }
+        if !buckets.isEmpty {
+            try fileManager.createDirectory(at: namesDirectoryURL, withIntermediateDirectories: true)
+            for index in buckets.keys.sorted() {
+                var merged = readNameShardFromDisk(index)
+                if let incoming = buckets[index] { merged.merge(incoming) { _, new in new } }
+                if dirtyNameShards.contains(index), let resident = nameLRU.entries[index] {
+                    merged.merge(resident) { _, new in new }
+                }
+                try beforeWriteMigratedNameShard?(index)
+                let data = try Self.encoder.encode(merged)
+                try writeAtomically(data, to: nameShardURL(index))
+                bytesWrittenToNames += data.count
+                if nameLRU.entries[index] != nil { nameLRU.entries[index] = merged }
+            }
+        }
+        try removeIfPresent(legacyURL)
+        legacyNamesChecked = true
     }
 
     private static func nameKey(_ type: SyncRecordType, _ recordName: String) -> String {
         type.rawValue + "/" + recordName
     }
 
+    private static func nameShardIndex(_ nameKey: String) -> Int {
+        Int(SyncDigest.value(nameKey) % UInt64(shardCount))
+    }
+
     /// Writes the shards changed since the last flush. Call it before saving
     /// the engine state that acknowledges the same fetch.
     public func flushBases() throws {
+        if scaleEnabled && !legacyNamesChecked { try migrateLegacyNamesIfNeeded() }
         for index in dirtyShards.sorted() {
-            let data = try Self.encoder.encode(shards[index] ?? [:])
+            let data = try Self.encoder.encode(baseLRU.entries[index] ?? [:])
             try writeAtomically(data, to: shardURL(index))
         }
         dirtyShards.removeAll()
-        if namesDirty, let names {
-            try save(names, to: "names.json")
-            namesDirty = false
+        if scaleEnabled {
+            baseLRU.evict(limit: maxResidentShards, pinned: dirtyShards)
+            if !dirtyNameShards.isEmpty {
+                try fileManager.createDirectory(at: namesDirectoryURL, withIntermediateDirectories: true)
+                for index in dirtyNameShards.sorted() {
+                    let data = try Self.encoder.encode(nameLRU.entries[index] ?? [:])
+                    try writeAtomically(data, to: nameShardURL(index))
+                    bytesWrittenToNames += data.count
+                }
+                dirtyNameShards.removeAll()
+            }
+            nameLRU.evict(limit: maxResidentShards, pinned: dirtyNameShards)
+        } else {
+            if !namesDirty && fileManager.fileExists(atPath: namesDirectoryURL.path) { _ = loadNames() }
+            if namesDirty, let names {
+                let data = try Self.encoder.encode(names)
+                try writeAtomically(data, to: folder.appendingPathComponent("names.json"))
+                bytesWrittenToNames += data.count
+                namesDirty = false
+                try removeIfPresent(namesDirectoryURL)
+            }
         }
     }
 
     /// Forget everything this account synced. Local photos and memories are
     /// not touched; they live in the app's own store.
     public func reset() throws {
-        shards.removeAll()
+        baseLRU.removeAll()
+        baseIndex = nil
         dirtyShards.removeAll()
         names = nil
         namesDirty = false
+        nameLRU.removeAll()
+        dirtyNameShards.removeAll()
+        legacyNamesChecked = false
         restoreStage = RestoreStage.none
         restoredAtValue = nil
         if fileManager.fileExists(atPath: folder.path) {
@@ -630,7 +819,7 @@ public final class SyncStateStore {
         try fileManager.createDirectory(at: folder.appendingPathComponent("bases", isDirectory: true), withIntermediateDirectories: true)
     }
 
-    static func shardIndex(_ key: SyncRecordKey) -> Int {
+    public static func shardIndex(_ key: SyncRecordKey) -> Int {
         Int(SyncDigest.value(storageKey(key)) % UInt64(shardCount))
     }
 
@@ -638,18 +827,69 @@ public final class SyncStateStore {
         key.type.rawValue + "/" + key.id
     }
 
+    static func bucketedByShard<T>(_ items: [T], key: (T) -> SyncRecordKey) -> [T] {
+        var buckets = [[T]](repeating: [], count: shardCount)
+        for item in items { buckets[shardIndex(key(item))].append(item) }
+        return buckets.flatMap { $0 }
+    }
+
+    private func ensureBaseIndex() -> [SyncRecordKey: BaseMeta] {
+        if let baseIndex { return baseIndex }
+        var index: [SyncRecordKey: BaseMeta] = [:]
+        let basesDir = folder.appendingPathComponent("bases", isDirectory: true)
+        let existing = Set((try? fileManager.contentsOfDirectory(atPath: basesDir.path)) ?? [])
+        for i in 0..<Self.shardCount {
+            let entries: [String: BaseEntry]
+            if let resident = baseLRU.entries[i] { entries = resident }
+            else if existing.contains(Self.shardFileName(i)) { entries = readBaseShardFromDisk(i) }
+            else { continue }
+            for entry in entries.values {
+                index[entry.record.key] = BaseMeta(recordName: entry.recordName, recordChangeTag: entry.recordChangeTag)
+            }
+        }
+        baseIndex = index
+        return index
+    }
+
     private func shard(_ index: Int) -> [String: BaseEntry] {
-        if let loaded = shards[index] { return loaded }
-        let contents = (try? Data(contentsOf: shardURL(index)))
-            .flatMap { try? Self.decoder.decode([String: BaseEntry].self, from: $0) } ?? [:]
-        shards[index] = contents
+        if let loaded = baseLRU.entries[index] {
+            if scaleEnabled { baseLRU.touch(index) }
+            return loaded
+        }
+        let contents = readBaseShardFromDisk(index)
+        baseLRU.set(index, value: contents)
+        if scaleEnabled {
+            baseLRU.evict(limit: maxResidentShards, pinned: dirtyShards.union([index]))
+        }
         return contents
     }
 
-    private func shardURL(_ index: Int) -> URL {
-        folder.appendingPathComponent("bases", isDirectory: true)
-            .appendingPathComponent((index < 16 ? "0" : "") + String(index, radix: 16) + ".json")
+    private func readBaseShardFromDisk(_ index: Int) -> [String: BaseEntry] {
+        guard let data = try? Data(contentsOf: shardURL(index)) else { return [:] }
+        baseShardDiskLoads += 1
+        return (try? Self.decoder.decode([String: BaseEntry].self, from: data)) ?? [:]
     }
+
+    private func nameShard(_ index: Int) -> [String: SyncRecordKey] {
+        if let loaded = nameLRU.entries[index] {
+            nameLRU.touch(index)
+            return loaded
+        }
+        let contents = readNameShardFromDisk(index)
+        nameLRU.set(index, value: contents)
+        nameLRU.evict(limit: maxResidentShards, pinned: dirtyNameShards.union([index]))
+        return contents
+    }
+
+    private func readNameShardFromDisk(_ index: Int) -> [String: SyncRecordKey] {
+        guard let data = try? Data(contentsOf: nameShardURL(index)) else { return [:] }
+        return (try? Self.decoder.decode([String: SyncRecordKey].self, from: data)) ?? [:]
+    }
+
+    private var namesDirectoryURL: URL { folder.appendingPathComponent("names", isDirectory: true) }
+    private static func shardFileName(_ index: Int) -> String { (index < 16 ? "0" : "") + String(index, radix: 16) + ".json" }
+    private func shardURL(_ index: Int) -> URL { folder.appendingPathComponent("bases", isDirectory: true).appendingPathComponent(Self.shardFileName(index)) }
+    private func nameShardURL(_ index: Int) -> URL { namesDirectoryURL.appendingPathComponent(Self.shardFileName(index)) }
 
     // MARK: Files
 
