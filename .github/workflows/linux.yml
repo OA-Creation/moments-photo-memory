@@ -62,15 +62,23 @@ jobs:
           # apt installs the local files in dependency order (dpkg -i alone
           # does not honour python3-minimal's pre-dependency).
           debs=/var/cache/moments-apt
-          if [ "${{ steps.apt.outputs.cache-hit }}" = true ] \
-            && apt-get install -y -qq --no-install-recommends --no-download -o Dir::Cache::Archives="$debs" "$debs"/*.deb >/dev/null; then
-            echo "installed python3 from the cache"
-          else
-            rm -rf "$debs" && mkdir -p "$debs"
-            apt-get update -qq
-            apt-get install -y -qq --no-install-recommends --download-only -o Dir::Cache::Archives="$debs" python3 >/dev/null
-            apt-get install -y -qq --no-install-recommends --no-download -o Dir::Cache::Archives="$debs" "$debs"/*.deb >/dev/null
+          install_python() {
+            if [ "${1:-}" = use-cache ] \
+              && [ "${{ steps.apt.outputs.cache-hit }}" = true ] \
+              && apt-get install -y -qq --no-install-recommends --no-download -o Dir::Cache::Archives="$debs" "$debs"/*.deb >/dev/null; then
+              echo "installed python3 from the cache"
+              return 0
+            fi
+            rm -rf "$debs" /var/lib/apt/lists/* && mkdir -p "$debs" || return 1
+            apt-get update -qq || return 1
+            apt-get install -y -qq --no-install-recommends --download-only -o Dir::Cache::Archives="$debs" python3 >/dev/null || return 1
+            apt-get install -y -qq --no-install-recommends --no-download -o Dir::Cache::Archives="$debs" "$debs"/*.deb >/dev/null || return 1
             echo "save=true" >> "$GITHUB_OUTPUT"
+          }
+          if ! install_python use-cache; then
+            echo "Install Python failed; refreshing apt lists and retrying once" >&2
+            sleep 5
+            install_python
           fi
           python3 --version
       - name: Save the Python packages
