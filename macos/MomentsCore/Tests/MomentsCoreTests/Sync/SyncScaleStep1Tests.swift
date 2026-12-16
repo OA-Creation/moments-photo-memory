@@ -1540,6 +1540,137 @@ final class SyncScaleStep1Tests: XCTestCase {
         state.removeBase(pPhoto.key)
         XCTAssertFalse(state.hasNonLocalMedia)
     }
+
+    // MARK: 11. Round-3 fixes: steady-state unreadable name shard & cached legacy names fallback
+
+    func testSteadyStateTransientReadErrorOnNameShardNeverPoisonsCacheOrWipesKeys() throws {
+        enum IOError: Error { case transientRead }
+        let folder = makeFolder()
+        let seed = try SyncStateStore(folder: folder, scaleEnabled: true)
+        let kept = SyncFixtures.trip("r3-kept")
+        let keptName = makeKeyedName(.trip, kept.id)
+        let targetShard = Int(SyncDigest.value("Trip/" + keptName) % UInt64(SyncStateStore.shardCount))
+        seed.setBase(kept, recordName: keptName, systemFields: nil)
+        try seed.flushBases()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("names.json").path))
+
+        // Find a second record whose keyed name lands in the exact same name shard S.
+        var tmpRec: SyncRecord?
+        var tmpName: String?
+        for i in 0..<10_000 {
+            let candidate = SyncFixtures.trip("r3-tmp-\(i)")
+            let cName = makeKeyedName(.trip, candidate.id)
+            if Int(SyncDigest.value("Trip/" + cName) % UInt64(SyncStateStore.shardCount)) == targetShard {
+                tmpRec = candidate
+                tmpName = cName
+                break
+            }
+        }
+        let tmp = try XCTUnwrap(tmpRec)
+        let tmpKeyedName = try XCTUnwrap(tmpName)
+        let shardFile = (targetShard < 16 ? "0" : "") + String(targetShard, radix: 16) + ".json"
+
+        // (1) Read-only cache poisoning check: transient read error on evicted shard S must NOT cache [:] in nameLRU.
+        let store = try SyncStateStore(folder: folder, scaleEnabled: true)
+        store.evictCleanShards()
+        store.beforeReadFile = { url in
+            if url.lastPathComponent == shardFile && url.deletingLastPathComponent().lastPathComponent == "names" {
+                throw IOError.transientRead
+            }
+        }
+        XCTAssertNil(store.key(type: .trip, hashedRecordName: keptName))
+        store.beforeReadFile = nil
+        XCTAssertEqual(store.key(type: .trip, hashedRecordName: keptName), kept.key, "unreadable shard must not poison nameLRU with [:]")
+
+        // (2) Steady-state setBase(tmp) during transient read error: flushBases() throws while error persists,
+        // preserving keptName on disk, and merges BOTH keptName + tmpKeyedName once I/O recovers.
+        store.evictCleanShards()
+        store.beforeReadFile = { url in
+            if url.lastPathComponent == shardFile && url.deletingLastPathComponent().lastPathComponent == "names" {
+                throw IOError.transientRead
+            }
+        }
+        store.setBase(tmp, recordName: tmpKeyedName, systemFields: nil)
+        XCTAssertEqual(store.key(type: .trip, hashedRecordName: tmpKeyedName), tmp.key)
+        XCTAssertThrowsError(try store.flushBases())
+
+        // Verify disk shard S still has kept intact after failed flush.
+        let diskCheck = try SyncStateStore(folder: folder, scaleEnabled: true)
+        XCTAssertEqual(diskCheck.key(type: .trip, hashedRecordName: keptName), kept.key)
+
+        // Clear transient error -> flushBases() merges both keys cleanly.
+        store.beforeReadFile = nil
+        try store.flushBases()
+        let reopened = try SyncStateStore(folder: folder, scaleEnabled: true)
+        XCTAssertEqual(reopened.key(type: .trip, hashedRecordName: keptName), kept.key, "existing key must survive transient read error during setBase")
+        XCTAssertEqual(reopened.key(type: .trip, hashedRecordName: tmpKeyedName), tmp.key, "deferred key must be persisted after recovery")
+    }
+
+    func testPreMigrationDirtyShardsBatchDecodesLegacyNamesOnceAndHandlesCorruptFallback() throws {
+        // (1) Valid legacy names.json with 50 keyed records + dirtyShards non-empty:
+        // 50 key() lookups read names.json at most once, and flushBases() clears legacyNamesFallback.
+        let folder1 = makeFolder()
+        let off1 = try SyncStateStore(folder: folder1, scaleEnabled: false)
+        var pairs: [(SyncRecord, String)] = []
+        for i in 0..<50 {
+            let rec = SyncFixtures.trip("r3-legacy-\(i)")
+            let name = makeKeyedName(.trip, rec.id)
+            pairs.append((rec, name))
+            off1.setBase(rec, recordName: name, systemFields: nil)
+        }
+        try off1.flushBases()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder1.appendingPathComponent("names.json").path))
+
+        let on1 = try SyncStateStore(folder: folder1, scaleEnabled: true)
+        var legacyReadCount = 0
+        on1.beforeReadFile = { url in
+            if url.lastPathComponent == "names.json" { legacyReadCount += 1 }
+        }
+        // Dirty dirtyShards first (like CloudSyncEngine.applyFetched applying modifications before deletions).
+        let freshMod = SyncFixtures.trip("r3-fresh-mod")
+        on1.setBase(freshMod, recordName: makeKeyedName(.trip, freshMod.id), systemFields: nil)
+
+        for (rec, name) in pairs {
+            XCTAssertEqual(on1.key(type: .trip, hashedRecordName: name), rec.key)
+        }
+        XCTAssertEqual(legacyReadCount, 1, "legacy names.json must be decoded at most once across the entire pre-migration batch")
+        XCTAssertTrue(on1.hasLegacyNamesFallback)
+
+        try on1.flushBases()
+        XCTAssertFalse(on1.hasLegacyNamesFallback, "legacyNamesFallback must clear once migration finishes")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder1.appendingPathComponent("names.json").path))
+
+        // (2) Corrupt legacy names.json while dirtyShards is non-empty: key() still resolves via bases/ rebuild.
+        let folder2 = makeFolder()
+        let off2 = try SyncStateStore(folder: folder2, scaleEnabled: false)
+        let rA = SyncFixtures.trip("r3-corrupt-A")
+        let rB = SyncFixtures.trip("r3-corrupt-B")
+        let nA = makeKeyedName(.trip, rA.id)
+        let nB = makeKeyedName(.trip, rB.id)
+        off2.setBase(rA, recordName: nA, systemFields: nil)
+        off2.setBase(rB, recordName: nB, systemFields: nil)
+        try off2.flushBases()
+        try Data("{corrupt-legacy".utf8).write(to: folder2.appendingPathComponent("names.json"), options: .atomic)
+
+        let on2 = try SyncStateStore(folder: folder2, scaleEnabled: true)
+        var corruptReads = 0
+        var events: [DiagnosticEvent] = []
+        on2.beforeReadFile = { url in
+            if url.lastPathComponent == "names.json" { corruptReads += 1 }
+        }
+        on2.onDiagnosticEvent = { events.append($0) }
+        // Dirty dirtyShards before key() lookups.
+        let mod2 = SyncFixtures.trip("r3-corrupt-mod")
+        on2.setBase(mod2, recordName: makeKeyedName(.trip, mod2.id), systemFields: nil)
+
+        XCTAssertEqual(on2.key(type: .trip, hashedRecordName: nA), rA.key, "corrupt legacy names.json must still resolve from bases/")
+        XCTAssertEqual(on2.key(type: .trip, hashedRecordName: nB), rB.key)
+        XCTAssertEqual(corruptReads, 1)
+        XCTAssertEqual(events.map(\.name), ["sync-names-corrupt-rebuilt"])
+        try on2.flushBases()
+        XCTAssertFalse(on2.hasLegacyNamesFallback)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder2.appendingPathComponent("names.json").path))
+    }
 }
 
 private final class LookupCountingLocalStore: SyncLocalStore {
