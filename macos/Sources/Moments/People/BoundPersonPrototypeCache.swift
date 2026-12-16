@@ -159,17 +159,21 @@ actor BoundPersonPrototypeCache {
         mutationEpoch &+= 1
         let runEpoch = mutationEpoch
 
-        var changed = false
+        var pruned = false
         for cachedID in Array(entries.keys) where !boundPersonIDs.contains(cachedID) {
             entries.removeValue(forKey: cachedID)
-            changed = true
+            pruned = true
         }
+        // Flush unbound removals to disk immediately before any `await` so a
+        // concurrent `invalidate` or superseding `refresh` can never leave an
+        // unbound person's 128-d vector orphaned in `prototypes-v1.json`.
+        if pruned { persistToDisk() }
 
         let sortedIDs = boundPersonIDs.sorted()
         for personID in sortedIDs {
             if Task.isCancelled || mutationEpoch != runEpoch { break }
             guard let source = sources[personID] else {
-                if entries.removeValue(forKey: personID) != nil { changed = true }
+                if entries.removeValue(forKey: personID) != nil { persistToDisk() }
                 continue
             }
             if entries[personID]?.fingerprint == source.fingerprint { continue }
@@ -183,12 +187,11 @@ actor BoundPersonPrototypeCache {
             }
             if let computed {
                 entries[personID] = CachedEntry(prototype: computed, fingerprint: source.fingerprint)
-                changed = true
+                persistToDisk()
             } else if entries.removeValue(forKey: personID) != nil {
-                changed = true
+                persistToDisk()
             }
         }
-        if changed, mutationEpoch == runEpoch { persistToDisk() }
         return sortedIDs.compactMap { entries[$0]?.prototype }
     }
 

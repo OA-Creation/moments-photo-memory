@@ -524,10 +524,11 @@ final class PersonBindingCacheTests: XCTestCase {
             ctx.insert(FaceObservation(id: "o-dup-low", mediaID: "m-dup", rect: (0.1, 0.1, 0.2, 0.2), embedding: badEmbeddingBytes, cropData: Data(), quality: 0.50, personID: "p-partner", confirmed: true, assignmentSource: "user"))
             ctx.insert(FaceObservation(id: "o-dup-high", mediaID: "m-dup", rect: (0.1, 0.1, 0.2, 0.2), embedding: validEmbeddingBytes, cropData: Data(), quality: 0.99, personID: "p-partner", confirmed: true, assignmentSource: "user"))
             // 11 additional distinct confirmed photos -> total 12 unique media, capped at 10.
+            // Put truncated embedding bytes on i == 10 (quality 0.90, rank #2) so it enters top 10.
             for i in 0..<11 {
                 ctx.insert(FaceObservation(
                     id: "o-extra-\(i)", mediaID: "m-\(i)", rect: (0.2, 0.2, 0.3, 0.3),
-                    embedding: i == 0 ? badEmbeddingBytes : Data(), cropData: Data(),
+                    embedding: i == 10 ? badEmbeddingBytes : Data(), cropData: Data(),
                     quality: 0.70 + Double(i) * 0.02, personID: "p-partner", confirmed: true, assignmentSource: "user"
                 ))
             }
@@ -546,9 +547,100 @@ final class PersonBindingCacheTests: XCTestCase {
         XCTAssertEqual(partner.confirmedSamples.first?.observationID, "o-dup-high", "Same mediaID must deduplicate keeping highest quality")
         XCTAssertFalse(partner.confirmedSamples.contains { $0.observationID == "o-dup-low" })
         XCTAssertEqual(partner.confirmedSamples.first?.localEmbedding?.count, 128)
-        XCTAssertNil(partner.confirmedSamples.first(where: { $0.observationID == "o-extra-0" })?.localEmbedding, "Truncated embedding bytes must decode as nil")
+        let truncatedSample = try XCTUnwrap(
+            partner.confirmedSamples.first(where: { $0.observationID == "o-extra-10" }),
+            "o-extra-10 (quality 0.90) must be included in top 10 samples"
+        )
+        XCTAssertNil(truncatedSample.localEmbedding, "Truncated embedding bytes must decode as nil")
         XCTAssertEqual(partner.avatarFileURL, avatarFiles.url(personID: "p-partner"))
         XCTAssertNil(sources["p-no-avatar"]?.avatarFileURL)
+    }
+
+    func testRefreshPrunedUnboundPersonPersistsBeforeConcurrentSupersede() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(path: "BoundPersonPruneSupersede-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+
+        let cacheFile = tempDir.appending(path: "prototypes-v1.json")
+        let photo = try XCTUnwrap(Self.makeSyntheticCGImage(width: 200, height: 200, seed: 31))
+        let faceRect = CGRect(x: 0.2, y: 0.2, width: 0.4, height: 0.4)
+        let cache = BoundPersonPrototypeCache(
+            fileURL: cacheFile,
+            embedder: ConstantEmbedder(vector: Self.unitVector(0.2)),
+            detectFaces: { _ in [FaceCandidate(rect: faceRect, quality: 0.9, points: FaceAlignment.template)] }
+        )
+
+        let oldSource = BoundPersonSampleSource(
+            personID: "p-old",
+            confirmedSamples: [BoundPersonConfirmedSample(
+                observationID: "o-old", mediaID: "m-old", quality: 0.9, rect: faceRect,
+                localEmbedding: Self.unitVector(0.0)
+            )],
+            avatarFileURL: nil
+        )
+        let newSource = BoundPersonSampleSource(
+            personID: "p-new",
+            confirmedSamples: [BoundPersonConfirmedSample(
+                observationID: "o-new", mediaID: "m-new", quality: 0.9, rect: faceRect
+            )],
+            avatarFileURL: nil
+        )
+
+        // Path A: p-old on disk -> refresh1 unbinds p-old and suspends computing p-new ->
+        // concurrent invalidate("p-new") supersedes refresh1 -> disk must already have erased p-old.
+        _ = await cache.refresh(boundPersonIDs: ["p-old"], sources: ["p-old": oldSource], dailyCirclesEnabled: true)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: cacheFile.path))
+
+        let gateA = AsyncSuspendGate()
+        let taskA = Task {
+            await cache.refresh(
+                boundPersonIDs: ["p-new"],
+                sources: ["p-new": newSource],
+                dailyCirclesEnabled: true,
+                photoLoader: { _ in
+                    await gateA.enterAndWait()
+                    return photo
+                }
+            )
+        }
+        await gateA.waitUntilEntered()
+        await cache.invalidate(personID: "p-new", dailyCirclesEnabled: true)
+        await gateA.release()
+        let returnedA = await taskA.value
+
+        XCTAssertTrue(returnedA.isEmpty, "Superseded refresh must not return unbound or invalidated people")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cacheFile.path), "Disk file must be deleted when p-old was pruned before supersede")
+
+        // Path B: p-old on disk -> refresh1 unbinds p-old and suspends computing p-new ->
+        // concurrent refresh2(boundPersonIDs: []) supersedes refresh1 -> zero p-old bytes remain on disk.
+        _ = await cache.refresh(boundPersonIDs: ["p-old"], sources: ["p-old": oldSource], dailyCirclesEnabled: true)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: cacheFile.path))
+
+        let gateB = AsyncSuspendGate()
+        let taskB = Task {
+            await cache.refresh(
+                boundPersonIDs: ["p-new"],
+                sources: ["p-new": newSource],
+                dailyCirclesEnabled: true,
+                photoLoader: { _ in
+                    await gateB.enterAndWait()
+                    return photo
+                }
+            )
+        }
+        await gateB.waitUntilEntered()
+        let returnedB2 = await cache.refresh(boundPersonIDs: [], sources: [:], dailyCirclesEnabled: true)
+        await gateB.release()
+        let returnedB1 = await taskB.value
+
+        XCTAssertTrue(returnedB2.isEmpty)
+        XCTAssertTrue(returnedB1.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cacheFile.path), "Disk file must not retain orphaned p-old vectors after concurrent refresh supersede")
+
+        let reloaded = BoundPersonPrototypeCache(fileURL: cacheFile, embedder: ConstantEmbedder(vector: Self.unitVector(0.2)))
+        let reloadedOld = await reloaded.prototype(for: "p-old", dailyCirclesEnabled: true)
+        XCTAssertNil(reloadedOld, "Cold reload must never recover pruned p-old vector")
     }
 
     private static func unitVector(_ angle: Double, dimension: Int = 128) -> [Float] {
