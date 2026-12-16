@@ -244,6 +244,7 @@ final class LiveRecentPhotosProvider: RecentPhotosProvider {
     static let thumbnailCacheCountLimit = 160
 
     private let source: any PhotosAssetSource
+    nonisolated(unsafe) private let notificationCenter: NotificationCenter
     private let thumbnailCache: NSCache<NSString, UIImage> = {
         let cache = NSCache<NSString, UIImage>()
         cache.countLimit = LiveRecentPhotosProvider.thumbnailCacheCountLimit
@@ -258,6 +259,7 @@ final class LiveRecentPhotosProvider: RecentPhotosProvider {
         notificationCenter: NotificationCenter = .default
     ) {
         self.source = source
+        self.notificationCenter = notificationCenter
         memoryWarningObserver = notificationCenter.addObserver(
             forName: UIApplication.didReceiveMemoryWarningNotification,
             object: nil,
@@ -271,7 +273,7 @@ final class LiveRecentPhotosProvider: RecentPhotosProvider {
 
     deinit {
         if let observer = memoryWarningObserver {
-            NotificationCenter.default.removeObserver(observer)
+            notificationCenter.removeObserver(observer)
         }
     }
 

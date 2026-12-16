@@ -155,7 +155,36 @@ final class Wave1CPhoneMomentsRecentTests: XCTestCase {
         )
     }
 
-    // MARK: - #12 (iOS-6.1 / P-08): 1.15s breathing + failed retry state & 44pt hit target
+    func testLiveRecentPhotosProviderRemovesMemoryWarningObserverFromInjectedCenterOnDeinit() async throws {
+        let jpeg = try makeSyntheticJPEG(width: 80, height: 80)
+        let cgImage = try XCTUnwrap(UIImage(data: jpeg)?.cgImage)
+        let mockSource = MockRecentThumbSource(image: cgImage)
+        let spyCenter = SpyNotificationCenter()
+        weak var weakProvider: LiveRecentPhotosProvider?
+
+        do {
+            let provider = LiveRecentPhotosProvider(source: mockSource, notificationCenter: spyCenter)
+            weakProvider = provider
+            XCTAssertEqual(spyCenter.addedObservers.count, 1)
+            XCTAssertTrue(spyCenter.removedObservers.isEmpty)
+
+            let size = CGSize(width: 80, height: 80)
+            _ = await provider.thumbnail(forLocalIdentifier: "loc-deinit", pixelSize: size)
+            XCTAssertNotNil(provider.cachedThumbnail(forLocalIdentifier: "loc-deinit", pixelSize: size))
+            spyCenter.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+            await Task.yield()
+            XCTAssertNil(provider.cachedThumbnail(forLocalIdentifier: "loc-deinit", pixelSize: size))
+        }
+
+        XCTAssertNil(weakProvider, "LiveRecentPhotosProvider must deallocate cleanly")
+        XCTAssertEqual(
+            spyCenter.removedObservers,
+            spyCenter.addedObservers,
+            "deinit must remove memoryWarningObserver from the injected notificationCenter"
+        )
+    }
+
+    // MARK: - #12 (iOS-6.1 / P-08): calm breathing + failed retry state & 44pt hit target
 
     func testMomentsTileBreathingIs115SecondsAndShowsRetryableFailedStateWith44ptHitArea() async throws {
         XCTAssertEqual(MomentsPhotoTileView.breathingDuration, MotionTiming.breath, accuracy: 0.001)
@@ -171,13 +200,31 @@ final class Wave1CPhoneMomentsRecentTests: XCTestCase {
 
         let store = LibraryStore()
         let cache = ThumbnailCache(directory: makeTempDir("tile-fail"), photos: nil)
+        let previewDir = makeTempDir("tile-fail-preview")
+        let jpeg = try makeSyntheticJPEG(width: 240, height: 240)
+
+        actor RetryFetchGate {
+            var shouldSucceed = false
+            var attempts = 0
+            func nextResult(previewDir: URL, jpeg: Data) -> URL? {
+                attempts += 1
+                guard shouldSucceed else { return nil }
+                let url = previewDir.appendingPathComponent("fail-tile-1-retry.jpg")
+                try? jpeg.write(to: url)
+                return url
+            }
+            func allowSuccess() { shouldSucceed = true }
+            func attemptCount() -> Int { attempts }
+        }
+        let gate = RetryFetchGate()
+
         let thumbnails = PhoneThumbnails(
             store: store,
             context: context,
             cache: cache,
             fetchOwnPreview: { _ in
-                try? await Task.sleep(for: .milliseconds(30))
-                return nil
+                try? await Task.sleep(for: .milliseconds(20))
+                return await gate.nextResult(previewDir: previewDir, jpeg: jpeg)
             }
         )
 
@@ -214,6 +261,67 @@ final class Wave1CPhoneMomentsRecentTests: XCTestCase {
         let anim = surface.layer.animation(forKey: MomentsPhotoTileView.breathingAnimationKey) as? CABasicAnimation
         XCTAssertNotNil(anim)
         XCTAssertEqual(anim?.duration ?? 0, MotionTiming.breath, accuracy: 0.01)
+        XCTAssertFalse(tile.isShowingFailedState)
+
+        // Wait until all tile retry attempts fail and the tile transitions to failed state.
+        let failDeadline = Date().addingTimeInterval(10)
+        while !tile.isShowingFailedState && Date() < failDeadline {
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertTrue(tile.isShowingFailedState, "tile must show failed state after image load fails")
+        XCTAssertNil(tile.breathingAnimation, "breathing animation must stop once tile enters failed state")
+        tile.layoutIfNeeded()
+
+        // Locate the Retry button and verify its 44×44 pt expanded hitTest target.
+        func findRetryButton(in view: UIView) -> UIButton? {
+            if let button = view as? UIButton, button.accessibilityIdentifier == "phone.tile.retry" {
+                return button
+            }
+            for child in view.subviews {
+                if let found = findRetryButton(in: child) { return found }
+            }
+            return nil
+        }
+        let retryButton = try XCTUnwrap(findRetryButton(in: tile), "failed 3-column tile must render retry button")
+        XCTAssertFalse(retryButton.isHidden)
+        let buttonRectInTile = retryButton.convert(retryButton.bounds, to: tile)
+        XCTAssertGreaterThan(buttonRectInTile.width, 0)
+        XCTAssertGreaterThan(buttonRectInTile.height, 0)
+
+        let centerPoint = CGPoint(x: buttonRectInTile.midX, y: buttonRectInTile.midY)
+        XCTAssertTrue(tile.hitTest(centerPoint, with: nil) === retryButton)
+
+        // Expanded invisible 44×44 pt (`PhoneMetrics.control`) hit region around the compact pill.
+        let halfTarget: CGFloat = (PhoneMetrics.control / 2) - 1
+        let expandedPoints: [CGPoint] = [
+            CGPoint(x: centerPoint.x, y: centerPoint.y - halfTarget),
+            CGPoint(x: centerPoint.x, y: centerPoint.y + halfTarget),
+            CGPoint(x: centerPoint.x - halfTarget, y: centerPoint.y),
+            CGPoint(x: centerPoint.x + halfTarget, y: centerPoint.y),
+        ]
+        for pt in expandedPoints {
+            XCTAssertTrue(
+                tile.hitTest(pt, with: nil) === retryButton,
+                "point \(pt) inside 44×44 pt hit target around \(buttonRectInTile) must hit retryButton"
+            )
+        }
+        // Taps far away on the tile must pass through so opening the photo still works.
+        XCTAssertNil(tile.hitTest(CGPoint(x: 2, y: 2), with: nil))
+
+        // Tapping Retry clears failed state and reloads the photo once preview becomes available.
+        let attemptsBeforeRetry = await gate.attemptCount()
+        await gate.allowSuccess()
+        retryButton.sendActions(for: .touchUpInside)
+        XCTAssertFalse(tile.isShowingFailedState, "tapping Retry must exit failed state immediately")
+
+        let reloadDeadline = Date().addingTimeInterval(3)
+        while tile.shownImage == nil && Date() < reloadDeadline {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertNotNil(tile.shownImage, "tapping Retry must reload and display the photo")
+        XCTAssertFalse(tile.isShowingFailedState)
+        let attemptsAfterRetry = await gate.attemptCount()
+        XCTAssertGreaterThan(attemptsAfterRetry, attemptsBeforeRetry)
 
         // Verify PhoneTileRetryButton & Recent views instantiate cleanly with new styles.
         _ = PhoneTileRetryButton(action: {})
@@ -338,6 +446,11 @@ final class Wave1CPhoneMomentsRecentTests: XCTestCase {
         let newMs = (CFAbsoluteTimeGetCurrent() - newStart) * 1000.0
 
         XCTAssertEqual(newEntries.first?.places, oldPlaces)
+        XCTAssertLessThan(
+            newMs,
+            oldMs,
+            "O(N) Set dedup in filterEntries must beat O(N * P) linear Array.contains (old=\(oldMs)ms, new=\(newMs)ms)"
+        )
         print(String(format: "WAVE1C_BENCH_FILTER_ENTRIES_20K: before_linear_ms=%.2f after_set_ms=%.2f", oldMs, newMs))
 
         // Verify MomentsAsyncProjectionController projects off main thread on a seeded session.
@@ -978,6 +1091,33 @@ final class Wave1CPhoneMomentsRecentTests: XCTestCase {
         XCTAssertTrue(offlineURLs.isEmpty)
         XCTAssertEqual(offlineProgress, [0, 1, 2])
         XCTAssertFalse(FileManager.default.fileExists(atPath: offlineDir.path))
+
+        // Mid-export cancellation (`isStillActive` turns false after the first photo)
+        // must stop progress, return empty URLs (nothing shared), and remove staging folder.
+        let cancelDir = makeTempDir("share-cancel").appendingPathComponent("stage", isDirectory: true)
+        var isActive = true
+        var cancelProgress: [Int] = []
+        var loadedIDs: [String] = []
+        let cancelledURLs = await MomentsShareExporter.exportFiles(
+            photoIDs: ["p1", "p2", "p3", "p4", "p5"],
+            directory: cancelDir,
+            isStillActive: { isActive },
+            onProgress: { completed, _ in cancelProgress.append(completed) },
+            loadImage: { id in
+                loadedIDs.append(id)
+                if id == "p2" {
+                    isActive = false
+                }
+                return image
+            }
+        )
+        XCTAssertTrue(cancelledURLs.isEmpty, "mid-export cancellation must not return partial share files")
+        XCTAssertEqual(cancelProgress, [0, 1], "progress must stop immediately once cancelled")
+        XCTAssertEqual(loadedIDs, ["p1", "p2"], "export must stop loading remaining photos after cancellation")
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: cancelDir.path),
+            "mid-export cancellation must clean up the temporary staging folder"
+        )
     }
 
     // MARK: - #46 (S-26): Weak CADisplayLink proxy & cancelIfActive on disappear
@@ -1097,4 +1237,25 @@ private final class MockBatchCloudPhotosSource: PhotosAssetSource, @unchecked Se
 
 private final class Wave1CNoOpObservation: PhotosChangeObservation {
     func invalidate() {}
+}
+
+private final class SpyNotificationCenter: NotificationCenter, @unchecked Sendable {
+    var addedObservers: [ObjectIdentifier] = []
+    var removedObservers: [ObjectIdentifier] = []
+
+    override func addObserver(
+        forName name: NSNotification.Name?,
+        object obj: Any?,
+        queue: OperationQueue?,
+        using block: @escaping @Sendable (Notification) -> Void
+    ) -> any NSObjectProtocol {
+        let token = super.addObserver(forName: name, object: obj, queue: queue, using: block)
+        addedObservers.append(ObjectIdentifier(token as AnyObject))
+        return token
+    }
+
+    override func removeObserver(_ observer: Any, name aName: NSNotification.Name?, object anObject: Any?) {
+        removedObservers.append(ObjectIdentifier(observer as AnyObject))
+        super.removeObserver(observer, name: aName, object: anObject)
+    }
 }
