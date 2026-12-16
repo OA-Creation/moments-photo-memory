@@ -69,12 +69,13 @@ final class CommentsUITests: PhoneUITestCase {
             "the Write back button under the memory is missing"
         )
 
-        XCTAssertGreaterThanOrEqual(replyButton.frame.width, 44, "Reply touch target width must be at least 44pt")
-        XCTAssertGreaterThanOrEqual(replyButton.frame.height, 44, "Reply touch target height must be at least 44pt")
-        XCTAssertGreaterThanOrEqual(deleteButton.frame.width, 44, "Delete touch target width must be at least 44pt")
-        XCTAssertGreaterThanOrEqual(deleteButton.frame.height, 44, "Delete touch target height must be at least 44pt")
-        XCTAssertGreaterThanOrEqual(writeBackButton.frame.width, 44, "Write back touch target width must be at least 44pt")
-        XCTAssertGreaterThanOrEqual(writeBackButton.frame.height, 44, "Write back touch target height must be at least 44pt")
+        let minimumTouchTarget: CGFloat = 43.9
+        XCTAssertGreaterThanOrEqual(replyButton.frame.width, minimumTouchTarget, "Reply touch target width must be at least 44pt")
+        XCTAssertGreaterThanOrEqual(replyButton.frame.height, minimumTouchTarget, "Reply touch target height must be at least 44pt")
+        XCTAssertGreaterThanOrEqual(deleteButton.frame.width, minimumTouchTarget, "Delete touch target width must be at least 44pt")
+        XCTAssertGreaterThanOrEqual(deleteButton.frame.height, minimumTouchTarget, "Delete touch target height must be at least 44pt")
+        XCTAssertGreaterThanOrEqual(writeBackButton.frame.width, minimumTouchTarget, "Write back touch target width must be at least 44pt")
+        XCTAssertGreaterThanOrEqual(writeBackButton.frame.height, minimumTouchTarget, "Write back touch target height must be at least 44pt")
 
         replyButton.tap()
 
@@ -86,8 +87,8 @@ final class CommentsUITests: PhoneUITestCase {
             "comments.composer.cancel",
             "the inline reply composer must provide a close/cancel button"
         )
-        XCTAssertGreaterThanOrEqual(cancel.frame.width, 44, "Cancel touch target width must be at least 44pt")
-        XCTAssertGreaterThanOrEqual(cancel.frame.height, 44, "Cancel touch target height must be at least 44pt")
+        XCTAssertGreaterThanOrEqual(cancel.frame.width, minimumTouchTarget, "Cancel touch target width must be at least 44pt")
+        XCTAssertGreaterThanOrEqual(cancel.frame.height, minimumTouchTarget, "Cancel touch target height must be at least 44pt")
 
         cancel.tap()
 

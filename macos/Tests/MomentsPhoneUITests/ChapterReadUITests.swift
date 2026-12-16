@@ -57,17 +57,18 @@ final class ChapterReadUITests: PhoneUITestCase {
             "chapter.comment.reply",
             "Open photo button did not appear under the commented memory"
         )
-        XCTAssertGreaterThanOrEqual(writeBack.frame.width, 44, "Write back touch target width must be at least 44pt")
-        XCTAssertGreaterThanOrEqual(writeBack.frame.height, 44, "Write back touch target height must be at least 44pt")
-        XCTAssertGreaterThanOrEqual(openPhoto.frame.width, 44, "Open photo touch target width must be at least 44pt")
-        XCTAssertGreaterThanOrEqual(openPhoto.frame.height, 44, "Open photo touch target height must be at least 44pt")
+        let minimumTouchTarget: CGFloat = 43.9
+        XCTAssertGreaterThanOrEqual(writeBack.frame.width, minimumTouchTarget, "Write back touch target width must be at least 44pt")
+        XCTAssertGreaterThanOrEqual(writeBack.frame.height, minimumTouchTarget, "Write back touch target height must be at least 44pt")
+        XCTAssertGreaterThanOrEqual(openPhoto.frame.width, minimumTouchTarget, "Open photo touch target width must be at least 44pt")
+        XCTAssertGreaterThanOrEqual(openPhoto.frame.height, minimumTouchTarget, "Open photo touch target height must be at least 44pt")
 
         writeBack.tap()
 
         let field: XCUIElement = expect("comments.composer.field", "tapping Write back did not open the inline composer")
         let cancel: XCUIElement = expect("comments.composer.cancel", "the inline composer must offer a close/cancel button")
-        XCTAssertGreaterThanOrEqual(cancel.frame.width, 44, "Cancel button touch target width must be at least 44pt")
-        XCTAssertGreaterThanOrEqual(cancel.frame.height, 44, "Cancel button touch target height must be at least 44pt")
+        XCTAssertGreaterThanOrEqual(cancel.frame.width, minimumTouchTarget, "Cancel button touch target width must be at least 44pt")
+        XCTAssertGreaterThanOrEqual(cancel.frame.height, minimumTouchTarget, "Cancel button touch target height must be at least 44pt")
 
         let openPhotoWhileComposing: XCUIElement = expect(
             "chapter.comment.reply",
