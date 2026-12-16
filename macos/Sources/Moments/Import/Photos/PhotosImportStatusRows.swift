@@ -10,6 +10,7 @@ import SwiftUI
 /// by itself show in `AutomaticPhotosImportBar` instead.
 struct PhotosImportStatusRows: View {
     @Environment(PhotosImportController.self) private var photos
+    @Environment(SelectionModel.self) private var selection
 
     /// Whether there is anything to show, so an empty bar takes no room.
     /// New photos Moments adds by itself are not shown here but in
@@ -56,21 +57,16 @@ struct PhotosImportStatusRows: View {
                 }
                 .accessibilityIdentifier("photosImport.progress")
             } else if let result = photos.statusResult {
-                row {
-                    switch result {
-                    case .finished(let importedCount, let skippedCount):
-                        let text: String = Self.finishedText(importedCount: importedCount, skippedCount: skippedCount, joined: photos.joinedResult)
-                        if photos.joinedResult.isEmpty {
-                            Text(text)
-                                .monospacedDigit()
-                                .lineLimit(1)
-                        } else {
-                            // Longer with the chapters named: the full line on hover.
-                            Text(text)
-                                .monospacedDigit()
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                                .help(text)
+                switch result {
+                case .finished(let importedCount, let skippedCount):
+                    let text: String = Self.finishedText(importedCount: importedCount, skippedCount: skippedCount, joined: photos.joinedResult)
+                    HStack(spacing: 10) {
+                        PaperStatus(.done, text)
+                            .monospacedDigit()
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .help(text)
+                        if !photos.joinedResult.isEmpty {
                             // Photos that went into chapters already in Moments
                             // go back to chapters of their own.
                             Button("Undo") { photos.undoJoins() }
@@ -78,7 +74,23 @@ struct PhotosImportStatusRows: View {
                                 .help(String(localized: "Put these photos back in chapters of their own"))
                                 .accessibilityIdentifier("photosImport.undoJoins")
                         }
-                    case .cancelled(let message):
+                        if importedCount > 0, !photos.importedItemIDsResult.isEmpty {
+                            Button("View") {
+                                selection.showInLibrary(photos.importedItemIDsResult, title: String(localized: "Apple Photos"))
+                            }
+                            .buttonStyle(.borderless)
+                            .help(String(localized: "Show the imported photos"))
+                            .accessibilityIdentifier("photosImport.result.view")
+                        }
+                        closeButton("photosImport.result.close") { photos.dismissResult() }
+                    }
+                    .font(.caption)
+                    .onHover { photos.statusResultIsHovered = $0 }
+                    .onDisappear { photos.statusResultIsHovered = false }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("photosImport.result")
+                case .cancelled(let message):
+                    row {
                         Text(message)
                             .lineLimit(1)
                         // Not while Moments adds new photos by itself.
@@ -86,7 +98,11 @@ struct PhotosImportStatusRows: View {
                             .buttonStyle(.borderless)
                             .disabled(photos.isRunning)
                             .accessibilityIdentifier("photosImport.resume")
-                    case .failed(let message):
+                        closeButton("photosImport.result.close") { photos.dismissResult() }
+                    }
+                    .accessibilityIdentifier("photosImport.result")
+                case .failed(let message):
+                    row {
                         PaperStatus(.problem, message)
                             .lineLimit(2)
                             .help(message)
@@ -94,10 +110,10 @@ struct PhotosImportStatusRows: View {
                             .buttonStyle(.borderless)
                             .disabled(photos.isRunning)
                             .accessibilityIdentifier("photosImport.retry")
+                        closeButton("photosImport.result.close") { photos.dismissResult() }
                     }
-                    closeButton("photosImport.result.close") { photos.dismissResult() }
+                    .accessibilityIdentifier("photosImport.result")
                 }
-                .accessibilityIdentifier("photosImport.result")
             }
             if Self.showsNewPhotos(photos) {
                 row {
