@@ -1226,6 +1226,134 @@ final class CircleSharingLifecycleTests: XCTestCase {
         XCTAssertFalse(LiveCircleSharingCloud.isZoneOrShareGone(mixedPartial))
         XCTAssertTrue(LiveCircleSharingCloud.isZoneOrShareGone(allGonePartial))
     }
+
+    // MARK: - 9. Group 3 Regression: .keepNotShared Direct Read, Engine Reclamation & Cross-Owner Guards
+
+    func testKeepNotSharedDirectReadsSharedCircleEngineAndEmptyEngineIsReclaimed() async throws {
+        let container = try makeContainer()
+        let root = dir("g3-notshared-root")
+        let accountFolder = SyncStateStore.accountFolder(root: root, accountID: "_soloMe")
+        let store = try SyncStateStore(folder: accountFolder)
+
+        let fakeCloud = FakeCircleCloud()
+        let controller = SharingController(phonePushOnly: false)
+        controller.testCircleCloud = fakeCloud
+        controller.testDailyCirclesEnabled = true
+        controller.testConfigureAccountSwitchState(
+            container: container,
+            accountID: "_soloMe",
+            settingsStore: store,
+            settings: SyncStateStore.Settings()
+        )
+
+        // Accept a circle while .notShared (privateEngine == nil, sharedEngine initially nil).
+        _ = try await controller.acceptCircleInvitation(
+            .init(zoneName: "moments-circle-solo-friend", zoneOwnerName: "_friendSolo", ownerAccountID: "_friendSolo", shareTitle: "Solo Friend")
+        )
+        let circleZone = CKRecordZone.ID(zoneName: "moments-circle-solo-friend", ownerName: "_friendSolo")
+        try seedDailyStream(circleID: "solo-friend", momentID: "dm-sf", replyID: "dr-sf", reactionID: "dx-sf", in: container)
+        let sharedEngine = try XCTUnwrap(controller.testSharedEngine)
+
+        let readZones = OSAllocatedUnfairLock<[CKRecordZone.ID]>(initialState: [])
+        await sharedEngine.testConfigureDirectRead(
+            policy: .init(maxZonesPerBatch: 3, interBatchDelay: 0, defaultRetryAfter: 5, maxRetriesPerZone: 1, maxSingleBackoff: 60),
+            now: { [t0] in t0 },
+            sleep: { _ in },
+            handler: { zoneID, _ in
+                readZones.withLock { $0.append(zoneID) }
+                return nil
+            }
+        )
+
+        // .keepNotShared with readZoneIfKept: true must direct-read sharedEngine hosting circles even when no couple share exists.
+        await controller.testApplyAccountAnswer(.signedIn("_soloMe"), root: root, readZoneIfKept: true)
+        XCTAssertEqual(readZones.withLock { $0 }, [circleZone], ".keepNotShared must direct-read sharedEngine circles")
+
+        // Flag-off handleRemoteCircleZoneEnded is a strict no-op.
+        let purgedWhileOff = await controller.handleRemoteCircleZoneEnded(
+            circleID: "solo-friend",
+            zoneID: circleZone,
+            isSharedDatabase: true,
+            dailyCirclesEnabled: false
+        )
+        XCTAssertEqual(purgedWhileOff, 0)
+        XCTAssertEqual(try ModelContext(container).fetch(FetchDescriptor<DailyCircle>()).map(\.id), ["solo-friend"])
+
+        // Leaving the last circle reclaims the now-empty sharedEngine.
+        try await controller.leaveCircle(circleID: "solo-friend")
+        XCTAssertNil(controller.testSharedEngine, "empty circle-only sharedEngine should be reclaimed after last circle leaves")
+        XCTAssertTrue(try ModelContext(container).fetch(FetchDescriptor<DailyCircle>()).isEmpty)
+    }
+
+    func testCrossOwnerAndCrossDatabaseSameCircleIDConflictsAreRejectedAndRemoteCleanupVerifiesOwnership() async throws {
+        let container = try makeContainer()
+        let accountFolder = dir("g3-conflict-store")
+        let store = try SyncStateStore(folder: accountFolder)
+
+        let fakeCloud = FakeCircleCloud()
+        let controller = SharingController(phonePushOnly: false)
+        controller.testCircleCloud = fakeCloud
+        controller.testDailyCirclesEnabled = true
+        controller.testConfigureAccountSwitchState(
+            container: container,
+            accountID: "_meConflict",
+            settingsStore: store,
+            settings: SyncStateStore.Settings()
+        )
+
+        // 1. Owned circle "weekend" rejects incoming invite with same circleID from another owner before touching CloudKit.
+        _ = try await controller.createCircle(id: "weekend", name: "My Weekend")
+        try seedDailyStream(circleID: "weekend", momentID: "dm-wk", replyID: "dr-wk", reactionID: "dx-wk", in: container)
+        await XCTAssertThrowsErrorAsync(
+            try await controller.acceptCircleInvitation(.init(zoneName: "moments-circle-weekend", zoneOwnerName: "_friendB", ownerAccountID: "_friendB"))
+        ) { error in
+            XCTAssertEqual(error as? CircleSharingError, .circleAlreadyExists)
+        }
+        XCTAssertEqual(fakeCloud.acceptedCount, 0, "conflicting invite must fail before calling cloud.acceptInvitation")
+        let ownedCheck = try XCTUnwrap(ModelContext(container).fetch(FetchDescriptor<DailyCircle>(predicate: #Predicate { $0.id == "weekend" })).first)
+        XCTAssertFalse(ownedCheck.isSharedDatabase)
+        XCTAssertEqual(ownedCheck.zoneOwnerName, CKCurrentUserDefaultName)
+
+        // 2. Friend A's invited circle "coffee" rejects both Friend B's same-ID invite and local createCircle(id: "coffee").
+        _ = try await controller.acceptCircleInvitation(.init(zoneName: "moments-circle-coffee", zoneOwnerName: "_friendA", ownerAccountID: "_friendA", shareTitle: "A Coffee"))
+        try seedDailyStream(circleID: "coffee", momentID: "dm-cf", replyID: "dr-cf", reactionID: "dx-cf", in: container)
+        let acceptsAfterA = fakeCloud.acceptedCount
+        let createsBeforeConflict = fakeCloud.createdZones.count
+
+        await XCTAssertThrowsErrorAsync(
+            try await controller.acceptCircleInvitation(.init(zoneName: "moments-circle-coffee", zoneOwnerName: "_friendB", ownerAccountID: "_friendB"))
+        ) { error in
+            XCTAssertEqual(error as? CircleSharingError, .circleAlreadyExists)
+        }
+        XCTAssertEqual(fakeCloud.acceptedCount, acceptsAfterA)
+
+        await XCTAssertThrowsErrorAsync(try await controller.createCircle(id: "coffee", name: "Hijack Coffee")) { error in
+            XCTAssertEqual(error as? CircleSharingError, .circleAlreadyExists)
+        }
+        XCTAssertEqual(fakeCloud.createdZones.count, createsBeforeConflict)
+
+        // Idempotent re-accept from the same Friend A succeeds.
+        _ = try await controller.acceptCircleInvitation(.init(zoneName: "moments-circle-coffee", zoneOwnerName: "_friendA", ownerAccountID: "_friendA"))
+        XCTAssertEqual(fakeCloud.acceptedCount, acceptsAfterA + 1)
+
+        // 3. Mismatched remote dissolution callbacks never purge local circles or moments.
+        let wrongOwnerPurge = await controller.handleRemoteCircleZoneEnded(
+            circleID: "coffee",
+            zoneID: CKRecordZone.ID(zoneName: "moments-circle-coffee", ownerName: "_friendB"),
+            isSharedDatabase: true
+        )
+        let wrongDBPurge = await controller.handleRemoteCircleZoneEnded(
+            circleID: "weekend",
+            zoneID: CKRecordZone.ID(zoneName: "moments-circle-weekend", ownerName: "_friendB"),
+            isSharedDatabase: true
+        )
+        XCTAssertEqual(wrongOwnerPurge, 0)
+        XCTAssertEqual(wrongDBPurge, 0)
+
+        let verify = ModelContext(container)
+        XCTAssertEqual(Set(try verify.fetch(FetchDescriptor<DailyCircle>()).map(\.id)), ["weekend", "coffee"])
+        XCTAssertEqual(Set(try verify.fetch(FetchDescriptor<DailyMoment>()).map(\.id)), ["dm-wk", "dm-cf"])
+    }
 }
 
 private func XCTAssertThrowsErrorAsync<T>(
