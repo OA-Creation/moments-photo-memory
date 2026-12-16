@@ -13,6 +13,13 @@ public enum AIProviderTermsNotice: String, CaseIterable, Codable, Hashable, Send
     case codingPlanPersonalUse
     /// Rolling-window subscription plans (5-hour / weekly / monthly quota windows).
     case periodQuotaWindow
+
+    /// True when this plan's terms restrict unattended background or automatic
+    /// AI calls, so chapter judging, AI cover picking, and retries run only
+    /// when triggered manually by the user.
+    public var requiresManualTriggerForAutomaticAI: Bool {
+        self == .codingPlanPersonalUse
+    }
 }
 
 /// One built-in cloud AI vendor / plan endpoint preset.
@@ -33,6 +40,12 @@ public struct AIProviderPreset: Identifiable, Equatable, Hashable, Sendable {
     public var supportsVision: Bool
     /// Optional honest plan-terms note for subscription plans.
     public var termsNotice: AIProviderTermsNotice?
+
+    /// True when this preset's terms require manual user triggers instead of
+    /// automatic or background AI calls.
+    public var requiresManualTriggerForAutomaticAI: Bool {
+        termsNotice?.requiresManualTriggerForAutomaticAI ?? false
+    }
 
     public init(
         id: String,

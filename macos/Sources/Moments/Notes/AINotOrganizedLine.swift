@@ -18,22 +18,37 @@ struct AINotOrganizedLine: View {
 }
 
 private struct AINotOrganizedReason: View {
+    @Environment(PhotoNoteService.self) private var service
+    @Environment(\.modelContext) private var modelContext
     @Environment(\.openSettings) private var openSettings
     @AppStorage(AISettings.enabledKey, store: AISettings.store) private var aiEnabled = true
+    @AppStorage(AISettings.engineKey, store: AISettings.store) private var aiEngineRaw = AISettings.defaultEngine.rawValue
+    @AppStorage(AISettings.baseURLKey, store: AISettings.store) private var aiBaseURL = ""
+    @AppStorage(AISettings.providerIDKey, store: AISettings.store) private var aiProviderID = ""
+    @AppStorage(AISettings.presetIDKey, store: AISettings.store) private var aiPresetID = ""
     let item: MediaItem
     let failure: AIFailure
 
+    private var requiresManualTrigger: Bool {
+        AISettings.requiresManualTrigger(
+            engineRaw: aiEngineRaw,
+            providerID: aiProviderID,
+            presetID: aiPresetID,
+            baseURL: aiBaseURL
+        )
+    }
+
     var body: some View {
         if aiEnabled {
-            // On one line when it fits, the way to Settings below when not.
+            // On one line when it fits, the actions below when not.
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
                     status(lines: 1)
-                    settingsLink
+                    actions
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     status(lines: 2)
-                    settingsLink
+                    actions
                 }
             }
             .font(.caption)
@@ -43,11 +58,37 @@ private struct AINotOrganizedReason: View {
         }
     }
 
+    @ViewBuilder
+    private var actions: some View {
+        if requiresManualTrigger {
+            HStack(spacing: 8) {
+                retryButton
+                settingsLink
+            }
+        } else {
+            settingsLink
+        }
+    }
+
     private func status(lines: Int) -> some View {
         // A clock when Moments carries on by itself, a triangle when the
-        // person has to change something, as in Settings.
-        PaperStatus(failure.fixesItself ? .waiting : .problem, String(localized: "AI couldn't organize this: \(failure.shortReason)"))
-            .lineLimit(lines)
+        // person has to change something (or retry manually on a personal plan).
+        PaperStatus(
+            failure.fixesItself && !requiresManualTrigger ? .waiting : .problem,
+            String(localized: "AI couldn't organize this: \(failure.shortReason)")
+        )
+        .lineLimit(lines)
+    }
+
+    private var retryButton: some View {
+        Button(String(localized: "Retry")) {
+            _ = service.retry(for: item, context: modelContext)
+        }
+        .buttonStyle(.link)
+        .foregroundStyle(Paper.accent)
+        .lineLimit(1)
+        .fixedSize()
+        .accessibilityIdentifier("library.ai-line.retry.\(item.id)")
     }
 
     private var settingsLink: some View {

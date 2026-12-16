@@ -230,6 +230,8 @@ final class ChapterCoverRunner {
         var focus: @Sendable (CGImage) -> CoverFocus? = { (image: CGImage) -> CoverFocus? in ChapterCoverLooks.focus(of: image) }
         var asker: () -> ChapterCoverAI.Asker? = { ChapterCoverAI.asker() }
         var today: () -> Int = { ChapterCoverBook.day(of: Date()) }
+        /// True when the active cloud plan requires explicit user triggers for cloud AI cover picking.
+        var requiresManualTrigger: () -> Bool = { AISettings.load().requiresManualTriggerForAutomaticAI }
     }
 
     private let tools: Tools
@@ -296,7 +298,8 @@ final class ChapterCoverRunner {
         stackIndex: PhotoStackIndex = .empty,
         context: ModelContext?,
         askAI: Bool,
-        shelfIsComplete: Bool = false
+        shelfIsComplete: Bool = false,
+        manualAI: Bool = false
     ) async {
         pass &+= 1
         let current: Int = pass
@@ -309,8 +312,11 @@ final class ChapterCoverRunner {
         defer { save(now: true) }
         let live: [TimelineTrip] = chapters.filter { (trip: TimelineTrip) -> Bool in !trip.isUnsorted && !trip.orderedItems.isEmpty }
         let splitFavorites: (mine: Set<String>, partner: Set<String>) = context.map(Self.splitFavoriteIDs) ?? ([], [])
+        // Personal coding plans keep on-device Vision shortlist automatic while
+        // requiring an explicit manual click (`manualAI: true`) to ask cloud AI.
+        let allowAI = askAI && (manualAI || !tools.requiresManualTrigger())
         // After the AI could not be reached, the rest waits for a later pass.
-        var asker: ChapterCoverAI.Asker? = askAI ? tools.asker() : nil
+        var asker: ChapterCoverAI.Asker? = allowAI ? tools.asker() : nil
         let today: Int = tools.today()
         func stopped() -> Bool { Task.isCancelled || pass != current }
 
@@ -335,7 +341,7 @@ final class ChapterCoverRunner {
             if book.needsPick(
                 trip.id,
                 photoIDs: ids,
-                chosenByHand: handID != nil,
+                chosenByHand: !manualAI && handID != nil,
                 signalDigest: signalDigest,
                 currentRulesVersion: CoverRanking.rulesVersion
             ),
@@ -389,8 +395,8 @@ final class ChapterCoverRunner {
                 self.book = book
             }
 
-            if handID == nil, let asking = asker, let pick = self.book?.picks[trip.id],
-               self.book?.needsAI(trip.id, setup: asking.setup) == true {
+            if let asking = asker, let pick = self.book?.picks[trip.id],
+               manualAI ? pick.shortlist.count > 1 : (handID == nil && self.book?.needsAI(trip.id, setup: asking.setup) == true) {
                 let reply: Answer? = await answer(from: asking, about: trip, pick: pick, photoIDs: Set(ids), images: images, itemByID: itemByID, memories: memories)
                 if reply == .later || reply == .refused { asker = nil }
                 guard !stopped() else { break }

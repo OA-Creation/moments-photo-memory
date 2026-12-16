@@ -124,15 +124,18 @@ final class PhotoNoteService {
     }
 
     private let makeOrganizers: () -> [any NoteOrganizing]
+    private let requiresManualTrigger: () -> Bool
 
     init(
         makeOrganizers: @escaping () -> [any NoteOrganizing] = { NoteOrganizerFactory.organizers() },
         defaults: UserDefaults = AISettings.store,
-        now: @escaping () -> Date = { Date() }
+        now: @escaping () -> Date = { Date() },
+        requiresManualTrigger: @escaping () -> Bool = { AISettings.load().requiresManualTriggerForAutomaticAI }
     ) {
         self.makeOrganizers = makeOrganizers
         self.defaults = defaults
         self.now = now
+        self.requiresManualTrigger = requiresManualTrigger
     }
 
     /// The part of a memory that is new since editing began: what was added
@@ -514,26 +517,32 @@ final class PhotoNoteService {
             lastFailures[note.mediaID] = failure
             defaults.set(LastOrganizeFailure(failure, at: now()).stored, forKey: Self.lastFailureKey)
             lastTried[note.id] = now()
-            switch OrganizeRetry.plan(for: failure) {
-            case .later:
-                if isRetry { streak += 1 }
-                if streak >= OrganizeRetry.triesBeforeTelling {
+            // Personal coding plans do not schedule unattended background retries;
+            // show the failure immediately so the person can retry by clicking.
+            if !note.staysOnDevice && requiresManualTrigger() {
+                tell(note, failure, deduplicate: false, context: context)
+            } else {
+                switch OrganizeRetry.plan(for: failure) {
+                case .later:
+                    if isRetry { streak += 1 }
+                    if streak >= OrganizeRetry.triesBeforeTelling {
+                        tell(note, failure, context: context)
+                        close(forNetwork: failure.kind == .offline, after: nil)
+                    } else {
+                        keep(note, failure)
+                        // Offline as far as this Mac knows: the network coming
+                        // back says when. Otherwise a pause that grows.
+                        let waits = failure.kind != .offline || isOnline
+                        close(forNetwork: failure.kind == .offline, after: waits ? OrganizeRetry.pause(after: failure, tries: streak + 1) : nil)
+                    }
+                case .hold:
+                    if isRetry { probes += 1 }
                     tell(note, failure, context: context)
-                    close(forNetwork: failure.kind == .offline, after: nil)
-                } else {
-                    keep(note, failure)
-                    // Offline as far as this Mac knows: the network coming
-                    // back says when. Otherwise a pause that grows.
-                    let waits = failure.kind != .offline || isOnline
-                    close(forNetwork: failure.kind == .offline, after: waits ? OrganizeRetry.pause(after: failure, tries: streak + 1) : nil)
+                    // No service at the address can be the network's doing too.
+                    close(forNetwork: failure.kind == .cannotConnect, after: OrganizeRetry.probeDelay(after: probes))
+                case .declined:
+                    tell(note, failure, context: context)
                 }
-            case .hold:
-                if isRetry { probes += 1 }
-                tell(note, failure, context: context)
-                // No service at the address can be the network's doing too.
-                close(forNetwork: failure.kind == .cannotConnect, after: OrganizeRetry.probeDelay(after: probes))
-            case .declined:
-                tell(note, failure, context: context)
             }
         }
         context.saveOrReport()
@@ -550,20 +559,23 @@ final class PhotoNoteService {
     }
 
     /// Says why under this note's memory, unless a memory still in the
-    /// library says the same: then it waits without a word.
-    private func tell(_ note: PhotoNote, _ failure: AIFailure, context: ModelContext) {
+    /// library says the same (when `deduplicate` is true): then it waits
+    /// without a word.
+    private func tell(_ note: PhotoNote, _ failure: AIFailure, deduplicate: Bool = true, context: ModelContext) {
         note.failure = failure
         var toldElsewhere = false
-        for (id, reminder) in reminders where id != note.id && reminder.failure.kind == failure.kind {
-            if Self.isShown(reminder.mediaID, context: context) {
-                toldElsewhere = true
-            } else {
-                // Its photo went to Recently Deleted or is gone: no one sees
-                // it there, so this memory says it instead.
-                reminders[id] = nil
-                let otherID = id
-                let other = try? context.fetch(FetchDescriptor<PhotoNote>(predicate: #Predicate { $0.id == otherID })).first
-                other?.status = .waiting
+        if deduplicate {
+            for (id, reminder) in reminders where id != note.id && reminder.failure.kind == failure.kind {
+                if Self.isShown(reminder.mediaID, context: context) {
+                    toldElsewhere = true
+                } else {
+                    // Its photo went to Recently Deleted or is gone: no one sees
+                    // it there, so this memory says it instead.
+                    reminders[id] = nil
+                    let otherID = id
+                    let other = try? context.fetch(FetchDescriptor<PhotoNote>(predicate: #Predicate { $0.id == otherID })).first
+                    other?.status = .waiting
+                }
             }
         }
         if toldElsewhere {
@@ -632,6 +644,7 @@ final class PhotoNoteService {
         let kept = ((try? context.fetch(descriptor)) ?? []).filter { AuthorNames.isLocal($0.authorAccountID) }
         let since = now().addingTimeInterval(-Self.keepsTryingFor)
         let marksSince = marksStarted()
+        let manualCloudOnly = requiresManualTrigger()
         var changed = false
         var told: Set<AIFailure.Kind> = []
         for note in kept {
@@ -654,7 +667,8 @@ final class PhotoNoteService {
             // right, and which model is chosen isn't read here (with the
             // models comes the key).
             if note.status == .failed, since < note.createdAt, !note.staysOnDevice,
-               Self.isShown(note.mediaID, context: context), told.insert(failure.kind).inserted {
+               Self.isShown(note.mediaID, context: context),
+               manualCloudOnly || told.insert(failure.kind).inserted {
                 reminders[note.id] = Reminder(mediaID: note.mediaID, failure: failure)
             } else {
                 note.status = .waiting
@@ -797,8 +811,16 @@ final class PhotoNoteService {
     private func catchUp(context: ModelContext, includingDeclined: Bool) async {
         var tried: Set<String> = []
         var noModel = false
+        // Personal coding plans skip unattended background retries for cloud notes
+        // while still letting on-device notes (`staysOnDevice`) catch up normally.
+        let onDeviceOnlyQueue = requiresManualTrigger()
         while gate == .open {
-            guard let (note, item) = nextKept(context: context, skipping: tried, includingDeclined: includingDeclined) else { break }
+            guard let (note, item) = nextKept(
+                context: context,
+                skipping: tried,
+                includingDeclined: includingDeclined,
+                onDeviceOnly: onDeviceOnlyQueue
+            ) else { break }
             // Only now, with words to send: it reads the key.
             let organizers = makeOrganizers()
             // AI is off: the words wait until it is on again.
@@ -859,7 +881,12 @@ final class PhotoNoteService {
     /// The next kept note to try and its photo. Notes whose photo is gone,
     /// or whose words are no longer in its memory, are dropped on the way;
     /// a photo in Recently Deleted keeps its note but is not sent.
-    private func nextKept(context: ModelContext, skipping tried: Set<String>, includingDeclined: Bool) -> (PhotoNote, MediaItem)? {
+    private func nextKept(
+        context: ModelContext,
+        skipping tried: Set<String>,
+        includingDeclined: Bool,
+        onDeviceOnly: Bool = false
+    ) -> (PhotoNote, MediaItem)? {
         let waiting = PhotoNoteStatus.waiting.rawValue
         let failed = PhotoNoteStatus.failed.rawValue
         let descriptor = FetchDescriptor<PhotoNote>(predicate: #Predicate { $0.statusRaw == waiting || $0.statusRaw == failed })
@@ -869,6 +896,7 @@ final class PhotoNoteService {
             .filter { (note: PhotoNote) -> Bool in
                 guard AuthorNames.isLocal(note.authorAccountID), running[note.id] == nil, !tried.contains(note.id),
                       since < note.createdAt else { return false }
+                if onDeviceOnly && !note.staysOnDevice { return false }
                 return includingDeclined || note.failure?.kind != .refused
             }
             .sorted { (a: PhotoNote, b: PhotoNote) -> Bool in

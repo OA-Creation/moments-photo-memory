@@ -237,4 +237,26 @@ final class AIProviderCatalogTests: XCTestCase {
             )
         }
     }
+
+    func testPersonalCodingPlansRequireManualTriggerWhilePayAsYouGoKeepsFullAutomation() {
+        let expectedManualIDs: Set<String> = [
+            "dashscope-coding-cn",
+            "dashscope-coding-intl",
+            "volcengine-ark-coding",
+            "kimi-code",
+            "tencent-coding",
+            "qianfan-coding",
+        ]
+        XCTAssertTrue(AIProviderTermsNotice.codingPlanPersonalUse.requiresManualTriggerForAutomaticAI)
+        XCTAssertFalse(AIProviderTermsNotice.periodQuotaWindow.requiresManualTriggerForAutomaticAI)
+
+        for preset in AIProviderCatalog.allPresets {
+            let expected = expectedManualIDs.contains(preset.id)
+            XCTAssertEqual(
+                preset.requiresManualTriggerForAutomaticAI,
+                expected,
+                "\(preset.id) manual-trigger policy mismatch"
+            )
+        }
+    }
 }
