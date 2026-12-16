@@ -196,6 +196,9 @@ struct MomentsApp: App {
         #endif
         _noteService = State(initialValue: noteService)
         do {
+            // Cold launch clears filters left over from an earlier session so
+            // reopening Moments never silently hides half the library.
+            LibraryFilterState.resetOnLaunch()
             #if DEBUG
             // Tests must never touch the user's store: -MomentsUITesting
             // uses an in-memory store, -MomentsUITestStoreDirectory a
@@ -206,9 +209,6 @@ struct MomentsApp: App {
             let testStoreURL = testStoreDirectory?.appending(path: "Moments.store")
             let isUITesting = ProcessInfo.processInfo.arguments.contains("-MomentsUITesting")
                 || (isUnitTestHost && testStoreURL == nil)
-            // Filters live in user defaults; a test run starts without the
-            // ones a previous run left behind.
-            if isUITesting { LibraryFilterKeys.clearAll() }
             let container: ModelContainer
             if isUITesting || testStoreURL != nil {
                 // A throwaway on-disk test store lists its own backups; an

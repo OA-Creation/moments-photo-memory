@@ -235,6 +235,14 @@ struct ContentView: View {
         )) {
             ManualLocationSheet(itemIDs: shared.locationItemIDs ?? [])
         }
+        .sheet(isPresented: Binding(
+            get: { shared.postcardItemID != nil },
+            set: { if !$0 { shared.postcardItemID = nil } }
+        )) {
+            if let id = shared.postcardItemID, let item = store.liveItem(id: id) {
+                PostcardSheet(item: item)
+            }
+        }
         // One accent everywhere, sheets included: no system blue controls.
         .tint(Paper.accent)
         .environment(viewerFlight)

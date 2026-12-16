@@ -164,6 +164,9 @@ final class SelectionModel {
     /// Photos the window's Set Location sheet is open for.
     var locationItemIDs: [String]?
 
+    /// Photo whose Make Postcard sheet is open from a grid context menu.
+    var postcardItemID: String?
+
     /// Opens Set Location for `itemID`, or for the whole selection when the
     /// photo is part of it, as Adjust Date and Time does.
     func setLocation(for itemID: String) {

@@ -222,6 +222,7 @@ final class LibraryPinchTextRenderer {
     private let mutedColor: NSColor
     private let placeholderColor: NSColor
     private let accentColor: NSColor
+    private let partnerColor: NSColor
     private let printPaperColor: NSColor
     private let canvasCGColor: CGColor
     private let wellCGColor: CGColor
@@ -312,6 +313,7 @@ final class LibraryPinchTextRenderer {
         self.mutedColor = NSColor(cgColor: Paper.cgColor(Paper.muted)) ?? NSColor(Paper.muted)
         self.placeholderColor = NSColor(cgColor: Paper.cgColor(Paper.muted, opacity: 0.65)) ?? NSColor(Paper.muted)
         self.accentColor = NSColor(cgColor: Paper.cgColor(Paper.accent)) ?? NSColor(Paper.accent)
+        self.partnerColor = NSColor(cgColor: Paper.cgColor(Paper.partner)) ?? NSColor(Paper.partner)
         self.printPaperColor = NSColor(cgColor: Paper.cgColor(Paper.printPaper)) ?? NSColor(Paper.printPaper)
         self.canvasCGColor = Paper.cgColor(Paper.canvas)
         self.wellCGColor = Paper.cgColor(Paper.well)
@@ -645,9 +647,10 @@ final class LibraryPinchTextRenderer {
                 var y = sectionTitleLineHeight + 12
                 for memory in memories {
                     let scopeLabel = Self.collectionMemoryLabel(for: memory, myName: context.myName, partnerName: context.partnerName)
+                    let isOwnAuthor = AuthorNames.isLocal(memory.authorAccountID)
                     let scopeAttr = NSAttributedString(string: "— \(scopeLabel)", attributes: [
                         .font: captionFont,
-                        .foregroundColor: accentColor
+                        .foregroundColor: isOwnAuthor ? accentColor : partnerColor
                     ])
                     let scopeW = ceil(scopeAttr.size().width)
                     let hasAIMark = memory.sourceNoteID != nil && AuthorNames.isLocal(memory.authorAccountID)
@@ -890,6 +893,7 @@ final class LibraryPinchTextRenderer {
                         drawByline(
                             showsName: parts.showsNames,
                             name: author,
+                            isOwn: memory.isOwn,
                             hasRevisions: !memory.revisions.isEmpty,
                             y: y,
                             width: w
@@ -922,6 +926,7 @@ final class LibraryPinchTextRenderer {
                 drawByline(
                     showsName: parts.showsNames,
                     name: myLabel,
+                    isOwn: true,
                     hasRevisions: parts.ownHasRevisions,
                     y: y,
                     width: w
@@ -1191,12 +1196,12 @@ final class LibraryPinchTextRenderer {
         return wrappedH + 2 + captionLineHeight
     }
 
-    private func drawByline(showsName: Bool, name: String, hasRevisions: Bool, y: CGFloat, width: CGFloat) {
+    private func drawByline(showsName: Bool, name: String, isOwn: Bool, hasRevisions: Bool, y: CGFloat, width: CGFloat) {
         var cursorX: CGFloat = 0
         if showsName, !name.isEmpty {
             let attr = NSAttributedString(string: name, attributes: [
                 .font: captionFont,
-                .foregroundColor: accentColor,
+                .foregroundColor: isOwn ? accentColor : partnerColor,
                 .paragraphStyle: truncatingParagraph
             ])
             let w = min(ceil(attr.size().width), width)

@@ -1794,6 +1794,51 @@ final class MomentsUITests: XCTestCase {
         XCTAssertEqual(libraryPhotoCount(app, becomes: 2), 2)
     }
 
+    /// Selecting a filter shows removable pills at the top of Moments, clicking
+    /// a pill removes that condition, and the Memory menu includes the two
+    /// partner-perspective options.
+    func testActiveFilterBarShowsRemovablePillsAndDualAuthorMemoryFilters() {
+        let app = launch(language: "en", extraArguments: ["-MomentsUITestPeople"])
+        let allCount = libraryPhotoCount(app)
+        let activeBar = element(in: app, identifier: "library.activeFilters")
+        XCTAssertFalse(activeBar.exists, "Active filter bar should stay hidden when no filter is on")
+
+        let libraryFilter = element(in: app, identifier: "toolbar.filter")
+        var popover = openFilters(app, libraryFilter)
+        popover.descendants(matching: .any).matching(identifier: "filter.person").firstMatch.click()
+        let alex = app.menuItems["Alex"].firstMatch
+        XCTAssertTrue(alex.waitForExistence(timeout: launchTimeout))
+        alex.click()
+        if popover.exists { libraryFilter.click() }
+
+        XCTAssertTrue(activeBar.waitForExistence(timeout: launchTimeout), "Active filter bar did not appear over Moments")
+        let personPill = activeBar.descendants(matching: .button).matching(NSPredicate(format: "identifier BEGINSWITH %@", "library.activeFilters.person.")).firstMatch
+        XCTAssertTrue(personPill.waitForExistence(timeout: launchTimeout), "Active person pill missing")
+        XCTAssertEqual(libraryPhotoCount(app, becomes: 2), 2)
+
+        // Clicking the pill removes the person filter directly without reopening the popover.
+        personPill.click()
+        XCTAssertEqual(libraryPhotoCount(app, becomes: allCount), allCount)
+        XCTAssertTrue(activeBar.waitForNonExistence(timeout: launchTimeout), "Active filter bar stayed visible after removing last pill")
+
+        // Memory menu offers both new dual-author choices and reflects them in the top bar.
+        popover = openFilters(app, libraryFilter)
+        popover.descendants(matching: .any).matching(identifier: "filter.memory").firstMatch.click()
+        let partnerOption = app.menuItems["Partner wrote a few words"].firstMatch
+        XCTAssertTrue(partnerOption.waitForExistence(timeout: launchTimeout), "Missing 'Partner wrote a few words' option")
+        XCTAssertTrue(app.menuItems["Both wrote"].firstMatch.exists, "Missing 'Both wrote' option")
+        partnerOption.click()
+        if popover.exists { libraryFilter.click() }
+
+        XCTAssertTrue(activeBar.waitForExistence(timeout: launchTimeout))
+        XCTAssertTrue(element(in: app, identifier: "library.activeFilters.memory").waitForExistence(timeout: launchTimeout))
+        let clearButton = element(in: app, identifier: "library.activeFilters.clear")
+        XCTAssertTrue(clearButton.waitForExistence(timeout: launchTimeout))
+        clearButton.click()
+        XCTAssertEqual(libraryPhotoCount(app, becomes: allCount), allCount)
+        XCTAssertTrue(activeBar.waitForNonExistence(timeout: launchTimeout))
+    }
+
     /// A chapter shows who is in it and where it went. A face opens that
     /// person's photos; the route map opens the large map with the chapter's
     /// photos, and Back returns to the chapter.

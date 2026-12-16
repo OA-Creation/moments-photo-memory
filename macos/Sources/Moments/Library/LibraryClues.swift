@@ -1444,15 +1444,16 @@ struct ChapterPeopleRow: View {
                     .padding(.top, -stackSpacing)
                     .accessibilityHidden(true)
             } else {
-                HStack(spacing: 12) {
+                FlowLayout(spacing: 12) {
                     ForEach(entries) { entry in
                         if entry.personID == nil, let clusterID = entry.clusterID {
                             ChapterGroupNameField(entry: entry, clusterID: clusterID, people: people)
                         } else {
-                            personButton(entry)
+                            ChapterPersonChip(entry: entry) { open(entry) }
                         }
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("trips.people")
             }
@@ -1469,8 +1470,18 @@ struct ChapterPeopleRow: View {
         }
     }
 
-    private func personButton(_ entry: PeopleStripEntry) -> some View {
-        Button { open(entry) } label: {
+    private func open(_ entry: PeopleStripEntry) {
+        PersonClue.showPhotos(of: entry, store: store, selection: selection)
+    }
+}
+
+private struct ChapterPersonChip: View {
+    let entry: PeopleStripEntry
+    let action: () -> Void
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
             HStack(spacing: 6) {
                 PersonFace(face: entry.cover, size: 26)
                 Text(verbatim: entry.name ?? String(localized: "Who is this?"))
@@ -1478,16 +1489,16 @@ struct ChapterPeopleRow: View {
                     .foregroundStyle(entry.name == nil ? Paper.muted : Paper.ink)
                     .lineLimit(1)
             }
-            .contentShape(Rectangle())
+            .padding(.trailing, 8)
+            .padding(.vertical, 2)
+            .background(isHovering ? Paper.wellHover : Color.clear, in: Capsule())
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .onHover { isHovering = $0 }
         .help(CompanionFaces.help(for: entry))
         .accessibilityLabel(entry.name ?? String(localized: "Who is this?"))
         .accessibilityIdentifier("trips.person." + (entry.name ?? entry.id))
-    }
-
-    private func open(_ entry: PeopleStripEntry) {
-        PersonClue.showPhotos(of: entry, store: store, selection: selection)
     }
 }
 
