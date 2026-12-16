@@ -8,10 +8,11 @@ import Darwin
 /// Scale benchmark for Step 1 (`MomentsCore/Sync` storage, cold-shard LRU,
 /// `names/` 256-shard writes, `pending.json` throttling, and bucketed reconcile).
 ///
-/// Runs with 2,000 photos by default in CI. For the 50,000-photo benchmark:
+/// Runs with 2,000 items by default in CI. For the 50,000-item benchmark:
 ///
-///     MOMENTS_SYNC_SCALE_BENCH=50000 swift test -c release --filter SyncScaleBenchmarkTests
+///     MOMENTS_SYNC_SCALE_BENCH=50000 swift test -c release -Xswiftc -DDEBUG --filter SyncScaleBenchmarkTests
 ///
+/// (`-Xswiftc -DDEBUG` is needed while `TestDataIsolationGuardTests` uses `#if DEBUG`.)
 /// Each printed metric line starts with `SYNCSCALE`.
 final class SyncScaleBenchmarkTests: XCTestCase {
     private var itemCount: Int {
@@ -32,11 +33,12 @@ final class SyncScaleBenchmarkTests: XCTestCase {
         var bulkPendingBytes: Int
         var pendingFlushWrites: Int
         var incrementalNamesBytes: Int
-        var reconcileSeconds: Double
+        var coldLaunchSeconds: Double
+        var warmReconcileSeconds: Double
         var residentShardsAfterAllBaseKeys: Int
         var residentShardsAfterReconcile: Int
         var residentShardsAfterEvict: Int
-        var reconcileDiskLoads: Int
+        var warmReconcileDiskLoads: Int
         var coldReopenRSSDeltaMB: Double?
     }
 
@@ -66,10 +68,14 @@ final class SyncScaleBenchmarkTests: XCTestCase {
         ))
         report("pending-writes", "OFF=\(off.pendingFlushWrites) vs ON=\(on.pendingFlushWrites)")
         report("upload-time", String(format: "OFF=%.3fs vs ON=%.3fs", off.uploadSeconds, on.uploadSeconds))
-        report("reconcile-time", String(
-            format: "OFF=%.3fs vs ON=%.3fs (ON diskLoads=%d, residentAfterAllKeys=%d, residentAfterReconcile=%d, afterEvict=%d)",
-            off.reconcileSeconds, on.reconcileSeconds,
-            on.reconcileDiskLoads, on.residentShardsAfterAllBaseKeys, on.residentShardsAfterReconcile, on.residentShardsAfterEvict
+        report("cold-launch-time", String(
+            format: "allBaseKeys+reconcile: OFF=%.3fs vs ON=%.3fs (ON residentAfterAllKeys=%d, residentAfterReconcile=%d, afterEvict=%d)",
+            off.coldLaunchSeconds, on.coldLaunchSeconds,
+            on.residentShardsAfterAllBaseKeys, on.residentShardsAfterReconcile, on.residentShardsAfterEvict
+        ))
+        report("warm-reconcile-time", String(
+            format: "2nd steady-state pass: OFF=%.3fs vs ON=%.3fs (ON warmDiskLoads=%d)",
+            off.warmReconcileSeconds, on.warmReconcileSeconds, on.warmReconcileDiskLoads
         ))
         if let offRSS = off.coldReopenRSSDeltaMB, let onRSS = on.coldReopenRSSDeltaMB {
             report("cold-reopen-rss-delta", String(format: "OFF=+%.1f MB vs ON=+%.1f MB", offRSS, onRSS))
@@ -82,7 +88,8 @@ final class SyncScaleBenchmarkTests: XCTestCase {
         XCTAssertEqual(on.residentShardsAfterAllBaseKeys, 0, "allBaseKeys() streaming index must retain 0 shards")
         XCTAssertLessThanOrEqual(on.residentShardsAfterReconcile, SyncStateStore.defaultMaxResidentShards)
         XCTAssertEqual(on.residentShardsAfterEvict, 0)
-        XCTAssertLessThanOrEqual(on.reconcileDiskLoads, SyncStateStore.shardCount, "bucketed reconcile must not thrash LRU")
+        XCTAssertEqual(on.warmReconcileDiskLoads, 0, "warm reconcile on unchanged records must load 0 shards")
+        XCTAssertLessThanOrEqual(on.warmReconcileSeconds, max(off.warmReconcileSeconds * 1.15, off.warmReconcileSeconds + 0.015), "flag-on warm reconcile must not regress vs flag-off")
     }
 
     private func makeOwnZoneRecords(totalItems: Int) -> [SyncRecord] {
@@ -169,7 +176,7 @@ final class SyncScaleBenchmarkTests: XCTestCase {
             try state.flushBases()
         }()
 
-        // Phase 3: Cold reopen -> allBaseKeys() -> reconcile -> evictCleanShards().
+        // Phase 3: Cold reopen -> cold launch (allBaseKeys + 1st reconcile) -> warm 2nd reconcile -> evictCleanShards().
         let local = InMemorySyncLocalStore(records)
         let rssBefore = residentMegabytes()
         let coldState = try SyncStateStore(folder: folder, scaleEnabled: scaleEnabled)
@@ -183,16 +190,24 @@ final class SyncScaleBenchmarkTests: XCTestCase {
             scaleEnabled: scaleEnabled,
             now: { clock }
         )
+        let coldStart = Date()
         let allKeys = coldState.allBaseKeys()
         XCTAssertEqual(allKeys.count, records.count)
         let residentAfterKeys = coldState.residentBaseShardCount
-
-        let loadsBeforeReconcile = coldState.baseShardDiskLoads
-        let reconcileStart = Date()
         coldCoord.reconcile(localRecords: records)
-        let reconcileSeconds = Date().timeIntervalSince(reconcileStart)
-        let reconcileLoads = coldState.baseShardDiskLoads - loadsBeforeReconcile
+        let coldLaunchSeconds = Date().timeIntervalSince(coldStart)
         let residentAfterReconcile = coldState.residentBaseShardCount
+        XCTAssertTrue(coldCoord.pending.isEmpty)
+
+        // Warm 2nd steady-state reconcile pass (best of 3 to smooth jitter).
+        let loadsBeforeWarm = coldState.baseShardDiskLoads
+        var warmReconcileSeconds = Double.infinity
+        for _ in 0..<3 {
+            let start = Date()
+            coldCoord.reconcile(localRecords: records)
+            warmReconcileSeconds = min(warmReconcileSeconds, Date().timeIntervalSince(start))
+        }
+        let warmReconcileLoads = coldState.baseShardDiskLoads - loadsBeforeWarm
         XCTAssertTrue(coldCoord.pending.isEmpty)
 
         let rssAfter = residentMegabytes()
@@ -207,11 +222,12 @@ final class SyncScaleBenchmarkTests: XCTestCase {
             bulkPendingBytes: bulkPendingBytes,
             pendingFlushWrites: pendingFlushWrites,
             incrementalNamesBytes: incrementalNamesBytes,
-            reconcileSeconds: reconcileSeconds,
+            coldLaunchSeconds: coldLaunchSeconds,
+            warmReconcileSeconds: warmReconcileSeconds,
             residentShardsAfterAllBaseKeys: residentAfterKeys,
             residentShardsAfterReconcile: residentAfterReconcile,
             residentShardsAfterEvict: residentAfterEvict,
-            reconcileDiskLoads: reconcileLoads,
+            warmReconcileDiskLoads: warmReconcileLoads,
             coldReopenRSSDeltaMB: rssDelta
         )
     }

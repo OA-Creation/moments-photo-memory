@@ -308,8 +308,10 @@ public final class SyncCoordinator {
     /// back: take the snapshot again then.
     @discardableResult
     public func putBackMoves(in records: [SyncRecord]) -> Bool {
+        if scaleEnabled && !state.hasNonLocalMedia { return false }
         var putBack = false
         for record in bucketed(records.filter { $0.type == .mediaItem }, key: \.key) {
+            if scaleEnabled && !state.isNonLocalMedia(for: record.key) { continue }
             guard let base = state.base(for: record.key),
                   accounts.role(of: base.fields["ownerAccountID"]?.stringValue) != .me else { continue }
             guard ownersChoices(record, keptFrom: base) != record,
@@ -755,8 +757,13 @@ public final class SyncCoordinator {
             present.insert(record.key)
             // Set aside by the scope update that ran on this snapshot.
             guard pending.pending(record.key) == nil, !setAsideKeys.contains(record.key) else { continue }
-            if let base = state.base(for: record.key),
-               Self.comparable(record).digest == Self.comparable(base).digest {
+            if scaleEnabled {
+                if let baseDigest = state.baseComparableDigest(for: record.key),
+                   baseDigest == Self.comparableDigest(record) {
+                    continue
+                }
+            } else if let base = state.base(for: record.key),
+                      Self.comparable(record).digest == Self.comparable(base).digest {
                 continue
             }
             consider(record)
@@ -895,18 +902,22 @@ public final class SyncCoordinator {
             // (their places, tags and chapters) stays in the zone, even when
             // this Mac's copy of the photo is gone.
             var stillUsed = Set<SyncRecordKey>()
-            for key in orderedBaseKeys() {
-                guard let base = state.base(for: key), hangsOffOthersPhotoStillShared(base, sharedTrips: sharedTrips) else { continue }
-                stillUsed.formUnion(pointedAt(by: base))
+            if !scaleEnabled || state.hasNonLocalMedia {
+                for key in orderedBaseKeys() {
+                    guard let base = state.base(for: key), hangsOffOthersPhotoStillShared(base, sharedTrips: sharedTrips) else { continue }
+                    stillUsed.formUnion(pointedAt(by: base))
+                }
             }
             // What left the scope, and the other person's photos with what
             // hangs off them, which follow the trip they are in whether or
             // not a scope here placed them.
             var leaving = Set(diff.removeFromZone).subtracting(stillUsed).filter { ignoresKey?($0) != true }
-            let outsideCandidates = state.allBaseKeys().filter { !keys.contains($0) && !setAsideKeys.contains($0) && ignoresKey?($0) != true }
-            for key in bucketed(outsideCandidates, key: { $0 }) {
-                if let base = state.base(for: key), photoOwner(of: base).map({ $0 != .me }) ?? false {
-                    leaving.insert(key)
+            if !scaleEnabled || state.hasNonLocalMedia {
+                let outsideCandidates = state.allBaseKeys().filter { !keys.contains($0) && !setAsideKeys.contains($0) && ignoresKey?($0) != true }
+                for key in bucketed(outsideCandidates, key: { $0 }) {
+                    if let base = state.base(for: key), photoOwner(of: base).map({ $0 != .me }) ?? false {
+                        leaving.insert(key)
+                    }
                 }
             }
             // Decided before anything changes, while every photo is in the
@@ -2124,6 +2135,14 @@ public final class SyncCoordinator {
             copy.fields[field.name] = .string(SyncAccountMap.localAlias)
         }
         return copy
+    }
+
+    /// 64-bit FNV-1a digest of `comparable(record)` (exact numeric equivalent of
+    /// `comparable(record).digest`), cached in `SyncStateStore.BaseMeta`.
+    static func comparableDigest(_ record: SyncRecord) -> UInt64 {
+        let norm = comparable(record)
+        let text = norm.fields.keys.sorted().map { "\($0)=\(norm.fields[$0]!.canonicalText)" }.joined(separator: "\u{1F}")
+        return SyncDigest.value(norm.type.rawValue + "\u{1E}" + norm.id + "\u{1E}" + text)
     }
 
     /// Restores the Moments ID from ``SyncSchema/idField`` and drops it.

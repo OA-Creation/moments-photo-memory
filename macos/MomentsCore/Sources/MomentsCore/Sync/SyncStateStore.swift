@@ -121,8 +121,10 @@ public final class SyncStateStore {
     private let fileManager = FileManager.default
     private var baseLRU = ShardLRU<[String: BaseEntry]>()
     private var baseIndex: [SyncRecordKey: BaseMeta]?
+    private var nonLocalMediaCount = 0
     private var names: [String: SyncRecordKey]?
     private var namesDirty = false
+    private var rollbackMergeComplete = false
     private var nameLRU = ShardLRU<[String: SyncRecordKey]>()
     private var dirtyNameShards = Set<Int>()
     private var legacyNamesChecked = false
@@ -132,6 +134,9 @@ public final class SyncStateStore {
     /// When the library was restored, read with ``restoreStage``.
     private var restoredAtValue: Date?
     var beforeWriteMigratedNameShard: ((Int) throws -> Void)?
+    var beforeReadFile: ((URL) throws -> Void)?
+    var beforeWriteFile: ((URL) throws -> Void)?
+    var beforeRemoveFile: ((URL) throws -> Void)?
     private(set) var baseShardDiskLoads = 0
     private(set) var bytesWrittenToNames = 0
     private(set) var bytesWrittenToPending = 0
@@ -141,6 +146,8 @@ public final class SyncStateStore {
     private struct BaseMeta {
         var recordName: String
         var recordChangeTag: String?
+        var comparableDigest: UInt64
+        var isNonLocalMedia: Bool
     }
 
     private struct ShardLRU<Value> {
@@ -628,15 +635,46 @@ public final class SyncStateStore {
         return baseEntry(for: key)?.recordChangeTag
     }
 
+    func baseComparableDigest(for key: SyncRecordKey) -> UInt64? {
+        ensureBaseIndex()[key]?.comparableDigest
+    }
+
+    var hasNonLocalMedia: Bool {
+        _ = ensureBaseIndex()
+        return nonLocalMediaCount > 0
+    }
+
+    func isNonLocalMedia(for key: SyncRecordKey) -> Bool {
+        ensureBaseIndex()[key]?.isNonLocalMedia ?? false
+    }
+
+    private static func isNonLocalMediaRecord(_ record: SyncRecord) -> Bool {
+        guard record.type == .mediaItem, let owner = record.fields["ownerAccountID"]?.stringValue else { return false }
+        return owner != SyncAccountMap.localAlias
+    }
+
     public func setBase(_ record: SyncRecord, recordName: String, systemFields: Data?, recordChangeTag: String? = nil) {
         let index = Self.shardIndex(record.key)
         var contents = shard(index)
+        let keyString = Self.storageKey(record.key)
+        let previousRecordName = contents[keyString]?.recordName
         let storedTag = scaleEnabled ? recordChangeTag : nil
-        contents[Self.storageKey(record.key)] = BaseEntry(record: record, recordName: recordName, systemFields: systemFields, recordChangeTag: storedTag)
+        contents[keyString] = BaseEntry(record: record, recordName: recordName, systemFields: systemFields, recordChangeTag: storedTag)
         baseLRU.set(index, value: contents)
         dirtyShards.insert(index)
         if scaleEnabled, baseIndex != nil {
-            baseIndex?[record.key] = BaseMeta(recordName: recordName, recordChangeTag: storedTag)
+            let oldNonLocal = baseIndex?[record.key]?.isNonLocalMedia ?? false
+            let newNonLocal = Self.isNonLocalMediaRecord(record)
+            if oldNonLocal != newNonLocal { nonLocalMediaCount += newNonLocal ? 1 : -1 }
+            baseIndex?[record.key] = BaseMeta(
+                recordName: recordName,
+                recordChangeTag: storedTag,
+                comparableDigest: SyncCoordinator.comparableDigest(record),
+                isNonLocalMedia: newNonLocal
+            )
+        }
+        if scaleEnabled, let previousRecordName, previousRecordName != recordName {
+            updateNameMapping(type: record.type, recordName: previousRecordName, key: nil)
         }
         updateNameMapping(type: record.type, recordName: recordName, key: record.key)
     }
@@ -647,7 +685,9 @@ public final class SyncStateStore {
         guard let removed = contents.removeValue(forKey: Self.storageKey(key)) else { return }
         baseLRU.set(index, value: contents)
         dirtyShards.insert(index)
-        baseIndex?.removeValue(forKey: key)
+        if baseIndex?.removeValue(forKey: key)?.isNonLocalMedia == true {
+            nonLocalMediaCount -= 1
+        }
         updateNameMapping(type: key.type, recordName: removed.recordName, key: nil)
     }
 
@@ -699,58 +739,101 @@ public final class SyncStateStore {
         if !scaleEnabled { return loadNames()[lookupKey] }
         try? migrateLegacyNamesIfNeeded()
         if let found = nameShard(Self.nameShardIndex(lookupKey))[lookupKey] {
-            return hasBase(for: found) ? found : nil
+            return baseRecordName(for: found) == hashedRecordName ? found : nil
         }
         if !legacyNamesChecked, let found = load([String: SyncRecordKey].self, from: "names.json")?[lookupKey] {
-            return hasBase(for: found) ? found : nil
+            return baseRecordName(for: found) == hashedRecordName ? found : nil
         }
         return nil
+    }
+
+    private func isLiveNameMapping(nameKey: String, recordKey: SyncRecordKey) -> Bool {
+        guard let currentName = baseRecordName(for: recordKey) else { return false }
+        return Self.nameKey(recordKey.type, currentName) == nameKey
     }
 
     private func loadNames() -> [String: SyncRecordKey] {
         if let names { return names }
         if fileManager.fileExists(atPath: namesDirectoryURL.path) {
-            var merged: [String: SyncRecordKey] = [:]
-            let files = ((try? fileManager.contentsOfDirectory(atPath: namesDirectoryURL.path)) ?? []).filter { $0.hasSuffix(".json") }.sorted()
-            for file in files {
-                if let data = try? Data(contentsOf: namesDirectoryURL.appendingPathComponent(file)),
-                   let part = try? Self.decoder.decode([String: SyncRecordKey].self, from: data) {
-                    merged.merge(part) { _, new in new }
-                }
+            if let merged = try? mergeShardedNamesForRollback() {
+                names = merged
+                rollbackMergeComplete = true
+                namesDirty = true
+                return merged
             }
-            if let legacy = load([String: SyncRecordKey].self, from: "names.json") {
-                merged.merge(legacy) { _, new in new }
-            }
-            names = merged
-            namesDirty = true
-            return merged
+            return [:]
         }
         let loaded = load([String: SyncRecordKey].self, from: "names.json") ?? [:]
         names = loaded
         return loaded
     }
 
+    /// Reads all `names/<00..ff>.json` shards (plus any `names.json`) strictly
+    /// without swallowing I/O errors, pruning stale entries absent from `bases/`.
+    private func mergeShardedNamesForRollback() throws -> [String: SyncRecordKey] {
+        try beforeReadFile?(namesDirectoryURL)
+        let files = try fileManager.contentsOfDirectory(atPath: namesDirectoryURL.path)
+            .filter { $0.hasSuffix(".json") }
+            .sorted()
+        var merged: [String: SyncRecordKey] = [:]
+        for file in files {
+            let data = try readDataStrict(at: namesDirectoryURL.appendingPathComponent(file))
+            let part = try Self.decoder.decode([String: SyncRecordKey].self, from: data)
+            merged.merge(part) { _, new in new }
+        }
+        let legacyURL = folder.appendingPathComponent("names.json")
+        if fileManager.fileExists(atPath: legacyURL.path) {
+            let data = try readDataStrict(at: legacyURL)
+            let legacy = try Self.decoder.decode([String: SyncRecordKey].self, from: data)
+            merged.merge(legacy) { _, new in new }
+        }
+        return merged.filter { isLiveNameMapping(nameKey: $0.key, recordKey: $0.value) }
+    }
+
     /// Two-phase idempotent migration from single-file `names.json` to `names/<00..ff>.json`.
+    /// Every read is throwing so transient I/O errors never delete `names.json` or drop entries.
     func migrateLegacyNamesIfNeeded() throws {
         guard scaleEnabled, !legacyNamesChecked else { return }
         let legacyURL = folder.appendingPathComponent("names.json")
         guard fileManager.fileExists(atPath: legacyURL.path) else { legacyNamesChecked = true; return }
-        let legacyMap = load([String: SyncRecordKey].self, from: "names.json") ?? [:]
+        let legacyData = try readDataStrict(at: legacyURL)
+        let legacyMap = try Self.decoder.decode([String: SyncRecordKey].self, from: legacyData)
         var buckets: [Int: [String: SyncRecordKey]] = [:]
         for (nameKey, recordKey) in legacyMap {
             buckets[Self.nameShardIndex(nameKey), default: [:]][nameKey] = recordKey
         }
-        if !buckets.isEmpty {
-            try fileManager.createDirectory(at: namesDirectoryURL, withIntermediateDirectories: true)
-            for index in buckets.keys.sorted() {
-                var merged = readNameShardFromDisk(index)
+        var targetIndices = Set(buckets.keys)
+        let namesDirExists = fileManager.fileExists(atPath: namesDirectoryURL.path)
+        if namesDirExists {
+            try beforeReadFile?(namesDirectoryURL)
+            for file in try fileManager.contentsOfDirectory(atPath: namesDirectoryURL.path) where file.hasSuffix(".json") {
+                if let idx = Int(file.dropLast(5), radix: 16), idx >= 0, idx < Self.shardCount {
+                    targetIndices.insert(idx)
+                }
+            }
+        }
+        if !targetIndices.isEmpty {
+            var createdDir = namesDirExists
+            for index in targetIndices.sorted() {
+                let url = nameShardURL(index)
+                let existsOnDisk = createdDir && fileManager.fileExists(atPath: url.path)
+                let existing: [String: SyncRecordKey] = existsOnDisk
+                    ? try Self.decoder.decode([String: SyncRecordKey].self, from: try readDataStrict(at: url))
+                    : [:]
+                var merged = existing
                 if let incoming = buckets[index] { merged.merge(incoming) { _, new in new } }
                 if dirtyNameShards.contains(index), let resident = nameLRU.entries[index] {
                     merged.merge(resident) { _, new in new }
                 }
+                merged = merged.filter { isLiveNameMapping(nameKey: $0.key, recordKey: $0.value) }
+                if merged == existing && (existsOnDisk || merged.isEmpty) { continue }
+                if !createdDir {
+                    try fileManager.createDirectory(at: namesDirectoryURL, withIntermediateDirectories: true)
+                    createdDir = true
+                }
                 try beforeWriteMigratedNameShard?(index)
                 let data = try Self.encoder.encode(merged)
-                try writeAtomically(data, to: nameShardURL(index))
+                try writeAtomically(data, to: url)
                 bytesWrittenToNames += data.count
                 if nameLRU.entries[index] != nil { nameLRU.entries[index] = merged }
             }
@@ -789,12 +872,24 @@ public final class SyncStateStore {
             }
             nameLRU.evict(limit: maxResidentShards, pinned: dirtyNameShards)
         } else {
-            if !namesDirty && fileManager.fileExists(atPath: namesDirectoryURL.path) { _ = loadNames() }
+            let hasShardedNames = fileManager.fileExists(atPath: namesDirectoryURL.path)
+            if hasShardedNames && !rollbackMergeComplete {
+                var merged = try mergeShardedNamesForRollback()
+                if let pendingNames = names {
+                    merged.merge(pendingNames) { _, new in new }
+                    merged = merged.filter { isLiveNameMapping(nameKey: $0.key, recordKey: $0.value) }
+                }
+                names = merged
+                rollbackMergeComplete = true
+                namesDirty = true
+            }
             if namesDirty, let names {
                 let data = try Self.encoder.encode(names)
                 try writeAtomically(data, to: folder.appendingPathComponent("names.json"))
                 bytesWrittenToNames += data.count
+                if hasShardedNames { try removeIfPresent(namesDirectoryURL) }
                 namesDirty = false
+            } else if hasShardedNames {
                 try removeIfPresent(namesDirectoryURL)
             }
         }
@@ -805,9 +900,11 @@ public final class SyncStateStore {
     public func reset() throws {
         baseLRU.removeAll()
         baseIndex = nil
+        nonLocalMediaCount = 0
         dirtyShards.removeAll()
         names = nil
         namesDirty = false
+        rollbackMergeComplete = false
         nameLRU.removeAll()
         dirtyNameShards.removeAll()
         legacyNamesChecked = false
@@ -836,6 +933,7 @@ public final class SyncStateStore {
     private func ensureBaseIndex() -> [SyncRecordKey: BaseMeta] {
         if let baseIndex { return baseIndex }
         var index: [SyncRecordKey: BaseMeta] = [:]
+        var nonLocalCount = 0
         let basesDir = folder.appendingPathComponent("bases", isDirectory: true)
         let existing = Set((try? fileManager.contentsOfDirectory(atPath: basesDir.path)) ?? [])
         for i in 0..<Self.shardCount {
@@ -844,10 +942,18 @@ public final class SyncStateStore {
             else if existing.contains(Self.shardFileName(i)) { entries = readBaseShardFromDisk(i) }
             else { continue }
             for entry in entries.values {
-                index[entry.record.key] = BaseMeta(recordName: entry.recordName, recordChangeTag: entry.recordChangeTag)
+                let nonLocal = Self.isNonLocalMediaRecord(entry.record)
+                if nonLocal { nonLocalCount += 1 }
+                index[entry.record.key] = BaseMeta(
+                    recordName: entry.recordName,
+                    recordChangeTag: entry.recordChangeTag,
+                    comparableDigest: SyncCoordinator.comparableDigest(entry.record),
+                    isNonLocalMedia: nonLocal
+                )
             }
         }
         baseIndex = index
+        nonLocalMediaCount = nonLocalCount
         return index
     }
 
@@ -917,13 +1023,20 @@ public final class SyncStateStore {
         try writeAtomically(try Self.encoder.encode(value), to: folder.appendingPathComponent(name))
     }
 
+    private func readDataStrict(at url: URL) throws -> Data {
+        try beforeReadFile?(url)
+        return try Data(contentsOf: url)
+    }
+
     private func writeAtomically(_ data: Data, to url: URL) throws {
+        try beforeWriteFile?(url)
         // `.atomic` writes a temporary file and renames it into place.
         try data.write(to: url, options: .atomic)
     }
 
     private func removeIfPresent(_ url: URL) throws {
         if fileManager.fileExists(atPath: url.path) {
+            try beforeRemoveFile?(url)
             try fileManager.removeItem(at: url)
         }
     }
