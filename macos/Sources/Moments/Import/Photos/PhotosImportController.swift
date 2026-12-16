@@ -368,9 +368,25 @@ public final class PhotosImportController {
     /// again rather than show the old number next to Import. The same after
     /// "Also import screenshots" is ticked or unticked.
     public func preview(for selection: PhotosImportSelection) -> PhotosImportPreview? {
+        preview(for: selection, includesScreenshots: ScreenshotImportChoice.includesScreenshots())
+    }
+
+    /// Matches the cached preview against an explicit `includesScreenshots`
+    /// flag so SwiftUI views do not depend on `UserDefaults` observation timing.
+    public func preview(for selection: PhotosImportSelection, includesScreenshots: Bool) -> PhotosImportPreview? {
         guard previewSelection == selection, let preview,
-              preview.includesScreenshots == ScreenshotImportChoice.includesScreenshots() else { return nil }
+              preview.includesScreenshots == includesScreenshots else { return nil }
         return preview
+    }
+
+    /// Cancels an in-flight preview count without ever interrupting an active import.
+    public func cancelPreview() {
+        guard state == .previewing else { return }
+        task?.cancel()
+        task = nil
+        taskRun += 1
+        state = .idle
+        scheduleAutomaticImport()
     }
 
     /// Reads Photos access again, without asking: it may have been given or
@@ -1401,12 +1417,21 @@ public final class PhotosImportController {
 public struct PhotosImportStatusView: View {
     @Bindable private var controller: PhotosImportController
     let selection: PhotosImportSelection
-    let onImport: () -> Void
+    let includesScreenshots: Bool
 
-    public init(controller: PhotosImportController, selection: PhotosImportSelection, onImport: @escaping () -> Void = {}) {
+    public init(
+        controller: PhotosImportController,
+        selection: PhotosImportSelection,
+        includesScreenshots: Bool? = nil
+    ) {
         self.controller = controller
         self.selection = selection
-        self.onImport = onImport
+        self.includesScreenshots = includesScreenshots ?? ScreenshotImportChoice.includesScreenshots()
+    }
+
+    private var hasEmptyAlbumSelection: Bool {
+        if case .albums(let ids) = selection { return ids.isEmpty }
+        return false
     }
 
     /// "52,418 photos or videos selected (1,206 more are screenshots)":
@@ -1468,9 +1493,17 @@ public struct PhotosImportStatusView: View {
             } else if case .failed(let message) = controller.state {
                 // Why counting or importing failed. A failed import also
                 // stays in the window's status bar, with Try Again.
-                PaperStatus(.problem, message)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("photosImport.sheet.failure")
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    PaperStatus(.problem, message)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("photosImport.sheet.failure")
+                    if controller.authorizationStatus.canRead, !hasEmptyAlbumSelection {
+                        Spacer(minLength: 8)
+                        Button("Try Again") { controller.preview(selection: selection) }
+                            .buttonStyle(.borderless)
+                            .accessibilityIdentifier("photosImport.sheet.retry")
+                    }
+                }
             }
         }
         .task {
@@ -1480,7 +1513,7 @@ public struct PhotosImportStatusView: View {
 
     @ViewBuilder
     private var statusSummary: some View {
-        if let preview = controller.preview(for: selection) {
+        if let preview = controller.preview(for: selection, includesScreenshots: includesScreenshots) {
             Self.countText(preview)
         } else if controller.state == .previewing {
             HStack(spacing: 8) {
@@ -1523,20 +1556,34 @@ public struct PhotosImportSheet: View {
         controller.authorizationStatus.canRead
             && controller.state != .importing
             && !hasEmptyAlbumSelection
-            && controller.preview(for: selection) != nil
+            && controller.preview(for: selection, includesScreenshots: includesScreenshots) != nil
     }
 
-    private struct AutoCountKey: Equatable {
+    struct AutoCountKey: Equatable {
         let status: PhotosAuthorizationStatus
         let selection: PhotosImportSelection
         let includesScreenshots: Bool
+        let isImporting: Bool
     }
 
     private var autoCountKey: AutoCountKey {
         AutoCountKey(
             status: controller.authorizationStatus,
             selection: selection,
-            includesScreenshots: includesScreenshots
+            includesScreenshots: includesScreenshots,
+            isImporting: controller.state == .importing
+        )
+    }
+
+    /// Writes `UserDefaults` synchronously with the state update so `canStartImport`
+    /// and `.task(id: autoCountKey)` never observe stale screenshot settings.
+    private var screenshotChoiceBinding: Binding<Bool> {
+        Binding(
+            get: { includesScreenshots },
+            set: { newValue in
+                ScreenshotImportChoice.set(newValue)
+                includesScreenshots = newValue
+            }
         )
     }
 
@@ -1589,13 +1636,14 @@ public struct PhotosImportSheet: View {
                         }
                     }
                 }
-                PhotosImportStatusView(controller: controller, selection: selection)
+                PhotosImportStatusView(
+                    controller: controller,
+                    selection: selection,
+                    includesScreenshots: includesScreenshots
+                )
                     .paperWell(padding: 12)
                 // Remembered, and followed by the automatic adding below.
-                ScreenshotChoiceToggle(includes: $includesScreenshots)
-                    .onChange(of: includesScreenshots) { _, value in
-                        ScreenshotImportChoice.set(value)
-                    }
+                ScreenshotChoiceToggle(includes: screenshotChoiceBinding)
                 Toggle("Add new photos automatically from now on", isOn: $controller.addsNewPhotosAutomatically)
                     .toggleStyle(.checkbox)
                     .accessibilityIdentifier("photosImport.automatic")
@@ -1633,15 +1681,19 @@ public struct PhotosImportSheet: View {
             controller.loadAlbums()
         }
         .task(id: autoCountKey) {
+            if hasEmptyAlbumSelection {
+                controller.cancelPreview()
+                return
+            }
             guard controller.authorizationStatus.canRead,
                   controller.state != .importing,
-                  !hasEmptyAlbumSelection,
-                  controller.preview(for: selection) == nil else { return }
+                  controller.preview(for: selection, includesScreenshots: includesScreenshots) == nil else { return }
             try? await Task.sleep(for: .milliseconds(200))
             guard !Task.isCancelled,
                   controller.authorizationStatus.canRead,
                   controller.state != .importing,
-                  !hasEmptyAlbumSelection else { return }
+                  !hasEmptyAlbumSelection,
+                  controller.preview(for: selection, includesScreenshots: includesScreenshots) == nil else { return }
             controller.preview(selection: selection)
         }
         // Back from System Settings with access given: no need to reopen.

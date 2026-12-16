@@ -91,6 +91,108 @@ final class PhotosImportSheetAndCompletionTests: XCTestCase {
         XCTAssertEqual(try container.mainContext.fetchCount(FetchDescriptor<MediaItem>()), 2)
     }
 
+    func testCancelPreviewStopsPreviewingWithoutCancellingActiveImport() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let source = SheetTestPhotosSource(assets: [
+            PhotosAssetDescriptor(
+                localIdentifier: "synthetic-cancel-preview-1",
+                creationDate: baseDate,
+                mediaType: .image,
+                pixelWidth: 1200,
+                pixelHeight: 800
+            )
+        ])
+        source.delayNanoseconds = 5_000_000_000
+        let importer = PhotosImporter(
+            source: source,
+            geocoder: SheetTestGeocoder(),
+            geocodeCache: ImportGeocodeCache(fileURL: nil)
+        )
+        let controller = PhotosImportController(importer: importer, userDefaults: try makeDefaults())
+        controller.configure(container: container)
+
+        // Switching to empty albums while previewing must stop the in-flight preview.
+        controller.preview(selection: .all)
+        XCTAssertEqual(controller.state, .previewing)
+        controller.cancelPreview()
+        XCTAssertEqual(controller.state, .idle)
+        XCTAssertNil(controller.preview(for: .all))
+
+        // AutoCountKey changes when importing transitions to finished/cancelled so recount triggers.
+        let whileImporting = PhotosImportSheet.AutoCountKey(
+            status: .authorized,
+            selection: .all,
+            includesScreenshots: false,
+            isImporting: true
+        )
+        let afterImport = PhotosImportSheet.AutoCountKey(
+            status: .authorized,
+            selection: .all,
+            includesScreenshots: false,
+            isImporting: false
+        )
+        XCTAssertNotEqual(whileImporting, afterImport)
+
+        // Calling cancelPreview() during an active import must never cancel the import.
+        controller.start(selection: .all)
+        XCTAssertEqual(controller.state, .importing)
+        controller.cancelPreview()
+        XCTAssertEqual(controller.state, .importing, "cancelPreview must not stop an active import")
+        source.delayNanoseconds = 0
+        controller.cancel()
+        try await waitFor(controller) { $0.state == .cancelled }
+    }
+
+    func testPreviewMatchesExplicitScreenshotChoiceAndRecoversAfterPreviewFailure() async throws {
+        let previousChoice = ScreenshotImportChoice.includesScreenshots()
+        ScreenshotImportChoice.set(false)
+        addTeardownBlock { ScreenshotImportChoice.set(previousChoice) }
+
+        let source = SheetTestPhotosSource(assets: [
+            PhotosAssetDescriptor(
+                localIdentifier: "synthetic-photo-1",
+                creationDate: baseDate,
+                mediaType: .image,
+                pixelWidth: 1200,
+                pixelHeight: 800
+            ),
+            PhotosAssetDescriptor(
+                localIdentifier: "synthetic-shot-1",
+                creationDate: baseDate.addingTimeInterval(60),
+                mediaType: .image,
+                mediaSubtypes: [.screenshot],
+                pixelWidth: 1200,
+                pixelHeight: 800
+            )
+        ])
+        let importer = PhotosImporter(
+            source: source,
+            geocoder: SheetTestGeocoder(),
+            geocodeCache: ImportGeocodeCache(fileURL: nil)
+        )
+        let controller = PhotosImportController(importer: importer, userDefaults: try makeDefaults())
+
+        // Failed preview surfaces error and can be retried cleanly.
+        source.shouldFailFetch = true
+        controller.preview(selection: .all)
+        try await waitFor(controller) { if case .failed = $0.state { return true }; return false }
+
+        source.shouldFailFetch = false
+        controller.preview(selection: .all)
+        try await waitFor(controller) { $0.state == .idle }
+        XCTAssertEqual(controller.preview(for: .all, includesScreenshots: false)?.count, 1)
+        XCTAssertEqual(controller.preview(for: .all, includesScreenshots: false)?.screenshotCount, 1)
+        // Explicit includesScreenshots immediately invalidates cached preview without UserDefaults race.
+        XCTAssertNil(controller.preview(for: .all, includesScreenshots: true))
+
+        ScreenshotImportChoice.set(true)
+        controller.preview(selection: .all)
+        try await waitFor(controller) { $0.state == .idle }
+        XCTAssertEqual(controller.preview(for: .all, includesScreenshots: true)?.count, 2)
+        XCTAssertEqual(controller.preview(for: .all, includesScreenshots: true)?.screenshotCount, 0)
+        XCTAssertNil(controller.preview(for: .all, includesScreenshots: false))
+    }
+
     private func waitFor(
         _ controller: PhotosImportController,
         _ predicate: @escaping (PhotosImportController) -> Bool
@@ -105,6 +207,8 @@ final class PhotosImportSheetAndCompletionTests: XCTestCase {
 
 private final class SheetTestPhotosSource: PhotosAssetSource, @unchecked Sendable {
     var assets: [PhotosAssetDescriptor]
+    var delayNanoseconds: UInt64 = 0
+    var shouldFailFetch = false
 
     init(assets: [PhotosAssetDescriptor]) {
         self.assets = assets
@@ -112,7 +216,15 @@ private final class SheetTestPhotosSource: PhotosAssetSource, @unchecked Sendabl
 
     var authorizationStatus: PhotosAuthorizationStatus { .authorized }
     func requestAuthorization() async -> PhotosAuthorizationStatus { .authorized }
-    func fetchAssets(selection: PhotosImportSelection) async throws -> [PhotosAssetDescriptor] { assets }
+    func fetchAssets(selection: PhotosImportSelection) async throws -> [PhotosAssetDescriptor] {
+        if delayNanoseconds > 0 {
+            try await Task.sleep(nanoseconds: delayNanoseconds)
+        }
+        if shouldFailFetch {
+            throw NSError(domain: "SheetTestPhotosSource", code: 1, userInfo: [NSLocalizedDescriptionKey: "Synthetic preview failure"])
+        }
+        return assets
+    }
     func observeChanges(_ handler: @escaping @Sendable (PhotosChangeEvent) -> Void) -> any PhotosChangeObservation { SheetTestObservation() }
     func thumbnailData(forLocalIdentifier localIdentifier: String, targetSize: CGSize, networkAccessAllowed: Bool) async throws -> Data? { nil }
 }
