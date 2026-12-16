@@ -242,6 +242,7 @@ screens from here together with the shared app files listed in
 | `macos/MomentsCore/Sources/MomentsCore/Diagnostics` | The diagnostics journal, report and upload, the save guard's core, sync diagnostics |
 | `macos/MomentsCore/Sources/MomentsCore/Film` | Chapter films: the relay invite, device-signed requests to the relay (including model selection and returned model IDs), the chapter package (what goes in, which photos get a clear copy, the zip), the script the two people edit before drawing, the progress steps, where films and per-version model labels are kept on the Mac, and an in-memory relay for tests |
 | `macos/MomentsCore/Sources/MomentsCore/Import` | Which files a folder import reads, the line of folder imports (`FolderImportQueue`: waiting, stopped, failed), Apple Photos' change history, progress throttling, duplicates across sources |
+| `macos/MomentsCore/Sources/MomentsCore/Library` | Year recaps, seasonal shelf-hint policy (`YearRecapBuilder.swift`), and the three automatic collections (`SmartCollectionsBuilder.swift`) |
 | `macos/MomentsCore/Sources/MomentsCore/Media` | The paper plane's arrival, where the memory card floats, QuickTime metadata |
 | `macos/MomentsCore/Sources/MomentsCore/MemoryBook` | What goes into a memory book, its page layout and Markdown, "Export All Memories" |
 | `macos/MomentsCore/Sources/MomentsCore/Pages` | What the iPhone's pages show worked out without the store: how iCloud and sharing read on the first screen, the Chapters page and the notices, links to a page, whose library is on the phone, the synthetic demo states |
@@ -250,6 +251,7 @@ screens from here together with the shared app files listed in
 | `macos/MomentsCore/Sources/MomentsCore/Postcards` | Where everything sits on a postcard |
 | `macos/MomentsCore/Sources/MomentsCore/Scheduling` | The main thread's turn budget and slice sizes; how often a photo scan that failed is tried again; the lane Vision's requests run on |
 | `macos/MomentsCore/Sources/MomentsCore/Search` | How search folds and compares words, the search index, the index of everything written |
+| `macos/MomentsCore/Sources/MomentsCore/Sharing` | On-device trip share suggestion policy (`SmartShareSuggestionPolicy.swift`) |
 | `macos/MomentsCore/Sources/MomentsCore/SharingLab` | The mailbox the sharing lab and the app talk through |
 | `macos/MomentsCore/Sources/MomentsCore/Stacks` | Which photos form a burst |
 | `macos/MomentsCore/Sources/MomentsCore/Sync` | The sync model: record schema, records, merge rules, the coordinator, the pending queue, engine state, what is shared, joining the partner's photos, what each person's own zone holds and how it is spelled in CloudKit, the order of leaving or ending a share, an in-memory server for tests |
