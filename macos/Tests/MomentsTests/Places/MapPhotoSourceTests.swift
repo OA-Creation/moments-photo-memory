@@ -197,6 +197,97 @@ final class MapPhotoSourceTests: XCTestCase {
         try await assertSameAsModels(store, "replica off", path: .models)
     }
 
+    func testManualLocationIndexReadsOffMainActorAndMatchesMainContext() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        self.container = container
+        let context = container.mainContext
+
+        context.insert(PlaceOverride(
+            id: "ov-coord",
+            mediaID: "photo-1",
+            latitude: 31.63,
+            longitude: -7.98
+        ))
+        context.insert(PlaceOverride(
+            id: "ov-name-only",
+            placeID: "place-2",
+            mediaID: "photo-2"
+        ))
+        context.insert(PlaceOverride(
+            id: "ov-no-media",
+            latitude: 12.34,
+            longitude: 56.78
+        ))
+        try context.save()
+
+        let mainResult = ManualLocationIndex.coordinates(in: context)
+        let backgroundResult = await Task.detached(priority: .userInitiated) {
+            ManualLocationIndex.coordinates(in: container)
+        }.value
+
+        XCTAssertEqual(backgroundResult, mainResult)
+        XCTAssertEqual(backgroundResult.count, 1)
+        XCTAssertEqual(backgroundResult["photo-1"], GeoPoint(latitude: 31.63, longitude: -7.98))
+    }
+
+    func testBuildPlaceIndexOffMainActorMatchesMainActorPlacesIndex() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        self.container = container
+        let context = container.mainContext
+
+        let city = Place(id: "city-1", name: "Synthetic City", kind: .city, latitude: 35.68, longitude: 139.76)
+        let spot = Place(id: "spot-1", name: "Synthetic Garden", kind: .spot, latitude: 35.681, longitude: 139.761, parent: city)
+        let unlocated = Place(id: "spot-none", name: "No Coords", kind: .spot)
+        [city, spot, unlocated].forEach(context.insert)
+        try context.save()
+
+        let expected = NearestPlaceIndex(places: [city, spot, unlocated])
+        let built = await Task.detached(priority: .userInitiated) {
+            MapScreen.buildPlaceIndex(in: container)
+        }.value
+
+        let probe = GeoPoint(latitude: 35.6812, longitude: 139.7612)
+        XCTAssertEqual(built.nearestName(to: probe, within: 1_500), expected.nearestName(to: probe, within: 1_500))
+        XCTAssertEqual(built.nearestName(to: probe, within: 1_500), "Synthetic Garden")
+        XCTAssertNil(built.nearestName(to: GeoPoint(latitude: 0, longitude: 0), within: 1_500))
+    }
+
+    func testMapScreenPolishHelpersCoverFilteredEmptyStateLabelsAndStripSteps() {
+        XCTAssertFalse(MapScreen.hasFilteredEmptyState(selectedYear: nil, libraryFiltersActive: false))
+        XCTAssertTrue(MapScreen.hasFilteredEmptyState(selectedYear: 2024, libraryFiltersActive: false))
+        XCTAssertTrue(MapScreen.hasFilteredEmptyState(selectedYear: nil, libraryFiltersActive: true))
+
+        let sampleDate = Date(timeIntervalSince1970: 1_715_947_200)
+        let photoLabel = MapScreen.stripCardAccessibilityLabel(kind: .photo, captureDate: sampleDate)
+        let videoLabel = MapScreen.stripCardAccessibilityLabel(kind: .video, captureDate: nil)
+        let liveLabel = MapScreen.stripCardAccessibilityLabel(kind: .live, captureDate: sampleDate)
+        XCTAssertFalse(photoLabel.isEmpty)
+        XCTAssertFalse(videoLabel.isEmpty)
+        XCTAssertFalse(liveLabel.isEmpty)
+        XCTAssertNotEqual(photoLabel, videoLabel)
+        XCTAssertNotEqual(photoLabel, liveLabel)
+
+        XCTAssertNil(MapScreen.stripStep(currentAnchor: 0, delta: 3, count: 0))
+        // 5-photo strip: one forward step reaches the final card (index 4).
+        XCTAssertEqual(
+            MapScreen.stripStep(currentAnchor: 0, delta: 3, count: 5, visibleCount: 4),
+            MapScreen.StripStep(anchorIndex: 1, scrollTargetIndex: 4)
+        )
+        XCTAssertEqual(
+            MapScreen.stripStep(currentAnchor: 1, delta: -3, count: 5, visibleCount: 4),
+            MapScreen.StripStep(anchorIndex: 0, scrollTargetIndex: 0)
+        )
+        // 10-photo strip: two forward steps walk 0 -> 3 (scroll 6) -> 6 (scroll 9).
+        XCTAssertEqual(
+            MapScreen.stripStep(currentAnchor: 0, delta: 3, count: 10, visibleCount: 4),
+            MapScreen.StripStep(anchorIndex: 3, scrollTargetIndex: 6)
+        )
+        XCTAssertEqual(
+            MapScreen.stripStep(currentAnchor: 3, delta: 3, count: 10, visibleCount: 4),
+            MapScreen.StripStep(anchorIndex: 6, scrollTargetIndex: 9)
+        )
+    }
+
     // The map's code before it read records, kept here to compare with.
 
     private static func oldStops(_ items: [MediaItem], visibleItemIDs: Set<String>?, manualCoordinates: [String: GeoPoint]) -> [PhotoStop] {

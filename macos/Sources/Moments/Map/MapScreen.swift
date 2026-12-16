@@ -16,11 +16,9 @@ struct MapScreen: View {
     @Environment(LibraryStore.self) private var store
     @Environment(\.modelContext) private var modelContext
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    // The map's places come from the shared store, which fetches them once
-    // for every page. Its photos are the store's regular ones, read by
-    // `MapPhotoSource` (screenshots imported before they were skipped on
-    // import stay off the map).
-    private var places: [Place] { store.places }
+    // The map's places and photos are read off `@MainActor` (via `PhotoReplica`'s
+    // `PlaceTable` / `MapPhotoSource` with background `ModelContext` fallback);
+    // screenshots imported before they were skipped on import stay off the map.
 
     @State private var cameraPosition = MapCameraPosition.camera(
         MapCamera(
@@ -76,6 +74,12 @@ struct MapScreen: View {
     /// The visited-countries input, rebuilt with the snapshot, not in `body`.
     @State private var worldInput: FootprintsInput?
     @State private var itemsByID: [String: MediaItem] = [:]
+    @State private var itemsByIDKey: (serial: Int, revision: Int)?
+    /// Cached nearest-place index built off `@MainActor` and reused across
+    /// zoom/year/filter updates whenever places did not change.
+    @State private var cachedPlaceIndex: (serial: Int, placeRevision: Int, index: NearestPlaceIndex)?
+    /// Index of the leftmost visible card in `bottomStrip` for mouse arrow stepping.
+    @State private var stripScrollAnchorIndex = 0
     /// Photos whose pin stands where a person put it, not the camera.
     @State private var manualIDs: Set<String> = []
     /// The hand-set coordinates, read again only when the store changed, not
@@ -87,6 +91,7 @@ struct MapScreen: View {
     /// sync, an Undo), which does not move `store.revision`, so the pins
     /// are built again. Not every override save: most change no coordinate.
     @State private var manualGeneration = 0
+    @State private var manualRefreshTask: Task<Void, Never>?
     @State private var world = MapWorldState()
     /// Created once per screen; it reads its cache file from disk.
     @State private var geocodeResolver: FootprintsGeocodeResolver?
@@ -123,12 +128,25 @@ struct MapScreen: View {
     }
 
     /// After a save that may have changed only overrides: reads the
-    /// hand-set coordinates once and builds the pins again when they moved.
+    /// hand-set coordinates off the main thread and rebuilds pins when they moved.
     private func refreshManualCoordinates() {
-        guard let cached = manualCoordinates else { return }
-        let points = ManualLocationIndex.coordinates(in: modelContext)
-        manualCoordinates = (store.revision, store.groupSourcesRevision, points)
-        if points != cached.points { manualGeneration &+= 1 }
+        guard manualCoordinates != nil else { return }
+        manualRefreshTask?.cancel()
+        let container = modelContext.container
+        let revision = store.revision
+        let overrides = store.groupSourcesRevision
+        manualRefreshTask = Task {
+            let points = await Task.detached(priority: .userInitiated) {
+                ManualLocationIndex.coordinates(in: container)
+            }.value
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard store.groupSourcesRevision == overrides else { return }
+                let previous = manualCoordinates?.points
+                manualCoordinates = (revision, overrides, points)
+                if let previous, points != previous { manualGeneration &+= 1 }
+            }
+        }
     }
 
     private var selectedCluster: PlaceCluster? {
@@ -179,23 +197,37 @@ struct MapScreen: View {
             #endif
             let scopeGeneration: Int = selection.mapScopeGeneration
             let scopedIDs: Set<String>? = Self.shownIDs(scope: selection.mapScope?.itemIDs, filtered: selection.filteredItemIDs)
-            let manual: [String: GeoPoint]
-            if let cached = manualCoordinates, cached.revision == store.revision, cached.overrides == store.groupSourcesRevision {
-                manual = cached.points
-            } else {
-                manual = ManualLocationIndex.coordinates(in: modelContext)
-                manualCoordinates = (store.revision, store.groupSourcesRevision, manual)
-            }
+            let storeSerial = store.serial
+            let storeRevision = store.revision
+            let overridesRevision = store.groupSourcesRevision
+            let placeRevision = store.placeRevision
+            let cachedManualPoints: [String: GeoPoint]? = {
+                guard let cached = manualCoordinates,
+                      cached.revision == storeRevision,
+                      cached.overrides == overridesRevision else { return nil }
+                return cached.points
+            }()
+            let reusedPlaceIndex: NearestPlaceIndex? = {
+                guard let cached = cachedPlaceIndex,
+                      cached.serial == storeSerial,
+                      cached.placeRevision == placeRevision else { return nil }
+                return cached.index
+            }()
+            let placeTable: PlaceTable? = reusedPlaceIndex == nil ? store.photoReplica.placeTable() : nil
+            let container = modelContext.container
             // The photos as values. From the replica's records when it can
-            // answer: no model is read, and the order, pins and footprints
-            // are all worked out off the main thread.
+            // answer: no model is read, and the order, pins, manual coordinates,
+            // nearest-place index, and footprints are all built off `@MainActor`.
             guard let facts = await MapPhotoSource.facts(from: store) else { return }
             let delta = latitudeDelta
             let model = viewModel
-            let entries = NearestPlaceIndex(places: places)
             let requestedYear = selectedYear
             let calendar = Calendar.current
             let built = await Task.detached(priority: .userInitiated) {
+                let manual: [String: GeoPoint] = cachedManualPoints ?? ManualLocationIndex.coordinates(in: container)
+                let entries: NearestPlaceIndex = reusedPlaceIndex
+                    ?? placeTable.map(NearestPlaceIndex.init(placeTable:))
+                    ?? Self.buildPlaceIndex(in: container)
                 let allOrdered: [MapPhotoFacts] = MapPhotoStops.ordered(facts, visibleIDs: scopedIDs)
                 let years: [Int] = FootprintsYearFilter.years(in: allOrdered, calendar: calendar)
                 let effectiveYear: Int? = requestedYear.flatMap { years.contains($0) ? $0 : nil }
@@ -207,13 +239,30 @@ struct MapScreen: View {
                 for cluster in snapshot.clusters {
                     names[cluster.id] = Self.displayName(of: cluster, index: entries)
                 }
-                return (snapshot: snapshot, names: names, footprints: footprints, years: years, effectiveYear: effectiveYear)
+                return (
+                    snapshot: snapshot,
+                    names: names,
+                    footprints: footprints,
+                    years: years,
+                    effectiveYear: effectiveYear,
+                    manual: manual,
+                    placeIndex: entries
+                )
             }.value
             guard !Task.isCancelled else { return }
             if availableYears != built.years { availableYears = built.years }
             if selectedYear != built.effectiveYear { selectedYear = built.effectiveYear }
-            itemsByID = store.itemsByID
-            manualIDs = Set(manual.keys)
+            if cachedManualPoints == nil {
+                manualCoordinates = (storeRevision, overridesRevision, built.manual)
+            }
+            if reusedPlaceIndex == nil {
+                cachedPlaceIndex = (storeSerial, placeRevision, built.placeIndex)
+            }
+            if itemsByIDKey?.serial != storeSerial || itemsByIDKey?.revision != storeRevision {
+                itemsByID = store.itemsByID
+                itemsByIDKey = (storeSerial, storeRevision)
+            }
+            manualIDs = Set(built.manual.keys)
             clusterNames = built.names
             cachedSnapshot = built.snapshot
             keepSelectedCluster(in: built.snapshot)
@@ -297,7 +346,15 @@ struct MapScreen: View {
             .padding(.leading, 1)
             .padding(.top, 1)
             .clipped()
-            .overlay(alignment: .top) { topBar }
+            .overlay(alignment: .top) {
+                VStack(spacing: 8) {
+                    topBar
+                    if networkMonitor.isOffline {
+                        mapStatus(text: "Map tiles unavailable", systemImage: "wifi.exclamationmark")
+                            .accessibilityIdentifier("map.offlineStatus")
+                    }
+                }
+            }
             .overlay(alignment: .bottom) {
                 if selectedCluster != nil, !selectedItems.isEmpty {
                     bottomStrip
@@ -314,11 +371,6 @@ struct MapScreen: View {
 
             if snapshot.isEmpty, cachedSnapshot != nil {
                 emptyState
-            }
-
-            if networkMonitor.isOffline {
-                mapStatus(text: "Map tiles unavailable", systemImage: "wifi.exclamationmark")
-                    .padding(.top, 12)
             }
         }
     }
@@ -386,6 +438,8 @@ struct MapScreen: View {
         }
         .onDisappear {
             cameraWatch.cancelFlight()
+            manualRefreshTask?.cancel()
+            manualRefreshTask = nil
         }
         .onTapGesture {
             guard Date().timeIntervalSince(lastMarkerSelection) > 0.4 else { return }
@@ -620,56 +674,43 @@ struct MapScreen: View {
     /// instead of taking room beside the globe.
     private var worldSummary: some View {
         let statistics = world.statistics
-        return HStack(alignment: .firstTextBaseline, spacing: 14) {
-            Button {
+        return HStack(alignment: .firstTextBaseline, spacing: 10) {
+            MapStatDisclosureButton(
+                count: statistics.countryCount,
+                title: "Countries",
+                helpText: "Visited countries",
+                identifier: "map.stats.countries",
+                isActive: showingCountries
+            ) {
                 showingCities = false
                 showingCountries.toggle()
-            } label: {
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text(statistics.countryCount, format: .number)
-                        .font(.headline.monospacedDigit())
-                        .foregroundStyle(Paper.ink)
-                    Text("Countries")
-                        .font(.caption)
-                        .foregroundStyle(Paper.muted)
-                }
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .help("Visited countries")
-            .accessibilityIdentifier("map.stats.countries")
             .popover(isPresented: $showingCountries, arrowEdge: .bottom) {
                 countryList
             }
 
-            Button {
+            MapStatDisclosureButton(
+                count: statistics.cityCount,
+                title: "Cities",
+                helpText: "Visited cities",
+                identifier: "map.stats.cities",
+                isActive: showingCities
+            ) {
                 showingCountries = false
                 showingCities.toggle()
-            } label: {
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text(statistics.cityCount, format: .number)
-                        .font(.headline.monospacedDigit())
-                        .foregroundStyle(Paper.ink)
-                    Text("Cities")
-                        .font(.caption)
-                        .foregroundStyle(Paper.muted)
-                }
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .help("Visited cities")
-            .accessibilityIdentifier("map.stats.cities")
             .popover(isPresented: $showingCities, arrowEdge: .bottom) {
                 cityList
             }
 
             worldStat(value: statistics.formattedKilometres, title: "Kilometres")
             if world.isGeocoding {
-                WaitingIndicator(explanation: String(localized: "Looking up countries"))
+                WaitingLine(text: String(localized: "Looking up countries"))
+                    .font(.caption)
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
         .paperFloatingPanel()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("map.stats")
@@ -703,55 +744,28 @@ struct MapScreen: View {
                         .padding(.bottom, 6)
                 }
                 ForEach(world.countrySummaries) { country in
-                    HStack(spacing: 0) {
-                        Button {
+                    MapPlaceListRow(
+                        flag: country.flag,
+                        name: country.name,
+                        photoCount: country.photoCount,
+                        rowIdentifier: "map.country.\(country.id)",
+                        photosIdentifier: "map.country.photos.\(country.id)",
+                        onShowOnMap: {
                             showingCountries = false
                             guard let center = country.firstCenter else { return }
                             flyTo(center, latitudeDelta: 8)
-                        } label: {
-                            HStack(spacing: 10) {
-                                Text(country.flag)
-                                    .font(.title3)
-                                    .frame(width: 28)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(country.name)
-                                        .foregroundStyle(Paper.ink)
-                                    Text(String(localized: "\(country.photoCount) photos"))
-                                        .font(.caption)
-                                        .foregroundStyle(Paper.muted)
-                                }
-                                Spacer(minLength: 8)
-                            }
-                            .padding(.leading, 16)
-                            .padding(.vertical, 7)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .help("Show on the map")
-                        .accessibilityIdentifier("map.country.\(country.id)")
-                        Button {
+                        },
+                        onShowPhotos: {
                             showingCountries = false
                             selection.showInLibrary(itemIDs(clusterIDs: country.clusterIDs), title: country.name)
-                        } label: {
-                            Image(systemName: "photo.on.rectangle")
-                                .font(.callout)
-                                .foregroundStyle(Paper.muted)
-                                .frame(width: 32, height: 32)
-                                .contentShape(Rectangle())
                         }
-                        .buttonStyle(.borderless)
-                        .padding(.trailing, 8)
-                        .help(String(format: String(localized: "Show photos from %@"), country.name))
-                        .accessibilityLabel(String(format: String(localized: "Show photos from %@"), country.name))
-                        .accessibilityIdentifier("map.country.photos.\(country.id)")
-                    }
+                    )
                 }
             }
             .padding(.bottom, 10)
         }
         .frame(width: 280)
         .frame(maxHeight: 360)
-        .background(Paper.raised)
     }
 
     /// The same list as the countries, one row per big city.
@@ -774,55 +788,28 @@ struct MapScreen: View {
                 // The places Apple's lookup could not name come after the
                 // cities, and the photos taken on the way last.
                 ForEach(world.citySummaries + world.unnamedPlaces + world.journeys) { city in
-                    HStack(spacing: 0) {
-                        Button {
+                    MapPlaceListRow(
+                        flag: city.flag,
+                        name: city.name,
+                        photoCount: city.photoCount,
+                        rowIdentifier: "map.city.\(city.id)",
+                        photosIdentifier: "map.city.photos.\(city.id)",
+                        onShowOnMap: {
                             showingCities = false
                             guard let center = city.firstCenter else { return }
                             flyTo(center, latitudeDelta: 0.6)
-                        } label: {
-                            HStack(spacing: 10) {
-                                Text(city.flag)
-                                    .font(.title3)
-                                    .frame(width: 28)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(city.name)
-                                        .foregroundStyle(Paper.ink)
-                                    Text(String(localized: "\(city.photoCount) photos"))
-                                        .font(.caption)
-                                        .foregroundStyle(Paper.muted)
-                                }
-                                Spacer(minLength: 8)
-                            }
-                            .padding(.leading, 16)
-                            .padding(.vertical, 7)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .help("Show on the map")
-                        .accessibilityIdentifier("map.city.\(city.id)")
-                        Button {
+                        },
+                        onShowPhotos: {
                             showingCities = false
                             selection.showInLibrary(itemIDs(clusterIDs: city.clusterIDs), title: city.name)
-                        } label: {
-                            Image(systemName: "photo.on.rectangle")
-                                .font(.callout)
-                                .foregroundStyle(Paper.muted)
-                                .frame(width: 32, height: 32)
-                                .contentShape(Rectangle())
                         }
-                        .buttonStyle(.borderless)
-                        .padding(.trailing, 8)
-                        .help(String(format: String(localized: "Show photos from %@"), city.name))
-                        .accessibilityLabel(String(format: String(localized: "Show photos from %@"), city.name))
-                        .accessibilityIdentifier("map.city.photos.\(city.id)")
-                    }
+                    )
                 }
             }
             .padding(.bottom, 10)
         }
         .frame(width: 280)
         .frame(maxHeight: 360)
-        .background(Paper.raised)
     }
 
     /// Height of the photo row; a horizontal ScrollView otherwise takes all
@@ -881,30 +868,65 @@ struct MapScreen: View {
                 .padding(.trailing, 6)
                 .padding(.top, 8)
 
-                ScrollView(.horizontal) {
-                    LazyHStack(spacing: 10) {
-                        ForEach(selectedItems) { item in
+                let items = selectedItems
+                ScrollViewReader { proxy in
+                    HStack(spacing: 4) {
+                        if items.count > 4 {
                             Button {
-                                open(itemID: item.id)
+                                stepStrip(by: -3, items: items, proxy: proxy)
                             } label: {
-                                photoCard(item)
+                                Image(systemName: "chevron.left")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Paper.muted)
+                                    .frame(width: 24, height: 75)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .help("Open photo")
-                            .contextMenu {
-                                Button("Open photo") { open(itemID: item.id) }
-                                Button("Show in Moments") { selection.revealInLibrary(item.id) }
-                                if let tripID = item.tripID {
-                                    Button("Open Chapter") { selection.showTrip(tripID) }
+                            .disabled(stripScrollAnchorIndex <= 0)
+                            .help(String(localized: "Previous photo"))
+                            .accessibilityLabel(String(localized: "Previous photo"))
+                            .accessibilityIdentifier("map.panel.scroll.previous")
+                        }
+                        ScrollView(.horizontal) {
+                            LazyHStack(spacing: 10) {
+                                ForEach(items) { item in
+                                    MapStripPhotoButton(
+                                        item: item,
+                                        onOpen: { open(itemID: item.id) },
+                                        onShowInMoments: { selection.revealInLibrary(item.id) },
+                                        onOpenChapter: item.tripID.map { tripID in { selection.showTrip(tripID) } }
+                                    )
+                                    .id(item.id)
                                 }
                             }
+                            .padding(.horizontal, items.count > 4 ? 4 : 12)
+                            .padding(.bottom, 12)
+                        }
+                        .scrollIndicators(.hidden)
+                        .frame(height: Self.photoRowHeight)
+                        if items.count > 4 {
+                            Button {
+                                stepStrip(by: 3, items: items, proxy: proxy)
+                            } label: {
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Paper.muted)
+                                    .frame(width: 24, height: 75)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(stripScrollAnchorIndex >= max(0, items.count - 4))
+                            .help(String(localized: "Next photo"))
+                            .accessibilityLabel(String(localized: "Next photo"))
+                            .accessibilityIdentifier("map.panel.scroll.next")
                         }
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 12)
+                    .padding(.horizontal, items.count > 4 ? 4 : 0)
+                    .onChange(of: selectedCluster.id) { _, _ in stripScrollAnchorIndex = 0 }
+                    .onChange(of: items.count) { _, newCount in
+                        stripScrollAnchorIndex = min(stripScrollAnchorIndex, max(0, newCount - 4))
+                    }
                 }
-                .scrollIndicators(.hidden)
-                .frame(height: Self.photoRowHeight)
             }
             .frame(maxWidth: 720)
             // Opaque: map labels must not show through the photo strip.
@@ -912,7 +934,29 @@ struct MapScreen: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("map.panel")
             .padding(14)
-            .transition(.move(edge: .bottom).combined(with: .opacity))
+            .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+        }
+    }
+
+    struct StripStep: Equatable {
+        let anchorIndex: Int
+        let scrollTargetIndex: Int
+    }
+
+    static func stripStep(currentAnchor: Int, delta: Int, count: Int, visibleCount: Int = 4) -> StripStep? {
+        guard count > 0 else { return nil }
+        let maxAnchor = max(0, count - visibleCount)
+        let nextAnchor = min(max(0, currentAnchor + delta), maxAnchor)
+        let targetIndex = delta > 0 ? min(nextAnchor + visibleCount - 1, count - 1) : nextAnchor
+        return StripStep(anchorIndex: nextAnchor, scrollTargetIndex: targetIndex)
+    }
+
+    private func stepStrip(by delta: Int, items: [MediaItem], proxy: ScrollViewProxy) {
+        guard let step = Self.stripStep(currentAnchor: stripScrollAnchorIndex, delta: delta, count: items.count) else { return }
+        stripScrollAnchorIndex = step.anchorIndex
+        let targetID = items[step.scrollTargetIndex].id
+        withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) {
+            proxy.scrollTo(targetID, anchor: delta < 0 ? .leading : .trailing)
         }
     }
 
@@ -948,32 +992,56 @@ struct MapScreen: View {
     }
 
     private func yearPill(label: String, year: Int?) -> some View {
-        let isSelected = selectedYear == year
-        return Button {
+        MapYearPillButton(label: label, isSelected: selectedYear == year) {
             withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
                 selectedClusterID = nil
                 selectedYear = year
             }
-        } label: {
-            Text(verbatim: label)
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(isSelected ? Paper.accent : Paper.ink)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
-                .background(isSelected ? Paper.accent.opacity(0.12) : Color.clear, in: Capsule())
-                .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
-    /// No pins: none of the photos this map was opened for has a location.
+    /// Distinguishes "no geotagged photos at all" from "active filters or year
+    /// left no geotagged photos", offering one-click reset for the latter.
+    static func hasFilteredEmptyState(selectedYear: Int?, libraryFiltersActive: Bool) -> Bool {
+        selectedYear != nil || libraryFiltersActive
+    }
+
+    private func resetMapFilters() {
+        selectedYear = nil
+        if selection.libraryFiltersActive {
+            let filters = LibraryFilterState.shared
+            filters.query = ""
+            filters.typeRaw = LibraryMediaTypeFilter.all.rawValue
+            filters.fromDateInterval = 0
+            filters.toDateInterval = 0
+            filters.placeFilterID = ""
+            filters.tripFilterKey = ""
+            filters.memoryFilterRaw = LibraryMemoryFilter.all.rawValue
+            filters.personFilterID = ""
+        }
+    }
+
+    /// No pins: none of the photos this map was opened for has a location, or
+    /// the active year/Library filters match no geotagged photos.
     private var emptyState: some View {
-        PaperEmptyState(
-            symbol: "mappin.slash",
-            title: String(localized: "No geotagged photos"),
-            message: String(localized: "Add a location to see places and routes.")
-        )
+        let filtered = Self.hasFilteredEmptyState(selectedYear: selectedYear, libraryFiltersActive: selection.libraryFiltersActive)
+        return VStack(spacing: 12) {
+            PaperEmptyState(
+                symbol: "mappin.slash",
+                title: filtered ? String(localized: "No matching photos") : String(localized: "No geotagged photos"),
+                message: filtered
+                    ? String(localized: "Try changing your filters.")
+                    : String(localized: "Add a location to see places and routes.")
+            )
+            if filtered {
+                Button(String(localized: "Clear filters")) {
+                    resetMapFilters()
+                }
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("map.empty.clearFilters")
+            }
+        }
+        .padding(.bottom, filtered ? 14 : 0)
         .frame(maxWidth: 320)
         .fixedSize(horizontal: false, vertical: true)
         .paperFloatingPanel()
@@ -991,30 +1059,29 @@ struct MapScreen: View {
             .shadow(color: Paper.shadow.opacity(0.12), radius: 6, y: 2)
     }
 
-    private func photoCard(_ item: MediaItem) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            ZStack(alignment: .bottomTrailing) {
-                ThumbnailView(item: item, width: 224, height: 150)
-                    .frame(width: 112, height: 75)
-                    .clipShape(RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous))
-                if item.kind == .video {
-                    Image(systemName: "video.fill")
-                        .font(.caption2)
-                        .foregroundStyle(.white)
-                        .padding(4)
-                        .shadow(color: Paper.shadow.opacity(0.35), radius: 2)
-                }
-            }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(item.title)
-            .accessibilityIdentifier("map.panel.photo.\(item.id)")
-            if let date = item.effectiveCaptureDate {
-                Text(date, format: .dateTime.year().month().day())
-                    .font(.caption2)
-                    .foregroundStyle(Paper.muted)
-            }
+    /// Background fallback when `PhotoReplica`'s `PlaceTable` is unavailable:
+    /// reads `Place` rows on a fresh `ModelContext` off `@MainActor`.
+    nonisolated static func buildPlaceIndex(in container: ModelContainer) -> NearestPlaceIndex {
+        let context = ModelContext(container)
+        let places = (try? context.fetch(FetchDescriptor<Place>(sortBy: [SortDescriptor(\.id)]))) ?? []
+        let entries: [NearestPlaceIndex.Entry] = places.compactMap { place in
+            guard let latitude = place.latitude, let longitude = place.longitude,
+                  let name = PlaceDisplayName.resolvedName(of: place) else { return nil }
+            return NearestPlaceIndex.Entry(point: GeoPoint(latitude: latitude, longitude: longitude), name: name)
         }
-        .frame(width: 112, alignment: .leading)
+        return NearestPlaceIndex(entries: entries)
+    }
+
+    /// Localized VoiceOver label for a map strip card (avoids reading raw filenames/UUIDs).
+    static func stripCardAccessibilityLabel(kind: MediaKind, captureDate: Date?) -> String {
+        let kindText: String
+        switch kind {
+        case .video: kindText = String(localized: "Video")
+        case .live: kindText = String(localized: "Live Photo")
+        case .photo: kindText = String(localized: "Photo")
+        }
+        guard let captureDate else { return kindText }
+        return "\(kindText), \(captureDate.formatted(date: .abbreviated, time: .omitted))"
     }
 
     // MARK: Behaviour
@@ -1548,5 +1615,187 @@ private struct AnyLabelStyle: LabelStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         make(configuration)
+    }
+}
+
+private struct MapStatDisclosureButton: View {
+    let count: Int
+    let title: LocalizedStringKey
+    let helpText: LocalizedStringKey
+    let identifier: String
+    let isActive: Bool
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text(count, format: .number)
+                    .font(.headline.monospacedDigit())
+                    .foregroundStyle(isActive ? Paper.accent : Paper.ink)
+                Text(title)
+                    .font(.caption)
+                    .foregroundStyle(isActive ? Paper.accent : Paper.muted)
+                Image(systemName: "chevron.down")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(isActive ? Paper.accent : Paper.muted)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .background(
+                RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous)
+                    .fill(isActive ? Paper.accent.opacity(0.08) : (isHovered ? Paper.wellHover : Color.clear))
+            )
+            .contentShape(RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .help(helpText)
+        .accessibilityIdentifier(identifier)
+    }
+}
+
+private struct MapPlaceListRow: View {
+    let flag: String
+    let name: String
+    let photoCount: Int
+    let rowIdentifier: String
+    let photosIdentifier: String
+    let onShowOnMap: () -> Void
+    let onShowPhotos: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Button(action: onShowOnMap) {
+                HStack(spacing: 10) {
+                    Text(flag)
+                        .font(.title3)
+                        .frame(width: 28)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(name)
+                            .foregroundStyle(Paper.ink)
+                        Text(String(localized: "\(photoCount) photos"))
+                            .font(.caption)
+                            .foregroundStyle(Paper.muted)
+                    }
+                    Spacer(minLength: 8)
+                }
+                .padding(.leading, 16)
+                .padding(.vertical, 7)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Show on the map")
+            .accessibilityIdentifier(rowIdentifier)
+
+            Button(action: onShowPhotos) {
+                Image(systemName: "photo.on.rectangle")
+                    .font(.callout)
+                    .foregroundStyle(Paper.muted)
+                    .frame(width: 32, height: 32)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .padding(.trailing, 8)
+            .help(String(format: String(localized: "Show photos from %@"), name))
+            .accessibilityLabel(String(format: String(localized: "Show photos from %@"), name))
+            .accessibilityIdentifier(photosIdentifier)
+        }
+        .background(isHovered ? Paper.wellHover : Color.clear)
+        .onHover { isHovered = $0 }
+    }
+}
+
+private struct MapStripPhotoButton: View {
+    let item: MediaItem
+    let onOpen: () -> Void
+    let onShowInMoments: () -> Void
+    let onOpenChapter: (() -> Void)?
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: onOpen) {
+            VStack(alignment: .leading, spacing: 5) {
+                ZStack(alignment: .bottomTrailing) {
+                    ThumbnailView(item: item, width: 224, height: 150)
+                        .frame(width: 112, height: 75)
+                        .clipShape(RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous)
+                                .strokeBorder(
+                                    isHovered ? Paper.accent.opacity(0.6) : Paper.shadow.opacity(0.08),
+                                    lineWidth: isHovered ? 1.5 : 0.5
+                                )
+                        )
+                    if item.kind == .video {
+                        HStack(spacing: 3) {
+                            Image(systemName: "video.fill")
+                                .font(.caption2)
+                            if let durationText = LibraryMediaDurationFormat.text(for: item.duration) {
+                                Text(verbatim: durationText)
+                                    .font(.caption2.monospacedDigit())
+                            }
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(Paper.shadow.opacity(0.55), in: Capsule())
+                        .padding(4)
+                    } else if item.kind == .live {
+                        Image(systemName: "livephoto")
+                            .font(.caption2)
+                            .foregroundStyle(.white)
+                            .padding(4)
+                            .shadow(color: Paper.shadow.opacity(0.4), radius: 2)
+                    }
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(MapScreen.stripCardAccessibilityLabel(kind: item.kind, captureDate: item.effectiveCaptureDate))
+                .accessibilityIdentifier("map.panel.photo.\(item.id)")
+                if let date = item.effectiveCaptureDate {
+                    Text(date, format: .dateTime.year().month().day())
+                        .font(.caption2)
+                        .foregroundStyle(isHovered ? Paper.ink : Paper.muted)
+                }
+            }
+            .frame(width: 112, alignment: .leading)
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .help("Open photo")
+        .contextMenu {
+            Button("Open photo", action: onOpen)
+            Button("Show in Moments", action: onShowInMoments)
+            if let onOpenChapter {
+                Button("Open Chapter", action: onOpenChapter)
+            }
+        }
+    }
+}
+
+private struct MapYearPillButton: View {
+    let label: String
+    let isSelected: Bool
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(verbatim: label)
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(isSelected ? Paper.accent : Paper.ink)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(
+                    isSelected ? Paper.accent.opacity(0.12) : (isHovered ? Paper.wellHover : Color.clear),
+                    in: Capsule()
+                )
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
