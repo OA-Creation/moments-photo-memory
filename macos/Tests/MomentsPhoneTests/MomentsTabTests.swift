@@ -288,6 +288,150 @@ final class MomentsTabTests: XCTestCase {
         )
     }
 
+    /// P2-7 regression: once `WritingPage` opens from a filtered Moments grid,
+    /// bumping `shelf.revision` (e.g. writing a memory) or removing the active
+    /// photo from the live filter (e.g. Unwritten/Favorites) must keep paging
+    /// strictly inside the opened filtered subset instead of expanding back to
+    /// the full library, while still pruning photos genuinely deleted from the
+    /// shelf.
+    func testFilteredMomentsPagingScopeSurvivesShelfRevisionBumpAndPrunesDeletedPhotos() async throws {
+        let session: PhoneSession = try PhoneSession.openInMemory(scenario: .threeChapters)
+        let built: Bool = await buildShelf(session)
+        XCTAssertTrue(built)
+
+        let allGridIDs: [String] = MomentsGridProjection.allGridPhotoIDs(from: session.shelf)
+        XCTAssertGreaterThan(allGridIDs.count, 5)
+        let filteredSubset = Array(allGridIDs.prefix(3))
+        let openedID: String = filteredSubset[0]
+        let secondID: String = filteredSubset[1]
+        let thirdID: String = filteredSubset[2]
+        let outsideID: String = allGridIDs[4]
+
+        defer { MomentsGridProjection.clearDisplayedPhotoIDs() }
+        MomentsGridProjection.recordDisplayedPhotoIDs(filteredSubset, shelfRevision: session.shelf.revision)
+
+        let cache = WritingMomentsPhotoIDsCache()
+        var existingIDs = Set(allGridIDs)
+
+        // Initial open locks the filtered Moments subset.
+        let initial: [String]? = cache.resolve(
+            revision: session.shelf.revision,
+            cardCount: session.shelf.cards.count,
+            isShelfBuilt: true,
+            activePhotoID: openedID,
+            displayedPhotoIDs: {
+                MomentsGridProjection.displayedPhotoIDs(
+                    forShelfRevision: session.shelf.revision,
+                    containing: openedID
+                )
+            },
+            photoExists: { existingIDs.contains($0) },
+            allGridPhotoIDs: { allGridIDs }
+        )
+        XCTAssertEqual(initial, filteredSubset)
+
+        // Writing a memory bumps `shelf.revision` so `displayedPhotoIDs` returns
+        // nil: paging must stay locked to `filteredSubset`, never `allGridIDs`.
+        let bumpedRevision: Int = session.shelf.revision + 1
+        let afterMemorySave: [String]? = cache.resolve(
+            revision: bumpedRevision,
+            cardCount: session.shelf.cards.count,
+            isShelfBuilt: true,
+            activePhotoID: openedID,
+            displayedPhotoIDs: {
+                MomentsGridProjection.displayedPhotoIDs(
+                    forShelfRevision: bumpedRevision,
+                    containing: openedID
+                )
+            },
+            photoExists: { existingIDs.contains($0) },
+            allGridPhotoIDs: { allGridIDs }
+        )
+        XCTAssertEqual(afterMemorySave, filteredSubset, "writing a memory must not expand filtered paging back to full library")
+
+        // Even if the underlying filter drops `openedID` (e.g. Unwritten filter
+        // after saving, or Favorites filter after unfavoriting), paging stays in
+        // the locked subset.
+        MomentsGridProjection.recordDisplayedPhotoIDs([secondID, thirdID], shelfRevision: bumpedRevision + 1)
+        let afterFilterDrop: [String]? = cache.resolve(
+            revision: bumpedRevision + 1,
+            cardCount: session.shelf.cards.count,
+            isShelfBuilt: true,
+            activePhotoID: openedID,
+            displayedPhotoIDs: {
+                MomentsGridProjection.displayedPhotoIDs(
+                    forShelfRevision: bumpedRevision + 1,
+                    containing: openedID
+                )
+            },
+            photoExists: { existingIDs.contains($0) },
+            allGridPhotoIDs: { allGridIDs }
+        )
+        XCTAssertEqual(afterFilterDrop, filteredSubset)
+
+        // Deleting a neighbor photo from the library prunes only that deleted
+        // photo while keeping paging strictly inside the filtered subset.
+        existingIDs.remove(secondID)
+        let afterNeighborDelete: [String]? = cache.resolve(
+            revision: bumpedRevision + 2,
+            cardCount: session.shelf.cards.count,
+            isShelfBuilt: true,
+            activePhotoID: openedID,
+            displayedPhotoIDs: { nil },
+            photoExists: { existingIDs.contains($0) },
+            allGridPhotoIDs: { allGridIDs }
+        )
+        XCTAssertEqual(afterNeighborDelete, [openedID, thirdID])
+
+        // If the active photo itself is deleted from the shelf, pin it rather
+        // than leaking unfiltered library photos.
+        existingIDs.remove(openedID)
+        let afterActiveDelete: [String]? = cache.resolve(
+            revision: bumpedRevision + 3,
+            cardCount: session.shelf.cards.count,
+            isShelfBuilt: true,
+            activePhotoID: openedID,
+            displayedPhotoIDs: { nil },
+            photoExists: { existingIDs.contains($0) },
+            allGridPhotoIDs: { allGridIDs }
+        )
+        XCTAssertEqual(afterActiveDelete, [openedID])
+
+        // External jump to a photo outside the previous locked scope re-locks
+        // against the current Moments scope when available.
+        let newSubset = [outsideID, thirdID]
+        MomentsGridProjection.recordDisplayedPhotoIDs(newSubset, shelfRevision: bumpedRevision + 4)
+        let afterExternalJump: [String]? = cache.resolve(
+            revision: bumpedRevision + 4,
+            cardCount: session.shelf.cards.count,
+            isShelfBuilt: true,
+            activePhotoID: outsideID,
+            displayedPhotoIDs: {
+                MomentsGridProjection.displayedPhotoIDs(
+                    forShelfRevision: bumpedRevision + 4,
+                    containing: outsideID
+                )
+            },
+            photoExists: { existingIDs.contains($0) },
+            allGridPhotoIDs: { allGridIDs }
+        )
+        XCTAssertEqual(afterExternalJump, newSubset)
+
+        // Without any recorded Moments scope (e.g. direct deep link), fall back
+        // to full library grid order.
+        let unrecordedCache = WritingMomentsPhotoIDsCache()
+        let fallback: [String]? = unrecordedCache.resolve(
+            revision: session.shelf.revision,
+            cardCount: session.shelf.cards.count,
+            isShelfBuilt: true,
+            activePhotoID: outsideID,
+            displayedPhotoIDs: { nil },
+            photoExists: { existingIDs.contains($0) },
+            allGridPhotoIDs: { allGridIDs }
+        )
+        XCTAssertEqual(fallback, allGridIDs)
+    }
+
     // MARK: Helpers
 
     private func makeDate(_ year: Int, _ month: Int, _ day: Int, hour: Int, calendar: Calendar) -> Date {

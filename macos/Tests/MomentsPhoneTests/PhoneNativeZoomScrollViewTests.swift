@@ -572,6 +572,93 @@ final class PhoneNativeZoomScrollViewTests: XCTestCase {
         XCTAssertEqual(restoreCount, 0, "zooming past 4x after a slight initial undershoot must never restore chrome")
     }
 
+    /// P3-1 regression: `zoomedThreshold` aligns with the `settledScale` snap
+    /// boundary (1.05x) so slight two-finger jitter inside 1.0–1.05x neither
+    /// hides chrome nor sticks zoomed on release, while real zoom >= 1.05x
+    /// enters zoomed/immersive mode normally.
+    func testMicroPinchWithinDeadzoneDoesNotHideChromeOrStickZoomed() {
+        for scale: CGFloat in [0.90, 1.00, 1.01, 1.03, 1.049, 1.05, 1.20, 2.0] {
+            let zoomed: Bool = PhoneMediaViewerGesturePolicy.isZoomed(scale)
+            let settled: CGFloat = PhoneMediaViewerGesturePolicy.settledScale(scale)
+            XCTAssertEqual(
+                zoomed,
+                settled > PhoneMediaViewerGesturePolicy.minimumZoomScale,
+                "isZoomed(\(scale)) must agree with settledScale(\(scale)) == \(settled)"
+            )
+        }
+
+        var zoomStates: [Bool] = []
+        var willZoomInCount = 0
+        var restoreCount = 0
+        let scrollView = PhoneZoomingScrollView(frame: CGRect(origin: .zero, size: viewport))
+        let coordinator = PhoneNativeZoomScrollView.Coordinator(
+            onZoomStateChange: { zoomStates.append($0) },
+            onZoomGestureBegan: {},
+            onWillZoomIn: { willZoomInCount += 1 },
+            onPinchBelowFitRelease: { restoreCount += 1 },
+            onSingleTap: {}
+        )
+        scrollView.delegate = coordinator
+        coordinator.scrollView = scrollView
+        coordinator.configure(
+            photoID: "photo",
+            ramImage: image(width: 400, height: 300),
+            sharpImage: nil,
+            sharpVisible: false,
+            viewportSize: viewport,
+            animation: nil
+        )
+        scrollView.layoutIfNeeded()
+
+        // Slight two-finger jitter into 1.02–1.04x then release -> snaps back to
+        // 1.0x without hiding chrome or entering zoomed state.
+        coordinator.scrollViewWillBeginZooming(scrollView, with: scrollView.zoomContainerView)
+        scrollView.zoomScale = 1.02
+        coordinator.scrollViewDidZoom(scrollView)
+        scrollView.zoomScale = 1.04
+        coordinator.scrollViewDidZoom(scrollView)
+        coordinator.scrollViewDidEndZooming(scrollView, with: scrollView.zoomContainerView, atScale: 1.04)
+        drainMain()
+
+        XCTAssertEqual(willZoomInCount, 0, "micro-pinch below 1.05x must never hide chrome")
+        XCTAssertEqual(restoreCount, 0)
+        XCTAssertEqual(zoomStates, [], "micro-pinch below 1.05x must not report zoomed")
+        XCTAssertEqual(scrollView.zoomScale, 1.0, accuracy: 0.001, "micro-pinch must snap back to 1.0x")
+
+        // Slight outward jitter followed by slight inward jitter (1.03x -> 0.95x)
+        // never flashes/hides chrome.
+        coordinator.scrollViewWillBeginZooming(scrollView, with: scrollView.zoomContainerView)
+        scrollView.zoomScale = 1.03
+        coordinator.scrollViewDidZoom(scrollView)
+        scrollView.minimumZoomScale = 0.5
+        scrollView.zoomScale = 0.95
+        coordinator.scrollViewDidZoom(scrollView)
+        scrollView.minimumZoomScale = PhoneMediaViewerGesturePolicy.minimumZoomScale
+        scrollView.zoomScale = 1.0
+        coordinator.scrollViewDidEndZooming(scrollView, with: scrollView.zoomContainerView, atScale: 1.0)
+        drainMain()
+
+        XCTAssertEqual(willZoomInCount, 0, "1.03x -> 0.95x jitter must never hide chrome")
+        XCTAssertEqual(restoreCount, 0)
+        XCTAssertEqual(zoomStates, [])
+
+        // resetZoom resets even a sub-threshold scale cleanly back to 1.0x.
+        scrollView.zoomScale = 1.03
+        coordinator.resetZoom(animated: false)
+        XCTAssertEqual(scrollView.zoomScale, 1.0, accuracy: 0.001)
+
+        // Real zoom past 1.05x enters zoomed/immersive mode as expected.
+        coordinator.scrollViewWillBeginZooming(scrollView, with: scrollView.zoomContainerView)
+        scrollView.zoomScale = 1.12
+        coordinator.scrollViewDidZoom(scrollView)
+        coordinator.scrollViewDidEndZooming(scrollView, with: scrollView.zoomContainerView, atScale: 1.12)
+        drainMain()
+
+        XCTAssertEqual(willZoomInCount, 1, "zooming past 1.05x must hide chrome")
+        XCTAssertEqual(zoomStates, [true])
+        XCTAssertEqual(scrollView.zoomScale, 1.12, accuracy: 0.001)
+    }
+
     private func makePagerConfig(
         ids: [String],
         activeID: String,

@@ -665,15 +665,13 @@ final class WritingUITests: PhoneUITestCase {
         )
     }
 
-    /// M6 + S6 regression:
+    /// M6 regression:
     /// 1. Pure-black immersive mode stays unbroken when swiping across an
     ///    unwritten photo and swiping back (never pops typing chrome or wipes
     ///    `isChromeHidden`).
     /// 2. Opening an unwritten photo with keyboard closed supports double-tap
     ///    2.0x zoom on pure black and single-tap immersive toggle just like
     ///    Apple Photos.
-    /// 3. Filtering the Moments grid scopes full-screen paging to the filtered
-    ///    result set rather than leaking unfiltered library photos.
     func testImmersivePreservedAcrossUnwrittenPhotoAndUnwrittenPhotoZoomsWhenKeyboardClosed() {
         // 1. Written photo D0029 -> single tap black -> swipe to unwritten D0030 -> swipe back.
         launch(open: "chapter/journeyC")
@@ -961,6 +959,150 @@ final class WritingUITests: PhoneUITestCase {
             "closing after paging to off-screen photo N must scroll the Moments grid away from photo 1 to reveal photo N"
         )
         XCTAssertGreaterThanOrEqual(afterPagedCloseTiles.count, 3, "Moments grid should show photo N's neighborhood cleanly on screen")
+    }
+
+    /// P2-7 + P3-1 regression:
+    /// 1. Opening a photo from a filtered Moments grid scopes full-screen
+    ///    paging strictly to the filtered result set, and editing + saving a
+    ///    memory (bumping `shelf.revision`) keeps paging inside that filtered
+    ///    set instead of silently expanding back to the full library.
+    /// 2. A slight two-finger micro-pinch inside the < 1.05x deadzone (even
+    ///    with staggered finger lift) neither hides chrome, enters pure black,
+    ///    sticks zoomed, nor dismisses the viewer.
+    func testFilteredMomentsPagingSurvivesMemoryEditAndMicroPinchDeadzoneKeepsChrome() {
+        launch()
+        XCTAssertTrue(openTab("tab.moments"), "Moments tab should open")
+        let firstUnfilteredTile: XCUIElement = expect("moments.photo", "Moments grid should show photos")
+        settle(0.5)
+
+        // Capture the unfiltered library pager count first, then close back to Moments.
+        firstUnfilteredTile.tap()
+        let unfilteredPager: XCUIElement = expect("writing.pager", "UIKit pager should appear from unfiltered Moments")
+        let unfilteredTotal: Int = parsePagerValue(unfilteredPager.value as? String).total
+        XCTAssertGreaterThan(unfilteredTotal, 10, "demo library should have more than 10 photos, got \(unfilteredTotal)")
+        expect("writing.back", "Back button should be visible").tap()
+        _ = expect("moments.filter.open", "Moments filter button should reappear after closing")
+
+        // Filter Moments to written photos only (7 photos out of 33 in the demo seed).
+        expect("moments.filter.open", "Moments filter button is missing").tap()
+        _ = expect("chapters.filter.sheet", "Filter sheet should appear from Moments")
+        let writtenSegment: XCUIElement = app.buttons["Written"].firstMatch
+        if writtenSegment.waitForExistence(timeout: 5) {
+            writtenSegment.tap()
+        } else {
+            expect("chapters.filter.memory.written", "Written memory filter option should appear").tap()
+        }
+        let showButton: XCUIElement = app.descendants(matching: .any)["chapters.filter.show"].firstMatch
+        if showButton.waitForExistence(timeout: 3) {
+            showButton.tap()
+        } else {
+            expect("chapters.filter.apply", "Apply filter button should appear").tap()
+        }
+        XCTAssertTrue(
+            app.descendants(matching: .any)["chapters.filter.sheet"].waitForNonExistence(timeout: timeout),
+            "Filter sheet should dismiss after applying"
+        )
+        settle(0.5)
+
+        // Open the 2nd filtered written photo (D0031, which has own memory in reading mode).
+        let filteredTiles: XCUIElementQuery = app.descendants(matching: .any).matching(identifier: "moments.photo")
+        let secondFilteredTile: XCUIElement = filteredTiles.element(boundBy: 1)
+        XCTAssertTrue(secondFilteredTile.waitForExistence(timeout: timeout), "filtered Moments grid should show at least 2 written photos")
+        secondFilteredTile.tap()
+
+        let back: XCUIElement = expect("writing.back", "WritingPage should open from filtered Moments")
+        let pager: XCUIElement = expect("writing.pager", "UIKit pager should appear from filtered Moments")
+        let zoomView: XCUIElement = expect("writing.zoom", "zoom scroll view should appear")
+        let initialFiltered = parsePagerValue(pager.value as? String)
+        XCTAssertGreaterThan(initialFiltered.total, 1, "filtered written subset should have multiple photos")
+        XCTAssertLessThan(
+            initialFiltered.total,
+            unfilteredTotal,
+            "filtered paging total (\(initialFiltered.total)) must be strictly smaller than full library (\(unfilteredTotal))"
+        )
+
+        // P2-7: Edit own memory and save (bumping `shelf.revision`). Paging must
+        // stay strictly scoped to `initialFiltered.total`, never expanding to `unfilteredTotal`.
+        let ownMemory: XCUIElement = expect("writing.memory.own", "second filtered written photo should show own memory")
+        ownMemory.tap()
+        let editor: XCUIElement = expect("writing.editor", "tapping own memory should enter typing mode")
+        editor.tap()
+        editor.typeText(" Filtered note.")
+        let window: XCUIElement = app.windows.firstMatch
+        let windowFrame: CGRect = window.frame
+        window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.28)).tap()
+        _ = expect("writing.panel.reading", "tapping blank space should save and settle back to reading mode")
+        settle(0.5)
+
+        let afterSave = parsePagerValue(pager.value as? String)
+        XCTAssertEqual(
+            afterSave.total,
+            initialFiltered.total,
+            "saving a memory must keep filtered paging scope (\(initialFiltered.total)), not expand to full library (\(unfilteredTotal))"
+        )
+
+        // Swipe left and right after saving: stays strictly inside the filtered subset.
+        let rightEdge = window.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.45))
+        let leftEdge = window.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.45))
+        rightEdge.press(forDuration: 0.02, thenDragTo: leftEdge, withVelocity: .default, thenHoldForDuration: 0)
+        XCTAssertTrue(
+            waitForCondition(timeout: 4) { self.parsePagerValue(pager.value as? String).index != afterSave.index },
+            "swiping left should advance within the filtered result set"
+        )
+        let afterSwipe = parsePagerValue(pager.value as? String)
+        XCTAssertEqual(
+            afterSwipe.total,
+            initialFiltered.total,
+            "paging after saving a memory must keep filtered total \(initialFiltered.total)"
+        )
+        leftEdge.press(forDuration: 0.02, thenDragTo: rightEdge, withVelocity: .default, thenHoldForDuration: 0)
+        XCTAssertTrue(
+            waitForCondition(timeout: 4) { self.parsePagerValue(pager.value as? String).index == afterSave.index },
+            "swiping right should return to the edited photo within the filtered result set"
+        )
+        settle(0.4)
+
+        // P3-1: Slight two-finger micro-pinch within the < 1.05x deadzone with
+        // staggered finger lift must keep chrome visible, keep non-black paper canvas,
+        // settle back to 1.0x, and never dismiss the viewer.
+        let baselineLuma: Double = topMarginLuminance(of: XCUIScreen.main.screenshot())
+        XCTAssertGreaterThan(baselineLuma, 18, "normal paper canvas backdrop should be brighter than pure black, got luma=\(baselineLuma)")
+        XCTAssertTrue(PhoneTouchSynth.isAvailable, "PhoneTouchSynth must be available for micro-pinch deadzone check")
+        let cx: CGFloat = windowFrame.midX
+        let cy: CGFloat = windowFrame.height * 0.46
+        let startHalf: CGFloat = 60
+        let endHalf: CGFloat = 62 // 62 / 60 = 1.033x, inside the 1.05x deadzone
+        var finger1: [CGPoint] = []
+        var finger2: [CGPoint] = []
+        for step in 0...12 {
+            let t = CGFloat(step) / 12.0
+            let half: CGFloat = startHalf + (endHalf - startHalf) * t
+            finger1.append(CGPoint(x: cx - half, y: cy))
+            finger2.append(CGPoint(x: cx + half, y: cy))
+        }
+        // Staggered release: finger1 lifts while finger2 lingers and drifts slightly down.
+        for step in 1...4 {
+            finger2.append(CGPoint(x: cx + endHalf, y: cy + CGFloat(step) * 3))
+        }
+        XCTAssertNoThrow(
+            try PhoneTouchSynth.playFingers([finger1, finger2], starts: [0, 0], step: 1.0 / 60.0),
+            "synthesizing micro-pinch within deadzone must succeed"
+        )
+        settle(0.5)
+
+        XCTAssertTrue(back.exists && back.isHittable, "micro-pinch below 1.05x must neither hide chrome nor dismiss the viewer")
+        XCTAssertEqual(parseZoomScale(zoomView.value as? String), 1.0, accuracy: 0.02, "micro-pinch below 1.05x must settle cleanly back to 1.0x")
+        let lumaAfterMicroPinch: Double = topMarginLuminance(of: XCUIScreen.main.screenshot())
+        XCTAssertGreaterThan(
+            lumaAfterMicroPinch,
+            18,
+            "micro-pinch below 1.05x must keep paper backdrop (not pure black), got luma=\(lumaAfterMicroPinch)"
+        )
+        XCTAssertLessThan(
+            abs(lumaAfterMicroPinch - baselineLuma),
+            12,
+            "micro-pinch below 1.05x must not darken the canvas (baseline=\(baselineLuma), after=\(lumaAfterMicroPinch))"
+        )
     }
 
     private func parsePagerValue(_ raw: String?) -> (index: Int, total: Int, gap: Int) {

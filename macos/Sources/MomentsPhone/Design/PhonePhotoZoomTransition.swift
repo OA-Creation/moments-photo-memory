@@ -269,6 +269,7 @@ final class PhonePhotoZoomHostingController: UIHostingController<AnyView>, UIGes
             let viewportWidth: Double = Double(max(self.view.bounds.width, 1))
             let isRTL: Bool = self.view.effectiveUserInterfaceLayoutDirection == .rightToLeft
             let pinching: Bool = self.touchCounter.hasMultipleTouches
+                || self.touchCounter.hadMultipleTouchesInCurrentSequence
                 || (self.session.isPinchingProvider?() ?? false)
             return PhotoZoomDismissPolicy.shouldBegin(
                 willBegin: context.willBegin,
