@@ -409,4 +409,307 @@ final class TranslationEnginePhoneTests: XCTestCase {
             }
         }
     }
+
+    func testChapterTitleTranslationShowsOriginalCaptionOnlyForPartnerNamedChapters() async {
+        // Ownership resolution rule: explicit updatedBy wins; otherwise shared chapters
+        // received from partner count as partner-named while own chapters stay untouched.
+        XCTAssertTrue(
+            PhoneActions.isPartnerNamedChapter(updatedBy: "partner-account", isShared: true, isShareOwner: true)
+        )
+        XCTAssertFalse(
+            PhoneActions.isPartnerNamedChapter(updatedBy: MomentsAccount.localID, isShared: true, isShareOwner: false)
+        )
+        XCTAssertTrue(
+            PhoneActions.isPartnerNamedChapter(updatedBy: nil, isShared: true, isShareOwner: false)
+        )
+        XCTAssertFalse(
+            PhoneActions.isPartnerNamedChapter(updatedBy: nil, isShared: true, isShareOwner: true)
+        )
+        XCTAssertFalse(
+            PhoneActions.isPartnerNamedChapter(updatedBy: nil, isShared: false, isShareOwner: false)
+        )
+
+        let engine = PhoneStubTranslationEngine()
+        let cache = TranslationCache(
+            directoryURL: tempRoot.appendingPathComponent("ChapterTitle", isDirectory: true)
+        )
+        let coordinator = TranslationCoordinator(
+            engine: engine,
+            cache: cache,
+            settingsDefaults: defaults,
+            targetLanguageProvider: { .chineseSimplified },
+            cloudEngineProvider: { PhoneUnavailableCloudEngine() },
+            transitionGate: nil
+        )
+        let glossary = PhoneTranslationGlossary.make(
+            people: [],
+            myName: "Alex",
+            partnerName: "Lina"
+        )
+        let rawTitle = "Herbst in Kyoto mit dir"
+        let titleItemID = ChapterReadTranslationSupport.chapterTitleItemID(
+            for: "trip-kyoto",
+            fallbackTitle: rawTitle
+        )
+        XCTAssertEqual(titleItemID, "trip.title.trip-kyoto")
+
+        // Before translation, no "Original: …" caption is shown.
+        XCTAssertNil(
+            ChapterReadTranslationSupport.originalTitleCaption(
+                rawTitle: rawTitle,
+                chapterID: "trip-kyoto",
+                isPartnerNamedTitle: true,
+                glossary: glossary,
+                coordinator: coordinator
+            )
+        )
+
+        _ = await coordinator.translate(
+            TranslationItemInput(
+                id: titleItemID,
+                text: rawTitle,
+                author: .partner,
+                glossary: glossary
+            )
+        )
+
+        // Own chapter title never translates or shows an original-title caption.
+        XCTAssertEqual(
+            ChapterReadTranslationSupport.resolvedChapterTitle(
+                rawTitle: rawTitle,
+                chapterID: "trip-kyoto",
+                isPartnerNamedTitle: false,
+                glossary: glossary,
+                coordinator: coordinator
+            ),
+            rawTitle
+        )
+        XCTAssertNil(
+            ChapterReadTranslationSupport.originalTitleCaption(
+                rawTitle: rawTitle,
+                chapterID: "trip-kyoto",
+                isPartnerNamedTitle: false,
+                glossary: glossary,
+                coordinator: coordinator
+            )
+        )
+
+        // Partner-named chapter title resolves to translated text (shared by Recent
+        // unwritten cards & ChapterRead) and shows the localized "Original: <title>" caption.
+        XCTAssertEqual(
+            ChapterReadTranslationSupport.resolvedChapterTitle(
+                rawTitle: rawTitle,
+                chapterID: "trip-kyoto",
+                isPartnerNamedTitle: true,
+                glossary: glossary,
+                coordinator: coordinator
+            ),
+            "iPhoneZH(\(rawTitle))"
+        )
+        let caption = ChapterReadTranslationSupport.originalTitleCaption(
+            rawTitle: rawTitle,
+            chapterID: "trip-kyoto",
+            isPartnerNamedTitle: true,
+            glossary: glossary,
+            coordinator: coordinator
+        )
+        XCTAssertNotNil(caption)
+        XCTAssertTrue(caption?.contains(rawTitle) == true, "expected raw title in caption: \(String(describing: caption))")
+
+        // Turning auto-translate off returns raw title and suppresses the caption cleanly.
+        coordinator.setAutoTranslateEnabled(false)
+        XCTAssertEqual(
+            ChapterReadTranslationSupport.resolvedChapterTitle(
+                rawTitle: rawTitle,
+                chapterID: "trip-kyoto",
+                isPartnerNamedTitle: true,
+                glossary: glossary,
+                coordinator: coordinator
+            ),
+            rawTitle
+        )
+        XCTAssertNil(
+            ChapterReadTranslationSupport.originalTitleCaption(
+                rawTitle: rawTitle,
+                chapterID: "trip-kyoto",
+                isPartnerNamedTitle: true,
+                glossary: glossary,
+                coordinator: coordinator
+            )
+        )
+
+        // Whole-chapter memories use a light card with same-line trailing footnote
+        // only when a translation footnote is present; day memories stay uncarded.
+        XCTAssertTrue(ChapterReadTripMemoryCardRule.usesLightCard(for: .trip))
+        XCTAssertFalse(ChapterReadTripMemoryCardRule.usesLightCard(for: .day))
+        XCTAssertFalse(ChapterReadTripMemoryCardRule.showsTrailingFootnote(.none))
+        XCTAssertTrue(
+            ChapterReadTripMemoryCardRule.showsTrailingFootnote(
+                .showingTranslation(providerDisplayName: "Apple", sourceLanguage: .german)
+            )
+        )
+    }
+
+    func testChapterReadMissingLanguagePackDeduplicatesToFirstItemPerPageWithoutSubscribingParent() async {
+        let engine = PhoneStubTranslationEngine()
+        engine.availabilityStatus = .supported
+        let cache = TranslationCache(
+            directoryURL: tempRoot.appendingPathComponent("ChapterReadDedup", isDirectory: true)
+        )
+        let coordinator = TranslationCoordinator(
+            engine: engine,
+            cache: cache,
+            settingsDefaults: defaults,
+            targetLanguageProvider: { .chineseSimplified },
+            cloudEngineProvider: { PhoneUnavailableCloudEngine() },
+            transitionGate: nil
+        )
+
+        let items: [TranslationItemInput] = [
+            TranslationItemInput(id: "trip-mem-1", text: "Fünf ganze Tage kaum aufs Handy geschaut.", author: .partner),
+            TranslationItemInput(id: "photo-mem-1", text: "Am Kamogawa war der Wind etwas kühl.", author: .partner),
+            TranslationItemInput(id: "comment-1", text: "Nächsten Herbst kommen wir wieder.", author: .partner),
+        ]
+        for item in items {
+            let state = await coordinator.translate(item)
+            XCTAssertEqual(state, .needsLanguagePack(source: .german, target: .chineseSimplified))
+        }
+
+        XCTAssertTrue(
+            ChapterReadTranslationSupport.showsLanguagePackPrompt(
+                for: "trip-mem-1",
+                in: items,
+                coordinator: coordinator
+            )
+        )
+        XCTAssertFalse(
+            ChapterReadTranslationSupport.showsLanguagePackPrompt(
+                for: "photo-mem-1",
+                in: items,
+                coordinator: coordinator
+            )
+        )
+        XCTAssertFalse(
+            ChapterReadTranslationSupport.showsLanguagePackPrompt(
+                for: "comment-1",
+                in: items,
+                coordinator: coordinator
+            )
+        )
+
+        // Task key on RecentUnwrittenCardChip changes on defaultEngine and languagePackRevision.
+        let keyApple0 = RecentUnwrittenCardTranslationRule.taskKey(
+            chapterID: "journeyB",
+            chapterName: "Herbst in Kyoto",
+            isPartnerNamedChapter: true,
+            targetLanguageCode: "zh-Hans",
+            isAutoTranslateEnabled: true,
+            defaultEngine: .apple,
+            glossaryFingerprint: "none",
+            languagePackRevision: 0
+        )
+        let keyCloud0 = RecentUnwrittenCardTranslationRule.taskKey(
+            chapterID: "journeyB",
+            chapterName: "Herbst in Kyoto",
+            isPartnerNamedChapter: true,
+            targetLanguageCode: "zh-Hans",
+            isAutoTranslateEnabled: true,
+            defaultEngine: .cloudAI,
+            glossaryFingerprint: "none",
+            languagePackRevision: 0
+        )
+        let keyApple1 = RecentUnwrittenCardTranslationRule.taskKey(
+            chapterID: "journeyB",
+            chapterName: "Herbst in Kyoto",
+            isPartnerNamedChapter: true,
+            targetLanguageCode: "zh-Hans",
+            isAutoTranslateEnabled: true,
+            defaultEngine: .apple,
+            glossaryFingerprint: "none",
+            languagePackRevision: 1
+        )
+        XCTAssertNotEqual(keyApple0, keyCloud0)
+        XCTAssertNotEqual(keyApple0, keyApple1)
+    }
+
+    func testRecentUpdateRowUsesCompactPureTranslationWithoutFootnoteOrMenu() {
+        let standardPresentation = RecentUpdateTranslationSupport.presentation(isAccessibilitySize: false)
+        XCTAssertEqual(standardPresentation, .compact(lineLimit: 2))
+        XCTAssertEqual(
+            RecentUpdateTranslationSupport.presentation(isAccessibilitySize: true),
+            .compact(lineLimit: 3)
+        )
+
+        let result = TranslationResult(
+            id: "recent-1",
+            translatedText: "鸭川旁边的风有点凉，但手里捧着热可可就笑出声了。",
+            sourceLanguage: .german,
+            targetLanguage: .chineseSimplified,
+            engineTier: .appleHighFidelity,
+            providerDisplayName: "Apple"
+        )
+        let model = TranslatedTextDisplayModel.make(
+            originalText: "Am Kamogawa war der Wind etwas kühl, aber mit dem heißen Kakao mussten wir lachen.",
+            author: .partner,
+            presentation: standardPresentation,
+            state: .translated(result),
+            isAutoTranslateEnabled: true,
+            showingOriginal: false,
+            isDownloadingPack: false,
+            isRefiningWithAI: false,
+            notice: .none
+        )
+
+        XCTAssertEqual(model.renderedText, result.translatedText)
+        XCTAssertEqual(model.footnote, .none)
+        XCTAssertFalse(model.showsContextMenu)
+        XCTAssertFalse(model.showsRefineWithAIAction)
+
+        let item = RecentUpdateRow.Single(
+            id: "recent-1",
+            kind: .comment,
+            chapterID: "trip-kyoto",
+            chapterName: "Kyoto",
+            photoID: "p-1",
+            memoryID: "m-1",
+            preview: "Nächstes Mal nehmen wir noch Zimtschnecken mit!",
+            date: Date(),
+            isUnread: true
+        )
+        let context = RecentUpdateTranslationSupport.context(for: item)
+        XCTAssertEqual(context.authorRoleDescription, "partner reply")
+        XCTAssertEqual(context.coarsePlaceName, "Kyoto")
+    }
+
+    func testPhoneTranslationGlossaryProtectsPeopleNamesAndFiltersFallbackLabels() {
+        let entries: [PhonePeople.Entry] = [
+            PhonePeople.Entry(id: "p1", name: "Lina", photoCount: 12, relation: nil, avatarFileURL: nil),
+            PhonePeople.Entry(id: "p2", name: "Momo", photoCount: 4, relation: nil, avatarFileURL: nil),
+        ]
+        let glossary = PhoneTranslationGlossary.make(
+            people: entries,
+            myName: "Me",
+            partnerName: "Linchen"
+        )
+        XCTAssertEqual(Set(glossary.personNames), Set(["Lina", "Momo"]))
+        XCTAssertEqual(glossary.nicknames, ["Linchen"])
+        XCTAssertFalse(glossary.nicknames.contains("Me"))
+
+        let items = PhoneWritingTranslationSupport.partnerTranslationItems(
+            memories: [
+                WritingMemoryItem(
+                    id: "partner-1",
+                    memoryID: "mem-1",
+                    text: "Lina und Momo am Fluss.",
+                    isOwn: false,
+                    isUnsent: false,
+                    isOpened: false
+                ),
+            ],
+            glossary: glossary,
+            commentsByMemoryID: { _ in [] }
+        )
+        XCTAssertEqual(items.count, 1)
+        XCTAssertEqual(items[0].glossary, glossary)
+    }
 }

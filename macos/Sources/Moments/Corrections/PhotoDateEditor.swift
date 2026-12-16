@@ -77,27 +77,34 @@ struct PhotoDateEditor: View {
             }
             .padding(16)
             .frame(width: 300)
+            .tint(Paper.accent)
             .onAppear(perform: load)
         }
     }
 
     private var fields: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Group {
-                DatePicker("", selection: $draftDate, displayedComponents: .date)
-                    .datePickerStyle(.graphical)
-                    .labelsHidden()
-                DatePicker(String(localized: "Time"), selection: $draftDate, displayedComponents: [.hourAndMinute])
-                    .datePickerStyle(.field)
-                    .accessibilityIdentifier("date.editor.time")
-            }
-            // The pickers show the clock in the photo's time zone.
-            .environment(\.timeZone, zone)
-            .environment(\.calendar, calendar)
-            HStack(spacing: 6) {
-                Text(String(localized: "Time zone"))
-                    .foregroundStyle(LibraryPalette.ink)
-                TimeZoneMenu(zone: Binding(get: { zone }, set: changeZone))
+            DatePicker("", selection: $draftDate, displayedComponents: .date)
+                .datePickerStyle(.graphical)
+                .labelsHidden()
+                // The pickers show the clock in the photo's time zone.
+                .environment(\.timeZone, zone)
+                .environment(\.calendar, calendar)
+            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 10, verticalSpacing: 8) {
+                GridRow {
+                    PaperFormLabel(String(localized: "Time"))
+                    DatePicker("", selection: $draftDate, displayedComponents: [.hourAndMinute])
+                        .datePickerStyle(.field)
+                        .labelsHidden()
+                        .environment(\.timeZone, zone)
+                        .environment(\.calendar, calendar)
+                        .accessibilityLabel(String(localized: "Time"))
+                        .accessibilityIdentifier("date.editor.time")
+                }
+                GridRow {
+                    PaperFormLabel(String(localized: "Time zone"))
+                    TimeZoneMenu(zone: Binding(get: { zone }, set: changeZone))
+                }
             }
             VStack(alignment: .leading, spacing: 3) {
                 if let original = reference?.captureDate,
@@ -128,6 +135,7 @@ struct PhotoDateEditor: View {
         Button(String(localized: "Cancel")) { dismiss() }
             .keyboardShortcut(.cancelAction)
         Button(isBatch ? String(localized: "Adjust") : String(localized: "Done")) { apply() }
+            .buttonStyle(.borderedProminent)
             .keyboardShortcut(.defaultAction)
             .accessibilityIdentifier("viewer.date.done")
     }

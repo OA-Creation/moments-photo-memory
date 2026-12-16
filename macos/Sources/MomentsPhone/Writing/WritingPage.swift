@@ -16,6 +16,7 @@ enum PhoneWritingTranslationSupport {
 
     static func partnerTranslationItems(
         memories: [WritingMemoryItem],
+        glossary: TranslationGlossary = .empty,
         commentsByMemoryID: (String) -> [PhoneComment]
     ) -> [TranslationItemInput] {
         var items: [TranslationItemInput] = []
@@ -26,7 +27,8 @@ enum PhoneWritingTranslationSupport {
                     TranslationItemInput(
                         id: memoryItemID(for: memory),
                         text: memory.text,
-                        author: .partner
+                        author: .partner,
+                        glossary: glossary
                     )
                 )
             }
@@ -43,7 +45,8 @@ enum PhoneWritingTranslationSupport {
                         TranslationItemInput(
                             id: comment.id,
                             text: comment.text,
-                            author: .partner
+                            author: .partner,
+                            glossary: glossary
                         )
                     )
                 }
@@ -1475,8 +1478,13 @@ struct WritingPage: View {
         versionsByMemoryID: [String: WritingMemoryVersionHistory]
     ) -> some View {
         let hasOwn: Bool = memories.contains(where: \.isOwn)
+        let translationGlossary: TranslationGlossary = people?.translationGlossary(
+            myName: myName,
+            partnerName: partnerName
+        ) ?? PhoneTranslationGlossary.make(people: [], myName: myName, partnerName: partnerName)
         let pageTranslationItems: [TranslationItemInput] = PhoneWritingTranslationSupport.partnerTranslationItems(
             memories: memories,
+            glossary: translationGlossary,
             commentsByMemoryID: { (id: String) in actions.comments(for: id) }
         )
         return VStack(alignment: .leading, spacing: 12) {
@@ -1493,6 +1501,7 @@ struct WritingPage: View {
                             memoryRow(
                                 item,
                                 coarsePlaceName: coarsePlaceName,
+                                translationGlossary: translationGlossary,
                                 firstMissingPackItemID: firstMissingPackItemID,
                                 onDownloadLanguagePack: downloadLanguagePack,
                                 arrival: arrival?.memoryID == item.memoryID ? arrival : nil,
@@ -1543,6 +1552,7 @@ struct WritingPage: View {
     private func memoryRow(
         _ item: WritingMemoryItem,
         coarsePlaceName: String?,
+        translationGlossary: TranslationGlossary,
         firstMissingPackItemID: String?,
         onDownloadLanguagePack: @escaping @MainActor (TranslationLanguage, TranslationLanguage) async throws -> Void,
         arrival: CommentsNotificationArrival?,
@@ -1615,6 +1625,7 @@ struct WritingPage: View {
                         itemID: translationItemID,
                         text: item.text,
                         author: .partner,
+                        glossary: translationGlossary,
                         presentation: .expanded,
                         font: PaperType.memory,
                         foregroundStyle: Paper.ink,
@@ -1659,6 +1670,7 @@ struct WritingPage: View {
                     defaultComposerTarget: arrival?.composerTarget,
                     showsAuthorAvatar: true,
                     coarsePlaceName: coarsePlaceName,
+                    glossary: translationGlossary,
                     showsLanguagePackPrompt: { (commentID: String) in
                         PhoneWritingTranslationSupport.showsLanguagePackPrompt(
                             for: commentID,

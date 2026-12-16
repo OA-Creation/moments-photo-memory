@@ -395,6 +395,9 @@ private struct AddPlaceSheet: View {
                     if cities.isEmpty {
                         Text(String(localized: "No named places in your photos yet."))
                             .foregroundStyle(Paper.muted)
+                    } else if shown.isEmpty {
+                        Text("No matching cities", tableName: "Settings")
+                            .foregroundStyle(Paper.muted)
                     }
                 }
                 Picker(String(localized: "This place is"), selection: $role) {
@@ -410,6 +413,7 @@ private struct AddPlaceSheet: View {
                 onAdd(KnownPlace(name: city.name, role: role, centre: city.centre, addedAt: .now))
                 dismiss()
             }
+            .buttonStyle(.borderedProminent)
             .keyboardShortcut(.defaultAction)
             .disabled(chosen == nil)
             .accessibilityIdentifier("settings.places.add.done")
@@ -504,6 +508,7 @@ struct PlaceConfirmSheet: View {
             Button(confirmedCount == 0 ? String(localized: "Done") : String(localized: "Confirm \(confirmedCount) places")) {
                 onConfirm(places.map { ($0, role(of: $0)) })
             }
+            .buttonStyle(.borderedProminent)
             .keyboardShortcut(.defaultAction)
             .accessibilityIdentifier("places.confirm.done")
         }
@@ -625,6 +630,7 @@ struct NotTripSheet: View {
                 onDone(isCustom ? .custom(typed) : .dailyLife, placeName != nil && remember)
                 dismiss()
             }
+            .buttonStyle(.borderedProminent)
             .keyboardShortcut(.defaultAction)
             .disabled(isCustom && typed.isEmpty)
             .accessibilityIdentifier("trips.nottrip.done")

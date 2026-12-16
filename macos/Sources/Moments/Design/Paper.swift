@@ -501,9 +501,33 @@ private struct InlineIconOffset: ViewModifier {
 
 // MARK: - Transient confirmation
 
-/// A small checkmark that pops in with a slight bounce and hides itself after
-/// 2.5 seconds. Increment `trigger` to show it.
+/// Posts a VoiceOver announcement for a transient confirmation or notice.
+enum PaperAnnouncement {
+    /// Overridable in unit tests so announcements can be verified without VoiceOver running.
+    @MainActor
+    static var sink: ((String) -> Void)?
+
+    @MainActor
+    static func post(_ message: String) {
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if let sink {
+            sink(trimmed)
+        }
+        AccessibilityNotification.Announcement(trimmed).post()
+    }
+}
+
+/// A small sage-green checkmark that pops in with a slight bounce, announces
+/// itself to VoiceOver, and hides itself after 2.5 seconds. Increment `trigger`
+/// to show it.
 struct TransientCheckmark: View {
+    static let color: Color = Paper.positive
+
+    static func announcementText(for label: String?) -> String {
+        label ?? String(localized: "Saved")
+    }
+
     let trigger: Int
     var label: String? = nil
     @State private var visible = false
@@ -515,12 +539,13 @@ struct TransientCheckmark: View {
             if let label { Text(label) }
         }
         .font(.caption.weight(.medium))
-        .foregroundStyle(Paper.accent)
+        .foregroundStyle(Self.color)
         .scaleEffect(visible || reduceMotion ? 1 : 0.6)
         .opacity(visible ? 1 : 0)
         .accessibilityHidden(!visible)
         .task(id: trigger) {
             guard trigger > 0 else { return }
+            PaperAnnouncement.post(Self.announcementText(for: label))
             withAnimation(Motion.animation(Motion.pop, reduceMotion: reduceMotion)) { visible = true }
             try? await Task.sleep(for: Motion.confirmationLifetime)
             guard !Task.isCancelled else { return }
@@ -765,14 +790,7 @@ struct PaperBanner<Actions: View>: View {
             Spacer(minLength: 8)
             actions
             if let onClose {
-                Button(action: onClose) {
-                    Image(systemName: "xmark")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Paper.muted)
-                }
-                .buttonStyle(.plain)
-                .help(closeLabel)
-                .accessibilityLabel(closeLabel)
+                PaperBannerCloseButton(label: closeLabel, action: onClose)
             }
         }
         .padding(.horizontal, 16)
@@ -781,6 +799,32 @@ struct PaperBanner<Actions: View>: View {
         .shadow(color: Paper.shadow.opacity(0.05), radius: 1, y: 1)
         .shadow(color: Paper.shadow.opacity(0.06), radius: 8, y: 3)
         .accessibilityElement(children: .contain)
+    }
+}
+
+private struct PaperBannerCloseButton: View {
+    let label: String
+    let action: () -> Void
+    @State private var isHovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "xmark")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Paper.muted)
+                .frame(minWidth: 24, minHeight: 24)
+                .background(isHovering ? Paper.wellHover : Color.clear, in: Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            withAnimation(Motion.animation(Motion.settle, reduceMotion: reduceMotion)) {
+                isHovering = hovering
+            }
+        }
+        .help(label)
+        .accessibilityLabel(label)
     }
 }
 

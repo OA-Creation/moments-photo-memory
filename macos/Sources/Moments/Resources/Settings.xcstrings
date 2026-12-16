@@ -265,6 +265,28 @@
         }
       }
     },
+    "No matching cities" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keine passenden Städte"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No matching cities"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有匹配的城市"
+          }
+        }
+      }
+    },
     "Number copied" : {
       "localizations" : {
         "de" : {

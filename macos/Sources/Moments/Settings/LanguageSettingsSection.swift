@@ -99,7 +99,7 @@ struct LanguageSettingsSection: View {
                     Paper.accent.opacity(0.08),
                     in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous)
                 )
-                .transition(.opacity.combined(with: .move(edge: .top)))
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("settings.language.relaunch-banner")
             }
@@ -211,11 +211,31 @@ struct LanguageSettingsSection: View {
         identifier: String
     ) -> some View {
         let isSelected = translationSettings.effectiveDefaultEngine == engine
-        return Button {
-            guard isEnabled else { return }
+        return TranslationEngineOptionRow(
+            title: title,
+            isSelected: isSelected,
+            isEnabled: isEnabled,
+            identifier: identifier
+        ) {
             withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
                 translationSettings.defaultEngine = engine
             }
+        }
+    }
+}
+
+private struct TranslationEngineOptionRow: View {
+    let title: String
+    let isSelected: Bool
+    let isEnabled: Bool
+    let identifier: String
+    let action: () -> Void
+    @State private var isHovering = false
+
+    var body: some View {
+        Button {
+            guard isEnabled else { return }
+            action()
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: isSelected ? "largecircle.fill.circle" : "circle")
@@ -227,10 +247,17 @@ struct LanguageSettingsSection: View {
                     .foregroundStyle(isEnabled ? Paper.ink : Paper.muted)
                 Spacer(minLength: 0)
             }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .background(
+                isHovering && isEnabled ? Paper.wellHover : Color.clear,
+                in: RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous)
+            )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(!isEnabled)
+        .onHover { isHovering = $0 }
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityIdentifier(identifier)
     }

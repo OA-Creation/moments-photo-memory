@@ -124,6 +124,7 @@ struct CommentEntryRow: View {
     let onDelete: () -> Void
     var showsAuthorAvatar: Bool = false
     var showsLanguagePackPrompt: Bool = true
+    var glossary: TranslationGlossary = .empty
     var onDownloadLanguagePack: (@MainActor (TranslationLanguage, TranslationLanguage) async throws -> Void)? = nil
     var translationContext: (() -> TranslationContext)? = nil
     var aiNotConfiguredMessage: String? = PhoneTranslationGuidance.aiNotConfiguredMessage
@@ -166,6 +167,7 @@ struct CommentEntryRow: View {
                     itemID: comment.id,
                     text: comment.text,
                     author: .partner,
+                    glossary: glossary,
                     presentation: .expanded,
                     font: PaperType.comment,
                     foregroundStyle: Paper.ink,
@@ -365,6 +367,7 @@ struct MemoryCommentsBlock: View {
     var openPhotoRoute: PhoneRoute? = nil
     var showsAuthorAvatar: Bool = false
     var coarsePlaceName: String? = nil
+    var glossary: TranslationGlossary = .empty
     var showsLanguagePackPrompt: ((String) -> Bool)? = nil
     var onDownloadLanguagePack: (@MainActor (TranslationLanguage, TranslationLanguage) async throws -> Void)? = nil
     var aiNotConfiguredMessage: String? = PhoneTranslationGuidance.aiNotConfiguredMessage
@@ -527,6 +530,7 @@ struct MemoryCommentsBlock: View {
             onDelete: { deleteComment(id: comment.id) },
             showsAuthorAvatar: showsAuthorAvatar,
             showsLanguagePackPrompt: promptAllowed,
+            glossary: glossary,
             onDownloadLanguagePack: onDownloadLanguagePack,
             translationContext: {
                 CloudAITranslationEngine.makePhotoContext(
