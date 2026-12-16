@@ -80,6 +80,7 @@ struct WritingPage: View {
     @State private var bottomOverlayHeight: CGFloat = 0
     @State private var loadedAspectRatioByPhotoID: [String: Double] = [:]
     @State private var pendingFocusOnTypingAppear = false
+    @State private var hasConsumedInitialWriteEntry = false
 
     // Fullscreen viewing, the system zoom container (`PhoneNativeZoomScrollView`,
     // maple 2026-12-12) and native media playback (A-12).
@@ -131,7 +132,12 @@ struct WritingPage: View {
 
     private var activeOpensForWriting: Bool {
         let initialCanonical = shelf.primaryPhotoID(for: photoID)
-        return (activePhotoID == photoID || activePhotoID == initialCanonical) ? opensForWriting : false
+        let isInitialPhoto: Bool = activePhotoID == photoID || activePhotoID == initialCanonical
+        return WritingPageLayout.effectiveOpensForWriting(
+            routeOpensForWriting: opensForWriting,
+            isInitialPhoto: isInitialPhoto,
+            hasConsumedInitialWriteEntry: hasConsumedInitialWriteEntry
+        )
     }
 
     private var isZoomed: Bool {
@@ -147,7 +153,8 @@ struct WritingPage: View {
     }
 
     private var hasMultipleActiveTouches: Bool {
-        zoomSession?.hasMultipleTouchesProvider?() ?? false
+        (liveGestureProviders.hasMultipleTouches?() ?? false)
+            || (zoomSession?.hasMultipleTouchesProvider?() ?? false)
     }
 
     private var hasPresentedModalSheet: Bool {
@@ -434,6 +441,15 @@ struct WritingPage: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background {
+                if zoomSession == nil {
+                    WritingWindowTouchObserver { provider in
+                        liveGestureProviders.hasMultipleTouches = provider
+                    }
+                    .frame(width: 0, height: 0)
+                    .allowsHitTesting(false)
+                }
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in
             refreshWindowMetrics()
@@ -458,7 +474,8 @@ struct WritingPage: View {
         .onChange(of: photoID) { (_: String, updated: String) in
             let canonical: String = shelf.primaryPhotoID(for: updated)
             if currentPhotoID != nil, activePhotoID != canonical {
-                switchToPhoto(canonical)
+                hasConsumedInitialWriteEntry = false
+                switchToPhoto(canonical, consumeInitialWriteEntry: false)
             }
         }
         .onChange(of: shelf.photo(id: activePhotoID)?.id) {
@@ -626,6 +643,7 @@ struct WritingPage: View {
                 isRightToLeft: layoutDirection == .rightToLeft,
                 thumbnails: thumbnails,
                 activePlaybackOverlay: playbackOverlay,
+                restingVerticalOffset: stageOffsetY,
                 knownAspectRatio: { [shelf] pageID in
                     shelf.aspectRatio(for: pageID)
                 },
@@ -686,8 +704,6 @@ struct WritingPage: View {
                     zoomSession?.isZoomedProvider = provider
                 }
             )
-            .offset(y: stageOffsetY)
-            .animation(Motion.animation(Motion.move, reduceMotion: reduceMotion), value: stageOffsetY)
             .scaleEffect(dragScale)
             .offset(y: (isUsingSystemZoom || reduceMotion) ? 0 : dragTranslationY)
             .modifier(WritingFallbackDismissGestureModifier(
@@ -1566,6 +1582,9 @@ struct WritingPage: View {
                 snippet.isOwn && !snippet.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             }
         let explicitWriteEntry: Bool = activeOpensForWriting
+        if opensForWriting {
+            hasConsumedInitialWriteEntry = true
+        }
         let initial: WritingPageMode = WritingPageLayout.initialMode(
             openedMemoryID: activeMemoryID,
             hasActiveDraft: hasActiveDraft,
@@ -1596,7 +1615,7 @@ struct WritingPage: View {
         }
     }
 
-    private func switchToPhoto(_ nextPhotoID: String) {
+    private func switchToPhoto(_ nextPhotoID: String, consumeInitialWriteEntry: Bool = true) {
         let previousID: String = activePhotoID
         let nextCanonicalID: String = shelf.primaryPhotoID(for: nextPhotoID)
         guard nextCanonicalID != previousID else { return }
@@ -1605,6 +1624,10 @@ struct WritingPage: View {
         livePhotoLoader.stop()
         actions.leaveWriting(for: previousWritingTargetID)
         photoBrightness = nil
+        pendingFocusOnTypingAppear = false
+        if consumeInitialWriteEntry, opensForWriting {
+            hasConsumedInitialWriteEntry = true
+        }
         isEditorFocused = false
         isShowingPlaceDescription = false
         isShowingExpandedEditor = false
@@ -1697,6 +1720,7 @@ struct WritingPage: View {
     }
 
     private func commitWritingIfNeeded(settleToReading: Bool) {
+        pendingFocusOnTypingAppear = false
         let writingTargetID: String = ownWritingTargetID
         let currentID: String = activePhotoID
         let saved: Bool = actions.leaveWriting(for: writingTargetID)
@@ -2102,6 +2126,54 @@ enum WritingPagingScope: Equatable, Sendable {
 private final class WritingLiveGestureProviders {
     var isPinching: (() -> Bool)?
     var isZoomed: (() -> Bool)?
+    var hasMultipleTouches: (() -> Bool)?
+}
+
+/// Attaches a passive window-level `PhoneActiveTouchCounterRecognizer` on
+/// `NavigationStack` routes (`zoomSession == nil`) so two-finger pinches whose
+/// lower finger touches the floating bottom card still report multi-touch and
+/// never trigger `PhotoDismissPanGesture`.
+private struct WritingWindowTouchObserver: UIViewRepresentable {
+    let onProviderReady: (@escaping () -> Bool) -> Void
+
+    func makeUIView(context: Context) -> ObserverView {
+        let view = ObserverView()
+        let counter = view.touchCounter
+        onProviderReady {
+            counter.hasMultipleTouches || counter.hadMultipleTouchesInCurrentSequence
+        }
+        return view
+    }
+
+    func updateUIView(_ uiView: ObserverView, context: Context) {
+        let counter = uiView.touchCounter
+        onProviderReady {
+            counter.hasMultipleTouches || counter.hadMultipleTouchesInCurrentSequence
+        }
+    }
+
+    static func dismantleUIView(_ uiView: ObserverView, coordinator: ()) {
+        uiView.detach()
+    }
+
+    final class ObserverView: UIView {
+        let touchCounter = PhoneActiveTouchCounterRecognizer()
+        private weak var attachedWindow: UIWindow?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if attachedWindow !== window {
+                attachedWindow?.removeGestureRecognizer(touchCounter)
+                attachedWindow = window
+                window?.addGestureRecognizer(touchCounter)
+            }
+        }
+
+        func detach() {
+            attachedWindow?.removeGestureRecognizer(touchCounter)
+            attachedWindow = nil
+        }
+    }
 }
 
 /// Snapshots the visible Moments result set (including active filters or search

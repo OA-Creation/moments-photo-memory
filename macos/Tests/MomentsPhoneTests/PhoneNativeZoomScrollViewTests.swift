@@ -42,6 +42,44 @@ final class PhoneNativeZoomScrollViewTests: XCTestCase {
         let zoomedCentre: CGPoint = PhoneMediaViewerGesturePolicy.centeredContentCenter(contentSize: zoomed, viewportSize: viewport)
         XCTAssertEqual(zoomedCentre.x, 502.5, accuracy: 0.01, "wider than the viewport: no horizontal inset")
         XCTAssertEqual(zoomedCentre.y, 437, accuracy: 0.01, "still shorter than the viewport: centred vertically")
+
+        // Resting vertical offset shifts fitted content inside the viewport while clamping to letterbox inset.
+        let shifted: CGPoint = PhoneMediaViewerGesturePolicy.centeredContentCenter(
+            contentSize: fitted,
+            viewportSize: viewport,
+            verticalOffset: -64
+        )
+        XCTAssertEqual(shifted.x, 201, accuracy: 0.01)
+        XCTAssertEqual(shifted.y, 373, accuracy: 0.01)
+
+        let fullHeight = CGSize(width: 402, height: 874)
+        let unclampedFull: CGPoint = PhoneMediaViewerGesturePolicy.centeredContentCenter(
+            contentSize: fullHeight,
+            viewportSize: viewport,
+            verticalOffset: -64
+        )
+        XCTAssertEqual(unclampedFull.y, 437, accuracy: 0.01, "full-height content ignores verticalOffset so panning stays edge-to-edge")
+    }
+
+    func testRestingVerticalOffsetShiftsFittedPhotoInsideFullScreenScrollViewWithoutShrinkingHitBounds() {
+        let (_, scrollView, _) = makeContainer(image: image(width: 600, height: 600))
+        XCTAssertEqual(scrollView.frame, CGRect(origin: .zero, size: viewport))
+        XCTAssertEqual(scrollView.zoomContainerView.center.y, viewport.height / 2, accuracy: 0.5)
+
+        // Applying safe-area offset moves only zoomContainerView.center.y; scrollView keeps full-screen hit bounds.
+        scrollView.setRestingVerticalOffset(-72, animated: false)
+        XCTAssertEqual(scrollView.frame, CGRect(origin: .zero, size: viewport), "scroll view frame must stay full-screen for bottom-edge pinches")
+        XCTAssertEqual(scrollView.zoomContainerView.center.y, viewport.height / 2 - 72, accuracy: 0.5)
+
+        // Zooming in smoothly returns content center to the viewport middle.
+        scrollView.setZoomScale(2.0, animated: false)
+        scrollView.centerZoomContainer()
+        XCTAssertEqual(scrollView.zoomContainerView.center.y, viewport.height / 2, accuracy: 0.5)
+
+        // Resetting back to fit restores the resting safe-area center.
+        scrollView.setZoomScale(1.0, animated: false)
+        scrollView.centerZoomContainer()
+        XCTAssertEqual(scrollView.zoomContainerView.center.y, viewport.height / 2 - 72, accuracy: 0.5)
     }
 
     func testDoubleTapZoomRectCentresTheTappedPointAndClampsLetterboxTaps() {

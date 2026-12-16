@@ -95,6 +95,17 @@ public enum WritingPageLayout {
         initialMode == .typing && opensForWriting
     }
 
+    /// Resolves whether configuring a photo should honor an explicit write
+    /// route (`opensForWriting: true`): only once for the initially opened
+    /// photo, never again after paging away and returning.
+    public static func effectiveOpensForWriting(
+        routeOpensForWriting: Bool,
+        isInitialPhoto: Bool,
+        hasConsumedInitialWriteEntry: Bool
+    ) -> Bool {
+        routeOpensForWriting && isInitialPhoto && !hasConsumedInitialWriteEntry
+    }
+
     /// Orders memories for the reading panel: the partner's above, this
     /// person's below (matching the Mac and mock-up B2), dropping blank items.
     ///

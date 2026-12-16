@@ -64,6 +64,41 @@ final class WritingPageStateTests: XCTestCase {
         )
     }
 
+    func testEffectiveOpensForWritingIsConsumedOnceAndNeverRefiresOnReturn() {
+        // First open of the initial photo from an explicit write entry honors opensForWriting.
+        XCTAssertTrue(
+            WritingPageLayout.effectiveOpensForWriting(
+                routeOpensForWriting: true,
+                isInitialPhoto: true,
+                hasConsumedInitialWriteEntry: false
+            )
+        )
+        // Paging to a neighbor photo never treats the neighbor as an explicit write entry.
+        XCTAssertFalse(
+            WritingPageLayout.effectiveOpensForWriting(
+                routeOpensForWriting: true,
+                isInitialPhoto: false,
+                hasConsumedInitialWriteEntry: true
+            )
+        )
+        // Returning to the initial photo after consuming the initial write entry stays in browse mode.
+        XCTAssertFalse(
+            WritingPageLayout.effectiveOpensForWriting(
+                routeOpensForWriting: true,
+                isInitialPhoto: true,
+                hasConsumedInitialWriteEntry: true
+            )
+        )
+        // Browse routes never enable opensForWriting.
+        XCTAssertFalse(
+            WritingPageLayout.effectiveOpensForWriting(
+                routeOpensForWriting: false,
+                isInitialPhoto: true,
+                hasConsumedInitialWriteEntry: false
+            )
+        )
+    }
+
     // MARK: Ordered memories
 
     func testOrderedMemoriesPlacesPartnerAboveOwnAndMarksUnsentAndOpened() {

@@ -1150,6 +1150,50 @@ final class WritingUITests: PhoneUITestCase {
         )
         _ = expect("writing.favorite", "top-right should still show Favorite")
 
+        // Review #3 regression: dismissing keyboard, paging to a neighbor photo, and paging back
+        // to the initially opened photo must stay in clean browse mode and NEVER pop the keyboard again.
+        let recentWindow: XCUIElement = app.windows.firstMatch
+        recentWindow.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.28)).tap()
+        _ = expect("writing.panel.reading", "tapping blank space should quietly return to clean reading mode")
+        XCTAssertTrue(
+            waitForCondition(timeout: 4) { !self.app.keyboards.firstMatch.exists },
+            "tapping blank space should dismiss keyboard"
+        )
+        let recentPager: XCUIElement = expect("writing.pager", "UIKit pager should appear from Recent")
+        let initialPagerIndex: Int = parsePagerValue(recentPager.value as? String).index
+        let rightEdge = recentWindow.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.45))
+        let leftEdge = recentWindow.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.45))
+        // Swipe to an adjacent photo (either direction depending on whether initial photo is first or last).
+        rightEdge.press(forDuration: 0.02, thenDragTo: leftEdge, withVelocity: .default, thenHoldForDuration: 0)
+        settle(0.4)
+        let movedLeft: Bool = parsePagerValue(recentPager.value as? String).index != initialPagerIndex
+        if !movedLeft {
+            leftEdge.press(forDuration: 0.02, thenDragTo: rightEdge, withVelocity: .default, thenHoldForDuration: 0)
+            settle(0.4)
+        }
+        XCTAssertNotEqual(
+            parsePagerValue(recentPager.value as? String).index,
+            initialPagerIndex,
+            "swiping from Recent unwritten photo should advance to a neighbor photo"
+        )
+        XCTAssertFalse(app.keyboards.firstMatch.exists, "swiping to neighbor photo must not raise keyboard")
+        // Swipe back to the initially opened photo -> must stay in clean reading mode with no keyboard!
+        if movedLeft {
+            leftEdge.press(forDuration: 0.02, thenDragTo: rightEdge, withVelocity: .default, thenHoldForDuration: 0)
+        } else {
+            rightEdge.press(forDuration: 0.02, thenDragTo: leftEdge, withVelocity: .default, thenHoldForDuration: 0)
+        }
+        XCTAssertTrue(
+            waitForCondition(timeout: 4) { self.parsePagerValue(recentPager.value as? String).index == initialPagerIndex },
+            "swiping back should return to the initially opened photo"
+        )
+        settle(0.5)
+        _ = expect("writing.panel.reading", "returning to the initial photo must remain in clean reading mode")
+        XCTAssertFalse(
+            app.keyboards.firstMatch.exists,
+            "returning to the initial explicit-write photo must NOT re-raise the keyboard"
+        )
+
         // 2. Browse entry from Moments grid -> clean reading state, no keyboard.
         launch()
         XCTAssertTrue(openTab("tab.moments"), "Moments tab should open")
