@@ -185,6 +185,7 @@ Timeline/WorldOutline.swift
 Translation/AppleTranslationEngine.swift
 Translation/CloudAITranslationEngine.swift
 Translation/NaturalLanguageDetector.swift
+Translation/TranslatedTextBlock.swift
 Translation/TranslationCache.swift
 Translation/TranslationCoordinator.swift
 Translation/TranslationSearchFeeder.swift
