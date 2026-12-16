@@ -48,6 +48,70 @@ final class SharedPreviewTests: XCTestCase {
         XCTAssertNil(exif[kCGImagePropertyExifDateTimeOriginal as String])
     }
 
+    func testRenderStripsAllExifGpsAndCameraMetadataFromEncodedJPEG() throws {
+        let rawImage = syntheticImage(width: 3000, height: 2000)
+        let rawData = NSMutableData()
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithData(rawData, "public.jpeg" as CFString, 1, nil))
+        let sensitiveProps: [CFString: Any] = [
+            kCGImageDestinationLossyCompressionQuality: 0.9,
+            kCGImagePropertyOrientation: 6,
+            kCGImagePropertyGPSDictionary: [
+                kCGImagePropertyGPSLatitude: 33.5731,
+                kCGImagePropertyGPSLatitudeRef: "N",
+                kCGImagePropertyGPSLongitude: 7.5898,
+                kCGImagePropertyGPSLongitudeRef: "W",
+                kCGImagePropertyGPSAltitude: 42.5
+            ],
+            kCGImagePropertyExifDictionary: [
+                kCGImagePropertyExifDateTimeOriginal: "2026:12:15 14:22:10",
+                kCGImagePropertyExifLensModel: "iPhone 16 Pro back triple camera",
+                kCGImagePropertyExifUserComment: "PrivateUserComment"
+            ],
+            kCGImagePropertyTIFFDictionary: [
+                kCGImagePropertyTIFFMake: "Apple",
+                kCGImagePropertyTIFFModel: "iPhone 16 Pro",
+                kCGImagePropertyTIFFSoftware: "26.1",
+                kCGImagePropertyTIFFOrientation: 6
+            ],
+            kCGImagePropertyIPTCDictionary: [
+                kCGImagePropertyIPTCCaptionAbstract: "SecretCaption"
+            ]
+        ]
+        CGImageDestinationAddImage(destination, rawImage, sensitiveProps as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        let inputBytes = rawData as Data
+
+        // Sanity check: input carries EXIF + GPS before scrubbing.
+        let inputSource = try XCTUnwrap(CGImageSourceCreateWithData(inputBytes as CFData, nil))
+        let inputProps = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(inputSource, 0, nil) as? [CFString: Any])
+        XCTAssertNotNil(inputProps[kCGImagePropertyGPSDictionary])
+        XCTAssertNotNil(inputProps[kCGImagePropertyExifDictionary])
+
+        let rendered = try XCTUnwrap(SharedPreview.render(imageData: inputBytes))
+        // Orientation 6 swaps 3000x2000 -> portrait 2000x3000 scaled to long edge 2048.
+        XCTAssertEqual(max(rendered.asset.pixelWidth, rendered.asset.pixelHeight), SharedPreview.maxPixelSize)
+        XCTAssertLessThan(rendered.asset.pixelWidth, rendered.asset.pixelHeight)
+
+        let outSource = try XCTUnwrap(CGImageSourceCreateWithData(rendered.data as CFData, nil))
+        let outProps = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(outSource, 0, nil) as? [CFString: Any])
+        XCTAssertEqual(outProps[kCGImagePropertyPixelWidth] as? Int, rendered.asset.pixelWidth)
+        XCTAssertEqual(outProps[kCGImagePropertyPixelHeight] as? Int, rendered.asset.pixelHeight)
+        XCTAssertNotNil(CGImageSourceCreateImageAtIndex(outSource, 0, nil))
+        XCTAssertNil(outProps[kCGImagePropertyGPSDictionary], "SharedPreview output must have 0 GPS metadata")
+        XCTAssertNil(outProps[kCGImagePropertyExifDictionary], "SharedPreview output must have 0 EXIF metadata")
+        XCTAssertNil(outProps[kCGImagePropertyExifAuxDictionary])
+        XCTAssertNil(outProps[kCGImagePropertyIPTCDictionary])
+        XCTAssertNil(outProps[kCGImagePropertyMakerAppleDictionary])
+        XCTAssertNil(outProps[kCGImagePropertyTIFFDictionary], "SharedPreview output must have 0 TIFF metadata")
+        XCTAssertNil(rendered.data.range(of: Data("Exif".utf8)), "output JPEG bitstream must contain no Exif APP1 segment")
+        XCTAssertFalse(PersonAvatarFiles.hasSensitiveMetadata(rendered.data))
+
+        // Verify sensitive strings never survive in the raw JPEG byte stream.
+        for secret in ["iPhone 16 Pro", "PrivateUserComment", "SecretCaption", "2026:12:15"] {
+            XCTAssertNil(rendered.data.range(of: Data(secret.utf8)), "output JPEG must not contain \(secret)")
+        }
+    }
+
     func testPreviewRecordFollowsItsPhoto() {
         let asset = SyncAssetRef(sha256: String(repeating: "a", count: 64), byteCount: 10, pixelWidth: 2, pixelHeight: 1)
         let record: SyncRecord = SharedPreview.record(mediaID: "m1", asset: asset, updatedAt: Date(timeIntervalSince1970: 1_700_000_000))

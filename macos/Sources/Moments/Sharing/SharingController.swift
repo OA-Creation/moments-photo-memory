@@ -1754,6 +1754,37 @@ final class SharingController {
         await circleManager.handleRemoteCircleDissolved(circleID: circleID, zoneID: zoneID, isSharedDatabase: isSharedDatabase, dailyCirclesEnabled: dailyCirclesEnabled)
     }
 
+    /// True when an active sync engine holds a registered slot for `target`
+    /// and ``DailyCirclesFlag`` is enabled.
+    func hasDailySyncSlot(for target: DailyRecipient, dailyCirclesEnabled: Bool? = nil) async -> Bool {
+        guard !lockedForAccountSwitch, (dailyCirclesEnabled ?? effectiveDailyCirclesEnabled) else { return false }
+        if let priv = privateEngine, await priv.hasRegisteredSlot(for: target) { return true }
+        if let shared = sharedEngine, await shared.hasRegisteredSlot(for: target) { return true }
+        return false
+    }
+
+    /// Enqueues a committed `DailyMoment` into the matching sync slot on
+    /// `privateEngine` or `sharedEngine` and schedules a sync pass.
+    @discardableResult
+    func enqueueDailyMoment(
+        id momentID: String,
+        target: DailyRecipient,
+        dailyCirclesEnabled: Bool? = nil
+    ) async throws -> Bool {
+        guard !lockedForAccountSwitch, (dailyCirclesEnabled ?? effectiveDailyCirclesEnabled) else { return false }
+        if let priv = privateEngine, await priv.hasRegisteredSlot(for: target) {
+            let queued = try await priv.enqueueDailyMoment(id: momentID, target: target)
+            if queued { _ = scheduleSync(after: 0, readZone: false) }
+            return queued
+        }
+        if let shared = sharedEngine, await shared.hasRegisteredSlot(for: target) {
+            let queued = try await shared.enqueueDailyMoment(id: momentID, target: target)
+            if queued { _ = scheduleSync(after: 0, readZone: false) }
+            return queued
+        }
+        return false
+    }
+
     private var hasCircleCloudTransport: Bool {
         #if DEBUG
         if testCircleCloud != nil { return true }

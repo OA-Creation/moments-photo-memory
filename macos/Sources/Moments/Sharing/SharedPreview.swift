@@ -48,15 +48,88 @@ enum SharedPreview {
             kCGImageDestinationLossyCompressionQuality: jpegQuality
         ] as CFDictionary)
         guard CGImageDestinationFinalize(destination) else { return nil }
-        let data = output as Data
+        let data = stripMetadataSegments(from: output as Data)
         return Rendered(
             data: data,
             asset: SyncAssetRef(sha256: sha256(data), byteCount: data.count, pixelWidth: width, pixelHeight: height)
         )
     }
 
+    /// Removes APP1 (EXIF/GPS/XMP), APP13 (IPTC/Photoshop), and COM segments
+    /// from a JPEG bitstream while preserving JFIF, ICC profile, and image data.
+    private static func stripMetadataSegments(from jpeg: Data) -> Data {
+        guard jpeg.count >= 4, jpeg[0] == 0xFF, jpeg[1] == 0xD8 else { return jpeg }
+        var result = Data()
+        result.reserveCapacity(jpeg.count)
+        result.append(contentsOf: [0xFF, 0xD8])
+        var index = 2
+        while index + 1 < jpeg.count {
+            guard jpeg[index] == 0xFF else { return jpeg }
+            while index < jpeg.count && jpeg[index] == 0xFF { index += 1 }
+            guard index < jpeg.count else { break }
+            let marker = jpeg[index]
+            index += 1
+            if marker == 0xDA || marker == 0xD9 {
+                result.append(0xFF)
+                result.append(marker)
+                result.append(jpeg[index...])
+                return result
+            }
+            if marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7) {
+                result.append(0xFF)
+                result.append(marker)
+                continue
+            }
+            guard index + 1 < jpeg.count else { return jpeg }
+            let length = Int(jpeg[index]) << 8 | Int(jpeg[index + 1])
+            let end = index + length
+            guard length >= 2, end <= jpeg.count else { return jpeg }
+            if marker != 0xE1 && marker != 0xED && marker != 0xFE {
+                result.append(0xFF)
+                result.append(marker)
+                result.append(jpeg[index..<end])
+            }
+            index = end
+        }
+        return result
+    }
+
+    /// Decodes encoded image bytes with EXIF orientation applied, downscales
+    /// (never upscales) to `maxPixelSize`, and redraws pixels into a JPEG with
+    /// 0 EXIF and 0 GPS metadata.
+    static func render(imageData data: Data, maxPixelSize: Int = SharedPreview.maxPixelSize) -> Rendered? {
+        guard !data.isEmpty,
+              let source = CGImageSourceCreateWithData(data as CFData, nil) else { // design-allow: image-decode 解码原图并重绘为无 EXIF/GPS 的共享预览图
+            return nil
+        }
+        let image: CGImage?
+        if let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+           let width = props[kCGImagePropertyPixelWidth] as? Int,
+           let height = props[kCGImagePropertyPixelHeight] as? Int,
+           max(width, height) > 0 {
+            let targetMax = min(maxPixelSize, max(width, height))
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: targetMax
+            ]
+            image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+                ?? CGImageSourceCreateImageAtIndex(source, 0, nil)
+        } else {
+            image = CGImageSourceCreateImageAtIndex(source, 0, nil)
+        }
+        guard let image else { return nil }
+        return render(image, maxPixelSize: maxPixelSize)
+    }
+
     static func sha256(_ data: Data) -> String {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Namespaced key in ``SharedPreviewFiles`` for a `DailyMoment`'s scrubbed
+    /// preview JPEG so daily previews never collide with `MediaItem.id`.
+    static func dailyMomentPreviewKey(momentID: String) -> String {
+        "daily-moment:" + momentID
     }
 
     /// The preview record for a photo. One preview per photo, so its ID is

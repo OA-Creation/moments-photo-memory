@@ -259,7 +259,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             accounts: SyncAccountMap,
             store: SwiftDataSyncStore,
             deviceID: String?,
-            appVersion: String
+            appVersion: String,
+            dailyCirclesEnabled: @escaping @Sendable () -> Bool
         ) throws {
             let state = try SyncStateStore(folder: registration.stateFolder)
             let recordNameBuilder: ((SyncRecordType, String) -> String)?
@@ -281,7 +282,23 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 local: store,
                 recordNameBuilder: recordNameBuilder
             )
-            coordinator.dailyBelongsToZone = registration.dailyBelongs
+            let resolvedDailyBelongs: ((SyncRecord) -> Bool)?
+            if let custom = registration.dailyBelongs {
+                resolvedDailyBelongs = custom
+            } else if let expectedCircleID = kind.dailyCircleID {
+                resolvedDailyBelongs = { [weak store] record in
+                    guard dailyCirclesEnabled(), let store else { return false }
+                    return CloudSyncEngine.localDailyRecordMatchesCircle(
+                        record,
+                        expectedCircleID: expectedCircleID,
+                        kind: kind,
+                        in: store.context
+                    )
+                }
+            } else {
+                resolvedDailyBelongs = nil
+            }
+            coordinator.dailyBelongsToZone = resolvedDailyBelongs
             let formats: SyncDeviceRegistry? = deviceID.map { id in
                 SyncDeviceRegistry(file: state.deviceListFile, deviceID: id, appVersion: appVersion)
             }
@@ -295,7 +312,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     phoneWriter = PhoneSyncWriter(
                         coordinator: coordinator,
                         zone: .shared,
-                        sharedDailyBelongs: registration.dailyBelongs
+                        sharedDailyBelongs: resolvedDailyBelongs
                     )
                 case .own:
                     let belongs: (SyncRecord) -> Bool
@@ -311,7 +328,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 case .ownPreviews:
                     throw CloudSyncEngineError.previewZoneNotAllowedInSyncEngine
                 case .circle(let circleID):
-                    let belongs: (SyncRecord) -> Bool = registration.dailyBelongs ?? { _ in false }
+                    let belongs: (SyncRecord) -> Bool = resolvedDailyBelongs ?? { _ in false }
                     phoneWriter = PhoneSyncWriter(
                         coordinator: coordinator,
                         zone: .circle(id: circleID, belongs: belongs)
@@ -557,7 +574,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 accounts: accounts,
                 store: store,
                 deviceID: deviceID,
-                appVersion: appVersion
+                appVersion: appVersion,
+                dailyCirclesEnabled: dailyCirclesEnabled
             )
             if slot.kind == .own {
                 slot.coordinator.ignoresKey = { key in
@@ -762,7 +780,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
         let slot = try ZoneSlot(
             registration: registration, kind: kind, scope: scope,
-            accounts: accounts, store: store, deviceID: deviceID, appVersion: appVersion
+            accounts: accounts, store: store, deviceID: deviceID, appVersion: appVersion,
+            dailyCirclesEnabled: dailyCirclesEnabledProvider
         )
         slots.append(slot)
         slotsByZoneID[slot.zoneID] = slot
@@ -819,6 +838,80 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     func unregisterCircleSlot(circleID: String, forgetState: Bool = false) throws -> Bool {
         guard let zoneID = zoneIDByKind[.circle(id: circleID)] else { return false }
         return try unregisterCircleSlot(zoneID: zoneID, forgetState: forgetState)
+    }
+
+    /// True when the sync slot for `target` is registered on this engine and
+    /// ``DailyCirclesFlag`` is enabled.
+    func hasRegisteredSlot(for target: DailyRecipient) -> Bool {
+        guard !forgotten, isDailyCirclesEnabled, let kind = Self.slotKind(for: target) else { return false }
+        return slot(kind: kind) != nil
+    }
+
+    /// Enqueues an already-committed `DailyMoment` into the exact zone slot
+    /// matching `target` (`.couple` -> `.partnerShared`; `.circle(id:)` ->
+    /// `.circle(id:)`). Refuses `.onlyMe`, cross-circle mismatches, missing
+    /// slots, and flag-off calls so records can never cross zones.
+    @discardableResult
+    func enqueueDailyMoment(id momentID: String, target: DailyRecipient) throws -> Bool {
+        guard !forgotten, isDailyCirclesEnabled, let kind = Self.slotKind(for: target),
+              let slot = slot(kind: kind), let expectedCircleID = kind.dailyCircleID else {
+            return false
+        }
+        guard let moment = try SyncModelCoding.find(DailyMoment.self, #Predicate { $0.id == momentID }, in: context),
+              moment.circleID == expectedCircleID else {
+            return false
+        }
+        store.snapshot.invalidate()
+        let key = SyncRecordKey(.dailyMoment, momentID)
+        if let phoneWriter = slot.phoneWriter {
+            store.withApplyCircleID(expectedCircleID) {
+                phoneWriter.saved([key], deleted: [])
+            }
+        } else {
+            slot.coordinator.localRecordChanged(key)
+        }
+        guard slot.coordinator.pending.hasPendingSave(key) else { return false }
+        try slot.coordinator.flush()
+        mirrorPendingIntoEngine(for: slot)
+        publish(slot: slot)
+        return true
+    }
+
+    private static func slotKind(for target: DailyRecipient) -> ZoneSlotKind? {
+        switch target {
+        case .couple: return .partnerShared
+        case .circle(let id): return .circle(id: id)
+        case .onlyMe: return nil
+        }
+    }
+
+    nonisolated static func localDailyRecordMatchesCircle(
+        _ record: SyncRecord,
+        expectedCircleID: String,
+        kind: ZoneSlotKind,
+        in context: ModelContext
+    ) -> Bool {
+        switch record.type {
+        case .circleMeta:
+            if case .circle(let circleID) = kind {
+                return record.id == circleID
+            }
+            return false
+        case .dailyMoment:
+            let targetID = record.id
+            guard let moment = try? SyncModelCoding.find(DailyMoment.self, #Predicate { $0.id == targetID }, in: context) else {
+                return false
+            }
+            return moment.circleID == expectedCircleID
+        case .dailyReply, .dailyReaction:
+            guard let momentID = record.string("dailyMomentID"),
+                  let parent = try? SyncModelCoding.find(DailyMoment.self, #Predicate { $0.id == momentID }, in: context) else {
+                return false
+            }
+            return parent.circleID == expectedCircleID
+        default:
+            return false
+        }
     }
 
     var status: Status {
@@ -1263,6 +1356,17 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 }
             }
 
+            if isDailyCirclesEnabled {
+                for circleSlot in slots where !circleSlot.phonePushOnly {
+                    guard case .circle(let circleID) = circleSlot.kind else { continue }
+                    let circleKeys = try circleKeys(for: circleID, records: records)
+                    circleSlot.coordinator.releaseHolds(outside: circleKeys)
+                    circleSlot.coordinator.updateSharedKeys(circleKeys)
+                    let circleView = records.filter { circleKeys.contains($0.key) }
+                    circleSlot.coordinator.reconcile(localRecords: circleView)
+                }
+            }
+
             try saveLibrary()
             for slot in slots where !slot.phonePushOnly {
                 try slot.coordinator.flush()
@@ -1457,6 +1561,28 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         descriptor.propertiesToFetch = [\.id]
         let moments = try context.fetch(descriptor)
         return Set(moments.map(\.id))
+    }
+
+    private func circleKeys(for circleID: String, records: [SyncRecord]) throws -> Set<SyncRecordKey> {
+        var descriptor = FetchDescriptor<DailyMoment>(predicate: #Predicate { $0.circleID == circleID })
+        descriptor.propertiesToFetch = [\.id]
+        let momentIDs = Set(try context.fetch(descriptor).map(\.id))
+        var keys = Set<SyncRecordKey>()
+        for record in records where record.type.spaces.contains(.circle) {
+            switch record.type {
+            case .circleMeta where record.id == circleID:
+                keys.insert(record.key)
+            case .dailyMoment where momentIDs.contains(record.id):
+                keys.insert(record.key)
+            case .dailyReply, .dailyReaction:
+                if let momentID = record.string("dailyMomentID"), momentIDs.contains(momentID) {
+                    keys.insert(record.key)
+                }
+            default:
+                break
+            }
+        }
+        return keys
     }
 
     private func sharedKeys(for slot: ZoneSlot, sharingScope: SharingScope?, records: [SyncRecord]) throws -> Set<SyncRecordKey> {
@@ -2166,13 +2292,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     recordName: name,
                     zoneID: slot.zoneID,
                     systemFields: systemFields,
-                    assetFile: { [previews, extraAssetFile] asset in
-                        if record.type == .previewAsset {
-                            let mediaID = record.fields["mediaID"]?.stringValue ?? ""
-                            let url = previews.url(mediaID: mediaID)
-                            return FileManager.default.fileExists(atPath: url.path) ? url : nil
-                        }
-                        return extraAssetFile?(record, asset)
+                    assetFile: { asset in
+                        self.resolveAssetFileURL(for: record, asset: asset)
                     }
                 ) else {
                     slot.coordinator.sendRefused(change)
@@ -3350,13 +3471,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     recordName: name,
                     zoneID: slot.zoneID,
                     systemFields: systemFields,
-                    assetFile: { [previews, extraAssetFile] asset in
-                        if record.type == .previewAsset {
-                            let mediaID = record.fields["mediaID"]?.stringValue ?? ""
-                            let url = previews.url(mediaID: mediaID)
-                            return FileManager.default.fileExists(atPath: url.path) ? url : nil
-                        }
-                        return extraAssetFile?(record, asset)
+                    assetFile: { asset in
+                        self.resolveAssetFileURL(for: record, asset: asset)
                     }
                 ) {
                     saves.append(ckRecord)
@@ -3430,13 +3546,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                    recordName: name,
                    zoneID: slot.zoneID,
                    systemFields: systemFields,
-                   assetFile: { [previews, extraAssetFile] asset in
-                       if record.type == .previewAsset {
-                           let mediaID = record.fields["mediaID"]?.stringValue ?? ""
-                           let url = previews.url(mediaID: mediaID)
-                           return FileManager.default.fileExists(atPath: url.path) ? url : nil
-                       }
-                       return extraAssetFile?(record, asset)
+                   assetFile: { asset in
+                       self.resolveAssetFileURL(for: record, asset: asset)
                    }
                ) {
                 let actualName = ckRecord.recordID.recordName
@@ -3628,6 +3739,19 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
     }
 
+    private func resolveAssetFileURL(for record: SyncRecord, asset: SyncAssetRef) -> URL? {
+        if record.type == .previewAsset {
+            let mediaID = record.fields["mediaID"]?.stringValue ?? ""
+            let url = previews.url(mediaID: mediaID)
+            return FileManager.default.fileExists(atPath: url.path) ? url : nil
+        }
+        if record.type == .dailyMoment, isDailyCirclesEnabled {
+            let url = previews.url(mediaID: SharedPreview.dailyMomentPreviewKey(momentID: record.id))
+            return FileManager.default.fileExists(atPath: url.path) ? url : nil
+        }
+        return extraAssetFile?(record, asset)
+    }
+
     private func storeAsset(
         at url: URL,
         type: SyncRecordType,
@@ -3661,6 +3785,17 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 if let targetID, !targetID.isEmpty {
                     batchPartnerMediaIDs.insert(targetID)
                 }
+            }
+            return SyncAssetRef(sha256: SharedPreview.sha256(data), byteCount: data.count, pixelWidth: 0, pixelHeight: 0)
+        }
+        if type == .dailyMoment, isDailyCirclesEnabled {
+            guard let data = try? Data(contentsOf: url), !data.isEmpty else { return nil }
+            do {
+                _ = try previews.write(data, mediaID: SharedPreview.dailyMomentPreviewKey(momentID: recordID))
+            } catch {
+                assetWriteFailedInBatch = true
+                noteLocalFailure(error, applying: true)
+                return nil
             }
             return SyncAssetRef(sha256: SharedPreview.sha256(data), byteCount: data.count, pixelWidth: 0, pixelHeight: 0)
         }
