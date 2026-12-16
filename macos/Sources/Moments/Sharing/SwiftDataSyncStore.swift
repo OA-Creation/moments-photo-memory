@@ -176,6 +176,9 @@ final class SwiftDataSyncStore: SyncLocalStore {
         hasUnflushedSyncWrites = true
         var left: Set<SyncRecordKey> = []
         perform { left = try applier.delete(key) }
+        if key.type == .dailyMoment, dailyCirclesEnabled() {
+            previews?.remove(mediaID: SharedPreview.dailyMomentPreviewKey(momentID: key.id))
+        }
         return left
     }
 
@@ -371,6 +374,10 @@ final class SwiftDataSyncStore: SyncLocalStore {
         var result = withOrphanLinks(record)
         if result.type == .person, let avatar = personAvatarAsset(for: result) {
             result["avatar"] = .asset(avatar)
+        } else if result.type == .dailyMoment,
+                  dailyCirclesEnabled(),
+                  let preview = previewAsset(mediaID: SharedPreview.dailyMomentPreviewKey(momentID: result.id)) {
+            result["preview"] = .asset(preview)
         }
         return result
     }

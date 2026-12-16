@@ -93,7 +93,7 @@ enum CloudKitRecordCoding {
         zoneID: CKRecordZone.ID,
         systemFields: Data?,
         currentAccountID: String? = nil,
-        assetFile: (SyncAssetRef) -> URL?
+        assetFileByField: (String, SyncAssetRef) -> URL?
     ) -> CKRecord? {
         guard canEncode(record.type, in: space, zoneID: zoneID),
               let wireType = SyncWireNames.recordTypeName(record.type, in: space) else { return nil }
@@ -107,7 +107,7 @@ enum CloudKitRecordCoding {
         }
         let encrypted = SyncWireNames.encryptedFields(record.type, in: space)
         for field in record.type.spec.fields {
-            let encoded = value(record.fields[field.name], assetFile: assetFile)
+            let encoded = value(record.fields[field.name], assetFile: { assetFileByField(field.name, $0) })
             write(encoded, forKey: field.name, encrypted: encrypted.contains(field.name), to: ckRecord)
         }
         let midValue = record.fields[SyncSchema.idField]?.stringValue as NSString?
@@ -118,6 +118,26 @@ enum CloudKitRecordCoding {
             write(NSNumber(value: Int64(format)), forKey: SyncSchema.formatField, encrypted: encrypted.contains(SyncSchema.formatField), to: ckRecord)
         }
         return ckRecord
+    }
+
+    static func ckRecord(
+        from record: SyncRecord,
+        space: SyncSpace,
+        recordName: String,
+        zoneID: CKRecordZone.ID,
+        systemFields: Data?,
+        currentAccountID: String? = nil,
+        assetFile: (SyncAssetRef) -> URL?
+    ) -> CKRecord? {
+        ckRecord(
+            from: record,
+            space: space,
+            recordName: recordName,
+            zoneID: zoneID,
+            systemFields: systemFields,
+            currentAccountID: currentAccountID,
+            assetFileByField: { _, asset in assetFile(asset) }
+        )
     }
 
     /// Convenience overload for `.shared` callers and legacy tests.
@@ -171,7 +191,7 @@ enum CloudKitRecordCoding {
             of: ckRecord,
             specs: SyncSchema.deviceFields,
             encrypted: [],
-            storeAsset: { (_: URL) -> SyncAssetRef? in nil }
+            storeAsset: { (_: String, _: URL) -> SyncAssetRef? in nil }
         )
         return (ckRecord.recordID.recordName, fields, encodeSystemFields(ckRecord), ckRecord.modificationDate)
     }
@@ -231,7 +251,7 @@ enum CloudKitRecordCoding {
     static func syncRecord(
         from ckRecord: CKRecord,
         expectedSpace: SyncSpace,
-        storeAsset: (URL, SyncRecordType, String) -> SyncAssetRef?
+        storeAssetByField: (URL, SyncRecordType, String, String) -> SyncAssetRef?
     ) -> SyncRecord? {
         guard let type = SyncWireNames.decode(recordTypeName: ckRecord.recordType, in: expectedSpace),
               canDecode(type, from: ckRecord, expectedSpace: expectedSpace) else { return nil }
@@ -245,7 +265,7 @@ enum CloudKitRecordCoding {
             of: ckRecord,
             specs: type.spec.fields,
             encrypted: encrypted,
-            storeAsset: { url in storeAsset(url, type, resolvedRecordID) }
+            storeAsset: { fieldName, url in storeAssetByField(url, type, resolvedRecordID, fieldName) }
         )
         if let explicitID {
             record.fields[SyncSchema.idField] = .string(explicitID)
@@ -254,6 +274,18 @@ enum CloudKitRecordCoding {
             record.fields[SyncSchema.formatField] = .int(format.intValue)
         }
         return record
+    }
+
+    static func syncRecord(
+        from ckRecord: CKRecord,
+        expectedSpace: SyncSpace,
+        storeAsset: (URL, SyncRecordType, String) -> SyncAssetRef?
+    ) -> SyncRecord? {
+        syncRecord(
+            from: ckRecord,
+            expectedSpace: expectedSpace,
+            storeAssetByField: { url, type, recordID, _ in storeAsset(url, type, recordID) }
+        )
     }
 
     /// Convenience overload for `.shared` callers and legacy tests.
@@ -266,7 +298,7 @@ enum CloudKitRecordCoding {
         of ckRecord: CKRecord,
         specs: [SyncFieldSpec],
         encrypted: Set<String>,
-        storeAsset: (URL) -> SyncAssetRef?
+        storeAsset: (String, URL) -> SyncAssetRef?
     ) -> [String: SyncValue] {
         var fields: [String: SyncValue] = [:]
         for field in specs {
@@ -280,7 +312,7 @@ enum CloudKitRecordCoding {
             case .date: if let date = raw as? Date { fields[field.name] = .date(date) }
             case .data: if let data = raw as? Data { fields[field.name] = .data(data) }
             case .asset:
-                if let asset = raw as? CKAsset, let url = asset.fileURL, let ref = storeAsset(url) {
+                if let asset = raw as? CKAsset, let url = asset.fileURL, let ref = storeAsset(field.name, url) {
                     fields[field.name] = .asset(ref)
                 }
             }

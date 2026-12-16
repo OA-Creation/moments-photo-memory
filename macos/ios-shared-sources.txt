@@ -140,6 +140,7 @@ Sharing/CircleSharingManager.swift
 Sharing/CloudKitRecordCoding.swift
 Sharing/CloudSyncEngine.swift
 Sharing/DailyCirclesFlag.swift
+Sharing/DailySendQueue.swift
 Sharing/OnDemandCloudMediaStore.swift
 Sharing/OwnPreviewTransport.swift
 Sharing/OwnZoneKeychain.swift

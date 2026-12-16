@@ -22,7 +22,16 @@ enum SharedPreview {
     }
 
     /// Downscales (never upscales) and re-encodes as JPEG without metadata.
-    static func render(_ image: CGImage, maxPixelSize: Int = SharedPreview.maxPixelSize) -> Rendered? {
+    /// When `stripMetadata` is `false` (the default for legacy couple previews
+    /// and avatars), output bytes match `main` identically so existing `sha256`
+    /// hashes never churn when `DailyCirclesFlag` is off. Daily-share paths pass
+    /// `stripMetadata: true` to strip all non-whitelisted APPn/COM segments
+    /// fail-closed.
+    static func render(
+        _ image: CGImage,
+        maxPixelSize: Int = SharedPreview.maxPixelSize,
+        stripMetadata: Bool = false
+    ) -> Rendered? {
         let longEdge = max(image.width, image.height)
         guard longEdge > 0 else { return nil }
         let scale = min(1, Double(maxPixelSize) / Double(longEdge))
@@ -48,15 +57,143 @@ enum SharedPreview {
             kCGImageDestinationLossyCompressionQuality: jpegQuality
         ] as CFDictionary)
         guard CGImageDestinationFinalize(destination) else { return nil }
-        let data = output as Data
+        let data: Data
+        if stripMetadata {
+            guard let stripped = stripMetadataSegments(from: output as Data) else { return nil }
+            data = stripped
+        } else {
+            data = output as Data
+        }
         return Rendered(
             data: data,
             asset: SyncAssetRef(sha256: sha256(data), byteCount: data.count, pixelWidth: width, pixelHeight: height)
         )
     }
 
+    private static let iccProfilePrefix: [UInt8] = Array("ICC_PROFILE\0".utf8)
+
+    /// Fail-closed JPEG metadata scrubber: parses the full bitstream (including
+    /// multi-scan/progressive scans and trailing bytes after EOI), keeps only
+    /// whitelisted `APP0` (JFIF) and `APP2` (`ICC_PROFILE\0`) application
+    /// segments, strips all other `APPn` (EXIF/XMP/GPS/MPF/IPTC) and `COM`
+    /// segments, and truncates anything after `EOI`. Returns `nil` on any
+    /// malformed or incomplete JPEG so unstripped bytes can never leak.
+    static func stripMetadataSegments(from jpeg: Data) -> Data? {
+        let bytes = Array(jpeg)
+        guard bytes.count >= 4, bytes[0] == 0xFF, bytes[1] == 0xD8 else { return nil }
+        var result = Data()
+        result.reserveCapacity(bytes.count)
+        result.append(contentsOf: [0xFF, 0xD8])
+        var index = 2
+        var sawSOS = false
+        while index < bytes.count {
+            guard bytes[index] == 0xFF else { return nil }
+            while index < bytes.count && bytes[index] == 0xFF { index += 1 }
+            guard index < bytes.count else { return nil }
+            let marker = bytes[index]
+            index += 1
+            if marker == 0x00 || marker == 0xD8 || (marker >= 0xD0 && marker <= 0xD7) {
+                return nil
+            }
+            if marker == 0xD9 {
+                guard sawSOS else { return nil }
+                result.append(contentsOf: [0xFF, 0xD9])
+                return result
+            }
+            if marker == 0x01 {
+                result.append(contentsOf: [0xFF, 0x01])
+                continue
+            }
+            guard index + 1 < bytes.count else { return nil }
+            let length = (Int(bytes[index]) << 8) | Int(bytes[index + 1])
+            let end = index + length
+            guard length >= 2, end <= bytes.count else { return nil }
+            if marker == 0xDA {
+                sawSOS = true
+                result.append(contentsOf: [0xFF, 0xDA])
+                result.append(contentsOf: bytes[index..<end])
+                index = end
+                while index < bytes.count {
+                    let byte = bytes[index]
+                    if byte != 0xFF {
+                        result.append(byte)
+                        index += 1
+                        continue
+                    }
+                    var ffEnd = index + 1
+                    while ffEnd < bytes.count && bytes[ffEnd] == 0xFF { ffEnd += 1 }
+                    guard ffEnd < bytes.count else { return nil }
+                    let next = bytes[ffEnd]
+                    if next == 0x00 {
+                        guard ffEnd == index + 1 else { return nil }
+                        result.append(contentsOf: [0xFF, 0x00])
+                        index = ffEnd + 1
+                        continue
+                    }
+                    if next >= 0xD0 && next <= 0xD7 {
+                        result.append(contentsOf: [0xFF, next])
+                        index = ffEnd + 1
+                        continue
+                    }
+                    // Hand off to the outer loop at `index` (pointing at 0xFF).
+                    break
+                }
+                continue
+            }
+            let keep: Bool
+            switch marker {
+            case 0xE0:
+                keep = true
+            case 0xE2:
+                let payloadStart = index + 2
+                keep = end - payloadStart >= iccProfilePrefix.count
+                    && bytes[payloadStart..<(payloadStart + iccProfilePrefix.count)].elementsEqual(iccProfilePrefix)
+            case 0xE1, 0xE3...0xEF, 0xFE:
+                keep = false
+            default:
+                keep = true
+            }
+            if keep {
+                result.append(contentsOf: [0xFF, marker])
+                result.append(contentsOf: bytes[index..<end])
+            }
+            index = end
+        }
+        return nil
+    }
+
+    /// Decodes encoded image bytes with EXIF orientation applied, downscales
+    /// (never upscales) to `maxPixelSize`, and redraws pixels into a JPEG with
+    /// 0 EXIF and 0 GPS metadata.
+    static func render(imageData data: Data, maxPixelSize: Int = SharedPreview.maxPixelSize) -> Rendered? {
+        guard !data.isEmpty,
+              let source = CGImageSourceCreateWithData(data as CFData, nil), // design-allow: image-decode 解码原图并重绘为无 EXIF/GPS 的共享预览图
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = props[kCGImagePropertyPixelWidth] as? Int,
+              let height = props[kCGImagePropertyPixelHeight] as? Int,
+              max(width, height) > 0 else {
+            return nil
+        }
+        let targetMax = min(maxPixelSize, max(width, height))
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: targetMax
+        ]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            return nil
+        }
+        return render(image, maxPixelSize: maxPixelSize, stripMetadata: true)
+    }
+
     static func sha256(_ data: Data) -> String {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Namespaced key in ``SharedPreviewFiles`` for a `DailyMoment`'s scrubbed
+    /// preview JPEG so daily previews never collide with `MediaItem.id`.
+    static func dailyMomentPreviewKey(momentID: String) -> String {
+        "daily-moment:" + momentID
     }
 
     /// The preview record for a photo. One preview per photo, so its ID is
