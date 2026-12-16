@@ -1822,6 +1822,7 @@ private final class LibraryPinchTierSheet {
     private(set) var layout: LibraryPinchWindowLayout?
     var tileCount: Int { activeTiles.count }
     var pooledTileCount: Int { activeTiles.count + spareTiles.count }
+    var renderedScale: Double { Double(contentLayer.transform.m11) }
     private(set) var hasPendingVisibleFooters = false
 
     init() {
@@ -2101,6 +2102,7 @@ final class LibraryPinchCanvasView: NSView {
     var activeTileCount: Int { activeSheet.tileCount }
     var outgoingTileCount: Int { outgoingSheet.tileCount }
     var pooledTileCount: Int { activeSheet.pooledTileCount + outgoingSheet.pooledTileCount }
+    var activeRenderedScale: Double { activeSheet.renderedScale }
     var hasPendingVisibleFooters: Bool { activeSheet.hasPendingVisibleFooters }
 
     override init(frame frameRect: NSRect) {
@@ -2169,6 +2171,7 @@ final class LibraryPinchCanvasView: NSView {
         activeScale: Double,
         outgoingScale: Double,
         pointer: CGPoint,
+        outgoingPointer: CGPoint? = nil,
         context: LibraryPinchCanvasContext
     ) {
         CATransaction.begin()
@@ -2180,7 +2183,7 @@ final class LibraryPinchCanvasView: NSView {
         outgoingSheet.clearPendingFooters()
         outgoingSheet.updateTransform(
             scale: outgoingScale,
-            pointer: pointer,
+            pointer: outgoingPointer ?? pointer,
             viewport: bounds.size,
             opacity: 1,
             context: nil,
@@ -2204,6 +2207,7 @@ final class LibraryPinchCanvasView: NSView {
         activeScale: Double,
         outgoingScale: Double?,
         pointer: CGPoint,
+        outgoingPointer: CGPoint? = nil,
         outgoingOpacity: Float,
         context: LibraryPinchCanvasContext?,
         renderDeferredFooters: Bool = true
@@ -2222,7 +2226,7 @@ final class LibraryPinchCanvasView: NSView {
         if let outgoingScale, outgoingOpacity > 0.001 {
             outgoingSheet.updateTransform(
                 scale: outgoingScale,
-                pointer: pointer,
+                pointer: outgoingPointer ?? pointer,
                 viewport: bounds.size,
                 opacity: outgoingOpacity,
                 context: nil,

@@ -560,6 +560,93 @@ final class MomentsLibraryPinchUITests: XCTestCase {
         XCTAssertLessThan(stats.meanAbsDiff, 8.0, "Canvas did not adapt to sidebar toggle mid-pinch")
     }
 
+    /// Verifies P1-4 & P3-4: under Reduce Motion, pinching the Mac grid never
+    /// continuously scales the canvas (`1.000` on every frame), instead stepping
+    /// directly via a brief crossfade once crossing a threshold or on lift;
+    /// interrupting a pinch mid-gesture (opening Settings / switching windows)
+    /// removes the canvas immediately and lands the grid on a legal column step.
+    func testReduceMotionPinchStepsWithoutContinuousScalingAndRecoversOnInterrupt() throws {
+        let app = launch(forceMotion: false, extraArguments: ["-MomentsUITestReduceMotion"])
+        let slider = app.sliders["library.zoom"]
+        XCTAssertTrue(slider.waitForExistence(timeout: timeout))
+        let startValue = sliderValue(slider)
+        let startWidth = photoWidth(app)
+
+        let anchor = try middlePhoto(app)
+        let finger = CGPoint(x: anchor.frame.midX, y: anchor.frame.midY)
+        hover(app, at: finger)
+
+        // 1. Sub-threshold spread: no scaling mid-gesture, no step change on release.
+        send("pinch 0.10 60 \(finger.x) \(finger.y)")
+        settle(0.45)
+        XCTAssertEqual(pinchScale(app), 1.0, accuracy: 0.001, "Reduce Motion scaled the grid during a sub-threshold spread")
+        settle(1.6)
+        XCTAssertFalse(pinchCanvasActive(app), "Canvas remained active after sub-threshold Reduce Motion spread")
+        XCTAssertEqual(sliderValue(slider), startValue, accuracy: 0.001)
+        let subRange = pinchScaleRange(app)
+        XCTAssertEqual(subRange.min, 1.0, accuracy: 0.001)
+        XCTAssertEqual(subRange.max, 1.0, accuracy: 0.001)
+
+        // 2. Spread across threshold: steps directly with a brief crossfade, zero scaling.
+        let beforeSpread = pinchReport(app)
+        send("pinch 0.50 60 \(finger.x) \(finger.y)")
+        settle(0.45)
+        XCTAssertEqual(pinchScale(app), 1.0, accuracy: 0.001, "Reduce Motion continuously scaled the grid during spread")
+        settle(1.8)
+        let spreadReport = pinchFrames(app, "reduce-motion-spread", after: beforeSpread)
+        let spreadValue = sliderValue(slider)
+        XCTAssertGreaterThan(spreadValue, startValue, "Reduce Motion spread did not move to a larger step")
+        XCTAssertGreaterThan(photoWidth(app), startWidth * 1.15, "Reduce Motion spread did not enlarge photos")
+        XCTAssertGreaterThan(spreadReport.crossfades, 0, "Reduce Motion step change did not crossfade")
+        XCTAssertFalse(pinchCanvasActive(app), "Canvas remained active after Reduce Motion spread")
+        let spreadRange = pinchScaleRange(app)
+        XCTAssertEqual(spreadRange.min, 1.0, accuracy: 0.001, "Reduce Motion drew scale < 1.0 during spread: \(spreadRange)")
+        XCTAssertEqual(spreadRange.max, 1.0, accuracy: 0.001, "Reduce Motion drew scale > 1.0 during spread: \(spreadRange)")
+
+        // 3. Pinch back in across threshold: steps directly back, zero scaling.
+        let beforePinch = pinchReport(app)
+        pinch(total: -0.45, steps: 50, at: finger)
+        _ = pinchFrames(app, "reduce-motion-pinch", after: beforePinch)
+        XCTAssertLessThan(sliderValue(slider), spreadValue, "Reduce Motion pinch did not move to a smaller step")
+        XCTAssertFalse(pinchCanvasActive(app))
+        let pinchRange = pinchScaleRange(app)
+        XCTAssertEqual(pinchRange.min, 1.0, accuracy: 0.001)
+        XCTAssertEqual(pinchRange.max, 1.0, accuracy: 0.001)
+
+        // 4. P3-4: Opening Settings mid-pinch resigns key on the main Library
+        //    window, removes the canvas immediately, blocks trailing pinch
+        //    events on the non-key window, and leaves the grid on a legal step.
+        let sidebarSettings = app.descendants(matching: .any).matching(identifier: "sidebar.settings").firstMatch
+        if !sidebarSettings.exists || !sidebarSettings.isHittable {
+            send("toggle-sidebar")
+            settle(0.5)
+        }
+        send("pinch 0.35 120 \(finger.x) \(finger.y)")
+        settle(0.35)
+        XCTAssertTrue(pinchCanvasActive(app), "Expected pinch canvas to be active before interruption")
+        app.openSettings()
+        let settingsPage = app.descendants(matching: .any).matching(identifier: "settings.page").firstMatch
+        XCTAssertTrue(settingsPage.waitForExistence(timeout: timeout), "Settings window did not open during pinch interruption")
+        let settingsWindow = app.windows.containing(.any, identifier: "settings.page").firstMatch
+        XCTAssertTrue(settingsWindow.waitForExistence(timeout: timeout), "Settings window container not found")
+        XCTAssertFalse(pinchCanvasActive(app), "Canvas stayed active after opening Settings window")
+        XCTAssertEqual(pinchScale(app), 1.0, accuracy: 0.001)
+        // Drain any remaining synthetic pinch events while Settings is key,
+        // proving the non-key Library window rejects restarting a pinch.
+        settle(1.8)
+        XCTAssertFalse(pinchCanvasActive(app), "Non-key Library window restarted a pinch while Settings was open")
+        let closeButton = settingsWindow.buttons[XCUIIdentifierCloseWindow]
+        if closeButton.exists && closeButton.isHittable {
+            closeButton.click()
+        } else {
+            settingsWindow.click()
+            app.typeKey("w", modifierFlags: .command)
+        }
+        XCTAssertTrue(settingsPage.waitForNonExistence(timeout: timeout), "Settings window did not close")
+        XCTAssertTrue(slider.waitForExistence(timeout: timeout), "Library zoom slider missing after closing Settings")
+        XCTAssertFalse(pinchCanvasActive(app))
+    }
+
     private func compareGridViewport(
         settled: NSImage,
         canvas: NSImage,
@@ -660,10 +747,14 @@ final class MomentsLibraryPinchUITests: XCTestCase {
 
     // MARK: Helpers
 
-    private func launch(extraArguments: [String] = []) -> XCUIApplication {
+    private func launch(forceMotion: Bool = true, extraArguments: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["-MomentsUITesting", "-MomentsUITestGestures", "-MomentsUITestForceMotion",
-                               "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"] + extraArguments
+        var args = ["-MomentsUITesting", "-MomentsUITestGestures"]
+        if forceMotion {
+            args.append("-MomentsUITestForceMotion")
+        }
+        args += ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"] + extraArguments
+        app.launchArguments = args
         app.launch()
         app.activate()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: timeout))
@@ -705,6 +796,15 @@ final class MomentsLibraryPinchUITests: XCTestCase {
         let debug = app.descendants(matching: .any).matching(identifier: "debug.libraryPinchScale").firstMatch
         XCTAssertTrue(debug.waitForExistence(timeout: timeout), "No debug.libraryPinchScale (a DEBUG build is needed)")
         return Double(debug.value as? String ?? "") ?? .nan
+    }
+
+    private func pinchScaleRange(_ app: XCUIApplication) -> (min: Double, max: Double) {
+        let debug = app.descendants(matching: .any).matching(identifier: "debug.libraryPinchScaleRange").firstMatch
+        XCTAssertTrue(debug.waitForExistence(timeout: timeout), "No debug.libraryPinchScaleRange (a DEBUG build is needed)")
+        let parts = (debug.value as? String ?? "").split(separator: " ")
+        let lo = parts.count > 0 ? (Double(parts[0]) ?? .nan) : .nan
+        let hi = parts.count > 1 ? (Double(parts[1]) ?? .nan) : .nan
+        return (lo, hi)
     }
 
     /// The app's report on the last pinch (`debug.libraryPinchFrames`).

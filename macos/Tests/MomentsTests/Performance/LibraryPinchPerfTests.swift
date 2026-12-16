@@ -1482,6 +1482,280 @@ final class LibraryPinchPerfTests: XCTestCase {
         XCTAssertEqual(unfilteredCtx.visiblePeopleEntries.map(\.id), ["p-alice"])
     }
 
+    /// Verifies P1-4 policy: under Reduce Motion, small pinches stay on the
+    /// current step without flipping, crossing the geometric midpoint plus
+    /// hysteresis switches directly to the target step symmetrically, and
+    /// extremes clamp cleanly.
+    func testReduceMotionPolicyStepsWithoutContinuousScaling() {
+        let steps = [3, 4, 5, 6, 8, 10, 12]
+        let gridWidth = 1000.0
+        let w4 = LibraryPinchZoom.photoWidth(columns: 4, gridWidth: gridWidth)
+        let w3 = LibraryPinchZoom.photoWidth(columns: 3, gridWidth: gridWidth)
+        let w5 = LibraryPinchZoom.photoWidth(columns: 5, gridWidth: gridWidth)
+        let mid43 = sqrt(w4 * w3)
+        let mid45 = sqrt(w4 * w5)
+
+        // Small inward/outward pinches stay on 4 cols (unlike normal motion's 3% denser flip).
+        XCTAssertEqual(LibraryPinchReduceMotionPolicy.stepDuringGesture(fingerWidth: w4 * 0.95, current: 4, steps: steps, gridWidth: gridWidth), 4)
+        XCTAssertEqual(LibraryPinchReduceMotionPolicy.stepDuringGesture(fingerWidth: w4 * 1.10, current: 4, steps: steps, gridWidth: gridWidth), 4)
+        // Inside the ±2% hysteresis band around midpoint stays on current step.
+        XCTAssertEqual(LibraryPinchReduceMotionPolicy.stepDuringGesture(fingerWidth: mid43 * 1.01, current: 4, steps: steps, gridWidth: gridWidth), 4)
+        XCTAssertEqual(LibraryPinchReduceMotionPolicy.stepDuringGesture(fingerWidth: mid45 / 1.01, current: 4, steps: steps, gridWidth: gridWidth), 4)
+        // Past midpoint + hysteresis switches cleanly in both directions.
+        XCTAssertEqual(LibraryPinchReduceMotionPolicy.stepDuringGesture(fingerWidth: mid43 * 1.03, current: 4, steps: steps, gridWidth: gridWidth), 3)
+        XCTAssertEqual(LibraryPinchReduceMotionPolicy.stepDuringGesture(fingerWidth: mid45 / 1.03, current: 4, steps: steps, gridWidth: gridWidth), 5)
+        // Multi-step fast pinch jumps directly to nearest step.
+        let w8 = LibraryPinchZoom.photoWidth(columns: 8, gridWidth: gridWidth)
+        XCTAssertEqual(LibraryPinchReduceMotionPolicy.stepDuringGesture(fingerWidth: w8, current: 4, steps: steps, gridWidth: gridWidth), 8)
+    }
+
+    /// Verifies P1-4 & P3-4 on `LibraryPinchDriver` headlessly:
+    /// 1) Reduce Motion keeps visual scale locked at 1.000 throughout pinch &
+    ///    crossfade (duration `MotionTiming.fadeIn`), stepping only on threshold/lift.
+    /// 2) Interruption (window resign / cancel), abnormal lift watchdog timeout,
+    ///    and recognizer reset all remove the canvas and restore a legal column step.
+    func testPinchDriverReduceMotionAndInterruptionFallback() throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let context = container.mainContext
+        let baseDate = Date(timeIntervalSince1970: 1_700_200_000)
+        var items: [MediaItem] = []
+        for i in 0..<24 {
+            let item = MediaItem(
+                id: "rm-photo-\(i)", captureDate: baseDate.addingTimeInterval(Double(i) * 600),
+                kind: .photo, width: 1200, height: 900, source: .demo, title: "P\(i)"
+            )
+            context.insert(item)
+            items.append(item)
+        }
+        try context.save()
+
+        let store = LibraryStore()
+        store.start(context: context)
+        let selection = SelectionModel()
+        let noteService = PhotoNoteService()
+        let state = LibraryViewState()
+        state.windowWidth = 1200
+        state.gridColumns = 4
+        state.chosenGridColumns = 4
+        let ids = items.map(\.id)
+        state.gridSections = [ids]
+        state.pinchSnapshot = LibraryPinchSnapshot(
+            sections: [LibrarySection(id: "sec-rm", title: "Trip", itemIDs: ids, startDate: baseDate, endDate: baseDate, videoCount: 0)],
+            itemByID: Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) }),
+            stackCounts: [:], sectionDayKeys: [:], sectionMemories: [:], showsPeopleStrip: false
+        )
+
+        let geometry = LibraryPinch.ScrollReading()
+        geometry.size = CGSize(width: 1000, height: 700)
+        let host = LibraryPinchCanvasHost.HostView(frame: NSRect(x: 0, y: 0, width: 1000, height: 700))
+        host.layoutSubtreeIfNeeded()
+
+        var isReduceMotion = true
+        func makeEnv() -> LibraryPinchDriver.Environment {
+            LibraryPinchDriver.Environment(
+                state: state, selection: selection, store: store, noteService: noteService,
+                geometry: geometry, scrollTo: { _, _ in },
+                isReduceMotionEnabled: { isReduceMotion },
+                chosenColumns: { state.chosenGridColumns ?? 4 },
+                setChosenColumns: { state.chosenGridColumns = $0 },
+                persistChosenColumns: { state.chosenGridColumns = $0 }
+            )
+        }
+
+        let driver = LibraryPinchDriver()
+        let env = makeEnv()
+        driver.attach(host: host, environment: env)
+
+        // 1. Reduce Motion: sub-threshold spread stays at 1.000x without changing columns.
+        driver.changed(magnification: 1.10, startLocation: CGPoint(x: 500, y: 350), environment: env)
+        XCTAssertTrue(driver.hasActiveSession)
+        XCTAssertFalse(host.canvas.isHidden)
+        XCTAssertEqual(driver.activeColumns, 4)
+        XCTAssertEqual(driver.drawnWidth / driver.laidOutWidth, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(host.canvas.activeRenderedScale, 1.0, accuracy: 0.0001)
+        XCTAssertFalse(driver.hasActiveOutgoingFade)
+
+        // Crossing midpoint + hysteresis switches to 3 cols with brief MotionTiming.fadeIn crossfade at 1.000x.
+        driver.changed(magnification: 1.35, startLocation: CGPoint(x: 500, y: 350), environment: env)
+        XCTAssertEqual(driver.activeColumns, 3)
+        XCTAssertEqual(driver.drawnWidth / driver.laidOutWidth, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(host.canvas.activeRenderedScale, 1.0, accuracy: 0.0001)
+        XCTAssertTrue(driver.hasActiveOutgoingFade)
+        XCTAssertEqual(driver.activeOutgoingFadeDuration ?? 0, MotionTiming.fadeIn, accuracy: 0.0001)
+
+        // Interrupting mid-pinch (e.g. window switch / cancel) commits legal step and removes canvas.
+        driver.handleGestureCancelledIfNeeded(environment: env)
+        XCTAssertFalse(driver.hasActiveSession)
+        XCTAssertFalse(driver.hasActiveSettle)
+        XCTAssertTrue(host.canvas.isHidden)
+        XCTAssertFalse(state.isCanvasPinching)
+        XCTAssertNil(state.pinchPreviewColumns)
+        XCTAssertEqual(state.gridColumns, 3)
+        XCTAssertTrue(LibraryThumbnailSize.steps(windowWidth: state.windowWidth).contains(state.gridColumns))
+
+        // 2. Live mid-pinch Reduce Motion toggle (starting from 4 cols so 1.12x is inside range):
+        //    (a) false -> true via NSWorkspace.accessibilityDisplayOptionsDidChangeNotification
+        //        immediately snaps the rendered CALayer scale from 1.12x back to 1.000x.
+        state.gridColumns = 4
+        state.chosenGridColumns = 4
+        isReduceMotion = false
+        driver.changed(magnification: 1.12, startLocation: CGPoint(x: 500, y: 350), environment: env)
+        XCTAssertEqual(host.canvas.activeRenderedScale, 1.12, accuracy: 0.001, "Normal motion should scale canvas continuously")
+        isReduceMotion = true
+        NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
+        XCTAssertEqual(driver.drawnWidth / driver.laidOutWidth, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(host.canvas.activeRenderedScale, 1.0, accuracy: 0.0001, "Workspace Reduce Motion ON must immediately redraw canvas to 1.000x")
+
+        //    (b) true -> false mid-pinch resumes continuous scaling on the next changed(),
+        //        and flipping false -> true again BEFORE next changed() also redraws to 1.000x
+        //        without skipping redrawCanvas.
+        isReduceMotion = false
+        driver.changed(magnification: 1.14, startLocation: CGPoint(x: 500, y: 350), environment: env)
+        XCTAssertGreaterThan(host.canvas.activeRenderedScale, 1.05, "Toggling Reduce Motion OFF mid-pinch should resume scaling")
+        isReduceMotion = true
+        driver.changed(magnification: 1.13, startLocation: CGPoint(x: 500, y: 350), environment: env)
+        XCTAssertEqual(driver.drawnWidth / driver.laidOutWidth, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(host.canvas.activeRenderedScale, 1.0, accuracy: 0.0001, "changed() after false->true toggle must not leave stale scale on canvas")
+        driver.handleGestureCancelledIfNeeded(environment: env)
+        XCTAssertTrue(host.canvas.isHidden)
+
+        // 3. Direct notification delivery for all window/app/menu interruption observers
+        //    (offscreen unshown NSWindow: never ordered front, zero screen impact).
+        let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 1000, height: 700))
+        let docView = NSView(frame: NSRect(x: 0, y: 0, width: 1000, height: 1400))
+        let anchorView = NSView(frame: NSRect(x: 0, y: 0, width: 1000, height: 1400))
+        docView.addSubview(anchorView)
+        scrollView.documentView = docView
+        state.marquee.anchorView = anchorView
+
+        let offscreenWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1000, height: 700),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: true
+        )
+        let containerView = NSView(frame: NSRect(x: 0, y: 0, width: 1000, height: 700))
+        containerView.addSubview(scrollView)
+        containerView.addSubview(host)
+        offscreenWindow.contentView = containerView
+        driver.attach(host: host, environment: env)
+        XCTAssertTrue(host.window === offscreenWindow)
+        XCTAssertFalse(offscreenWindow.isVisible, "Offscreen test window must never become visible")
+
+        let windowNotifications: [Notification.Name] = [
+            NSWindow.didResignKeyNotification,
+            NSWindow.didResignMainNotification,
+            NSWindow.willBeginSheetNotification,
+            NSWindow.willMiniaturizeNotification,
+            NSWindow.willCloseNotification
+        ]
+        for name in windowNotifications {
+            isReduceMotion = false
+            driver.changed(magnification: 0.85, startLocation: CGPoint(x: 500, y: 350), environment: env)
+            XCTAssertTrue(driver.hasActiveSession, "Pinch did not start before \(name.rawValue)")
+            XCTAssertTrue(docView.isHidden, "Document view was not hidden during active pinch before \(name.rawValue)")
+            NotificationCenter.default.post(name: name, object: offscreenWindow)
+            XCTAssertFalse(driver.hasActiveSession, "\(name.rawValue) did not end active pinch")
+            XCTAssertFalse(driver.hasActiveSettle, "\(name.rawValue) left settle active")
+            XCTAssertTrue(host.canvas.isHidden, "\(name.rawValue) left canvas visible")
+            XCTAssertFalse(docView.isHidden, "\(name.rawValue) did not restore hidden document view")
+            XCTAssertFalse(state.isCanvasPinching)
+            XCTAssertNil(state.pinchPreviewColumns)
+            XCTAssertTrue(LibraryThumbnailSize.steps(windowWidth: state.windowWidth).contains(state.gridColumns))
+        }
+
+        let appNotifications: [Notification.Name] = [
+            NSApplication.didResignActiveNotification,
+            NSApplication.didHideNotification,
+            NSMenu.didBeginTrackingNotification
+        ]
+        for name in appNotifications {
+            driver.changed(magnification: 0.85, startLocation: CGPoint(x: 500, y: 350), environment: env)
+            XCTAssertTrue(driver.hasActiveSession)
+            NotificationCenter.default.post(name: name, object: nil)
+            XCTAssertFalse(driver.hasActiveSession, "\(name.rawValue) did not end active pinch")
+            XCTAssertTrue(host.canvas.isHidden, "\(name.rawValue) left canvas visible")
+            XCTAssertFalse(docView.isHidden, "\(name.rawValue) did not restore hidden document view")
+            XCTAssertTrue(LibraryThumbnailSize.steps(windowWidth: state.windowWidth).contains(state.gridColumns))
+        }
+
+        // 4. interruptForExternalInteraction() must cancel active pinchRecognizer so
+        //    residual trackpad deltas cannot immediately restart a stray pinch.
+        let attachedRecognizer = try XCTUnwrap(driver.pinchRecognizer, "Expected pinchRecognizer attached to scrollView")
+        attachedRecognizer.shouldBeginHandler = { true }
+        if let cg = CGEvent(source: nil) {
+            cg.type = CGEventType(rawValue: 29)!
+            cg.setIntegerValueField(CGEventField(rawValue: 55)!, value: 29)
+            cg.setIntegerValueField(CGEventField(rawValue: 110)!, value: 8)
+            cg.setDoubleValueField(CGEventField(rawValue: 113)!, value: 0.15)
+            cg.setIntegerValueField(CGEventField(rawValue: 132)!, value: 1)
+            if let nsEvent = NSEvent(cgEvent: cg) {
+                attachedRecognizer.magnify(with: nsEvent)
+            }
+        }
+        XCTAssertTrue(attachedRecognizer.isActive)
+        XCTAssertTrue(driver.hasActiveSession)
+        driver.interruptForExternalInteraction()
+        XCTAssertFalse(attachedRecognizer.isActive, "interruptForExternalInteraction must cancel active pinchRecognizer")
+        XCTAssertFalse(driver.hasActiveSession)
+        XCTAssertTrue(host.canvas.isHidden)
+        XCTAssertFalse(docView.isHidden)
+        // A trailing `.changed` event after interrupt must respect `shouldBeginHandler`
+        // instead of bypassing it with stale `isActive == true`.
+        attachedRecognizer.shouldBeginHandler = { false }
+        if let cg = CGEvent(source: nil) {
+            cg.type = CGEventType(rawValue: 29)!
+            cg.setIntegerValueField(CGEventField(rawValue: 55)!, value: 29)
+            cg.setIntegerValueField(CGEventField(rawValue: 110)!, value: 8)
+            cg.setDoubleValueField(CGEventField(rawValue: 113)!, value: 0.05)
+            cg.setIntegerValueField(CGEventField(rawValue: 132)!, value: 2)
+            if let nsEvent = NSEvent(cgEvent: cg) {
+                attachedRecognizer.magnify(with: nsEvent)
+            }
+        }
+        XCTAssertFalse(attachedRecognizer.isActive)
+        XCTAssertFalse(driver.hasActiveSession)
+
+        // 5. Abnormal lift watchdog: missing `.ended` recovers automatically after timeout
+        //    (and reusing the Timer across consecutive changed() events still fires cleanly).
+        isReduceMotion = false
+        driver.abnormalLiftTimeout = 0.05
+        driver.changed(magnification: 0.78, startLocation: CGPoint(x: 500, y: 350), environment: env)
+        driver.changed(magnification: 0.72, startLocation: CGPoint(x: 500, y: 350), environment: env)
+        XCTAssertTrue(driver.hasActiveSession)
+        XCTAssertFalse(host.canvas.isHidden)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        XCTAssertFalse(driver.hasActiveSession, "Abnormal-lift watchdog did not clean up stalled pinch")
+        XCTAssertFalse(driver.hasActiveSettle)
+        XCTAssertTrue(host.canvas.isHidden, "Canvas remained visible after abnormal-lift recovery")
+        XCTAssertFalse(docView.isHidden)
+        XCTAssertFalse(state.isCanvasPinching)
+        XCTAssertNil(state.pinchPreviewColumns)
+        XCTAssertTrue(LibraryThumbnailSize.steps(windowWidth: state.windowWidth).contains(state.gridColumns))
+
+        // 6. Recognizer forced reset while active invokes onCancelled.
+        let recognizer = LibraryPinchGestureRecognizer()
+        var cancelledCount = 0
+        recognizer.onCancelled = { cancelledCount += 1 }
+        if let cg = CGEvent(source: nil) {
+            cg.type = CGEventType(rawValue: 29)!
+            cg.setIntegerValueField(CGEventField(rawValue: 55)!, value: 29)
+            cg.setIntegerValueField(CGEventField(rawValue: 110)!, value: 8)
+            cg.setDoubleValueField(CGEventField(rawValue: 113)!, value: 0.1)
+            cg.setIntegerValueField(CGEventField(rawValue: 132)!, value: 1)
+            if let nsEvent = NSEvent(cgEvent: cg) {
+                recognizer.magnify(with: nsEvent)
+            }
+        }
+        XCTAssertTrue(recognizer.isActive)
+        recognizer.reset()
+        XCTAssertFalse(recognizer.isActive)
+        XCTAssertEqual(cancelledCount, 1, "Forced recognizer reset while active must notify onCancelled")
+
+        driver.teardown(state: state, detachRecognizer: true)
+        offscreenWindow.contentView = nil
+    }
+
     private static func countViewsAndTracking(in view: NSView) -> (subviews: Int, tracking: Int) {
         var views = 1
         var tracking = view.trackingAreas.count
