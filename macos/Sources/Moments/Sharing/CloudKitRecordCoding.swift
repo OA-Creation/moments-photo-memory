@@ -11,26 +11,96 @@ import MomentsCore
 /// zone's device list travels as its own record type
 /// (``SyncSchema/deviceRecordType``).
 enum CloudKitRecordCoding {
-    /// Builds the record to save for `space`. Returns nil whenever
-    /// `!record.type.spaces.contains(space)` (L5 hard guard so private-only
-    /// types can never even be instantiated as a shared-zone `CKRecord`).
+    /// Explicit L5 allowlist for `.circle` zones (`moments-circle-*`), kept
+    /// independently at the CloudKit coding boundary so non-daily library,
+    /// photo, memory, comment, preview, place, tag and people/face types can
+    /// never be encoded into or decoded from a `.circle` zone.
+    static let circleAllowedTypes: Set<SyncRecordType> = [
+        .circleMeta,
+        .dailyMoment,
+        .dailyReply,
+        .dailyReaction
+    ]
+
+    /// Outbound L5 hard gate:
+    /// - `type` must be permitted in `space` (`SyncWireNames.isPermitted`).
+    /// - When `space == .circle`, `type` must be in ``circleAllowedTypes`` and
+    ///   `zoneID.zoneName` must be a valid circle zone (`moments-circle-<id>`).
+    /// - When `space != .circle`, `zoneID.zoneName` must never carry the
+    ///   `moments-circle-` prefix, preventing mis-tagged `.shared`/`.own`
+    ///   writes from leaking into a circle zone.
+    static func canEncode(_ type: SyncRecordType, in space: SyncSpace, zoneID: CKRecordZone.ID) -> Bool {
+        guard SyncWireNames.isPermitted(type, in: space) else { return false }
+        if space == .circle {
+            return circleAllowedTypes.contains(type)
+                && CircleZoneDiscovery.circleID(fromZoneName: zoneID.zoneName) != nil
+        }
+        return !SyncWireNames.isCircleZoneName(zoneID.zoneName)
+    }
+
+    /// Inbound L5 hard gate:
+    /// - `type` must be permitted in `expectedSpace` (`SyncWireNames.isPermitted`).
+    /// - When `expectedSpace == .circle`, `type` must be in ``circleAllowedTypes``
+    ///   and `ckRecord.recordID.zoneID.zoneName` must be a valid circle zone.
+    /// - When `expectedSpace != .circle`, `ckRecord.recordID.zoneID.zoneName`
+    ///   must never carry the `moments-circle-` prefix (including malformed
+    ///   names such as `moments-circle-`), symmetric with ``canEncode(_:in:zoneID:)``.
+    static func canDecode(_ type: SyncRecordType, from ckRecord: CKRecord, expectedSpace: SyncSpace) -> Bool {
+        guard SyncWireNames.isPermitted(type, in: expectedSpace) else { return false }
+        let zoneName = ckRecord.recordID.zoneID.zoneName
+        if expectedSpace == .circle {
+            return circleAllowedTypes.contains(type)
+                && CircleZoneDiscovery.circleID(fromZoneName: zoneName) != nil
+        }
+        return !SyncWireNames.isCircleZoneName(zoneName)
+    }
+
+    /// Whether archived `systemFields`' zone matches the target `zoneID`.
+    /// Requires exact `zoneName` equality and exact `ownerName` equality,
+    /// except that when `currentAccountID` is provided, the current user's
+    /// real record name and `CKCurrentUserDefaultName` are normalized to the
+    /// same owner while other owners remain strictly isolated.
+    private static func matchesZone(
+        _ lhs: CKRecordZone.ID,
+        _ rhs: CKRecordZone.ID,
+        currentAccountID: String? = nil
+    ) -> Bool {
+        guard lhs.zoneName == rhs.zoneName else { return false }
+        if lhs.ownerName == rhs.ownerName { return true }
+        guard let currentAccountID,
+              !currentAccountID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return false
+        }
+        let lhsNormalized = (lhs.ownerName == currentAccountID) ? CKCurrentUserDefaultName : lhs.ownerName
+        let rhsNormalized = (rhs.ownerName == currentAccountID) ? CKCurrentUserDefaultName : rhs.ownerName
+        return lhsNormalized == rhsNormalized
+    }
+
+    /// Builds the record to save for `space`. Returns nil whenever the L5 hard
+    /// gate blocks `(record.type, space, zoneID)` — private-only types can
+    /// never be instantiated for `.shared`, and non-daily types can never be
+    /// instantiated for `.circle` or any `moments-circle-*` zone.
     /// For `.own` and `.ownPreviews`, every field listed in
     /// `SyncWireNames.encryptedFields` (including `mid` and `fmt`) is written
     /// into `ckRecord.encryptedValues`; `.asset` fields travel as `CKAsset`.
     /// `systemFields` is the server's archived bookkeeping from the last save
-    /// or fetch, so the save quotes the change tag CloudKit expects.
+    /// or fetch, so the save quotes the change tag CloudKit expects (reused
+    /// only when both its record type and zone ID match the target).
     static func ckRecord(
         from record: SyncRecord,
         space: SyncSpace,
         recordName: String,
         zoneID: CKRecordZone.ID,
         systemFields: Data?,
+        currentAccountID: String? = nil,
         assetFile: (SyncAssetRef) -> URL?
     ) -> CKRecord? {
-        guard let wireType = SyncWireNames.recordTypeName(record.type, in: space) else { return nil }
+        guard canEncode(record.type, in: space, zoneID: zoneID),
+              let wireType = SyncWireNames.recordTypeName(record.type, in: space) else { return nil }
         let ckRecord: CKRecord
         if let decoded = systemFields.flatMap(decodeSystemFields),
-           decoded.recordType == wireType {
+           decoded.recordType == wireType,
+           matchesZone(decoded.recordID.zoneID, zoneID, currentAccountID: currentAccountID) {
             ckRecord = decoded
         } else {
             ckRecord = CKRecord(recordType: wireType, recordID: CKRecord.ID(recordName: recordName, zoneID: zoneID))
@@ -72,9 +142,20 @@ enum CloudKitRecordCoding {
     }
 
     /// This device's entry in a zone's device list, to save.
-    static func ckRecord(device: SyncDeviceRegistration, zoneID: CKRecordZone.ID, systemFields: Data?) -> CKRecord {
-        let ckRecord = systemFields.flatMap(decodeSystemFields)
-            ?? CKRecord(recordType: SyncSchema.deviceRecordType, recordID: CKRecord.ID(recordName: device.recordName, zoneID: zoneID))
+    static func ckRecord(
+        device: SyncDeviceRegistration,
+        zoneID: CKRecordZone.ID,
+        systemFields: Data?,
+        currentAccountID: String? = nil
+    ) -> CKRecord {
+        let ckRecord: CKRecord
+        if let decoded = systemFields.flatMap(decodeSystemFields),
+           decoded.recordType == SyncSchema.deviceRecordType,
+           matchesZone(decoded.recordID.zoneID, zoneID, currentAccountID: currentAccountID) {
+            ckRecord = decoded
+        } else {
+            ckRecord = CKRecord(recordType: SyncSchema.deviceRecordType, recordID: CKRecord.ID(recordName: device.recordName, zoneID: zoneID))
+        }
         for (name, value) in device.fields {
             ckRecord[name] = self.value(value, assetFile: { (_: SyncAssetRef) -> URL? in nil })
         }
@@ -121,8 +202,10 @@ enum CloudKitRecordCoding {
     }
 
     /// Reads a string field from `ckRecord`, checking `encryptedValues` when
-    /// `space` encrypts that field for `type`.
+    /// `space` encrypts that field for `type`. Returns nil whenever the L5
+    /// hard gate blocks `(type, ckRecord, space)`.
     static func stringField(_ name: String, in ckRecord: CKRecord, type: SyncRecordType, space: SyncSpace) -> String? {
+        guard canDecode(type, from: ckRecord, expectedSpace: space) else { return nil }
         let encrypted = SyncWireNames.encryptedFields(type, in: space).contains(name)
         return readRaw(forKey: name, encrypted: encrypted, from: ckRecord) as? String
     }
@@ -140,16 +223,18 @@ enum CloudKitRecordCoding {
         return 1
     }
 
-    /// Reads a fetched record for `expectedSpace`. Unknown record types or
-    /// records from another space return nil; unknown or mistyped fields are
-    /// dropped. An asset's file is handed to `storeAsset` with the decoded
+    /// Reads a fetched record for `expectedSpace`. Unknown record types,
+    /// records from another space, or non-daily types in a `.circle` zone
+    /// return nil before `storeAsset` is invoked; unknown or mistyped fields
+    /// are dropped. An asset's file is handed to `storeAsset` with the decoded
     /// `SyncRecordType` and Moments record ID, returning its checksum and size.
     static func syncRecord(
         from ckRecord: CKRecord,
         expectedSpace: SyncSpace,
         storeAsset: (URL, SyncRecordType, String) -> SyncAssetRef?
     ) -> SyncRecord? {
-        guard let type = SyncWireNames.decode(recordTypeName: ckRecord.recordType, in: expectedSpace) else { return nil }
+        guard let type = SyncWireNames.decode(recordTypeName: ckRecord.recordType, in: expectedSpace),
+              canDecode(type, from: ckRecord, expectedSpace: expectedSpace) else { return nil }
         let encrypted = SyncWireNames.encryptedFields(type, in: expectedSpace)
         let explicitID = readRaw(forKey: SyncSchema.idField, encrypted: encrypted.contains(SyncSchema.idField), from: ckRecord) as? String
         let resolvedRecordID = explicitID
