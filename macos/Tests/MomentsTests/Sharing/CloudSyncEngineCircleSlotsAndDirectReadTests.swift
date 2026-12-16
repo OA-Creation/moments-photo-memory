@@ -894,4 +894,277 @@ final class CloudSyncEngineCircleSlotsAndDirectReadTests: XCTestCase {
         XCTAssertEqual(freshReport.batches, [[rc1, rc2]])
         XCTAssertEqual(restartCalls.withLock { $0 }, [rc1, rc2])
     }
+
+    // MARK: - 6. Review Group B Regressions: Cancellation, Extreme RetryAfter & Clock Rollback
+
+    @MainActor
+    func testTaskCancellationDuringSleepStopsDirectReadWithoutRetryStorm() async throws {
+        let z1 = circleZoneID("cancel-1")
+        let z2 = circleZoneID("cancel-2")
+        let z3 = circleZoneID("cancel-3")
+        let z4 = circleZoneID("cancel-4")
+
+        // 1. Cancellation during retry-after backoff sleep stops immediately with 0 retries and 0 onFinalFailure.
+        let backoffAttempts = OSAllocatedUnfairLock<Int>(initialState: 0)
+        let backoffFailures = OSAllocatedUnfairLock<Int>(initialState: 0)
+        let backoffStarted = expectation(description: "backoff sleep started")
+        let backoffTask = Task {
+            await ZoneDirectRead.runBatched(
+                zoneIDs: [z1, z2],
+                dailyCirclesEnabled: true,
+                policy: .init(maxZonesPerBatch: 2, interBatchDelay: 0.5, defaultRetryAfter: 5, maxRetriesPerZone: 3, maxSingleBackoff: 60),
+                sleep: { seconds in
+                    backoffStarted.fulfill()
+                    try? await Task.sleep(for: .seconds(seconds))
+                },
+                readZone: { _, _ in
+                    backoffAttempts.withLock { $0 += 1 }
+                    return CKError(.requestRateLimited, userInfo: [CKErrorRetryAfterKey: 30.0])
+                },
+                onFinalFailure: { _, _ in
+                    backoffFailures.withLock { $0 += 1 }
+                }
+            )
+        }
+        await fulfillment(of: [backoffStarted], timeout: 5)
+        backoffTask.cancel()
+        let backoffReport = await backoffTask.value
+        XCTAssertEqual(backoffAttempts.withLock { $0 }, 1, "cancelled backoff must not trigger a zero-delay retry storm")
+        XCTAssertEqual(backoffFailures.withLock { $0 }, 0, "cancelled backoff must not fire onFinalFailure")
+        XCTAssertFalse(backoffReport.stoppedEarlyForRateLimit)
+
+        // 2. Cancellation during inter-batch sleep aborts before batch 2 starts.
+        let interBatchReads = OSAllocatedUnfairLock<[CKRecordZone.ID]>(initialState: [])
+        let interBatchStarted = expectation(description: "inter-batch sleep started")
+        let interBatchTask = Task {
+            await ZoneDirectRead.runBatched(
+                zoneIDs: [z1, z2, z3, z4],
+                dailyCirclesEnabled: true,
+                policy: .init(maxZonesPerBatch: 2, interBatchDelay: 30.0, defaultRetryAfter: 5, maxRetriesPerZone: 1, maxSingleBackoff: 60),
+                sleep: { seconds in
+                    interBatchStarted.fulfill()
+                    try? await Task.sleep(for: .seconds(seconds))
+                },
+                readZone: { zoneID, _ in
+                    interBatchReads.withLock { $0.append(zoneID) }
+                    return nil
+                }
+            )
+        }
+        await fulfillment(of: [interBatchStarted], timeout: 5)
+        interBatchTask.cancel()
+        let interBatchReport = await interBatchTask.value
+        XCTAssertEqual(interBatchReads.withLock { $0 }, [z1, z2], "batch 2 must never start after cancellation")
+        XCTAssertEqual(interBatchReport.batchesRun, 1)
+
+        // 3. CloudSyncEngine.readZoneDirectly() cancellation releases directReading so a subsequent pass runs cleanly.
+        DailyCirclesFlag.setEnabled(true, in: defaults)
+        let flagProvider: @Sendable () -> Bool = { [defaults = self.defaults!] in
+            DailyCirclesFlag.isEnabled(in: defaults)
+        }
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(container)
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: container,
+            scope: .privateDatabase,
+            zones: [.init(kind: .partnerShared, zoneID: sharedZoneID, stateFolder: dir("cn-shared"))],
+            excludedZoneIDs: [ownPreviewsZoneID],
+            accounts: accounts,
+            previews: SharedPreviewFiles(folder: dir("cn-previews")),
+            dailyCirclesEnabled: flagProvider
+        )
+        let c1 = circleZoneID("cn-1")
+        let regC1 = try await engine.registerCircleSlot(.init(kind: .circle(id: "cn-1"), zoneID: c1, stateFolder: dir("cn-c1")))
+        XCTAssertTrue(regC1)
+
+        let clock = OSAllocatedUnfairLock<Date>(initialState: t0)
+        let engineCalls = OSAllocatedUnfairLock<Int>(initialState: 0)
+        let engineSleepStarted = expectation(description: "engine backoff sleep started")
+        await engine.testConfigureDirectRead(
+            policy: .init(maxZonesPerBatch: 2, interBatchDelay: 0.5, defaultRetryAfter: 5, maxRetriesPerZone: 3, maxSingleBackoff: 60),
+            now: { clock.withLock { $0 } },
+            sleep: { seconds in
+                engineSleepStarted.fulfill()
+                try? await Task.sleep(for: .seconds(seconds))
+            },
+            handler: { zoneID, _ in
+                engineCalls.withLock { $0 += 1 }
+                return zoneID == self.sharedZoneID ? CKError(.requestRateLimited, userInfo: [CKErrorRetryAfterKey: 30.0]) : nil
+            }
+        )
+        let engineTask = Task { await engine.readZoneDirectly() }
+        await fulfillment(of: [engineSleepStarted], timeout: 5)
+        engineTask.cancel()
+        _ = await engineTask.value
+        XCTAssertEqual(engineCalls.withLock { $0 }, 1, "engine must not retry or touch next zone after cancellation")
+
+        // Advance past 15s slot gap and confirm directReading was cleanly released.
+        clock.withLock { $0 = $0.addingTimeInterval(20) }
+        let followUpZones = OSAllocatedUnfairLock<[CKRecordZone.ID]>(initialState: [])
+        await engine.testConfigureDirectRead(
+            now: { clock.withLock { $0 } },
+            sleep: { _ in },
+            handler: { zoneID, _ in
+                followUpZones.withLock { $0.append(zoneID) }
+                return nil
+            }
+        )
+        let followUp = await engine.readZoneDirectly()
+        XCTAssertEqual(followUp.batchesRun, 1)
+        XCTAssertEqual(followUpZones.withLock { $0 }, [sharedZoneID, c1])
+    }
+
+    @MainActor
+    func testNonFiniteAndHugeRetryAfterStaleWaitIsolationAndClockRollbackHealing() async throws {
+        let z1 = circleZoneID("ext-1")
+        let z2 = circleZoneID("ext-2")
+
+        // 1. Non-finite (NaN, +inf, -inf) & huge retryAfter sanitization without crashing Int(...) or locking forever.
+        let nanErr = CKError(.requestRateLimited, userInfo: [CKErrorRetryAfterKey: Double.nan])
+        let infErr = CKError(.requestRateLimited, userInfo: [CKErrorRetryAfterKey: Double.infinity])
+        let negErr = CKError(.zoneBusy, userInfo: [CKErrorRetryAfterKey: -10.0])
+        let hugeErr = CKError(.requestRateLimited, userInfo: [CKErrorRetryAfterKey: 1e18])
+        let dayErr = CKError(.requestRateLimited, userInfo: [CKErrorRetryAfterKey: 86_400.0])
+
+        XCTAssertEqual(ZoneDirectRead.throttleKind(of: nanErr), .requestRateLimited(retryAfter: nil))
+        XCTAssertEqual(ZoneDirectRead.throttleKind(of: infErr), .requestRateLimited(retryAfter: nil))
+        XCTAssertEqual(ZoneDirectRead.throttleKind(of: negErr), .zoneBusy(retryAfter: nil))
+        XCTAssertEqual(ZoneDirectRead.failure(of: nanErr), .wait(seconds: 0))
+        XCTAssertEqual(ZoneDirectRead.failure(of: infErr), .wait(seconds: 0))
+
+        let capPolicy = ZoneDirectRead.BatchThrottlePolicy(
+            maxZonesPerBatch: 2, interBatchDelay: 0.5, defaultRetryAfter: 5,
+            maxRetriesPerZone: 1, maxSingleBackoff: 60, maxSharedGateBackoff: 180
+        )
+        XCTAssertEqual(capPolicy.backoffSeconds(for: .requestRateLimited(retryAfter: .nan)), 5)
+        XCTAssertEqual(capPolicy.backoffSeconds(for: .requestRateLimited(retryAfter: .infinity)), 5)
+        XCTAssertEqual(capPolicy.backoffSeconds(for: .requestRateLimited(retryAfter: 86_400)), 180)
+        XCTAssertEqual(capPolicy.backoffSeconds(for: .requestRateLimited(retryAfter: 1e18)), 180)
+
+        let hugeReport = await ZoneDirectRead.runBatched(
+            zoneIDs: [z1, z2],
+            dailyCirclesEnabled: true,
+            policy: capPolicy,
+            sleep: { _ in },
+            readZone: { zoneID, _ in zoneID == z1 ? hugeErr : nil }
+        )
+        XCTAssertTrue(hugeReport.stoppedEarlyForRateLimit)
+        XCTAssertEqual(hugeReport.rateLimitWaitSeconds, 180)
+        XCTAssertTrue(hugeReport.backoffSleeps.isEmpty)
+
+        // 2. Recovered zone's backoff does NOT pollute rateLimitWaitSeconds.
+        let allRecovered = await ZoneDirectRead.runBatched(
+            zoneIDs: [z1, z2],
+            dailyCirclesEnabled: true,
+            policy: capPolicy,
+            sleep: { _ in },
+            readZone: { zoneID, attempt in
+                if zoneID == z1 && attempt == 0 {
+                    return CKError(.requestRateLimited, userInfo: [CKErrorRetryAfterKey: 50.0])
+                }
+                return nil
+            }
+        )
+        XCTAssertFalse(allRecovered.stoppedEarlyForRateLimit)
+        XCTAssertEqual(allRecovered.rateLimitWaitSeconds, 0, "recovered zone must not leave stale rateLimitWaitSeconds")
+        XCTAssertEqual(allRecovered.backoffSleeps, [50.0])
+
+        let secondExhausted = await ZoneDirectRead.runBatched(
+            zoneIDs: [z1, z2],
+            dailyCirclesEnabled: true,
+            policy: capPolicy,
+            sleep: { _ in },
+            readZone: { zoneID, attempt in
+                if zoneID == z1 && attempt == 0 {
+                    return CKError(.requestRateLimited, userInfo: [CKErrorRetryAfterKey: 50.0])
+                }
+                if zoneID == z2 {
+                    return CKError(.requestRateLimited, userInfo: [CKErrorRetryAfterKey: 5.0])
+                }
+                return nil
+            }
+        )
+        XCTAssertTrue(secondExhausted.stoppedEarlyForRateLimit)
+        XCTAssertEqual(secondExhausted.rateLimitWaitSeconds, 5.0, "rateLimitWaitSeconds must reflect only the final unrecovered zone")
+
+        // 3. ZoneDirectReadGate heals backward clock jumps and caps huge/non-finite waits.
+        var gate = ZoneDirectReadGate(minimumGap: 15, maxHold: 180)
+        let tHigh = t0.addingTimeInterval(1_000)
+        XCTAssertTrue(gate.take(now: tHigh))
+        gate.wait(.infinity, now: tHigh)
+        XCTAssertTrue(gate.isReady(now: tHigh.addingTimeInterval(15)), "non-finite wait must not lock gate beyond minimumGap")
+        gate.wait(86_400, now: tHigh)
+        XCTAssertFalse(gate.isReady(now: tHigh.addingTimeInterval(179)))
+        XCTAssertTrue(gate.isReady(now: tHigh.addingTimeInterval(180)), "huge wait must be capped by maxHold")
+        // Clock rolls backward by 500s -> gate heals immediately and re-establishes normal 15s gap.
+        let tRolledBack = tHigh.addingTimeInterval(-500)
+        XCTAssertTrue(gate.isReady(now: tRolledBack))
+        XCTAssertTrue(gate.take(now: tRolledBack))
+        XCTAssertFalse(gate.take(now: tRolledBack.addingTimeInterval(10)))
+        XCTAssertTrue(gate.take(now: tRolledBack.addingTimeInterval(15)))
+
+        // 4. CloudSyncEngine.readZoneDirectly(): huge/inf retryAfter never crashes Int(...), caps shared gate,
+        //    and heals immediately on wall-clock rollback.
+        DailyCirclesFlag.setEnabled(true, in: defaults)
+        let flagProvider: @Sendable () -> Bool = { [defaults = self.defaults!] in
+            DailyCirclesFlag.isEnabled(in: defaults)
+        }
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(container)
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: container,
+            scope: .privateDatabase,
+            zones: [.init(kind: .partnerShared, zoneID: sharedZoneID, stateFolder: dir("ext-shared"))],
+            excludedZoneIDs: [ownPreviewsZoneID],
+            accounts: accounts,
+            previews: SharedPreviewFiles(folder: dir("ext-previews")),
+            dailyCirclesEnabled: flagProvider
+        )
+        let c1 = circleZoneID("ext-c1")
+        let regC1 = try await engine.registerCircleSlot(.init(kind: .circle(id: "ext-c1"), zoneID: c1, stateFolder: dir("ext-c1")))
+        XCTAssertTrue(regC1)
+
+        let clock = OSAllocatedUnfairLock<Date>(initialState: tHigh)
+        let mode = OSAllocatedUnfairLock<Int>(initialState: 0) // 0=dayErr(86400), 1=infErr, 2=ok
+        let readCount = OSAllocatedUnfairLock<Int>(initialState: 0)
+        await engine.testConfigureDirectRead(
+            policy: capPolicy,
+            now: { clock.withLock { $0 } },
+            sleep: { _ in },
+            handler: { _, _ in
+                readCount.withLock { $0 += 1 }
+                switch mode.withLock({ $0 }) {
+                case 0: return dayErr
+                case 1: return infErr
+                default: return nil
+                }
+            }
+        )
+
+        // Pass 1: 86400s retryAfter -> capped at 180s (no crash, no 24h lock).
+        let rDay = await engine.readZoneDirectly()
+        XCTAssertTrue(rDay.stoppedEarlyForRateLimit)
+        XCTAssertEqual(rDay.rateLimitWaitSeconds, 180)
+
+        // 100s later: still held by shared gate (180s cap).
+        clock.withLock { $0 = $0.addingTimeInterval(100) }
+        let beforeHeld = readCount.withLock { $0 }
+        let rHeld = await engine.readZoneDirectly()
+        XCTAssertEqual(rHeld.batchesRun, 0)
+        XCTAssertEqual(readCount.withLock { $0 }, beforeHeld)
+
+        // Wall clock rolls backward by 600s -> shared gate & slot gate heal immediately, pass runs!
+        mode.withLock { $0 = 1 } // returns .infinity -> falls back to defaultRetryAfter=5s, retries once, stops with 5s (no crash)
+        clock.withLock { $0 = tHigh.addingTimeInterval(-600) }
+        let rInf = await engine.readZoneDirectly()
+        XCTAssertTrue(rInf.stoppedEarlyForRateLimit)
+        XCTAssertEqual(rInf.rateLimitWaitSeconds, 5.0)
+
+        // Advance 20s past both 5s shared gate and 15s slot gap -> full recovery!
+        mode.withLock { $0 = 2 }
+        clock.withLock { $0 = $0.addingTimeInterval(20) }
+        let rOk = await engine.readZoneDirectly()
+        XCTAssertEqual(rOk.batchesRun, 1)
+        XCTAssertFalse(rOk.stoppedEarlyForRateLimit)
+    }
 }

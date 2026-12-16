@@ -1097,6 +1097,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         let engine = CKSyncEngine(configuration)
         self.engine = engine
         engineGeneration &+= 1
+        directReadSharedGate.reset()
 
         var zoneSaves: [CKSyncEngine.PendingDatabaseChange] = []
         for slot in slots {
@@ -1647,6 +1648,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
         engine = nil
         engineGeneration &+= 1
+        directReadSharedGate.reset()
         for slot in slots {
             slot.inFlight.removeAll()
             slot.registrationInFlight = nil
@@ -2481,7 +2483,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         engineAtStart: CKSyncEngine?,
         generationAtStart: UInt64
     ) -> Bool {
-        canRunDirectRead && isSameDirectReadEngine(engineAtStart: engineAtStart, generationAtStart: generationAtStart)
+        !Task.isCancelled
+            && canRunDirectRead
+            && isSameDirectReadEngine(engineAtStart: engineAtStart, generationAtStart: generationAtStart)
     }
 
     private func directReadNow() -> Date {
@@ -2493,14 +2497,20 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     }
 
     private func directReadSleep(_ seconds: TimeInterval) async {
-        guard seconds > 0 else { return }
+        guard seconds.isFinite, seconds > 0, !Task.isCancelled else { return }
+        let bounded = min(seconds, directReadBatchPolicy.effectiveMaxSingleBackoff)
         #if DEBUG
         if let testDirectReadSleep {
-            await testDirectReadSleep(seconds)
+            await testDirectReadSleep(bounded)
             return
         }
         #endif
-        try? await Task.sleep(for: .seconds(seconds))
+        try? await Task.sleep(for: .seconds(bounded))
+    }
+
+    private func clampedDirectReadWaitSeconds(_ seconds: TimeInterval) -> TimeInterval {
+        guard seconds.isFinite, seconds > 0 else { return 0 }
+        return min(seconds, directReadBatchPolicy.effectiveMaxSharedGateBackoff)
     }
 
     private func isSlotEligibleForDirectRead(_ slot: ZoneSlot, now: Date) -> Bool {
@@ -2539,7 +2549,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
 
         let now = directReadNow()
-        guard directReadSharedGate.take(now: now) else {
+        directReadSharedGate.maxHold = directReadBatchPolicy.effectiveMaxSharedGateBackoff
+        directReadSharedGate.healClockRollbackIfNeeded(now: now)
+        guard directReadSharedGate.isReady(now: now) else {
             MomentsLog.notice(.sharing, "direct-read-shared-gate-held")
             return ZoneDirectRead.BatchRunReport()
         }
@@ -2589,10 +2601,15 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 )
             }
         )
-        if isSameDirectReadEngine(engineAtStart: engineAtStart, generationAtStart: generationAtStart),
-           report.stoppedEarlyForRateLimit, report.rateLimitWaitSeconds > 0 {
-            directReadSharedGate.wait(report.rateLimitWaitSeconds, now: directReadNow())
-            MomentsLog.notice(.sharing, "direct-read-batch-rate-limited", count: Int(report.rateLimitWaitSeconds.rounded(.up)))
+        if !Task.isCancelled,
+           isSameDirectReadEngine(engineAtStart: engineAtStart, generationAtStart: generationAtStart),
+           report.stoppedEarlyForRateLimit {
+            let safeWait = clampedDirectReadWaitSeconds(report.rateLimitWaitSeconds)
+            if safeWait > 0 {
+                directReadSharedGate.maxHold = directReadBatchPolicy.effectiveMaxSharedGateBackoff
+                directReadSharedGate.wait(safeWait, now: directReadNow())
+                MomentsLog.notice(.sharing, "direct-read-batch-rate-limited", count: Int(safeWait.rounded(.up)))
+            }
         }
         return report
     }
@@ -2657,7 +2674,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
               slot.instanceID == expectedSlotID else { return }
         if batchedDirectReadWasTokenTake[zoneID] == true {
             if case .wait(let seconds) = ZoneDirectRead.failure(of: error) {
-                slot.directReadGate.wait(seconds, now: directReadNow())
+                let safeSeconds = clampedDirectReadWaitSeconds(seconds)
+                slot.directReadGate.maxHold = directReadBatchPolicy.effectiveMaxSharedGateBackoff
+                slot.directReadGate.wait(safeSeconds, now: directReadNow())
             }
             MomentsLog.notice(.sharing, "direct-read-token-not-taken")
         } else {
@@ -2784,8 +2803,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             slot.directReadToken.noteExpired()
             MomentsLog.notice(.sharing, "direct-read-token-expired")
         case .wait(let seconds):
-            slot.directReadGate.wait(seconds, now: directReadNow())
-            MomentsLog.notice(.sharing, "direct-read-wait", count: Int(seconds.rounded(.up)))
+            let safeSeconds = clampedDirectReadWaitSeconds(seconds)
+            slot.directReadGate.maxHold = directReadBatchPolicy.effectiveMaxSharedGateBackoff
+            slot.directReadGate.wait(safeSeconds, now: directReadNow())
+            MomentsLog.notice(.sharing, "direct-read-wait", count: Int(safeSeconds.rounded(.up)))
         case .other:
             MomentsLog.error(.sharing, "direct-read-failed", error: error, count: slot.coordinator.pending.count)
         }
