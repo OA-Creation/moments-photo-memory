@@ -130,7 +130,7 @@ enum PhoneNativeZoomScrollView {
 
         func resetZoom(animated: Bool) {
             guard let scrollView,
-                  PhoneMediaViewerGesturePolicy.isZoomed(scrollView.zoomScale) else { return }
+                  abs(scrollView.zoomScale - PhoneMediaViewerGesturePolicy.minimumZoomScale) > 0.001 else { return }
             scrollView.setZoomScale(PhoneMediaViewerGesturePolicy.minimumZoomScale, animated: animated)
             if !animated {
                 scrollView.centerZoomContainer()

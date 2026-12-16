@@ -181,22 +181,31 @@ struct WritingPage: View {
     private var pagingPhotoIDs: [String] {
         switch effectivePagingScope {
         case .momentsGrid:
-            // Prefer the exact visible Moments grid result set (respecting active
-            // filters or search queries); fall back to full library grid order.
-            if let displayed = MomentsGridProjection.displayedPhotoIDs(
-                forShelfRevision: shelf.revision,
-                containing: activePhotoID
+            // Snapshot the initial visible Moments result set (respecting active
+            // filters or search queries) so writing a memory, toggling favorite,
+            // or background shelf rebuilds stay inside the filtered set instead
+            // of expanding back to the full library.
+            let revision: Int = shelf.revision
+            let currentID: String = activePhotoID
+            if let resolved = momentsPhotoIDsCache.resolve(
+                revision: revision,
+                cardCount: shelf.cards.count,
+                isShelfBuilt: shelf.isBuilt,
+                activePhotoID: currentID,
+                displayedPhotoIDs: {
+                    MomentsGridProjection.displayedPhotoIDs(
+                        forShelfRevision: revision,
+                        containing: currentID
+                    )
+                },
+                photoExists: { [shelf] id in
+                    shelf.photo(id: id) != nil
+                },
+                allGridPhotoIDs: { [shelf] in
+                    MomentsGridProjection.allGridPhotoIDs(from: shelf)
+                }
             ) {
-                return displayed
-            }
-            let cached = momentsPhotoIDsCache.lookup(
-                revision: shelf.revision,
-                cardCount: shelf.cards.count
-            ) {
-                MomentsGridProjection.allGridPhotoIDs(from: shelf)
-            }
-            if cached.idSet.contains(activePhotoID) {
-                return cached.ids
+                return resolved
             }
             return chapterPhotoIDs
         case .chapter:
@@ -1972,15 +1981,73 @@ private final class WritingLiveGestureProviders {
     var isZoomed: (() -> Bool)?
 }
 
-/// Memoizes `MomentsGridProjection.allGridPhotoIDs(from:)` and its lookup set
-/// across SwiftUI body evaluations during dragging or typing so full-library
-/// paging and membership checks stay O(1).
+/// Snapshots the visible Moments result set (including active filters or search
+/// queries) when `WritingPage` opens and memoizes both shelf-existence pruning
+/// and the fallback `MomentsGridProjection.allGridPhotoIDs(from:)` across
+/// SwiftUI body evaluations so paging stays O(1) and never expands back to the
+/// full library when `shelf.revision` bumps after writing a memory.
 @MainActor
-private final class WritingMomentsPhotoIDsCache {
+final class WritingMomentsPhotoIDsCache {
+    private var lockedDisplayedIDs: [String]?
+    private var lockedDisplayedIDSet: Set<String> = []
+    private var lastPrunedRevision: Int = -1
+    private var lastPrunedCardCount: Int = -1
+    private var lastPrunedShelfBuilt = false
+    private var prunedLockedIDs: [String] = []
+    private var prunedLockedIDSet: Set<String> = []
+
     private var lastRevision: Int = -1
     private var lastCardCount: Int = -1
     private var cachedIDs: [String] = []
     private var cachedIDSet: Set<String> = []
+
+    func resolve(
+        revision: Int,
+        cardCount: Int,
+        isShelfBuilt: Bool,
+        activePhotoID: String,
+        displayedPhotoIDs: () -> [String]?,
+        photoExists: (String) -> Bool,
+        allGridPhotoIDs: () -> [String]
+    ) -> [String]? {
+        if lockedDisplayedIDs == nil, let displayed = displayedPhotoIDs() {
+            lock(displayed)
+        }
+        if let locked = lockedDisplayedIDs {
+            let pruned = prunedLocked(
+                locked,
+                revision: revision,
+                cardCount: cardCount,
+                isShelfBuilt: isShelfBuilt,
+                photoExists: photoExists
+            )
+            if pruned.idSet.contains(activePhotoID) {
+                return pruned.ids
+            }
+            if lockedDisplayedIDSet.contains(activePhotoID) {
+                return [activePhotoID]
+            }
+            // Active photo jumped outside the previous locked scope (for example,
+            // tapping another tile during zoom dismissal): re-lock against the
+            // current Moments scope if available.
+            resetLockedScope()
+            if let displayed = displayedPhotoIDs() {
+                lock(displayed)
+                let refreshed = prunedLocked(
+                    displayed,
+                    revision: revision,
+                    cardCount: cardCount,
+                    isShelfBuilt: isShelfBuilt,
+                    photoExists: photoExists
+                )
+                if refreshed.idSet.contains(activePhotoID) {
+                    return refreshed.ids
+                }
+            }
+        }
+        let cached = lookup(revision: revision, cardCount: cardCount, build: allGridPhotoIDs)
+        return cached.idSet.contains(activePhotoID) ? cached.ids : nil
+    }
 
     func lookup(revision: Int, cardCount: Int, build: () -> [String]) -> (ids: [String], idSet: Set<String>) {
         if lastRevision == revision && lastCardCount == cardCount {
@@ -1992,6 +2059,45 @@ private final class WritingMomentsPhotoIDsCache {
         cachedIDs = ids
         cachedIDSet = Set(ids)
         return (cachedIDs, cachedIDSet)
+    }
+
+    private func lock(_ ids: [String]) {
+        lockedDisplayedIDs = ids
+        lockedDisplayedIDSet = Set(ids)
+        lastPrunedRevision = -1
+        lastPrunedCardCount = -1
+        lastPrunedShelfBuilt = false
+        prunedLockedIDs = []
+        prunedLockedIDSet = []
+    }
+
+    private func resetLockedScope() {
+        lockedDisplayedIDs = nil
+        lockedDisplayedIDSet = []
+        lastPrunedRevision = -1
+        lastPrunedCardCount = -1
+        lastPrunedShelfBuilt = false
+        prunedLockedIDs = []
+        prunedLockedIDSet = []
+    }
+
+    private func prunedLocked(
+        _ locked: [String],
+        revision: Int,
+        cardCount: Int,
+        isShelfBuilt: Bool,
+        photoExists: (String) -> Bool
+    ) -> (ids: [String], idSet: Set<String>) {
+        if lastPrunedRevision == revision && lastPrunedCardCount == cardCount && lastPrunedShelfBuilt == isShelfBuilt {
+            return (prunedLockedIDs, prunedLockedIDSet)
+        }
+        let ids: [String] = isShelfBuilt ? locked.filter(photoExists) : locked
+        lastPrunedRevision = revision
+        lastPrunedCardCount = cardCount
+        lastPrunedShelfBuilt = isShelfBuilt
+        prunedLockedIDs = ids
+        prunedLockedIDSet = Set(ids)
+        return (prunedLockedIDs, prunedLockedIDSet)
     }
 }
 

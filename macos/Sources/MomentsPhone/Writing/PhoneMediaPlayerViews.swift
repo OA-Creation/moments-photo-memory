@@ -153,7 +153,10 @@ enum PhoneMediaViewerGesturePolicy {
     static let maximumZoomScale: CGFloat = 4.0
     /// Aligns with Apple Photos measured double-tap magnification (~2.0x).
     static let doubleTapZoomScale: CGFloat = 2.0
-    static let zoomedThreshold: CGFloat = 1.01
+    /// Micro-pinch deadzone above 1.0x fit matching Apple Photos: slight
+    /// two-finger jitter below this scale neither hides chrome / enters zoomed
+    /// mode nor sticks on release, snapping cleanly back to `minimumZoomScale`.
+    static let zoomedThreshold: CGFloat = 1.05
     /// Aligns with Apple Photos measured inter-page gap during horizontal
     /// full-screen paging (38–40 pt, median 39 pt).
     static let interPageSpacing: CGFloat = 40.0
@@ -169,7 +172,7 @@ enum PhoneMediaViewerGesturePolicy {
     }
 
     static func isZoomed(_ scale: CGFloat) -> Bool {
-        scale > zoomedThreshold
+        scale >= zoomedThreshold
     }
 
     static func clampedScale(_ proposed: CGFloat) -> CGFloat {
@@ -179,7 +182,7 @@ enum PhoneMediaViewerGesturePolicy {
 
     static func settledScale(_ proposed: CGFloat) -> CGFloat {
         let clamped: CGFloat = clampedScale(proposed)
-        return clamped < 1.05 ? minimumZoomScale : clamped
+        return clamped < zoomedThreshold ? minimumZoomScale : clamped
     }
 
     /// Width of one full-screen pager stride: one viewport plus the inter-page
