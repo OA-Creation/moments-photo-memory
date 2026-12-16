@@ -71,12 +71,14 @@ final class PhonePeople {
     }
 
     /// Moves whenever synced people, faces, relations, or initial hydration state
-    /// may have changed. Intentionally excludes `writtenTextRevision` so typing
-    /// or auto-saving memories never invalidates people or avatar caches.
+    /// may have changed. Uses `store.personRevision` instead of `writtenTextRevision`
+    /// so synced `Person` edits refresh immediately while typing or auto-saving
+    /// memories never invalidates people or avatar caches.
     var buildKey: Int {
         var hasher = Hasher()
         hasher.combine(store.serial)
         hasher.combine(store.isInitialLoadInProgress)
+        hasher.combine(store.personRevision)
         hasher.combine(store.photoFaceRevision)
         hasher.combine(store.keyFaceRevision)
         hasher.combine(store.relationRevision)

@@ -984,6 +984,10 @@ final class ChapterShelf {
             let updatedFavorites = Self.mergedFavorites(from: replicaSnapshot, resolution: duplicateResolution)
             let changed: Bool = updatedFavorites != mergedFavoriteIDs
             mergedFavoriteIDs = updatedFavorites
+            // UI reads `PhoneActions.favoritesRevision` directly; only bump
+            // `revision` when cross-partner duplicate folding exists so
+            // `isMergedFavorite(photoID:)` observers stay current without
+            // triggering full-screen shelf invalidations on ordinary favorites.
             if changed && !duplicateResolution.isEmpty {
                 revision &+= 1
             }

@@ -137,6 +137,85 @@ final class PhoneLaunchWave1BTests: XCTestCase {
         XCTAssertTrue(firstImage === secondImage, "Unchanged avatar files should remain cached across refresh()")
     }
 
+    func testPhonePeopleBuildKeyTracksSyncedPersonRenameHideRelationAndAvatarUpdates() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let context = container.mainContext
+        let defaults = try makeDefaults()
+
+        let avatarFolder = temporaryFolder("avatars-sync")
+        let avatarFiles = PersonAvatarFiles(folder: avatarFolder)
+        let person = Person(id: "person-sync-1", name: "Robin", hidden: false)
+        context.insert(person)
+        let item = MediaItem(id: "photo-sync-1", captureDate: Date(timeIntervalSinceReferenceDate: 2_000))
+        context.insert(item)
+        context.insert(FaceObservation(
+            id: "face-sync-1",
+            mediaID: item.id,
+            rect: (x: 0.2, y: 0.2, w: 0.3, h: 0.3),
+            embedding: Data(),
+            cropData: Data(),
+            quality: 0.9,
+            personID: person.id,
+            confirmed: true
+        ))
+        try context.save()
+
+        let initialJPEG = try makeSyntheticJPEG(width: 48, height: 48)
+        try FileManager.default.createDirectory(at: avatarFolder, withIntermediateDirectories: true)
+        try initialJPEG.write(to: avatarFiles.url(personID: person.id))
+
+        let store = LibraryStore()
+        store.start(context: context)
+        let people = PhonePeople(
+            store: store,
+            context: context,
+            avatars: avatarFiles,
+            authorNamesDefaults: defaults
+        )
+        people.refreshIfNeeded()
+        XCTAssertEqual(people.people.map(\.name), ["Robin"])
+        let firstAvatar = try XCTUnwrap(people.avatarImage(for: person.id))
+
+        // 1. Saving a Memory must NOT change `personRevision` or `buildKey`.
+        let keyBeforeMemory = people.buildKey
+        let revBeforeMemory = store.personRevision
+        context.insert(Memory(text: "Autosaved note", authorAccountID: MomentsAccount.localID, mediaItem: item))
+        try context.save()
+        let textBumped = await waitUntil { store.writtenTextRevision > 0 }
+        XCTAssertTrue(textBumped)
+        XCTAssertEqual(store.personRevision, revBeforeMemory)
+        XCTAssertEqual(people.buildKey, keyBeforeMemory)
+
+        // 2. Synced Person rename + relation + avatar update bumps `personRevision` and refreshes live.
+        let keyBeforeRename = people.buildKey
+        person.name = "Robin Renamed"
+        person.updatedAt = Date(timeIntervalSinceReferenceDate: 2_500)
+        let encodedRelations = try XCTUnwrap(LibraryDecisions.encode([person.id: PersonRelation.kind(.partner).storedValue]))
+        context.insert(LocalDecision(key: PeopleDecisionKeys.relations, value: encodedRelations))
+        let updatedJPEG = try makeSyntheticJPEG(width: 96, height: 96)
+        try updatedJPEG.write(to: avatarFiles.url(personID: person.id))
+        try context.save()
+
+        let renamedBumped = await waitUntil { people.buildKey != keyBeforeRename }
+        XCTAssertTrue(renamedBumped, "Synced Person rename/relation/avatar save must move PhonePeople.buildKey")
+        people.refreshIfNeeded()
+        XCTAssertEqual(people.people.map(\.name), ["Robin Renamed"])
+        XCTAssertEqual(people.people.first?.relation, .kind(.partner))
+        let updatedAvatar = try XCTUnwrap(people.avatarImage(for: person.id))
+        XCTAssertFalse(firstAvatar === updatedAvatar, "Modified avatar file must be evicted and reloaded")
+
+        // 3. Synced Person hide bumps `personRevision` and removes the person from visible entries.
+        let keyBeforeHide = people.buildKey
+        person.hidden = true
+        person.updatedAt = Date(timeIntervalSinceReferenceDate: 2_600)
+        try context.save()
+
+        let hiddenBumped = await waitUntil { people.buildKey != keyBeforeHide }
+        XCTAssertTrue(hiddenBumped, "Synced Person hide must move PhonePeople.buildKey")
+        people.refreshIfNeeded()
+        XCTAssertTrue(people.people.isEmpty)
+    }
+
     // MARK: - #3 (S-03) ChapterShelf.ensureFocus on VisionLane with deduplication
 
     func testChapterShelfEnsureFocusDeduplicatesConcurrentCallsAndCaches() async throws {
@@ -248,6 +327,7 @@ final class PhoneLaunchWave1BTests: XCTestCase {
     // MARK: - #37 (S-19) MainThreadTurns iPhone launch policy
 
     func testMainThreadTurnsLaunchPolicyOnIPhone() {
+        XCTAssertFalse(MainThreadTurns.isRunning, "Unit-test host must keep MainThreadTurns inactive")
         XCTAssertTrue(
             PhoneAppDelegate.shouldStartMainThreadTurns(
                 isUnitTestHost: false,

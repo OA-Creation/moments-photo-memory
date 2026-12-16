@@ -801,7 +801,7 @@ def scan_swift(path: str, source: str, shared: bool, catalog_keys=None) -> list[
 
 
 VISION_CALL = re.compile(r'\b(?:ChapterCoverLooks\.focus|VNImageRequestHandler)\s*\(')
-VISION_LANE_RUN = re.compile(r'\bVisionLane\.run\s*\{')
+VISION_LANE_RUN = re.compile(r'\bVisionLane\.run\s*(?:\(\s*)?\{')
 # Dedicated Vision workers that are themselves invoked via `VisionLane.run` or
 # on dedicated non-cooperative queues.
 VISION_LANE_WORKERS = (

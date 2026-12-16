@@ -1277,6 +1277,22 @@ class VisionLaneRuleTests(unittest.TestCase):
         )
         self.assertEqual(rules(APP + "Timeline/ChapterShelf.swift", good), [])
 
+        good_parenthesized = (
+            "func run(image: CGImage) async -> CoverFocus? {\n"
+            "    await VisionLane.run({\n"
+            "        ChapterCoverLooks.focus(of: image)\n"
+            "    })\n"
+            "}\n"
+        )
+        self.assertEqual(rules(APP + "Timeline/ChapterShelf.swift", good_parenthesized), [])
+
+        worker = (
+            "func score(image: CGImage) {\n"
+            "    let h = VNImageRequestHandler(cgImage: image, options: [:])\n"
+            "}\n"
+        )
+        self.assertEqual(rules(APP + "Timeline/ChapterCoverLooks.swift", worker), [])
+
 
 if __name__ == "__main__":
     unittest.main()
