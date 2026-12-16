@@ -197,6 +197,7 @@ final class PhoneStatus {
     @ObservationIgnored private let fixed: SyncStatusFacts?
     @ObservationIgnored private let fixedUnsentMemoryIDs: Set<String>
     @ObservationIgnored private let fixedOwnZoneActive: Bool
+    @ObservationIgnored private let fixedInitialSyncInProgress: Bool?
     @ObservationIgnored private let sharing: SharingController?
     @ObservationIgnored private let network: NetworkWatch?
     /// Retries the last failed share invitation via `PhoneSession.retryJoining()`.
@@ -210,11 +211,13 @@ final class PhoneStatus {
         unsentMemoryIDs: Set<String> = [],
         ownZoneActive: Bool = false,
         connection: Connection = .connected,
-        invitationState: InvitationState = .idle
+        invitationState: InvitationState = .idle,
+        initialSyncInProgress: Bool? = nil
     ) {
         fixed = facts
         fixedUnsentMemoryIDs = unsentMemoryIDs
         fixedOwnZoneActive = ownZoneActive
+        fixedInitialSyncInProgress = initialSyncInProgress
         sharing = nil
         network = nil
         self.connection = connection
@@ -226,6 +229,7 @@ final class PhoneStatus {
         fixed = nil
         fixedUnsentMemoryIDs = []
         fixedOwnZoneActive = false
+        fixedInitialSyncInProgress = nil
         self.sharing = sharing
         self.network = network
     }
@@ -234,6 +238,23 @@ final class PhoneStatus {
     /// paused until Moments is closed and reopened.
     var isOtherAccount: Bool {
         connection == .otherAccount
+    }
+
+    /// True during a first-time sync, post-join sync, or catch-up sync while
+    /// online (quiet during normal incremental syncs).
+    var isInitialSyncInProgress: Bool {
+        if let fixedInitialSyncInProgress { return fixedInitialSyncInProgress }
+        if fixed != nil { return false }
+        guard let sharing, let network else { return false }
+        return Self.isInitialSyncInProgress(
+            connection: connection,
+            phase: sharing.phase,
+            sync: sharing.sync,
+            ownSync: sharing.ownSync,
+            ownZoneActive: sharing.isOwnZoneActive,
+            isOnline: network.isOnline,
+            invitationState: invitationState
+        )
     }
 
     /// Retries accepting the last failed share invitation.
@@ -307,9 +328,50 @@ final class PhoneStatus {
         PhoneStatusRule.shelf(facts, hasChapters: hasChapters)
     }
 
-    /// Sharing's view, read as facts. What is still to come down and
-    /// whether iCloud holds a newer format are told by the sync layer once
-    /// it counts them; until then neither shows.
+    /// Pure rule deciding whether the Chapters list should show an initial-sync
+    /// progress notice when no exact remaining item count is supplied yet.
+    static func isInitialSyncInProgress(
+        connection: Connection,
+        phase: SharingController.Phase,
+        sync: CloudSyncEngine.Status,
+        ownSync: CloudSyncEngine.Status = CloudSyncEngine.Status(),
+        ownZoneActive: Bool = false,
+        isOnline: Bool,
+        invitationState: InvitationState = .idle
+    ) -> Bool {
+        guard connection == .connected, isOnline else { return false }
+        let needsUpdate: Bool = sync.needsUpdate || ownSync.needsUpdate
+        guard !needsUpdate else { return false }
+        let hasSharedPhase: Bool
+        let isShareOwner: Bool
+        switch phase {
+        case .unavailable, .checking, .signedOut:
+            return false
+        case .notShared:
+            hasSharedPhase = false
+            isShareOwner = false
+        case .invited:
+            hasSharedPhase = true
+            isShareOwner = false
+        case .shared(let owner):
+            hasSharedPhase = true
+            isShareOwner = owner
+        }
+        let awaitingFirstShared: Bool
+        if !isShareOwner, case .awaitingFirstChapters(let syncBefore) = invitationState {
+            let firstSyncDone: Bool = sync.lastSync != nil && sync.lastSync != syncBefore
+            awaitingFirstShared = !firstSyncDone
+        } else {
+            awaitingFirstShared = false
+        }
+        let sharedInitial: Bool = hasSharedPhase && sync.isSyncing && (sync.isInitialFetch || sync.catchingUp || awaitingFirstShared)
+        let ownInitial: Bool = ownZoneActive && ownSync.isSyncing && (ownSync.isInitialFetch || ownSync.catchingUp)
+        return sharedInitial || ownInitial
+    }
+
+    /// Sharing's view, read as facts. When an exact incoming count is known it
+    /// is passed through; otherwise `isInitialSyncInProgress` drives the
+    /// indeterminate first-sync progress bar.
     static func facts(
         connection: Connection,
         accountHint: SyncStatusFacts.Account,

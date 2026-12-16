@@ -119,7 +119,285 @@ final class PhoneLaunchWave1BPart2Tests: XCTestCase {
         }
     }
 
-    // MARK: - #27 Determinate incoming sync count pass-through
+    // MARK: - #27 Determinate incoming sync count pass-through & indeterminate first-sync progress
+
+    func testCloudSyncEngineIsInitialFetchTracksPersistedEngineStateAndShareReset() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let stateFolder = temporaryFolder("engine-initial-fetch")
+        let previewsFolder = temporaryFolder("engine-initial-previews")
+        let zoneID = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: "_owner")
+        let accounts = SyncAccountMap(currentAccountID: "_partner", partnerAccountID: "_owner")
+
+        // 1. Fresh state folder (no persisted engine state) -> isInitialFetch is true.
+        let freshEngine = try CloudSyncEngine.makeForTesting(
+            container: container,
+            scope: .sharedDatabase,
+            zones: [.init(space: .shared, zoneID: zoneID, stateFolder: stateFolder)],
+            accounts: accounts,
+            previews: SharedPreviewFiles(folder: previewsFolder)
+        )
+        let freshStatus = await freshEngine.status
+        XCTAssertTrue(freshStatus.isInitialFetch, "Fresh zone with no saved engineState must report isInitialFetch == true")
+
+        // 2. Once engineState has been persisted, a cold-launched engine reports isInitialFetch == false.
+        let store = try SyncStateStore(folder: stateFolder)
+        try store.saveEngineState(Data("saved-token".utf8), for: .sharedDatabase)
+        let returningEngine = try CloudSyncEngine.makeForTesting(
+            container: container,
+            scope: .sharedDatabase,
+            zones: [.init(space: .shared, zoneID: zoneID, stateFolder: stateFolder)],
+            accounts: accounts,
+            previews: SharedPreviewFiles(folder: previewsFolder)
+        )
+        let returningStatus = await returningEngine.status
+        XCTAssertFalse(returningStatus.isInitialFetch, "Returning zone with persisted engineState must report isInitialFetch == false on cold launch")
+
+        // 3. Resetting participant state (as SharingController.resetStaleParticipantStateIfNeeded does
+        // when joining a new share) clears engineState so a rebuilt engine returns to isInitialFetch == true.
+        try store.reset()
+        let rejoinedEngine = try CloudSyncEngine.makeForTesting(
+            container: container,
+            scope: .sharedDatabase,
+            zones: [.init(space: .shared, zoneID: zoneID, stateFolder: stateFolder)],
+            accounts: accounts,
+            previews: SharedPreviewFiles(folder: previewsFolder)
+        )
+        let rejoinedStatus = await rejoinedEngine.status
+        XCTAssertTrue(rejoinedStatus.isInitialFetch, "Joining a new share after state reset must return isInitialFetch to true")
+    }
+
+    func testOwnZoneEmptyLibraryStillExposesInitialSyncProgressAlongsideNoSharedState() {
+        let status = PhoneStatus(
+            fixed: SyncStatusFacts(account: .signedIn, sharing: .none, isOnline: true),
+            ownZoneActive: true,
+            connection: .connected,
+            initialSyncInProgress: true
+        )
+        XCTAssertEqual(status.shelf(hasChapters: false), .noSharedChapters)
+        XCTAssertTrue(status.isInitialSyncInProgress)
+        XCTAssertTrue(StatusNoticePresentation.inlineNotices(for: status.facts).isEmpty)
+        XCTAssertNil(StatusNoticePresentation.syncingRemaining(in: StatusNoticePresentation.inlineNotices(for: status.facts)))
+    }
+
+    func testSyncingNoticeBarStopsLeadingSymbolRotationUnderReduceMotionAndSwitchesToDeterminateCount() {
+        XCTAssertTrue(SyncingNoticeBar.rotatesLeadingSymbol(reduceMotion: false))
+        XCTAssertFalse(SyncingNoticeBar.rotatesLeadingSymbol(reduceMotion: true))
+
+        // Without a remaining count, indeterminate first-sync mode is active
+        // only during a genuine initial fetch (not a returning cold launch).
+        let indeterminateFacts = PhoneStatus.facts(
+            connection: .connected,
+            accountHint: .signedIn,
+            phase: .shared(isOwner: false),
+            joining: nil,
+            sync: CloudSyncEngine.Status(lastSync: nil, isSyncing: true, isInitialFetch: true),
+            isOnline: true,
+            incoming: nil
+        )
+        let indeterminateNotices = StatusNoticePresentation.inlineNotices(for: indeterminateFacts)
+        XCTAssertNil(StatusNoticePresentation.syncingRemaining(in: indeterminateNotices))
+        XCTAssertTrue(
+            PhoneStatus.isInitialSyncInProgress(
+                connection: .connected,
+                phase: .shared(isOwner: false),
+                sync: CloudSyncEngine.Status(lastSync: nil, isSyncing: true, isInitialFetch: true),
+                isOnline: true
+            )
+        )
+
+        // Once a positive remaining count arrives, determinate C7 syncing notice takes over.
+        let determinateFacts = PhoneStatus.facts(
+            connection: .connected,
+            accountHint: .signedIn,
+            phase: .shared(isOwner: false),
+            joining: nil,
+            sync: CloudSyncEngine.Status(lastSync: nil, isSyncing: true, isInitialFetch: true),
+            isOnline: true,
+            incoming: 24
+        )
+        let determinateNotices = StatusNoticePresentation.inlineNotices(for: determinateFacts)
+        XCTAssertEqual(StatusNoticePresentation.syncingRemaining(in: determinateNotices), 24)
+    }
+
+    func testInitialSyncProgressShowsOnlyForFirstSyncPostJoinOrCatchUpWhileOnline() {
+        let initialShared = CloudSyncEngine.Status(lastSync: nil, isSyncing: true, isInitialFetch: true)
+        XCTAssertTrue(
+            PhoneStatus.isInitialSyncInProgress(
+                connection: .connected,
+                phase: .shared(isOwner: false),
+                sync: initialShared,
+                isOnline: true
+            ),
+            "First shared sync (isInitialFetch == true) should show initial sync progress"
+        )
+
+        // Returning synced users have persisted engineState on disk (isInitialFetch == false)
+        // even though in-memory lastSync starts as nil on every cold launch (and stays nil
+        // if a cold-launch pass hits a transient error). Cold-launch incremental sync must stay quiet.
+        let returningColdLaunch = CloudSyncEngine.Status(lastSync: nil, isSyncing: true, isInitialFetch: false)
+        XCTAssertFalse(
+            PhoneStatus.isInitialSyncInProgress(
+                connection: .connected,
+                phase: .shared(isOwner: false),
+                sync: returningColdLaunch,
+                isOnline: true
+            ),
+            "Returning user cold-launch incremental sync must stay quiet"
+        )
+        let returningAfterTransientFailure = CloudSyncEngine.Status(
+            lastSync: nil,
+            trouble: .busy,
+            isSyncing: true,
+            isInitialFetch: false
+        )
+        XCTAssertFalse(
+            PhoneStatus.isInitialSyncInProgress(
+                connection: .connected,
+                phase: .shared(isOwner: true),
+                sync: returningAfterTransientFailure,
+                ownSync: returningColdLaunch,
+                ownZoneActive: true,
+                isOnline: true
+            ),
+            "Returning user retries after a cold-launch transient error must stay quiet"
+        )
+
+        let incrementalShared = CloudSyncEngine.Status(lastSync: Date(timeIntervalSinceReferenceDate: 1_000), isSyncing: true)
+        XCTAssertFalse(
+            PhoneStatus.isInitialSyncInProgress(
+                connection: .connected,
+                phase: .shared(isOwner: false),
+                sync: incrementalShared,
+                isOnline: true
+            ),
+            "Routine incremental sync must stay quiet"
+        )
+
+        let postJoinBefore = Date(timeIntervalSinceReferenceDate: 1_000)
+        XCTAssertTrue(
+            PhoneStatus.isInitialSyncInProgress(
+                connection: .connected,
+                phase: .shared(isOwner: false),
+                sync: CloudSyncEngine.Status(lastSync: postJoinBefore, isSyncing: true),
+                isOnline: true,
+                invitationState: .awaitingFirstChapters(syncBefore: postJoinBefore)
+            ),
+            "Post-join sync waiting for first chapters should show progress"
+        )
+        XCTAssertFalse(
+            PhoneStatus.isInitialSyncInProgress(
+                connection: .connected,
+                phase: .shared(isOwner: false),
+                sync: CloudSyncEngine.Status(lastSync: postJoinBefore.addingTimeInterval(30), isSyncing: true),
+                isOnline: true,
+                invitationState: .awaitingFirstChapters(syncBefore: postJoinBefore)
+            ),
+            "Once post-join first sync advances lastSync, routine sync should stay quiet"
+        )
+
+        let catchingUp = CloudSyncEngine.Status(lastSync: Date(timeIntervalSinceReferenceDate: 1_000), isSyncing: true, catchingUp: true)
+        XCTAssertTrue(
+            PhoneStatus.isInitialSyncInProgress(
+                connection: .connected,
+                phase: .shared(isOwner: true),
+                sync: catchingUp,
+                isOnline: true
+            )
+        )
+
+        let ownInitial = CloudSyncEngine.Status(lastSync: nil, isSyncing: true, isInitialFetch: true)
+        XCTAssertTrue(
+            PhoneStatus.isInitialSyncInProgress(
+                connection: .connected,
+                phase: .notShared,
+                sync: CloudSyncEngine.Status(),
+                ownSync: ownInitial,
+                ownZoneActive: true,
+                isOnline: true
+            ),
+            "First own-zone sync (isInitialFetch == true) should show initial sync progress"
+        )
+        XCTAssertFalse(
+            PhoneStatus.isInitialSyncInProgress(
+                connection: .connected,
+                phase: .notShared,
+                sync: CloudSyncEngine.Status(),
+                ownSync: returningColdLaunch,
+                ownZoneActive: true,
+                isOnline: true
+            ),
+            "Returning user own-zone cold-launch incremental sync must stay quiet"
+        )
+        XCTAssertFalse(
+            PhoneStatus.isInitialSyncInProgress(
+                connection: .connected,
+                phase: .notShared,
+                sync: initialShared,
+                ownSync: CloudSyncEngine.Status(),
+                ownZoneActive: false,
+                isOnline: true
+            ),
+            "Shared initial flag must not fire when phase is .notShared"
+        )
+
+        // Quiet when idle, offline, needsUpdate (shared or own), signedOut/checking/unavailable, or disconnected.
+        XCTAssertFalse(
+            PhoneStatus.isInitialSyncInProgress(
+                connection: .connected,
+                phase: .shared(isOwner: false),
+                sync: CloudSyncEngine.Status(lastSync: nil, isSyncing: false, isInitialFetch: true),
+                isOnline: true
+            )
+        )
+        XCTAssertFalse(
+            PhoneStatus.isInitialSyncInProgress(
+                connection: .connected,
+                phase: .shared(isOwner: false),
+                sync: initialShared,
+                isOnline: false
+            )
+        )
+        XCTAssertFalse(
+            PhoneStatus.isInitialSyncInProgress(
+                connection: .connected,
+                phase: .shared(isOwner: false),
+                sync: CloudSyncEngine.Status(lastSync: nil, isSyncing: true, needsUpdate: true, isInitialFetch: true),
+                isOnline: true
+            )
+        )
+        XCTAssertFalse(
+            PhoneStatus.isInitialSyncInProgress(
+                connection: .connected,
+                phase: .notShared,
+                sync: CloudSyncEngine.Status(),
+                ownSync: CloudSyncEngine.Status(lastSync: nil, isSyncing: true, needsUpdate: true, isInitialFetch: true),
+                ownZoneActive: true,
+                isOnline: true
+            )
+        )
+        for blockedPhase in [SharingController.Phase.signedOut, .checking, .unavailable] {
+            XCTAssertFalse(
+                PhoneStatus.isInitialSyncInProgress(
+                    connection: .connected,
+                    phase: blockedPhase,
+                    sync: initialShared,
+                    ownSync: ownInitial,
+                    ownZoneActive: true,
+                    isOnline: true
+                )
+            )
+        }
+        for blockedConnection in [PhoneStatus.Connection.unknown, .otherAccount] {
+            XCTAssertFalse(
+                PhoneStatus.isInitialSyncInProgress(
+                    connection: blockedConnection,
+                    phase: .shared(isOwner: false),
+                    sync: initialShared,
+                    isOnline: true
+                )
+            )
+        }
+    }
 
     func testPhoneStatusFactsPassesPositiveIncomingCountAndDropsZero() {
         let withIncoming = PhoneStatus.facts(

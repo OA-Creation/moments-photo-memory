@@ -66,6 +66,31 @@ final class WelcomeStatusUITests: PhoneUITestCase {
         XCTAssertNil(find("status.updateNeeded", timeout: 1), "syncing state should not show update notice")
     }
 
+    func testIndeterminateInitialSyncShowsCopyWithoutProgressIndicator() {
+        launch(scenario: "threeChapters", more: ["-MomentsPhoneDebugInitialSync"])
+        XCTAssertTrue(openTab("tab.chapters"), "the tab bar has no Chapters tab")
+        expect("status.syncing", "indeterminate initial sync should show the syncing notice")
+        let label: XCUIElement = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS %@", "Syncing your memories"))
+            .firstMatch
+        XCTAssertTrue(label.waitForExistence(timeout: timeout), "indeterminate syncing notice should show Syncing your memories copy")
+        XCTAssertEqual(app.progressIndicators.count, 0, "indeterminate syncing notice must not show a system spinner or empty linear progress bar")
+        XCTAssertNil(find("status.offline", timeout: 1), "indeterminate syncing state should not show offline notice")
+        XCTAssertNil(find("status.updateNeeded", timeout: 1), "indeterminate syncing state should not show update notice")
+    }
+
+    func testNoSharedChaptersMountsIndeterminateInitialSyncNotice() {
+        launch(scenario: "notShared", more: ["-MomentsPhoneDebugInitialSync"])
+        XCTAssertTrue(openTab("tab.chapters"), "the tab bar has no Chapters tab")
+        expect("chapters.noShared", "notShared scenario should show NoSharedChaptersView")
+        expect("status.syncing", "NoSharedChaptersView must mount StatusNoticeStack during initial own-zone sync")
+        let label: XCUIElement = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS %@", "Syncing your memories"))
+            .firstMatch
+        XCTAssertTrue(label.waitForExistence(timeout: timeout), "empty-library initial sync should show Syncing your memories copy")
+        XCTAssertEqual(app.progressIndicators.count, 0, "empty-library indeterminate syncing notice must not show a spinner or empty track")
+    }
+
     func testUpdateNeededShowsCardWithActionAndKeepsChaptersReadable() {
         launch(scenario: "updateNeeded")
         XCTAssertTrue(openTab("tab.chapters"), "the tab bar has no Chapters tab")

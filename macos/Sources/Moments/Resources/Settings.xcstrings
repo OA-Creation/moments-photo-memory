@@ -287,6 +287,28 @@
         }
       }
     },
+    "Syncing your memories…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deine Erinnerungen werden synchronisiert …"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Syncing your memories…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在同步你的回忆…"
+          }
+        }
+      }
+    },
     "This invitation link is no longer available. Ask for a new link and try again." : {
       "localizations" : {
         "de" : {
