@@ -448,8 +448,141 @@ final class TogetherFootprintsFilterTests: XCTestCase {
         XCTAssertEqual(result.together.cityCount, 1)
         XCTAssertEqual(result.all.photoCount, 1)
         XCTAssertEqual(result.together.photoCount, 1)
+        XCTAssertEqual(result.togetherPhotoIDs, ["landed"])
+        XCTAssertFalse(result.togetherPhotoIDs.contains("plane-me"))
+        XCTAssertNil(result.matchReasonsByPhotoID["plane-me"])
         XCTAssertFalse(result.togetherPhotoIDs.contains("plane-unshared-1"))
         XCTAssertEqual(result.togetherCityClusterIDs, ["city-kyoto"])
+    }
+
+    func testInTransitOnlyAndUnlocatedSharedPhotosNeverLeakIntoTogetherOrToggle() {
+        let inTransitOnly = TogetherFootprintsFilter.evaluate(
+            photos: [
+                TogetherFootprintsPhoto(
+                    id: "overflight",
+                    tripID: "trip-shared",
+                    countryCode: "KR",
+                    cityName: "Busan",
+                    cityClusterID: "transit-1",
+                    dayKey: "2025-10-01",
+                    owner: .me,
+                    isInTransit: true
+                )
+            ],
+            sharedTripIDs: ["trip-shared"]
+        )
+        XCTAssertTrue(inTransitOnly.togetherPhotoIDs.isEmpty)
+        XCTAssertTrue(inTransitOnly.matchReasonsByPhotoID.isEmpty)
+        XCTAssertEqual(inTransitOnly.together.photoCount, 0)
+        XCTAssertFalse(inTransitOnly.shouldShowTogetherToggle(hasPartnerOrSharing: false))
+
+        let unlocatedOnly = TogetherFootprintsFilter.evaluate(
+            photos: [
+                TogetherFootprintsPhoto(
+                    id: "no-gps",
+                    isInSharedChapter: true,
+                    countryCode: nil,
+                    cityName: nil,
+                    cityClusterID: nil,
+                    dayKey: "2025-10-01",
+                    owner: .me,
+                    faces: [.me, .partner]
+                )
+            ]
+        )
+        XCTAssertTrue(unlocatedOnly.togetherPhotoIDs.isEmpty)
+        XCTAssertEqual(unlocatedOnly.all.photoCount, 0)
+        XCTAssertEqual(unlocatedOnly.together.photoCount, 0)
+        XCTAssertFalse(unlocatedOnly.shouldShowTogetherToggle(hasPartnerOrSharing: false))
+
+        let oceanClusterOnly = TogetherFootprintsFilter.evaluate(
+            photos: [
+                TogetherFootprintsPhoto(
+                    id: "open-sea",
+                    isInSharedChapter: true,
+                    countryCode: nil,
+                    cityName: nil,
+                    cityClusterID: "c-ocean",
+                    dayKey: "2025-10-01",
+                    owner: .me,
+                    isUnnamedPlace: true
+                )
+            ]
+        )
+        XCTAssertEqual(oceanClusterOnly.togetherPhotoIDs, ["open-sea"])
+        XCTAssertEqual(oceanClusterOnly.together.photoCount, 1)
+        XCTAssertFalse(oceanClusterOnly.together.hasAnyPlace)
+        XCTAssertFalse(oceanClusterOnly.shouldShowTogetherToggle(hasPartnerOrSharing: false))
+    }
+
+    func testDuplicatePhotoIDsDeduplicateFirstWinsAndKeepCountsConsistent() {
+        let photos = [
+            // Identical duplicate of a qualifying shared photo
+            TogetherFootprintsPhoto(
+                id: "dup-shared",
+                isInSharedChapter: true,
+                countryCode: "JP",
+                cityName: "Kyoto",
+                cityClusterID: "c-kyoto",
+                dayKey: "2025-10-03",
+                owner: .me
+            ),
+            TogetherFootprintsPhoto(
+                id: "dup-shared",
+                isInSharedChapter: true,
+                countryCode: "JP",
+                cityName: "Kyoto",
+                cityClusterID: "c-kyoto",
+                dayKey: "2025-10-03",
+                owner: .me
+            ),
+            // Conflicting duplicate: first-wins keeps Lisbon (shared) over Osaka (unshared)
+            TogetherFootprintsPhoto(
+                id: "dup-conflict",
+                isInSharedChapter: true,
+                countryCode: "PT",
+                cityName: "Lisbon",
+                cityClusterID: "c-lisbon",
+                dayKey: "2025-05-01",
+                owner: .me
+            ),
+            TogetherFootprintsPhoto(
+                id: "dup-conflict",
+                isInSharedChapter: false,
+                countryCode: "JP",
+                cityName: "Osaka",
+                cityClusterID: "c-osaka",
+                dayKey: "2025-05-01",
+                owner: .partner
+            ),
+            // Duplicate solo photo must not double-count `all.photoCount`
+            TogetherFootprintsPhoto(
+                id: "dup-solo",
+                countryCode: "DE",
+                cityName: "Munich",
+                cityClusterID: "c-muc",
+                dayKey: "2025-03-01",
+                owner: .me
+            ),
+            TogetherFootprintsPhoto(
+                id: "dup-solo",
+                countryCode: "DE",
+                cityName: "Munich",
+                cityClusterID: "c-muc",
+                dayKey: "2025-03-01",
+                owner: .me
+            )
+        ]
+
+        let result = TogetherFootprintsFilter.evaluate(photos: photos)
+
+        XCTAssertEqual(result.all.photoCount, 3)
+        XCTAssertEqual(result.together.photoCount, 2)
+        XCTAssertEqual(result.togetherPhotoIDs, ["dup-shared", "dup-conflict"])
+        XCTAssertEqual(result.together.photoCount, result.togetherPhotoIDs.count)
+        XCTAssertEqual(result.together.countryCodes, ["JP", "PT"])
+        XCTAssertEqual(result.together.cityKeys, ["JP|kyoto", "PT|lisbon"])
+        XCTAssertFalse(result.all.cityKeys.contains("JP|osaka"))
     }
 
     func testUndatedSeparatePhotosDoNotMatchSameCitySameDay() {
@@ -745,6 +878,53 @@ final class TogetherFootprintsFilterTests: XCTestCase {
         XCTAssertEqual(result.together.countryCount, 0)
         XCTAssertEqual(result.all.cityCount, 1)
         XCTAssertEqual(result.together.cityCount, 1)
-        XCTAssertEqual(result.together.cityKeys, ["UNKNOWN|kyoto"])
+        XCTAssertEqual(result.together.photoCount, 1)
+        XCTAssertEqual(result.togetherPhotoIDs, ["u3"])
+        XCTAssertEqual(result.together.cityKeys, ["unknown|kyoto"])
+    }
+
+    func testUnnamedPlaceWithFallbackCityNameCountsCountryNotCityAndBlankTripIDIgnored() {
+        let photos = [
+            TogetherFootprintsPhoto(
+                id: "near-1",
+                tripID: "   ",
+                countryCode: "JP",
+                cityName: "Near Kyoto",
+                cityClusterID: "c-near-kyoto",
+                dayKey: "2025-09-01",
+                owner: .me,
+                isUnnamedPlace: true
+            ),
+            TogetherFootprintsPhoto(
+                id: "near-2",
+                tripID: "",
+                countryCode: "JP",
+                cityName: "Near Kyoto",
+                cityClusterID: "c-near-kyoto",
+                dayKey: "2025-09-01",
+                owner: .partner,
+                isUnnamedPlace: true
+            ),
+            TogetherFootprintsPhoto(
+                id: "blank-trip-solo",
+                tripID: "   ",
+                countryCode: "DE",
+                cityName: "Berlin",
+                cityClusterID: "c-berlin",
+                dayKey: "2025-09-02",
+                owner: .me
+            )
+        ]
+
+        let result = TogetherFootprintsFilter.evaluate(photos: photos, sharedTripIDs: [""])
+
+        XCTAssertEqual(result.togetherPhotoIDs, ["near-1", "near-2"])
+        XCTAssertEqual(result.matchReasonsByPhotoID["near-1"], .sameCitySameDayOwners)
+        XCTAssertEqual(result.together.countryCodes, ["JP"])
+        XCTAssertEqual(result.together.countryCount, 1)
+        XCTAssertEqual(result.together.cityCount, 0)
+        XCTAssertEqual(result.all.countryCount, 2)
+        XCTAssertEqual(result.all.cityCount, 1)
+        XCTAssertEqual(result.all.cityKeys, ["DE|berlin"])
     }
 }

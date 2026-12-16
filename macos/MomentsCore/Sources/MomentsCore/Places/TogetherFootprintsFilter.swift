@@ -238,7 +238,7 @@ public struct TogetherFootprintsResult: Equatable, Sendable {
         hasPartnerOrSharing: Bool,
         policy: TogetherFootprintsPolicy = .default
     ) -> Bool {
-        policy.showsTogetherToggleWithoutPartner || hasPartnerOrSharing || !togetherPhotoIDs.isEmpty
+        policy.showsTogetherToggleWithoutPartner || hasPartnerOrSharing || together.hasAnyPlace
     }
 }
 
@@ -289,13 +289,14 @@ public enum TogetherFootprintsFilter {
         return upper == "UNKNOWN" ? nil : upper
     }
 
-    /// Canonical city key matching `FootprintsCitySummary` (`"<COUNTRY>|<foldedCity>"`).
+    /// Canonical city key matching `FootprintsCitySummary` (`"<COUNTRY>|<foldedCity>"`,
+    /// with lowercase `"unknown"` when `countryCode` is absent).
     public static func canonicalCityKey(countryCode: String?, cityName: String?) -> String? {
         guard let trimmed = cityName?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
             return nil
         }
         let folded = SearchFolding.fold(trimmed)
-        let country = normalizedCountryCode(countryCode) ?? "UNKNOWN"
+        let country = normalizedCountryCode(countryCode) ?? "unknown"
         return "\(country)|\(folded.isEmpty ? trimmed : folded)"
     }
 
@@ -311,19 +312,34 @@ public enum TogetherFootprintsFilter {
             )
         }
 
+        // Deduplicate by `photo.id` (first-wins) and ignore in-transit or unlocated photos
+        // so counts, `togetherPhotoIDs`, and `InTransitPhotos` classification stay consistent.
+        var seenIDs: Set<String> = []
+        seenIDs.reserveCapacity(photos.count)
         var cityDayPresence: [CityDayKey: CityDayPresence] = [:]
-        var normalizedMeta: [(country: String?, namedCity: String?, clusterID: String?, cityDay: CityDayKey?)] = []
-        normalizedMeta.reserveCapacity(photos.count)
+        var entries: [(
+            photo: TogetherFootprintsPhoto,
+            country: String?,
+            namedCity: String?,
+            clusterID: String?,
+            cityDay: CityDayKey?
+        )] = []
+        entries.reserveCapacity(photos.count)
 
         for photo in photos {
+            guard seenIDs.insert(photo.id).inserted else { continue }
+            guard !photo.isInTransit else { continue }
+
             let country = normalizedCountryCode(photo.countryCode)
-            let namedCity = canonicalCityKey(countryCode: country, cityName: photo.cityName)
+            let namedCity = photo.isUnnamedPlace ? nil : canonicalCityKey(countryCode: country, cityName: photo.cityName)
             let clusterID = trimmedNonEmpty(photo.cityClusterID)
+            guard country != nil || namedCity != nil || clusterID != nil else { continue }
+
             let cityBucket = namedCity ?? clusterID.map { "cluster:\($0)" }
-            let cityDay: CityDayKey? = (!photo.isInTransit && cityBucket != nil && photo.dayOrdinal != nil)
+            let cityDay: CityDayKey? = (cityBucket != nil && photo.dayOrdinal != nil)
                 ? CityDayKey(cityBucket: cityBucket!, dayOrdinal: photo.dayOrdinal!)
                 : nil
-            normalizedMeta.append((country, namedCity, clusterID, cityDay))
+            entries.append((photo, country, namedCity, clusterID, cityDay))
 
             if policy.includeSameCitySameDay, let cityDay {
                 var presence = cityDayPresence[cityDay] ?? CityDayPresence()
@@ -362,39 +378,35 @@ public enum TogetherFootprintsFilter {
         var togetherClusterIDs: Set<String> = []
         var reasonsByID: [String: TogetherMatchReasons] = [:]
 
-        for index in photos.indices {
-            let photo = photos[index]
-            let meta = normalizedMeta[index]
-            let pendingClusterKey: String? = (!photo.isUnnamedPlace && meta.clusterID != nil)
-                ? "cluster:\(meta.clusterID!)" : nil
+        for entry in entries {
+            let photo = entry.photo
+            let pendingClusterKey: String? = (!photo.isUnnamedPlace && entry.clusterID != nil)
+                ? "cluster:\(entry.clusterID!)" : nil
 
-            if !photo.isInTransit {
-                allAcc.add(countryCode: meta.country, namedCityKey: meta.namedCity, pendingClusterKey: pendingClusterKey)
-            }
+            allAcc.add(countryCode: entry.country, namedCityKey: entry.namedCity, pendingClusterKey: pendingClusterKey)
 
             var reasons: TogetherMatchReasons = []
-            if policy.includeSharedChapters,
-               photo.isInSharedChapter || (photo.tripID.map { sharedTripIDs.contains($0) } ?? false) {
-                reasons.insert(.sharedChapter)
+            if policy.includeSharedChapters {
+                let inShared = photo.isInSharedChapter
+                    || (trimmedNonEmpty(photo.tripID).map { sharedTripIDs.contains($0) } ?? false)
+                if inShared {
+                    reasons.insert(.sharedChapter)
+                }
             }
-            if !photo.isInTransit {
-                if (policy.requireSamePhotoCoAppearance
-                    || (policy.includeSameCitySameDay && policy.matchBothFacesInSameCityDay)),
-                   photo.faces.contains(.me), photo.faces.contains(.partner) {
-                    reasons.insert(.sameCitySameDayFaces)
-                }
-                if let cityDay = meta.cityDay, let bucketReasons = qualifyingBuckets[cityDay] {
-                    reasons.formUnion(bucketReasons)
-                }
+            if (policy.requireSamePhotoCoAppearance
+                || (policy.includeSameCitySameDay && policy.matchBothFacesInSameCityDay)),
+               photo.faces.contains(.me), photo.faces.contains(.partner) {
+                reasons.insert(.sameCitySameDayFaces)
+            }
+            if let cityDay = entry.cityDay, let bucketReasons = qualifyingBuckets[cityDay] {
+                reasons.formUnion(bucketReasons)
             }
 
             if !reasons.isEmpty {
                 togetherPhotoIDs.insert(photo.id)
-                reasonsByID[photo.id, default: []].formUnion(reasons)
-                if !photo.isInTransit {
-                    togetherAcc.add(countryCode: meta.country, namedCityKey: meta.namedCity, pendingClusterKey: pendingClusterKey)
-                    if let clusterID = meta.clusterID { togetherClusterIDs.insert(clusterID) }
-                }
+                reasonsByID[photo.id] = reasons
+                togetherAcc.add(countryCode: entry.country, namedCityKey: entry.namedCity, pendingClusterKey: pendingClusterKey)
+                if let clusterID = entry.clusterID { togetherClusterIDs.insert(clusterID) }
             }
         }
 
