@@ -209,7 +209,7 @@ Mac 和 iPhone 同一个做法（maple 12-05 定：Mac 也照定稿做，篇章�
   开始往小里捏时，先把 9 列会露出来、现在屏幕上没有的照片按 9 列的小图预热，离手指近的先（`MomentsGridController.warmForPinch`），缩小时新露出的行带着图出来，不先出灰格；往大里捏不预热。
   捏合和回弹中途数据变了（iCloud 同步、筛选），等停稳后再换上，画布上不会串图、锚点不会错位。
   松手时停在最近的一档（按大小的比例算）；松手时还在快速捏的，顺着方向进下一档，最多一档。
-  松手那一刻网格在画布下面直接按那一档排好、那张照片排在两指的高度（排法只算屏幕上那一屏，和图库大小无关，`MomentsGridGeometry`），画布再用 `move` 的弹簧滑到它的位置后让开，滑行这一下网格不跟着滚；「减弱动态效果」下直接让开，不播动画。
+  松手那一刻网格在画布下面直接按那一档排好、那张照片排在两指的高度（排法只算屏幕上那一屏，和图库大小无关，`MomentsGridGeometry`），画布再用 `move` 的弹簧滑到它的位置后让开，滑行这一下网格不跟着滚；「减弱动态效果」下不启用缩放画布，松手或点按换档时原地交叉淡化切换，不做缩放和位移。
   滑行中又捏，上一次立刻停在它要去的那一档。
   档位、排法、锚点、渐变和回弹曲线的算法在 `MomentsCore` 的 `MomentsGridZoomPolicy.swift` 和 `MomentsGridGeometry.swift`，界面在 `MomentsPhone/Moments/MomentsGridView.swift`（网格）和 `MomentsGridPinchDriver.swift`（捏合）。
   保持锚点、算出停下时滚动位置的做法参考了 TLLayoutTransitioning（MIT 协议），没有照搬代码。

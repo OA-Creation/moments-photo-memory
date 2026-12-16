@@ -1579,12 +1579,57 @@ final class MomentsGridViewTests: XCTestCase {
         )
         XCTAssertEqual(tapTransition.type, .fade)
         XCTAssertEqual(tapTransition.duration, MotionTiming.fadeIn, accuracy: 0.01)
+
+        // 4. Toggling Reduce Motion live (false -> true -> false) on the same
+        // controller switches immediately between scaling canvas and cross-dissolve.
+        let live = try makeGrid(sectionSizes: [120], tier: .threeColumns, reduceMotion: false)
+        let liveCV: UICollectionView = live.collectionView
+        let liveFrame: CGRect = live.layout.geometry.itemFrame(section: 0, item: 10)
+        let liveContent = CGPoint(x: liveFrame.midX, y: liveFrame.midY)
+        let liveFingers = CGPoint(
+            x: liveContent.x - liveCV.contentOffset.x,
+            y: liveContent.y - liveCV.contentOffset.y
+        )
+
+        // Normal -> canvas active
+        live.pinch.pinchBegan(at: liveContent, fingers: liveFingers)
+        live.pinch.pinchChanged(scale: 0.8, fingers: liveFingers)
+        XCTAssertFalse(live.pinch.canvas.isHidden, "normal motion must use the scaling pinch canvas")
+        live.pinch.pinchEnded(velocity: 0)
+        let settle1 = Date().addingTimeInterval(3)
+        while live.pinch.isActive, Date() < settle1 {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+
+        // Toggle Reduce Motion ON -> canvas stays hidden, cross-dissolves in place
+        var updatedInputs = try XCTUnwrap(live.inputs)
+        updatedInputs.reduceMotion = true
+        live.update(updatedInputs)
+        liveCV.layer.removeAllAnimations()
+        live.pinch.pinchBegan(at: liveContent, fingers: liveFingers)
+        live.pinch.pinchChanged(scale: 0.62, fingers: liveFingers)
+        XCTAssertTrue(live.pinch.canvas.isHidden, "turning Reduce Motion on must skip the scaling canvas immediately")
+        live.pinch.pinchEnded(velocity: 0)
+        XCTAssertNotNil(liveCV.layer.animation(forKey: "transition") as? CATransition)
+
+        // Toggle Reduce Motion OFF -> canvas active again
+        updatedInputs.reduceMotion = false
+        live.update(updatedInputs)
+        live.pinch.pinchBegan(at: liveContent, fingers: liveFingers)
+        live.pinch.pinchChanged(scale: 1.4, fingers: liveFingers)
+        XCTAssertFalse(live.pinch.canvas.isHidden, "turning Reduce Motion off must restore the scaling canvas immediately")
+        live.pinch.pinchEnded(velocity: 0)
+        let settle2 = Date().addingTimeInterval(3)
+        while live.pinch.isActive, Date() < settle2 {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
     }
 
     /// P2-3, P2-8 & P3: Reduce Motion keeps opacity crossfades (never `nil` instant pop)
     /// for the Moments selection bar and WritingPage single-tap chrome toggle,
-    /// and entering selection mode clears active search state cleanly.
-    func testReduceMotionSelectionBarAndWritingChromeUseFadeAnimations() {
+    /// and clearing search via `MomentsAsyncProjectionController` cancels any
+    /// pending debounce and restores full-library state immediately.
+    func testReduceMotionSelectionBarWritingChromeAndProjectionSearchClear() async throws {
         XCTAssertEqual(MomentsPage.selectionTransitionAnimation(entering: true, reduceMotion: true), Motion.fadeIn)
         XCTAssertEqual(MomentsPage.selectionTransitionAnimation(entering: false, reduceMotion: true), Motion.fadeOut)
         XCTAssertEqual(MomentsPage.selectionTransitionAnimation(entering: true, reduceMotion: false), Motion.quick)
@@ -1592,17 +1637,18 @@ final class MomentsGridViewTests: XCTestCase {
         XCTAssertEqual(WritingPage.chromeToggleAnimation(hiding: true), Motion.fadeOut)
         XCTAssertEqual(WritingPage.chromeToggleAnimation(hiding: false), Motion.fadeIn)
 
-        var searchText = "journeyC"
-        var debouncedSearchText = "journeyC"
-        var isSearchPresented = true
-        MomentsPage.clearSearchStateForSelection(
-            searchText: &searchText,
-            debouncedSearchText: &debouncedSearchText,
-            isSearchPresented: &isSearchPresented
-        )
-        XCTAssertEqual(searchText, "")
-        XCTAssertEqual(debouncedSearchText, "")
-        XCTAssertFalse(isSearchPresented)
+        // Real projection debounce cancel & synchronous reset when entering selection mode.
+        let projection = MomentsAsyncProjectionController()
+        projection.updateSearchText("journeyC", delay: .milliseconds(40))
+        projection.updateSearchText("")
+        try await Task.sleep(for: .milliseconds(80))
+        XCTAssertEqual(projection.debouncedSearchText, "", "clearing search must cancel any pending debounce task")
+
+        projection.updateSearchText("journeyC", delay: .milliseconds(20))
+        try await Task.sleep(for: .milliseconds(60))
+        XCTAssertEqual(projection.debouncedSearchText, "journeyC")
+        projection.updateSearchText("")
+        XCTAssertEqual(projection.debouncedSearchText, "", "clearing a committed search must apply synchronously")
     }
 
     // MARK: Helpers

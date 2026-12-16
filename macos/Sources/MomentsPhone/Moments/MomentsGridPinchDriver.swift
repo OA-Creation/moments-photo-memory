@@ -445,7 +445,7 @@ final class MomentsGridPinchDriver: NSObject, UIGestureRecognizerDelegate {
     private func glide(to target: MomentsGridZoomTier) {
         guard let session, let controller else { return }
         let collectionView: UICollectionView = controller.collectionView
-        let reduceMotion: Bool = session.reduceMotion || (controller.inputs?.reduceMotion ?? false)
+        let reduceMotion: Bool = controller.pendingInputs?.reduceMotion ?? session.reduceMotion
         if reduceMotion {
             let applyTargetTier: () -> Void = {
                 _ = controller.adoptTier(
