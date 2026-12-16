@@ -127,6 +127,12 @@ final class SharingController {
         get { debugDailyCirclesOverride.withLock { $0 } }
         set { debugDailyCirclesOverride.withLock { $0 = newValue } }
     }
+    /// Thread-safe override for ``SyncScaleFlag/isEnabled`` without touching `UserDefaults.standard`.
+    @ObservationIgnored private let debugSyncScaleOverride = OSAllocatedUnfairLock<Bool?>(initialState: nil)
+    var testSyncScaleEnabled: Bool? {
+        get { debugSyncScaleOverride.withLock { $0 } }
+        set { debugSyncScaleOverride.withLock { $0 = newValue } }
+    }
     #endif
 
     enum Joining: Equatable {
@@ -203,6 +209,7 @@ final class SharingController {
     /// of `requestAccountCheck(.fetchUserID)` so teardown never races with a
     /// freshly rebuilt engine on the same sync directory.
     @ObservationIgnored private var accountChangeTeardownTask: Task<Void, Never>?
+    @ObservationIgnored private var memoryPressureTask: Task<Void, Never>?
     @ObservationIgnored private lazy var circleManager: CircleSharingManager = CircleSharingManager(
         contextProvider: { [weak self] in self?.makeCircleSharingContext() },
         isDailyCirclesEnabled: { [weak self] in self?.effectiveDailyCirclesEnabled ?? DailyCirclesFlag.isEnabled }
@@ -222,6 +229,37 @@ final class SharingController {
         #else
         return { DailyCirclesFlag.isEnabled }
         #endif
+    }
+
+    private var effectiveSyncScaleEnabled: Bool {
+        #if DEBUG
+        if let override = debugSyncScaleOverride.withLock({ $0 }) { return override }
+        #endif
+        return SyncScaleFlag.isEnabled
+    }
+
+    private func makeSyncScaleEnabledProvider() -> @Sendable () -> Bool {
+        #if DEBUG
+        let overrideLock = debugSyncScaleOverride
+        return { overrideLock.withLock { $0 } ?? SyncScaleFlag.isEnabled }
+        #else
+        return { SyncScaleFlag.isEnabled }
+        #endif
+    }
+
+    /// Evicts clean sync state shards on active engines under memory pressure
+    /// when `SyncScaleFlag` is enabled.
+    func handleMemoryPressure() {
+        guard effectiveSyncScaleEnabled else { return }
+        let engines = [privateEngine, sharedEngine].compactMap { $0 }
+        guard !engines.isEmpty else { return }
+        let previous = memoryPressureTask
+        memoryPressureTask = Task {
+            await previous?.value
+            for engine in engines {
+                await engine.evictColdSyncShards()
+            }
+        }
     }
 
     init(phonePushOnly: Bool = SharingController.defaultPhonePushOnly) {
@@ -1342,7 +1380,7 @@ final class SharingController {
         sync = CloudSyncEngine.Status()
         if removingReceived {
             do {
-                try removeReceivedRecords()
+                try await removeReceivedRecords()
             } catch {
                 noteFailure(error)
             }
@@ -1877,19 +1915,21 @@ final class SharingController {
         let scope: SyncDatabaseScope = isSharedDatabase ? .sharedDatabase : .privateDatabase
         let excluded: Set<CKRecordZone.ID> = isSharedDatabase ? [] : [ownPreviewsZoneID]
         let flagProvider = makeDailyCirclesEnabledProvider()
+        let scaleProvider = makeSyncScaleEnabledProvider()
         let engine: CloudSyncEngine
         if let cloud {
             engine = try CloudSyncEngine(
                 container: modelContainer, database: isSharedDatabase ? cloud.sharedCloudDatabase : cloud.privateCloudDatabase,
                 scope: scope, zones: [registration], excludedZoneIDs: excluded, accounts: accounts, previews: previews,
-                deviceID: deviceID, extraAssetFile: extraAssetFile, storeExtraAsset: storeExtraAsset, dailyCirclesEnabled: flagProvider
+                deviceID: deviceID, extraAssetFile: extraAssetFile, storeExtraAsset: storeExtraAsset,
+                dailyCirclesEnabled: flagProvider, scaleEnabled: scaleProvider
             )
         } else {
             #if DEBUG
             engine = try CloudSyncEngine.makeForTesting(
                 container: modelContainer, scope: scope, zones: [registration], excludedZoneIDs: excluded,
                 accounts: accounts, previews: previews, deviceID: deviceID, extraAssetFile: extraAssetFile,
-                storeExtraAsset: storeExtraAsset, dailyCirclesEnabled: flagProvider
+                storeExtraAsset: storeExtraAsset, dailyCirclesEnabled: flagProvider, scaleEnabled: scaleProvider
             )
             #else
             throw CircleSharingError.notReady
@@ -2109,7 +2149,7 @@ final class SharingController {
         syncedSharedTripIDs = []
         partnerJoinedAt = nil
         do {
-            try removeReceivedRecords()
+            try await removeReceivedRecords()
         } catch {
             MomentsLog.error(.sharing, "accept-clear-received-failed", error: error)
         }
@@ -2119,7 +2159,7 @@ final class SharingController {
     /// only them, and any orphaned partner/shared notes, comments, group
     /// memberships, and face rows belonging solely to the removed records.
     /// Own-zone synced photos (`isOwnPhoto == true`) are preserved.
-    private func removeReceivedRecords() throws {
+    private func removeReceivedRecords() async throws {
         #if DEBUG
         if let override = testRemoveReceivedOverride {
             try override()
@@ -2127,7 +2167,16 @@ final class SharingController {
         }
         #endif
         guard let modelContainer else { return }
-        try Self.removeReceivedRecords(in: modelContainer)
+        if effectiveSyncScaleEnabled {
+            let removedMediaIDs = try await Task.detached(priority: .userInitiated) {
+                try Self.removeReceivedRecordsOffMain(in: modelContainer)
+            }.value
+            if !removedMediaIDs.isEmpty {
+                ThumbnailCache.shared.removeFiles(for: removedMediaIDs)
+            }
+        } else {
+            try Self.removeReceivedRecords(in: modelContainer)
+        }
     }
 
     static func removeReceivedRecords(
@@ -2135,6 +2184,20 @@ final class SharingController {
         previews: SharedPreviewFiles? = SharedPreviewFiles.standard,
         removeThumbnails: Bool = true
     ) throws {
+        let removedMediaIDs = try removeReceivedRecordsOffMain(in: modelContainer, previews: previews)
+        if removeThumbnails, !removedMediaIDs.isEmpty {
+            ThumbnailCache.shared.removeFiles(for: removedMediaIDs)
+        }
+    }
+
+    /// Runs the 13-table received-record cleanup, partner binding eviction, and
+    /// preview file deletion in an isolated `ModelContext`, returning removed
+    /// media IDs so `@MainActor` callers can clear `ThumbnailCache` afterwards.
+    @discardableResult
+    nonisolated static func removeReceivedRecordsOffMain(
+        in modelContainer: ModelContainer,
+        previews: SharedPreviewFiles? = SharedPreviewFiles.standard
+    ) throws -> Set<String> {
         let context = ModelContext(modelContainer)
         let shared = SyncModelCoding.sharedSourceRaw
         let allItems = try context.fetch(FetchDescriptor<MediaItem>())
@@ -2291,9 +2354,7 @@ final class SharingController {
         for mediaID in removedMediaIDs {
             previews?.remove(mediaID: mediaID)
         }
-        if removeThumbnails, !removedMediaIDs.isEmpty {
-            ThumbnailCache.shared.removeFiles(for: removedMediaIDs)
-        }
+        return removedMediaIDs
     }
 
     // MARK: Syncing
@@ -2519,6 +2580,7 @@ final class SharingController {
         }
 
         let dailyCirclesProvider = makeDailyCirclesEnabledProvider()
+        let scaleProvider = makeSyncScaleEnabledProvider()
         let newPrivate: CloudSyncEngine? = privateZones.isEmpty ? nil : try CloudSyncEngine(
             container: modelContainer,
             database: cloud.privateCloudDatabase,
@@ -2531,7 +2593,8 @@ final class SharingController {
             deviceID: deviceID,
             extraAssetFile: ownExtraAssetFile,
             storeExtraAsset: ownStoreExtraAsset,
-            dailyCirclesEnabled: dailyCirclesProvider
+            dailyCirclesEnabled: dailyCirclesProvider,
+            scaleEnabled: scaleProvider
         )
         let newShared: CloudSyncEngine? = sharedZones.isEmpty ? nil : try CloudSyncEngine(
             container: modelContainer,
@@ -2544,7 +2607,8 @@ final class SharingController {
             deviceID: deviceID,
             extraAssetFile: extraAssetFile,
             storeExtraAsset: storeExtraAsset,
-            dailyCirclesEnabled: dailyCirclesProvider
+            dailyCirclesEnabled: dailyCirclesProvider,
+            scaleEnabled: scaleProvider
         )
 
         self.privateEngine = newPrivate
@@ -3175,7 +3239,7 @@ extension SharingController {
         await oldShared?.forget()
         await oldPrivate?.forget()
         if removeReceived {
-            try removeReceivedRecords()
+            try await removeReceivedRecords()
             unsyncedChanges = SyncLocalChanges()
         }
         try settingsStore?.reset()
@@ -3348,6 +3412,14 @@ extension SharingController {
             await teardown.value
             if accountChangeTeardownTask == nil { break }
         }
+    }
+
+    func testWaitForMemoryPressure() async {
+        await memoryPressureTask?.value
+    }
+
+    func testRemoveReceivedRecords() async throws {
+        try await removeReceivedRecords()
     }
 }
 #endif

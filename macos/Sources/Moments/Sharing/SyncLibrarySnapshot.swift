@@ -54,9 +54,14 @@ final class SyncLibrarySnapshot {
     ]
 
     private let dailyCirclesEnabled: @Sendable () -> Bool
+    private let scaleEnabled: @Sendable () -> Bool
 
-    init(dailyCirclesEnabled: @escaping @Sendable () -> Bool = { DailyCirclesFlag.isEnabled }) {
+    init(
+        dailyCirclesEnabled: @escaping @Sendable () -> Bool = { DailyCirclesFlag.isEnabled },
+        scaleEnabled: @escaping @Sendable () -> Bool = { SyncScaleFlag.isEnabled }
+    ) {
         self.dailyCirclesEnabled = dailyCirclesEnabled
+        self.scaleEnabled = scaleEnabled
     }
 
     private var rows: [SyncRecordType: [PersistentIdentifier: SyncRecord]] = [:]
@@ -75,6 +80,9 @@ final class SyncLibrarySnapshot {
     /// Whole reads and rows re-read, for tests and the page probe.
     private(set) var wholeReads = 0
     private(set) var rowsReread = 0
+    #if DEBUG
+    private(set) var orderedRebuildCount = 0
+    #endif
 
     /// The next read is a whole one.
     func invalidate() {
@@ -220,6 +228,9 @@ final class SyncLibrarySnapshot {
 
     private func ordered() -> [SyncRecord] {
         if let orderedMemo { return orderedMemo }
+        #if DEBUG
+        orderedRebuildCount += 1
+        #endif
         var records: [SyncRecord] = []
         let total = rows.values.reduce(0) { $0 + $1.count } + decisionRecords.values.reduce(0) { $0 + $1.count }
         records.reserveCapacity(total)
@@ -411,7 +422,11 @@ final class SyncLibrarySnapshot {
         if context.hasChanges {
             invalidate()
         } else if isLoaded && !pending.isEmpty {
-            _ = try read(in: context)
+            if scaleEnabled() {
+                _ = flushPending(in: context)
+            } else {
+                _ = try read(in: context)
+            }
         }
         var savedKeys = Set<SyncRecordKey>()
         var deletedKeys = Set<SyncRecordKey>()
