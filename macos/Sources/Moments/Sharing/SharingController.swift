@@ -251,6 +251,16 @@ final class SharingController {
         #endif
     }
 
+    private func makePartnerTripsEpochProvider() -> @Sendable () -> UInt64 {
+        let tripsEpoch = self.partnerTripsEpoch
+        return { tripsEpoch.withLock { $0 } }
+    }
+
+    private func makePartnerTripsChangedHandler() -> @Sendable () -> Void {
+        let tripsEpoch = self.partnerTripsEpoch
+        return { tripsEpoch.withLock { $0 &+= 1 } }
+    }
+
     /// Evicts clean sync state shards on active engines under memory pressure
     /// when `SyncScaleFlag` is enabled.
     func handleMemoryPressure() {
@@ -1923,20 +1933,24 @@ final class SharingController {
         let excluded: Set<CKRecordZone.ID> = isSharedDatabase ? [] : [ownPreviewsZoneID]
         let flagProvider = makeDailyCirclesEnabledProvider()
         let scaleProvider = makeSyncScaleEnabledProvider()
+        let epochProvider = makePartnerTripsEpochProvider()
+        let tripsChangedHandler: (@Sendable () -> Void)? = isSharedDatabase ? makePartnerTripsChangedHandler() : nil
         let engine: CloudSyncEngine
         if let cloud {
             engine = try CloudSyncEngine(
                 container: modelContainer, database: isSharedDatabase ? cloud.sharedCloudDatabase : cloud.privateCloudDatabase,
                 scope: scope, zones: [registration], excludedZoneIDs: excluded, accounts: accounts, previews: previews,
                 deviceID: deviceID, extraAssetFile: extraAssetFile, storeExtraAsset: storeExtraAsset,
-                dailyCirclesEnabled: flagProvider, scaleEnabled: scaleProvider
+                dailyCirclesEnabled: flagProvider, scaleEnabled: scaleProvider,
+                partnerTripsEpochProvider: epochProvider, onPartnerTripsChanged: tripsChangedHandler
             )
         } else {
             #if DEBUG
             engine = try CloudSyncEngine.makeForTesting(
                 container: modelContainer, scope: scope, zones: [registration], excludedZoneIDs: excluded,
                 accounts: accounts, previews: previews, deviceID: deviceID, extraAssetFile: extraAssetFile,
-                storeExtraAsset: storeExtraAsset, dailyCirclesEnabled: flagProvider, scaleEnabled: scaleProvider
+                storeExtraAsset: storeExtraAsset, dailyCirclesEnabled: flagProvider, scaleEnabled: scaleProvider,
+                partnerTripsEpochProvider: epochProvider, onPartnerTripsChanged: tripsChangedHandler
             )
             #else
             throw CircleSharingError.notReady
@@ -2570,6 +2584,8 @@ final class SharingController {
 
         let dailyCirclesProvider = makeDailyCirclesEnabledProvider()
         let scaleProvider = makeSyncScaleEnabledProvider()
+        let epochProvider = makePartnerTripsEpochProvider()
+        let tripsChangedHandler = makePartnerTripsChangedHandler()
         let newPrivate: CloudSyncEngine? = privateZones.isEmpty ? nil : try CloudSyncEngine(
             container: modelContainer,
             database: cloud.privateCloudDatabase,
@@ -2583,7 +2599,8 @@ final class SharingController {
             extraAssetFile: ownExtraAssetFile,
             storeExtraAsset: ownStoreExtraAsset,
             dailyCirclesEnabled: dailyCirclesProvider,
-            scaleEnabled: scaleProvider
+            scaleEnabled: scaleProvider,
+            partnerTripsEpochProvider: epochProvider
         )
         let newShared: CloudSyncEngine? = sharedZones.isEmpty ? nil : try CloudSyncEngine(
             container: modelContainer,
@@ -2597,7 +2614,9 @@ final class SharingController {
             extraAssetFile: extraAssetFile,
             storeExtraAsset: storeExtraAsset,
             dailyCirclesEnabled: dailyCirclesProvider,
-            scaleEnabled: scaleProvider
+            scaleEnabled: scaleProvider,
+            partnerTripsEpochProvider: epochProvider,
+            onPartnerTripsChanged: tripsChangedHandler
         )
 
         self.privateEngine = newPrivate
@@ -2703,12 +2722,9 @@ final class SharingController {
         await eng.setStorageRetryHandler(settled)
         await eng.setTroubleRetryHandler(retry)
         await eng.setOwnZoneRecreatedHandler(ownZoneRecreated)
-        let tripsEpoch = self.partnerTripsEpoch
-        await eng.setPartnerTripsEpochProvider { tripsEpoch.withLock { $0 } }
+        await eng.setPartnerTripsEpochProvider(makePartnerTripsEpochProvider())
         if isSharedDB {
-            await eng.setPartnerTripsChangedHandler {
-                tripsEpoch.withLock { $0 &+= 1 }
-            }
+            await eng.setPartnerTripsChangedHandler(makePartnerTripsChangedHandler())
         }
         guard startLive, !self.lockedForAccountSwitch,
               self.privateEngine === eng || self.sharedEngine === eng else { return }

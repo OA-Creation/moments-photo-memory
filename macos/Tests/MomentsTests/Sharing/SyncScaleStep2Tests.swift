@@ -1,5 +1,6 @@
 import CloudKit
 import Foundation
+import os
 import SwiftData
 import XCTest
 @testable import Moments
@@ -1069,5 +1070,361 @@ final class SyncScaleStep2Tests: XCTestCase {
         await privateEngine.phoneSyncPrepare(saved: [SyncRecordKey(.memory, myMem.id)], deleted: [])
         let afterResetTrips = await privateEngine.testPartnerOthersTrips(for: .own)
         XCTAssertEqual(afterResetTrips, [], "resetStaleParticipantStateIfNeeded must invalidate privateEngine's cachedPartnerOthersTrips")
+    }
+
+    // MARK: 14. Regression (R2-1): partnerTripsEpoch seqlock ordering (post-commit writer + pre/post-read reader)
+
+    func testPartnerTripsEpochOnlyBumpsAfterSaveLocalCommitsAndHandlesConcurrentRead() async throws {
+        struct SyntheticSaveError: Error, Sendable {}
+
+        // Subtest A: applyFetched with failing saveLocal() must NOT bump partnerTripsEpoch before SQLite commits;
+        // once a subsequent retry commits SQLite, the epoch bumps.
+        let containerA = try makeDiskContainer(name: "r2-1-writer")
+        let sharedZoneID = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: partnerAccount)
+        let previews = SharedPreviewFiles(folder: folder.appending(path: "r2-1-previews", directoryHint: .isDirectory))
+        let accounts = SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount)
+        let epochLock = OSAllocatedUnfairLock<UInt64>(initialState: 0)
+
+        let sharedEngine = try CloudSyncEngine.makeForTesting(
+            container: containerA,
+            scope: .sharedDatabase,
+            zones: [
+                CloudSyncEngine.ZoneRegistration(
+                    space: .shared,
+                    zoneID: sharedZoneID,
+                    stateFolder: folder.appending(path: "r2-1-shared", directoryHint: .isDirectory),
+                    phonePushOnly: true,
+                    isPartner: true
+                )
+            ],
+            accounts: accounts,
+            previews: previews,
+            scaleEnabled: { true }
+        )
+        await sharedEngine.setPartnerTripsChangedHandler {
+            epochLock.withLock { $0 &+= 1 }
+        }
+        await sharedEngine.testSetInjectSaveError { SyntheticSaveError() }
+
+        let mediaName = SyncRecordName.make(type: .mediaItem, id: "m-r2-unsaved")
+        let mediaRec = SyncRecord(
+            type: .mediaItem,
+            id: "m-r2-unsaved",
+            fields: [
+                SyncSchema.idField: .string("m-r2-unsaved"),
+                "tripID": .reference("trip-r2"),
+                "ownerAccountID": .string(partnerAccount),
+                "kindRaw": .string(MediaKind.photo.rawValue),
+                "width": .int(100),
+                "height": .int(100),
+                "updatedAt": .date(t0)
+            ]
+        )
+        let ckMedia = try XCTUnwrap(
+            CloudKitRecordCoding.ckRecord(
+                from: mediaRec,
+                space: .shared,
+                recordName: mediaName,
+                zoneID: sharedZoneID,
+                systemFields: nil,
+                assetFileByField: { _, _ in nil }
+            )
+        )
+        await sharedEngine.testApplyFetched(modifications: [ckMedia])
+        XCTAssertEqual(
+            epochLock.withLock { $0 },
+            0,
+            "partnerTripsEpoch must not bump before saveLocal() commits to SQLite"
+        )
+
+        // Clear save error and let shutdown retry saveLocal() -> SQLite commits -> epoch now bumps.
+        await sharedEngine.testSetInjectSaveError(nil)
+        await sharedEngine.stop()
+        XCTAssertEqual(
+            epochLock.withLock { $0 },
+            1,
+            "partnerTripsEpoch must bump once the delayed saveLocal() commits to SQLite"
+        )
+
+        // Subtest B: drainOutgoingBatch ownersChoices reversion on .partnerShared must bump partnerTripsEpoch after commit.
+        let containerB = try makeDiskContainer(name: "r2-1-owners")
+        let ctxB = ModelContext(containerB)
+        let sharedTripB = Trip(id: "t-r2-shared", name: "Shared", updatedAt: t0)
+        let otherTripB = Trip(id: "t-r2-other", name: "Other", updatedAt: t0)
+        let partnerPhotoB = MediaItem(id: "m-r2-owner", captureDate: t0, width: 100, height: 100, title: "Original", trip: sharedTripB, updatedAt: t0)
+        partnerPhotoB.sourceRaw = SyncModelCoding.sharedSourceRaw
+        partnerPhotoB.ownerAccountID = partnerAccount
+        ctxB.insert(sharedTripB)
+        ctxB.insert(otherTripB)
+        ctxB.insert(partnerPhotoB)
+        try ctxB.save()
+
+        let ownerZoneID = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: CKCurrentUserDefaultName)
+        let ownersEpoch = OSAllocatedUnfairLock<UInt64>(initialState: 0)
+        let ownerEngine = try CloudSyncEngine.makeForTesting(
+            container: containerB,
+            scope: .privateDatabase,
+            zones: [
+                CloudSyncEngine.ZoneRegistration(
+                    space: .shared,
+                    zoneID: ownerZoneID,
+                    stateFolder: folder.appending(path: "r2-1-owners-state", directoryHint: .isDirectory)
+                )
+            ],
+            accounts: accounts,
+            previews: previews,
+            scaleEnabled: { true }
+        )
+        await ownerEngine.setPartnerTripsChangedHandler {
+            ownersEpoch.withLock { $0 &+= 1 }
+        }
+        let coordBOpt = await ownerEngine.testCoordinator(for: .shared)
+        let coordB = try XCTUnwrap(coordBOpt)
+        let stateBOpt = await ownerEngine.testStateStore(for: .shared)
+        let stateB = try XCTUnwrap(stateBOpt)
+        stateB.setBase(SyncModelCoding.record(sharedTripB), recordName: SyncRecordName.make(type: .trip, id: sharedTripB.id), systemFields: nil)
+        stateB.setBase(SyncModelCoding.record(partnerPhotoB), recordName: SyncRecordName.make(type: .mediaItem, id: partnerPhotoB.id), systemFields: nil)
+        try stateB.flushBases()
+        coordB.updateSharedKeys([SyncRecordKey(.trip, sharedTripB.id), SyncRecordKey(.mediaItem, partnerPhotoB.id)])
+
+        partnerPhotoB.title = "Temp"
+        partnerPhotoB.updatedAt = t0.addingTimeInterval(30)
+        try ctxB.save()
+        coordB.localRecordChanged(SyncRecordKey(.mediaItem, partnerPhotoB.id))
+
+        partnerPhotoB.title = "Original"
+        partnerPhotoB.trip = otherTripB
+        partnerPhotoB.tripID = otherTripB.id
+        partnerPhotoB.updatedAt = t0.addingTimeInterval(60)
+        try ctxB.save()
+
+        let outgoingB = await ownerEngine.testBuildBatchOutgoing(for: .shared, now: t0.addingTimeInterval(120))
+        XCTAssertTrue(outgoingB.isEmpty)
+        XCTAssertGreaterThan(
+            ownersEpoch.withLock { $0 },
+            0,
+            "drainOutgoingBatch ownersChoices reversion on .partnerShared must bump partnerTripsEpoch after commit"
+        )
+
+        // Subtest C: Reader seqlock — if epoch advances during a read, reader must NOT stamp the post-read epoch
+        // onto pre-commit rows (next read must refresh and see newly committed partner trip).
+        let containerC = try makeDiskContainer(name: "r2-1-reader")
+        let ctxC = ModelContext(containerC)
+        let ownTripC = Trip(id: "t-r2-own", name: "Own", updatedAt: t0)
+        let lateTripC = Trip(id: "t-r2-late", name: "Late Partner", updatedAt: t0)
+        let ownPhotoC = MediaItem(id: "m-r2-own", captureDate: t0, width: 100, height: 100, title: "", trip: ownTripC, updatedAt: t0)
+        ownPhotoC.ownerAccountID = MomentsAccount.localID
+        let memC = Memory(id: "mem-r2-c", text: "Note", author: .me, authorAccountID: MomentsAccount.localID, mediaItem: ownPhotoC)
+        ctxC.insert(ownTripC)
+        ctxC.insert(lateTripC)
+        ctxC.insert(ownPhotoC)
+        ctxC.insert(memC)
+        try ctxC.save()
+
+        let ownKey = Data(repeating: 0x9C, count: 32)
+        let ownZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+        let privateEngine = try CloudSyncEngine.makeForTesting(
+            container: containerC,
+            scope: .privateDatabase,
+            zones: [
+                CloudSyncEngine.ZoneRegistration(
+                    space: .own,
+                    zoneID: ownZoneID,
+                    stateFolder: folder.appending(path: "r2-1-reader-own", directoryHint: .isDirectory),
+                    phonePushOnly: true,
+                    isPartner: true,
+                    recordNameKey: ownKey
+                )
+            ],
+            accounts: accounts,
+            previews: previews,
+            scaleEnabled: { true }
+        )
+
+        // Complete initial launch catch-up at epoch 1.
+        let readerEpoch = OSAllocatedUnfairLock<(calls: Int, value: UInt64)>(initialState: (0, 1))
+        await privateEngine.setPartnerTripsEpochProvider {
+            readerEpoch.withLock { $0.value }
+        }
+        await privateEngine.phoneSyncPrepare(saved: [], deleted: [])
+        await privateEngine.invalidatePartnerOthersTripsCache()
+
+        // Simulate a concurrent writer bumping epoch 1 -> 2 between the pre-read and post-read samples
+        // inside phoneCatchUp (and also inside incremental phoneSyncPrepare).
+        readerEpoch.withLock { $0 = (0, 1) }
+        await privateEngine.setPartnerTripsEpochProvider {
+            readerEpoch.withLock { state in
+                state.calls += 1
+                if state.calls >= 2 { state.value = 2 }
+                return state.value
+            }
+        }
+        await privateEngine.testPhoneCatchUp(for: .own)
+        let beforeLateTrips = await privateEngine.testPartnerOthersTrips(for: .own)
+        XCTAssertEqual(beforeLateTrips, [])
+
+        // Now the concurrent writer's partner photo is visible in SQLite at epoch 2.
+        let lateCtx = ModelContext(containerC)
+        let fetchedLateTrip = try XCTUnwrap(SyncModelCoding.find(Trip.self, #Predicate { $0.id == "t-r2-late" }, in: lateCtx))
+        let latePartnerPhoto = MediaItem(id: "m-r2-late", captureDate: t0, width: 100, height: 100, title: "", trip: fetchedLateTrip, updatedAt: t0)
+        latePartnerPhoto.ownerAccountID = partnerAccount
+        latePartnerPhoto.sourceRaw = SyncModelCoding.sharedSourceRaw
+        lateCtx.insert(latePartnerPhoto)
+        try lateCtx.save()
+
+        // Next incremental edit at epoch 2 must refresh (not hit stale [] cached at epoch 2) and see "t-r2-late".
+        await privateEngine.phoneSyncPrepare(saved: [SyncRecordKey(.memory, memC.id)], deleted: [])
+        let afterConcurrentTrips = await privateEngine.testPartnerOthersTrips(for: .own)
+        XCTAssertEqual(
+            afterConcurrentTrips,
+            ["t-r2-late"],
+            "Concurrent epoch bump during read must not stamp post-read epoch onto pre-commit rows"
+        )
+    }
+
+    // MARK: 15. Regression (R2-2): phoneSyncPrepare needsCatchUp invalidates store.snapshot on partnerTripsEpoch change
+
+    func testPhoneSyncPrepareNeedsCatchUpInvalidatesSnapshotOnPartnerTripsEpochChange() async throws {
+        let container = try makeDiskContainer(name: "r2-2-needscatchup")
+        let ctx = ModelContext(container)
+
+        let tripA = Trip(id: "trip-r2-A", name: "Mixed A", updatedAt: t0)
+        let tripB = Trip(id: "trip-r2-B", name: "Partner B", updatedAt: t0)
+        ctx.insert(tripA)
+        ctx.insert(tripB)
+
+        let ownPhoto = MediaItem(id: "m-r2-own-a", captureDate: t0, width: 100, height: 100, title: "", trip: tripA, updatedAt: t0)
+        ownPhoto.ownerAccountID = MomentsAccount.localID
+        let partnerPhotoA = MediaItem(id: "m-r2-partner-a", captureDate: t0, width: 100, height: 100, title: "", trip: tripA, updatedAt: t0)
+        partnerPhotoA.ownerAccountID = partnerAccount
+        partnerPhotoA.sourceRaw = SyncModelCoding.sharedSourceRaw
+        let myMem = Memory(id: "mem-r2-2", text: "Mine", author: .me, authorAccountID: MomentsAccount.localID, mediaItem: ownPhoto)
+        ctx.insert(ownPhoto)
+        ctx.insert(partnerPhotoA)
+        ctx.insert(myMem)
+        try ctx.save()
+
+        let ownKey = Data(repeating: 0xAD, count: 32)
+        let sharedZoneID = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: partnerAccount)
+        let ownZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+        let circleZoneID = CKRecordZone.ID(zoneName: SyncStateStore.circleZoneName(for: "circle-r2"), ownerName: CKCurrentUserDefaultName)
+        let previews = SharedPreviewFiles(folder: folder.appending(path: "r2-2-previews", directoryHint: .isDirectory))
+        let accounts = SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount)
+
+        let sharedEngine = try CloudSyncEngine.makeForTesting(
+            container: container,
+            scope: .sharedDatabase,
+            zones: [
+                CloudSyncEngine.ZoneRegistration(
+                    space: .shared,
+                    zoneID: sharedZoneID,
+                    stateFolder: folder.appending(path: "r2-2-shared", directoryHint: .isDirectory),
+                    phonePushOnly: true,
+                    isPartner: true
+                )
+            ],
+            accounts: accounts,
+            previews: previews,
+            dailyCirclesEnabled: { true },
+            scaleEnabled: { true }
+        )
+        let privateEngine = try CloudSyncEngine.makeForTesting(
+            container: container,
+            scope: .privateDatabase,
+            zones: [
+                CloudSyncEngine.ZoneRegistration(
+                    space: .own,
+                    zoneID: ownZoneID,
+                    stateFolder: folder.appending(path: "r2-2-own", directoryHint: .isDirectory),
+                    phonePushOnly: true,
+                    isPartner: true,
+                    recordNameKey: ownKey
+                )
+            ],
+            accounts: accounts,
+            previews: previews,
+            dailyCirclesEnabled: { true },
+            scaleEnabled: { true }
+        )
+
+        let settingsStore = try SyncStateStore(folder: folder.appending(path: "r2-2-settings", directoryHint: .isDirectory))
+        let controller = SharingController(phonePushOnly: true)
+        controller.testDailyCirclesEnabled = true
+        controller.testSyncScaleEnabled = true
+        controller.testConfigureAccountSwitchState(
+            container: container,
+            accountID: ownerAccount,
+            settingsStore: settingsStore,
+            settings: SyncStateStore.Settings(partnerAccountID: partnerAccount, role: .participant, zoneOwnerName: partnerAccount),
+            ownZoneKey: ownKey,
+            privateEngine: privateEngine,
+            sharedEngine: sharedEngine
+        )
+        await controller.testWireConfiguredEngines()
+
+        // Seed sharedEngine base for partnerPhotoA so deletion removes it from SQLite.
+        let sharedStateOpt = await sharedEngine.testStateStore(for: .shared)
+        let sharedState = try XCTUnwrap(sharedStateOpt)
+        let photoAName = SyncRecordName.make(type: .mediaItem, id: partnerPhotoA.id)
+        sharedState.setBase(SyncModelCoding.record(partnerPhotoA), recordName: photoAName, systemFields: nil)
+        try sharedState.flushBases()
+
+        // 1. Initial phoneSyncPrepare loads privateEngine.store.snapshot with partnerPhotoA ("trip-r2-A").
+        await privateEngine.phoneSyncPrepare(saved: [], deleted: [])
+        let initialR2Trips = await privateEngine.testPartnerOthersTrips(for: .own)
+        XCTAssertEqual(initialR2Trips, ["trip-r2-A"])
+
+        // 2. sharedEngine removes partnerPhotoA and adds partnerPhotoB in "trip-r2-B", bumping partnerTripsEpoch.
+        let photoBName = SyncRecordName.make(type: .mediaItem, id: "m-r2-partner-b")
+        let photoBRec = SyncRecord(
+            type: .mediaItem,
+            id: "m-r2-partner-b",
+            fields: [
+                SyncSchema.idField: .string("m-r2-partner-b"),
+                "tripID": .reference("trip-r2-B"),
+                "ownerAccountID": .string(partnerAccount),
+                "kindRaw": .string(MediaKind.photo.rawValue),
+                "width": .int(100),
+                "height": .int(100),
+                "updatedAt": .date(t0.addingTimeInterval(60))
+            ]
+        )
+        let ckPhotoB = try XCTUnwrap(
+            CloudKitRecordCoding.ckRecord(
+                from: photoBRec,
+                space: .shared,
+                recordName: photoBName,
+                zoneID: sharedZoneID,
+                systemFields: nil,
+                assetFileByField: { _, _ in nil }
+            )
+        )
+        await sharedEngine.testApplyFetched(
+            modifications: [ckPhotoB],
+            deletions: [(id: CKRecord.ID(recordName: photoAName, zoneID: sharedZoneID), type: "MediaItem")]
+        )
+
+        // 3. Register a new phonePushOnly circle slot on privateEngine so needsCatchUp == true while localChanges is empty.
+        _ = try await privateEngine.registerCircleSlot(
+            CloudSyncEngine.ZoneRegistration(
+                kind: .circle(id: "circle-r2"),
+                zoneID: circleZoneID,
+                stateFolder: folder.appending(path: "r2-2-circle", directoryHint: .isDirectory),
+                phonePushOnly: true
+            ),
+            dailyCirclesEnabled: true
+        )
+        await privateEngine.phoneSyncPrepare(saved: [], deleted: [])
+        let afterNeedsCatchUp = await privateEngine.testPartnerOthersTrips(for: .own)
+        XCTAssertEqual(
+            afterNeedsCatchUp,
+            ["trip-r2-B"],
+            "phoneSyncPrepare needsCatchUp must invalidate store.snapshot on partnerTripsEpoch change"
+        )
+
+        // 4. Subsequent incremental edit must also see ["trip-r2-B"], not poisoned ["trip-r2-A"].
+        await privateEngine.phoneSyncPrepare(saved: [SyncRecordKey(.memory, myMem.id)], deleted: [])
+        let afterNextEdit = await privateEngine.testPartnerOthersTrips(for: .own)
+        XCTAssertEqual(afterNextEdit, ["trip-r2-B"])
     }
 }
