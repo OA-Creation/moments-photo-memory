@@ -182,17 +182,18 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, DirectThumb
         return albums.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
 
-    public func fetchAssets(selection: PhotosImportSelection) async throws -> [PhotosAssetDescriptor] {
-        let assets: [PHAsset]
+    private func fetchPHAssets(selection: PhotosImportSelection) -> [PHAsset] {
         switch selection {
         case .all:
-            assets = Self.collect(PHAsset.fetchAssets(with: nil as PHFetchOptions?))
+            return Self.collect(PHAsset.fetchAssets(with: nil as PHFetchOptions?))
         case .identifiers(let identifiers):
-            assets = Self.collect(PHAsset.fetchAssets(withLocalIdentifiers: identifiers, options: nil))
+            return Self.chunks(identifiers).flatMap {
+                Self.collect(PHAsset.fetchAssets(withLocalIdentifiers: $0, options: nil))
+            }
         case .dateRange(let start, let end):
             let options = PHFetchOptions()
             options.predicate = NSPredicate(format: "creationDate >= %@ AND creationDate <= %@", start as NSDate, end as NSDate)
-            assets = Self.collect(PHAsset.fetchAssets(with: options))
+            return Self.collect(PHAsset.fetchAssets(with: options))
         case .albums(let identifiers):
             var seen = Set<String>()
             var values: [PHAsset] = []
@@ -203,24 +204,125 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, DirectThumb
                     if seen.insert(asset.localIdentifier).inserted { values.append(asset) }
                 }
             }
-            assets = values
+            return values
         }
+    }
 
+    public func fetchAssets(selection: PhotosImportSelection) async throws -> [PhotosAssetDescriptor] {
+        let assets = fetchPHAssets(selection: selection)
         lock.lock()
         assetCache = Dictionary(uniqueKeysWithValues: assets.map { ($0.localIdentifier, $0) })
         lock.unlock()
         let cloudIdentifiers = Self.cloudIdentifiers(for: assets.map(\.localIdentifier))
+        let albumIdentifiers: [String]
+        if case .albums(let selected) = selection {
+            albumIdentifiers = selected
+        } else {
+            albumIdentifiers = []
+        }
         return assets.map { asset in
-            let albumIdentifiers: [String]
-            if case .albums(let selected) = selection {
-                albumIdentifiers = selected
-            } else {
-                albumIdentifiers = []
-            }
-            return Self.descriptor(
+            Self.descriptor(
                 asset,
                 cloudIdentifier: cloudIdentifiers[asset.localIdentifier],
-                albumIdentifiers: albumIdentifiers
+                albumIdentifiers: albumIdentifiers,
+                includeOriginalFilename: true
+            )
+        }
+    }
+
+    public func fetchLightweightAssets(selection: PhotosImportSelection, includesScreenshots: Bool) async throws -> [PhotosAssetDescriptor] {
+        let assets = fetchPHAssets(selection: selection)
+        lock.lock()
+        assetCache = Dictionary(uniqueKeysWithValues: assets.map { ($0.localIdentifier, $0) })
+        lock.unlock()
+        let albumIdentifiers: [String]
+        if case .albums(let selected) = selection {
+            albumIdentifiers = selected
+        } else {
+            albumIdentifiers = []
+        }
+        var descriptors: [PhotosAssetDescriptor] = []
+        descriptors.reserveCapacity(assets.count)
+        for asset in assets {
+            if !includesScreenshots && asset.mediaSubtypes.contains(.photoScreenshot) { continue }
+            guard !PartnerPhotosWriteGuard.shared.shouldSkipImportEcho(
+                localIdentifier: asset.localIdentifier,
+                cloudIdentifier: nil
+            ) else { continue }
+            descriptors.append(Self.descriptor(
+                asset,
+                cloudIdentifier: nil,
+                albumIdentifiers: albumIdentifiers,
+                includeOriginalFilename: false
+            ))
+        }
+        return descriptors
+    }
+
+    public func enrichAssets(_ assets: [PhotosAssetDescriptor]) async throws -> [PhotosAssetDescriptor] {
+        guard !assets.isEmpty else { return [] }
+        try Task.checkCancellation()
+        let identifiers = assets.map(\.localIdentifier)
+        let cloudIDs = Self.cloudIdentifiers(for: identifiers)
+        var resolvedPHAssets: [String: PHAsset] = [:]
+        resolvedPHAssets.reserveCapacity(assets.count)
+        var missingIDs: [String] = []
+        lock.lock()
+        for id in identifiers {
+            if let cached = assetCache[id] {
+                resolvedPHAssets[id] = cached
+            } else {
+                missingIDs.append(id)
+            }
+        }
+        lock.unlock()
+        if !missingIDs.isEmpty {
+            for chunk in Self.chunks(missingIDs) {
+                try Task.checkCancellation()
+                for asset in Self.collect(PHAsset.fetchAssets(withLocalIdentifiers: chunk, options: nil)) {
+                    resolvedPHAssets[asset.localIdentifier] = asset
+                }
+            }
+        }
+        let phAssetsSnapshot = resolvedPHAssets
+        let filenames: [String: String] = try await withThrowingTaskGroup(of: (String, String?).self) { group in
+            var names: [String: String] = [:]
+            names.reserveCapacity(assets.count)
+            var next = 0
+            var done = 0
+            let maxInFlight = 8
+            while done < identifiers.count {
+                while next < identifiers.count, next - done < maxInFlight {
+                    let id = identifiers[next]
+                    let phAsset = phAssetsSnapshot[id]
+                    next += 1
+                    group.addTask {
+                        try Task.checkCancellation()
+                        guard let phAsset else { return (id, nil) }
+                        return (id, Self.originalFilename(for: phAsset))
+                    }
+                }
+                guard let pair = try await group.next() else { break }
+                if let name = pair.1 { names[pair.0] = name }
+                done += 1
+            }
+            return names
+        }
+        return assets.map { asset in
+            PhotosAssetDescriptor(
+                localIdentifier: asset.localIdentifier,
+                cloudIdentifier: asset.cloudIdentifier ?? cloudIDs[asset.localIdentifier],
+                creationDate: asset.creationDate,
+                modificationDate: asset.modificationDate,
+                location: asset.location,
+                mediaType: asset.mediaType,
+                mediaSubtypes: asset.mediaSubtypes,
+                duration: asset.duration,
+                pixelWidth: asset.pixelWidth,
+                pixelHeight: asset.pixelHeight,
+                isFavorite: asset.isFavorite,
+                albumIdentifiers: asset.albumIdentifiers,
+                originalFilename: asset.originalFilename ?? filenames[asset.localIdentifier]
             )
         }
     }
@@ -823,7 +925,8 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, DirectThumb
     private static func descriptor(
         _ asset: PHAsset,
         cloudIdentifier: String?,
-        albumIdentifiers: [String]
+        albumIdentifiers: [String],
+        includeOriginalFilename: Bool
     ) -> PhotosAssetDescriptor {
         var subtypes: PhotosMediaSubtypes = []
         if asset.mediaSubtypes.contains(.photoLive) { subtypes.insert(.live) }
@@ -836,7 +939,7 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, DirectThumb
         default: type = .unknown
         }
         let location = asset.location.map { GeoPoint(latitude: $0.coordinate.latitude, longitude: $0.coordinate.longitude) }
-        let originalFilename = Self.originalFilename(for: asset)
+        let originalFilename = includeOriginalFilename ? Self.originalFilename(for: asset) : nil
         return PhotosAssetDescriptor(
             localIdentifier: asset.localIdentifier,
             cloudIdentifier: cloudIdentifier,
@@ -868,12 +971,17 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, DirectThumb
 
     private static func cloudIdentifiers(for localIdentifiers: [String]) -> [String: String] {
         guard !localIdentifiers.isEmpty else { return [:] }
-        let mappings = PHPhotoLibrary.shared().cloudIdentifierMappings(forLocalIdentifiers: localIdentifiers)
-        return mappings.reduce(into: [:]) { result, entry in
-            if case .success(let identifier) = entry.value {
-                result[entry.key] = identifier.stringValue
+        var result: [String: String] = [:]
+        result.reserveCapacity(localIdentifiers.count)
+        for chunk in chunks(localIdentifiers) {
+            let mappings = PHPhotoLibrary.shared().cloudIdentifierMappings(forLocalIdentifiers: chunk)
+            for (local, entry) in mappings {
+                if case .success(let identifier) = entry {
+                    result[local] = identifier.stringValue
+                }
             }
         }
+        return result
     }
 
     private static func mapAuthorization(_ status: PHAuthorizationStatus) -> PhotosAuthorizationStatus {

@@ -94,9 +94,17 @@ public final class PhotosImportController {
     /// is counted: a line that went and came back would move the photos
     /// and lay the whole Library out again each time.
     public private(set) var statusResult: StatusResult?
+    /// Hovering over the completed Photos import line pauses its auto-dismiss
+    /// timer so View or Undo does not slip away under the pointer.
+    public var statusResultIsHovered = false
+    /// IDs imported by the finished manual Apple Photos import, for View.
+    public private(set) var importedItemIDsResult: [String] = []
     /// The import Resume or Try Again on that line runs again: still the
     /// same one after Moments added new photos by itself meanwhile.
     private var statusResultAttempt: Attempt?
+    /// Whether the next manual retry/resume is continuing an interrupted
+    /// multi-batch import and should reuse boundary trips and places on disk.
+    private var resumingInterruptedImport = false
     /// Photos the person's import on that line put into chapters already in
     /// Moments (review item 16): said on the line, with Undo, until it goes.
     public private(set) var joinedResult: [SameTripJoin.Joined] = []
@@ -161,6 +169,9 @@ public final class PhotosImportController {
     private let secondsSinceInput: @MainActor () -> Double?
     private var automaticTask: Task<Void, Never>?
     private var resultHideTask: Task<Void, Never>?
+    private var statusResultHideTask: Task<Void, Never>?
+    private let statusResultShownFor: Duration
+    private var statusResultRun = 0
     /// Counts counts and imports, so one that was replaced (cancelled by the
     /// next) and ends late changes nothing.
     private var taskRun = 0
@@ -247,11 +258,13 @@ public final class PhotosImportController {
         importer: PhotosImporter,
         userDefaults: UserDefaults = .standard,
         automaticTiming: PhotosAutoImportTiming = PhotosAutoImportTiming(),
+        statusResultShownFor: Duration = .seconds(10),
         secondsSinceInput: (@MainActor () -> Double?)? = nil
     ) {
         self.importer = importer
         self.userDefaults = userDefaults
         self.automaticTiming = automaticTiming
+        self.statusResultShownFor = statusResultShownFor
         // How long the person has left the keyboard and mouse alone (tests
         // pass their own clock).
         self.secondsSinceInput = secondsSinceInput ?? { MainThreadTurns.secondsSinceInput }
@@ -266,6 +279,15 @@ public final class PhotosImportController {
         if let data = userDefaults.data(forKey: Self.lastImportScopeDefaultsKey),
            let stored = try? JSONDecoder().decode(StoredPhotosImportScope.self, from: data) {
             lastImportSelection = stored.selection?.forNewPhotos
+        }
+        if statusResult == nil,
+           let data = userDefaults.data(forKey: Self.incompleteScopeDefaultsKey),
+           let stored = try? JSONDecoder().decode(StoredPhotosImportScope.self, from: data),
+           let selection = stored.selection {
+            resumingInterruptedImport = true
+            statusResultAttempt = (selection, selection.forNewPhotos, nil)
+            statusResult = .cancelled(message: String(localized: "Apple Photos import cancelled"))
+            showsResult = true
         }
     }
 
@@ -441,13 +463,19 @@ public final class PhotosImportController {
         selection: PhotosImportSelection,
         changeScope: PhotosImportSelection?,
         clearingPendingIdentifiers: Set<String>? = nil,
-        automatic: Bool = false
+        automatic: Bool = false,
+        resuming: Bool = false
     ) {
         guard let container else { return }
         task?.cancel()
         automaticTask?.cancel()
         automaticTask = nil
         resultHideTask?.cancel()
+        if !automatic {
+            statusResultHideTask?.cancel()
+            statusResultIsHovered = false
+            persistIncompleteImportSelection(selection)
+        }
         // An import the person starts comes first: edits being followed
         // stop, and are followed again once it ends.
         if isFollowingEdits {
@@ -455,6 +483,7 @@ public final class PhotosImportController {
             editTask = nil
         }
         PlaceNameBackfillScheduler.shared.beginImport()
+        PhotosPerceptualHashBackfillScheduler.shared.beginImport()
         lastImportSelection = changeScope
         persistLastImportSelection(changeScope)
         lastAttempt = (selection, changeScope, clearingPendingIdentifiers)
@@ -476,6 +505,7 @@ public final class PhotosImportController {
             statusResult = nil
             statusResultAttempt = nil
             joinedResult = []
+            importedItemIDsResult = []
         }
         summary = nil
         // Review item 16, behind its switch: chapters of the same trip
@@ -486,8 +516,13 @@ public final class PhotosImportController {
             configured.sameTrip = SameTripImport.setting(context: container.mainContext)
         }
         let runImporter: PhotosImporter = configured
+        let shouldReuseExistingClusters = resuming || resumingInterruptedImport
+        if !automatic { resumingInterruptedImport = false }
         task = Task { [weak self] in
-            defer { PlaceNameBackfillScheduler.shared.endImport() }
+            defer {
+                PlaceNameBackfillScheduler.shared.endImport()
+                PhotosPerceptualHashBackfillScheduler.shared.endImport()
+            }
             guard let self else { return }
             do {
                 authorizationStatus = await runImporter.requestAccess()
@@ -495,7 +530,11 @@ public final class PhotosImportController {
                 registerChangeObservationIfNeeded()
                 // A few updates a second reach the screen, not one per photo.
                 let gate = ProgressGate<ImportProgress.Phase>()
-                let value = try await runImporter.importPhotos(selection: selection, container: container) { [weak self] progress in
+                let value = try await runImporter.importPhotos(
+                    selection: selection,
+                    container: container,
+                    reusingExistingClusters: shouldReuseExistingClusters
+                ) { [weak self] progress in
                     guard gate.shouldPass(phase: progress.phase, completed: progress.completed, total: progress.total) else { return }
                     Task { @MainActor [weak self] in
                         // A replaced import's late updates never reach the new one.
@@ -519,6 +558,7 @@ public final class PhotosImportController {
                 if let clearingPendingIdentifiers {
                     pendingNewAssetIdentifiers.removeAll { clearingPendingIdentifiers.contains($0) }
                 }
+                if !automatic { clearIncompleteImportSelection() }
                 summary = value
                 state = .finished
                 if automatic {
@@ -528,10 +568,14 @@ public final class PhotosImportController {
                     if showsResult { hideAutomaticResultLater() }
                 } else {
                     showsResult = true
+                    statusResultRun += 1
                     statusResult = .finished(importedCount: value.importedCount, skippedCount: value.skippedCount)
                     joinedResult = value.joined
+                    importedItemIDsResult = value.importedItemIDs
+                    hideStatusResultLater()
                 }
                 saveChangeTokenIfCaughtUp()
+                PhotosPerceptualHashBackfillScheduler.shared.start(container: container, source: runImporter.source)
                 // Counted while the import's own work goes on.
                 Task { await self.refreshMissingCount() }
                 // Photos that arrived while this import ran.
@@ -557,6 +601,9 @@ public final class PhotosImportController {
             } catch {
                 guard run == taskRun else { return }
                 inFlightIdentifiers = []
+                if case PhotosImportError.noAssets = error, !automatic {
+                    clearIncompleteImportSelection()
+                }
                 if case PhotosImportError.noAssets = error, let clearingPendingIdentifiers {
                     pendingNewAssetIdentifiers.removeAll { clearingPendingIdentifiers.contains($0) }
                     summary = ImportSummary(importedCount: 0, skippedCount: 0, tripCount: 0, placeCount: 0, collectionCount: 0, routeCount: 0, trips: [])
@@ -568,6 +615,7 @@ public final class PhotosImportController {
                     showsResult = true
                     statusResult = .failed(message: error.localizedDescription)
                     joinedResult = []
+                    importedItemIDsResult = []
                     statusResultAttempt = lastAttempt
                     // Try Again stays in the status bar; no retrying in a loop.
                     if automatic { automaticStopped = true }
@@ -588,7 +636,9 @@ public final class PhotosImportController {
         showsResult = true
         statusResult = .cancelled(message: progress.message)
         joinedResult = []
+        importedItemIDsResult = []
         statusResultAttempt = lastAttempt
+        if !automatic { resumingInterruptedImport = true }
         // Stopped by hand: not started again by itself this session.
         if automatic { automaticStopped = true }
         scheduleAutomaticImport()
@@ -946,6 +996,30 @@ public final class PhotosImportController {
         }
     }
 
+    /// Auto-dismisses the completed manual Photos import line after a short
+    /// pause, matching folder imports (S3-3), while staying open under hover.
+    private func hideStatusResultLater() {
+        statusResultHideTask?.cancel()
+        let wait = statusResultShownFor
+        let run = statusResultRun
+        statusResultHideTask = Task { [weak self] in
+            do {
+                try await Task.sleep(for: wait)
+                while self?.statusResultIsHovered == true {
+                    try await Task.sleep(for: .seconds(1))
+                }
+            } catch {
+                return
+            }
+            guard let self, run == self.statusResultRun, case .finished = self.statusResult else { return }
+            self.statusResult = nil
+            self.statusResultAttempt = nil
+            self.joinedResult = []
+            self.importedItemIDsResult = []
+            if !self.isAutomaticImport { self.showsResult = false }
+        }
+    }
+
     /// The new assets an import of the last scope would bring in. Photos
     /// answers for every scope, so a new screenshot, which is never
     /// imported, does not show up as a new photo.
@@ -984,16 +1058,26 @@ public final class PhotosImportController {
     /// selection.
     public func retry() {
         guard let attempt = statusResultAttempt ?? lastAttempt, !isRunning else { return }
-        start(selection: attempt.selection, changeScope: attempt.changeScope, clearingPendingIdentifiers: attempt.clearing)
+        start(
+            selection: attempt.selection,
+            changeScope: attempt.changeScope,
+            clearingPendingIdentifiers: attempt.clearing,
+            resuming: resumingInterruptedImport
+        )
     }
 
     /// Closes the status rows' line, and "Added N new photos" with it.
     public func dismissResult() {
         resultHideTask?.cancel()
+        statusResultHideTask?.cancel()
+        statusResultIsHovered = false
         showsResult = false
         statusResult = nil
         statusResultAttempt = nil
         joinedResult = []
+        importedItemIDsResult = []
+        resumingInterruptedImport = false
+        clearIncompleteImportSelection()
     }
 
     /// Undo on the line: the photos the import put into chapters already in
@@ -1074,6 +1158,7 @@ public final class PhotosImportController {
         // Even on a fresh Mac install with no prior local Photos import scope,
         // rebind synced own-zone items that carry `photosCloudIdentifier`.
         await rebindSyncedPhotosIfNeeded()
+        PhotosPerceptualHashBackfillScheduler.shared.start(container: container, source: source)
         guard lastImportSelection != nil else {
             await refreshMissingCount()
             return
@@ -1271,6 +1356,8 @@ public final class PhotosImportController {
     public func forgetImportScope() {
         lastImportSelection = nil
         userDefaults.removeObject(forKey: Self.lastImportScopeDefaultsKey)
+        clearIncompleteImportSelection()
+        resumingInterruptedImport = false
         changeTask?.cancel()
         changeTask = nil
         scopeCheckBatchStartedAt = nil
@@ -1298,6 +1385,7 @@ public final class PhotosImportController {
     }
 
     private static let lastImportScopeDefaultsKey = "Moments.photosImport.lastScope"
+    private static let incompleteScopeDefaultsKey = "Moments.photosImport.incompleteScope"
     private static let changeTokenDefaultsKey = "Moments.photosImport.changeToken"
     private static let changeTokenDateDefaultsKey = "Moments.photosImport.changeTokenSavedAt"
     private static let dismissedMissingDefaultsKey = "Moments.photosImport.dismissedMissingCount"
@@ -1308,6 +1396,16 @@ public final class PhotosImportController {
               let stored = StoredPhotosImportScope(selection: selection),
               let data = try? JSONEncoder().encode(stored) else { return }
         userDefaults.set(data, forKey: Self.lastImportScopeDefaultsKey)
+    }
+
+    private func persistIncompleteImportSelection(_ selection: PhotosImportSelection) {
+        guard let stored = StoredPhotosImportScope(selection: selection),
+              let data = try? JSONEncoder().encode(stored) else { return }
+        userDefaults.set(data, forKey: Self.incompleteScopeDefaultsKey)
+    }
+
+    private func clearIncompleteImportSelection() {
+        userDefaults.removeObject(forKey: Self.incompleteScopeDefaultsKey)
     }
 
     private func queueInsertedIdentifiers(_ identifiers: [String]) {
@@ -1356,7 +1454,7 @@ public struct PhotosImportStatusView: View {
     let selection: PhotosImportSelection
     let onImport: () -> Void
 
-    public init(controller: PhotosImportController, selection: PhotosImportSelection, onImport: @escaping () -> Void) {
+    public init(controller: PhotosImportController, selection: PhotosImportSelection, onImport: @escaping () -> Void = {}) {
         self.controller = controller
         self.selection = selection
         self.onImport = onImport
@@ -1375,6 +1473,11 @@ public struct PhotosImportStatusView: View {
         .monospacedDigit()
     }
 
+    private static func openPrivacySettings() {
+        guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Photos") else { return }
+        NSWorkspace.shared.open(url)
+    }
+
     public var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
@@ -1384,44 +1487,24 @@ public struct PhotosImportStatusView: View {
                         .foregroundStyle(Paper.muted)
                 case .limited:
                     VStack(alignment: .leading, spacing: 4) {
-                        if let preview = controller.preview(for: selection) {
-                            Self.countText(preview)
-                        }
+                        statusSummary
                         Label("Apple Photos access is limited", systemImage: "photo.on.rectangle.angled")
                             .foregroundStyle(Paper.muted)
                     }
                 default:
-                    if let preview = controller.preview(for: selection) {
-                        Self.countText(preview)
-                    } else {
-                        Label("Apple Photos", systemImage: "photo.on.rectangle")
-                    }
+                    statusSummary
                 }
                 Spacer(minLength: 8)
                 switch controller.authorizationStatus {
                 case .denied, .restricted:
-                    Button("Open System Settings") {
-                        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Photos")!)
+                    Button("Open System Settings") { Self.openPrivacySettings() }
+                case .limited:
+                    Button(String(localized: "Change Access…", table: "PhotosLocalizable")) {
+                        Self.openPrivacySettings()
                     }
+                    .accessibilityIdentifier("photosImport.changeAccess")
                 default:
-                    // An import running (also one Moments started for new
-                    // photos) finishes first.
-                    // Only for the selection that was counted: a new one is
-                    // counted first.
-                    if controller.preview(for: selection) != nil {
-                        Button("Import") { onImport() }
-                            .keyboardShortcut(.defaultAction)
-                            .buttonStyle(.borderedProminent)
-                            .disabled(controller.state == .importing)
-                    } else {
-                        HStack(spacing: 8) {
-                            if controller.state == .previewing {
-                                WaitingLine()
-                            }
-                            Button("Count selection") { controller.preview(selection: selection) }
-                                .disabled(controller.state == .importing || controller.state == .previewing)
-                        }
-                    }
+                    EmptyView()
                 }
             }
             if controller.state == .importing {
@@ -1445,6 +1528,21 @@ public struct PhotosImportStatusView: View {
             if controller.authorizationStatus == .notDetermined { await controller.requestAccess() }
         }
     }
+
+    @ViewBuilder
+    private var statusSummary: some View {
+        if let preview = controller.preview(for: selection) {
+            Self.countText(preview)
+        } else if controller.state == .previewing {
+            HStack(spacing: 8) {
+                WaitingLine()
+                Text("Counting photos…", tableName: "PhotosLocalizable")
+                    .foregroundStyle(Paper.muted)
+            }
+        } else {
+            Label("Apple Photos", systemImage: "photo.on.rectangle")
+        }
+    }
 }
 
 public struct PhotosImportSheet: View {
@@ -1463,9 +1561,34 @@ public struct PhotosImportSheet: View {
     private var selection: PhotosImportSelection {
         switch mode {
         case "albums": return .albums(Array(selectedAlbums).sorted())
-        case "date": return .dateRange(start: startDate, end: endDate)
+        case "date": return .dateRange(start: startDate, end: max(startDate, endDate))
         default: return .all
         }
+    }
+
+    private var hasEmptyAlbumSelection: Bool {
+        mode == "albums" && selectedAlbums.isEmpty
+    }
+
+    private var canStartImport: Bool {
+        controller.authorizationStatus.canRead
+            && controller.state != .importing
+            && !hasEmptyAlbumSelection
+            && controller.preview(for: selection) != nil
+    }
+
+    private struct AutoCountKey: Equatable {
+        let status: PhotosAuthorizationStatus
+        let selection: PhotosImportSelection
+        let includesScreenshots: Bool
+    }
+
+    private var autoCountKey: AutoCountKey {
+        AutoCountKey(
+            status: controller.authorizationStatus,
+            selection: selection,
+            includesScreenshots: includesScreenshots
+        )
     }
 
     public var body: some View {
@@ -1505,26 +1628,24 @@ public struct PhotosImportSheet: View {
                             DatePicker("From", selection: $startDate, displayedComponents: [.date])
                                 .labelsHidden()
                                 .fixedSize()
+                                .onChange(of: startDate) { _, newStart in
+                                    if endDate < newStart { endDate = newStart }
+                                }
                         }
                         GridRow {
                             PaperFormLabel(String(localized: "To"))
-                            DatePicker("To", selection: $endDate, displayedComponents: [.date])
+                            DatePicker("To", selection: $endDate, in: startDate..., displayedComponents: [.date])
                                 .labelsHidden()
                                 .fixedSize()
                         }
                     }
                 }
-                PhotosImportStatusView(controller: controller, selection: selection) {
-                    controller.start(selection: selection)
-                }
-                .paperWell(padding: 12)
+                PhotosImportStatusView(controller: controller, selection: selection)
+                    .paperWell(padding: 12)
                 // Remembered, and followed by the automatic adding below.
                 ScreenshotChoiceToggle(includes: $includesScreenshots)
                     .onChange(of: includesScreenshots) { _, value in
-                        let counted: Bool = controller.preview != nil
                         ScreenshotImportChoice.set(value)
-                        // The count said with or without screenshots: count again.
-                        if counted { controller.preview(selection: selection) }
                     }
                 Toggle("Add new photos automatically from now on", isOn: $controller.addsNewPhotosAutomatically)
                     .toggleStyle(.checkbox)
@@ -1534,14 +1655,25 @@ public struct PhotosImportSheet: View {
                         Text(String(localized: "\(controller.pendingNewAssetIdentifiers.count) new photos in Apple Photos"))
                             .foregroundStyle(Paper.muted)
                         Spacer(minLength: 8)
-                        Button("Import new photos") { controller.importPendingChanges() }
-                            .disabled(controller.state == .importing)
+                        Button("Import new photos") {
+                            controller.importPendingChanges()
+                            dismiss()
+                        }
+                        .disabled(controller.state == .importing)
                     }
                 }
             }
         } footer: {
             Button("Close") { dismiss() }
                 .keyboardShortcut(.cancelAction)
+            Button("Import") {
+                controller.start(selection: selection)
+                dismiss()
+            }
+            .keyboardShortcut(.defaultAction)
+            .buttonStyle(.borderedProminent)
+            .disabled(!canStartImport)
+            .accessibilityIdentifier("photosImport.start")
         }
         .frame(width: 520)
         .frame(minHeight: 340)
@@ -1550,6 +1682,18 @@ public struct PhotosImportSheet: View {
             controller.refreshAccess()
             if controller.authorizationStatus == .notDetermined { await controller.requestAccess() }
             controller.loadAlbums()
+        }
+        .task(id: autoCountKey) {
+            guard controller.authorizationStatus.canRead,
+                  controller.state != .importing,
+                  !hasEmptyAlbumSelection,
+                  controller.preview(for: selection) == nil else { return }
+            try? await Task.sleep(for: .milliseconds(200))
+            guard !Task.isCancelled,
+                  controller.authorizationStatus.canRead,
+                  controller.state != .importing,
+                  !hasEmptyAlbumSelection else { return }
+            controller.preview(selection: selection)
         }
         // Back from System Settings with access given: no need to reopen.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in

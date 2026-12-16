@@ -40,11 +40,22 @@ public struct PhotosImportPreview: Equatable, Sendable {
 }
 
 public struct PhotosImporter {
+    /// How many fresh photos one batch writes to disk during a large Apple Photos
+    /// import (newest first), so recent years appear within seconds while the
+    /// rest continues in the background (product #16).
+    public static let defaultBatchSize = 1_500
+    /// Up to this many fresh photos are hashed inline during import (fast for
+    /// incremental additions and small selections); larger imports defer
+    /// perceptual hashing to `PhotosPerceptualHashBackfillScheduler`.
+    public static let defaultInlinePerceptualHashLimit = 50
+
     public let source: any PhotosAssetSource
     public let configuration: ImportConfiguration
     public let geocoder: any ImportGeocoder
     public let geocodeCache: ImportGeocodeCache
     public let mapper: PhotosMetadataMapper
+    public var batchSize: Int
+    public var inlinePerceptualHashLimit: Int
     /// Review item 16: chapters of the same trip already in Moments take the
     /// photos of an import the person starts (`SameTripImport`). Nil, as
     /// before, leaves every chapter of such an import its own; the import
@@ -57,13 +68,17 @@ public struct PhotosImporter {
         configuration: ImportConfiguration = ImportConfiguration(),
         geocoder: (any ImportGeocoder)? = nil,
         geocodeCache: ImportGeocodeCache? = nil,
-        mapper: PhotosMetadataMapper = PhotosMetadataMapper()
+        mapper: PhotosMetadataMapper = PhotosMetadataMapper(),
+        batchSize: Int = PhotosImporter.defaultBatchSize,
+        inlinePerceptualHashLimit: Int = PhotosImporter.defaultInlinePerceptualHashLimit
     ) {
         self.source = source
         self.configuration = configuration
         self.geocoder = geocoder ?? CoreLocationImportGeocoder()
         self.geocodeCache = geocodeCache ?? ImportGeocodeCache(fileURL: ImportGeocodeCache.liveFileURL)
         self.mapper = mapper
+        self.batchSize = max(1, batchSize)
+        self.inlinePerceptualHashLimit = max(0, inlinePerceptualHashLimit)
     }
 
     public func requestAccess() async -> PhotosAuthorizationStatus {
@@ -87,10 +102,13 @@ public struct PhotosImporter {
     /// `followingEdits` reads photos already in the library again after an
     /// edit in Apple Photos: their date, place and size change, nothing
     /// else (no review reasons, and the source keeps its last import time).
+    /// `reusingExistingClusters` reuses boundary trips and places already on
+    /// disk when resuming an interrupted multi-batch import.
     public func importPhotos(
         selection: PhotosImportSelection,
         container: ModelContainer,
         followingEdits: Bool = false,
+        reusingExistingClusters: Bool = false,
         progress: @escaping @Sendable (ImportProgress) -> Void = { _ in }
     ) async throws -> ImportSummary {
         let status = await requestAccess()
@@ -104,7 +122,7 @@ public struct PhotosImporter {
         // screenshots" (`ScreenshotImportChoice`); then they come in as
         // ordinary photos. Ones imported before stay as they are.
         let includesScreenshots = ScreenshotImportChoice.includesScreenshots()
-        let fetched = try await source.fetchAssets(selection: selection)
+        let fetched = try await source.fetchLightweightAssets(selection: selection, includesScreenshots: includesScreenshots)
         let assets = fetched.filter {
             !$0.isSkippedOnImport
                 && !PartnerPhotosWriteGuard.shared.shouldSkipImportEcho(
@@ -120,53 +138,264 @@ public struct PhotosImporter {
         }
         progress(ImportProgress(phase: .scanning, completed: assets.count, total: assets.count, message: String(localized: "Found Apple Photos assets")))
 
-        let context = ModelContext(container)
-        let existing = try context.fetch(FetchDescriptor<MediaItem>())
-        let existingByPhotosID = Dictionary(existing.compactMap { item in
-            item.photosLocalIdentifier.map { ($0, item) }
-        }, uniquingKeysWith: { first, _ in first })
         let isIncrementalRefresh: Bool = {
             if case .identifiers = selection { return true }
             return false
         }()
-        let existingPhotos = Set(existingByPhotosID.keys)
-        let photosSource = ImportSources.photosSource(context: context)
+
+        // Dedupe first via lightweight projected fetches so incremental imports
+        // never materialize 50,000 full MediaItem rows and already-imported
+        // assets never pay per-asset PHAssetResource or cloud-ID lookups.
+        let initialContext = ModelContext(container)
+        let photosSource = ImportSources.photosSource(context: initialContext)
         if !followingEdits { photosSource.lastImportedAt = .now }
-        // Choosing photos to import brings back the ones in Recently Deleted;
-        // background refreshes of new or changed assets never do.
+
+        var existingPhotos = Set<String>()
         var recoveredCount = 0
-        if !isIncrementalRefresh {
+        var recoveredItemIDs: [String] = []
+        if isIncrementalRefresh {
+            let matching = try ChunkedFetch.photosItemsOrThrow(
+                withLocalIdentifiers: assets.map(\.localIdentifier),
+                propertiesToFetch: [\MediaItem.id, \MediaItem.photosLocalIdentifier],
+                context: initialContext
+            )
+            for item in matching {
+                if let localID = item.photosLocalIdentifier { existingPhotos.insert(localID) }
+            }
+        } else {
+            var knownDescriptor = FetchDescriptor<MediaItem>(
+                predicate: #Predicate<MediaItem> { $0.photosLocalIdentifier != nil }
+            )
+            knownDescriptor.propertiesToFetch = [
+                \MediaItem.id,
+                \MediaItem.photosLocalIdentifier,
+                \MediaItem.deletedAt,
+                \MediaItem.ownerAccountID
+            ]
+            let knownItems = try initialContext.fetch(knownDescriptor)
+            var deletedByPhotosID: [String: MediaItem] = [:]
+            for item in knownItems {
+                guard let localID = item.photosLocalIdentifier else { continue }
+                existingPhotos.insert(localID)
+                if item.deletedAt != nil, deletedByPhotosID[localID] == nil {
+                    deletedByPhotosID[localID] = item
+                }
+            }
+            // Choosing photos to import brings back the ones in Recently Deleted;
+            // background refreshes of new or changed assets never do.
             for asset in assets {
-                guard let item = existingByPhotosID[asset.localIdentifier], item.deletedAt != nil, RecentlyDeleted.canDelete(item) else { continue }
+                guard let item = deletedByPhotosID[asset.localIdentifier],
+                      item.deletedAt != nil,
+                      RecentlyDeleted.canDelete(item) else { continue }
                 item.deletedAt = nil
                 item.deletedBy = nil
                 item.updatedAt = .now
                 recoveredCount += 1
+                recoveredItemIDs.append(item.id)
             }
         }
+
         let freshAssets = assets.filter { isIncrementalRefresh || !existingPhotos.contains($0.localIdentifier) }
-        let skippedCount = assets.count - freshAssets.count - recoveredCount
+        let initialSkippedCount = assets.count - freshAssets.count - recoveredCount
         guard !freshAssets.isEmpty else {
-            try context.save()
+            try initialContext.save()
             progress(ImportProgress(phase: .finished, completed: 0, total: 0, message: String(localized: "Apple Photos import is already up to date")))
-            return ImportSummary(importedCount: recoveredCount, skippedCount: skippedCount, tripCount: 0, placeCount: 0, collectionCount: 0, routeCount: 0, trips: [])
+            return ImportSummary(
+                importedCount: recoveredCount,
+                skippedCount: initialSkippedCount,
+                tripCount: 0,
+                placeCount: 0,
+                collectionCount: 0,
+                routeCount: 0,
+                trips: [],
+                importedItemIDs: recoveredItemIDs
+            )
+        }
+        if initialContext.hasChanges {
+            try initialContext.save()
         }
 
-        let hashIdentifiers = Set(freshAssets.compactMap { asset -> String? in
-            guard asset.mediaType == .image else { return nil }
-            if !isIncrementalRefresh { return asset.localIdentifier }
-            return existingByPhotosID[asset.localIdentifier]?.perceptualHash == nil ? asset.localIdentifier : nil
-        })
-        let hashTargets: [String] = freshAssets.map(\.localIdentifier).filter { hashIdentifiers.contains($0) }
-        // Photos that need no thumbnail count as read from the start, so the
-        // bar covers every photo as it did when they were read one by one.
-        let readWithoutThumbnail: Int = freshAssets.count - hashTargets.count
-        let hashes: [String: String] = try await perceptualHashes(of: hashTargets) { done in
-            progress(ImportProgress(phase: .readingMetadata, completed: readWithoutThumbnail + done, total: freshAssets.count, message: String(localized: "Reading Apple Photos metadata")))
+        let sharedSourceRaw = SyncModelCoding.sharedSourceRaw
+        let unlinkedCountDescriptor = FetchDescriptor<MediaItem>(
+            predicate: #Predicate<MediaItem> { $0.photosLocalIdentifier == nil && $0.sourceRaw == sharedSourceRaw }
+        )
+        let hasUnlinkedOwnSynced = ((try? initialContext.fetchCount(unlinkedCountDescriptor)) ?? 0) > 0
+        var libraryStops = try Self.fetchLibraryStops(in: initialContext)
+
+        // Newest-first ordering so the first batch written to disk shows the
+        // person's recent years within seconds (product #16).
+        let orderedFresh: [PhotosAssetDescriptor] = isIncrementalRefresh
+            ? freshAssets
+            : freshAssets.sorted { lhs, rhs in
+                let leftDate = lhs.creationDate ?? lhs.modificationDate ?? .distantPast
+                let rightDate = rhs.creationDate ?? rhs.modificationDate ?? .distantPast
+                if leftDate != rightDate { return leftDate > rightDate }
+                return lhs.localIdentifier < rhs.localIdentifier
+            }
+
+        let effectiveBatchSize = max(1, batchSize)
+        let batches: [[PhotosAssetDescriptor]]
+        if isIncrementalRefresh || orderedFresh.count <= effectiveBatchSize {
+            batches = [orderedFresh]
+        } else {
+            batches = stride(from: 0, to: orderedFresh.count, by: effectiveBatchSize).map {
+                Array(orderedFresh[$0..<min($0 + effectiveBatchSize, orderedFresh.count)])
+            }
         }
+
+        let shouldHashInline = isIncrementalRefresh
+            || hasUnlinkedOwnSynced
+            || orderedFresh.count <= inlinePerceptualHashLimit
+
+        let totalFreshCount = orderedFresh.count
+        var processedCount = 0
+        var totalImportedCount = recoveredCount
+        var totalSkippedCount = initialSkippedCount
+        var totalPlaceCount = 0
+        var totalCollectionCount = 0
+        var totalRouteCount = 0
+        var allImportedItemIDs = recoveredItemIDs
+        var allSummaries: [ImportTripSummary] = []
+        var allJoined: [SameTripJoin.Joined] = []
+        var knownPhotos = existingPhotos
+
+        for (batchIndex, rawBatch) in batches.enumerated() {
+            try Task.checkCancellation()
+            let isContinuing = batches.count > 1 && batchIndex > 0
+            let continuingMessage = String(localized: "Importing the rest of your photos…", table: "PhotosLocalizable")
+            let batchResult = try await importBatch(
+                rawBatch: rawBatch,
+                batchIndex: batchIndex,
+                batchCount: batches.count,
+                totalFreshCount: totalFreshCount,
+                processedBeforeBatch: processedCount,
+                includesScreenshots: includesScreenshots,
+                isIncrementalRefresh: isIncrementalRefresh,
+                reuseExistingClusters: isIncrementalRefresh || reusingExistingClusters || batchIndex > 0,
+                shouldHashInline: shouldHashInline,
+                hasUnlinkedOwnSynced: hasUnlinkedOwnSynced,
+                knownPhotos: &knownPhotos,
+                libraryStops: &libraryStops,
+                container: container,
+                continuingMessage: isContinuing ? continuingMessage : nil,
+                progress: progress
+            )
+            totalImportedCount += batchResult.importedCount
+            totalSkippedCount += batchResult.skippedCount
+            totalPlaceCount += batchResult.placeCount
+            totalCollectionCount += batchResult.collectionCount
+            totalRouteCount += batchResult.routeCount
+            allImportedItemIDs.append(contentsOf: batchResult.importedItemIDs)
+            allSummaries.append(contentsOf: batchResult.trips)
+            allJoined.append(contentsOf: batchResult.joined)
+            processedCount += rawBatch.count
+
+            if batches.count > 1 && batchIndex + 1 < batches.count {
+                progress(ImportProgress(phase: .saving, completed: processedCount, total: totalFreshCount, message: continuingMessage))
+            }
+        }
+
+        progress(ImportProgress(
+            phase: .finished,
+            completed: totalFreshCount,
+            total: totalFreshCount,
+            message: totalImportedCount == 0
+                ? String(localized: "Apple Photos import is already up to date")
+                : String(localized: "Apple Photos import complete")
+        ))
+
+        return ImportSummary(
+            importedCount: totalImportedCount,
+            skippedCount: totalSkippedCount,
+            tripCount: allSummaries.count,
+            placeCount: totalPlaceCount,
+            collectionCount: totalCollectionCount,
+            routeCount: totalRouteCount,
+            trips: allSummaries,
+            importedItemIDs: allImportedItemIDs,
+            joined: allJoined
+        )
+    }
+
+    private struct BatchImportOutcome {
+        let importedCount: Int
+        let skippedCount: Int
+        let placeCount: Int
+        let collectionCount: Int
+        let routeCount: Int
+        let importedItemIDs: [String]
+        let trips: [ImportTripSummary]
+        let joined: [SameTripJoin.Joined]
+    }
+
+    private func importBatch(
+        rawBatch: [PhotosAssetDescriptor],
+        batchIndex: Int,
+        batchCount: Int,
+        totalFreshCount: Int,
+        processedBeforeBatch: Int,
+        includesScreenshots: Bool,
+        isIncrementalRefresh: Bool,
+        reuseExistingClusters: Bool,
+        shouldHashInline: Bool,
+        hasUnlinkedOwnSynced: Bool,
+        knownPhotos: inout Set<String>,
+        libraryStops: inout [PhotoStop],
+        container: ModelContainer,
+        continuingMessage: String?,
+        progress: @escaping @Sendable (ImportProgress) -> Void
+    ) async throws -> BatchImportOutcome {
+        let enrichedAll = try await source.enrichAssets(rawBatch)
+        let enriched = enrichedAll.filter {
+            !PartnerPhotosWriteGuard.shared.shouldSkipImportEcho(
+                localIdentifier: $0.localIdentifier,
+                cloudIdentifier: $0.cloudIdentifier
+            )
+        }
+        let echoSkipped = rawBatch.count - enriched.count
+        guard !enriched.isEmpty else {
+            return BatchImportOutcome(importedCount: 0, skippedCount: echoSkipped, placeCount: 0, collectionCount: 0, routeCount: 0, importedItemIDs: [], trips: [], joined: [])
+        }
+
+        let context = ModelContext(container)
+        let existingByPhotosID: [String: MediaItem]
+        if isIncrementalRefresh {
+            let fetchedExisting = try ChunkedFetch.photosItemsOrThrow(
+                withLocalIdentifiers: enriched.map(\.localIdentifier),
+                context: context
+            )
+            existingByPhotosID = Dictionary(fetchedExisting.compactMap { item in
+                item.photosLocalIdentifier.map { ($0, item) }
+            }, uniquingKeysWith: { first, _ in first })
+        } else {
+            existingByPhotosID = [:]
+        }
+
+        let readingMessage = continuingMessage ?? String(localized: "Reading Apple Photos metadata")
+        let hashes: [String: String]
+        if shouldHashInline {
+            let hashIdentifiers = Set(enriched.compactMap { asset -> String? in
+                guard asset.mediaType == .image else { return nil }
+                if !isIncrementalRefresh { return asset.localIdentifier }
+                return existingByPhotosID[asset.localIdentifier]?.perceptualHash == nil ? asset.localIdentifier : nil
+            })
+            let hashTargets: [String] = enriched.map(\.localIdentifier).filter { hashIdentifiers.contains($0) }
+            let readWithoutThumbnail = enriched.count - hashTargets.count
+            hashes = try await perceptualHashes(of: hashTargets) { done in
+                progress(ImportProgress(
+                    phase: .readingMetadata,
+                    completed: processedBeforeBatch + readWithoutThumbnail + done,
+                    total: totalFreshCount,
+                    message: readingMessage
+                ))
+            }
+        } else {
+            hashes = [:]
+        }
+
         var mapped: [PhotosMappedAsset] = []
-        mapped.reserveCapacity(freshAssets.count)
-        for asset in freshAssets {
+        mapped.reserveCapacity(enriched.count)
+        for asset in enriched {
             try Task.checkCancellation()
             let mappedAsset = mapper.map(asset)
             mapped.append(PhotosMappedAsset(
@@ -178,64 +407,100 @@ public struct PhotosImporter {
                 perceptualHash: hashes[asset.localIdentifier]
             ))
         }
-        progress(ImportProgress(phase: .readingMetadata, completed: freshAssets.count, total: freshAssets.count, message: String(localized: "Reading Apple Photos metadata")))
+        progress(ImportProgress(
+            phase: .readingMetadata,
+            completed: processedBeforeBatch + enriched.count,
+            total: totalFreshCount,
+            message: readingMessage
+        ))
 
         // Own photos synced from another device via `moments-own` arrive with
         // `sourceRaw == "shared"`, `isOwnPhoto == true`, and no local Apple
         // Photos identifier. Re-bind matching incoming assets in place so
         // device swaps never duplicate the library or drop memories/favorites.
-        let unlinkedOwnSynced = existing.filter { item in
-            item.photosLocalIdentifier == nil
-                && SyncModelCoding.isFromZone(item)
-                && SyncModelCoding.isOwnPhoto(item)
-        }
-        let reboundByLocalID = matchUnlinkedOwnSyncedItems(
-            mapped: mapped,
-            unlinkedOwnSynced: unlinkedOwnSynced,
-            alreadyLinkedLocalIDs: existingPhotos
-        )
-        if !reboundByLocalID.isEmpty {
-            for entry in mapped {
-                guard let existingItem = reboundByLocalID[entry.asset.localIdentifier] else { continue }
-                rebindOwnSyncedItem(
-                    existingItem,
-                    to: entry,
-                    recoverDeleted: !isIncrementalRefresh,
-                    recoveredCount: &recoveredCount
-                )
+        var reboundCount = 0
+        var batchRecoveredCount = 0
+        var batchRecoveredIDs: [String] = []
+        var reboundByLocalID: [String: MediaItem] = [:]
+        if hasUnlinkedOwnSynced {
+            let sharedSourceRaw = SyncModelCoding.sharedSourceRaw
+            let unlinkedDescriptor = FetchDescriptor<MediaItem>(
+                predicate: #Predicate<MediaItem> { $0.photosLocalIdentifier == nil && $0.sourceRaw == sharedSourceRaw }
+            )
+            let unlinkedOwnSynced = try context.fetch(unlinkedDescriptor).filter { item in
+                SyncModelCoding.isFromZone(item) && SyncModelCoding.isOwnPhoto(item)
+            }
+            reboundByLocalID = matchUnlinkedOwnSyncedItems(
+                mapped: mapped,
+                unlinkedOwnSynced: unlinkedOwnSynced,
+                alreadyLinkedLocalIDs: knownPhotos
+            )
+            if !reboundByLocalID.isEmpty {
+                for entry in mapped {
+                    guard let existingItem = reboundByLocalID[entry.asset.localIdentifier] else { continue }
+                    let before = batchRecoveredCount
+                    rebindOwnSyncedItem(
+                        existingItem,
+                        to: entry,
+                        recoverDeleted: !isIncrementalRefresh,
+                        recoveredCount: &batchRecoveredCount
+                    )
+                    if batchRecoveredCount > before { batchRecoveredIDs.append(existingItem.id) }
+                    knownPhotos.insert(entry.asset.localIdentifier)
+                    reboundCount += 1
+                }
             }
         }
+
         let fresh = reboundByLocalID.isEmpty
             ? mapped
             : mapped.filter { reboundByLocalID[$0.asset.localIdentifier] == nil }
-        let totalSkippedCount = assets.count - fresh.count - recoveredCount
+        let batchSkipped = echoSkipped + (reboundCount - batchRecoveredCount)
         guard !fresh.isEmpty else {
-            try context.save()
-            progress(ImportProgress(phase: .finished, completed: mapped.count, total: mapped.count, message: String(localized: "Apple Photos import is already up to date")))
-            return ImportSummary(importedCount: recoveredCount, skippedCount: totalSkippedCount, tripCount: 0, placeCount: 0, collectionCount: 0, routeCount: 0, trips: [])
+            if context.hasChanges { try context.save() }
+            return BatchImportOutcome(
+                importedCount: batchRecoveredCount,
+                skippedCount: batchSkipped,
+                placeCount: 0,
+                collectionCount: 0,
+                routeCount: 0,
+                importedItemIDs: batchRecoveredIDs,
+                trips: [],
+                joined: []
+            )
         }
 
         let metadata = fresh.map(\.metadata)
+        let organizingMessage = continuingMessage ?? String(localized: "Organizing Apple Photos")
+        let geocodeMessage = continuingMessage ?? String(localized: "Looking up places")
         let organizer = ImportOrganizer(
             configuration: configuration,
             geocoder: geocoder,
             geocodeCache: geocodeCache,
             geocodeProgress: { done, budget in
-                progress(ImportProgress(phase: .organizing, completed: done, total: budget, message: String(localized: "Looking up places")))
+                progress(ImportProgress(
+                    phase: .organizing,
+                    completed: batchCount > 1 ? processedBeforeBatch : done,
+                    total: batchCount > 1 ? totalFreshCount : budget,
+                    message: geocodeMessage
+                ))
             }
         )
-        let plan = try await organizer.organize(metadata, library: ImportOrganizer.libraryStops(existing))
+        let plan = try await organizer.organize(metadata, library: libraryStops)
         await geocodeCache.persist()
-        progress(ImportProgress(phase: .organizing, completed: metadata.count, total: metadata.count, message: String(localized: "Organizing Apple Photos")))
+        progress(ImportProgress(
+            phase: .organizing,
+            completed: processedBeforeBatch + metadata.count,
+            total: totalFreshCount,
+            message: organizingMessage
+        ))
 
         let mappedByMetadataID = Dictionary(uniqueKeysWithValues: fresh.map { ($0.metadata.id, $0) })
-        // Incremental refreshes still organize existing assets to refresh derived metadata,
-        // but only new assets may create persisted trip/place suggestions below.
         let existingTrips = try context.fetch(FetchDescriptor<Trip>())
         let existingPlaces = try context.fetch(FetchDescriptor<Place>())
         let newMetadataIDs = Set(
             fresh
-                .filter { !existingPhotos.contains($0.asset.localIdentifier) }
+                .filter { !knownPhotos.contains($0.asset.localIdentifier) }
                 .map(\.metadata.id)
         )
         let saveResult = try await save(
@@ -245,17 +510,36 @@ public struct PhotosImporter {
             existingTripsByID: Dictionary(existingTrips.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }),
             existingPlacesByID: Dictionary(existingPlaces.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }),
             newMetadataIDs: newMetadataIDs,
-            reuseExistingClusters: isIncrementalRefresh,
+            reuseExistingClusters: reuseExistingClusters,
             context: context,
+            progressOffset: processedBeforeBatch,
+            progressTotal: totalFreshCount,
+            continuingMessage: continuingMessage,
             progress: progress
         )
+
+        for entry in fresh {
+            knownPhotos.insert(entry.asset.localIdentifier)
+        }
+        for organized in plan.media where newMetadataIDs.contains(organized.metadata.id) {
+            if let date = organized.metadata.exactCaptureDate,
+               let latitude = organized.metadata.latitude,
+               let longitude = organized.metadata.longitude {
+                libraryStops.append(PhotoStop(
+                    id: organized.metadata.id,
+                    date: date,
+                    coordinate: GeoPoint(latitude: latitude, longitude: longitude),
+                    localDayOrdinal: PhotoStop.dayOrdinal(from: organized.localDayKey),
+                    timeZoneOffsetMinutes: organized.metadata.timeZoneOffsetMinutes
+                ))
+            }
+        }
+
         // Review item 16: now that the photos are saved in chapters of their
         // own, the chapters of the same trip already in Moments take the new
         // ones, judged as the chapters are now (`SameTripImport`).
         var joined: [SameTripJoin.Joined] = []
         if !isIncrementalRefresh, let sameTrip {
-            // Stopped once its photos are saved: they stay in chapters of
-            // their own, as the import made them.
             try Task.checkCancellation()
             let made: [SameTripJoin.NewChapter] = SameTripImport.newChapters(
                 plan,
@@ -264,23 +548,49 @@ public struct PhotosImporter {
             )
             joined = await SameTripImport.joinNewChapters(made, container: container, setting: sameTrip, configuration: configuration)
         }
-        progress(ImportProgress(phase: .finished, completed: fresh.count, total: fresh.count, message: String(localized: "Apple Photos import complete")))
 
         let summaries: [ImportTripSummary] = SameTripImport.summaries(
             of: plan.trips.filter { saveResult.insertedTripIDs.contains($0.id) },
             plan: plan,
             joined: joined
         )
-        return ImportSummary(
-            importedCount: fresh.count + recoveredCount,
-            skippedCount: totalSkippedCount,
-            tripCount: summaries.count,
+        let importedIDs = fresh.map(\.metadata.id) + batchRecoveredIDs
+        return BatchImportOutcome(
+            importedCount: fresh.count + batchRecoveredCount,
+            skippedCount: batchSkipped,
             placeCount: saveResult.insertedPlaceIDs.count,
             collectionCount: plan.collectionCount,
             routeCount: plan.routeCount,
+            importedItemIDs: importedIDs,
             trips: summaries,
             joined: joined
         )
+    }
+
+    private static func fetchLibraryStops(in context: ModelContext) throws -> [PhotoStop] {
+        let predicate = #Predicate<MediaItem> { $0.deletedAt == nil }
+        var descriptor = FetchDescriptor<MediaItem>(predicate: predicate)
+        descriptor.propertiesToFetch = [
+            \MediaItem.id,
+            \MediaItem.captureDate,
+            \MediaItem.latitude,
+            \MediaItem.longitude,
+            \MediaItem.localDayKey,
+            \MediaItem.localTimeZoneOffsetMinutes
+        ]
+        let items: [MediaItem] = try context.fetch(descriptor)
+        return items.compactMap { item in
+            guard let date = item.captureDate,
+                  let latitude = item.latitude,
+                  let longitude = item.longitude else { return nil }
+            return PhotoStop(
+                id: item.id,
+                date: date,
+                coordinate: GeoPoint(latitude: latitude, longitude: longitude),
+                localDayOrdinal: PhotoStop.dayOrdinal(from: item.localDayKey),
+                timeZoneOffsetMinutes: item.localTimeZoneOffsetMinutes
+            )
+        }
     }
 
     private func matchUnlinkedOwnSyncedItems(
@@ -503,6 +813,9 @@ public struct PhotosImporter {
         newMetadataIDs: Set<String>,
         reuseExistingClusters: Bool,
         context: ModelContext,
+        progressOffset: Int,
+        progressTotal: Int,
+        continuingMessage: String?,
         progress: @escaping @Sendable (ImportProgress) -> Void
     ) async throws -> SaveResult {
         var tripModels: [String: Trip] = [:]
@@ -622,7 +935,12 @@ public struct PhotosImporter {
                     existing.perceptualHash = perceptualHash
                 }
                 existing.updatedAt = .now
-                progress(ImportProgress(phase: .saving, completed: index + 1, total: plan.media.count, message: String(localized: "Updating Apple Photos import")))
+                progress(ImportProgress(
+                    phase: .saving,
+                    completed: progressOffset + index + 1,
+                    total: progressTotal,
+                    message: continuingMessage ?? String(localized: "Updating Apple Photos import")
+                ))
                 continue
             }
             let model = MediaItem(
@@ -662,7 +980,12 @@ public struct PhotosImporter {
             context.insert(model)
             if !mapped.isScreenshot, asset.mediaSubtypes.contains(.screenshot) { askedScreenshots.append(model.id) }
             if mapped.isFavorite { model.setFavorite(true, context: context) }
-            progress(ImportProgress(phase: .saving, completed: index + 1, total: plan.media.count, message: String(localized: "Saving Apple Photos import")))
+            progress(ImportProgress(
+                phase: .saving,
+                completed: progressOffset + index + 1,
+                total: progressTotal,
+                message: continuingMessage ?? String(localized: "Saving Apple Photos import")
+            ))
         }
         try context.save()
         ScreenshotImportChoice.keep(askedScreenshots)
@@ -773,6 +1096,135 @@ public struct PhotosImporter {
     private func encodeAlbumIDs(_ ids: [String]) -> String? {
         guard !ids.isEmpty, let data = try? JSONEncoder().encode(ids) else { return nil }
         return String(data: data, encoding: .utf8)
+    }
+}
+
+/// Fills missing `perceptualHash` values for imported Apple Photos images in
+/// low-priority background batches after import has already put the library on
+/// disk (S-07). Pauses on Low Power Mode or elevated thermal state.
+public struct PhotosPerceptualHashBackfill {
+    public let source: any PhotosAssetSource
+    public let batchSize: Int
+
+    public init(source: any PhotosAssetSource, batchSize: Int = 200) {
+        self.source = source
+        self.batchSize = max(1, batchSize)
+    }
+
+    @Sendable
+    public static func defaultShouldPause() -> Bool {
+        let info = ProcessInfo.processInfo
+        if info.isLowPowerModeEnabled { return true }
+        switch info.thermalState {
+        case .serious, .critical: return true
+        default: return false
+        }
+    }
+
+    /// Backfills missing perceptual hashes newest-first, saving every `batchSize`
+    /// items. Returns the number of items updated in this pass.
+    @discardableResult
+    public func run(
+        container: ModelContainer,
+        shouldPause: @escaping @Sendable () -> Bool = PhotosPerceptualHashBackfill.defaultShouldPause
+    ) async throws -> Int {
+        guard source.authorizationStatus.canRead else { return 0 }
+        let candidates: [(id: String, localID: String)] = try {
+            let context = ModelContext(container)
+            let photosRaw = MediaSource.photos.rawValue
+            let videoRaw = MediaKind.video.rawValue
+            let predicate = #Predicate<MediaItem> { $0.sourceRaw == photosRaw && $0.deletedAt == nil }
+            var descriptor = FetchDescriptor<MediaItem>(predicate: predicate)
+            descriptor.propertiesToFetch = [
+                \MediaItem.id,
+                \MediaItem.photosLocalIdentifier,
+                \MediaItem.captureDate,
+                \MediaItem.perceptualHash,
+                \MediaItem.kindRaw
+            ]
+            let items: [MediaItem] = try context.fetch(descriptor)
+            return items
+                .filter { $0.perceptualHash == nil && $0.kindRaw != videoRaw }
+                .sorted { ($0.captureDate ?? .distantPast) > ($1.captureDate ?? .distantPast) }
+                .compactMap { item in
+                    guard let localID = item.photosLocalIdentifier, !localID.isEmpty else { return nil }
+                    return (id: item.id, localID: localID)
+                }
+        }()
+        guard !candidates.isEmpty else { return 0 }
+
+        let importer = PhotosImporter(source: source)
+        var filled = 0
+        for start in stride(from: 0, to: candidates.count, by: batchSize) {
+            try Task.checkCancellation()
+            if shouldPause() { break }
+            let slice = Array(candidates[start..<min(start + batchSize, candidates.count)])
+            let hashes = try await importer.perceptualHashes(of: slice.map(\.localID)) { _ in }
+            try Task.checkCancellation()
+            if !hashes.isEmpty {
+                let context = ModelContext(container)
+                let items = try ChunkedFetch.itemsOrThrow(
+                    withIDs: slice.map(\.id),
+                    propertiesToFetch: [\MediaItem.id, \MediaItem.photosLocalIdentifier, \MediaItem.perceptualHash],
+                    context: context
+                )
+                var changed = false
+                for item in items {
+                    guard item.perceptualHash == nil,
+                          let localID = item.photosLocalIdentifier,
+                          let hash = hashes[localID] else { continue }
+                    item.perceptualHash = hash
+                    filled += 1
+                    changed = true
+                }
+                if changed { try context.save() }
+            }
+            await Task.yield()
+        }
+        return filled
+    }
+}
+
+/// Runs at most one background perceptual-hash backfill at a time and pauses
+/// while any Apple Photos import is active so they do not compete for PhotoKit.
+@MainActor
+final class PhotosPerceptualHashBackfillScheduler {
+    static let shared = PhotosPerceptualHashBackfillScheduler()
+
+    private var task: Task<Void, Never>?
+    private var activeImports = 0
+    private var container: ModelContainer?
+    private var source: (any PhotosAssetSource)?
+
+    var isRunning: Bool { task != nil }
+
+    func start(container: ModelContainer, source: any PhotosAssetSource) {
+        self.container = container
+        self.source = source
+        guard task == nil, activeImports == 0 else { return }
+        #if DEBUG
+        if UnitTestHostDelegate.isUnitTestHost { return }
+        #endif
+        let backfill = PhotosPerceptualHashBackfill(source: source)
+        task = Task.detached(priority: .utility) { [weak self] in
+            _ = try? await backfill.run(container: container)
+            await MainActor.run { [weak self] in
+                self?.task = nil
+            }
+        }
+    }
+
+    func beginImport() {
+        activeImports += 1
+        task?.cancel()
+        task = nil
+    }
+
+    func endImport() {
+        activeImports = max(0, activeImports - 1)
+        if activeImports == 0, let container, let source {
+            start(container: container, source: source)
+        }
     }
 }
 

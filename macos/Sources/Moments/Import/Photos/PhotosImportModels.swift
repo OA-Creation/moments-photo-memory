@@ -191,6 +191,13 @@ public protocol PhotosAssetSource: AnyObject {
     func requestAuthorization() async -> PhotosAuthorizationStatus
     func fetchAlbums() async throws -> [PhotosAlbumDescriptor]
     func fetchAssets(selection: PhotosImportSelection) async throws -> [PhotosAssetDescriptor]
+    /// Fast asset listing using PhotoKit fetch properties only, without per-asset
+    /// `PHAssetResource` filename or cloud-identifier lookups. Callers deduplicate
+    /// first and then call `enrichAssets(_:)` only on fresh batches.
+    func fetchLightweightAssets(selection: PhotosImportSelection, includesScreenshots: Bool) async throws -> [PhotosAssetDescriptor]
+    /// Populates `cloudIdentifier` and `originalFilename` for a batch of fresh
+    /// descriptors previously returned by `fetchLightweightAssets`.
+    func enrichAssets(_ assets: [PhotosAssetDescriptor]) async throws -> [PhotosAssetDescriptor]
     /// Fast count of assets in `selection` without reading per-asset resources or cloud identifiers.
     func previewCount(selection: PhotosImportSelection, includesScreenshots: Bool) async throws -> (count: Int, screenshotCount: Int)
     func filterLocalIdentifiers(_ identifiers: [String], in selection: PhotosImportSelection) async throws -> [String]
@@ -227,6 +234,12 @@ public protocol PhotosAssetSource: AnyObject {
 
 public extension PhotosAssetSource {
     func fetchAlbums() async throws -> [PhotosAlbumDescriptor] { [] }
+    func fetchLightweightAssets(selection: PhotosImportSelection, includesScreenshots: Bool) async throws -> [PhotosAssetDescriptor] {
+        try await fetchAssets(selection: selection)
+    }
+    func enrichAssets(_ assets: [PhotosAssetDescriptor]) async throws -> [PhotosAssetDescriptor] {
+        assets
+    }
     func previewCount(selection: PhotosImportSelection, includesScreenshots: Bool) async throws -> (count: Int, screenshotCount: Int) {
         let found = try await fetchAssets(selection: selection)
         var count = 0
