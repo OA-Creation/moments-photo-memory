@@ -8,6 +8,9 @@ enum OnDemandFaceMatchSource: Equatable, Sendable {
     case knownPeople
     /// Ran single-photo on-device Vision + SFace on `VisionLane`.
     case onDemandSFace
+    /// Cancelled because another photo superseded this match, `cancelCurrent()` was called,
+    /// or the enclosing task was cancelled.
+    case cancelled
     /// Skipped because `DailyCirclesFlag` is off (default).
     case skippedFeatureDisabled
     /// Skipped because the user already selected recipients manually.
@@ -27,16 +30,46 @@ struct OnDemandFaceMatchOutcome: Equatable, Sendable {
     let source: OnDemandFaceMatchSource
     let resolution: PersonBindingResolution?
     let faceMatches: [PersonFaceMatch]
+    /// Number of detected faces in the opened photo that were not matched to a bound person
+    /// (including unknown/unbound people, low-quality or side-profile faces, or failed crops).
+    let unmatchedFaceCount: Int
 
     init(
         source: OnDemandFaceMatchSource,
         resolution: PersonBindingResolution?,
-        faceMatches: [PersonFaceMatch] = []
+        faceMatches: [PersonFaceMatch] = [],
+        unmatchedFaceCount: Int = 0
     ) {
         self.source = source
         self.resolution = resolution
         self.faceMatches = faceMatches
+        self.unmatchedFaceCount = unmatchedFaceCount
     }
+}
+
+/// Thread-safe cancellation flag bridged from actor generation superseding and
+/// `Task` cancellation into synchronous `VisionLane.run` work.
+private final class MatchCancellationFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+
+    var isCancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cancelled
+    }
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        lock.unlock()
+    }
+}
+
+private enum VisionRunOutcome: Sendable {
+    case cancelled
+    case failure(any Error)
+    case success(detectedFaceCount: Int, observations: [FaceMatchObservation])
 }
 
 /// Single-photo, 100% on-device matcher for bound people when opening a photo in
@@ -45,10 +78,13 @@ struct OnDemandFaceMatchOutcome: Equatable, Sendable {
 /// Guarantees:
 /// - Never overwrites a manually selected recipient (checks `isManualSelectionActive`
 ///   both before starting and before returning).
+/// - Switching to another photo supersedes and cancels any previous in-flight match
+///   so stale results never leak onto the newly opened photo.
 /// - 0 ms fast path for photos already known to `PhonePeople`.
 /// - Newly captured photos run Vision + SFace on ONLY this one photo via `VisionLane`
 ///   under strict thresholds (`quality >= 0.55`, `|yaw| <= 1.05`, cosine `<= 0.50`,
-///   second-best margin `>= 0.08`).
+///   second-best margin `>= 0.08`). Any additional unrecognized/filtered face in the
+///   photo degrades partner auto-send to `.preselectConfirm`.
 /// - Privacy: zero embeddings or `personID` ever leave the device or enter logs.
 actor OnDemandFaceMatcher {
     typealias FaceDetectClosure = @Sendable (CGImage) throws -> [FaceCandidate]
@@ -58,6 +94,8 @@ actor OnDemandFaceMatcher {
     private let detectFaces: FaceDetectClosure
     private let thresholds: PersonBindingMatchThresholds
     private var cachedEmbedder: (any FaceEmbedder)?
+    private var activeGeneration: UInt64 = 0
+    private var activeCancelFlag: MatchCancellationFlag?
 
     init(
         prototypeCache: BoundPersonPrototypeCache,
@@ -79,6 +117,20 @@ actor OnDemandFaceMatcher {
         self.thresholds = thresholds
     }
 
+    /// Cancels any currently running match (e.g. when dismissing the remark sheet
+    /// or navigating away from the current photo).
+    func cancelCurrent() {
+        activeGeneration &+= 1
+        activeCancelFlag?.cancel()
+        activeCancelFlag = nil
+    }
+
+    /// Matches bound people for one opened photo, superseding any earlier in-flight match.
+    ///
+    /// Threading contract: `isManualSelectionActive` is called synchronously from this
+    /// background actor. `@MainActor` callers should mirror manual-selection state via a
+    /// lock-protected flag for this closure and still guard UI write-back through
+    /// `RecipientAutoSelectionState.applyAutomaticResolution`.
     func matchPhoto(
         knownPersonIDs: Set<String>,
         loadImage: @Sendable () async -> CGImage?,
@@ -89,6 +141,51 @@ actor OnDemandFaceMatcher {
     ) async -> OnDemandFaceMatchOutcome {
         guard dailyCirclesEnabled else {
             return OnDemandFaceMatchOutcome(source: .skippedFeatureDisabled, resolution: nil)
+        }
+        if Task.isCancelled {
+            return OnDemandFaceMatchOutcome(source: .cancelled, resolution: nil)
+        }
+
+        activeGeneration &+= 1
+        let generation = activeGeneration
+        activeCancelFlag?.cancel()
+        let cancelFlag = MatchCancellationFlag()
+        activeCancelFlag = cancelFlag
+
+        return await withTaskCancellationHandler {
+            await runMatch(
+                generation: generation,
+                cancelFlag: cancelFlag,
+                knownPersonIDs: knownPersonIDs,
+                loadImage: loadImage,
+                bindings: bindings,
+                relations: relations,
+                dailyCirclesEnabled: dailyCirclesEnabled,
+                isManualSelectionActive: isManualSelectionActive
+            )
+        } onCancel: {
+            cancelFlag.cancel()
+        }
+    }
+
+    private func runMatch(
+        generation: UInt64,
+        cancelFlag: MatchCancellationFlag,
+        knownPersonIDs: Set<String>,
+        loadImage: @Sendable () async -> CGImage?,
+        bindings: PersonRecipientBindings,
+        relations: PersonRelations,
+        dailyCirclesEnabled: Bool,
+        isManualSelectionActive: @Sendable () -> Bool
+    ) async -> OnDemandFaceMatchOutcome {
+        defer {
+            if activeGeneration == generation {
+                activeCancelFlag = nil
+            }
+        }
+
+        if isCancelled(generation: generation, cancelFlag: cancelFlag) {
+            return OnDemandFaceMatchOutcome(source: .cancelled, resolution: nil)
         }
         if isManualSelectionActive() {
             return OnDemandFaceMatchOutcome(source: .skippedManualSelection, resolution: nil)
@@ -104,6 +201,9 @@ actor OnDemandFaceMatcher {
                 relations: relations,
                 enabled: dailyCirclesEnabled
             )
+            if isCancelled(generation: generation, cancelFlag: cancelFlag) {
+                return OnDemandFaceMatchOutcome(source: .cancelled, resolution: nil)
+            }
             if isManualSelectionActive() {
                 return OnDemandFaceMatchOutcome(source: .skippedManualSelection, resolution: nil)
             }
@@ -118,6 +218,12 @@ actor OnDemandFaceMatcher {
             for: bindings.boundPersonIDs,
             dailyCirclesEnabled: dailyCirclesEnabled
         )
+        if isCancelled(generation: generation, cancelFlag: cancelFlag) {
+            return OnDemandFaceMatchOutcome(source: .cancelled, resolution: nil)
+        }
+        if isManualSelectionActive() {
+            return OnDemandFaceMatchOutcome(source: .skippedManualSelection, resolution: nil)
+        }
         guard !prototypes.isEmpty else {
             return OnDemandFaceMatchOutcome(source: .skippedNoPrototypes, resolution: nil)
         }
@@ -126,75 +232,118 @@ actor OnDemandFaceMatcher {
         guard embedder.isAvailable else {
             return OnDemandFaceMatchOutcome(source: .skippedEmbedderUnavailable, resolution: nil)
         }
-        if Task.isCancelled || isManualSelectionActive() {
-            return OnDemandFaceMatchOutcome(source: .skippedManualSelection, resolution: nil)
-        }
 
-        guard let image = await loadImage() else {
-            return OnDemandFaceMatchOutcome(source: .failed, resolution: nil)
+        let loadedImage = await loadImage()
+        if isCancelled(generation: generation, cancelFlag: cancelFlag) {
+            return OnDemandFaceMatchOutcome(source: .cancelled, resolution: nil)
         }
-        if Task.isCancelled || isManualSelectionActive() {
+        if isManualSelectionActive() {
             return OnDemandFaceMatchOutcome(source: .skippedManualSelection, resolution: nil)
+        }
+        guard let image = loadedImage else {
+            return OnDemandFaceMatchOutcome(source: .failed, resolution: nil)
         }
 
         let detect = detectFaces
         let activeThresholds = thresholds
-        let detection: Result<[FaceMatchObservation], Error> = await VisionLane.run {
+        let visionOutcome: VisionRunOutcome = await VisionLane.run {
             autoreleasepool {
+                if cancelFlag.isCancelled { return .cancelled }
                 do {
                     let candidates = try detect(image)
+                    if cancelFlag.isCancelled { return .cancelled }
                     var observations: [FaceMatchObservation] = []
+                    observations.reserveCapacity(candidates.count)
                     for candidate in candidates {
+                        if cancelFlag.isCancelled { return .cancelled }
                         guard BoundPersonMatcherRules.isEligibleFace(
                             quality: candidate.quality,
                             yaw: candidate.yaw,
                             thresholds: activeThresholds
                         ),
-                              let crop = FaceAlignment.alignedCrop(image, points: candidate.points),
-                              let vector = try? embedder.embedding(for: crop)
+                              let crop = FaceAlignment.alignedCrop(image, points: candidate.points)
                         else { continue }
+                        if cancelFlag.isCancelled { return .cancelled }
+                        guard let vector = try? embedder.embedding(for: crop) else { continue }
                         observations.append(FaceMatchObservation(
                             quality: candidate.quality,
                             yaw: candidate.yaw,
                             embedding: vector
                         ))
                     }
-                    return .success(observations)
+                    if cancelFlag.isCancelled { return .cancelled }
+                    return .success(detectedFaceCount: candidates.count, observations: observations)
                 } catch {
+                    if cancelFlag.isCancelled { return .cancelled }
                     return .failure(error)
                 }
             }
         }
 
-        if Task.isCancelled || isManualSelectionActive() {
+        if isCancelled(generation: generation, cancelFlag: cancelFlag) {
+            return OnDemandFaceMatchOutcome(source: .cancelled, resolution: nil)
+        }
+        if isManualSelectionActive() {
             return OnDemandFaceMatchOutcome(source: .skippedManualSelection, resolution: nil)
         }
 
-        switch detection {
+        switch visionOutcome {
+        case .cancelled:
+            return OnDemandFaceMatchOutcome(source: .cancelled, resolution: nil)
         case .failure(let error):
             // Log error code only; never log personID or face embeddings.
             MomentsLog.error(.people, "ondemand-face-match-failed", error: error)
             return OnDemandFaceMatchOutcome(source: .failed, resolution: nil)
-        case .success(let observations):
+        case .success(let detectedFaceCount, let observations):
             let matches = BoundPersonMatcherRules.matchFaces(
                 observations,
                 against: prototypes,
                 thresholds: activeThresholds
             )
-            let resolution = bindings.resolve(
+            let unmatchedFaceCount = max(0, detectedFaceCount - matches.count)
+            let baseResolution = bindings.resolve(
                 recognizedPersonIDs: Set(matches.map(\.personID)),
                 relations: relations,
                 enabled: dailyCirclesEnabled
             )
+            let resolution = Self.applyingUnmatchedFaces(
+                baseResolution,
+                unmatchedFaceCount: unmatchedFaceCount
+            )
+            if isCancelled(generation: generation, cancelFlag: cancelFlag) {
+                return OnDemandFaceMatchOutcome(source: .cancelled, resolution: nil)
+            }
             if isManualSelectionActive() {
                 return OnDemandFaceMatchOutcome(source: .skippedManualSelection, resolution: nil)
             }
             return OnDemandFaceMatchOutcome(
                 source: .onDemandSFace,
                 resolution: resolution.isEmpty ? nil : resolution,
-                faceMatches: matches
+                faceMatches: matches,
+                unmatchedFaceCount: unmatchedFaceCount
             )
         }
+    }
+
+    private func isCancelled(generation: UInt64, cancelFlag: MatchCancellationFlag) -> Bool {
+        Task.isCancelled || cancelFlag.isCancelled || activeGeneration != generation
+    }
+
+    private static func applyingUnmatchedFaces(
+        _ resolution: PersonBindingResolution,
+        unmatchedFaceCount: Int
+    ) -> PersonBindingResolution {
+        guard unmatchedFaceCount > 0, !resolution.isEmpty else { return resolution }
+        let degraded = resolution.degradedFromAutoSend || resolution.partnerAutoSendEligibleAlone
+        return PersonBindingResolution(
+            matchedPersonIDs: resolution.matchedPersonIDs,
+            targets: resolution.targets,
+            deliveryMode: .preselectConfirm,
+            degradedFromAutoSend: degraded,
+            partnerAutoSendEligibleAlone: resolution.partnerAutoSendEligibleAlone,
+            hasUnboundNonPartnerPerson: true,
+            hasNonPartnerBoundToPartner: resolution.hasNonPartnerBoundToPartner
+        )
     }
 
     private func resolveEmbedder() -> any FaceEmbedder {
