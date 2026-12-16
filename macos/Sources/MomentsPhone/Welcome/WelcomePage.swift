@@ -112,44 +112,49 @@ struct NoSharedChaptersView: View {
     }
 
     var body: some View {
-        GeometryReader { (proxy: GeometryProxy) in
-            ScrollView {
-                VStack(spacing: 16) {
-                    Spacer(minLength: 24)
-                    WelcomePaperPlane(animated: false, side: 108)
-                    VStack(spacing: 10) {
-                        Text(showsOwnZoneGuidance ? "No chapters yet" : "No shared chapters yet")
-                            .font(PaperType.title)
-                            .foregroundStyle(Paper.ink)
-                            .multilineTextAlignment(.center)
-                            .accessibilityAddTraits(.isHeader)
-                        Text(
-                            showsOwnZoneGuidance
-                                ? "Sign in to the same iCloud account in Moments on your Mac to sync your library here, or choose chapters to share."
-                                : "Choose the chapters to share and invite your partner in Moments on your Mac, and they appear here."
-                        )
+        VStack(spacing: 0) {
+            if status != nil {
+                StatusNoticeStack(horizontalInset: PhoneMetrics.screenInset, topPadding: 8)
+            }
+            GeometryReader { (proxy: GeometryProxy) in
+                ScrollView {
+                    VStack(spacing: 16) {
+                        Spacer(minLength: 24)
+                        WelcomePaperPlane(animated: false, side: 108)
+                        VStack(spacing: 10) {
+                            Text(showsOwnZoneGuidance ? "No chapters yet" : "No shared chapters yet")
+                                .font(PaperType.title)
+                                .foregroundStyle(Paper.ink)
+                                .multilineTextAlignment(.center)
+                                .accessibilityAddTraits(.isHeader)
+                            Text(
+                                showsOwnZoneGuidance
+                                    ? "Sign in to the same iCloud account in Moments on your Mac to sync your library here, or choose chapters to share."
+                                    : "Choose the chapters to share and invite your partner in Moments on your Mac, and they appear here."
+                            )
+                                .font(.callout)
+                                .foregroundStyle(Paper.muted)
+                                .multilineTextAlignment(.center)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Rectangle()
+                            .fill(Paper.line)
+                            .frame(height: 1)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 8)
+                            .accessibilityHidden(true)
+                        Text("Did your partner invite you? Open the link they sent on this iPhone to join.")
                             .font(.callout)
                             .foregroundStyle(Paper.muted)
                             .multilineTextAlignment(.center)
                             .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 24)
                     }
-                    Rectangle()
-                        .fill(Paper.line)
-                        .frame(height: 1)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 8)
-                        .accessibilityHidden(true)
-                    Text("Did your partner invite you? Open the link they sent on this iPhone to join.")
-                        .font(.callout)
-                        .foregroundStyle(Paper.muted)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 24)
+                    .padding(.horizontal, PhoneMetrics.textInset)
+                    .frame(maxWidth: .infinity, minHeight: proxy.size.height)
                 }
-                .padding(.horizontal, PhoneMetrics.textInset)
-                .frame(maxWidth: .infinity, minHeight: proxy.size.height)
+                .scrollBounceBehavior(.basedOnSize)
             }
-            .scrollBounceBehavior(.basedOnSize)
         }
         .background(Paper.canvas.ignoresSafeArea())
         .accessibilityElement(children: .contain)

@@ -83,16 +83,19 @@ struct StatusLayer: View {
 /// Renders nothing when there is no inline notice to show.
 struct StatusNoticeStack: View {
     var horizontalInset: CGFloat = 0
+    var topPadding: CGFloat = 0
     @Environment(PhoneStatus.self) private var status
 
     var body: some View {
-        if !StatusNoticePresentation.inlineNotices(for: status.facts).isEmpty {
+        let hasInlineNotices: Bool = !StatusNoticePresentation.inlineNotices(for: status.facts).isEmpty
+        if hasInlineNotices || status.isInitialSyncInProgress {
             InlineStatusNoticeList(horizontalInset: horizontalInset)
+                .padding(.top, topPadding)
         }
     }
 }
 
-/// Renders inline notices (`.updateNeeded`, `.syncing`).
+/// Renders inline notices (`.updateNeeded`, `.syncing`, and indeterminate first-sync progress).
 struct InlineStatusNoticeList: View {
     var horizontalInset: CGFloat = 0
 
@@ -104,18 +107,25 @@ struct InlineStatusNoticeList: View {
     var body: some View {
         let notices: [StatusNotice] = StatusNoticePresentation.inlineNotices(for: status.facts)
         let syncingRemaining: Int? = StatusNoticePresentation.syncingRemaining(in: notices)
+        let showsIndeterminateSync: Bool = syncingRemaining == nil && status.isInitialSyncInProgress
+        let animationKey = "\(notices)|\(showsIndeterminateSync)"
         Group {
-            if !notices.isEmpty {
+            if !notices.isEmpty || showsIndeterminateSync {
                 VStack(alignment: .leading, spacing: 10) {
                     ForEach(notices, id: \.statusIdentifier) { (notice: StatusNotice) in
                         noticeView(for: notice)
+                            .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+                    }
+                    if showsIndeterminateSync {
+                        SyncingNoticeBar(remaining: nil, progress: nil)
+                            .accessibilityIdentifier("status.syncing")
                             .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
                     }
                 }
                 .padding(.horizontal, horizontalInset)
             }
         }
-        .animation(reduceMotion ? Motion.fadeIn : Motion.quick, value: notices)
+        .animation(reduceMotion ? Motion.fadeIn : Motion.quick, value: animationKey)
         .onAppear {
             syncProgress.update(remaining: syncingRemaining)
         }
@@ -291,26 +301,42 @@ private struct OtherAccountNoticeBanner: View {
 
 /// Frosted-glass progress bar during initial sync or a large batch (mock-up C7).
 /// Quiet when nothing large is coming down.
-private struct SyncingNoticeBar: View {
-    let remaining: Int
-    let progress: Double
+struct SyncingNoticeBar: View {
+    let remaining: Int?
+    let progress: Double?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// Leading sync symbol rotates only when Reduce Motion is off.
+    static func rotatesLeadingSymbol(reduceMotion: Bool) -> Bool {
+        !reduceMotion
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                Image(systemName: StatusNoticePresentation.symbolName(for: .syncing(remaining: remaining)))
+                Image(systemName: StatusNoticePresentation.symbolName(for: .syncing(remaining: remaining ?? 0)))
                     .font(.subheadline)
                     .foregroundStyle(Paper.muted)
+                    .symbolEffect(.rotate, options: .repeating, isActive: Self.rotatesLeadingSymbol(reduceMotion: reduceMotion))
                     .accessibilityHidden(true)
-                Text(String(localized: "Syncing, \(remaining) left"))
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(Paper.ink)
-                    .monospacedDigit()
-                    .fixedSize(horizontal: false, vertical: true)
+                if let remaining {
+                    Text(String(localized: "Syncing, \(remaining) left"))
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Paper.ink)
+                        .monospacedDigit()
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text("Syncing your memories…", tableName: "Settings")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Paper.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
-            ProgressView(value: progress, total: 1.0)
-                .progressViewStyle(.linear)
-                .tint(Paper.accent)
+            if let progress {
+                ProgressView(value: progress, total: 1.0)
+                    .progressViewStyle(.linear)
+                    .tint(Paper.accent)
+            }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)

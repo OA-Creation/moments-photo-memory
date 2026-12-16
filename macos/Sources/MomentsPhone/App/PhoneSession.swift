@@ -750,7 +750,12 @@ final class PhoneSession {
         let store = LibraryStore()
         if startsStore { store.start(context: container.mainContext) }
         let facts: SyncStatusFacts = scenario?.facts ?? SyncStatusFacts(account: .unavailableInThisBuild)
-        let status = PhoneStatus(fixed: facts, unsentMemoryIDs: Set(demo?.unsentMemoryIDs ?? []))
+        let initialSync: Bool? = ProcessInfo.processInfo.arguments.contains("-MomentsPhoneDebugInitialSync") ? true : nil
+        let status = PhoneStatus(
+            fixed: facts,
+            unsentMemoryIDs: Set(demo?.unsentMemoryIDs ?? []),
+            initialSyncInProgress: initialSync
+        )
         let cache = ThumbnailCache(directory: nil, photos: nil)
         return PhoneSession(
             container: container,

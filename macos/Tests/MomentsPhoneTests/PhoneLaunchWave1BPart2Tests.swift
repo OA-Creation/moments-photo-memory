@@ -119,7 +119,144 @@ final class PhoneLaunchWave1BPart2Tests: XCTestCase {
         }
     }
 
-    // MARK: - #27 Determinate incoming sync count pass-through
+    // MARK: - #27 Determinate incoming sync count pass-through & indeterminate first-sync progress
+
+    func testOwnZoneEmptyLibraryStillExposesInitialSyncProgressAlongsideNoSharedState() {
+        let status = PhoneStatus(
+            fixed: SyncStatusFacts(account: .signedIn, sharing: .none, isOnline: true),
+            ownZoneActive: true,
+            connection: .connected,
+            initialSyncInProgress: true
+        )
+        XCTAssertEqual(status.shelf(hasChapters: false), .noSharedChapters)
+        XCTAssertTrue(status.isInitialSyncInProgress)
+        XCTAssertTrue(StatusNoticePresentation.inlineNotices(for: status.facts).isEmpty)
+        XCTAssertNil(StatusNoticePresentation.syncingRemaining(in: StatusNoticePresentation.inlineNotices(for: status.facts)))
+    }
+
+    func testSyncingNoticeBarStopsLeadingSymbolRotationUnderReduceMotionAndSwitchesToDeterminateCount() {
+        XCTAssertTrue(SyncingNoticeBar.rotatesLeadingSymbol(reduceMotion: false))
+        XCTAssertFalse(SyncingNoticeBar.rotatesLeadingSymbol(reduceMotion: true))
+
+        // Without a remaining count, indeterminate first-sync mode is active.
+        let indeterminateFacts = PhoneStatus.facts(
+            connection: .connected,
+            accountHint: .signedIn,
+            phase: .shared(isOwner: false),
+            joining: nil,
+            sync: CloudSyncEngine.Status(lastSync: nil, isSyncing: true),
+            isOnline: true,
+            incoming: nil
+        )
+        let indeterminateNotices = StatusNoticePresentation.inlineNotices(for: indeterminateFacts)
+        XCTAssertNil(StatusNoticePresentation.syncingRemaining(in: indeterminateNotices))
+        XCTAssertTrue(
+            PhoneStatus.isInitialSyncInProgress(
+                connection: .connected,
+                phase: .shared(isOwner: false),
+                sync: CloudSyncEngine.Status(lastSync: nil, isSyncing: true),
+                isOnline: true
+            )
+        )
+
+        // Once a positive remaining count arrives, determinate C7 syncing notice takes over.
+        let determinateFacts = PhoneStatus.facts(
+            connection: .connected,
+            accountHint: .signedIn,
+            phase: .shared(isOwner: false),
+            joining: nil,
+            sync: CloudSyncEngine.Status(lastSync: nil, isSyncing: true),
+            isOnline: true,
+            incoming: 24
+        )
+        let determinateNotices = StatusNoticePresentation.inlineNotices(for: determinateFacts)
+        XCTAssertEqual(StatusNoticePresentation.syncingRemaining(in: determinateNotices), 24)
+    }
+
+    func testInitialSyncProgressShowsOnlyForFirstSyncPostJoinOrCatchUpWhileOnline() {
+        let initialShared = CloudSyncEngine.Status(lastSync: nil, isSyncing: true)
+        XCTAssertTrue(
+            PhoneStatus.isInitialSyncInProgress(
+                connection: .connected,
+                phase: .shared(isOwner: false),
+                sync: initialShared,
+                isOnline: true
+            ),
+            "First shared sync (lastSync == nil) should show initial sync progress"
+        )
+
+        let incrementalShared = CloudSyncEngine.Status(lastSync: Date(timeIntervalSinceReferenceDate: 1_000), isSyncing: true)
+        XCTAssertFalse(
+            PhoneStatus.isInitialSyncInProgress(
+                connection: .connected,
+                phase: .shared(isOwner: false),
+                sync: incrementalShared,
+                isOnline: true
+            ),
+            "Routine incremental sync must stay quiet"
+        )
+
+        let postJoinBefore = Date(timeIntervalSinceReferenceDate: 1_000)
+        XCTAssertTrue(
+            PhoneStatus.isInitialSyncInProgress(
+                connection: .connected,
+                phase: .shared(isOwner: false),
+                sync: CloudSyncEngine.Status(lastSync: postJoinBefore, isSyncing: true),
+                isOnline: true,
+                invitationState: .awaitingFirstChapters(syncBefore: postJoinBefore)
+            ),
+            "Post-join sync waiting for first chapters should show progress"
+        )
+
+        let catchingUp = CloudSyncEngine.Status(lastSync: Date(timeIntervalSinceReferenceDate: 1_000), isSyncing: true, catchingUp: true)
+        XCTAssertTrue(
+            PhoneStatus.isInitialSyncInProgress(
+                connection: .connected,
+                phase: .shared(isOwner: true),
+                sync: catchingUp,
+                isOnline: true
+            )
+        )
+
+        let ownInitial = CloudSyncEngine.Status(lastSync: nil, isSyncing: true)
+        XCTAssertTrue(
+            PhoneStatus.isInitialSyncInProgress(
+                connection: .connected,
+                phase: .notShared,
+                sync: CloudSyncEngine.Status(),
+                ownSync: ownInitial,
+                ownZoneActive: true,
+                isOnline: true
+            ),
+            "First own-zone sync should show initial sync progress"
+        )
+
+        // Quiet when offline, needsUpdate, signedOut, or disconnected.
+        XCTAssertFalse(
+            PhoneStatus.isInitialSyncInProgress(
+                connection: .connected,
+                phase: .shared(isOwner: false),
+                sync: initialShared,
+                isOnline: false
+            )
+        )
+        XCTAssertFalse(
+            PhoneStatus.isInitialSyncInProgress(
+                connection: .connected,
+                phase: .shared(isOwner: false),
+                sync: CloudSyncEngine.Status(lastSync: nil, isSyncing: true, needsUpdate: true),
+                isOnline: true
+            )
+        )
+        XCTAssertFalse(
+            PhoneStatus.isInitialSyncInProgress(
+                connection: .otherAccount,
+                phase: .shared(isOwner: false),
+                sync: initialShared,
+                isOnline: true
+            )
+        )
+    }
 
     func testPhoneStatusFactsPassesPositiveIncomingCountAndDropsZero() {
         let withIncoming = PhoneStatus.facts(
