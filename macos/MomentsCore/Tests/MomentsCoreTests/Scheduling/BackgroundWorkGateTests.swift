@@ -65,51 +65,115 @@ final class BackgroundWorkGateTests: XCTestCase {
         let gate = BackgroundWorkGate(pollIntervalNanoseconds: 10_000_000, stateProvider: { box.snapshot() })
         XCTAssertTrue(gate.isPaused)
 
+        let finished = AtomicInt()
         let waiter = Task {
-            await gate.waitIfPaused(onPause: { box.notePause() })
+            let result = await gate.waitIfPaused(onPause: { box.notePause() })
+            finished.increment()
+            return result
         }
-        try? await Task.sleep(nanoseconds: 35_000_000)
-        XCTAssertGreaterThanOrEqual(box.pauseCount, 1)
+        try? await Task.sleep(nanoseconds: 40_000_000)
+        XCTAssertEqual(finished.current, 0, "waitIfPaused must stay blocked while thermal state is .serious")
+        XCTAssertEqual(box.pauseCount, 1, "onPause must fire once per pause entry")
 
         box.set(lowPower: false, thermal: .fair)
         let resumed = await waiter.value
         XCTAssertTrue(resumed)
+        XCTAssertEqual(finished.current, 1)
         XCTAssertFalse(gate.isPaused)
     }
 
-    func testWaitIfPausedReturnsFalseWhenCancelled() async {
+    func testWaitIfPausedReturnsFalseWhenCancelledByTaskOrCustomClosure() async {
         let box = GateStateBox()
         box.set(lowPower: true, thermal: .nominal)
-        let gate = BackgroundWorkGate(pollIntervalNanoseconds: 20_000_000, stateProvider: { box.snapshot() })
+        let gate = BackgroundWorkGate(pollIntervalNanoseconds: 10_000_000, stateProvider: { box.snapshot() })
 
-        let waiter = Task {
+        // 1. Task.cancel()
+        let taskWaiter = Task {
             await gate.waitIfPaused(onPause: { box.notePause() })
         }
-        try? await Task.sleep(nanoseconds: 30_000_000)
-        waiter.cancel()
-        let resumed = await waiter.value
-        XCTAssertFalse(resumed)
+        try? await Task.sleep(nanoseconds: 25_000_000)
+        taskWaiter.cancel()
+        let taskResumed = await taskWaiter.value
+        XCTAssertFalse(taskResumed)
+
+        // 2. Custom isCancelled closure
+        let flag = AtomicInt()
+        let closureWaiter = Task {
+            await gate.waitIfPaused(isCancelled: { flag.current > 0 })
+        }
+        try? await Task.sleep(nanoseconds: 25_000_000)
+        flag.increment()
+        let closureResumed = await closureWaiter.value
+        XCTAssertFalse(closureResumed)
     }
+
+    func testZeroPollIntervalIsClampedAgainstBusySpin() {
+        let gate = BackgroundWorkGate(pollIntervalNanoseconds: 0, stateProvider: { (false, .nominal) })
+        XCTAssertEqual(gate.pollIntervalNanoseconds, BackgroundWorkGate.minimumPollIntervalNanoseconds)
+        XCTAssertGreaterThanOrEqual(gate.pollIntervalNanoseconds, 1_000_000)
+    }
+
+    #if os(macOS) || os(iOS)
+    func testNativeNotificationWakeupResumesImmediatelyWithoutPolling() async {
+        let center = NotificationCenter()
+        let box = GateStateBox()
+        box.set(lowPower: false, thermal: .critical)
+        // Use a long 30 s poll interval so only the notification can wake this test in < 1 s.
+        let gate = BackgroundWorkGate(
+            notificationCenter: center,
+            pollIntervalNanoseconds: 30_000_000_000,
+            stateProvider: { box.snapshot() }
+        )
+        let finished = AtomicInt()
+        let waiter = Task {
+            let result = await gate.waitIfPaused(onPause: { box.notePause() })
+            finished.increment()
+            return result
+        }
+        try? await Task.sleep(nanoseconds: 30_000_000)
+        XCTAssertEqual(finished.current, 0, "Must remain suspended before recovery notification")
+        XCTAssertEqual(box.pauseCount, 1)
+
+        box.set(lowPower: false, thermal: .nominal)
+        center.post(name: ProcessInfo.thermalStateDidChangeNotification, object: nil)
+        let resumed = await waiter.value
+        XCTAssertTrue(resumed)
+        XCTAssertEqual(finished.current, 1)
+    }
+    #endif
 
     func testVisionClassificationCacheDeduplicatesSequentialAndConcurrentCalls() async {
         let cache = VisionClassificationCache(capacity: 16, minimumCachedConfidence: 0.05)
         let runs = AtomicInt()
+        let entered = AsyncStream<Void>.makeStream()
+        let release = AsyncStream<Void>.makeStream()
         let observations = [
             VisionClassificationObservation(identifier: "beach", confidence: 0.91),
             VisionClassificationObservation(identifier: "noise", confidence: 0.01),
         ]
 
-        // Concurrent callers for the same photo coalesce into one Vision call.
-        async let first = cache.classify(mediaID: "synthetic-a", revision: 1) {
-            runs.increment()
-            try? await Task.sleep(nanoseconds: 30_000_000)
-            return .classified(observations)
+        // Deterministically hold Caller 1 inside compute so Caller 2 is guaranteed
+        // to exercise inFlight[key] coalescing.
+        let first = Task {
+            await cache.classify(mediaID: "synthetic-a", revision: 1) {
+                runs.increment()
+                entered.continuation.yield()
+                for await _ in release.stream { break }
+                return .classified(observations)
+            }
         }
-        async let second = cache.classify(mediaID: "synthetic-a", revision: 1) {
-            runs.increment()
-            return .classified(observations)
+        for await _ in entered.stream { break }
+
+        let second = Task {
+            await cache.classify(mediaID: "synthetic-a", revision: 1) {
+                runs.increment()
+                return .classified(observations)
+            }
         }
-        let (r1, r2) = await (first, second)
+        try? await Task.sleep(nanoseconds: 25_000_000)
+        release.continuation.yield()
+
+        let (r1, r2) = await (first.value, second.value)
         let expected = VisionClassificationOutcome.classified([
             VisionClassificationObservation(identifier: "beach", confidence: 0.91)
         ])
@@ -160,15 +224,30 @@ final class BackgroundWorkGateTests: XCTestCase {
         XCTAssertEqual(retried, .classified([VisionClassificationObservation(identifier: "sky", confidence: 0.8)]))
         XCTAssertEqual(runs.current, 3)
 
-        // Capacity of 2 evicts oldest when a 3rd entry is cached.
+        // Capacity of 2 evicts oldest ("synthetic-f") while keeping "synthetic-2" and "synthetic-3".
         _ = await cache.classify(mediaID: "synthetic-2", revision: 1) {
-            .classified([VisionClassificationObservation(identifier: "cat", confidence: 0.9)])
+            runs.increment()
+            return .classified([VisionClassificationObservation(identifier: "cat", confidence: 0.9)])
         }
         _ = await cache.classify(mediaID: "synthetic-3", revision: 1) {
-            .classified([VisionClassificationObservation(identifier: "dog", confidence: 0.9)])
+            runs.increment()
+            return .classified([VisionClassificationObservation(identifier: "dog", confidence: 0.9)])
         }
         let cappedCount = await cache.cachedCount
         XCTAssertEqual(cappedCount, 2)
+        XCTAssertEqual(runs.current, 5)
+
+        // "synthetic-2" and "synthetic-3" must still be cache hits.
+        _ = await cache.classify(mediaID: "synthetic-2", revision: 1) { runs.increment(); return .classified([]) }
+        _ = await cache.classify(mediaID: "synthetic-3", revision: 1) { runs.increment(); return .classified([]) }
+        XCTAssertEqual(runs.current, 5, "Newer entries must remain cached")
+
+        // "synthetic-f" (oldest) was evicted -> must miss and re-run compute.
+        _ = await cache.classify(mediaID: "synthetic-f", revision: 1) {
+            runs.increment()
+            return .classified([VisionClassificationObservation(identifier: "sky", confidence: 0.8)])
+        }
+        XCTAssertEqual(runs.current, 6, "Oldest entry must be evicted at capacity")
 
         await cache.removeAll()
         let clearedCount = await cache.cachedCount

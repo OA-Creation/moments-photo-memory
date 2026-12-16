@@ -112,7 +112,7 @@ enum VisualSceneSweep {
         batchSize: Int = 20,
         saveInterval: TimeInterval = 45,
         throttleNanoseconds: UInt64 = 15_000_000,
-        gate: BackgroundWorkGate = .shared,
+        gate: BackgroundWorkGate = .alwaysOpen,
         classificationCache: VisionClassificationCache? = nil,
         load: @escaping @Sendable (PhotoStackAnalyzer.PendingPhoto) async -> CGImage? = { await PhotoStackAnalyzer.loadImage($0) },
         classify: @escaping @Sendable (CGImage) -> Observations? = { observations(for: $0) },
@@ -121,6 +121,7 @@ enum VisualSceneSweep {
         let queue = pending(container: container, cache: cache)
         var outcome = Outcome()
         var pendingBatch: [String: [String]] = [:]
+        var hasUnsavedCache = false
         var lastSave = Date()
         var processedSinceThrottle = 0
 
@@ -130,15 +131,21 @@ enum VisualSceneSweep {
                 pendingBatch = [:]
                 onBatchUpdated?(updated)
             }
-            if forceSave || Date().timeIntervalSince(lastSave) >= saveInterval {
+            if forceSave || (hasUnsavedCache && Date().timeIntervalSince(lastSave) >= saveInterval) {
                 try? cache.save()
+                hasUnsavedCache = false
                 lastSave = Date()
             }
         }
 
         for photo in queue {
             if Task.isCancelled { break }
-            guard await gate.waitIfPaused() else { break }
+            if gate.isPaused {
+                if !pendingBatch.isEmpty || hasUnsavedCache {
+                    flush(forceSave: hasUnsavedCache)
+                }
+                guard await gate.waitIfPaused() else { break }
+            }
             let classified: VisionClassificationOutcome
             if let classificationCache {
                 let stackPhoto = photo.stackPhoto
@@ -170,12 +177,14 @@ enum VisualSceneSweep {
                 let raw = cached.map { (identifier: $0.identifier, confidence: $0.confidence) }
                 let identifiers = VisualSceneTags.selectIdentifiers(from: raw)
                 cache.record(id: photo.id, identifiers: identifiers)
+                hasUnsavedCache = true
                 outcome.classified += 1
                 if !identifiers.isEmpty {
                     outcome.tagged += 1
                     pendingBatch[photo.id] = VisualSceneTags.searchTerms(for: identifiers)
                 }
             case .failed:
+                hasUnsavedCache = true
                 if cache.noteFailure(photo.id) {
                     cache.record(id: photo.id, identifiers: [])
                 }
@@ -193,7 +202,7 @@ enum VisualSceneSweep {
                 }
             }
         }
-        flush(forceSave: outcome.classified > 0)
+        flush(forceSave: hasUnsavedCache)
         return outcome
     }
 }
@@ -331,19 +340,25 @@ final class VisualSceneTagger {
         }
         let existingCache = self.cache
         task = Task { [weak self] in
-            let loaded: (cache: VisualSceneTagCache, initialTerms: [String: [String]]) = await Task.detached(priority: .utility) {
+            let loadTask = Task.detached(priority: .utility) {
                 let cache = existingCache ?? VisualSceneTagCache(fileURL: VisualSceneTagCache.defaultFileURL)
                 return (cache, cache.allSearchTerms())
-            }.value
+            }
+            let loaded: (cache: VisualSceneTagCache, initialTerms: [String: [String]]) = await withTaskCancellationHandler(operation: {
+                await loadTask.value
+            }, onCancel: {
+                loadTask.cancel()
+            })
             guard !Task.isCancelled, let self else { return }
             self.cache = loaded.cache
             if !loaded.initialTerms.isEmpty {
                 self.apply(loaded.initialTerms)
             }
-            _ = await Task.detached(priority: .utility) {
+            let sweepTask = Task.detached(priority: .utility) {
                 await VisualSceneSweep.run(
                     container: container,
                     cache: loaded.cache,
+                    gate: .shared,
                     classificationCache: .shared,
                     onBatchUpdated: { batch in
                         Task { @MainActor in
@@ -351,7 +366,12 @@ final class VisualSceneTagger {
                         }
                     }
                 )
-            }.value
+            }
+            _ = await withTaskCancellationHandler(operation: {
+                await sweepTask.value
+            }, onCancel: {
+                sweepTask.cancel()
+            })
             guard !Task.isCancelled else { return }
             self.task = nil
             if self.runAgain {

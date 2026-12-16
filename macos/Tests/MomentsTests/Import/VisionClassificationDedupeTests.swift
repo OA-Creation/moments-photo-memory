@@ -259,4 +259,117 @@ final class VisionClassificationDedupeTests: XCTestCase {
         XCTAssertEqual(calls.count, 2, "followPhotosEdits must invalidate VisionClassificationCache.shared")
         await VisionClassificationCache.shared.removeAll()
     }
+
+    /// Cancelling while paused mid-batch (`0 < batch.count < batchSize`) must
+    /// flush already-collected items to SwiftData, `ScreenImageRecordStore`,
+    /// `ScreenImageChecks`, and `VisualSceneTagCache` before returning.
+    func testMidBatchPauseAndCancelFlushesPartialBatchesForBothSweeps() async throws {
+        // 1. ScreenImageSweep partial batch flush before pause + cancel break.
+        let screenContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        for i in 1...3 {
+            screenContainer.mainContext.insert(MediaItem(
+                id: "pause-screen-\(i)",
+                kind: .photo,
+                width: 1_170,
+                height: 2_532,
+                photosLocalIdentifier: "SYNTH/ps-\(i)"
+            ))
+        }
+        try screenContainer.mainContext.save()
+
+        let screenURL = FileManager.default.temporaryDirectory.appending(path: "pause-screen-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: screenURL) }
+        let screenChecks = ScreenImageChecks(fileURL: screenURL, rules: "test")
+        let decisions = LibraryDecisions()
+        let screenThermal = SweepThermalBox(lowPower: false, thermal: .nominal)
+        let screenGate = BackgroundWorkGate(pollIntervalNanoseconds: 15_000_000, stateProvider: { screenThermal.snapshot() })
+        let screenCount = SweepCallCounter()
+        let img = Self.syntheticImage(width: 2, height: 1)
+
+        let screenTask = Task {
+            await ScreenImageSweep.run(
+                container: screenContainer,
+                checks: screenChecks,
+                decisions: decisions,
+                batchSize: 25,
+                gate: screenGate,
+                load: { _ in img },
+                classify: { _ in
+                    screenCount.record()
+                    // Pause right after the first photo (partial batch: 1 < 25).
+                    screenThermal.set(lowPower: false, thermal: .serious)
+                    return [("screenshot", 0.95), ("document", 0.5)]
+                }
+            )
+        }
+        // Wait until photo 1 has been flushed on disk while the sweep is paused before photo 2.
+        let deadline1 = Date().addingTimeInterval(3)
+        while !screenChecks.hasChecked("pause-screen-1"), Date() < deadline1 {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(screenChecks.hasChecked("pause-screen-1"), "Partial batch must flush before entering long pause")
+        screenTask.cancel()
+        let screenOutcome = await screenTask.value
+        XCTAssertEqual(screenCount.count, 1)
+        XCTAssertEqual(screenOutcome.checked, 1)
+        XCTAssertEqual(screenOutcome.hidden, ["pause-screen-1"])
+        XCTAssertEqual(ScreenImageRecordStore.record(defaults: decisions).hidden, ["pause-screen-1"])
+        let persistedScreen = ScreenImageChecks(fileURL: screenURL, rules: "test")
+        XCTAssertTrue(persistedScreen.hasChecked("pause-screen-1"))
+        let savedItems = try ModelContext(screenContainer).fetch(FetchDescriptor<MediaItem>())
+        let savedFlags = Dictionary(uniqueKeysWithValues: savedItems.map { ($0.id, $0.isScreenshot) })
+        XCTAssertEqual(savedFlags["pause-screen-1"], true)
+        XCTAssertEqual(savedFlags["pause-screen-2"], false)
+
+        // 2. VisualSceneSweep partial batch flush before pause + cancel break.
+        let sceneContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        for i in 1...3 {
+            sceneContainer.mainContext.insert(MediaItem(
+                id: "pause-scene-\(i)",
+                kind: .photo,
+                width: 4_000,
+                height: 3_000,
+                photosLocalIdentifier: "SYNTH/sc-\(i)"
+            ))
+        }
+        try sceneContainer.mainContext.save()
+
+        let sceneURL = FileManager.default.temporaryDirectory.appending(path: "pause-scene-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: sceneURL) }
+        let sceneCache = VisualSceneTagCache(fileURL: sceneURL, version: "test")
+        let sceneThermal = SweepThermalBox(lowPower: false, thermal: .nominal)
+        let sceneGate = BackgroundWorkGate(pollIntervalNanoseconds: 15_000_000, stateProvider: { sceneThermal.snapshot() })
+        let sceneCount = SweepCallCounter()
+        let batchUpdates = SweepCallCounter()
+
+        let sceneTask = Task {
+            await VisualSceneSweep.run(
+                container: sceneContainer,
+                cache: sceneCache,
+                batchSize: 20,
+                throttleNanoseconds: 0,
+                gate: sceneGate,
+                load: { _ in img },
+                classify: { _ in
+                    sceneCount.record()
+                    sceneThermal.set(lowPower: true, thermal: .nominal)
+                    return [("beach", 0.92)]
+                },
+                onBatchUpdated: { _ in batchUpdates.record() }
+            )
+        }
+        let deadline2 = Date().addingTimeInterval(3)
+        while batchUpdates.count == 0, Date() < deadline2 {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertGreaterThanOrEqual(batchUpdates.count, 1, "VisualSceneSweep must flush pendingBatch before pausing")
+        sceneTask.cancel()
+        let sceneOutcome = await sceneTask.value
+        XCTAssertEqual(sceneCount.count, 1)
+        XCTAssertEqual(sceneOutcome.classified, 1)
+        let reloadedScene = VisualSceneTagCache(fileURL: sceneURL, version: "test")
+        XCTAssertTrue(reloadedScene.hasClassified("pause-scene-1"))
+        XCTAssertEqual(reloadedScene.identifiers(for: "pause-scene-1"), ["beach"])
+        XCTAssertFalse(reloadedScene.hasClassified("pause-scene-2"))
+    }
 }

@@ -169,7 +169,7 @@ enum ScreenImageSweep {
         decisions: any DecisionStore = TripAssignmentLocks.store,
         batchSize: Int = 25,
         checksSaveInterval: TimeInterval = 60,
-        gate: BackgroundWorkGate = .shared,
+        gate: BackgroundWorkGate = .alwaysOpen,
         classificationCache: VisionClassificationCache? = nil,
         load: @escaping @Sendable (PhotoStackAnalyzer.PendingPhoto) async -> CGImage? = { await PhotoStackAnalyzer.loadImage($0) },
         classify: @escaping @Sendable (CGImage) -> Observations? = { observations(for: $0) }
@@ -201,7 +201,10 @@ enum ScreenImageSweep {
         var failuresNoted = false
         for photo in pending {
             if Task.isCancelled { break }
-            guard await gate.waitIfPaused() else { break }
+            if gate.isPaused {
+                if !batch.isEmpty { flush() }
+                guard await gate.waitIfPaused() else { break }
+            }
             let outcome: VisionClassificationOutcome
             if let classificationCache {
                 let stackPhoto = photo.stackPhoto
@@ -423,11 +426,16 @@ final class ScreenImageSweeper {
         }
         let known = self.checks
         task = Task { [weak self] in
-            let checks: ScreenImageChecks = await Task.detached(priority: .utility) { () -> ScreenImageChecks in
+            let detached = Task.detached(priority: .utility) { () -> ScreenImageChecks in
                 let checks = known ?? ScreenImageChecks(fileURL: ScreenImageChecks.defaultFileURL)
-                _ = await ScreenImageSweep.run(container: container, checks: checks, classificationCache: .shared)
+                _ = await ScreenImageSweep.run(container: container, checks: checks, gate: .shared, classificationCache: .shared)
                 return checks
-            }.value
+            }
+            let checks: ScreenImageChecks = await withTaskCancellationHandler(operation: {
+                await detached.value
+            }, onCancel: {
+                detached.cancel()
+            })
             guard let self else { return }
             self.checks = checks
             self.task = nil
