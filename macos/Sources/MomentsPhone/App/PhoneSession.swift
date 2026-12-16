@@ -781,19 +781,40 @@ final class PhoneSession {
         )
         let cache = ThumbnailCache(directory: nil, photos: nil)
         let translationSessionHost = TranslationSessionHostController()
-        // Non-translation UI tests and unit-test hosts MUST NEVER construct
-        // a live `AppleTranslationEngine` or `CloudAITranslationEngine`, nor
-        // leak per-launch UUID cache folders under /tmp.
-        let noOpCache = TranslationCache(
-            directoryURL: FileManager.default.temporaryDirectory
-                .appending(path: "MomentsPhone-NoOp-Translation", directoryHint: .isDirectory)
-        )
-        let translationCoordinator = TranslationCoordinator(
-            engine: PhoneUITestNoOpTranslationEngine(),
-            cache: noOpCache,
-            cloudEngineProvider: { PhoneIsolatedUnavailableCloudEngine() },
-            transitionGate: nil
-        )
+        let arguments = ProcessInfo.processInfo.arguments
+        let translationCoordinator: TranslationCoordinator
+        if arguments.contains("-MomentsPhoneUITestTranslation") {
+            let isolatedTranslationCache = TranslationCache(
+                directoryURL: FileManager.default.temporaryDirectory
+                    .appending(path: "MomentsPhone-UITest-Translation", directoryHint: .isDirectory)
+            )
+            isolatedTranslationCache.clearAll()
+            try Self.seedTranslationSamples(context: container.mainContext)
+            if startsStore { store.start(context: container.mainContext) }
+            let missingPack = arguments.contains("-MomentsPhoneUITestTranslationMissingPack")
+            let stubEngine = PhoneUITestTranslationEngine(missingPack: missingPack)
+            translationCoordinator = TranslationCoordinator(
+                engine: stubEngine,
+                cache: isolatedTranslationCache,
+                languagePackPreparer: { _, _ in stubEngine.markInstalled() },
+                cloudEngineProvider: { PhoneIsolatedUnavailableCloudEngine() },
+                transitionGate: nil
+            )
+        } else {
+            // Non-translation UI tests and unit-test hosts MUST NEVER construct
+            // a live `AppleTranslationEngine` or `CloudAITranslationEngine`, nor
+            // leak per-launch UUID cache folders under /tmp.
+            let noOpCache = TranslationCache(
+                directoryURL: FileManager.default.temporaryDirectory
+                    .appending(path: "MomentsPhone-NoOp-Translation", directoryHint: .isDirectory)
+            )
+            translationCoordinator = TranslationCoordinator(
+                engine: PhoneUITestNoOpTranslationEngine(),
+                cache: noOpCache,
+                cloudEngineProvider: { PhoneIsolatedUnavailableCloudEngine() },
+                transitionGate: nil
+            )
+        }
         return PhoneSession(
             container: container,
             store: store,
@@ -807,6 +828,74 @@ final class PhoneSession {
             translationCoordinator: translationCoordinator,
             demo: demo
         )
+    }
+
+    private static func seedTranslationSamples(context: ModelContext) throws {
+        let trips: [Trip] = try context.fetch(FetchDescriptor<Trip>())
+        guard let trip = trips.first(where: { $0.id == "journeyB" }) ?? trips.first else {
+            return
+        }
+        trip.overrideName = "Herbst in Kyoto"
+        trip.updatedBy = DemoSeeder.demoPartnerAccountID
+
+        let tripID = trip.id
+        let items: [MediaItem] = try context.fetch(FetchDescriptor<MediaItem>())
+            .filter { $0.tripID == tripID }
+            .sorted { ($0.captureDate ?? .distantPast, $0.id) < ($1.captureDate ?? .distantPast, $1.id) }
+        guard let item0 = items.first else {
+            try context.save()
+            return
+        }
+
+        for existing in item0.memories {
+            context.delete(existing)
+        }
+
+        let now = Date()
+        let partnerMemory = Memory(
+            id: "translation-sample-partner-0",
+            text: "Am Kamogawa war der Wind etwas kühl, aber mit dem heißen Kakao in der Hand mussten wir einfach loslachen.",
+            author: .partner,
+            authorAccountID: DemoSeeder.demoPartnerAccountID,
+            updatedBy: DemoSeeder.demoPartnerAccountID,
+            mediaItem: item0
+        )
+        partnerMemory.createdAt = now
+        partnerMemory.updatedAt = now
+        context.insert(partnerMemory)
+
+        let partnerComment = Comment(
+            id: "translation-sample-comment-0",
+            memoryID: partnerMemory.id,
+            text: "Nächsten Herbst kommen wir wieder und essen Udon an der Ecke.",
+            authorAccountID: DemoSeeder.demoPartnerAccountID
+        )
+        partnerComment.createdAt = now.addingTimeInterval(30)
+        partnerComment.updatedAt = now.addingTimeInterval(30)
+        context.insert(partnerComment)
+
+        let ownMemory = Memory(
+            id: "translation-sample-own-0",
+            text: "Best hot cocoa by the river!",
+            author: .me,
+            authorAccountID: MomentsAccount.localID,
+            updatedBy: MomentsAccount.localID,
+            mediaItem: item0
+        )
+        ownMemory.createdAt = now.addingTimeInterval(-60)
+        ownMemory.updatedAt = now.addingTimeInterval(-60)
+        context.insert(ownMemory)
+
+        let tripMemory = CollectionMemory(
+            id: "translation-sample-trip-0",
+            scope: .trip,
+            scopeKey: tripID,
+            text: "Fünf ganze Tage kaum aufs Handy geschaut, nur am Fluss spazieren und heiße Nudelsuppe essen.",
+            authorAccountID: DemoSeeder.demoPartnerAccountID
+        )
+        context.insert(tripMemory)
+
+        try context.save()
     }
 
     private static func makeDebugNoteService(arguments: [String]) -> PhotoNoteService {
@@ -861,6 +950,86 @@ private struct PhoneUITestNoOpTranslationEngine: TranslationEngine {
         throw TranslationEngineError.engineUnavailable(reason: "Translation disabled in non-translation test host")
     }
 }
+
+/// Deterministic stub Apple translation engine used only in DEBUG UI tests
+/// (`-MomentsPhoneUITestTranslation`) so iPhone translation UI tests and
+/// screenshot captures never require real system language packs or network.
+private final class PhoneUITestTranslationEngine: TranslationEngine, @unchecked Sendable {
+    let engineTier: TranslationEngineTier = .appleHighFidelity
+    let providerDisplayName: String = "Apple"
+    private let lock = NSLock()
+    private var isInstalled: Bool
+
+    init(missingPack: Bool) {
+        self.isInstalled = !missingPack
+    }
+
+    func markInstalled() {
+        lock.lock()
+        isInstalled = true
+        lock.unlock()
+    }
+
+    func availability(from source: TranslationLanguage, to target: TranslationLanguage) async -> TranslationAvailability {
+        lock.lock()
+        let installed = isInstalled
+        lock.unlock()
+        return installed ? .installed : .supported
+    }
+
+    func translate(_ request: TranslationRequest) async throws -> TranslationResult {
+        try await translateBatch([request])[0]
+    }
+
+    func translateBatch(_ requests: [TranslationRequest]) async throws -> [TranslationResult] {
+        lock.lock()
+        let installed = isInstalled
+        lock.unlock()
+        guard installed else {
+            if let req = requests.first {
+                throw TranslationEngineError.languagePackNotInstalled(source: req.sourceLanguage, target: req.targetLanguage)
+            }
+            return []
+        }
+        return requests.map { req in
+            TranslationResult(
+                id: req.id,
+                translatedText: Self.translateSynthetic(req.text, to: req.targetLanguage),
+                sourceLanguage: req.sourceLanguage,
+                targetLanguage: req.targetLanguage,
+                engineTier: engineTier,
+                providerDisplayName: providerDisplayName
+            )
+        }
+    }
+
+    private static func translateSynthetic(_ text: String, to target: TranslationLanguage) -> String {
+        let zhTable: [String: String] = [
+            "Am Kamogawa war der Wind etwas kühl, aber mit dem heißen Kakao in der Hand mussten wir einfach loslachen.":
+                "鸭川旁边的风有点凉，但手里捧着热可可，走着走着就笑出声了。",
+            "Nächsten Herbst kommen wir wieder und essen Udon an der Ecke.":
+                "下次秋天再来，还去巷口那家热乌冬店。",
+            "Fünf ganze Tage kaum aufs Handy geschaut, nur am Fluss spazieren und heiße Nudelsuppe essen.":
+                "整整五天几乎没看手机，每天就是沿着河走、找热乎乎的汤面吃。",
+            "Herbst in Kyoto":
+                "京都秋日",
+        ]
+        let enTable: [String: String] = [
+            "Am Kamogawa war der Wind etwas kühl, aber mit dem heißen Kakao in der Hand mussten wir einfach loslachen.":
+                "The wind by the Kamogawa was a little cool, but with hot cocoa in our hands we just burst out laughing.",
+            "Nächsten Herbst kommen wir wieder und essen Udon an der Ecke.":
+                "Next autumn we’ll come back and eat udon at the corner shop.",
+            "Fünf ganze Tage kaum aufs Handy geschaut, nur am Fluss spazieren und heiße Nudelsuppe essen.":
+                "Five whole days barely looking at our phones, just walking by the river and eating hot noodle soup.",
+            "Herbst in Kyoto":
+                "Autumn in Kyoto",
+        ]
+        if target.isChinese, let hit = zhTable[text] { return hit }
+        if target.primaryCode == "en", let hit = enTable[text] { return hit }
+        return enTable[text] ?? "[\(target.canonicalCode)] \(text)"
+    }
+}
+
 /// Synthetic, zero-network organizer used strictly by DEBUG UI tests via
 /// `-MomentsPhoneTestAI <mode>` to verify sending, organized, failure, retry,
 /// and non-blocking dismissal without touching any real AI service.

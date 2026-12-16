@@ -224,7 +224,8 @@ struct RecentUpdateRowView: View {
                 lineSpacing: 0,
                 translationContext: {
                     RecentUpdateTranslationSupport.context(for: item)
-                }
+                },
+                accessibilityIDPrefix: "recent.update.preview"
             )
             .multilineTextAlignment(.leading)
             .truncationMode(.tail)

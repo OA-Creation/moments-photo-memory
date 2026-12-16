@@ -204,12 +204,12 @@ private struct ChapterReadCoverTitleLeaf: View {
                             authorRoleDescription: "partner chapter title",
                             coarsePlaceName: title
                         )
-                    }
+                    },
+                    accessibilityIDPrefix: "chapter.cover.title"
                 )
                 .minimumScaleFactor(0.75)
                 .shadow(color: Paper.shadow.opacity(0.45), radius: 3, y: 1)
                 .accessibilityAddTraits(.isHeader)
-                .accessibilityIdentifier("chapter.cover.title")
 
                 if let originalCaption {
                     Text(verbatim: originalCaption)
