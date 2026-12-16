@@ -11,14 +11,14 @@ final class SettingsTourUITests: PhoneTourCase {
             if let diagnostics = scrollToFind("settings.sendDiagnostics", swipeUp: true) {
                 diagnostics.tap()
                 shot("02", "发送诊断", when: "diagnostics.send-sheet", else: "点发送诊断没打开预览页")
-                app.navigationBars["Send Diagnostics"].buttons.firstMatch.tap()
+                app.navigationBars.firstMatch.buttons.firstMatch.tap()
             } else {
                 missing("02", "发送诊断", "设置里没有发送诊断按钮")
             }
             if let aiModel = scrollToFind("settings.ai-model", swipeUp: false) {
                 aiModel.tap()
                 shot("03", "AI 模型", when: "settings.ai-model-sheet", else: "点模型行没打开 AI 模型页")
-                app.navigationBars["Model"].buttons.firstMatch.tap()
+                app.navigationBars.firstMatch.buttons.firstMatch.tap()
             } else {
                 missing("03", "AI 模型", "设置里没有 AI 模型入口")
             }

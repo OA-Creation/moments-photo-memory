@@ -41,54 +41,13 @@ enum PhoneLanguageTranslationPresentation {
     }
 }
 
-/// Automatic media cache budget selection for iPhone Settings (product #33).
-/// Replaces the manual cache-limit dropdown with automatic disk-aware sizing.
-enum PhoneSettingsCachePolicy {
-    /// Available-capacity threshold below which automatic caching trims to 500 MB.
-    static let lowDiskThresholdBytes: Int64 = 4 * 1_024 * 1_024 * 1_024
-
-    static func automaticBudget(availableCapacityBytes: Int64?) -> MediaCacheBudget {
-        if let available = availableCapacityBytes, available < lowDiskThresholdBytes {
-            return .mb500
-        }
-        return MediaCacheBudget.default
-    }
-
-    static func currentAvailableCapacityBytes() -> Int64? {
-        let homeURL = URL(fileURLWithPath: NSHomeDirectory())
-        let values = try? homeURL.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])
-        if let important = values?.volumeAvailableCapacityForImportantUsage {
-            return important
-        }
-        return values?.volumeAvailableCapacity.map(Int64.init)
-    }
-
-    @MainActor
-    @discardableResult
-    static func syncAutomaticBudget(
-        defaults: UserDefaults = .standard,
-        availableCapacityBytes: Int64? = currentAvailableCapacityBytes(),
-        apply: (@MainActor (MediaCacheBudget) -> Void)? = nil
-    ) -> MediaCacheBudget {
-        let target: MediaCacheBudget = automaticBudget(availableCapacityBytes: availableCapacityBytes)
-        if MediaCacheBudget.current(in: defaults) != target {
-            if let apply {
-                apply(target)
-            } else {
-                PartnerPhotosAutoSaveController.applyCacheBudget(target, defaults: defaults)
-            }
-        }
-        return target
-    }
-}
-
 /// Settings, opened from the avatar at the top right of every tab (mock-up A7,
 /// packages U7, S5 and 2-C1). Uses a native `List(.insetGrouped)` inside
 /// `PhoneNavigationSheet` so AI Model and Send Diagnostics push in as
 /// second-level pages instead of stacking modal sheets. Reads only from the
-/// shared environment (`PhoneStatus`, `ChapterShelf`, `PhoneActions`,
-/// `PhonePeople`) and shared `AISettings` / `TranslationSettingsModel`;
-/// presentation rules live in `PhoneSettingsRule`.
+/// shared environment (`PhoneStatus`, `ChapterShelf`, `PhonePeople`) and shared
+/// `AISettings` / `TranslationSettingsModel`; presentation rules live in
+/// `PhoneSettingsRule`.
 struct SettingsPage: View {
     private enum Subpage: Hashable {
         case aiModel
@@ -100,16 +59,16 @@ struct SettingsPage: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(PhoneStatus.self) private var status
     @Environment(ChapterShelf.self) private var shelf
-    @Environment(PhoneActions.self) private var actions: PhoneActions?
     @Environment(PhonePeople.self) private var people: PhonePeople?
     @AppStorage(AISettings.enabledKey, store: AISettings.store) private var aiEnabled = true
     @AppStorage(AISettings.engineKey, store: AISettings.store) private var aiEngineRaw = AISettings.defaultEngine.rawValue
-    @AppStorage(AuthorNames.myNameKey) private var myName = ""
     @AppStorage(AuthorNames.partnerNameKey) private var partnerName = ""
     @State private var path: [Subpage] = []
     @State private var requestedSync = false
     @State private var syncFeedbackTask: Task<Void, Never>?
     @State private var measuredFootprintBytes: Int64? = nil
+    @State private var mediaCacheBudget: MediaCacheBudget = MediaCacheBudget.current()
+    @State private var footprintRevision = 0
     @State private var translationSettings: TranslationSettingsModel
 
     private var partnerAutoSave: PartnerPhotosAutoSaveController {
@@ -179,9 +138,8 @@ struct SettingsPage: View {
     static let defaultEngineSetupAIAccessibilityIdentifier = "settings.language.engine.setupAI"
     static let autoTranslateStatusAccessibilityIdentifier = "settings.language.autoTranslateStatus"
     static let cloudFootprintAccessibilityIdentifier = "settings.cloud-footprint"
-    static let exportMemoriesAccessibilityIdentifier = "settings.export-memories"
-    static let iCloudBackupNoteAccessibilityIdentifier = "settings.icloud-backup-note"
     static let partnerAutoSaveAccessibilityIdentifier = PartnerPhotosAutoSaveController.toggleAccessibilityIdentifier
+    static let cacheBudgetPickerAccessibilityIdentifier = PartnerPhotosAutoSaveController.cacheBudgetPickerAccessibilityIdentifier
     static let languageRowMinHeight: CGFloat = PhoneMetrics.control
     static var appSettingsURL: URL? { URL(string: UIApplication.openSettingsURLString) }
 
@@ -248,7 +206,6 @@ struct SettingsPage: View {
         PhoneNavigationSheet(path: $path) {
             List {
                 sharingSection(model)
-                backupSection
                 aiSection
                 languageSection
                 aboutSection(model)
@@ -279,9 +236,7 @@ struct SettingsPage: View {
         .onAppear {
             AISettings.tieKeptKey()
             AISettings.syncWithKeychain()
-            if !AppIdentityMigration.isTestProcess {
-                _ = PhoneSettingsCachePolicy.syncAutomaticBudget()
-            }
+            mediaCacheBudget = MediaCacheBudget.current()
             partnerAutoSave.refreshFromStore()
             translationSettings.reload()
         }
@@ -296,7 +251,7 @@ struct SettingsPage: View {
         .onChange(of: aiEngineRaw) { (_: String, _: String) in
             translationSettings.reload()
         }
-        .task(id: effectiveLastSync?.timeIntervalSinceReferenceDate ?? 0) {
+        .task(id: "\(effectiveLastSync?.timeIntervalSinceReferenceDate ?? 0)-\(footprintRevision)") {
             guard syncFootprintBytes == nil else { return }
             let bytes: Int64 = await Self.measureLocalFootprintBytes()
             guard !Task.isCancelled else { return }
@@ -330,17 +285,17 @@ struct SettingsPage: View {
             partnerPhotosAutoSaveRow
                 .listRowBackground(Paper.well)
                 .listRowSeparatorTint(Paper.line)
+            cacheBudgetRow
+                .listRowBackground(Paper.well)
+                .listRowSeparatorTint(Paper.line)
         } header: {
             sectionHeader("Recording together with")
         } footer: {
             VStack(alignment: .leading, spacing: 6) {
-                Text(
-                    "Sharing sends clear previews and manages cache automatically so it stays light on storage. Turn on auto-save to keep your partner’s shared photos in Apple Photos too. Invite your partner and choose chapters to share on your Mac.",
-                    tableName: "Settings"
-                )
-                .font(.footnote)
-                .foregroundStyle(Paper.muted)
-                .fixedSize(horizontal: false, vertical: true)
+                Text("Your library syncs across your own devices with iCloud. Shared chapters are kept in your own iCloud, and only the two of you can see them. Invite your partner and choose chapters to share on your Mac.")
+                    .font(.footnote)
+                    .foregroundStyle(Paper.muted)
+                    .fixedSize(horizontal: false, vertical: true)
 
                 if let bytes = effectiveFootprintBytes {
                     Text(Self.cloudFootprintCaption(bytes: bytes))
@@ -355,61 +310,48 @@ struct SettingsPage: View {
         }
     }
 
-    private var backupSection: some View {
-        Section {
-            ShareLink(
-                item: memoryArchiveDocument,
-                preview: SharePreview(String(localized: "Our memories"))
-            ) {
-                HStack(spacing: 8) {
-                    Text("Save Memories as Text…")
-                        .font(.body)
-                        .foregroundStyle(Paper.ink)
-                    Spacer(minLength: 8)
-                    Image(systemName: "square.and.arrow.up")
-                        .font(.subheadline)
-                        .foregroundStyle(Paper.muted)
-                        .accessibilityHidden(true)
-                }
-                .padding(.vertical, 2)
-                .contentShape(Rectangle())
+    private var cacheBudgetRow: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                Text(String(localized: "iCloud media cache limit"))
+                    .font(.body)
+                    .foregroundStyle(Paper.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                cacheBudgetPicker
             }
-            .tint(Paper.ink)
-            .accessibilityIdentifier(Self.exportMemoriesAccessibilityIdentifier)
-            .listRowBackground(Paper.well)
-            .listRowSeparatorTint(Paper.line)
-        } header: {
-            sectionHeader("Backup")
-        } footer: {
-            Text(
-                "Your memories are saved automatically in your iCloud. If you get a new iPhone or reinstall Moments, they come back on their own.",
-                tableName: "Settings"
-            )
-            .font(.footnote)
-            .foregroundStyle(Paper.muted)
-            .fixedSize(horizontal: false, vertical: true)
-            .textCase(nil)
-            .accessibilityIdentifier(Self.iCloudBackupNoteAccessibilityIdentifier)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(String(localized: "iCloud media cache limit"))
+                    .font(.body)
+                    .foregroundStyle(Paper.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                cacheBudgetPicker
+            }
         }
+        .padding(.vertical, 2)
     }
 
-    private var memoryArchiveDocument: PhoneMemoryArchiveDocument {
-        let shelf = self.shelf
-        let actions = self.actions
-        let people = self.people
-        let myName = self.myName
-        let partnerName = self.partnerName
-        return PhoneMemoryArchiveDocument {
-            await MainActor.run {
-                PhoneMemoryArchiveBuilder.renderMarkdown(
-                    shelf: shelf,
-                    actions: actions,
-                    people: people,
-                    myName: myName,
-                    partnerName: partnerName
-                )
+    private var cacheBudgetPicker: some View {
+        Picker(
+            String(localized: "iCloud media cache limit"),
+            selection: Binding(
+                get: { mediaCacheBudget },
+                set: { next in
+                    mediaCacheBudget = next
+                    PartnerPhotosAutoSaveController.applyCacheBudget(next)
+                    footprintRevision &+= 1
+                }
+            )
+        ) {
+            ForEach(MediaCacheBudget.allCases) { tier in
+                Text(PartnerPhotosAutoSaveController.cacheBudgetLabel(for: tier))
+                    .tag(tier)
             }
         }
+        .labelsHidden()
+        .pickerStyle(.menu)
+        .tint(Paper.accent)
+        .accessibilityIdentifier(Self.cacheBudgetPickerAccessibilityIdentifier)
     }
 
     private func partnerRow(_ model: PhoneSettingsRule.Presentation) -> some View {
@@ -1067,8 +1009,7 @@ struct SettingsPage: View {
     static func cloudFootprintCaption(bytes: Int64) -> String {
         let size: String = CloudSyncFootprint.formattedSize(bytes: bytes)
         return String(
-            localized: "iCloud sync cache: \(size) · Managed automatically; full-resolution originals stay in Apple Photos.",
-            table: "Settings"
+            localized: "Moments iCloud sync cache: \(size) · Full-resolution originals stay in Apple iCloud Photos on demand and are never duplicated."
         )
     }
 
