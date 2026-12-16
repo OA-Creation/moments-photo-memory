@@ -746,7 +746,7 @@ final class PersonBindingConfigSyncTests: XCTestCase {
         let targetObj = try XCTUnwrap(rawObjects[0]["target"] as? [String: Any])
         XCTAssertEqual(Set(targetObj.keys), Set(["kind"]))
 
-        // Malformed incoming payload must not clobber valid local bindings.
+        // Malformed incoming payload must not clobber valid local bindings (direct apply AND conflict merge).
         let storeOn = makeStore(syncCtx, dailyCirclesEnabled: { true })
         let malformed = SyncModelCoding.syncedDecisionRecord(
             key: PeopleDecisionKeys.recipientBindings,
@@ -756,5 +756,11 @@ final class PersonBindingConfigSyncTests: XCTestCase {
         storeOn.apply(malformed)
         try storeOn.save()
         XCTAssertEqual(try readBindingsRow(in: makeContext(for: container)).boundPersonIDs, ["p-partner"])
+
+        let mergeCorrupt = SyncMerger.merge(base: record, local: record, server: malformed)
+        storeOn.apply(mergeCorrupt.merged)
+        try storeOn.save()
+        XCTAssertEqual(try readBindingsRow(in: makeContext(for: container)).boundPersonIDs, ["p-partner"])
+        XCTAssertTrue(mergeCorrupt.needsUpload)
     }
 }

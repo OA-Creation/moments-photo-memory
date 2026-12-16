@@ -442,6 +442,91 @@ final class PersonRecipientBindingTests: XCTestCase {
         XCTAssertTrue(PersonRecipientBindings.decodeJSON(mergedBothDeleted.merged.fields["memberPersonIDs"]?.stringValue).isEmpty)
     }
 
+    func testMergeSyncedJSONPreservesValidSideWhenServerLocalOrBaseIsCorrupted() throws {
+        func makeRecord(_ rawJSON: String, stamp: Date) -> SyncRecord {
+            var r = SyncRecord(type: .peopleGroup, id: PersonRecipientBindings.syncedRecordID)
+            r["name"] = .string(PersonRecipientBindings.decisionKey)
+            r["memberPersonIDs"] = .string(rawJSON)
+            r["sortOrder"] = .int(-1)
+            r["ownerAccountID"] = .string(SyncAccountMap.localAlias)
+            r["updatedAt"] = .date(stamp)
+            return r
+        }
+
+        let t1 = Date(timeIntervalSince1970: 1_760_000_000)
+        let t2 = t1.addingTimeInterval(20)
+        let t3 = t1.addingTimeInterval(40)
+
+        let baseBindings = PersonRecipientBindings([
+            "p-1": PersonRecipientBinding(personID: "p-1", target: .partner, autoSend: true, updatedAt: t1),
+            "p-2": PersonRecipientBinding(personID: "p-2", target: .circle("c-old"), autoSend: false, updatedAt: t1)
+        ])
+        let localBindings = PersonRecipientBindings([
+            "p-1": PersonRecipientBinding(personID: "p-1", target: .partner, autoSend: true, updatedAt: t1),
+            "p-2": PersonRecipientBinding(personID: "p-2", target: .circle("c-local"), autoSend: false, updatedAt: t2)
+        ])
+        let serverBindings = PersonRecipientBindings([
+            "p-3": PersonRecipientBinding(personID: "p-3", target: .circle("c-server"), autoSend: false, updatedAt: t3)
+        ])
+        let baseJSON = try XCTUnwrap(baseBindings.encodeJSONString())
+        let localJSON = try XCTUnwrap(localBindings.encodeJSONString())
+        let serverJSON = try XCTUnwrap(serverBindings.encodeJSONString())
+        let corrupted = "{corrupted-not-an-array"
+
+        // 1. Corrupted serverJSON during SyncMerger conflict must keep local intact and mark needsUpload.
+        let serverCorruptMerge = SyncMerger.merge(
+            base: makeRecord(baseJSON, stamp: t1),
+            local: makeRecord(localJSON, stamp: t2),
+            server: makeRecord(corrupted, stamp: t3)
+        )
+        XCTAssertEqual(
+            PersonRecipientBindings.decodeJSON(serverCorruptMerge.merged.fields["memberPersonIDs"]?.stringValue),
+            localBindings
+        )
+        XCTAssertTrue(serverCorruptMerge.needsUpload, "Healthy local bindings should upload to heal corrupted server")
+
+        // 2. Corrupted localJSON with valid serverJSON keeps server intact.
+        let localCorrupt = PersonRecipientBindings.mergeSyncedJSON(
+            baseJSON: baseJSON,
+            localJSON: corrupted,
+            serverJSON: serverJSON,
+            localStamp: t2,
+            serverStamp: t3
+        )
+        XCTAssertEqual(PersonRecipientBindings.decodeJSON(localCorrupt), serverBindings)
+
+        // 3. Both localJSON and serverJSON corrupted falls back to valid baseJSON; all corrupted returns "[]".
+        let bothCorruptWithBase = PersonRecipientBindings.mergeSyncedJSON(
+            baseJSON: baseJSON,
+            localJSON: corrupted,
+            serverJSON: corrupted,
+            localStamp: t2,
+            serverStamp: t3
+        )
+        XCTAssertEqual(PersonRecipientBindings.decodeJSON(bothCorruptWithBase), baseBindings)
+        let allCorrupt = PersonRecipientBindings.mergeSyncedJSON(
+            baseJSON: corrupted,
+            localJSON: corrupted,
+            serverJSON: corrupted,
+            localStamp: t2,
+            serverStamp: t3
+        )
+        XCTAssertEqual(allCorrupt, "[]")
+
+        // 4. Corrupted baseJSON degrades to two-way merge preserving disjoint valid bindings on both sides.
+        let baseCorrupt = PersonRecipientBindings.mergeSyncedJSON(
+            baseJSON: corrupted,
+            localJSON: localJSON,
+            serverJSON: serverJSON,
+            localStamp: t2,
+            serverStamp: t3
+        )
+        let baseCorruptDecoded = PersonRecipientBindings.decodeJSON(baseCorrupt)
+        XCTAssertEqual(baseCorruptDecoded.boundPersonIDs, ["p-1", "p-2", "p-3"])
+        XCTAssertEqual(baseCorruptDecoded.binding(for: "p-2")?.target, .circle("c-local"))
+        XCTAssertEqual(baseCorruptDecoded.binding(for: "p-3")?.target, .circle("c-server"))
+    }
+
     func testSyncCoordinatorIgnoresKeyBlocksFetchDeleteReconcileAndSend() throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("moments-ignores-key-\(UUID().uuidString)", isDirectory: true)

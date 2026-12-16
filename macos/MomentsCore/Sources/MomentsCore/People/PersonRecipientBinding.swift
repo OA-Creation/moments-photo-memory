@@ -360,10 +360,49 @@ public struct PersonRecipientBindings: Equatable, Sendable {
         localStamp: Date?,
         serverStamp: Date?
     ) -> String {
-        let hasBase = baseJSON != nil
-        let base = decodeJSON(baseJSON).values
-        let local = decodeJSON(localJSON).values
-        let server = decodeJSON(serverJSON).values
+        enum ParsedBindings {
+            case valid([String: PersonRecipientBinding])
+            case corrupted
+        }
+        func parse(_ raw: String?) -> ParsedBindings {
+            guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+                return .valid([:])
+            }
+            guard let decoded = decodeStrictJSON(trimmed) else { return .corrupted }
+            return .valid(decoded.values)
+        }
+
+        let parsedBase = baseJSON.map(parse)
+        let parsedLocal = parse(localJSON)
+        let parsedServer = parse(serverJSON)
+
+        let local: [String: PersonRecipientBinding]
+        let server: [String: PersonRecipientBinding]
+        switch (parsedLocal, parsedServer) {
+        case (.valid(let l), .corrupted):
+            return PersonRecipientBindings(l).encodeJSONString() ?? "[]"
+        case (.corrupted, .valid(let s)):
+            return PersonRecipientBindings(s).encodeJSONString() ?? "[]"
+        case (.corrupted, .corrupted):
+            if case .some(.valid(let b)) = parsedBase {
+                return PersonRecipientBindings(b).encodeJSONString() ?? "[]"
+            }
+            return "[]"
+        case (.valid(let l), .valid(let s)):
+            local = l
+            server = s
+        }
+
+        let hasBase: Bool
+        let base: [String: PersonRecipientBinding]
+        switch parsedBase {
+        case .some(.valid(let b)):
+            hasBase = true
+            base = b
+        case .some(.corrupted), .none:
+            hasBase = false
+            base = [:]
+        }
 
         let allIDs = Set(base.keys).union(local.keys).union(server.keys)
         var merged: [String: PersonRecipientBinding] = [:]
