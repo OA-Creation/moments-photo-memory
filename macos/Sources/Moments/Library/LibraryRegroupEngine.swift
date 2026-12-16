@@ -210,7 +210,8 @@ enum LibraryRegroupEngine {
         var partner = Set<String>()
         for memory in memories {
             guard !memory.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
-            guard let mediaID = memory.mediaItem?.id ?? memory.mediaID, !mediaID.isEmpty else { continue }
+            guard let mediaID = (memory.mediaID?.isEmpty == false ? memory.mediaID : nil) ?? memory.mediaItem?.id,
+                  !mediaID.isEmpty else { continue }
             if memory.isOwn {
                 own.insert(mediaID)
             } else {

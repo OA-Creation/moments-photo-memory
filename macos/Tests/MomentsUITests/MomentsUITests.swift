@@ -2863,6 +2863,54 @@ final class MomentsUITests: XCTestCase {
         return popover
     }
 
+    /// Wave 1-E Part 3: print cards hide hollow selection circles at rest and
+    /// highlight selected cards cleanly (#5), the Chapters footprints mini-map
+    /// exposes a clear "Expand Map ↗" pill (#9), and shared chapter covers show
+    /// the dual-avatar badge (#8).
+    func testPrintCardsHideIdleCirclesExpandMapPillOpensMapAndSharedCoverShowsBadge() throws {
+        let app = launch(language: "zh-Hans", extraArguments: ["-MomentsUITestSharedChapter", "journeyA"])
+
+        // #5: Wait for print cards in Moments, park pointer on the sidebar so
+        // no card is hovered, and verify idle cards have no permanent select circle.
+        let photos = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "library.photo."))
+        let firstPhoto = photos.element(boundBy: 0)
+        XCTAssertTrue(firstPhoto.waitForExistence(timeout: launchTimeout), "Moments grid did not show photos")
+        element(in: app, identifier: "sidebar.library").hover()
+        Thread.sleep(forTimeInterval: 0.3)
+        let selectCircles = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "library.selectCircle."))
+        XCTAssertEqual(selectCircles.count, 0, "Unselected print cards should hide hollow select circles at rest")
+
+        // Select the first photo, move pointer off the grid: its terracotta check
+        // mark stays visible while other unselected print cards stay uncluttered.
+        let firstID = String(firstPhoto.identifier.dropFirst("library.photo.".count))
+        firstPhoto.click()
+        element(in: app, identifier: "sidebar.library").hover()
+        let selectedCircle = element(in: app, identifier: "library.selectCircle.\(firstID)")
+        XCTAssertTrue(selectedCircle.waitForExistence(timeout: launchTimeout), "Selected print card did not show its check mark")
+        XCTAssertEqual(selectCircles.count, 1, "Only the single selected print card should show a selection mark")
+        capture(app, named: "w1ep3-02-print-card-selected-zh")
+
+        // #9: Chapters mini-map shows top-right "Expand Map" pill and opens Map.
+        element(in: app, identifier: "sidebar.trips").click()
+        let expandMap = element(in: app, identifier: "trips.footprints.expand")
+        XCTAssertTrue(expandMap.waitForExistence(timeout: launchTimeout), "Mini-map Expand Map pill is missing")
+        capture(app, named: "w1ep3-03-chapters-minimap-zh")
+
+        expandMap.click()
+        let back = element(in: app, identifier: "window.back")
+        XCTAssertTrue(back.waitForExistence(timeout: launchTimeout), "Clicking Expand Map did not open the full map")
+        back.click()
+
+        // #8: Open the shared chapter and verify the cover's dual-avatar Shared badge.
+        let card = element(in: app, identifier: "trips.card.journeyA")
+        XCTAssertTrue(card.waitForExistence(timeout: launchTimeout), "Chapter card missing after returning from Map")
+        card.click()
+        let sharedBadge = element(in: app, identifier: "trips.chapterCover.shared")
+        XCTAssertTrue(sharedBadge.waitForExistence(timeout: launchTimeout), "Shared cover badge is missing")
+        Thread.sleep(forTimeInterval: 0.8)
+        capture(app, named: "w1ep3-04-chapter-cover-shared-zh")
+    }
+
     private func capture(_ app: XCUIApplication, named name: String) {
         // Capture only the app window, never the rest of the desktop.
         let attachment = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())

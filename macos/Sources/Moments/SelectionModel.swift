@@ -27,6 +27,7 @@ struct NavigationStop: Equatable {
 struct ViewerRequest: Equatable {
     var itemIDs: [String]
     var itemID: String
+    var showInfo: Bool = false
 
     /// The same request once `ids` are deleted: the open photo moves on to
     /// the next one left (or the one before); `nil` when none is left.
@@ -41,7 +42,7 @@ struct ViewerRequest: Equatable {
                 ?? itemIDs[..<index].last { !ids.contains($0) }
                 ?? remaining[0]
         }
-        return ViewerRequest(itemIDs: remaining, itemID: next)
+        return ViewerRequest(itemIDs: remaining, itemID: next, showInfo: showInfo)
     }
 }
 
@@ -136,11 +137,11 @@ final class SelectionModel {
         }
     }
 
-    func openViewer(_ itemID: String, in itemIDs: [String]) {
+    func openViewer(_ itemID: String, in itemIDs: [String], showInfo: Bool = false) {
         if viewerRequest == nil {
             onOpenViewerEntry?.handler(itemID)
         }
-        viewerRequest = ViewerRequest(itemIDs: itemIDs.isEmpty ? [itemID] : itemIDs, itemID: itemID)
+        viewerRequest = ViewerRequest(itemIDs: itemIDs.isEmpty ? [itemID] : itemIDs, itemID: itemID, showInfo: showInfo)
     }
     /// The trip open on the Trips screen, kept while visiting other screens.
     var openTripID: String?

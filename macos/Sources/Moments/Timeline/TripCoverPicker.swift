@@ -125,7 +125,6 @@ struct TripCoverPicker: View {
             .frame(width: Self.gridWidth, height: estimatedHeight(suggestedCount: suggested.count))
         }
         .padding(14)
-        .background(Paper.raised)
         .task {
             favoriteIDs = ChapterCoverRunner.favoriteIDs(modelContext)
         }
@@ -144,15 +143,48 @@ struct TripCoverPicker: View {
     }
 
     private func coverTile(item: MediaItem, identifierPrefix: String, showBadges: Bool) -> some View {
-        let isCurrent = item.id == current
+        TripCoverPickerTile(
+            item: item,
+            tileSize: Self.tileSize,
+            isCurrent: item.id == current,
+            isFavorite: showBadges && favoriteIDs.contains(item.id),
+            hasMemory: showBadges && memoryItemIDs.contains(item.id),
+            identifier: "\(identifierPrefix).\(item.id)",
+            onPick: { onPick(item) }
+        )
+    }
+}
+
+private struct TripCoverPickerTile: View {
+    let item: MediaItem
+    let tileSize: CGFloat
+    let isCurrent: Bool
+    let isFavorite: Bool
+    let hasMemory: Bool
+    let identifier: String
+    let onPick: () -> Void
+    @Environment(\.locale) private var locale
+    @State private var isHovering = false
+
+    private var accessibilityText: String {
+        let kindLabel = item.kind == .video ? String(localized: "Video") : String(localized: "Photo")
+        if let date = item.captureDate {
+            return "\(kindLabel), \(date.formatted(.dateTime.month().day().hour().minute().locale(locale)))"
+        }
+        return kindLabel
+    }
+
+    var body: some View {
         let shape = RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous)
-        return Button { onPick(item) } label: {
-            ThumbnailView(item: item, width: Int(Self.tileSize), height: Int(Self.tileSize))
-                .frame(width: Self.tileSize, height: Self.tileSize)
+        Button(action: onPick) {
+            ThumbnailView(item: item, width: Int(tileSize), height: Int(tileSize))
+                .frame(width: tileSize, height: tileSize)
                 .clipShape(shape)
                 .overlay {
                     if isCurrent {
                         shape.stroke(Paper.accent, lineWidth: 2.5)
+                    } else if isHovering {
+                        shape.stroke(Paper.accent.opacity(0.65), lineWidth: 2)
                     }
                 }
                 .overlay(alignment: .topTrailing) {
@@ -170,12 +202,12 @@ struct TripCoverPicker: View {
                     }
                 }
                 .overlay(alignment: .bottomTrailing) {
-                    if showBadges && (favoriteIDs.contains(item.id) || memoryItemIDs.contains(item.id)) {
+                    if isFavorite || hasMemory {
                         HStack(spacing: 3) {
-                            if favoriteIDs.contains(item.id) {
+                            if isFavorite {
                                 Image(systemName: "heart.fill")
                             }
-                            if memoryItemIDs.contains(item.id) {
+                            if hasMemory {
                                 Image(systemName: "text.quote")
                             }
                         }
@@ -189,7 +221,9 @@ struct TripCoverPicker: View {
                 }
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(item.title)
-        .accessibilityIdentifier("\(identifierPrefix).\(item.id)")
+        .onHover { isHovering = $0 }
+        .accessibilityLabel(accessibilityText)
+        .accessibilityAddTraits(isCurrent ? .isSelected : [])
+        .accessibilityIdentifier(identifier)
     }
 }

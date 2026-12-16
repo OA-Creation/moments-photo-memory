@@ -2554,8 +2554,8 @@ private struct FirstLaunchImportView: View {
             }
             if running != nil || photosImporting {
                 HStack(spacing: 10) {
-                    importFolderButton
                     importPhotosButton
+                    importFolderButton
                 }
                 .disabled(true)
             } else {
@@ -2569,8 +2569,22 @@ private struct FirstLaunchImportView: View {
                         if showsPhotos { PhotosImportStatusRows() }
                     }
                 }
-                importFolderButton
                 importPhotosButton
+                importFolderButton
+                Text(String(
+                    localized: "Got a shared link from your partner? Open it to join. Libraries on the same Apple Account sync automatically.",
+                    table: "MainWindow"
+                ))
+                .font(.callout)
+                .multilineTextAlignment(.center)
+                .foregroundStyle(LibraryPalette.muted)
+                .frame(maxWidth: 400)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .background(Paper.raised, in: RoundedRectangle(cornerRadius: PaperRadius.card, style: .continuous))
+                .shadow(color: Paper.shadow.opacity(0.05), radius: 6, y: 2)
+                .padding(.top, 8)
+                .accessibilityIdentifier("library.firstLaunch.hint")
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -2601,8 +2615,7 @@ private struct FirstLaunchImportView: View {
         Button(action: importAction) {
             Label(String(localized: "Import Folder…"), systemImage: "folder.badge.plus")
         }
-        .buttonStyle(.borderedProminent)
-        .tint(LibraryPalette.accent)
+        .buttonStyle(.bordered)
         .accessibilityIdentifier("library.importFolder")
     }
 
@@ -2612,7 +2625,8 @@ private struct FirstLaunchImportView: View {
         } label: {
             Label(String(localized: "Import from Apple Photos…"), systemImage: "photo.on.rectangle")
         }
-        .buttonStyle(.bordered)
+        .buttonStyle(.borderedProminent)
+        .tint(LibraryPalette.accent)
         .accessibilityIdentifier("library.importPhotos")
     }
 
@@ -3050,6 +3064,7 @@ private struct CompactLibraryPhotoCell: View {
             LibraryPhotoSelectionOverlay(
                 selection: menu.selection,
                 flight: menu.flight,
+                hover: nil,
                 reduceMotion: menu.reduceMotion,
                 itemID: itemID,
                 isCompact: true
@@ -3066,7 +3081,7 @@ private struct CompactLibraryPhotoCell: View {
                 modelContext: menu.modelContext,
                 undoManager: menu.undoManager,
                 deletionScope: menu.deletionScope,
-                open: { open(selection: menu.selection) }
+                open: { showInfo in open(selection: menu.selection, showInfo: showInfo) }
             )
         }
     }
@@ -3075,7 +3090,7 @@ private struct CompactLibraryPhotoCell: View {
         let event = NSApp.currentEvent
         let isMouse = event?.type == .leftMouseUp || event?.type == .leftMouseDown
         if isMouse, (event?.clickCount ?? 1) >= 2 {
-            open(selection: selection)
+            open(selection: selection, showInfo: false)
             return
         }
         if NSApp.keyWindow?.firstResponder is NSTextView {
@@ -3085,10 +3100,10 @@ private struct CompactLibraryPhotoCell: View {
         selection.click(itemID, command: flags.contains(.command), shift: flags.contains(.shift), order: state.orderedItemIDs)
     }
 
-    private func open(selection: SelectionModel) {
+    private func open(selection: SelectionModel, showInfo: Bool) {
         selection.select(itemID)
         selection.anchorItemID = itemID
-        selection.openViewer(itemID, in: state.viewerItemIDs)
+        selection.openViewer(itemID, in: state.viewerItemIDs, showInfo: showInfo)
     }
 }
 
@@ -3215,6 +3230,7 @@ private struct LibraryPhotoCellContent: View {
             LibraryPhotoSelectionOverlay(
                 selection: selection,
                 flight: nil,
+                hover: isCompact ? nil : state.marquee.hover,
                 reduceMotion: reduceMotion,
                 itemID: item.id,
                 isCompact: isCompact
@@ -3233,7 +3249,7 @@ private struct LibraryPhotoCellContent: View {
         // button (Full Keyboard Access, VoiceOver) is a single click.
         let isMouse = event?.type == .leftMouseUp || event?.type == .leftMouseDown
         if isMouse, (event?.clickCount ?? 1) >= 2 {
-            open()
+            open(showInfo: false)
             return
         }
         // A click on a photo ends note editing, so the keys that follow move
@@ -3245,10 +3261,10 @@ private struct LibraryPhotoCellContent: View {
         selection.click(item.id, command: flags.contains(.command), shift: flags.contains(.shift), order: state.orderedItemIDs)
     }
 
-    private func open() {
+    private func open(showInfo: Bool = false) {
         selection.select(item.id)
         selection.anchorItemID = item.id
-        selection.openViewer(item.id, in: state.viewerItemIDs)
+        selection.openViewer(item.id, in: state.viewerItemIDs, showInfo: showInfo)
     }
 }
 
@@ -3281,10 +3297,11 @@ private struct PrintMatModifier: ViewModifier {
 /// Combined accent selection border, top-leading select circle, and (in
 /// compact cells) focused viewer zoom-source tracker sharing one
 /// `SelectionModel` observation per cell (`EmptyView` when unselected &
-/// unfocused in compact grids).
+/// unfocused in compact grids, or on print cards until hovered / multi-selected).
 private struct LibraryPhotoSelectionOverlay: View {
     let selection: SelectionModel
     let flight: ViewerFlight?
+    let hover: LibraryCardHover?
     let reduceMotion: Bool
     let itemID: String
     let isCompact: Bool
@@ -3295,8 +3312,10 @@ private struct LibraryPhotoSelectionOverlay: View {
         #endif
         let isSelected = selection.isSelected(itemID)
         let tracksFlight = flight != nil && selection.focusedItemID == itemID
-        // The dense grid is photos only: the circle and accent frame show only
-        // on selected ones. Command-click and the rubber band select there.
+        // Print cards stay completely uncluttered at rest; hollow circles appear
+        // only when hovering a card or during multi-selection (Product #5).
+        let showsUnselectedCircle = !isCompact && !isSelected
+            && (selection.selectedItemIDs.count > 1 || hover?.hoveredItemID == itemID)
         if isSelected || tracksFlight {
             ZStack(alignment: .topLeading) {
                 if tracksFlight, let flight {
@@ -3315,11 +3334,11 @@ private struct LibraryPhotoSelectionOverlay: View {
                         .strokeBorder(LibraryPalette.accent, lineWidth: 3)
                         .allowsHitTesting(false)
                     selectCircle(isSelected: true)
-                } else if !isCompact {
+                } else if showsUnselectedCircle {
                     selectCircle(isSelected: false)
                 }
             }
-        } else if !isCompact {
+        } else if showsUnselectedCircle {
             selectCircle(isSelected: false)
         }
     }
@@ -3331,12 +3350,14 @@ private struct LibraryPhotoSelectionOverlay: View {
             Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                 .font(isCompact ? .body : .title3)
                 .symbolRenderingMode(.palette)
-                .foregroundStyle(.white, Paper.shadow.opacity(0.45))
+                .foregroundStyle(.white, isSelected ? LibraryPalette.accent : Paper.shadow.opacity(0.45))
                 .shadow(color: Paper.shadow.opacity(0.35), radius: 2)
                 .animation(Motion.animation(Motion.quick, reduceMotion: reduceMotion), value: isSelected)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(String(localized: "Select"))
+        .accessibilityLabel(isSelected ? String(localized: "Deselect", table: "MainWindow") : String(localized: "Select"))
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityIdentifier("library.selectCircle.\(itemID)")
         .padding(isCompact ? 6 : 11)
     }
 }
@@ -3394,11 +3415,22 @@ private struct LibraryPhotoCornerBadges: ViewModifier {
                             .padding(isCompact ? 7 : 12)
                             .allowsHitTesting(false)
                             .accessibilityElement(children: .ignore)
-                            .accessibilityLabel(item.kind == .video ? String(localized: "Video", table: "MainWindow") : String(localized: "Live Photo"))
+                            .accessibilityLabel(mediaKindAccessibilityLabel)
                             .accessibilityIdentifier("library.kind.\(item.kind.rawValue).\(item.id)")
                     }
                 }
         }
+    }
+
+    private var mediaKindAccessibilityLabel: String {
+        if item.kind == .video {
+            let label = String(localized: "Video", table: "MainWindow")
+            if let durationText = LibraryMediaDurationFormat.text(for: item.duration) {
+                return "\(label), \(durationText)"
+            }
+            return label
+        }
+        return String(localized: "Live Photo")
     }
 
     @ViewBuilder
@@ -3431,7 +3463,7 @@ private struct LibraryPhotoMenuHost: ViewModifier {
     let state: LibraryViewState
     let stackCount: Int
     let menuContext: LibraryPhotoMenuContext?
-    let open: () -> Void
+    let open: (_ showInfo: Bool) -> Void
 
     @ViewBuilder
     func body(content: Content) -> some View {
@@ -3465,7 +3497,7 @@ private struct LibraryPhotoMenu: ViewModifier {
     let item: MediaItem
     let state: LibraryViewState
     let stackCount: Int
-    let open: () -> Void
+    let open: (_ showInfo: Bool) -> Void
 
     func body(content: Content) -> some View {
         content
@@ -3494,16 +3526,16 @@ private struct LibraryPhotoMenuContent: View {
     let modelContext: ModelContext
     let undoManager: UndoManager?
     let deletionScope: ([String]) -> [String]
-    let open: () -> Void
+    let open: (_ showInfo: Bool) -> Void
 
     var body: some View {
         Button {
-            open()
+            open(false)
         } label: {
             Label(String(localized: "Open"), systemImage: "arrow.up.left.and.arrow.down.right")
         }
         Button {
-            open()
+            open(true)
         } label: {
             Label(String(localized: "Show Info"), systemImage: "info.circle")
         }

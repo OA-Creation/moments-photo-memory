@@ -591,6 +591,31 @@ final class MomentsImportUITests: XCTestCase {
         return true
     }
 
+    /// Product #12 (`first-launch.empty`): the empty first-launch page places
+    /// "Import from Apple Photos…" above "Import Folder…" as the primary action
+    /// and shows quiet partner-invite / same-Apple-Account sync guidance below.
+    func testFirstLaunchPrioritizesApplePhotosAndShowsJoinGuidance() throws {
+        let storeDirectory = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("moments-ui-first-launch-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: storeDirectory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: storeDirectory) }
+
+        let app = launch(storeDirectory: storeDirectory, language: "zh-Hans", extra: ["-moments.library.firstLaunchCompleted", "NO"])
+        let page = element(in: app, identifier: "library.firstLaunch")
+        XCTAssertTrue(page.waitForExistence(timeout: timeout), "First-launch page did not appear")
+
+        let photosButton = app.buttons["library.importPhotos"]
+        let folderButton = app.buttons["library.importFolder"]
+        let hint = element(in: app, identifier: "library.firstLaunch.hint")
+        XCTAssertTrue(photosButton.waitForExistence(timeout: timeout), "Import from Apple Photos button missing")
+        XCTAssertTrue(folderButton.waitForExistence(timeout: timeout), "Import Folder button missing")
+        XCTAssertTrue(hint.waitForExistence(timeout: timeout), "Join/sync guidance line missing")
+        XCTAssertLessThan(photosButton.frame.minY, folderButton.frame.minY, "Import from Apple Photos should sit above Import Folder")
+        let hintText = hint.label + (hint.value as? String ?? "")
+        XCTAssertTrue(hintText.contains("共享链接"), "Unexpected first-launch guidance text: \(hintText)")
+        capture(app, named: "w1ep3-01-first-launch-zh")
+    }
+
     private func photoCount(in app: XCUIApplication) -> Int {
         let count = element(in: app, identifier: "library.photoCount")
         guard count.waitForExistence(timeout: timeout) else {

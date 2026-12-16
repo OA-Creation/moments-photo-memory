@@ -16,6 +16,15 @@ import SwiftUI
 /// at the edge still scrolls. The rectangle is a plain AppKit layer over the
 /// scroll view, so drawing it never touches SwiftUI; only the selection
 /// marks of photos the rectangle reaches or leaves redraw.
+/// Tracks which photo tile the pointer is currently over in `LibraryMarquee.space`
+/// without attaching `.onHover` to every lazily built grid cell (which previously
+/// triggered a SwiftUI layout hang under a held rubber band).
+@MainActor
+@Observable
+final class LibraryCardHover {
+    var hoveredItemID: String?
+}
+
 @MainActor
 final class LibraryMarquee {
     static let space = "library.marquee"
@@ -86,6 +95,9 @@ final class LibraryMarquee {
     private var lastTick: CFTimeInterval = 0
     private weak var selection: SelectionModel?
     private var order: () -> [String] = { [] }
+    /// Live pointer hover over print cards, updated from a single grid-level
+    /// `.onContinuousHover` modifier so lazy cells never carry `.onHover`.
+    let hover = LibraryCardHover()
 
     init() {}
 
@@ -157,6 +169,16 @@ final class LibraryMarquee {
     func liveFrame(of id: String) -> CGRect? {
         guard live[id] != nil, let frame = frames[id], frame.layout == layout else { return nil }
         return frame.rect
+    }
+
+    /// The currently mounted photo whose frame contains `point` (content space),
+    /// or `nil` when the pointer is between photos.
+    func liveItemID(at point: CGPoint) -> String? {
+        for id in live.keys {
+            guard let frame = frames[id], frame.layout == layout else { continue }
+            if frame.rect.contains(point) { return id }
+        }
+        return nil
     }
 
     /// Snapshot of every photo ID whose cell is currently mounted in the grid.
@@ -268,6 +290,7 @@ final class LibraryMarquee {
     }
 
     private func startDragging() {
+        if hover.hoveredItemID != nil { hover.hoveredItemID = nil }
         #if DEBUG
         MarqueeProbe.dragStarted()
         #endif
@@ -542,6 +565,23 @@ private struct LibraryMarqueeSelection: ViewModifier {
             .onChange(of: state.orderedItemIDs) { marquee.layoutChanged() }
             .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width in
                 marquee.reportContentWidth(width)
+            }
+            .onContinuousHover(coordinateSpace: .named(LibraryMarquee.space)) { phase in
+                switch phase {
+                case let .active(point):
+                    guard !marquee.isDragging, selection.viewerRequest == nil else {
+                        if marquee.hover.hoveredItemID != nil { marquee.hover.hoveredItemID = nil }
+                        return
+                    }
+                    let hit = marquee.liveItemID(at: point)
+                    if marquee.hover.hoveredItemID != hit {
+                        marquee.hover.hoveredItemID = hit
+                    }
+                case .ended:
+                    if marquee.hover.hoveredItemID != nil {
+                        marquee.hover.hoveredItemID = nil
+                    }
+                }
             }
             .background(alignment: .topLeading) {
                 Color.clear

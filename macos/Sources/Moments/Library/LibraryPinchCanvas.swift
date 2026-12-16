@@ -234,7 +234,6 @@ final class LibraryPinchTextRenderer {
     private let placeholderMemoryText: NSAttributedString
 
     private var symbolScale: CGFloat = 0
-    private var selectCirclePrint: CGImage?
     private var selectCheckPrint: CGImage?
     private var selectCheckCompact: CGImage?
     private var videoBadgeImage: CGImage?
@@ -250,6 +249,12 @@ final class LibraryPinchTextRenderer {
     private var footerCache: [FooterCacheKey: CGImage] = [:]
     private var headerCache: [HeaderCacheKey: CGImage] = [:]
     private var stackBadgeCache: [StackBadgeKey: CGImage] = [:]
+    private var videoDurationCache: [VideoDurationBadgeKey: (image: CGImage, size: CGSize)] = [:]
+
+    private struct VideoDurationBadgeKey: Hashable {
+        let text: String
+        let scaleBucket: Int
+    }
 
     private struct FooterCacheKey: Hashable {
         let itemID: String
@@ -350,20 +355,64 @@ final class LibraryPinchTextRenderer {
     // MARK: Shared symbol bitmaps
 
     func selectMarkImage(isSelected: Bool, isCompact: Bool, scale: CGFloat) -> CGImage? {
+        guard isSelected else { return nil }
         ensureSymbols(for: scale)
-        if isCompact {
-            return isSelected ? selectCheckCompact : nil
-        }
-        return isSelected ? selectCheckPrint : selectCirclePrint
+        return isCompact ? selectCheckCompact : selectCheckPrint
     }
 
-    func mediaKindImage(kind: MediaKind, scale: CGFloat) -> CGImage? {
+    func mediaKindBadge(kind: MediaKind, duration: Double?, scale: CGFloat) -> (image: CGImage, size: CGSize)? {
         ensureSymbols(for: scale)
         switch kind {
-        case .video: return videoBadgeImage
-        case .live: return liveBadgeImage
-        case .photo: return nil
+        case .video:
+            if let text = LibraryMediaDurationFormat.text(for: duration),
+               let pill = videoDurationBadgeImage(text: text, scale: scale) {
+                return pill
+            }
+            return videoBadgeImage.map { ($0, CGSize(width: 18, height: 14)) }
+        case .live:
+            return liveBadgeImage.map { ($0, CGSize(width: 16, height: 16)) }
+        case .photo:
+            return nil
         }
+    }
+
+    private func videoDurationBadgeImage(text: String, scale: CGFloat) -> (image: CGImage, size: CGSize)? {
+        let key = VideoDurationBadgeKey(text: text, scaleBucket: Int((scale * 2).rounded()))
+        if let cached = videoDurationCache[key] { return cached }
+        let hPad: CGFloat = 6
+        let vPad: CGFloat = 3
+        let iconGap: CGFloat = 3
+        let attr = NSAttributedString(string: text, attributes: [
+            .font: badgeFont,
+            .foregroundColor: printPaperColor
+        ])
+        let textSize = attr.size()
+        let iconSide: CGFloat = ceil(badgeFont.pointSize)
+        let width = ceil(hPad * 2 + iconSide + iconGap + textSize.width)
+        let height = ceil(vPad * 2 + max(textSize.height, iconSide))
+        let size = CGSize(width: width, height: height)
+        guard let image = renderBitmap(size: size, scale: scale, draw: { ctx in
+            let rect = CGRect(origin: .zero, size: size)
+            let radius = height / 2
+            let path = CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
+            ctx.addPath(path)
+            ctx.setFillColor(shadowBadgeCGColor)
+            ctx.fillPath()
+
+            var cursorX = hPad
+            if let symbol = NSImage(systemSymbolName: "play.fill", accessibilityDescription: nil)?
+                .withSymbolConfiguration(NSImage.SymbolConfiguration(textStyle: .caption2)
+                    .applying(.init(paletteColors: [printPaperColor]))) {
+                let iconRect = CGRect(x: cursorX, y: (height - iconSide) / 2, width: iconSide, height: iconSide)
+                symbol.draw(in: iconRect)
+                cursorX += iconSide + iconGap
+            }
+            attr.draw(at: CGPoint(x: cursorX, y: (height - textSize.height) / 2))
+        }) else { return nil }
+        if videoDurationCache.count >= 128 { videoDurationCache.removeAll() }
+        let entry = (image, size)
+        videoDurationCache[key] = entry
+        return entry
     }
 
     func stackBadgeImage(count: Int, isCompact: Bool, scale: CGFloat) -> (image: CGImage, size: CGSize)? {
@@ -411,23 +460,13 @@ final class LibraryPinchTextRenderer {
         let resolved = max(scale, 1)
         guard abs(resolved - symbolScale) > 0.01 else { return }
         symbolScale = resolved
-        let shadowPalette = NSColor(cgColor: Paper.cgColor(Paper.shadow, opacity: 0.45)) ?? mutedColor
         let dropColor = NSColor(cgColor: Paper.cgColor(Paper.shadow, opacity: 0.35)) ?? mutedColor
         let mediaDrop = NSColor(cgColor: Paper.cgColor(Paper.shadow, opacity: 0.40)) ?? mutedColor
 
-        selectCirclePrint = renderSymbol(
-            name: "circle",
-            textStyle: .title3,
-            palette: [printPaperColor, shadowPalette],
-            shadowColor: dropColor,
-            shadowRadius: 2,
-            box: CGSize(width: 22, height: 22),
-            scale: resolved
-        )
         selectCheckPrint = renderSymbol(
             name: "checkmark.circle.fill",
             textStyle: .title3,
-            palette: [printPaperColor, shadowPalette],
+            palette: [printPaperColor, accentColor],
             shadowColor: dropColor,
             shadowRadius: 2,
             box: CGSize(width: 22, height: 22),
@@ -436,7 +475,7 @@ final class LibraryPinchTextRenderer {
         selectCheckCompact = renderSymbol(
             name: "checkmark.circle.fill",
             textStyle: .body,
-            palette: [printPaperColor, shadowPalette],
+            palette: [printPaperColor, accentColor],
             shadowColor: dropColor,
             shadowRadius: 2,
             box: CGSize(width: 18, height: 18),
@@ -1631,14 +1670,17 @@ private final class LibraryPinchTileLayer {
             selectMarkLayer?.isHidden = true
         }
 
-        if item.kind != .photo, let badge = renderer.mediaKindImage(kind: item.kind, scale: context.backingScale) {
+        if item.kind != .photo, let badge = renderer.mediaKindBadge(kind: item.kind, duration: item.duration, scale: context.backingScale) {
             let pad: CGFloat = isCompact ? 7 : 12
-            let w: CGFloat = item.kind == .video ? 18 : 16
-            let h: CGFloat = item.kind == .video ? 14 : 16
             let badgeLayer = ensureMediaBadgeLayer()
-            badgeLayer.frame = CGRect(x: pad, y: matBounds.height - pad - h, width: w, height: h)
+            badgeLayer.frame = CGRect(
+                x: pad,
+                y: matBounds.height - pad - badge.size.height,
+                width: badge.size.width,
+                height: badge.size.height
+            )
             badgeLayer.contentsScale = context.backingScale
-            badgeLayer.contents = badge
+            badgeLayer.contents = badge.image
             badgeLayer.isHidden = false
         } else {
             mediaBadgeLayer?.isHidden = true

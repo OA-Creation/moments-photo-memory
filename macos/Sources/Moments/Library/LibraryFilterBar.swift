@@ -552,10 +552,17 @@ private struct LibraryActiveFiltersBarContent: View {
         let tripName = filters.tripFilterKey.isEmpty ? nil : (options.tripNames[filters.tripFilterKey] ?? filters.tripFilterKey)
         let dateLabel = LibraryFilterChips.rawDateLabel(from: filters.fromDateInterval, to: filters.toDateInterval, modeRaw: filters.dateModeRaw)
 
+        let personRelations = selectedPeople.isEmpty ? PersonRelations(stored: [:]) : PeopleRelationStore.relations()
+
         HStack(alignment: .center, spacing: 12) {
             FlowLayout(spacing: 8) {
                 ForEach(selectedPeople, id: \.id) { person in
-                    ActiveFilterPill(label: person.name ?? String(localized: "Unnamed person"), systemImage: "person.fill", tint: Paper.partner) {
+                    let isPartner = personRelations.relation(of: person.id)?.role == .partner
+                    ActiveFilterPill(
+                        label: person.name ?? String(localized: "Unnamed person"),
+                        systemImage: "person.fill",
+                        tint: isPartner ? Paper.partner : Paper.accent
+                    ) {
                         var remaining = personIDs
                         remaining.remove(person.id)
                         filters.personFilterID = LibraryFilterKeys.encodePersonIDs(remaining)
