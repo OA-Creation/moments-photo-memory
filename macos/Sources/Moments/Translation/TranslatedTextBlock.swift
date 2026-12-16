@@ -304,6 +304,11 @@ struct TranslatedTextBlock: View {
     /// to finish translating before revealing the original text instead.
     static let inkRevealWaitWindow: Duration = .milliseconds(250)
 
+    /// Dwell debounce before issuing an automatic cloud AI translation for an
+    /// uncached visible card, preventing off-screen/prefetched grid cards from
+    /// spending cloud quota while scrolling past.
+    static let cloudAutoTranslateDebounce: Duration = .milliseconds(180)
+
     /// Stable identifier of the content record (memory, comment, chapter note).
     let itemID: String
     /// Original stored text (read-only; never mutated by this view).
@@ -557,6 +562,12 @@ struct TranslatedTextBlock: View {
                   coordinator.state(for: automaticInput) == .idle
             else {
                 return
+            }
+            if coordinator.defaultEngine == .cloudAI {
+                await TransitionFreezeGate.shared.waitUntilSettled()
+                guard !Task.isCancelled else { return }
+                try? await Task.sleep(for: Self.cloudAutoTranslateDebounce)
+                guard !Task.isCancelled else { return }
             }
             _ = await coordinator.translate(automaticInput)
         }
