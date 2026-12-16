@@ -54,6 +54,7 @@ private final class CancellableCloudStubEngine: TranslationEngine, @unchecked Se
     private var startedWaiters: [CheckedContinuation<Void, Never>] = []
     private var cancelledWaiters: [CheckedContinuation<Void, Never>] = []
     private var activeContinuation: CheckedContinuation<TranslationResult, Error>?
+    private var activeRequest: TranslationRequest?
     private var _startCount = 0
     private var _cancelCount = 0
 
@@ -117,6 +118,7 @@ private final class CancellableCloudStubEngine: TranslationEngine, @unchecked Se
                     return
                 }
                 activeContinuation = continuation
+                activeRequest = request
                 lock.unlock()
                 waiters.forEach { $0.resume() }
             }
@@ -125,12 +127,33 @@ private final class CancellableCloudStubEngine: TranslationEngine, @unchecked Se
             _cancelCount += 1
             let pending = activeContinuation
             activeContinuation = nil
+            activeRequest = nil
             let cWaiters = cancelledWaiters
             cancelledWaiters.removeAll()
             lock.unlock()
             pending?.resume(throwing: CancellationError())
             cWaiters.forEach { $0.resume() }
         }
+    }
+
+    func complete(translatedText: String) {
+        lock.lock()
+        let pending = activeContinuation
+        let request = activeRequest
+        activeContinuation = nil
+        activeRequest = nil
+        lock.unlock()
+        guard let pending, let request else { return }
+        pending.resume(
+            returning: TranslationResult(
+                id: request.id,
+                translatedText: translatedText,
+                sourceLanguage: request.sourceLanguage,
+                targetLanguage: request.targetLanguage,
+                engineTier: engineTier,
+                providerDisplayName: providerDisplayName
+            )
+        )
     }
 }
 
@@ -1078,5 +1101,81 @@ final class TranslatedTextBlockTests: XCTestCase {
         let results = await coordinator.prewarmChapter(items, waitForTransition: false)
         XCTAssertTrue(results.isEmpty)
         XCTAssertEqual(cloudTranslateCalls, 0)
+    }
+
+    func testSecondViewJoinsInFlightTranslationAndSurvivesFirstWaiterCancellation() async {
+        let cache = TranslationCache(
+            directoryURL: tempRoot.appendingPathComponent("JoinInFlight", isDirectory: true),
+            maxAge: 90 * 86_400,
+            maxBytes: 20 * 1_024 * 1_024
+        )
+        let appleEngine = BlockStubEngine(
+            tier: .appleHighFidelity,
+            providerDisplayName: "Apple",
+            translateResult: { "Apple:\($0.text)" }
+        )
+        let cloudEngine = CancellableCloudStubEngine()
+        TranslationSettings.setDefaultEngine(.cloudAI, in: defaults)
+        let coordinator = TranslationCoordinator(
+            engine: appleEngine,
+            cache: cache,
+            settingsDefaults: defaults,
+            targetLanguageProvider: { .chineseSimplified },
+            cloudEngineProvider: { cloudEngine },
+            transitionGate: nil
+        )
+
+        let item = TranslationItemInput(
+            id: "nav-push-handoff",
+            text: "Am Kamogawa war der Wind etwas kühl, aber mit dem heißen Kakao mussten wir lachen.",
+            author: .partner
+        )
+
+        let firstViewTask = Task {
+            await TranslatedTextBlock.runAutomaticTranslationIfNeeded(
+                input: item,
+                coordinator: coordinator,
+                cloudDebounce: .zero
+            )
+        }
+        await cloudEngine.waitUntilStarted()
+        XCTAssertEqual(cloudEngine.startCount, 1)
+        XCTAssertEqual(coordinator.state(for: item), .translating)
+
+        // Second view mounts while the item is already `.translating` (e.g., pushed onto NavigationStack).
+        // It must join the in-flight slot instead of bailing out on `state != .idle`.
+        let secondViewTask = Task {
+            await TranslatedTextBlock.runAutomaticTranslationIfNeeded(
+                input: item,
+                coordinator: coordinator,
+                cloudDebounce: .zero
+            )
+        }
+        await Task.yield()
+        await Task.yield()
+
+        // First view disappears and cancels its `.task`. Because the second view joined as a waiter,
+        // the underlying work must stay alive and state must never reset to `.idle`.
+        firstViewTask.cancel()
+        let firstOutcome = await firstViewTask.value
+        await Task.yield()
+
+        XCTAssertEqual(firstOutcome, .idle)
+        XCTAssertEqual(cloudEngine.cancelCount, 0)
+        XCTAssertEqual(cloudEngine.startCount, 1)
+        XCTAssertEqual(coordinator.state(for: item), .translating)
+
+        // When the underlying translation finishes, the surviving second view receives the result.
+        cloudEngine.complete(translatedText: "鸭川旁边的风有点凉，但喝着热可可我们都笑了。")
+        let secondOutcome = await secondViewTask.value
+
+        XCTAssertEqual(
+            secondOutcome?.translatedResult?.translatedText,
+            "鸭川旁边的风有点凉，但喝着热可可我们都笑了。"
+        )
+        XCTAssertEqual(
+            coordinator.state(for: item).translatedResult?.translatedText,
+            "鸭川旁边的风有点凉，但喝着热可可我们都笑了。"
+        )
     }
 }
