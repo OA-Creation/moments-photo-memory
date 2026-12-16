@@ -1637,7 +1637,7 @@ final class SharingController {
             return .acceptedPartnerShare
         } catch {
             noteFailure(error)
-            joining = .failed(error.localizedDescription)
+            joining = .failed(Self.joinFailureMessage(for: error))
             return .failedPartnerShare
         }
     }
@@ -3016,3 +3016,51 @@ extension SharingController {
     }
 }
 #endif
+
+extension SharingController {
+    /// Translates a CloudKit or network join failure into calm, localized
+    /// copy instead of surfacing raw English system errors.
+    static func joinFailureMessage(for error: any Error) -> String {
+        if let trouble = SyncTrouble.of(error) {
+            switch trouble {
+            case .offline:
+                return String(
+                    localized: "Couldn't join because there's no internet connection. Check your connection and try again.",
+                    table: "Settings"
+                )
+            case .signedOut:
+                return String(
+                    localized: "Sign in to iCloud in Settings, then try opening the invitation link again.",
+                    table: "Settings"
+                )
+            case .busy:
+                return String(
+                    localized: "iCloud is busy right now. Wait a moment and try again.",
+                    table: "Settings"
+                )
+            case .other, .notSavedHere:
+                break
+            }
+        }
+        let nsError = error as NSError
+        if nsError.domain == SyncTrouble.cloudKitDomain {
+            switch nsError.code {
+            case CKError.unknownItem.rawValue,
+                 CKError.zoneNotFound.rawValue,
+                 CKError.permissionFailure.rawValue,
+                 CKError.participantMayNeedVerification.rawValue,
+                 CKError.invalidArguments.rawValue:
+                return String(
+                    localized: "This invitation link is no longer available. Ask for a new link and try again.",
+                    table: "Settings"
+                )
+            default:
+                break
+            }
+        }
+        return String(
+            localized: "Couldn't join the shared chapters right now. Try again in a moment.",
+            table: "Settings"
+        )
+    }
+}

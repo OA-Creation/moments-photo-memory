@@ -35,18 +35,36 @@ struct StatusLayer: View {
 
     var body: some View {
         let notices: [StatusNotice] = StatusNoticePresentation.floatingNotices(for: status.facts)
+        let showsOtherAccount: Bool = status.isOtherAccount
+        let showsJoinFailed: Bool = status.isJoinFailed
         let effectiveTopPadding: CGFloat = Self.resolvedTopPadding(
             requested: topPadding,
             isAccessibilitySize: dynamicTypeSize.isAccessibilitySize
         )
+        let animationKey = "\(notices)|\(showsOtherAccount)|\(showsJoinFailed)"
         Group {
-            if !notices.isEmpty {
+            if !notices.isEmpty || showsOtherAccount || showsJoinFailed {
                 VStack(alignment: .leading, spacing: 10) {
+                    if showsOtherAccount {
+                        OtherAccountNoticeBanner()
+                            .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+                            .allowsHitTesting(false)
+                    }
+                    if showsJoinFailed {
+                        JoinFailedBanner(
+                            reason: status.joinFailure,
+                            isRetrying: status.isRetryingJoin,
+                            onRetry: { Task { await status.retryJoining() } },
+                            onDismiss: { status.dismissJoinFailure() }
+                        )
+                        .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+                    }
                     ForEach(notices, id: \.statusIdentifier) { (notice: StatusNotice) in
                         if case .offline(let unsent) = notice {
                             OfflineNoticeBar(unsent: unsent)
                                 .accessibilityIdentifier(notice.statusIdentifier)
                                 .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+                                .allowsHitTesting(false)
                         }
                     }
                 }
@@ -55,8 +73,7 @@ struct StatusLayer: View {
                 .padding(.bottom, bottomPadding)
             }
         }
-        .animation(reduceMotion ? Motion.fadeIn : Motion.quick, value: notices)
-        .allowsHitTesting(false)
+        .animation(reduceMotion ? Motion.fadeIn : Motion.quick, value: animationKey)
     }
 }
 
@@ -251,6 +268,24 @@ private struct OfflineNoticeBar: View {
             in: RoundedRectangle(cornerRadius: PhoneRadius.card, style: .continuous)
         )
         .accessibilityElement(children: .contain)
+    }
+}
+
+/// Frosted-glass banner shown when the phone switched to another Apple Account
+/// mid-session so the user knows to close and reopen Moments.
+private struct OtherAccountNoticeBanner: View {
+    var body: some View {
+        PhoneNotice(
+            String(localized: "Apple Account changed", table: "Settings"),
+            symbol: "person.crop.circle.badge.exclamationmark",
+            message: Text(
+                "Close and reopen Moments to switch libraries. Your previous local copy is kept safe.",
+                tableName: "Settings"
+            )
+        ) {
+            EmptyView()
+        }
+        .accessibilityIdentifier("status.otherAccount")
     }
 }
 
