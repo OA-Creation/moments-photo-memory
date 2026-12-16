@@ -143,11 +143,7 @@ actor OnDemandCloudMediaStore {
 
     static var defaultCacheFolder: URL {
         #if DEBUG
-        let arguments = ProcessInfo.processInfo.arguments
-        if arguments.contains("-MomentsUITesting") || arguments.contains("-MomentsUITestStoreDirectory") || UnitTestHostDelegate.isUnitTestHost {
-            return FileManager.default.temporaryDirectory
-                .appending(path: "MomentsTestOnDemandMedia-\(ProcessInfo.processInfo.processIdentifier)", directoryHint: .isDirectory)
-        }
+        if TestDataIsolationGuard.isTestProcess { return TestDataIsolationGuard.testTempURL("MomentsTestOnDemandMedia") }
         #endif
         return MomentsPersistence.defaultStoreFolder()
             .appending(path: "OnDemandMediaCache", directoryHint: .isDirectory)

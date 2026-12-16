@@ -12,6 +12,15 @@ public actor ImportGeocodeCache {
         MomentsPersistence.appDataFolder.appending(path: "import-geocoding.json")
     }
 
+    /// Live cache path: in-memory (`nil`) during tests so tests never read or
+    /// write the real Application Support cache.
+    static var liveFileURL: URL? {
+        #if DEBUG
+        if TestDataIsolationGuard.isTestProcess { return nil }
+        #endif
+        return defaultFileURL
+    }
+
     public init(fileURL: URL? = nil) {
         self.fileURL = fileURL
         if let fileURL,
@@ -36,6 +45,7 @@ public actor ImportGeocodeCache {
     /// whole file on every insert made large imports quadratic.
     public func persist() {
         guard isDirty, let fileURL else { return }
+        TestDataIsolationGuard.assertSafeFileURL(fileURL, purpose: "ImportGeocodeCache")
         try? FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         if let data = try? JSONEncoder().encode(values) {
             try? data.write(to: fileURL, options: .atomic)

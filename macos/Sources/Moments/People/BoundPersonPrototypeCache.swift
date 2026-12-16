@@ -110,8 +110,17 @@ actor BoundPersonPrototypeCache {
             .appending(path: "prototypes-v\(cacheVersion).json")
     }
 
+    static var liveFileURL: URL {
+        #if DEBUG
+        if TestDataIsolationGuard.isTestProcess {
+            return TestDataIsolationGuard.testTempURL("MomentsTestBoundPersonPrototypes.json", isDirectory: false)
+        }
+        #endif
+        return defaultFileURL
+    }
+
     init(
-        fileURL: URL = BoundPersonPrototypeCache.defaultFileURL,
+        fileURL: URL = BoundPersonPrototypeCache.liveFileURL,
         embedder: (any FaceEmbedder)? = nil,
         embedderFactory: (@Sendable () -> any FaceEmbedder)? = nil,
         detectFaces: @escaping FaceDetectClosure = { image in try FaceDetector.detect(in: image) }
@@ -402,6 +411,7 @@ actor BoundPersonPrototypeCache {
     }
 
     private func persistToDisk() {
+        TestDataIsolationGuard.assertSafeFileURL(fileURL, purpose: "BoundPersonPrototypeCache")
         if entries.isEmpty {
             if FileManager.default.fileExists(atPath: fileURL.path) {
                 try? FileManager.default.removeItem(at: fileURL)

@@ -26,6 +26,7 @@ struct PhoneLibrary {
 
     /// Makes the folder and keeps it out of the phone's backups.
     func prepare() throws {
+        TestDataIsolationGuard.assertSafeFileURL(folder, purpose: "PhoneLibrary")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
@@ -114,6 +115,7 @@ struct PhoneLibrary {
     /// where it went); its companions follow it, so the new store fetches
     /// everything again instead of trusting the old one's sync state.
     func open(notices: UserDefaults = .standard) throws -> ModelContainer {
+        TestDataIsolationGuard.assertSafeFileURL(folder, purpose: "PhoneLibrary")
         let opened = try MomentsPersistence.openWithRecovery(url: storeURL, notices: notices)
         if let recovery = opened.recovery {
             MomentsLog.notice(.backup, "phone-store-recovered")

@@ -301,6 +301,15 @@ struct ChapterFilmCache: Sendable {
     static let defaultMaxFiles: Int = 5
 
     static func `default`() -> ChapterFilmCache {
+        #if DEBUG
+        if TestDataIsolationGuard.isTestProcess {
+            return ChapterFilmCache(
+                directory: TestDataIsolationGuard.testTempURL("MomentsTestChapterFilms"),
+                maxBytes: defaultMaxBytes,
+                maxFiles: defaultMaxFiles
+            )
+        }
+        #endif
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         return ChapterFilmCache(
@@ -332,6 +341,7 @@ struct ChapterFilmCache: Sendable {
 
     /// Ensures the cache directory exists and is excluded from iCloud/iTunes backups.
     func prepareDirectory() throws {
+        TestDataIsolationGuard.assertSafeFileURL(directory, purpose: "ChapterFilmCache")
         let fm = FileManager.default
         try fm.createDirectory(at: directory, withIntermediateDirectories: true)
         var target = directory

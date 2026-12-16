@@ -157,7 +157,7 @@ final class FilmDirector {
 
     private func scheduleUnsyncedFilmUploads(container: ModelContainer) {
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("-MomentsUITesting") || UnitTestHostDelegate.isUnitTestHost {
+        if TestDataIsolationGuard.isTestProcess {
             return
         }
         #endif
@@ -1018,7 +1018,7 @@ final class FilmDirector {
 
     private func installCloudPartnerPairingObserversIfNeeded() {
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("-MomentsUITesting") || UnitTestHostDelegate.isUnitTestHost { return }
+        if TestDataIsolationGuard.isTestProcess { return }
         #endif
         if cloudSharingObserver == nil {
             cloudSharingObserver = NotificationCenter.default.addObserver(
@@ -1190,7 +1190,7 @@ final class FilmDirector {
 
     private static func defaultFolder() -> FilmFolder {
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("-MomentsUITesting") || UnitTestHostDelegate.isUnitTestHost {
+        if TestDataIsolationGuard.isTestProcess {
             let folder = FilmFolder(root: FileManager.default.temporaryDirectory.appending(path: "Moments Films \(UUID().uuidString)", directoryHint: .isDirectory),
                                     keptVersions: FilmFolder.multiModelKeptVersions)
             // -MomentsUITestFilmCharacters: the characters were drawn and kept already.
@@ -1226,7 +1226,7 @@ enum FilmNotifier {
     /// and who answers them.
     static func prepare() {
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("-MomentsUITesting") || UnitTestHostDelegate.isUnitTestHost { return }
+        if TestDataIsolationGuard.isTestProcess { return }
         #endif
         let center = UNUserNotificationCenter.current()
         let confirm = UNNotificationAction(identifier: confirmAction, title: String(localized: "Confirm"), options: [])
@@ -1238,7 +1238,7 @@ enum FilmNotifier {
     /// "Xiaolu wants to make “Three Rainy Days” into a film", with Confirm and Cancel.
     static func postAsk(_ job: FilmJob) {
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("-MomentsUITesting") || UnitTestHostDelegate.isUnitTestHost { return }
+        if TestDataIsolationGuard.isTestProcess { return }
         #endif
         let note = UNMutableNotificationContent()
         note.title = String(format: String(localized: "%1$@ wants to make “%2$@” into a film"), FilmDirector.partnerName, job.title ?? "")
@@ -1257,7 +1257,7 @@ enum FilmNotifier {
 
     static func post(title: String, body: String) {
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("-MomentsUITesting") || UnitTestHostDelegate.isUnitTestHost { return }
+        if TestDataIsolationGuard.isTestProcess { return }
         #endif
         Task {
             let center = UNUserNotificationCenter.current()

@@ -15,17 +15,20 @@ protocol OwnZoneKeychainBackend: Sendable {
 
 private struct SystemOwnZoneKeychainBackend: OwnZoneKeychainBackend {
     func copyMatching(_ query: [String: Any]) -> (status: OSStatus, data: Data?) {
+        TestDataIsolationGuard.assertSafeKeychainService(query[kSecAttrService as String] as? String ?? OwnZoneKeychain.service, purpose: "OwnZoneKeychain")
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         return (status, result as? Data)
     }
 
     func add(_ item: [String: Any]) -> OSStatus {
-        SecItemAdd(item as CFDictionary, nil)
+        TestDataIsolationGuard.assertSafeKeychainService(item[kSecAttrService as String] as? String ?? OwnZoneKeychain.service, purpose: "OwnZoneKeychain")
+        return SecItemAdd(item as CFDictionary, nil)
     }
 
     func delete(_ query: [String: Any]) -> OSStatus {
-        SecItemDelete(query as CFDictionary)
+        TestDataIsolationGuard.assertSafeKeychainService(query[kSecAttrService as String] as? String ?? OwnZoneKeychain.service, purpose: "OwnZoneKeychain")
+        return SecItemDelete(query as CFDictionary)
     }
 }
 
@@ -106,9 +109,7 @@ enum OwnZoneKeychain {
     private static let processLock = OSAllocatedUnfairLock()
 
     #if DEBUG
-    static let keepsKeysInMemory = AISettings.underUITests
-        || UnitTestHostDelegate.isUnitTestHost
-        || NSClassFromString("XCTestCase") != nil
+    static let keepsKeysInMemory = TestDataIsolationGuard.isTestProcess
     private static let inMemoryBackend = InMemoryOwnZoneKeychainBackend()
 
     static func resetInMemoryForTesting() {

@@ -95,7 +95,10 @@ struct SharedPreviewFiles {
 
     /// The app's preview folder, shared by the sync engine and the screens.
     static var standard: SharedPreviewFiles? {
-        defaultFolder.map { SharedPreviewFiles(folder: $0) }
+        #if DEBUG
+        if TestDataIsolationGuard.isTestProcess { return SharedPreviewFiles(folder: TestDataIsolationGuard.testTempURL("MomentsTestSharedPreviews")) }
+        #endif
+        return defaultFolder.map { SharedPreviewFiles(folder: $0) }
     }
 
     /// Fast check that a preview file exists on disk and is non-empty.
@@ -148,6 +151,7 @@ struct SharedPreviewFiles {
     }
 
     func write(_ data: Data, mediaID: String) throws -> URL {
+        TestDataIsolationGuard.assertSafeFileURL(folder, purpose: "SharedPreviewFiles")
         if SharedPreview.isOnDemandMediaKey(mediaID) {
             return try OnDemandCloudMediaStore.storePayloadInCache(
                 data,
@@ -173,6 +177,7 @@ struct SharedPreviewFiles {
     }
 
     func remove(mediaID: String) {
+        TestDataIsolationGuard.assertSafeFileURL(folder, purpose: "SharedPreviewFiles")
         if SharedPreview.isOnDemandMediaKey(mediaID) {
             OnDemandCloudMediaStore.removeCachedPayload(forKey: mediaID, in: onDemandMediaCacheFolder)
             return
@@ -185,6 +190,7 @@ struct SharedPreviewFiles {
 
     func removeFiles(for mediaIDs: Set<String>) {
         guard !mediaIDs.isEmpty else { return }
+        TestDataIsolationGuard.assertSafeFileURL(folder, purpose: "SharedPreviewFiles")
         for mediaID in mediaIDs {
             if SharedPreview.isOnDemandMediaKey(mediaID) {
                 OnDemandCloudMediaStore.removeCachedPayload(forKey: mediaID, in: onDemandMediaCacheFolder)
@@ -368,7 +374,10 @@ struct PersonAvatarFiles: Sendable {
     }
 
     static var standard: PersonAvatarFiles? {
-        defaultFolder.map { PersonAvatarFiles(folder: $0) }
+        #if DEBUG
+        if TestDataIsolationGuard.isTestProcess { return PersonAvatarFiles(folder: TestDataIsolationGuard.testTempURL("MomentsTestPersonAvatars")) }
+        #endif
+        return defaultFolder.map { PersonAvatarFiles(folder: $0) }
     }
 
     /// Decodes raw face crop bytes, respects EXIF orientation without
@@ -403,6 +412,7 @@ struct PersonAvatarFiles: Sendable {
 
     @discardableResult
     func write(_ data: Data, personID: String) throws -> URL {
+        TestDataIsolationGuard.assertSafeFileURL(folder, purpose: "PersonAvatarFiles")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         Self.excludeFromBackup(folder)
         let fileURL = url(personID: personID)
@@ -416,6 +426,7 @@ struct PersonAvatarFiles: Sendable {
     }
 
     func remove(personID: String) {
+        TestDataIsolationGuard.assertSafeFileURL(folder, purpose: "PersonAvatarFiles")
         try? FileManager.default.removeItem(at: url(personID: personID))
     }
 

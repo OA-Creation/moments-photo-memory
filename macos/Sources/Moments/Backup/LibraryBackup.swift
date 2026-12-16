@@ -45,18 +45,18 @@ struct LibraryLocation: Sendable {
 
     static func defaultFilmsFolderURL() -> URL? {
         #if DEBUG
-        let arguments = ProcessInfo.processInfo.arguments
-        if arguments.contains("-MomentsUITesting") || arguments.contains("-MomentsUITestStoreDirectory") || UnitTestHostDelegate.isUnitTestHost {
-            return nil
-        }
+        if TestDataIsolationGuard.isTestProcess { return nil }
         #endif
         return URL.applicationSupportDirectory.appending(path: "Moments Films", directoryHint: .isDirectory)
     }
 
     static func live() throws -> LibraryLocation {
-        LibraryLocation(
-            storeURL: try MomentsPersistence.defaultStoreURL(),
-            correctionLogURL: TripCorrectionLog.defaultFileURL(),
+        let storeURL = try MomentsPersistence.defaultStoreURL()
+        let correctionLogURL = TripCorrectionLog.defaultFileURL()
+        TestDataIsolationGuard.assertSafeFileURL(correctionLogURL, purpose: "LibraryBackup")
+        return LibraryLocation(
+            storeURL: storeURL,
+            correctionLogURL: correctionLogURL,
             filmsFolderURL: defaultFilmsFolderURL()
         )
     }

@@ -261,12 +261,8 @@ final class TranslationCache: @unchecked Sendable {
             let testFolder = URL(fileURLWithPath: args[flagIndex + 1], isDirectory: true)
             return directoryURL(storeFolder: testFolder)
         }
-        if args.contains("-MomentsUITesting")
-            || args.contains("-MomentsPhoneScenario")
-            || UnitTestHostDelegate.isUnitTestHost
-        {
-            return FileManager.default.temporaryDirectory
-                .appending(path: "Moments-TestTranslationCache-\(ProcessInfo.processInfo.processIdentifier)", directoryHint: .isDirectory)
+        if TestDataIsolationGuard.isTestProcess {
+            return TestDataIsolationGuard.testTempURL("Moments-TestTranslationCache")
         }
         #endif
         return directoryURL(storeFolder: MomentsPersistence.defaultStoreFolder())
@@ -831,6 +827,7 @@ final class TranslationCache: @unchecked Sendable {
     // MARK: - Private SQLite Implementation
 
     private func openDatabaseLocked() {
+        TestDataIsolationGuard.assertSafeFileURL(directoryURL, purpose: "TranslationCache")
         let fileManager = FileManager.default
         do {
             try fileManager.createDirectory(at: directoryURL, withIntermediateDirectories: true)

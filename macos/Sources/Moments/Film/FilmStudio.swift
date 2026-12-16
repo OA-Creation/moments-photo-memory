@@ -485,7 +485,7 @@ final class FilmStudio {
 
     private static func defaultStore() -> FilmLinkStore {
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("-MomentsUITesting") || UnitTestHostDelegate.isUnitTestHost {
+        if TestDataIsolationGuard.isTestProcess {
             return FilmStandInStore.forUITests()
         }
         #endif
@@ -518,39 +518,43 @@ struct FilmKeychainStore: FilmLinkStore {
     var deviceName: String { Host.current().localizedName ?? "Mac" }
     var transport: FilmRelayClient.Transport { FilmRelayClient.urlSession }
 
+    private var defaults: UserDefaults {
+        TestDataIsolationGuard.assertSafeUserDefaults(.standard, purpose: "FilmKeychainStore")
+        return .standard
+    }
+
     func loadLink() -> FilmStudio.Link? {
-        let defaults = UserDefaults.standard
         guard let relay = FilmInvite.relayAddress(defaults.string(forKey: Self.relayKey)),
               let device = defaults.string(forKey: Self.deviceKey), !device.isEmpty else { return nil }
         return FilmStudio.Link(relay: relay, deviceID: device, isOwner: defaults.bool(forKey: Self.ownerKey))
     }
 
     func saveLink(_ link: FilmStudio.Link) {
-        let defaults = UserDefaults.standard
         defaults.set(link.relay.absoluteString, forKey: Self.relayKey)
         defaults.set(link.deviceID, forKey: Self.deviceKey)
         defaults.set(link.isOwner, forKey: Self.ownerKey)
     }
 
     func removeLink() {
-        for key in [Self.relayKey, Self.deviceKey, Self.ownerKey] { UserDefaults.standard.removeObject(forKey: key) }
+        for key in [Self.relayKey, Self.deviceKey, Self.ownerKey] { defaults.removeObject(forKey: key) }
     }
 
     func loadSelectedModel() -> String? {
-        guard let model = UserDefaults.standard.string(forKey: FilmStudio.selectedModelKey), !model.isEmpty else { return nil }
+        guard let model = defaults.string(forKey: FilmStudio.selectedModelKey), !model.isEmpty else { return nil }
         return model
     }
 
     func saveSelectedModel(_ id: String?) {
         if let id, !id.isEmpty {
-            UserDefaults.standard.set(id, forKey: FilmStudio.selectedModelKey)
+            defaults.set(id, forKey: FilmStudio.selectedModelKey)
         } else {
-            UserDefaults.standard.removeObject(forKey: FilmStudio.selectedModelKey)
+            defaults.removeObject(forKey: FilmStudio.selectedModelKey)
         }
     }
 
     private var query: [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: Self.service, kSecAttrAccount as String: Self.account]
+        TestDataIsolationGuard.assertSafeKeychainService(Self.service, purpose: "FilmKeychainStore")
+        return [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: Self.service, kSecAttrAccount as String: Self.account]
     }
 
     func privateKey() -> Data? {

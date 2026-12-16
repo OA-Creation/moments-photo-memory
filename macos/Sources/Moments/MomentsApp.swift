@@ -158,11 +158,14 @@ struct MomentsApp: App {
         // address it was used with (12-05 review, item 25). Not in the unit
         // tests' host, whose settings are the Mac's own.
         #if DEBUG
-        if !UnitTestHostDelegate.isUnitTestHost { AISettings.tieKeptKey() }
+        if !UnitTestHostDelegate.isUnitTestHost {
+            AISettings.tieKeptKey()
+            LibraryThumbnailSize.migrateLegacyLevel()
+        }
         #else
         AISettings.tieKeptKey()
-        #endif
         LibraryThumbnailSize.migrateLegacyLevel()
+        #endif
         #if DEBUG
         // First of the probes, so a launch that hangs before the window
         // shows still leaves the main thread's stack.
@@ -198,7 +201,11 @@ struct MomentsApp: App {
         do {
             // Cold launch clears filters left over from an earlier session so
             // reopening Moments never silently hides half the library.
+            #if DEBUG
+            if !UnitTestHostDelegate.isUnitTestHost { LibraryFilterState.resetOnLaunch() }
+            #else
             LibraryFilterState.resetOnLaunch()
+            #endif
             #if DEBUG
             // Tests must never touch the user's store: -MomentsUITesting
             // uses an in-memory store, -MomentsUITestStoreDirectory a

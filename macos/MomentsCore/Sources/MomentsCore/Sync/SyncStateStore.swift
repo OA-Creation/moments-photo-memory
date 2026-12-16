@@ -130,6 +130,7 @@ public final class SyncStateStore {
     /// `folder` should be account-specific, so signing in with another
     /// iCloud account never reuses this account's state.
     public init(folder: URL) throws {
+        TestDataIsolationGuard.assertSafeFileURL(folder, purpose: "SyncStateStore")
         self.folder = folder
         // A forget after a restore that stopped partway is finished before
         // anything reads what it left (``forgetProgressAfterRestore(root:restoredAt:fileManager:)``).

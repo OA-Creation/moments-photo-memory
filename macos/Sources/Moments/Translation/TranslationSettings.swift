@@ -92,16 +92,16 @@ enum TranslationSettings {
         #if DEBUG
         if underUITests, let suite = UserDefaults(suiteName: testSuiteName) {
             suite.removePersistentDomain(forName: testSuiteName)
+            TestDataIsolationGuard.assertSafeUserDefaults(suite, suiteName: testSuiteName, purpose: "TranslationSettings")
             return suite
         }
         #endif
+        TestDataIsolationGuard.assertSafeUserDefaults(.standard, purpose: "TranslationSettings")
         return .standard
     }
 
     #if DEBUG
-    static let underUITests = ProcessInfo.processInfo.arguments.contains("-MomentsUITesting")
-        || ProcessInfo.processInfo.arguments.contains("-MomentsUITestStoreDirectory")
-        || ProcessInfo.processInfo.arguments.contains("-MomentsPhoneScenario")
+    static let underUITests = TestDataIsolationGuard.isTestProcess
     static let testSuiteName = "com.momentsphotomemory.Moments.ui-testing.translation"
 
     static func resetTestStore() {

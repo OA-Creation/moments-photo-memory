@@ -21,7 +21,7 @@ actor TripCorrectionLog {
     nonisolated let fileURL: URL
 
     init(fileURL: URL? = nil) {
-        self.fileURL = fileURL ?? Self.defaultFileURL()
+        self.fileURL = fileURL ?? Self.liveFileURL()
     }
 
     /// The folder is made when the first entry is written, so asking for the
@@ -29,6 +29,15 @@ actor TripCorrectionLog {
     nonisolated static func defaultFileURL() -> URL {
         MomentsPersistence.appDataFolder
             .appending(path: "trip-corrections.jsonl")
+    }
+
+    nonisolated static func liveFileURL() -> URL {
+        #if DEBUG
+        if TestDataIsolationGuard.isTestProcess {
+            return TestDataIsolationGuard.testTempURL("Moments-TestTripCorrections.jsonl", isDirectory: false)
+        }
+        #endif
+        return defaultFileURL()
     }
 
     // MARK: Settings
@@ -49,6 +58,7 @@ actor TripCorrectionLog {
 
     /// Appends one line. Never throws: a failure is logged, not shown.
     func append(_ entry: Entry) {
+        TestDataIsolationGuard.assertSafeFileURL(fileURL, purpose: "TripCorrectionLog")
         do {
             var data: Data = try JSONEncoder().encode(entry)
             data.append(0x0A)
@@ -1098,7 +1108,7 @@ enum GeocodeFileCache {
     static func result(for coordinate: GeoPoint) -> FootprintsGeocodeResult? {
         lock.lock()
         defer { lock.unlock() }
-        let url = FootprintsGeocodeCache.defaultFileURL()
+        let url = FootprintsGeocodeCache.liveFileURL()
         let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
         if cache == nil || modified != readAt {
             cache = FootprintsGeocodeCache(fileURL: url)

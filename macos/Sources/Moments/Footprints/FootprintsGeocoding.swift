@@ -109,7 +109,7 @@ final class FootprintsGeocodeCache {
     let fileURL: URL
 
     init(fileURL: URL? = nil) {
-        self.fileURL = fileURL ?? Self.defaultFileURL()
+        self.fileURL = fileURL ?? Self.liveFileURL()
         self.values = Self.read(from: self.fileURL)
         self.nothingFound = Self.readDates(from: Self.nothingFoundURL(next: self.fileURL))
     }
@@ -137,6 +137,7 @@ final class FootprintsGeocodeCache {
     }
 
     func save() throws {
+        TestDataIsolationGuard.assertSafeFileURL(fileURL, purpose: "FootprintsGeocodeCache")
         let parent = fileURL.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
         try JSONEncoder().encode(values).write(to: fileURL, options: .atomic)
@@ -146,6 +147,15 @@ final class FootprintsGeocodeCache {
     static func defaultFileURL() -> URL {
         MomentsPersistence.appDataFolder
             .appending(path: "footprints-geocoding.json")
+    }
+
+    static func liveFileURL() -> URL {
+        #if DEBUG
+        if TestDataIsolationGuard.isTestProcess {
+            return TestDataIsolationGuard.testTempURL("Moments-TestFootprintsGeocode.json", isDirectory: false)
+        }
+        #endif
+        return defaultFileURL()
     }
 
     /// The places the geocoder knew nothing about, in a file next to the
