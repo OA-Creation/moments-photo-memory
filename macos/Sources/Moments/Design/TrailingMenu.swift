@@ -8,6 +8,7 @@ enum TrailingMenuItem {
         isSelected: Bool = false,
         isEnabled: Bool = true,
         isDestructive: Bool = false,
+        systemImage: String? = nil,
         identifier: String? = nil,
         action: @MainActor () -> Void = {}
     )
@@ -16,6 +17,7 @@ enum TrailingMenuItem {
     case submenu(
         title: String,
         items: [TrailingMenuItem],
+        systemImage: String? = nil,
         identifier: String? = nil
     )
 }
@@ -176,7 +178,7 @@ enum TrailingMenuPresenter {
         menu.autoenablesItems = false
         for entry in items {
             switch entry {
-            case let .action(title, isSelected, isEnabled, _, identifier, handler):
+            case let .action(title, isSelected, isEnabled, isDestructive, systemImage, identifier, handler):
                 let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
                 if isEnabled {
                     let box = MenuActionBox(handler)
@@ -186,6 +188,25 @@ enum TrailingMenuPresenter {
                 }
                 item.isEnabled = isEnabled
                 item.state = isSelected ? .on : .off
+                if isDestructive {
+                    let color = isEnabled ? NSColor.systemRed : NSColor.systemRed.withAlphaComponent(0.45)
+                    item.attributedTitle = NSAttributedString(
+                        string: title,
+                        attributes: [
+                            .foregroundColor: color,
+                            .font: NSFont.menuFont(ofSize: 0)
+                        ]
+                    )
+                    if let systemImage,
+                       let base = NSImage(systemSymbolName: systemImage, accessibilityDescription: nil) {
+                        let config = NSImage.SymbolConfiguration(paletteColors: [color])
+                        item.image = base.withSymbolConfiguration(config) ?? base
+                    }
+                } else if let systemImage,
+                          let image = NSImage(systemSymbolName: systemImage, accessibilityDescription: nil) {
+                    image.isTemplate = true
+                    item.image = image
+                }
                 if let identifier {
                     item.identifier = NSUserInterfaceItemIdentifier(identifier)
                     item.setAccessibilityIdentifier(identifier)
@@ -198,8 +219,13 @@ enum TrailingMenuPresenter {
             case .divider:
                 menu.addItem(.separator())
 
-            case let .submenu(title, children, identifier):
+            case let .submenu(title, children, systemImage, identifier):
                 let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+                if let systemImage,
+                   let image = NSImage(systemSymbolName: systemImage, accessibilityDescription: nil) {
+                    image.isTemplate = true
+                    item.image = image
+                }
                 item.submenu = makeMenu(from: children)
                 if let identifier {
                     item.identifier = NSUserInterfaceItemIdentifier(identifier)

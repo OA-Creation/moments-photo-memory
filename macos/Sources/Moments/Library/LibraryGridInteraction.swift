@@ -212,10 +212,30 @@ struct LibrarySelectionSubtitle: ViewModifier {
     }
 }
 
+/// Menu-bar zoom actions published by `LibraryZoomControl` while the Moments
+/// grid is visible, so View › Zoom In (⌘+) and Zoom Out (⌘−) stay in sync with
+/// the toolbar zoom slider without colliding with the photo viewer.
+@MainActor
+@Observable
+final class LibraryZoomCommands {
+    var canZoomIn = false
+    var canZoomOut = false
+    var zoomIn: (() -> Void)?
+    var zoomOut: (() -> Void)?
+
+    func reset() {
+        canZoomIn = false
+        canZoomOut = false
+        zoomIn = nil
+        zoomOut = nil
+    }
+}
+
 /// The toolbar's thumbnail size control: − slider +, with ⌘− and ⌘+ like
 /// Photos. A wider window has more steps toward small photos.
 struct LibraryZoomControl: View {
     @Environment(SelectionModel.self) private var selection
+    @Environment(LibraryZoomCommands.self) private var zoomCommands: LibraryZoomCommands?
     @AppStorage(LibraryThumbnailSize.storageKey) private var chosen = LibraryThumbnailSize.defaultColumns
     let state: LibraryViewState
 
@@ -247,34 +267,42 @@ struct LibraryZoomControl: View {
     }
 
     var body: some View {
+        let canOut = position > 0
+        let canIn = position < steps.count - 1
         HStack(spacing: 6) {
             Button { zoom(-1) } label: { Image(systemName: "minus.magnifyingglass") }
-                .keyboardShortcut(shortcut("-"))
-                .disabled(position <= 0)
+                .disabled(!canOut)
                 .help(String(localized: "Smaller thumbnails (⌘−)"))
+                .accessibilityLabel(String(localized: "Smaller thumbnails", table: "MainWindow"))
                 .accessibilityIdentifier("library.zoom-out")
             Slider(
                 value: Self.sliderBinding(steps: steps, position: position, chosen: chosenBinding),
-                in: 0...Double(max(steps.count - 1, 1)),
-                step: 1
+                in: 0...Double(max(steps.count - 1, 1))
             )
             .frame(width: 90)
             .accessibilityLabel(String(localized: "Thumbnail size"))
             .accessibilityIdentifier("library.zoom")
             Button { zoom(1) } label: { Image(systemName: "plus.magnifyingglass") }
                 .keyboardShortcut(shortcut("="))
-                .disabled(position >= steps.count - 1)
+                .disabled(!canIn)
                 .help(String(localized: "Larger thumbnails (⌘+)"))
+                .accessibilityLabel(String(localized: "Larger thumbnails", table: "MainWindow"))
                 .accessibilityIdentifier("library.zoom-in")
         }
-        // Keyboards with a "+" key send ⌘+ rather than ⌘=.
-        .background {
-            Button("") { zoom(1) }
-                .keyboardShortcut(shortcut("+"))
-                .opacity(0)
-                .frame(width: 0, height: 0)
-                .accessibilityHidden(true)
+        .onChange(of: [position, steps.count, Int(state.windowWidth)], initial: true) { _, _ in
+            syncMenuCommands(canIn: canIn, canOut: canOut)
         }
+        .onDisappear {
+            zoomCommands?.reset()
+        }
+    }
+
+    private func syncMenuCommands(canIn: Bool, canOut: Bool) {
+        guard let zoomCommands else { return }
+        zoomCommands.canZoomIn = canIn
+        zoomCommands.canZoomOut = canOut
+        zoomCommands.zoomIn = { zoom(1) }
+        zoomCommands.zoomOut = { zoom(-1) }
     }
 
     static func sliderBinding(steps: [Int], position: Int, chosen: Binding<Int>) -> Binding<Double> {

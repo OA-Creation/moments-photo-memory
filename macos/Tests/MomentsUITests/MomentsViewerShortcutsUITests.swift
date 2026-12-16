@@ -204,6 +204,75 @@ final class MomentsViewerShortcutsUITests: XCTestCase {
         deApp.terminate()
     }
 
+    /// Regression for PR #629: main-window ⌘1/⌘2/⌘3, ⌘F, and ⌘+/⌘− must work
+    /// when the main window is key, and stay disabled when Settings is key so
+    /// Settings ⌘1–⌘4 switches Settings tabs without switching the main window.
+    func testMainWindowShortcutsYieldToSettingsAndWorkInMainWindow() {
+        let app = launch(language: "en", locale: "en_US")
+        let photoCount = element(in: app, identifier: "library.photoCount")
+        let tripsNew = element(in: app, identifier: "trips.new")
+        XCTAssertTrue(photoCount.waitForExistence(timeout: timeout), "Library did not load")
+
+        // 1. Main window: ⌘F focuses search, ⌘2 switches to Chapters, ⌘1 returns to Moments.
+        app.typeKey("f", modifierFlags: .command)
+        settle(0.3)
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: timeout), "Search field missing")
+        app.typeKey(.escape, modifierFlags: [])
+        settle(0.2)
+
+        app.typeKey("2", modifierFlags: .command)
+        XCTAssertTrue(tripsNew.waitForExistence(timeout: timeout), "⌘2 did not switch main window to Chapters")
+
+        app.typeKey("1", modifierFlags: .command)
+        XCTAssertTrue(photoCount.waitForExistence(timeout: timeout), "⌘1 did not return main window to Moments")
+
+        // Leave the main window on Chapters so pressing ⌘1 in Settings proves the
+        // background main window is untouched.
+        app.typeKey("2", modifierFlags: .command)
+        XCTAssertTrue(tripsNew.waitForExistence(timeout: timeout), "⌘2 did not switch main window to Chapters before opening Settings")
+
+        // 2. Open Settings in the foreground.
+        let gear = element(in: app, identifier: "sidebar.settings")
+        XCTAssertTrue(gear.waitForExistence(timeout: timeout))
+        gear.click()
+        let settingsPage = element(in: app, identifier: "settings.page")
+        XCTAssertTrue(settingsPage.waitForExistence(timeout: timeout), "Settings window did not open")
+        XCTAssertTrue(element(in: app, identifier: "settings.language.picker").waitForExistence(timeout: timeout), "Settings did not open on General tab")
+
+        // 3. While Settings is key, View › Moments/Chapters and Edit › Find… are disabled.
+        let viewMenu = app.menuBars.menuBarItems["View"]
+        XCTAssertTrue(viewMenu.waitForExistence(timeout: timeout))
+        viewMenu.click()
+        XCTAssertFalse(viewMenu.menuItems["Moments"].isEnabled, "View › Moments (⌘1) must be disabled while Settings is key")
+        XCTAssertFalse(viewMenu.menuItems["Chapters"].isEnabled, "View › Chapters (⌘2) must be disabled while Settings is key")
+        XCTAssertFalse(viewMenu.menuItems["Zoom In"].isEnabled, "View › Zoom In must be disabled while Settings is key")
+        XCTAssertFalse(viewMenu.menuItems["Zoom Out"].isEnabled, "View › Zoom Out must be disabled while Settings is key")
+        app.typeKey(.escape, modifierFlags: [])
+        settle(0.2)
+
+        let editMenu = app.menuBars.menuBarItems["Edit"]
+        XCTAssertTrue(editMenu.waitForExistence(timeout: timeout))
+        editMenu.click()
+        XCTAssertFalse(editMenu.menuItems["Find…"].isEnabled, "Edit › Find… (⌘F) must be disabled while Settings is key")
+        app.typeKey(.escape, modifierFlags: [])
+        settle(0.2)
+
+        // 4. Pressing ⌘3 and ⌘1 in Settings switches Settings tabs, not the main window.
+        app.typeKey("3", modifierFlags: .command)
+        XCTAssertTrue(element(in: app, identifier: "settings.ai-enabled").waitForExistence(timeout: timeout), "⌘3 in Settings did not switch to AI & Films tab")
+
+        app.typeKey("1", modifierFlags: .command)
+        XCTAssertTrue(element(in: app, identifier: "settings.language.picker").waitForExistence(timeout: timeout), "⌘1 in Settings did not switch back to General tab")
+
+        // 5. Close Settings and verify the main window stayed on Chapters.
+        app.typeKey("w", modifierFlags: .command)
+        XCTAssertTrue(settingsPage.waitForNonExistence(timeout: timeout), "⌘W did not close Settings")
+        XCTAssertTrue(tripsNew.waitForExistence(timeout: timeout), "Pressing ⌘1 in Settings hijacked the background main window away from Chapters")
+
+        app.terminate()
+    }
+
     // MARK: Helpers
 
     private func launch(language: String = "zh-Hans", locale: String = "zh_CN") -> XCUIApplication {

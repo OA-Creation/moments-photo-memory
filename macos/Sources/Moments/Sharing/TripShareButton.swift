@@ -23,6 +23,7 @@ struct TripShareButton: View {
                     TrailingMenuItem.action(
                         title: String(localized: "Stop sharing…"),
                         isDestructive: true,
+                        systemImage: "person.2.slash",
                         identifier: "trips.share.stop"
                     ) {
                         confirmStop = true
@@ -55,6 +56,7 @@ struct TripShareButton: View {
             sharing.setTrip(tripID, shared: true)
         default:
             sharing.preselect(tripID: tripID)
+            SettingsJump.request(SettingsJump.sharing)
             openSettings()
         }
     }

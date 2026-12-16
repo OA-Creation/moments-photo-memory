@@ -90,17 +90,7 @@ struct ContentView: View {
                 // Importing lives in the toolbar's + and the File menu; the
                 // sidebar foot keeps the way into Settings.
                 HStack {
-                    SettingsLink {
-                        Image(systemName: "gearshape")
-                            .font(.callout)
-                            .foregroundStyle(Paper.muted)
-                            .frame(width: 28, height: 28)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help(String(localized: "Settings"))
-                    .accessibilityLabel(String(localized: "Settings"))
-                    .accessibilityIdentifier("sidebar.settings")
+                    SidebarSettingsButton()
                     Spacer(minLength: 0)
                 }
                 .padding(.horizontal, 10)
@@ -288,6 +278,13 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: .libraryDecisionChanged)) { note in
             guard note.object as? String == ScreenImageRecordStore.key else { return }
             screenImages = ScreenImageRecordStore.record()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .momentsSelectSidebarPage)) { note in
+            guard let destination = note.object as? SidebarDestination else { return }
+            shared.forgetBackHistory()
+            selection = destination
+            if shared.mapScope != nil { shared.mapScope = nil }
+            shared.viewerRequest = nil
         }
         .onAppear {
             screenImages = ScreenImageRecordStore.record()
@@ -944,6 +941,31 @@ private struct PartnerActivityWatcher: View {
     }
 }
 
+private struct SidebarSettingsButton: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isHovered = false
+
+    var body: some View {
+        SettingsLink {
+            Image(systemName: "gearshape")
+                .font(.callout)
+                .foregroundStyle(isHovered ? Paper.ink : Paper.muted)
+                .frame(width: 28, height: 28)
+                .background(
+                    isHovered ? Paper.wellHover : Color.clear,
+                    in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .animation(Motion.animation(Motion.settle, reduceMotion: reduceMotion), value: isHovered)
+        .help(String(localized: "Settings"))
+        .accessibilityLabel(String(localized: "Settings"))
+        .accessibilityIdentifier("sidebar.settings")
+    }
+}
+
 private struct PartnerActivityToolbarButton: View {
     let model: PartnerActivityModel
     let popover: ClampedPopoverState
@@ -978,10 +1000,9 @@ private struct PartnerActivityToolbarButton: View {
                             .accessibilityIdentifier("toolbar.partnerActivity.unreadDot")
                     }
                 }
-                .frame(width: 26, height: 26)
+                .frame(width: 24, height: 24)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
             .help(String(localized: "Recent from \(label)"))
             .accessibilityLabel(String(localized: "Recent from \(label)"))
             .accessibilityIdentifier("toolbar.partnerActivity")
@@ -1047,56 +1068,14 @@ private struct PartnerActivityPopoverOverlay: View {
     }
 
     private func activityRow(_ entry: PartnerActivityItem) -> some View {
-        Button {
+        PartnerActivityRow(
+            entry: entry,
+            media: entry.mediaID.flatMap { store.liveItem(id: $0) },
+            kindLabel: kindLabel(entry.kind),
+            locale: locale
+        ) {
             open(entry)
-        } label: {
-            HStack(alignment: .top, spacing: 10) {
-                if let mediaID = entry.mediaID, let media = store.liveItem(id: mediaID) {
-                    ThumbnailView(item: media, width: 96, height: 96)
-                        .frame(width: 44, height: 44)
-                        .clipShape(RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous))
-                } else {
-                    RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous)
-                        .fill(Paper.well)
-                        .frame(width: 44, height: 44)
-                        .overlay {
-                            Image(systemName: "book.pages")
-                                .font(.callout)
-                                .foregroundStyle(Paper.partner)
-                        }
-                }
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        if entry.isUnread {
-                            Circle()
-                                .fill(Paper.partner)
-                                .frame(width: 6, height: 6)
-                        }
-                        Text(kindLabel(entry.kind))
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(Paper.partner)
-                        Spacer(minLength: 4)
-                        Text(entry.timestamp, format: .dateTime.month(.abbreviated).day().locale(locale))
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(Paper.muted)
-                    }
-                    Text(entry.text)
-                        .font(PaperType.comment)
-                        .foregroundStyle(Paper.ink)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-                }
-            }
-            .padding(8)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                entry.isUnread ? Paper.well : Paper.raised,
-                in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous))
         }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("partnerActivity.row.\(entry.id)")
     }
 
     private func kindLabel(_ kind: PartnerActivityItem.Kind) -> String {
@@ -1117,6 +1096,69 @@ private struct PartnerActivityPopoverOverlay: View {
         } else if let tripID = entry.tripID {
             onOpenChapter(tripID)
         }
+    }
+}
+
+private struct PartnerActivityRow: View {
+    let entry: PartnerActivityItem
+    let media: MediaItem?
+    let kindLabel: String
+    let locale: Locale
+    let action: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(alignment: .top, spacing: 10) {
+                if let media {
+                    ThumbnailView(item: media, width: 96, height: 96)
+                        .frame(width: 44, height: 44)
+                        .clipShape(RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous))
+                } else {
+                    RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous)
+                        .fill(Paper.well)
+                        .frame(width: 44, height: 44)
+                        .overlay {
+                            Image(systemName: "book.pages")
+                                .font(.callout)
+                                .foregroundStyle(Paper.partner)
+                        }
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        if entry.isUnread {
+                            Circle()
+                                .fill(Paper.partner)
+                                .frame(width: 6, height: 6)
+                        }
+                        Text(kindLabel)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(Paper.partner)
+                        Spacer(minLength: 4)
+                        Text(entry.timestamp, format: .dateTime.month(.abbreviated).day().locale(locale))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(Paper.muted)
+                    }
+                    Text(entry.text)
+                        .font(PaperType.comment)
+                        .foregroundStyle(Paper.ink)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                }
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                isHovered ? Paper.wellHover : (entry.isUnread ? Paper.well : Paper.raised),
+                in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .animation(Motion.animation(Motion.settle, reduceMotion: reduceMotion), value: isHovered)
+        .accessibilityIdentifier("partnerActivity.row.\(entry.id)")
     }
 }
 

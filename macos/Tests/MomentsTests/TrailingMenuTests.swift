@@ -322,4 +322,268 @@ final class TrailingMenuTests: XCTestCase {
         let children = container.accessibilityChildren() ?? []
         XCTAssertFalse(children.isEmpty, "AXPopover container must expose hosted SwiftUI children")
     }
+
+    // MARK: - Destructive Styling & SF Symbol Icons
+
+    func testMakeMenuStylesDestructiveItemsRedAndAttachesSystemImages() {
+        let menu = TrailingMenuPresenter.makeMenu(from: [
+            .action(title: "Rename…", systemImage: "pencil", identifier: "item.rename") {},
+            .action(
+                title: "Delete Chapter…",
+                isDestructive: true,
+                systemImage: "trash",
+                identifier: "item.delete"
+            ) {},
+            .action(
+                title: "Disabled Delete",
+                isEnabled: false,
+                isDestructive: true,
+                identifier: "item.deleteDisabled"
+            ) {},
+            .submenu(
+                title: "More",
+                items: [.action(title: "Sub") {}],
+                systemImage: "ellipsis.circle",
+                identifier: "item.sub"
+            ),
+        ])
+
+        XCTAssertEqual(menu.items.count, 4)
+
+        let normalItem = menu.items[0]
+        XCTAssertNil(normalItem.attributedTitle)
+        XCTAssertNotNil(normalItem.image)
+        XCTAssertTrue(normalItem.image?.isTemplate == true)
+
+        let destructiveItem = menu.items[1]
+        XCTAssertEqual(destructiveItem.attributedTitle?.string, "Delete Chapter…")
+        let destructiveColor = destructiveItem.attributedTitle?.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
+        XCTAssertEqual(destructiveColor, NSColor.systemRed)
+        XCTAssertNotNil(destructiveItem.image)
+
+        let disabledDestructiveItem = menu.items[2]
+        XCTAssertFalse(disabledDestructiveItem.isEnabled)
+        let disabledColor = disabledDestructiveItem.attributedTitle?.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
+        XCTAssertEqual(disabledColor, NSColor.systemRed.withAlphaComponent(0.45))
+
+        let submenuItem = menu.items[3]
+        XCTAssertNotNil(submenuItem.image)
+        XCTAssertTrue(submenuItem.image?.isTemplate == true)
+    }
+
+    // MARK: - Window Search Focus, Zoom Commands & Joining Share Visibility
+
+    func testWindowSearchFocusFindsVisibleSearchFieldAndSkipsHidden() {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        let hiddenField = NSSearchField(frame: NSRect(x: 10, y: 10, width: 120, height: 24))
+        hiddenField.isHidden = true
+        window.contentView?.addSubview(hiddenField)
+        XCTAssertFalse(WindowSearchFocus.focusSearchField(in: window))
+
+        let visibleField = NSSearchField(frame: NSRect(x: 10, y: 50, width: 160, height: 24))
+        window.contentView?.addSubview(visibleField)
+        XCTAssertTrue(WindowSearchFocus.focusSearchField(in: window))
+    }
+
+    func testJoiningShareRowVisibilityOnEmptyVsExistingLibrary() {
+        XCTAssertTrue(JoiningShareRow.shouldShow(joining: .inProgress, phase: .notShared, waitsAfterJoined: false))
+        XCTAssertTrue(JoiningShareRow.shouldShow(joining: .failed("offline"), phase: .notShared, waitsAfterJoined: false))
+        XCTAssertFalse(
+            JoiningShareRow.shouldShow(joining: nil, phase: .shared(isOwner: false), waitsAfterJoined: false),
+            "An existing library already joined as partner must not keep showing the joining progress row"
+        )
+        XCTAssertTrue(
+            JoiningShareRow.shouldShow(joining: nil, phase: .shared(isOwner: false), waitsAfterJoined: true),
+            "An empty library waits after joining until the first shared photos arrive"
+        )
+        XCTAssertFalse(JoiningShareRow.shouldShow(joining: nil, phase: .shared(isOwner: true), waitsAfterJoined: true))
+    }
+
+    func testLibraryZoomCommandsResetClearsHandlers() {
+        let commands = LibraryZoomCommands()
+        commands.canZoomIn = true
+        commands.canZoomOut = true
+        commands.zoomIn = {}
+        commands.zoomOut = {}
+
+        commands.reset()
+        XCTAssertFalse(commands.canZoomIn)
+        XCTAssertFalse(commands.canZoomOut)
+        XCTAssertNil(commands.zoomIn)
+        XCTAssertNil(commands.zoomOut)
+    }
+
+    func testMainWindowStringTableResolvesAllFiveKeysInThreeLanguages() throws {
+        let appBundle = Bundle.main
+        let expected: [(key: String, zh: String, de: String)] = [
+            ("Find…", "查找…", "Suchen…"),
+            ("Larger thumbnails", "放大缩略图", "Größere Miniaturen"),
+            ("Smaller thumbnails", "缩小缩略图", "Kleinere Miniaturen"),
+            ("Zoom In", "放大", "Vergrößern"),
+            ("Zoom Out", "缩小", "Verkleinern"),
+        ]
+        for (lang, pick): (String, ((key: String, zh: String, de: String)) -> String) in [
+            ("en", { $0.key }),
+            ("zh-Hans", { $0.zh }),
+            ("de", { $0.de }),
+        ] {
+            let lprojPath = try XCTUnwrap(appBundle.path(forResource: lang, ofType: "lproj"), "Missing \(lang).lproj")
+            let langBundle = try XCTUnwrap(Bundle(path: lprojPath))
+            for entry in expected {
+                XCTAssertEqual(
+                    L10nTable.mainWindow.localized(entry.key, bundle: langBundle),
+                    pick(entry),
+                    "MainWindow[\(lang)] mismatch for \(entry.key)"
+                )
+            }
+        }
+    }
+
+    // MARK: - Main Window Menu Availability & Focus Observer
+
+    func testMainWindowMenuAvailabilityBlocksSettingsSheetsModalsAndNonSearchablePages() {
+        let main = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 600, height: 400),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: true
+        )
+        let settings = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 500, height: 400),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: true
+        )
+        let modal = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 300, height: 200),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: true
+        )
+
+        // Main window key, no sheet or modal -> active.
+        XCTAssertTrue(MainWindowMenuAvailability.isMainWindowActive(
+            mainWindow: main,
+            keyWindow: main,
+            modalWindow: nil
+        ))
+        // Settings window in foreground -> main window menu shortcuts disabled (Settings ⌘1–⌘4 stays free).
+        XCTAssertFalse(MainWindowMenuAvailability.isMainWindowActive(
+            mainWindow: main,
+            keyWindow: settings,
+            modalWindow: nil
+        ))
+        // Sheet presented on main window (e.g. FilmPlayer ⌘1–⌘6) -> disabled.
+        XCTAssertFalse(MainWindowMenuAvailability.isMainWindowActive(
+            mainWindow: main,
+            keyWindow: main,
+            modalWindow: nil,
+            isSheetPresented: true
+        ))
+        // App modal panel open -> disabled.
+        XCTAssertFalse(MainWindowMenuAvailability.isMainWindowActive(
+            mainWindow: main,
+            keyWindow: main,
+            modalWindow: modal
+        ))
+        // No main window -> disabled.
+        XCTAssertFalse(MainWindowMenuAvailability.isMainWindowActive(
+            mainWindow: nil,
+            keyWindow: main,
+            modalWindow: nil
+        ))
+
+        // Page switching and zoom require an active main window.
+        XCTAssertTrue(MainWindowMenuAvailability.canSwitchPages(hasStore: true, isMainWindowActive: true))
+        XCTAssertFalse(MainWindowMenuAvailability.canSwitchPages(hasStore: true, isMainWindowActive: false))
+        XCTAssertFalse(MainWindowMenuAvailability.canSwitchPages(hasStore: false, isMainWindowActive: true))
+
+        XCTAssertTrue(MainWindowMenuAvailability.canZoom(hasStore: true, isMainWindowActive: true, isViewerOpen: false, canZoomInDirection: true))
+        XCTAssertFalse(MainWindowMenuAvailability.canZoom(hasStore: true, isMainWindowActive: false, isViewerOpen: false, canZoomInDirection: true))
+        XCTAssertFalse(MainWindowMenuAvailability.canZoom(hasStore: true, isMainWindowActive: true, isViewerOpen: true, canZoomInDirection: true))
+
+        // Find… (⌘F) only enabled on main window pages that host a search field.
+        XCTAssertTrue(MainWindowMenuAvailability.canFind(
+            hasStore: true, isMainWindowActive: true, isViewerOpen: false,
+            page: .library, isMapOpen: false, openTripID: nil,
+            isShowingFirstLaunch: false, hasLibraryItems: true
+        ))
+        XCTAssertFalse(MainWindowMenuAvailability.canFind(
+            hasStore: true, isMainWindowActive: true, isViewerOpen: false,
+            page: .library, isMapOpen: false, openTripID: nil,
+            isShowingFirstLaunch: true, hasLibraryItems: false
+        ), "First launch page has no search field")
+        XCTAssertTrue(MainWindowMenuAvailability.canFind(
+            hasStore: true, isMainWindowActive: true, isViewerOpen: false,
+            page: .trips, isMapOpen: false, openTripID: nil,
+            isShowingFirstLaunch: false, hasLibraryItems: true
+        ))
+        XCTAssertFalse(MainWindowMenuAvailability.canFind(
+            hasStore: true, isMainWindowActive: true, isViewerOpen: false,
+            page: .trips, isMapOpen: false, openTripID: "trip-1",
+            isShowingFirstLaunch: false, hasLibraryItems: true
+        ), "Chapter detail page unmounts TripShelfChrome and has no search field")
+        XCTAssertFalse(MainWindowMenuAvailability.canFind(
+            hasStore: true, isMainWindowActive: true, isViewerOpen: false,
+            page: .trips, isMapOpen: false, openTripID: nil,
+            isShowingFirstLaunch: false, hasLibraryItems: false
+        ), "Empty chapters page has no search field")
+        XCTAssertTrue(MainWindowMenuAvailability.canFind(
+            hasStore: true, isMainWindowActive: true, isViewerOpen: false,
+            page: .trips, isMapOpen: true, openTripID: "trip-1",
+            isShowingFirstLaunch: false, hasLibraryItems: true
+        ), "Full MapScreen hosts compactLibraryFilters search field")
+        XCTAssertFalse(MainWindowMenuAvailability.canFind(
+            hasStore: true, isMainWindowActive: true, isViewerOpen: false,
+            page: .recentlyDeleted, isMapOpen: false, openTripID: nil,
+            isShowingFirstLaunch: false, hasLibraryItems: true
+        ))
+        XCTAssertFalse(MainWindowMenuAvailability.canFind(
+            hasStore: true, isMainWindowActive: false, isViewerOpen: false,
+            page: .library, isMapOpen: false, openTripID: nil,
+            isShowingFirstLaunch: false, hasLibraryItems: true
+        ))
+    }
+
+    func testMainWindowFocusObserverTracksSheetLifecycleForFilmPlayerHotkeys() {
+        let commands = MainWindowCommands()
+        let observer = MainWindowFocusObserver(commands: commands)
+        let main = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 600, height: 400),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: true
+        )
+        let settings = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 500, height: 400),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: true
+        )
+
+        observer.attach(to: main)
+        observer.refresh(keyWindow: main, modalWindow: nil)
+        XCTAssertTrue(commands.isMainWindowActive)
+
+        // Simulates opening FilmPlayerSheet on the main window: ⌘1–⌘6 must not be hijacked.
+        NotificationCenter.default.post(name: NSWindow.willBeginSheetNotification, object: main)
+        observer.refresh(keyWindow: main, modalWindow: nil)
+        XCTAssertFalse(commands.isMainWindowActive, "Presenting a sheet such as FilmPlayer must disable main-window ⌘1–⌘3")
+
+        NotificationCenter.default.post(name: NSWindow.didEndSheetNotification, object: main)
+        observer.refresh(keyWindow: main, modalWindow: nil)
+        XCTAssertTrue(commands.isMainWindowActive)
+
+        // Simulates focusing Settings window: Settings ⌘1–⌘4 must not be hijacked.
+        observer.refresh(keyWindow: settings, modalWindow: nil)
+        XCTAssertFalse(commands.isMainWindowActive, "Focusing Settings window must disable main-window ⌘1–⌘3")
+
+        observer.detach()
+        XCTAssertFalse(commands.isMainWindowActive)
+    }
 }

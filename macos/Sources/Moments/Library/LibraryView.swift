@@ -949,6 +949,7 @@ struct LibraryView: View {
             if !criteria.searchText.isEmpty {
                 searchAccessoryBar
             }
+            LibraryJoiningShareBanner()
             ImportStatusView()
                 .padding(.horizontal, PaperMetrics.screenInset)
                 .padding(.vertical, 7)
@@ -2516,7 +2517,7 @@ private struct FirstLaunchImportView: View {
         let photosImporting: Bool = photos.state == .importing
         VStack(spacing: 20) {
             if let sharing {
-                JoiningShareRow(sharing: sharing)
+                JoiningShareRow(sharing: sharing, waitsAfterJoined: true)
             }
             PaperPlaneMark()
             Text(String(localized: "Bring your photos into Moments"))
@@ -2617,13 +2618,48 @@ private struct FirstLaunchImportView: View {
     }
 }
 
-/// After the partner opens an invitation link on a new library: joining
-/// (and, once joined, until the first photos arrive), or why it failed.
-private struct JoiningShareRow: View {
+/// Hosts `JoiningShareRow` over an existing library so a Mac that already has
+/// local photos still shows join progress and failure/retry when opening an
+/// invitation link, without making `LibraryView.body` observe `SharingController`.
+private struct LibraryJoiningShareBanner: View {
+    @Environment(SharingController.self) private var sharing: SharingController?
+
+    var body: some View {
+        if let sharing,
+           sharing.joining != nil,
+           JoiningShareRow.shouldShow(joining: sharing.joining, phase: sharing.phase, waitsAfterJoined: false) {
+            JoiningShareRow(sharing: sharing, waitsAfterJoined: false)
+                .padding(.horizontal, PaperMetrics.screenInset)
+                .padding(.top, 10)
+        }
+    }
+}
+
+/// After the partner opens an invitation link: joining (and, on an empty
+/// library, until the first shared photos arrive), or why it failed.
+struct JoiningShareRow: View {
     let sharing: SharingController
+    var waitsAfterJoined = true
+
+    static func shouldShow(
+        joining: SharingController.Joining?,
+        phase: SharingController.Phase,
+        waitsAfterJoined: Bool
+    ) -> Bool {
+        if case .failed = joining { return true }
+        return isWaiting(joining: joining, phase: phase, waitsAfterJoined: waitsAfterJoined)
+    }
+
+    static func isWaiting(
+        joining: SharingController.Joining?,
+        phase: SharingController.Phase,
+        waitsAfterJoined: Bool
+    ) -> Bool {
+        joining == .inProgress || (waitsAfterJoined && phase == .shared(isOwner: false))
+    }
 
     private var isWaiting: Bool {
-        sharing.joining == .inProgress || sharing.phase == .shared(isOwner: false)
+        Self.isWaiting(joining: sharing.joining, phase: sharing.phase, waitsAfterJoined: waitsAfterJoined)
     }
 
     var body: some View {

@@ -36,6 +36,9 @@ struct MomentsApp: App {
     /// switch in Settings › About.
     @State private var updates = AppUpdates.makeForApp()
     @State private var viewerCommands = ViewerCommands()
+    @State private var libraryZoomCommands = LibraryZoomCommands()
+    @State private var mainWindowCommands = MainWindowCommands()
+    @State private var shownDiagnostics: MenuDiagnosticsReport?
 
     #if DEBUG
     private var isUITestSmallWindow: Bool {
@@ -399,6 +402,9 @@ struct MomentsApp: App {
                     .environment(photosImportController)
                     .environment(sharing)
                     .environment(viewerCommands)
+                    .environment(libraryZoomCommands)
+                    .focusedSceneValue(\.mainWindowCommands, mainWindowCommands)
+                    .background { MainWindowFocusTracker(commands: mainWindowCommands) }
                     .onAppear {
                         sharing.configure(container: modelContainer)
                         importController.configure(container: modelContainer)
@@ -506,6 +512,9 @@ struct MomentsApp: App {
             }
         }
         .modifier(BackupRestoreAlert())
+        .sheet(item: $shownDiagnostics) { shown in
+            SendDiagnosticsSheet(report: shown.report)
+        }
         .preferredColorScheme(.light)
     }
 
@@ -696,26 +705,19 @@ struct MomentsApp: App {
                 .keyboardShortcut(".", modifiers: [])
                 .disabled(!viewerCommands.canFavorite)
             }
-            CommandGroup(before: .sidebar) {
-                Button("Zoom") {
-                    viewerCommands.toggleZoom?()
+            MainWindowMenuCommands(
+                hasStore: modelContainer != nil,
+                selection: selection,
+                libraryStore: libraryStore,
+                viewerCommands: viewerCommands,
+                libraryZoomCommands: libraryZoomCommands
+            )
+            CommandGroup(after: .help) {
+                Button(String(localized: "Send Diagnostics…")) {
+                    shownDiagnostics = MenuDiagnosticsReport(
+                        report: DiagnosticsExport.report(context: modelContainer?.mainContext, sync: sharing.diagnostics)
+                    )
                 }
-                .keyboardShortcut("z", modifiers: [])
-                .disabled(!viewerCommands.canZoom)
-
-                Button(viewerCommands.isShowingInfo ? String(localized: "Hide Info") : String(localized: "Show Info")) {
-                    viewerCommands.toggleInfo?()
-                }
-                .keyboardShortcut("i", modifiers: .command)
-                .disabled(!viewerCommands.canToggleInfo)
-
-                Button(viewerCommands.isShowingThumbnails ? String(localized: "Hide Thumbnails") : String(localized: "Show Thumbnails")) {
-                    viewerCommands.toggleThumbnails?()
-                }
-                .keyboardShortcut("s", modifiers: .option)
-                .disabled(!viewerCommands.canToggleThumbnails)
-
-                Divider()
             }
             CheckForUpdatesCommand(updates: updates)
         }
@@ -737,5 +739,368 @@ struct MomentsApp: App {
             .preferredColorScheme(.light)
         }
         .windowResizability(.contentSize)
+    }
+}
+
+private struct MenuDiagnosticsReport: Identifiable {
+    let id = UUID()
+    let report: DiagnosticsReport
+}
+
+extension Notification.Name {
+    static let momentsSelectSidebarPage = Notification.Name("Moments.SelectSidebarPage")
+}
+
+/// Focused-scene state for the main library window so menu shortcuts (⌘1–⌘3,
+/// ⌘F, ⌘+/⌘−) stay disabled while Settings (⌘1–⌘4), FilmPlayer sheets
+/// (⌘1–⌘6), or any other modal/sheet holds focus.
+@MainActor
+@Observable
+final class MainWindowCommands {
+    var isMainWindowActive = false
+}
+
+private struct MainWindowCommandsKey: FocusedValueKey {
+    typealias Value = MainWindowCommands
+}
+
+extension FocusedValues {
+    var mainWindowCommands: MainWindowCommands? {
+        get { self[MainWindowCommandsKey.self] }
+        set { self[MainWindowCommandsKey.self] = newValue }
+    }
+}
+
+/// Pure enablement rules for main-window menu bar commands.
+enum MainWindowMenuAvailability {
+    static func isMainWindowActive(
+        mainWindow: NSWindow?,
+        keyWindow: NSWindow?,
+        modalWindow: NSWindow?,
+        isSheetPresented: Bool = false
+    ) -> Bool {
+        guard let mainWindow else { return false }
+        guard keyWindow === mainWindow else { return false }
+        guard !isSheetPresented, mainWindow.attachedSheet == nil else { return false }
+        guard modalWindow == nil else { return false }
+        return true
+    }
+
+    static func canSwitchPages(
+        hasStore: Bool,
+        isMainWindowActive: Bool
+    ) -> Bool {
+        hasStore && isMainWindowActive
+    }
+
+    static func canFind(
+        hasStore: Bool,
+        isMainWindowActive: Bool,
+        isViewerOpen: Bool,
+        page: SidebarDestination,
+        isMapOpen: Bool,
+        openTripID: String?,
+        isShowingFirstLaunch: Bool,
+        hasLibraryItems: Bool
+    ) -> Bool {
+        guard hasStore, isMainWindowActive, !isViewerOpen else { return false }
+        if isMapOpen { return true }
+        switch page {
+        case .library:
+            return !isShowingFirstLaunch
+        case .trips:
+            return openTripID == nil && hasLibraryItems
+        case .recentlyDeleted:
+            return false
+        }
+    }
+
+    static func canZoom(
+        hasStore: Bool,
+        isMainWindowActive: Bool,
+        isViewerOpen: Bool,
+        canZoomInDirection: Bool
+    ) -> Bool {
+        hasStore && isMainWindowActive && !isViewerOpen && canZoomInDirection
+    }
+}
+
+/// Main-window menu bar commands scoped via `@FocusedValue(\.mainWindowCommands)`
+/// and live `NSWindow` key/sheet/modal tracking.
+private struct MainWindowMenuCommands: Commands {
+    let hasStore: Bool
+    let selection: SelectionModel
+    let libraryStore: LibraryStore
+    let viewerCommands: ViewerCommands
+    let libraryZoomCommands: LibraryZoomCommands
+    @FocusedValue(\.mainWindowCommands) private var focusedMainWindow: MainWindowCommands?
+
+    private var isMainWindowActive: Bool {
+        focusedMainWindow?.isMainWindowActive == true
+    }
+
+    private var canSwitchPages: Bool {
+        MainWindowMenuAvailability.canSwitchPages(
+            hasStore: hasStore,
+            isMainWindowActive: isMainWindowActive
+        )
+    }
+
+    private var canFind: Bool {
+        let itemCount = libraryStore.items.count
+        let isShowingFirstLaunch = !libraryStore.isInitialLoadInProgress
+            && LibraryLaunchState.shouldShowImportFlow(
+                hasCompletedFirstLaunch: LibraryLaunchDefaultsState.shared.firstLaunchCompleted,
+                itemCount: itemCount
+            )
+        return MainWindowMenuAvailability.canFind(
+            hasStore: hasStore,
+            isMainWindowActive: isMainWindowActive,
+            isViewerOpen: viewerCommands.isOpen,
+            page: selection.page,
+            isMapOpen: selection.mapScope != nil,
+            openTripID: selection.openTripID,
+            isShowingFirstLaunch: isShowingFirstLaunch,
+            hasLibraryItems: itemCount > 0
+        )
+    }
+
+    var body: some Commands {
+        CommandGroup(after: .textEditing) {
+            Divider()
+            Button(String(localized: "Find…", table: "MainWindow")) {
+                WindowSearchFocus.focusSearchField()
+            }
+            .keyboardShortcut("f", modifiers: .command)
+            .disabled(!canFind)
+        }
+        CommandGroup(before: .sidebar) {
+            Button(String(localized: "page.moments", defaultValue: "Moments")) {
+                NotificationCenter.default.post(name: .momentsSelectSidebarPage, object: SidebarDestination.library)
+            }
+            .keyboardShortcut("1", modifiers: .command)
+            .disabled(!canSwitchPages)
+
+            Button(String(localized: "Chapters")) {
+                NotificationCenter.default.post(name: .momentsSelectSidebarPage, object: SidebarDestination.trips)
+            }
+            .keyboardShortcut("2", modifiers: .command)
+            .disabled(!canSwitchPages)
+
+            Button(String(localized: "Recently Deleted")) {
+                NotificationCenter.default.post(name: .momentsSelectSidebarPage, object: SidebarDestination.recentlyDeleted)
+            }
+            .keyboardShortcut("3", modifiers: .command)
+            .disabled(!canSwitchPages)
+
+            Divider()
+
+            Button(String(localized: "Zoom In", table: "MainWindow")) {
+                libraryZoomCommands.zoomIn?()
+            }
+            .keyboardShortcut("+", modifiers: .command)
+            .disabled(!MainWindowMenuAvailability.canZoom(
+                hasStore: hasStore,
+                isMainWindowActive: isMainWindowActive,
+                isViewerOpen: viewerCommands.isOpen,
+                canZoomInDirection: libraryZoomCommands.canZoomIn
+            ))
+
+            Button(String(localized: "Zoom Out", table: "MainWindow")) {
+                libraryZoomCommands.zoomOut?()
+            }
+            .keyboardShortcut("-", modifiers: .command)
+            .disabled(!MainWindowMenuAvailability.canZoom(
+                hasStore: hasStore,
+                isMainWindowActive: isMainWindowActive,
+                isViewerOpen: viewerCommands.isOpen,
+                canZoomInDirection: libraryZoomCommands.canZoomOut
+            ))
+
+            Divider()
+
+            Button("Zoom") {
+                viewerCommands.toggleZoom?()
+            }
+            .keyboardShortcut("z", modifiers: [])
+            .disabled(!viewerCommands.canZoom)
+
+            Button(viewerCommands.isShowingInfo ? String(localized: "Hide Info") : String(localized: "Show Info")) {
+                viewerCommands.toggleInfo?()
+            }
+            .keyboardShortcut("i", modifiers: .command)
+            .disabled(!viewerCommands.canToggleInfo)
+
+            Button(viewerCommands.isShowingThumbnails ? String(localized: "Hide Thumbnails") : String(localized: "Show Thumbnails")) {
+                viewerCommands.toggleThumbnails?()
+            }
+            .keyboardShortcut("s", modifiers: .option)
+            .disabled(!viewerCommands.canToggleThumbnails)
+
+            Divider()
+        }
+    }
+}
+
+/// Tracks whether the hosting main `NSWindow` is currently key with no sheet or
+/// modal window open, without reading state in `ContentView.body`.
+private struct MainWindowFocusTracker: NSViewRepresentable {
+    let commands: MainWindowCommands
+
+    func makeCoordinator() -> MainWindowFocusObserver {
+        MainWindowFocusObserver(commands: commands)
+    }
+
+    func makeNSView(context: Context) -> TrackingNSView {
+        let view = TrackingNSView()
+        view.onWindowChange = { [weak coordinator = context.coordinator] window in
+            coordinator?.attach(to: window)
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: TrackingNSView, context: Context) {
+        context.coordinator.attach(to: nsView.window)
+    }
+
+    static func dismantleNSView(_ nsView: TrackingNSView, coordinator: MainWindowFocusObserver) {
+        nsView.onWindowChange = nil
+        coordinator.detach()
+    }
+
+    final class TrackingNSView: NSView {
+        var onWindowChange: ((NSWindow?) -> Void)?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            onWindowChange?(window)
+        }
+    }
+}
+
+/// Observes a main `NSWindow`'s key, sheet, and modal state for `MainWindowCommands`.
+@MainActor
+final class MainWindowFocusObserver {
+    private let commands: MainWindowCommands
+    private weak var observedWindow: NSWindow?
+    private var tokens: [NSObjectProtocol] = []
+    private var attachedSheetObservation: NSKeyValueObservation?
+    private var isSheetBeginning = false
+
+    init(commands: MainWindowCommands) {
+        self.commands = commands
+    }
+
+    func attach(to window: NSWindow?) {
+        if observedWindow === window {
+            refresh()
+            return
+        }
+        detach()
+        observedWindow = window
+        guard let window else {
+            commands.isMainWindowActive = false
+            return
+        }
+        let center = NotificationCenter.default
+        tokens = [
+            center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refresh() }
+            },
+            center.addObserver(forName: NSWindow.didResignKeyNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refresh() }
+            },
+            center.addObserver(forName: NSWindow.willBeginSheetNotification, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.isSheetBeginning = true
+                    self?.refresh()
+                }
+            },
+            center.addObserver(forName: NSWindow.didEndSheetNotification, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.isSheetBeginning = false
+                    self?.refresh()
+                }
+            },
+            center.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.detach() }
+            },
+            center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refresh() }
+            },
+            center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refresh() }
+            }
+        ]
+        attachedSheetObservation = window.observe(\.attachedSheet, options: [.new]) { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.refresh() }
+        }
+        refresh()
+    }
+
+    func detach() {
+        for token in tokens {
+            NotificationCenter.default.removeObserver(token)
+        }
+        tokens.removeAll()
+        attachedSheetObservation?.invalidate()
+        attachedSheetObservation = nil
+        observedWindow = nil
+        isSheetBeginning = false
+        if commands.isMainWindowActive {
+            commands.isMainWindowActive = false
+        }
+    }
+
+    func refresh(keyWindow: NSWindow? = NSApp.keyWindow, modalWindow: NSWindow? = NSApp.modalWindow) {
+        let active = MainWindowMenuAvailability.isMainWindowActive(
+            mainWindow: observedWindow,
+            keyWindow: keyWindow,
+            modalWindow: modalWindow,
+            isSheetPresented: isSheetBeginning
+        )
+        if commands.isMainWindowActive != active {
+            commands.isMainWindowActive = active
+        }
+    }
+}
+
+/// Focuses the key window's toolbar search field for Edit › Find… (⌘F).
+@MainActor
+enum WindowSearchFocus {
+    @discardableResult
+    static func focusSearchField(in window: NSWindow? = NSApp.keyWindow) -> Bool {
+        guard let window else { return false }
+        if let items = window.toolbar?.items {
+            for item in items {
+                if let searchItem = item as? NSSearchToolbarItem {
+                    searchItem.beginSearchInteraction()
+                    return true
+                }
+                if let field = findSearchField(in: item.view) {
+                    window.makeFirstResponder(field)
+                    return true
+                }
+            }
+        }
+        if let root = window.contentView?.superview,
+           let field = findSearchField(in: root) {
+            window.makeFirstResponder(field)
+            return true
+        }
+        return false
+    }
+
+    private static func findSearchField(in view: NSView?) -> NSSearchField? {
+        guard let view else { return nil }
+        if let field = view as? NSSearchField, !field.isHiddenOrHasHiddenAncestor {
+            return field
+        }
+        for subview in view.subviews {
+            if let found = findSearchField(in: subview) {
+                return found
+            }
+        }
+        return nil
     }
 }
