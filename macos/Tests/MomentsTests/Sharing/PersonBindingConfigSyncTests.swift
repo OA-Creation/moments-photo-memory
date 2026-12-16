@@ -257,6 +257,94 @@ final class PersonBindingConfigSyncTests: XCTestCase {
         XCTAssertTrue(pending.saves.isEmpty && pending.deletes.isEmpty)
     }
 
+    func testCloudSyncEngineOnOffOnSwitchDiscardsPersistedPendingWithoutServerDelete() async throws {
+        let container = try makeContainer()
+        let ownZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+        let stateFolder = folder.appending(path: "engine-toggle-state")
+        let previews = SharedPreviewFiles(folder: folder.appending(path: "previews-toggle"))
+        let accounts = SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount)
+        let bindingKey = SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.personRecipientBindingsRecordID)
+
+        // 1. Flag ON: fetch binding record into state.base, then delete locally and reconcile -> persists `.delete`.
+        let engineOn = try CloudSyncEngine.makeForTesting(
+            container: container,
+            scope: .privateDatabase,
+            zones: [.init(space: .own, zoneID: ownZoneID, stateFolder: stateFolder, recordNameKey: ownKey)],
+            accounts: accounts,
+            previews: previews,
+            dailyCirclesEnabled: { true }
+        )
+        let initialBindings = PersonRecipientBindings([
+            "p-partner": PersonRecipientBinding(personID: "p-partner", target: .partner, autoSend: true, updatedAt: t0)
+        ])
+        var wireRec = SyncModelCoding.syncedDecisionRecord(
+            key: PeopleDecisionKeys.recipientBindings,
+            payload: try XCTUnwrap(initialBindings.encodeJSONString()),
+            ownerAccountID: ownerAccount,
+            updatedAt: t0
+        )
+        wireRec.set(SyncSchema.idField, wireRec.id)
+        wireRec.set(SyncSchema.formatField, 1)
+        let ckRec = try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+            from: wireRec,
+            space: .own,
+            recordName: OwnZoneRecordName.make(type: .peopleGroup, wireID: wireRec.id, key: ownKey),
+            zoneID: ownZoneID,
+            systemFields: nil,
+            assetFile: { _ in nil }
+        ))
+        await engineOn.testApplyFetched(modifications: [ckRec])
+        await engineOn.testMarkZoneComplete(for: .own)
+        let baseOn = await engineOn.testBaseSystemFields(for: bindingKey, in: ownZoneID)
+        XCTAssertNotNil(baseOn)
+
+        // Delete locally and reconcile while flag ON -> queues durable `.delete` in stateFolder.
+        let delChanges = try captureDidSave(container.mainContext) {
+            try writeBindingsRow(PersonRecipientBindings(), updatedAt: t0.addingTimeInterval(20), in: container.mainContext)
+        }
+        _ = await engineOn.reconcile(sharingScope: .wholeLibrary, localChanges: delChanges)
+        let pendingWhileOn = await engineOn.testPendingKeys(for: ownZoneID)
+        XCTAssertTrue(pendingWhileOn.deletes.contains(bindingKey))
+
+        // 2. Restart engine with flag OFF on same stateFolder: init must discard persisted `.delete` without touching server!
+        let engineOff = try CloudSyncEngine.makeForTesting(
+            container: container,
+            scope: .privateDatabase,
+            zones: [.init(space: .own, zoneID: ownZoneID, stateFolder: stateFolder, recordNameKey: ownKey)],
+            accounts: accounts,
+            previews: previews,
+            dailyCirclesEnabled: { false }
+        )
+        let pendingAfterOff = await engineOff.testPendingKeys(for: ownZoneID)
+        XCTAssertTrue(pendingAfterOff.saves.isEmpty && pendingAfterOff.deletes.isEmpty)
+        let outgoingOff = await engineOff.testBuildOutgoingRecords(for: .own)
+        XCTAssertTrue(outgoingOff.saves.isEmpty && outgoingOff.deletes.isEmpty)
+        let baseOff = await engineOff.testBaseSystemFields(for: bindingKey, in: ownZoneID)
+        XCTAssertNotNil(baseOff)
+
+        // 3. Re-enable flag ON with a fresh local binding -> reconciles cleanly and builds outgoing save!
+        let editedBindings = PersonRecipientBindings([
+            "p-partner": PersonRecipientBinding(personID: "p-partner", target: .circle("c-back"), autoSend: false, updatedAt: t0.addingTimeInterval(40))
+        ])
+        try writeBindingsRow(editedBindings, updatedAt: t0.addingTimeInterval(40), in: container.mainContext)
+        try container.mainContext.save()
+
+        let engineBackOn = try CloudSyncEngine.makeForTesting(
+            container: container,
+            scope: .privateDatabase,
+            zones: [.init(space: .own, zoneID: ownZoneID, stateFolder: stateFolder, recordNameKey: ownKey)],
+            accounts: accounts,
+            previews: previews,
+            dailyCirclesEnabled: { true }
+        )
+        await engineBackOn.testMarkZoneComplete(for: .own)
+        _ = await engineBackOn.reconcile(sharingScope: .wholeLibrary)
+        let pendingBackOn = await engineBackOn.testPendingKeys(for: ownZoneID)
+        XCTAssertTrue(pendingBackOn.saves.contains(bindingKey))
+        let outgoingBackOn = await engineBackOn.testBuildOutgoingRecords(for: .own)
+        XCTAssertEqual(outgoingBackOn.saves.count, 1)
+    }
+
     // MARK: - 2. Flag-on bidirectional Mac <-> iPhone sync in moments-own only
 
     func testFlagOnBidirectionalSyncMacAndIPhoneViaOwnZoneOnly() async throws {

@@ -563,6 +563,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 slot.coordinator.ignoresKey = { key in
                     key == bindingKey && !dailyCirclesEnabled()
                 }
+                if slot.coordinator.discardIgnoredPending() {
+                    try? slot.coordinator.flush()
+                }
             }
             builtSlots.append(slot)
         }

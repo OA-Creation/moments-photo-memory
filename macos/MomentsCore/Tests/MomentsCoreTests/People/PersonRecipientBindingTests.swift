@@ -487,6 +487,134 @@ final class PersonRecipientBindingTests: XCTestCase {
         XCTAssertNotNil(state.base(for: bindingKey))
     }
 
+    func testSyncCoordinatorIgnoresKeyOnOffOnClearsPendingSaveAndDeleteWithoutTouchingServer() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("moments-ignores-toggle-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let state = try SyncStateStore(folder: dir)
+        let store = InMemorySyncLocalStore()
+        let accounts = SyncAccountMap(currentAccountID: "_me", partnerAccountID: "_partner")
+        let coord = SyncCoordinator(accounts: accounts, state: state, database: .privateDatabase, space: .own, local: store)
+        coord.zoneIsComplete = true
+
+        let bindingKey = SyncRecordKey(.peopleGroup, PersonRecipientBindings.syncedRecordID)
+        var flagEnabled = true
+        coord.ignoresKey = { key in key == bindingKey && !flagEnabled }
+
+        let initialBindings = PersonRecipientBindings([
+            "p-1": PersonRecipientBinding(personID: "p-1", target: .partner, autoSend: true, updatedAt: t0)
+        ])
+        var serverRec = SyncRecord(type: .peopleGroup, id: PersonRecipientBindings.syncedRecordID)
+        serverRec["name"] = .string(PersonRecipientBindings.decisionKey)
+        serverRec["memberPersonIDs"] = .string(initialBindings.encodeJSONString() ?? "[]")
+        serverRec["sortOrder"] = .int(-1)
+        serverRec["ownerAccountID"] = .string("_me")
+        serverRec["updatedAt"] = .date(t0)
+
+        // 1. Flag ON: server record synced into base and local, then user deletes locally -> pending `.delete`.
+        _ = coord.fetched(serverRec, recordName: "ok-bindings", systemFields: nil)
+        store.remove(bindingKey)
+        coord.localRecordDeleted(bindingKey)
+        XCTAssertEqual(coord.pending.pending(bindingKey)?.operation, .delete)
+
+        // 2. Toggle flag OFF BEFORE sending: `outgoingBatch` must NOT emit `.delete` and must clear `pending`!
+        flagEnabled = false
+        let batchAfterDeleteOff = coord.outgoingBatch()
+        XCTAssertTrue(batchAfterDeleteOff.isEmpty, "Stale queued delete must never go to server when flag flips off")
+        XCTAssertEqual(coord.pending.count, 0, "Pending queue must not stay wedged when flag flips off")
+        XCTAssertNotNil(state.base(for: bindingKey), "Base entry stays intact so re-enabling flag reconciles cleanly")
+
+        // 3. Flag ON again: edit binding -> pending `.save`, then toggle OFF -> cleared without wedging queue!
+        flagEnabled = true
+        let editedBindings = PersonRecipientBindings([
+            "p-1": PersonRecipientBinding(personID: "p-1", target: .circle("c-new"), autoSend: false, updatedAt: t0.addingTimeInterval(30))
+        ])
+        var editedRec = serverRec
+        editedRec["memberPersonIDs"] = .string(editedBindings.encodeJSONString() ?? "[]")
+        editedRec["updatedAt"] = .date(t0.addingTimeInterval(30))
+        store.apply(editedRec)
+        coord.localRecordChanged(bindingKey)
+        XCTAssertEqual(coord.pending.pending(bindingKey)?.operation, .save)
+
+        flagEnabled = false
+        XCTAssertTrue(coord.outgoingBatch().isEmpty)
+        XCTAssertEqual(coord.pending.count, 0, "Stale queued save must be discarded, never wedged")
+
+        // 4. In-flight save callbacks (`saveConflicted` / `saveFailedBecauseRecordIsGone`) while flag is OFF
+        //    must only drop pending without mutating local store or state.base.
+        let fakeChange = SyncPendingChange(key: bindingKey, operation: .save, sequence: 99)
+        XCTAssertNil(coord.saveConflicted(fakeChange, serverRecord: serverRec, recordName: "ok-bindings", systemFields: nil))
+        XCTAssertEqual(store.record(for: bindingKey)?.fields["memberPersonIDs"], editedRec.fields["memberPersonIDs"])
+        coord.saveFailedBecauseRecordIsGone(fakeChange)
+        XCTAssertNotNil(state.base(for: bindingKey))
+        XCTAssertEqual(store.record(for: bindingKey)?.fields["memberPersonIDs"], editedRec.fields["memberPersonIDs"])
+
+        // 5. Toggle flag back ON: reconcile cleanly re-queues the local edit!
+        flagEnabled = true
+        coord.updateSharedKeys([bindingKey])
+        coord.reconcile(localRecords: [editedRec])
+        XCTAssertEqual(coord.pending.pending(bindingKey)?.operation, .save)
+        let batchBackOn = coord.outgoingBatch()
+        XCTAssertEqual(batchBackOn.count, 1)
+    }
+
+    func testSyncCoordinatorIgnoresKeyDuringRestoreCatchUpAndIncompleteOwnZone() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("moments-ignores-restore-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let state = try SyncStateStore(folder: dir)
+        let store = InMemorySyncLocalStore()
+        let accounts = SyncAccountMap(currentAccountID: "_me", partnerAccountID: "_partner")
+        let coord = SyncCoordinator(accounts: accounts, state: state, database: .privateDatabase, space: .own, local: store)
+        coord.zoneIsComplete = true
+
+        let bindingKey = SyncRecordKey(.peopleGroup, PersonRecipientBindings.syncedRecordID)
+        var flagEnabled = true
+        coord.ignoresKey = { key in key == bindingKey && !flagEnabled }
+
+        var serverRec = SyncRecord(type: .peopleGroup, id: PersonRecipientBindings.syncedRecordID)
+        serverRec["name"] = .string(PersonRecipientBindings.decisionKey)
+        serverRec["memberPersonIDs"] = .string("[]")
+        serverRec["sortOrder"] = .int(-1)
+        serverRec["ownerAccountID"] = .string("_me")
+        serverRec["updatedAt"] = .date(t0)
+
+        // Seed base while flag is ON, then turn flag OFF.
+        _ = coord.fetched(serverRec, recordName: "ok-bindings", systemFields: nil)
+        store.remove(bindingKey)
+        flagEnabled = false
+
+        // Incomplete own zone with only ignored key in base must NOT set waitedForWholeZone.
+        coord.zoneIsComplete = false
+        coord.waitedForWholeZone = false
+        coord.updateSharedKeys([])
+        XCTAssertFalse(coord.waitedForWholeZone)
+
+        // Restore catch-up (`noteDeletedHere` + `finishCatchingUpAfterRestore`) must NOT enqueue delete for ignored key.
+        let restoreRoot = dir.appendingPathComponent("restore-root", isDirectory: true)
+        let acctFolder = SyncStateStore.accountFolder(root: restoreRoot, accountID: "_me")
+        let ownFolder = SyncStateStore.engineFolder(accountFolder: acctFolder, space: .own)
+        _ = try SyncStateStore(folder: ownFolder)
+        try SyncStateStore.forgetProgressAfterRestore(root: restoreRoot, restoredAt: t0.addingTimeInterval(10))
+        let restoredState = try SyncStateStore(folder: ownFolder)
+        XCTAssertTrue(restoredState.isCatchingUpAfterRestore)
+        let restoredStore = InMemorySyncLocalStore()
+        let restoredCoord = SyncCoordinator(accounts: accounts, state: restoredState, database: .privateDatabase, space: .own, local: restoredStore)
+        // Seed base while flag is ON during catch-up, then flip flag OFF before reconcile/finishCatchingUpAfterRestore.
+        flagEnabled = true
+        restoredCoord.ignoresKey = { key in key == bindingKey && !flagEnabled }
+        _ = restoredCoord.fetched(serverRec, recordName: "ok-bindings", systemFields: nil)
+        restoredStore.remove(bindingKey)
+        flagEnabled = false
+        restoredCoord.updateSharedKeys([])
+        restoredCoord.reconcile(localRecords: [])
+        restoredCoord.zoneIsComplete = true
+        try restoredCoord.finishCatchingUpAfterRestore(localRecords: [], sharedKeys: [])
+        XCTAssertEqual(restoredCoord.pending.count, 0)
+        XCTAssertTrue(restoredCoord.outgoingBatch().isEmpty)
+        XCTAssertNotNil(restoredState.base(for: bindingKey))
+    }
+
     private func unitVector(_ angle: Double, dimension: Int = 128) -> [Float] {
         var v = Array(repeating: Float(0), count: dimension)
         v[0] = Float(cos(angle))

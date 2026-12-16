@@ -213,7 +213,7 @@ public final class SyncCoordinator {
     }
 
     private func consider(_ record: SyncRecord) {
-        guard record.type.spaces.contains(space), !heldBackKeys.contains(record.key) else { return }
+        guard record.type.spaces.contains(space), !heldBackKeys.contains(record.key), ignoresKey?(record.key) != true else { return }
         guard accounts.canEdit(record), pushOnly?(record) ?? true else { return }
         guard !waitsForCatchUp(record.key) else { return }
         guard let record = keepingOwnersChoices(record) else { return }
@@ -634,10 +634,28 @@ public final class SyncCoordinator {
         }
     }
 
+    /// Discards any queued saves or deletes (and in-flight phone saves) for
+    /// keys currently ignored by ``ignoresKey``, so turning a feature flag off
+    /// never sends stale deletes to the server and never leaves stale saves
+    /// wedged in `pending`. Returns whether anything was discarded.
+    @discardableResult
+    public func discardIgnoredPending() -> Bool {
+        guard let ignoresKey else { return false }
+        var changed = false
+        for key in pending.keys(for: .save) + pending.keys(for: .delete) where ignoresKey(key) {
+            pending.discard(key)
+            deferred.remove(key)
+            savesInFlight.removeValue(forKey: key)
+            changed = true
+        }
+        return changed
+    }
+
     /// Resolves a phone's older-stamped local copy against the zone's newer
     /// copy as a conflict: the zone's words win on the phone and the phone's
     /// words are kept as an earlier version.
     func resolveOlderLocalCopy(_ mine: SyncRecord, against zoneBase: SyncRecord) {
+        guard ignoresKey?(mine.key) != true else { return }
         let result = SyncMerger.merge(base: nil, local: mine, server: zoneBase)
         local.apply(result.merged)
         keep(result.keptRevisions)
@@ -653,6 +671,7 @@ public final class SyncCoordinator {
     /// catches edits made while sync was off. Records are in local spelling.
     public func reconcile(localRecords: [SyncRecord]) {
         guard !isPhoneMode else { return }
+        _ = discardIgnoredPending()
         let localRecords = localRecords.filter { $0.type.spaces.contains(space) && ignoresKey?($0.key) != true }
         if state.isCatchingUpAfterRestore { noteRestoredLibrary(localRecords) }
         var present = Set<SyncRecordKey>()
@@ -745,7 +764,7 @@ public final class SyncCoordinator {
             // (``finishCatchingUpAfterRestore(localRecords:sharedKeys:saveLibrary:)``).
             // The scope is then worked out afresh against the whole zone, as
             // at launch, so a trip unshared before the restore still leaves.
-            sharedKeys = keys.union(state.allBaseKeys().filter { $0.type.spaces.contains(space) })
+            sharedKeys = keys.union(state.allBaseKeys().filter { $0.type.spaces.contains(space) && ignoresKey?($0) != true })
             waitedForWholeZone = true
             return
         }
@@ -754,7 +773,7 @@ public final class SyncCoordinator {
             // after launch), new local records may queue for upload, but
             // nothing leaves the zone and `scopeKeys` stays untouched so the
             // full diff runs once the whole zone is here.
-            let baseKeys = Set(state.allBaseKeys().filter { $0.type.spaces.contains(space) })
+            let baseKeys = Set(state.allBaseKeys().filter { $0.type.spaces.contains(space) && ignoresKey?($0) != true })
             sharedKeys = keys.union(baseKeys)
             for key in keys where state.baseEntry(for: key) == nil {
                 if let record = local.record(for: key), accounts.canEdit(record) {
@@ -859,7 +878,7 @@ public final class SyncCoordinator {
             // the zone is not all here yet (``zoneIsComplete``).
             let aTripIsMissingHere = state.allBaseKeys().contains { $0.type == .trip && local.record(for: $0) == nil }
             var leaving: [SyncRecordKey] = []
-            for key in state.allBaseKeys() where !keys.contains(key) && pending.pending(key)?.operation != .delete {
+            for key in state.allBaseKeys() where !keys.contains(key) && ignoresKey?(key) != true && pending.pending(key)?.operation != .delete {
                 guard let base = state.base(for: key), accounts.canEdit(base) else { continue }
                 if hangsOffOwnPhoto(base) {
                     if onlyItsTripIsMissingHere(base) { continue }
@@ -1064,7 +1083,7 @@ public final class SyncCoordinator {
         let before: Set<SyncRecordKey> = deletedHereSinceRestore()
         var noted: Set<SyncRecordKey> = before.filter { (key: SyncRecordKey) -> Bool in !present.contains(key) }
         var gone: [SyncRecord] = []
-        for key in state.allBaseKeys() where !present.contains(key) && !noted.contains(key) {
+        for key in state.allBaseKeys() where !present.contains(key) && !noted.contains(key) && ignoresKey?(key) != true {
             guard pending.pending(key) == nil, !setAsideKeys.contains(key), !isOthersPhoto(key),
                   let base = state.base(for: key), accounts.canEdit(base), !wentWithTheZone(base) else { continue }
             // His trips stay in the zone her Mac syncs (``keepsTripInZone(_:)``).
@@ -1226,7 +1245,7 @@ public final class SyncCoordinator {
         // zone has taken out what it hung off since: this person's words
         // they deleted on the other person's photo do not wait in the zone
         // for that photo.
-        for key in deletedHereSinceRestore().sorted() where !here.contains(key) && pending.pending(key) == nil {
+        for key in deletedHereSinceRestore().sorted() where !here.contains(key) && ignoresKey?(key) != true && pending.pending(key) == nil {
             guard let base = state.base(for: key), !wentWithTheZone(base) else { continue }
             pending.enqueueDelete(key)
         }
@@ -1414,7 +1433,7 @@ public final class SyncCoordinator {
     private func initialScope(newKeys: Set<SyncRecordKey>) -> Set<SyncRecordKey> {
         guard database == .privateDatabase else { return [] }
         var bases: [SyncRecordKey: SyncRecord] = [:]
-        for key in state.allBaseKeys() {
+        for key in state.allBaseKeys() where ignoresKey?(key) != true {
             if let base = state.base(for: key) { bases[key] = base }
         }
         var seed = Set<SyncRecordKey>()
@@ -1478,7 +1497,8 @@ public final class SyncCoordinator {
         // person can free iCloud space. In phone mode, words go before comments
         // and earlier versions so re-checking the rule drops children whose
         // parent is no longer allowed either.
-        var queued = pending.nextBatch(limit: limit, holding: { deletesOnly || waitsForCatchUp($0) || ignoresKey?($0) == true })
+        _ = discardIgnoredPending()
+        var queued = pending.nextBatch(limit: limit, holding: { deletesOnly || waitsForCatchUp($0) })
         if isPhoneMode {
             let saves = queued.filter { $0.operation == .save }.sorted { PhoneWriteRule.wordsFirst($0.key, $1.key) }
             let deletes = queued.filter { $0.operation == .delete }
@@ -1487,7 +1507,7 @@ public final class SyncCoordinator {
         for change in queued {
             switch change.operation {
             case .save:
-                guard change.key.type.spaces.contains(space), !heldBackKeys.contains(change.key) else {
+                guard change.key.type.spaces.contains(space), !heldBackKeys.contains(change.key), ignoresKey?(change.key) != true else {
                     pending.discard(change.key)
                     continue
                 }
@@ -1537,7 +1557,7 @@ public final class SyncCoordinator {
                     change: change
                 ))
             case .delete:
-                guard change.key.type.spaces.contains(space) else {
+                guard change.key.type.spaces.contains(space), ignoresKey?(change.key) != true else {
                     pending.discard(change.key)
                     continue
                 }
@@ -1582,6 +1602,13 @@ public final class SyncCoordinator {
     /// Merge, keep the losing words, and queue the result again.
     @discardableResult
     public func saveConflicted(_ change: SyncPendingChange, serverRecord: SyncRecord, recordName: String, systemFields: Data?) -> SyncMergeResult? {
+        if ignoresKey?(change.key) == true {
+            if savesInFlight[change.key]?.sequence == change.sequence {
+                savesInFlight.removeValue(forKey: change.key)
+            }
+            pending.discard(change.key)
+            return nil
+        }
         guard serverRecord.type.spaces.contains(space) else {
             pending.discard(change.key)
             return nil
@@ -1652,6 +1679,11 @@ public final class SyncCoordinator {
     /// device had unsynced authored text edits on the record, preserve those
     /// words locally as a `MemoryRevision` so offline writing is never lost.
     public func saveFailedBecauseRecordIsGone(_ change: SyncPendingChange) {
+        if ignoresKey?(change.key) == true {
+            savesInFlight.removeValue(forKey: change.key)
+            pending.discard(change.key)
+            return
+        }
         let base = state.base(for: change.key)
         let rescuedEdits = unsyncedAuthoredTextRevisions(for: change.key, base: base)
         savesInFlight.removeValue(forKey: change.key)
