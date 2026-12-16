@@ -997,4 +997,111 @@ final class MomentsTabUITests: PhoneUITestCase {
         XCTAssertEqual(grid.value as? String, "5", "pinch 0.15 s after slide-select did not reach 5 columns")
         XCTAssertEqual(selectedCount(), 3, "pinch 0.15 s after lifting slide-select wiped out the 3 selected photos")
     }
+
+    /// R3 Reduce Motion & Search-to-Select regressions:
+    /// - P1-3: under Reduce Motion, pinching 3 -> 5 -> 9 -> 3 and tapping 9 -> 5
+    ///   steps directly across tiers without opening a photo.
+    /// - P2-8 + P2-3: entering selection mode from an active search clears the
+    ///   search query and hides the search field cleanly, and the selection bar
+    ///   enters and exits cleanly under Reduce Motion.
+    /// - P3: single-tapping an opened photo hides and restores chrome cleanly
+    ///   under Reduce Motion.
+    func testReduceMotionPinchSelectionSearchResetAndChromeToggle() {
+        launch(more: ["-MomentsPhoneBulkPhotos", "45", "-MomentsUITestReduceMotion"])
+        XCTAssertTrue(openTab("tab.moments"), "the tab bar has no Moments tab")
+        let grid: XCUIElement = expect("moments.grid", "the Moments grid is missing")
+        expect("moments.photo", "Moments photo grid tile is missing")
+        let countLabel: XCUIElement = expect("moments.count", "Moments photo count label is missing")
+        let fullCountLabel: String = countLabel.label
+        XCTAssertEqual(columns(of: grid), 3, "the grid starts at three columns")
+
+        // P1-3: pinch 3 -> 5 -> 9, tap 9 -> 5, spread 5 -> 3 under Reduce Motion.
+        pinchMiddle(withScale: 0.6, velocity: -0.5)
+        XCTAssertTrue(waitForColumns(5, of: grid), "Reduce Motion pinch did not step from 3 to 5 columns")
+        pinchMiddle(withScale: 0.5, velocity: -0.5)
+        XCTAssertTrue(waitForColumns(9, of: grid), "Reduce Motion pinch did not step from 5 to 9 columns")
+        XCTAssertNil(find("writing.back", timeout: 0.6), "Reduce Motion pinch opened a photo")
+
+        settle(0.4)
+        centerPhoto().tap()
+        XCTAssertTrue(waitForColumns(5, of: grid), "Reduce Motion 9-column tap did not step to 5 columns")
+        XCTAssertNil(find("writing.back", timeout: 0.6), "Reduce Motion 9-column tap opened a photo")
+
+        pinchMiddle(withScale: 1.8, velocity: 0.5)
+        XCTAssertTrue(waitForColumns(3, of: grid), "Reduce Motion spread did not return from 5 to 3 columns")
+
+        // P2-8 + P2-3: typing a real search query filters the Moments grid;
+        // tapping Select while searching dismisses the search field and
+        // keyboard, clears the search query so the full library returns (no
+        // hidden stale filter), fades in the selection bar without overlapping
+        // the TabBar, and exiting selection mode restores an empty search field.
+        let searchField: XCUIElement = app.searchFields.firstMatch
+        XCTAssertTrue(searchField.waitForExistence(timeout: timeout), "Search field is missing")
+        searchField.tap()
+        searchField.typeText("journeyC")
+        let filteredPredicate = NSPredicate(format: "label != %@", fullCountLabel)
+        let filteredExpectation = XCTNSPredicateExpectation(predicate: filteredPredicate, object: countLabel)
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [filteredExpectation], timeout: timeout),
+            .completed,
+            "typing 'journeyC' did not filter the Moments grid (stayed '\(countLabel.label)')"
+        )
+
+        expect("moments.select.enter", "Select button is missing while searching").tap()
+        let selectionBar: XCUIElement = expect("moments.select.bar", "Selection bar did not appear under Reduce Motion")
+        XCTAssertFalse(
+            searchField.exists && searchField.isHittable,
+            "Search field remained hittable after entering selection mode"
+        )
+        let restoredPredicate = NSPredicate(format: "label == %@", fullCountLabel)
+        let restoredExpectation = XCTNSPredicateExpectation(predicate: restoredPredicate, object: countLabel)
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [restoredExpectation], timeout: timeout),
+            .completed,
+            "entering selection mode kept stale search filter ('\(countLabel.label)' != '\(fullCountLabel)')"
+        )
+        XCTAssertEqual(app.keyboards.count, 0, "keyboard stayed up after entering selection mode from search")
+
+        settle(0.25)
+        centerPhoto().tap()
+        let showSelectedButton: XCUIElement = expect("moments.select.showSelected", "Show Selected button is missing")
+        settle(0.25)
+        showSelectedButton.tap()
+        settle(0.25)
+        XCTAssertTrue(showSelectedButton.isSelected, "Show Selected did not activate under Reduce Motion")
+        showSelectedButton.tap()
+        settle(0.25)
+        XCTAssertFalse(showSelectedButton.isSelected, "Show Selected did not deactivate under Reduce Motion")
+
+        let doneButton: XCUIElement = expect("moments.select.done", "Close selection button is missing")
+        doneButton.tap()
+        XCTAssertTrue(doneButton.waitForNonExistence(timeout: timeout), "Selection mode did not exit")
+        XCTAssertTrue(selectionBar.waitForNonExistence(timeout: timeout), "Selection bar did not disappear on exit")
+        expect("moments.select.enter", "Select button did not return after exiting selection mode")
+        XCTAssertTrue(searchField.waitForExistence(timeout: timeout), "Search field did not return after exiting selection mode")
+        let returnedSearchValue: String = (searchField.value as? String) ?? ""
+        XCTAssertFalse(
+            returnedSearchValue.localizedCaseInsensitiveContains("journeyC"),
+            "search text '\(returnedSearchValue)' survived entering selection mode"
+        )
+        XCTAssertEqual(app.keyboards.count, 0, "keyboard unexpectedly opened after exiting selection mode")
+        XCTAssertEqual(countLabel.label, fullCountLabel, "Moments photo count did not remain at full library after exiting selection mode")
+
+        // P3: open photo and single-tap toggles chrome cleanly under Reduce Motion.
+        settle(0.3)
+        centerPhoto().tap()
+        let writingBack: XCUIElement = expect("writing.back", "tapping Moments photo did not open WritingPage")
+        settle(0.4)
+        let window: XCUIElement = app.windows.firstMatch
+        let mid = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))
+        mid.tap()
+        settle(0.4)
+        XCTAssertFalse(writingBack.isHittable, "single tap under Reduce Motion did not hide viewer chrome")
+        mid.tap()
+        settle(0.4)
+        XCTAssertTrue(writingBack.waitForExistence(timeout: timeout) && writingBack.isHittable,
+                      "second single tap under Reduce Motion did not restore viewer chrome")
+        writingBack.tap()
+        expect("moments.title", "Moments did not return after closing WritingPage")
+    }
 }

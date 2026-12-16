@@ -215,6 +215,10 @@ final class MomentsGridPinchDriver: NSObject, UIGestureRecognizerDelegate {
         /// visible rectangle).
         var fingers: CGPoint
         var tileSide: Double
+        /// True when Reduce Motion was active when the gesture began: the grid
+        /// stays full-width in place (no scaling canvas or side margins) and
+        /// cross-dissolves directly when switching tiers.
+        let reduceMotion: Bool
         /// The photos a closing pinch brings on screen are being warmed.
         var isWarming = false
     }
@@ -382,16 +386,20 @@ final class MomentsGridPinchDriver: NSObject, UIGestureRecognizerDelegate {
     private func start(anchor: MomentsGridAnchor, fingers: CGPoint) {
         guard let controller else { return }
         let geometry: MomentsGridGeometry = controller.layout.geometry
+        let reduceMotion: Bool = controller.inputs?.reduceMotion ?? false
         geometries = [geometry.tier: geometry]
         session = Session(
             startTier: geometry.tier,
             pinch: MomentsGridPinch(tier: geometry.tier, gridWidth: geometry.width),
             anchor: anchor,
             fingers: fingers,
-            tileSide: geometry.tileSide
+            tileSide: geometry.tileSide,
+            reduceMotion: reduceMotion
         )
-        canvas.begin(controller: controller)
-        draw()
+        if !reduceMotion {
+            canvas.begin(controller: controller)
+            draw()
+        }
     }
 
     /// The fingers moved: `scale` is the recognizer's (1 when they came down).
@@ -407,7 +415,9 @@ final class MomentsGridPinchDriver: NSObject, UIGestureRecognizerDelegate {
             controller?.warmForPinch(around: session.anchor, fingersY: fingers.y)
         }
         self.session = session
-        draw()
+        if !session.reduceMotion {
+            draw()
+        }
     }
 
     /// The fingers lifted, still moving at `velocity` (scale per second).
@@ -430,10 +440,53 @@ final class MomentsGridPinchDriver: NSObject, UIGestureRecognizerDelegate {
 
     /// Lays the collection view out in `target` under the canvas, with the
     /// photo under the fingers where they are (within the content), and
-    /// glides the canvas there.
+    /// glides the canvas there. Under Reduce Motion, skips the scaling canvas
+    /// completely and cross-dissolves the collection view in place.
     private func glide(to target: MomentsGridZoomTier) {
         guard let session, let controller else { return }
         let collectionView: UICollectionView = controller.collectionView
+        let reduceMotion: Bool = controller.pendingInputs?.reduceMotion ?? session.reduceMotion
+        if reduceMotion {
+            let applyTargetTier: () -> Void = {
+                _ = controller.adoptTier(
+                    target,
+                    keeping: session.anchor,
+                    atViewportY: session.fingers.y
+                )
+                controller.refreshVisible()
+            }
+            if target != session.startTier {
+                if collectionView.window != nil {
+                    UIView.transition(
+                        with: collectionView,
+                        duration: MotionTiming.fadeIn,
+                        options: [.transitionCrossDissolve, .allowUserInteraction, .beginFromCurrentState],
+                        animations: {
+                            UIView.performWithoutAnimation(applyTargetTier)
+                        }
+                    )
+                } else {
+                    applyTargetTier()
+                }
+            }
+            let geometry: MomentsGridGeometry = controller.layout.geometry
+            geometries[target] = geometry
+            let resting = CGPoint(
+                x: geometry.point(of: session.anchor).x - collectionView.contentOffset.x,
+                y: geometry.point(of: session.anchor).y - collectionView.contentOffset.y
+            )
+            settle = Settle(
+                target: target,
+                fromSide: geometry.tileSide,
+                toSide: geometry.tileSide,
+                fromFingers: resting,
+                toFingers: resting,
+                start: CACurrentMediaTime(),
+                duration: 0
+            )
+            finish()
+            return
+        }
         // Scrolling stays off until the canvas steps aside (`finish`): a
         // scroll during the glide would move the grid out from under it.
         let restingY: CGFloat = controller.adoptTier(
@@ -450,8 +503,7 @@ final class MomentsGridPinchDriver: NSObject, UIGestureRecognizerDelegate {
             x: geometry.point(of: session.anchor).x - collectionView.contentOffset.x,
             y: restingY
         )
-        let reduceMotion: Bool = controller.inputs?.reduceMotion ?? false
-        guard !reduceMotion, let tempo = MotionStep.move.tempo(on: .phone) else {
+        guard let tempo = MotionStep.move.tempo(on: .phone) else {
             settle = Settle(
                 target: target,
                 fromSide: geometry.tileSide,

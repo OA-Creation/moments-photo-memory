@@ -1,5 +1,6 @@
 import MomentsCore
 import SwiftUI
+import UIKit
 
 /// The Moments tab: every photo in the library grouped newest-first by chapter
 /// (and daily life when present) in an Apple-Photos-native 4-tier pinch-to-zoom
@@ -31,6 +32,9 @@ struct MomentsPage: View {
     @State private var zoomTier: MomentsGridZoomTier
     @State private var zoomHapticTrigger = 0
     @State private var isSelecting = false
+    @State private var isTabBarHidden = false
+    @State private var isSelectionBarVisible = false
+    @State private var selectionBarTransitionTask: Task<Void, Never>?
     @State private var selectedPhotoIDs: Set<String> = []
     @State private var showSelectedOnly = false
     @State private var showSelectedSnapshotIDs: Set<String> = []
@@ -46,6 +50,22 @@ struct MomentsPage: View {
     init() {
         let initialTier: MomentsGridZoomTier = MomentsGridZoomPersistence.loadInitialTier()
         _zoomTier = State(initialValue: initialTier)
+    }
+
+    private var effectiveReduceMotion: Bool {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-MomentsUITestReduceMotion") {
+            return true
+        }
+        #endif
+        return reduceMotion
+    }
+
+    static func selectionTransitionAnimation(entering: Bool, reduceMotion: Bool) -> Animation {
+        if reduceMotion {
+            return entering ? Motion.fadeIn : Motion.fadeOut
+        }
+        return Motion.quick
     }
 
     var body: some View {
@@ -139,6 +159,7 @@ struct MomentsPage: View {
                                 placement: .navigationBarDrawer(displayMode: .always),
                                 prompt: Text("Search")
                             )
+                            .searchPresentationToolbarBehavior(.avoidHidingContent)
                     }
                 }
             }
@@ -148,9 +169,9 @@ struct MomentsPage: View {
         .sensoryFeedback(.impact(weight: .light), trigger: zoomHapticTrigger)
         .navigationTitle(String(localized: "page.moments", defaultValue: "Moments"))
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar(isSelecting ? .hidden : .visible, for: .tabBar)
+        .toolbar(isTabBarHidden ? .hidden : .visible, for: .tabBar)
         .overlay(alignment: .bottom) {
-            if isSelecting {
+            if isSelectionBarVisible {
                 MomentsSelectionBar(
                     selectedCount: effectiveSelectedIDs.count,
                     showSelectedOnly: effectiveShowSelectedOnly,
@@ -160,7 +181,7 @@ struct MomentsPage: View {
                         prepareShare(photoIDs: allVisibleIDs.filter { effectiveSelectedIDs.contains($0) })
                     },
                     onToggleShowSelected: {
-                        withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                        withAnimation(Self.selectionTransitionAnimation(entering: !effectiveShowSelectedOnly, reduceMotion: effectiveReduceMotion)) {
                             if effectiveShowSelectedOnly {
                                 showSelectedOnly = false
                                 showSelectedSnapshotIDs = []
@@ -177,7 +198,7 @@ struct MomentsPage: View {
                         )
                     }
                 )
-                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                .transition(effectiveReduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
         }
         .overlay {
@@ -193,15 +214,15 @@ struct MomentsPage: View {
                     message: Text("Offline photos cannot be shared until they download from iCloud.")
                 ) {
                     PhoneActionButton("OK", kind: .plain, size: .small) {
-                        withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                        withAnimation(Self.selectionTransitionAnimation(entering: false, reduceMotion: effectiveReduceMotion)) {
                             shareUnavailableNoticeVisible = false
                         }
                     }
                     .accessibilityIdentifier("moments.share.unavailable.ok")
                 }
                 .padding(.horizontal, PhoneMetrics.screenInset)
-                .padding(.bottom, isSelecting ? MomentsSelectionBar.reservedHeight + 12 : 16)
-                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                .padding(.bottom, isSelectionBarVisible ? MomentsSelectionBar.reservedHeight + 12 : 16)
+                .transition(effectiveReduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                 .accessibilityIdentifier("moments.share.unavailable")
             }
         }
@@ -340,9 +361,13 @@ struct MomentsPage: View {
             }
         }
         .onDisappear {
+            selectionBarTransitionTask?.cancel()
+            selectionBarTransitionTask = nil
             projection.cancelPendingSearchDebounce()
             cancelSharePreparation()
             shareUnavailableNoticeVisible = false
+            isSelectionBarVisible = false
+            isTabBarHidden = false
             if isSelecting {
                 isSelecting = false
                 isSlideDragging = false
@@ -364,7 +389,7 @@ struct MomentsPage: View {
                 people: people?.people ?? [],
                 initialFilter: filter,
                 onApply: { (next: ChapterFilter) in
-                    withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                    withAnimation(Self.selectionTransitionAnimation(entering: true, reduceMotion: effectiveReduceMotion)) {
                         filter = next
                     }
                     isShowingFilter = false
@@ -396,7 +421,7 @@ struct MomentsPage: View {
                 header: AnyView(gridHeader(state: state, count: displayedCount)),
                 headerKey: gridHeaderKey(state: state, count: displayedCount),
                 isPinchEnabled: !isShowingFilter,
-                reduceMotion: reduceMotion,
+                reduceMotion: effectiveReduceMotion,
                 locale: locale,
                 calendar: calendar,
                 thumbnails: thumbnails,
@@ -411,7 +436,7 @@ struct MomentsPage: View {
                 onSelectionChange: { (updated: Set<String>) in
                     selectedPhotoIDs = updated
                     if updated.isEmpty && showSelectedOnly && !isSlideDragging {
-                        withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                        withAnimation(Self.selectionTransitionAnimation(entering: false, reduceMotion: effectiveReduceMotion)) {
                             showSelectedOnly = false
                             showSelectedSnapshotIDs = []
                         }
@@ -420,7 +445,7 @@ struct MomentsPage: View {
                 onSlideDragChange: { (dragging: Bool) in
                     isSlideDragging = dragging
                     if !dragging && showSelectedOnly && selectedPhotoIDs.intersection(allVisibleIDSet).isEmpty {
-                        withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                        withAnimation(Self.selectionTransitionAnimation(entering: false, reduceMotion: effectiveReduceMotion)) {
                             showSelectedOnly = false
                             showSelectedSnapshotIDs = []
                         }
@@ -556,7 +581,7 @@ struct MomentsPage: View {
                     kind: .plain,
                     size: .small
                 ) {
-                    withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                    withAnimation(Self.selectionTransitionAnimation(entering: true, reduceMotion: effectiveReduceMotion)) {
                         filter.clear()
                         searchText = ""
                         projection.updateSearchText("")
@@ -583,27 +608,82 @@ struct MomentsPage: View {
     }
 
     private func enterSelectionMode() {
+        selectionBarTransitionTask?.cancel()
+        selectionBarTransitionTask = nil
+        if isSearchPresented {
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        }
         isSearchPresented = false
-        withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
-            isSelecting = true
-            isSlideDragging = false
-            selectedPhotoIDs = []
-            showSelectedOnly = false
-            showSelectedSnapshotIDs = []
-            router?.isSelectingMoments = true
+        searchText = ""
+        projection.updateSearchText("")
+        if effectiveReduceMotion {
+            withAnimation(Motion.fadeIn) {
+                isSelecting = true
+                isTabBarHidden = true
+                isSlideDragging = false
+                selectedPhotoIDs = []
+                showSelectedOnly = false
+                showSelectedSnapshotIDs = []
+                router?.isSelectingMoments = true
+            }
+            selectionBarTransitionTask = Task { @MainActor in
+                // Let the system TabBar finish fading out before fading in the
+                // selection bar in the same bottom slot (zero overlap frames).
+                try? await Task.sleep(for: .seconds(MotionTiming.settle))
+                guard !Task.isCancelled, isSelecting else { return }
+                withAnimation(Motion.fadeIn) {
+                    isSelectionBarVisible = true
+                }
+                selectionBarTransitionTask = nil
+            }
+        } else {
+            withAnimation(Motion.quick) {
+                isSelecting = true
+                isTabBarHidden = true
+                isSelectionBarVisible = true
+                isSlideDragging = false
+                selectedPhotoIDs = []
+                showSelectedOnly = false
+                showSelectedSnapshotIDs = []
+                router?.isSelectingMoments = true
+            }
         }
     }
 
     private func exitSelectionMode() {
+        selectionBarTransitionTask?.cancel()
+        selectionBarTransitionTask = nil
         cancelSharePreparation()
         shareUnavailableNoticeVisible = false
-        withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
-            isSelecting = false
-            isSlideDragging = false
-            selectedPhotoIDs = []
-            showSelectedOnly = false
-            showSelectedSnapshotIDs = []
-            router?.isSelectingMoments = false
+        if effectiveReduceMotion {
+            withAnimation(Motion.fadeOut) {
+                isSelecting = false
+                isSelectionBarVisible = false
+                isSlideDragging = false
+                selectedPhotoIDs = []
+                showSelectedOnly = false
+                showSelectedSnapshotIDs = []
+                router?.isSelectingMoments = false
+            }
+            selectionBarTransitionTask = Task { @MainActor in
+                // Let `MomentsSelectionBar` finish fading out (`MotionTiming.fadeOut`)
+                // before restoring the system TabBar so both bars never overlap.
+                try? await Task.sleep(for: .seconds(MotionTiming.settle))
+                guard !Task.isCancelled, !isSelecting else { return }
+                isTabBarHidden = false
+                selectionBarTransitionTask = nil
+            }
+        } else {
+            withAnimation(Motion.quick) {
+                isSelecting = false
+                isTabBarHidden = false
+                isSelectionBarVisible = false
+                isSlideDragging = false
+                selectedPhotoIDs = []
+                showSelectedOnly = false
+                showSelectedSnapshotIDs = []
+                router?.isSelectingMoments = false
+            }
         }
     }
 
@@ -707,7 +787,7 @@ struct MomentsPage: View {
             }
             guard !fileURLs.isEmpty else {
                 cleanupShareTempDirectory(matching: tempDir)
-                withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                withAnimation(Self.selectionTransitionAnimation(entering: true, reduceMotion: effectiveReduceMotion)) {
                     shareUnavailableNoticeVisible = true
                 }
                 return

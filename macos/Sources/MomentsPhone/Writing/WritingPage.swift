@@ -27,9 +27,18 @@ struct WritingPage: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.displayScale) private var displayScale
+
+    private var reduceMotion: Bool {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-MomentsUITestReduceMotion") {
+            return true
+        }
+        #endif
+        return systemReduceMotion
+    }
     @AppStorage(AISettings.enabledKey, store: AISettings.store) private var aiEnabled = true
     @AppStorage(AuthorNames.myNameKey) private var myName = ""
     @AppStorage(AuthorNames.partnerNameKey) private var partnerName = ""
@@ -254,7 +263,7 @@ struct WritingPage: View {
                             .opacity(dragOpacity)
                             .frame(width: fullViewportSize.width, height: fullViewportSize.height)
                             .animation(
-                                Motion.animation(fullscreen ? Motion.fadeOut : Motion.fadeIn, reduceMotion: reduceMotion),
+                                Self.chromeToggleAnimation(hiding: fullscreen),
                                 value: fullscreen
                             )
 
@@ -320,6 +329,7 @@ struct WritingPage: View {
                             .padding(.bottom, 32)
                     }
                     .ignoresSafeArea(.keyboard)
+                    .transition(.opacity)
                 }
 
                 // Layer 4: Top floating glass bar (respects top safe area, ignores keyboard).
@@ -333,7 +343,7 @@ struct WritingPage: View {
                 .opacity((fullscreen ? 0 : 1) * zoomChromeOpacity)
                 .allowsHitTesting(!fullscreen && zoomChromeOpacity > 0.5)
                 .animation(
-                    Motion.animation(fullscreen ? Motion.fadeOut : Motion.fadeIn, reduceMotion: reduceMotion),
+                    Self.chromeToggleAnimation(hiding: fullscreen),
                     value: fullscreen
                 )
 
@@ -376,7 +386,7 @@ struct WritingPage: View {
                     .opacity(fullscreen ? 0 : 1)
                     .allowsHitTesting(!fullscreen && zoomChromeOpacity > 0.5)
                     .animation(
-                        Motion.animation(fullscreen ? Motion.fadeOut : Motion.fadeIn, reduceMotion: reduceMotion),
+                        Self.chromeToggleAnimation(hiding: fullscreen),
                         value: fullscreen
                     )
                 }
@@ -567,13 +577,13 @@ struct WritingPage: View {
                         dragTranslationY = 0
                     }
                     guard !isChromeHidden else { return }
-                    withAnimation(Motion.animation(Motion.fadeOut, reduceMotion: reduceMotion)) {
+                    withAnimation(Self.chromeToggleAnimation(hiding: true)) {
                         isChromeHidden = true
                     }
                 },
                 onPinchBelowFitRelease: {
                     guard !isEditorFocused, isChromeHidden else { return }
-                    withAnimation(Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion)) {
+                    withAnimation(Self.chromeToggleAnimation(hiding: false)) {
                         isChromeHidden = false
                     }
                 },
@@ -1680,6 +1690,12 @@ struct WritingPage: View {
 
     // MARK: Fullscreen toggle & vertical pull-down dismiss (A-12, motion.md 6.1)
 
+    /// Pure opacity/tone fade for toggling viewer chrome: stays animated under
+    /// Reduce Motion (no displacement or scale), matching Apple Photos.
+    static func chromeToggleAnimation(hiding: Bool) -> Animation {
+        hiding ? Motion.fadeOut : Motion.fadeIn
+    }
+
     private func handleBackdropSingleTap() {
         if isEditorFocused {
             isEditorFocused = false
@@ -1690,7 +1706,7 @@ struct WritingPage: View {
             return
         }
         let willHide: Bool = !isChromeHidden
-        withAnimation(Motion.animation(willHide ? Motion.fadeOut : Motion.fadeIn, reduceMotion: reduceMotion)) {
+        withAnimation(Self.chromeToggleAnimation(hiding: willHide)) {
             isChromeHidden = willHide
         }
         if !willHide && isPhotoZoomed {
