@@ -135,8 +135,23 @@ struct TranslationLibraryIdentity: Equatable, Sendable {
 ///   backups (`LibraryBackup.makeBackup`) and marked `isExcludedFromBackup`
 ///   for system/iCloud device backups.
 final class TranslationCache: @unchecked Sendable {
+    private static let sharedInitLock = NSLock()
+    private static var _isSharedInitialized = false
+
+    /// Whether `TranslationCache.shared` has already been instantiated, so
+    /// test-host guards can check identity without eagerly opening a DB handle.
+    static var isSharedInitialized: Bool {
+        sharedInitLock.lock(); defer { sharedInitLock.unlock() }
+        return _isSharedInitialized
+    }
+
     /// Shared local translation cache across coordinator, sync pre-warm, and notifications.
-    static let shared = TranslationCache()
+    static let shared: TranslationCache = {
+        sharedInitLock.lock()
+        _isSharedInitialized = true
+        sharedInitLock.unlock()
+        return TranslationCache()
+    }()
 
     /// Incremental cache change events emitted outside the internal lock for
     /// observers such as `TranslationSearchFeeder` (`LibrarySearchIndex`).
@@ -201,6 +216,7 @@ final class TranslationCache: @unchecked Sendable {
     private var totalStoredBytes: Int = 0
     private var cachedEntryCount: Int = 0
     private var mutationVersion: UInt64 = 1
+    private var lastClearVersion: UInt64 = 0
     private var changeObservers: [UUID: @Sendable (ChangeEvent) -> Void] = [:]
 
     /// Internal diagnostics counters verified by unit tests to ensure warm L0
@@ -303,12 +319,48 @@ final class TranslationCache: @unchecked Sendable {
 
     /// Returns all non-expired cached translations grouped by `sourceTextSHA256`
     /// together with the cache's monotonic `mutationVersion` at snapshot time.
+    /// Scans SQLite on a short-lived `SQLITE_OPEN_READONLY` connection OUTSIDE
+    /// `lock` (WAL concurrent read) so large-library snapshots never block
+    /// main-thread L0 `bestEntry` reads.
     func translationSnapshotBySourceHash(now: Date = .now) -> TranslationSnapshot {
-        lock.lock(); defer { lock.unlock() }
-        return TranslationSnapshot(
-            version: mutationVersion,
-            translationsBySourceHash: readBestTranslationsLocked(sourceHash: nil, now: now)
+        lock.lock()
+        guard database != nil else {
+            let version = mutationVersion
+            lock.unlock()
+            return TranslationSnapshot(version: version, translationsBySourceHash: [:])
+        }
+        let startVersion = mutationVersion
+        let startClearVersion = lastClearVersion
+        let dbPath = databaseURL.path
+        let dirtySnapshot = dirtyAccessByStorageKey
+        let retention = maxAge
+        lock.unlock()
+
+        var readHandle: OpaquePointer?
+        let openFlags = SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX
+        guard sqlite3_open_v2(dbPath, &readHandle, openFlags, nil) == SQLITE_OK, let readHandle else {
+            if let readHandle { sqlite3_close(readHandle) }
+            return TranslationSnapshot(version: startVersion, translationsBySourceHash: [:])
+        }
+        defer { sqlite3_close(readHandle) }
+        sqlite3_busy_timeout(readHandle, 1_000)
+
+        let scanned = Self.readBestTranslations(
+            from: readHandle,
+            sourceHashes: nil,
+            dirtyAccess: dirtySnapshot,
+            maxAge: retention,
+            now: now
         )
+
+        lock.lock()
+        let clearedDuringScan = lastClearVersion > startClearVersion
+        lock.unlock()
+
+        if clearedDuringScan {
+            return TranslationSnapshot(version: startVersion, translationsBySourceHash: [:])
+        }
+        return TranslationSnapshot(version: startVersion, translationsBySourceHash: scanned)
     }
 
     /// Returns all non-expired cached translations grouped by `sourceTextSHA256`,
@@ -321,7 +373,14 @@ final class TranslationCache: @unchecked Sendable {
         let normalized = sourceHash.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !normalized.isEmpty else { return [] }
         lock.lock(); defer { lock.unlock() }
-        return readBestTranslationsLocked(sourceHash: normalized, now: now)[normalized] ?? []
+        guard let database else { return [] }
+        return Self.readBestTranslations(
+            from: database,
+            sourceHashes: [normalized],
+            dirtyAccess: dirtyAccessByStorageKey,
+            maxAge: maxAge,
+            now: now
+        )[normalized] ?? []
     }
 
     // MARK: - L0 Lookup
@@ -330,27 +389,44 @@ final class TranslationCache: @unchecked Sendable {
     /// Hits the in-memory table first (0 ms) and falls through to SQLite on cold start.
     func entry(for key: TranslationCacheKey, now: Date = .now) -> TranslationCacheEntry? {
         lock.lock()
-        defer { lock.unlock() }
 
         let storageKey = key.storageKey
         if let cached = memoryByStorageKey[storageKey] {
             if isExpired(cached, now: now) {
                 deleteLocked(storageKey: storageKey)
+                let version = nextMutationVersionLocked()
+                let observers = Array(changeObservers.values)
+                let event: ChangeEvent? = observers.isEmpty
+                    ? nil
+                    : makeUpdateEventLocked(for: [key.sourceTextSHA256], version: version, now: now)
+                lock.unlock()
+                if let event { Self.notify(event, to: observers) }
                 return nil
             }
-            return touchLocked(cached, now: now)
+            let touched = touchLocked(cached, now: now)
+            lock.unlock()
+            return touched
         }
 
         guard let loaded = loadEntryLocked(storageKey: storageKey) else {
+            lock.unlock()
             return nil
         }
         if isExpired(loaded, now: now) {
             deleteLocked(storageKey: storageKey)
+            let version = nextMutationVersionLocked()
+            let observers = Array(changeObservers.values)
+            let event: ChangeEvent? = observers.isEmpty
+                ? nil
+                : makeUpdateEventLocked(for: [key.sourceTextSHA256], version: version, now: now)
+            lock.unlock()
+            if let event { Self.notify(event, to: observers) }
             return nil
         }
         lastPersistedAccessByStorageKey[storageKey] = loaded.lastAccessedAt
         let touched = touchLocked(loaded, now: now)
         insertMemoryLocked(touched)
+        lock.unlock()
         return touched
     }
 
@@ -384,7 +460,6 @@ final class TranslationCache: @unchecked Sendable {
         now: Date = .now
     ) -> TranslationCacheEntry? {
         lock.lock()
-        defer { lock.unlock() }
 
         let normalizedSource = sourceTextSHA256.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let normalizedGlossary = glossaryHash.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -397,13 +472,17 @@ final class TranslationCache: @unchecked Sendable {
             formatVersion: formatVersion
         )
 
+        var deletedExpired = false
+
         // L0 fast path: serve directly from memory without touching SQLite.
         if let hot = memoryBestByKey[bestKey] {
             if isExpired(hot, now: now) {
                 deleteLocked(storageKey: hot.key.storageKey)
+                deletedExpired = true
             } else {
                 let touched = touchLocked(hot, now: now)
                 memoryBestByKey[bestKey] = touched
+                lock.unlock()
                 return touched
             }
         }
@@ -420,19 +499,32 @@ final class TranslationCache: @unchecked Sendable {
         for candidate in candidates {
             if isExpired(candidate, now: now) {
                 deleteLocked(storageKey: candidate.key.storageKey)
+                deletedExpired = true
             } else {
                 valid.append(candidate)
             }
         }
 
-        guard let chosen = valid.max(by: Self.isLowerPriority) else {
-            return nil
+        var result: TranslationCacheEntry?
+        if let chosen = valid.max(by: Self.isLowerPriority) {
+            lastPersistedAccessByStorageKey[chosen.key.storageKey] = chosen.lastAccessedAt
+            let touched = touchLocked(chosen, now: now)
+            insertMemoryLocked(touched)
+            result = touched
         }
 
-        lastPersistedAccessByStorageKey[chosen.key.storageKey] = chosen.lastAccessedAt
-        let touched = touchLocked(chosen, now: now)
-        insertMemoryLocked(touched)
-        return touched
+        var expiryEvent: ChangeEvent?
+        var observers: [@Sendable (ChangeEvent) -> Void] = []
+        if deletedExpired {
+            let version = nextMutationVersionLocked()
+            observers = Array(changeObservers.values)
+            if !observers.isEmpty {
+                expiryEvent = makeUpdateEventLocked(for: [normalizedSource], version: version, now: now)
+            }
+        }
+        lock.unlock()
+        if let expiryEvent { Self.notify(expiryEvent, to: observers) }
+        return result
     }
 
     // MARK: - Store & Eviction
@@ -528,6 +620,7 @@ final class TranslationCache: @unchecked Sendable {
         lock.lock()
         clearAllLocked(preservingMeta: false)
         let version = nextMutationVersionLocked()
+        lastClearVersion = version
         let observers = Array(changeObservers.values)
         lock.unlock()
         Self.notify(.cleared(version: version), to: observers)
@@ -606,6 +699,7 @@ final class TranslationCache: @unchecked Sendable {
                 writeMetaLocked(key: Self.restoreMetaKey, value: restoreStamp)
             }
             let version = nextMutationVersionLocked()
+            lastClearVersion = version
             let observers = Array(changeObservers.values)
             lock.unlock()
             MomentsLog.notice(.app, "translation-cache-reset-library-change")
@@ -646,6 +740,7 @@ final class TranslationCache: @unchecked Sendable {
         }
         openDatabaseLocked()
         let version = nextMutationVersionLocked()
+        lastClearVersion = version
         let observers = Array(changeObservers.values)
         lock.unlock()
         Self.notify(.cleared(version: version), to: observers)
@@ -1010,55 +1105,108 @@ final class TranslationCache: @unchecked Sendable {
     }
 
     private func makeUpdateEventLocked(for hashes: Set<String>, version: UInt64, now: Date) -> ChangeEvent {
+        let queried: [String: [String]] = database.map {
+            Self.readBestTranslations(
+                from: $0,
+                sourceHashes: hashes,
+                dirtyAccess: dirtyAccessByStorageKey,
+                maxAge: maxAge,
+                now: now
+            )
+        } ?? [:]
         var updates: [String: [String]] = [:]
         updates.reserveCapacity(hashes.count)
         for hash in hashes {
-            updates[hash] = readBestTranslationsLocked(sourceHash: hash, now: now)[hash] ?? []
+            updates[hash] = queried[hash] ?? []
         }
         return .updated(translationsBySourceHash: updates, version: version)
     }
 
-    private func readBestTranslationsLocked(sourceHash filterHash: String?, now: Date) -> [String: [String]] {
-        guard let database else { return [:] }
+    private static func readBestTranslations(
+        from db: OpaquePointer,
+        sourceHashes: Set<String>?,
+        dirtyAccess: [String: Date],
+        maxAge: TimeInterval,
+        now: Date
+    ) -> [String: [String]] {
         let cutoff = now.timeIntervalSinceReferenceDate - maxAge
-        let sql = filterHash == nil
-            ? "SELECT source_hash, target_lang, engine_tier, translated_text, created_at FROM translation_entries WHERE last_accessed_at >= ?;"
-            : "SELECT source_hash, target_lang, engine_tier, translated_text, created_at FROM translation_entries WHERE source_hash = ? AND last_accessed_at >= ?;"
-        var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK else { return [:] }
-        defer { sqlite3_finalize(statement) }
-        if let filterHash {
-            bindText(statement, 1, filterHash)
-            sqlite3_bind_double(statement, 2, cutoff)
-        } else {
-            sqlite3_bind_double(statement, 1, cutoff)
-        }
+        let formatVersion = Int64(TranslationCacheKey.currentFormatVersion)
 
         struct Key: Hashable { let hash: String; let target: String }
-        struct Ranked { let rank: Int; let createdAt: TimeInterval; let text: String }
+        struct Ranked { let rank: Int; let createdAt: TimeInterval; let storageKey: String; let text: String }
         var bestByKey: [Key: Ranked] = [:]
-        while sqlite3_step(statement) == SQLITE_ROW {
-            guard let hash = readText(statement, 0),
-                  let target = readText(statement, 1),
-                  let tier = readText(statement, 2).flatMap(Self.decodeEngineTier),
-                  let rawText = readText(statement, 3)
-            else { continue }
-            let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty else { continue }
-            let candidate = Ranked(rank: Self.tierPriority(tier), createdAt: sqlite3_column_double(statement, 4), text: text)
-            let key = Key(hash: hash, target: target)
-            if let existing = bestByKey[key] {
-                if candidate.rank > existing.rank || (candidate.rank == existing.rank && candidate.createdAt > existing.createdAt) {
+
+        func consumeStatement(_ statement: OpaquePointer) {
+            while sqlite3_step(statement) == SQLITE_ROW {
+                guard let hash = readColumnText(statement, 0),
+                      let target = readColumnText(statement, 1),
+                      let tier = readColumnText(statement, 2).flatMap(Self.decodeEngineTier),
+                      let rawText = readColumnText(statement, 3),
+                      let storageKey = readColumnText(statement, 5)
+                else { continue }
+                let dbLastAccessed = sqlite3_column_double(statement, 6)
+                let dirtyTimestamp = dirtyAccess[storageKey]?.timeIntervalSinceReferenceDate ?? -.infinity
+                guard max(dbLastAccessed, dirtyTimestamp) >= cutoff else { continue }
+                let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty else { continue }
+                let candidate = Ranked(
+                    rank: Self.tierPriority(tier),
+                    createdAt: sqlite3_column_double(statement, 4),
+                    storageKey: storageKey,
+                    text: text
+                )
+                let key = Key(hash: hash, target: target)
+                if let existing = bestByKey[key] {
+                    let isBetter = candidate.rank > existing.rank
+                        || (candidate.rank == existing.rank && candidate.createdAt > existing.createdAt)
+                        || (candidate.rank == existing.rank && candidate.createdAt == existing.createdAt && candidate.storageKey < existing.storageKey)
+                    if isBetter { bestByKey[key] = candidate }
+                } else {
                     bestByKey[key] = candidate
                 }
-            } else {
-                bestByKey[key] = candidate
             }
+        }
+
+        if let sourceHashes {
+            let ordered = Array(sourceHashes)
+            for start in stride(from: 0, to: ordered.count, by: 200) {
+                let chunk = Array(ordered[start..<min(start + 200, ordered.count)])
+                let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ",")
+                let sql = """
+                SELECT source_hash, target_lang, engine_tier, translated_text, created_at, storage_key, last_accessed_at
+                FROM translation_entries
+                WHERE format_version = ? AND source_hash IN (\(placeholders));
+                """
+                var statement: OpaquePointer?
+                guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else { continue }
+                defer { sqlite3_finalize(statement) }
+                sqlite3_bind_int64(statement, 1, formatVersion)
+                for (offset, hash) in chunk.enumerated() {
+                    sqlite3_bind_text(statement, Int32(offset + 2), hash, -1, Self.sqliteTransient)
+                }
+                consumeStatement(statement)
+            }
+        } else {
+            let sql = """
+            SELECT source_hash, target_lang, engine_tier, translated_text, created_at, storage_key, last_accessed_at
+            FROM translation_entries
+            WHERE format_version = ?;
+            """
+            var statement: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else { return [:] }
+            defer { sqlite3_finalize(statement) }
+            sqlite3_bind_int64(statement, 1, formatVersion)
+            consumeStatement(statement)
         }
 
         var grouped: [String: Set<String>] = [:]
         for (key, ranked) in bestByKey { grouped[key.hash, default: []].insert(ranked.text) }
         return grouped.mapValues { $0.sorted() }
+    }
+
+    private static func readColumnText(_ statement: OpaquePointer?, _ column: Int32) -> String? {
+        guard let pointer = sqlite3_column_text(statement, column) else { return nil }
+        return String(cString: pointer)
     }
 
     private static func notify(_ event: ChangeEvent, to observers: [@Sendable (ChangeEvent) -> Void]) {

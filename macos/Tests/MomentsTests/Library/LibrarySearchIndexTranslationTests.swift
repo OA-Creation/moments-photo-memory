@@ -333,4 +333,192 @@ final class LibrarySearchIndexTranslationTests: XCTestCase {
         XCTAssertTrue(settled, "Feeder must converge to empty after final clearAll with zero resurrected entries")
         XCTAssertEqual(feeder.termsBySourceHash, cache.allTranslationsBySourceHash())
     }
+
+    func testAsyncProductionSnapshotPathLoadsLargeCacheWithoutBlockingL0Reads() async throws {
+        let fixture = try makeFixture()
+        let cache = makeCache()
+        let targetSource = "Abendwind über dem ruhigen See."
+        fixture.context.insert(Memory(text: targetSource, author: .partner, authorAccountID: "synthetic-partner", mediaID: "p1"))
+        try fixture.context.save()
+
+        // Seed 300 entries to exercise off-lock SQLITE_OPEN_READONLY snapshot scanning.
+        storeEntry(in: cache, source: targetSource, translated: "平静湖面上的晚风。")
+        for i in 0..<300 {
+            storeEntry(in: cache, source: "Eintrag Nummer \(i) aus dem Archiv.", translated: "档案第\(i)条译文")
+        }
+
+        // Prime L0 memory cache for targetSource, then start production async load (`loadSynchronously: false`).
+        _ = cache.bestEntry(sourceText: targetSource, targetLanguage: .chineseSimplified)
+        TranslationSearchFeeder.shared.start(cache: cache)
+
+        // Concurrent L0 reads on main thread must remain zero-SQLite-I/O while snapshot scans off-lock.
+        let readsBefore = cache.sqliteReadCount
+        for _ in 0..<50 {
+            XCTAssertEqual(cache.bestEntry(sourceText: targetSource, targetLanguage: .chineseSimplified)?.translatedText, "平静湖面上的晚风。")
+        }
+        XCTAssertEqual(cache.sqliteReadCount, readsBefore)
+
+        // Concurrent live update during async snapshot load must not be clobbered by the snapshot.
+        let liveSource = "Heißer Tee nach dem Regen."
+        fixture.context.insert(Memory(text: liveSource, author: .partner, authorAccountID: "synthetic-partner", mediaID: "p2"))
+        try fixture.context.save()
+        storeEntry(in: cache, source: liveSource, translated: "雨后的热茶。")
+
+        let loaded = await waitUntil(timeout: 3) {
+            TranslationSearchFeeder.shared.termsBySourceHash.count >= 302
+        }
+        XCTAssertTrue(loaded, "Production async start(cache:) must load all snapshot + concurrent entries")
+        XCTAssertEqual(found("晚风", in: fixture), ["p1"])
+        XCTAssertEqual(found("热茶", in: fixture), ["p2"])
+    }
+
+    func testExistingChineseAndEnglishSearchResultsAndRelevanceRankingStayUnchangedWithTranslations() throws {
+        let fixture = try makeFixture()
+        let cache = makeCache()
+        let m1Text = "Morning coffee by the Synthetic Harbor pier."
+        let m2Text = "在合成山顶喝咖啡看云海。"
+        fixture.context.insert(Memory(text: m1Text, author: .partner, authorAccountID: "synthetic-partner", mediaID: "p1"))
+        fixture.context.insert(Memory(text: m2Text, author: .me, mediaItem: fixture.store.itemsByID["p2"]))
+        try fixture.context.save()
+
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC") ?? .gmt
+        calendar.locale = Locale(identifier: "en_US")
+        func result(_ query: String) -> LibrarySearchIndex.SearchMatchResult? {
+            LibrarySearchIndex.matchingResult(
+                query: query, store: fixture.store, people: [], personIndex: [:], context: fixture.context, calendar: calendar
+            )
+        }
+
+        let baselineEN = result("coffee")
+        let baselineZH = result("山顶")
+        let baselinePlace = result("Synthetic Harbor")
+        XCTAssertEqual(baselineEN?.ids, ["p1"])
+        XCTAssertEqual(baselineZH?.ids, ["p2"])
+        XCTAssertEqual(baselinePlace?.ids, ["p1"])
+
+        // Add translations that don't inject baseline query terms into unrelated photos.
+        TranslationSearchFeeder.shared.attach(cache: cache, loadSynchronously: true)
+        storeEntry(in: cache, source: m1Text, translated: "清晨在码头旁喝饮品。", from: .english, to: .chineseSimplified)
+        storeEntry(in: cache, source: m2Text, translated: "Wolkenmeer auf dem Gipfel beobachtet.", from: .chineseSimplified, to: .german)
+
+        XCTAssertEqual(result("coffee"), baselineEN, "Existing English search results and scores must stay unchanged")
+        XCTAssertEqual(result("山顶"), baselineZH, "Existing Chinese search results and scores must stay unchanged")
+        XCTAssertEqual(result("Synthetic Harbor"), baselinePlace, "Existing place search results and scores must stay unchanged")
+        XCTAssertEqual(found("Wolkenmeer", in: fixture), ["p2"])
+    }
+
+    func testPersonNamesAndRelationsAreIsolatedFromTranslations() throws {
+        defer { LibraryDecisions.shared.removeObject(forKey: PeopleRelationStore.key) }
+        let fixture = try makeFixture()
+        let cache = makeCache()
+        let lukas = Person(id: "person-lukas", name: "Lukas")
+        let xiaoyu = Person(id: "person-xy", name: "林小雨")
+        let people = [lukas, xiaoyu]
+        let personIndex: [String: Set<String>] = ["p1": [lukas.id], "p2": [xiaoyu.id]]
+        PeopleRelationStore.set(.kind(.bestFriend), for: lukas.id)
+
+        // Even if cache holds a translation keyed by a person's name string, Person.name must never consult TranslationCache.
+        TranslationSearchFeeder.shared.attach(cache: cache, loadSynchronously: true)
+        storeEntry(in: cache, source: "Lukas", translated: "绝不应命中的人名译文")
+
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC") ?? .gmt
+        calendar.locale = Locale(identifier: "en_US")
+        func searchWithPeople(_ query: String) -> Set<String>? {
+            LibrarySearchIndex.matchingIDs(
+                query: query, store: fixture.store, people: people, personIndex: personIndex, context: fixture.context, calendar: calendar
+            )
+        }
+
+        XCTAssertEqual(searchWithPeople("Lukas"), ["p1"])
+        XCTAssertEqual(searchWithPeople("闺蜜"), ["p1"])
+        XCTAssertEqual(searchWithPeople("林小雨"), ["p2"])
+        XCTAssertEqual(searchWithPeople("lxy"), ["p2"])
+        XCTAssertEqual(searchWithPeople("绝不应命中的人名译文"), [], "Person names must never be translated or polluted in search")
+    }
+
+    func testPruneEvictionIdentityResetAndReentrantObserverWorkWithoutDeadlock() throws {
+        let fixture = try makeFixture()
+        let cache = TranslationCache(
+            directoryURL: tempRoot.appendingPathComponent("PruneCache", isDirectory: true),
+            maxAge: 60
+        )
+        let source = "Alte Erinnerung am Bahnsteig."
+        fixture.context.insert(Memory(text: source, author: .partner, authorAccountID: "synthetic-partner", mediaID: "p1"))
+        try fixture.context.save()
+
+        TranslationSearchFeeder.shared.attach(cache: cache, loadSynchronously: true)
+        _ = found("Bahnsteig", in: fixture)
+
+        // Reentrant observer reads cache and unsubscribes itself inside callback -> must not deadlock.
+        let t0 = Date()
+        var reentrantHit: String?
+        var reentrantToken: UUID?
+        reentrantToken = cache.addChangeObserver { _ in
+            reentrantHit = cache.bestEntry(sourceText: source, targetLanguage: .chineseSimplified, now: t0)?.translatedText
+            if let token = reentrantToken {
+                cache.removeChangeObserver(token)
+                reentrantToken = nil
+            }
+        }
+
+        cache.store(
+            result: TranslationResult(id: "old", translatedText: "站台上的旧回忆。", sourceLanguage: .german, targetLanguage: .chineseSimplified, engineTier: .appleHighFidelity, providerDisplayName: "Apple"),
+            sourceText: source,
+            now: t0
+        )
+        XCTAssertEqual(reentrantHit, "站台上的旧回忆。")
+        XCTAssertEqual(found("站台", in: fixture), ["p1"])
+
+        // 1. Age-based prune evicts expired entry and removes it from search.
+        cache.prune(now: t0.addingTimeInterval(120))
+        XCTAssertEqual(found("站台", in: fixture), [], "Pruned translation must be removed from LibrarySearchIndex")
+
+        // 2. Identity reset (account switch) clears cache and removes hits from search.
+        storeEntry(in: cache, source: source, translated: "换号前译文。")
+        XCTAssertEqual(found("换号前", in: fixture), ["p1"])
+        _ = cache.reconcileLibraryIdentity(TranslationLibraryIdentity(ownerHash: "account-A"))
+        XCTAssertEqual(found("换号前", in: fixture), [], "Library identity reset must clear translated search hits")
+
+        // 3. archiveAside clears cache and removes hits from search.
+        storeEntry(in: cache, source: source, translated: "归档前译文。")
+        XCTAssertEqual(found("归档前", in: fixture), ["p1"])
+        let archiveDir = tempRoot.appendingPathComponent("Archive", isDirectory: true)
+        try FileManager.default.createDirectory(at: archiveDir, withIntermediateDirectories: true)
+        try cache.archiveAside(into: archiveDir)
+        XCTAssertEqual(found("归档前", in: fixture), [], "archiveAside must clear translated search hits")
+    }
+
+    func testStartSkipsSharedCacheInTestHostAndBatchStoreDefersMainThreadRefold() throws {
+        // 1. Under unit-test host, start() must skip shared cache without attaching an observer.
+        XCTAssertTrue(TranslationSearchFeeder.skipsSharedCacheInTests)
+        let freshFeeder = TranslationSearchFeeder()
+        freshFeeder.start()
+        XCTAssertFalse(freshFeeder.isObserving, "start() must skip shared cache under test hosts")
+
+        // 2. Batch store on main thread uses budget: 0 (queues rewriteOnly without synchronous refold),
+        //    while an immediate exact search drains rewriteOnly and matches right away.
+        let fixture = try makeFixture()
+        let cache = makeCache()
+        let source = "Spaziergang im verschneiten Wald."
+        fixture.context.insert(Memory(text: source, author: .partner, authorAccountID: "synthetic-partner", mediaID: "p1"))
+        try fixture.context.save()
+
+        TranslationSearchFeeder.shared.attach(cache: cache, loadSynchronously: true)
+        XCTAssertEqual(found("verschneiten", in: fixture), ["p1"])
+        LibrarySearchIndex.finishReading()
+
+        let changedBefore = LibrarySearchIndex.entriesChanged
+        storeEntry(in: cache, source: source, translated: "雪林零阻塞漫步。")
+        XCTAssertEqual(
+            LibrarySearchIndex.entriesChanged,
+            changedBefore,
+            "Main-thread cache.store must not synchronously refold SearchCorpus (budget: 0)"
+        )
+        XCTAssertTrue(LibrarySearchIndex.queueForTests.rewriteOnly.contains("p1"))
+
+        // Immediate search drains rewriteOnly synchronously and finds the new translation.
+        XCTAssertEqual(found("零阻塞漫步", in: fixture), ["p1"])
+    }
 }

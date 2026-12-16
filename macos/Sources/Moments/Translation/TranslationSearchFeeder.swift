@@ -20,19 +20,37 @@ final class TranslationSearchFeeder {
         teardown.cleanup()
     }
 
-    /// Starts observing `cache` and loads existing cached translations off the
-    /// main thread; skips the live shared cache under unit/UI test hosts.
-    func start(cache: TranslationCache = .shared) {
+    /// Unified test-host guard (matching `TranslationSettings.underUITests` +
+    /// `UnitTestHostDelegate.isUnitTestHost`, covering `-MomentsUITesting`,
+    /// `-MomentsUITestStoreDirectory`, and `-MomentsPhoneScenario`).
+    static var skipsSharedCacheInTests: Bool {
         #if DEBUG
-        let arguments = ProcessInfo.processInfo.arguments
-        if cache === TranslationCache.shared
-            && (UnitTestHostDelegate.isUnitTestHost
-                || arguments.contains("-MomentsUITesting")
-                || arguments.contains("-MomentsUITestStoreDirectory"))
-        { return }
+        return UnitTestHostDelegate.isUnitTestHost || TranslationSettings.underUITests
+        #else
+        return false
         #endif
-        if attachedCache === cache, teardown.hasObserver { return }
-        attach(cache: cache, loadSynchronously: false)
+    }
+
+    var isObserving: Bool {
+        teardown.hasObserver
+    }
+
+    /// Starts observing `cache` (lazily resolving `TranslationCache.shared`
+    /// only after the test-host guard passes) and loads existing cached
+    /// translations off the main thread.
+    func start(cache: TranslationCache? = nil) {
+        if let cache {
+            if Self.skipsSharedCacheInTests && TranslationCache.isSharedInitialized && cache === TranslationCache.shared {
+                return
+            }
+            if attachedCache === cache, teardown.hasObserver { return }
+            attach(cache: cache, loadSynchronously: false)
+            return
+        }
+        guard !Self.skipsSharedCacheInTests else { return }
+        let shared = TranslationCache.shared
+        if attachedCache === shared, teardown.hasObserver { return }
+        attach(cache: shared, loadSynchronously: false)
     }
 
     func attach(cache: TranslationCache, loadSynchronously: Bool = false) {

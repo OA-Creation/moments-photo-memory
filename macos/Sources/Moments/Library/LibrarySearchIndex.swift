@@ -93,12 +93,16 @@ enum LibrarySearchIndex {
                     extras += sceneWords
                 }
                 if !state.translatedTermsBySourceHash.isEmpty {
-                    for memory in item.writtenMemories {
-                        if let translated = state.translatedTermsBySourceHash[TranslationCacheKey.hashText(memory.text)] {
+                    var unreadTexts = item.writtenMemories.map(\.text)
+                    if let tripName = item.trip?.effectiveName, !tripName.isEmpty {
+                        unreadTexts.append(tripName)
+                    }
+                    for text in unreadTexts {
+                        if let translated = state.translatedTermsBySourceHash[TranslationCacheKey.hashText(text)] {
                             extras += translated
                         }
-                        let trimmed = memory.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !trimmed.isEmpty, trimmed != memory.text,
+                        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !trimmed.isEmpty, trimmed != text,
                            let translated = state.translatedTermsBySourceHash[TranslationCacheKey.hashText(trimmed)] {
                             extras += translated
                         }
@@ -149,7 +153,7 @@ enum LibrarySearchIndex {
             }
         }
         guard !touched.isEmpty else { return }
-        state.refresh(touched, budget: refreshBudget)
+        state.refresh(touched, budget: 0)
         scheduleSlices(state)
     }
 
@@ -165,7 +169,7 @@ enum LibrarySearchIndex {
             }
         }
         guard !touched.isEmpty else { return }
-        state.refresh(touched, budget: refreshBudget)
+        state.refresh(touched, budget: 0)
         scheduleSlices(state)
     }
 
