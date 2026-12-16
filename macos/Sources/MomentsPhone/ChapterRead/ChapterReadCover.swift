@@ -38,6 +38,225 @@ struct PhoneFocusedFill: View {
     }
 }
 
+/// Pure translation helpers for iPhone chapter titles (cover + collapsed top bar)
+/// so title-translation lookups stay inside tiny leaf views instead of subscribing
+/// `ChapterReadPage.body` to global translation state.
+enum ChapterReadTranslationSupport {
+    static func chapterTitleItemID(for chapterID: String, fallbackTitle: String) -> String {
+        chapterID.isEmpty ? "trip.title.\(fallbackTitle)" : "trip.title.\(chapterID)"
+    }
+
+    /// Resolves the displayed chapter title for a leaf view: returns the cached
+    /// translation when `isPartnerNamedTitle`, automatic translation is on, and
+    /// a translation is available; otherwise returns `rawTitle` unchanged.
+    @MainActor
+    static func resolvedChapterTitle(
+        rawTitle: String,
+        chapterID: String,
+        isPartnerNamedTitle: Bool,
+        glossary: TranslationGlossary = .empty,
+        coordinator: TranslationCoordinator?
+    ) -> String {
+        guard isPartnerNamedTitle,
+              let coordinator,
+              coordinator.isAutoTranslateEnabled,
+              !rawTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else {
+            return rawTitle
+        }
+        let input = TranslationItemInput(
+            id: chapterTitleItemID(for: chapterID, fallbackTitle: rawTitle),
+            text: rawTitle,
+            author: .partner,
+            glossary: glossary
+        )
+        if case .translated(let result) = coordinator.state(for: input),
+           !result.translatedText.isEmpty
+        {
+            return result.translatedText
+        }
+        return rawTitle
+    }
+
+    /// Returns `"Original: <title>"` (localized via `Translation.xcstrings`) only
+    /// when a partner-named chapter title has a distinct translated title and
+    /// automatic translation is enabled.
+    @MainActor
+    static func originalTitleCaption(
+        rawTitle: String,
+        chapterID: String,
+        isPartnerNamedTitle: Bool,
+        glossary: TranslationGlossary = .empty,
+        coordinator: TranslationCoordinator?
+    ) -> String? {
+        let resolved = resolvedChapterTitle(
+            rawTitle: rawTitle,
+            chapterID: chapterID,
+            isPartnerNamedTitle: isPartnerNamedTitle,
+            glossary: glossary,
+            coordinator: coordinator
+        )
+        guard resolved != rawTitle else { return nil }
+        return String(localized: "Original: \(rawTitle)", table: "Translation")
+    }
+
+    /// Collects all partner-authored text items in a chapter in visual reading
+    /// order (whole-trip memories -> per-day memories -> featured photo memories
+    /// -> indented replies) without touching `TranslationCoordinator`, so
+    /// `ChapterReadPage.body` and `ChapterReadDaySection.body` never subscribe
+    /// to global `statesByLookupKey`.
+    static func partnerTranslationItems(
+        tripMemories: [ChapterReadCollectionMemory],
+        days: [TimelineDay],
+        dayMemoriesByKey: [String: [ChapterReadCollectionMemory]],
+        glossary: TranslationGlossary = .empty,
+        commentsByMemoryID: (String) -> [PhoneComment]
+    ) -> [TranslationItemInput] {
+        var items: [TranslationItemInput] = []
+        for memory in tripMemories where !memory.isOwn {
+            let trimmed = memory.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                items.append(
+                    TranslationItemInput(id: memory.id, text: memory.text, author: .partner, glossary: glossary)
+                )
+            }
+        }
+        for day in days {
+            if let key = day.memoryKey, let dayMemories = dayMemoriesByKey[key] {
+                for memory in dayMemories where !memory.isOwn {
+                    let trimmed = memory.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty {
+                        items.append(
+                            TranslationItemInput(id: memory.id, text: memory.text, author: .partner, glossary: glossary)
+                        )
+                    }
+                }
+            }
+            for place in day.places {
+                for photo in place.items {
+                    for memory in photo.memories {
+                        if !memory.isOwn,
+                           !memory.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            let memoryItemID = memory.memoryID.isEmpty ? memory.id : memory.memoryID
+                            items.append(
+                                TranslationItemInput(id: memoryItemID, text: memory.text, author: .partner, glossary: glossary)
+                            )
+                        }
+                        guard !memory.memoryID.isEmpty else { continue }
+                        let threads = PhoneCommentThread.threads(commentsByMemoryID(memory.memoryID))
+                        for thread in threads {
+                            for comment in [thread.root] + thread.replies where !comment.isOwn {
+                                if !comment.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                    items.append(
+                                        TranslationItemInput(id: comment.id, text: comment.text, author: .partner, glossary: glossary)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return items
+    }
+
+    /// Deduplicates missing offline language-pack prompts across a chapter page
+    /// (`T4-iOS/notes.md` Q2-A): called strictly inside per-item leaf views so
+    /// only the first missing-pack item for a `(source, target)` pair displays
+    /// "Tap to download language", while `ChapterReadPage.body` never reads
+    /// `statesByLookupKey`.
+    @MainActor
+    static func showsLanguagePackPrompt(
+        for itemID: String,
+        in chapterPartnerItems: [TranslationItemInput],
+        coordinator: TranslationCoordinator?
+    ) -> Bool {
+        guard let coordinator,
+              coordinator.isAutoTranslateEnabled,
+              let targetIndex = chapterPartnerItems.firstIndex(where: { $0.id == itemID }),
+              case .needsLanguagePack(let source, let target) = coordinator.state(for: chapterPartnerItems[targetIndex])
+        else {
+            return true
+        }
+        for earlier in chapterPartnerItems[..<targetIndex] {
+            if coordinator.state(for: earlier) == .needsLanguagePack(source: source, target: target) {
+                return false
+            }
+        }
+        return true
+    }
+}
+
+/// Leaf view rendering a partner-named chapter cover title through shared
+/// `TranslatedTextBlock` plus a quiet `"Original: …"` line when translated,
+/// isolating translation observation strictly to this leaf.
+private struct ChapterReadCoverTitleLeaf: View {
+    let chapterID: String
+    let title: String
+    let isPartnerNamedTitle: Bool
+    let glossary: TranslationGlossary
+
+    @Environment(\.translationCoordinator) private var translationCoordinator
+
+    var body: some View {
+        if isPartnerNamedTitle {
+            let itemID: String = ChapterReadTranslationSupport.chapterTitleItemID(
+                for: chapterID,
+                fallbackTitle: title
+            )
+            let originalCaption: String? = ChapterReadTranslationSupport.originalTitleCaption(
+                rawTitle: title,
+                chapterID: chapterID,
+                isPartnerNamedTitle: true,
+                glossary: glossary,
+                coordinator: translationCoordinator
+            )
+            VStack(alignment: .leading, spacing: 2) {
+                TranslatedTextBlock(
+                    itemID: itemID,
+                    text: title,
+                    author: .partner,
+                    glossary: glossary,
+                    presentation: .compact(lineLimit: 2),
+                    font: PaperType.hero,
+                    foregroundStyle: .white,
+                    lineSpacing: 0,
+                    translationContext: {
+                        TranslationContext(
+                            authorRoleDescription: "partner chapter title",
+                            coarsePlaceName: title
+                        )
+                    },
+                    accessibilityIDPrefix: "chapter.cover.title"
+                )
+                .minimumScaleFactor(0.75)
+                .shadow(color: Paper.shadow.opacity(0.45), radius: 3, y: 1)
+                .accessibilityAddTraits(.isHeader)
+
+                if let originalCaption {
+                    Text(verbatim: originalCaption)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Color.white.opacity(0.84))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .shadow(color: Paper.shadow.opacity(0.45), radius: 3, y: 1)
+                        .accessibilityIdentifier("chapter.cover.originalTitle")
+                }
+            }
+        } else {
+            Text(verbatim: title)
+                .font(PaperType.hero)
+                .foregroundStyle(.white)
+                .lineLimit(2)
+                .minimumScaleFactor(0.75)
+                .fixedSize(horizontal: false, vertical: true)
+                .shadow(color: Paper.shadow.opacity(0.45), radius: 3, y: 1)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("chapter.cover.title")
+        }
+    }
+}
+
 /// Full-bleed chapter cover reaching the top edge of the screen, matching the
 /// approved iPhone (A4, N3) and Mac (`chapter-open.md`) mock-ups: the photo is
 /// never dimmed in dark mode, carries warm `Paper.shadow` scrims at top and
@@ -45,9 +264,12 @@ struct PhoneFocusedFill: View {
 /// and shows the chapter title, dates/days/photos line, optional on-demand
 /// Chapter Film trigger, and the "Shared" glass chip with overlapping avatars.
 struct ChapterReadCover: View {
+    var chapterID: String = ""
     let coverPhotoID: String?
     var coverFocus: CoverFocus? = nil
     let title: String
+    var isPartnerNamedTitle: Bool = false
+    var translationGlossary: TranslationGlossary = .empty
     let subtitle: String
     let isShared: Bool
     var hasFilm: Bool = false
@@ -62,6 +284,7 @@ struct ChapterReadCover: View {
     @Environment(ChapterShelf.self) private var shelf: ChapterShelf?
     @Environment(PhonePeople.self) private var people: PhonePeople?
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var sharpImage: ThumbnailImage?
     @State private var fallbackFocus: CoverFocus?
@@ -70,19 +293,17 @@ struct ChapterReadCover: View {
     var body: some View {
         let space: String = scrollSpaceName
         let showBadges: Bool = isShared || (hasFilm && onWatchFilm != nil)
-        return ViewThatFits(in: .horizontal) {
-            HStack(alignment: .bottom, spacing: 12) {
-                titleBlock
+        let stackVertically: Bool = showBadges && (dynamicTypeSize.isAccessibilitySize || subtitle.count > 16 || (hasFilm && onWatchFilm != nil))
+        let headerLayout: AnyLayout = stackVertically
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
+            : AnyLayout(HStackLayout(alignment: .bottom, spacing: 12))
+        return headerLayout {
+            titleBlock
+            if !stackVertically {
                 Spacer(minLength: 8)
-                if showBadges {
-                    trailingBadges
-                }
             }
-            VStack(alignment: .leading, spacing: 10) {
-                titleBlock
-                if showBadges {
-                    trailingBadges
-                }
+            if showBadges {
+                trailingBadges
             }
         }
         .padding(.horizontal, PhoneMetrics.textInset)
@@ -205,15 +426,12 @@ struct ChapterReadCover: View {
 
     private var titleBlock: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(verbatim: title)
-                .font(PaperType.hero)
-                .foregroundStyle(.white)
-                .lineLimit(2)
-                .minimumScaleFactor(0.75)
-                .fixedSize(horizontal: false, vertical: true)
-                .shadow(color: Paper.shadow.opacity(0.45), radius: 3, y: 1)
-                .accessibilityAddTraits(.isHeader)
-                .accessibilityIdentifier("chapter.cover.title")
+            ChapterReadCoverTitleLeaf(
+                chapterID: chapterID,
+                title: title,
+                isPartnerNamedTitle: isPartnerNamedTitle,
+                glossary: translationGlossary
+            )
             if !subtitle.isEmpty {
                 Text(verbatim: subtitle)
                     .font(.footnote.weight(.medium).monospacedDigit())
@@ -344,7 +562,10 @@ enum ChapterReadTopBarLayout {
 ///   serif chapter title, `.regular` glass buttons (Filter collapses to a round
 ///   icon button when no filters are active).
 struct ChapterReadTopBar: View {
+    var chapterID: String = ""
     let title: String
+    var isPartnerNamedTitle: Bool = false
+    var translationGlossary: TranslationGlossary = .empty
     let isCollapsed: Bool
     let activeFilterCount: Int
     let onBack: () -> Void
@@ -419,22 +640,48 @@ struct ChapterReadTopBar: View {
         }
         .overlay(alignment: .center) {
             if isCollapsed {
-                Text(verbatim: title)
-                    .font(PaperType.heading)
-                    .foregroundStyle(Paper.ink)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(
-                        maxWidth: .infinity,
-                        alignment: titlePlacement.isCentered ? .center : .leading
-                    )
-                    .padding(.leading, titlePlacement.leadingPadding)
-                    .padding(.trailing, titlePlacement.trailingPadding)
-                    .allowsHitTesting(false)
-                    .transition(.opacity)
-                    .accessibilityAddTraits(.isHeader)
-                    .accessibilitySortPriority(2)
-                    .accessibilityIdentifier("chapter.bar.title")
+                Group {
+                    if isPartnerNamedTitle {
+                        TranslatedTextBlock(
+                            itemID: ChapterReadTranslationSupport.chapterTitleItemID(
+                                for: chapterID,
+                                fallbackTitle: title
+                            ),
+                            text: title,
+                            author: .partner,
+                            glossary: translationGlossary,
+                            presentation: .compact(lineLimit: 1),
+                            font: PaperType.heading,
+                            foregroundStyle: Paper.ink,
+                            lineSpacing: 0,
+                            translationContext: {
+                                TranslationContext(
+                                    authorRoleDescription: "partner chapter title",
+                                    coarsePlaceName: title
+                                )
+                            }
+                        )
+                        .multilineTextAlignment(titlePlacement.isCentered ? .center : .leading)
+                        .truncationMode(.tail)
+                    } else {
+                        Text(verbatim: title)
+                            .font(PaperType.heading)
+                            .foregroundStyle(Paper.ink)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                }
+                .frame(
+                    maxWidth: .infinity,
+                    alignment: titlePlacement.isCentered ? .center : .leading
+                )
+                .padding(.leading, titlePlacement.leadingPadding)
+                .padding(.trailing, titlePlacement.trailingPadding)
+                .allowsHitTesting(false)
+                .transition(.opacity)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilitySortPriority(2)
+                .accessibilityIdentifier("chapter.bar.title")
             }
         }
         .padding(.horizontal, PhoneMetrics.screenInset)

@@ -1,5 +1,6 @@
 import MomentsCore
 import SwiftUI
+import UIKit
 
 /// One day inside the chapter reading page (mock-ups A4 and A4b):
 /// - Date heading (`11月29日 周日`) + muted place & photo count (`岚山 · 18 张`)
@@ -23,6 +24,10 @@ struct ChapterReadDaySection: View {
     var collapseStackIDByLeaderPhotoID: [String: String] = [:]
     var currentCoverPhotoID: String? = nil
     var hasManualCover: Bool = false
+    var translationGlossary: TranslationGlossary = .empty
+    var chapterPlaceName: String? = nil
+    var chapterPartnerItems: [TranslationItemInput] = []
+    var onOpenAISettings: (@MainActor () -> Void)? = nil
     var onToggleStack: ((String) -> Void)? = nil
     var onEditDayMemory: ((ChapterReadCollectionMemory) -> Void)? = nil
     var onSetAsCover: ((String) -> Void)? = nil
@@ -45,6 +50,7 @@ struct ChapterReadDaySection: View {
                 .padding(.horizontal, PhoneMetrics.textInset - PhoneMetrics.screenInset)
 
             if !dayMemories.isEmpty {
+                let dayPlaceSummary: String? = ChapterReadFormatting.dayPlaceSummary(from: day.places.map(\.name)) ?? chapterPlaceName
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(dayMemories) { (memory: ChapterReadCollectionMemory) in
                         if memory.isOwn, let onEditDayMemory {
@@ -64,7 +70,11 @@ struct ChapterReadDaySection: View {
                             ChapterReadCollectionMemoryRow(
                                 memory: memory,
                                 authorName: AuthorNames.label(isOwn: memory.isOwn, myName: myName, partnerName: partnerName),
-                                suffix: nil
+                                suffix: nil,
+                                glossary: translationGlossary,
+                                coarsePlaceName: dayPlaceSummary,
+                                chapterPartnerItems: chapterPartnerItems,
+                                onOpenAISettings: onOpenAISettings
                             )
                         }
                     }
@@ -72,7 +82,7 @@ struct ChapterReadDaySection: View {
                 .padding(.horizontal, PhoneMetrics.textInset - PhoneMetrics.screenInset)
             }
 
-            VStack(alignment: .leading, spacing: 16) {
+            LazyVStack(alignment: .leading, spacing: 16) {
                 ForEach(blocks) { (block: ChapterReadDayBlock) in
                     switch block {
                     case .featured(let photoID):
@@ -193,6 +203,7 @@ struct ChapterReadDaySection: View {
     private func memoryEntry(_ memory: TimelineMemorySnippet, on photo: TimelineItemSnapshot) -> some View {
         let author: String = AuthorNames.label(isOwn: memory.isOwn, myName: myName, partnerName: partnerName)
         let isUnsent: Bool = !memory.memoryID.isEmpty && status.unsentMemoryIDs.contains(memory.memoryID)
+        let placeName: String? = placeNameByPhotoID[photo.id] ?? photo.placeHint ?? chapterPlaceName
 
         return VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -206,17 +217,40 @@ struct ChapterReadDaySection: View {
                 }
             }
 
-            Text(verbatim: memory.text)
-                .font(PaperType.memory)
-                .foregroundStyle(Paper.ink)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("chapter.memory")
+            if memory.isOwn {
+                Text(verbatim: memory.text)
+                    .font(PaperType.memory)
+                    .foregroundStyle(Paper.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("chapter.memory")
+            } else {
+                let memoryItemID: String = memory.memoryID.isEmpty ? memory.id : memory.memoryID
+                ChapterReadTranslatedTextLeaf(
+                    itemID: memoryItemID,
+                    text: memory.text,
+                    glossary: translationGlossary,
+                    chapterPartnerItems: chapterPartnerItems,
+                    translationContext: {
+                        let replies = memory.memoryID.isEmpty ? [] : actions.comments(for: memory.memoryID)
+                        return PhoneWritingTranslationSupport.memoryContext(
+                            memoryID: memoryItemID,
+                            comments: replies,
+                            coarsePlaceName: placeName
+                        )
+                    },
+                    onOpenAISettings: onOpenAISettings,
+                    accessibilityIDPrefix: "chapter.memory"
+                )
+            }
 
             if !memory.memoryID.isEmpty {
-                MemoryCommentsBlock(
+                ChapterReadCommentsLeaf(
                     memoryID: memory.memoryID,
-                    entryContainerIdentifier: "chapter.comment",
                     openPhotoRoute: PhoneRoute.photo(photo.id, memoryID: memory.memoryID),
+                    coarsePlaceName: placeName,
+                    glossary: translationGlossary,
+                    chapterPartnerItems: chapterPartnerItems,
+                    onOpenAISettings: onOpenAISettings,
                     activeTarget: $activeCommentTarget,
                     focusedTarget: $focusedCommentTarget
                 )
@@ -403,26 +437,605 @@ enum ChapterReadAccessibility {
     }
 }
 
+/// Layout rule for `ChapterReadCollectionMemoryRow` (whole-chapter vs day memories):
+/// whole-chapter memories sit in a light `.phoneCard` with the signature on the
+/// left and any translation footnote on the right of the same line (mock-up
+/// `02-chapter-read-translation`), collapsing to the signature alone when there
+/// is no translation footnote.
+enum ChapterReadTripMemoryCardRule {
+    static func usesLightCard(for scope: ChapterReadCollectionMemory.Scope) -> Bool {
+        scope == .trip
+    }
+
+    static func showsTrailingFootnote(_ footnote: TranslatedTextDisplayModel.Footnote) -> Bool {
+        footnote != .none
+    }
+}
+
 /// A whole-chapter or whole-day memory line, formatted as
 /// `<memory text> — <author>` (plus ` · Whole trip` on chapter-level lines).
+/// Whole-chapter memories (`scope == .trip`) render inside a light card with
+/// the attribution on the left and any translation footnote on the right of the
+/// same line (mock-up `02-chapter-read-translation`).
 struct ChapterReadCollectionMemoryRow: View {
     let memory: ChapterReadCollectionMemory
     let authorName: String
     let suffix: String?
+    var glossary: TranslationGlossary = .empty
+    var coarsePlaceName: String? = nil
+    var chapterPartnerItems: [TranslationItemInput] = []
+    var onOpenAISettings: (@MainActor () -> Void)? = nil
 
     var body: some View {
         let attribution: String = suffix.map { "— \(authorName) · \($0)" } ?? "— \(authorName)"
-        let color: Color = memory.isOwn ? Paper.accent : Paper.partner
-        let bodyPart: Text = Text(verbatim: memory.text + "  ")
-            .font(PaperType.memory)
-            .foregroundStyle(Paper.ink)
-        let authorPart: Text = Text(verbatim: attribution)
-            .font(.footnote.weight(.medium))
-            .foregroundStyle(color)
-        Text("\(bodyPart)\(authorPart)")
+        let identifier: String = memory.scope == .trip ? "chapter.tripMemory" : "chapter.dayMemory"
+        if ChapterReadTripMemoryCardRule.usesLightCard(for: memory.scope) {
+            if memory.isOwn {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(verbatim: memory.text)
+                        .font(PaperType.memory)
+                        .foregroundStyle(Paper.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Text(verbatim: attribution)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Paper.accent)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .phoneCard(padding: 14)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier(identifier)
+            } else {
+                ChapterReadPartnerTripMemoryCard(
+                    memory: memory,
+                    attribution: attribution,
+                    glossary: glossary,
+                    coarsePlaceName: coarsePlaceName,
+                    chapterPartnerItems: chapterPartnerItems,
+                    onOpenAISettings: onOpenAISettings,
+                    accessibilityIDPrefix: identifier
+                )
+            }
+        } else if memory.isOwn {
+            let bodyPart: Text = Text(verbatim: memory.text + "  ")
+                .font(PaperType.memory)
+                .foregroundStyle(Paper.ink)
+            let authorPart: Text = Text(verbatim: attribution)
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(Paper.accent)
+            Text("\(bodyPart)\(authorPart)")
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier(identifier)
+        } else {
+            VStack(alignment: .leading, spacing: 4) {
+                ChapterReadTranslatedTextLeaf(
+                    itemID: memory.id,
+                    text: memory.text,
+                    glossary: glossary,
+                    chapterPartnerItems: chapterPartnerItems,
+                    translationContext: {
+                        TranslationContext(
+                            authorRoleDescription: "partner day memory",
+                            coarsePlaceName: coarsePlaceName
+                        )
+                    },
+                    onOpenAISettings: onOpenAISettings,
+                    accessibilityIDPrefix: identifier
+                )
+                Text(verbatim: attribution)
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(Paper.partner)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
+/// Per-item leaf wrapper for chapter day/photo partner memories so missing-pack
+/// first-item deduplication (`T4-iOS/notes.md` Q2-A) observes
+/// `TranslationCoordinator` only on this leaf instead of `ChapterReadPage.body`
+/// or `ChapterReadDaySection.body`.
+private struct ChapterReadTranslatedTextLeaf: View {
+    let itemID: String
+    let text: String
+    let glossary: TranslationGlossary
+    let chapterPartnerItems: [TranslationItemInput]
+    let translationContext: () -> TranslationContext
+    let onOpenAISettings: (@MainActor () -> Void)?
+    let accessibilityIDPrefix: String
+
+    @Environment(\.translationCoordinator) private var coordinator
+
+    var body: some View {
+        let showsPrompt: Bool = ChapterReadTranslationSupport.showsLanguagePackPrompt(
+            for: itemID,
+            in: chapterPartnerItems,
+            coordinator: coordinator
+        )
+        TranslatedTextBlock(
+            itemID: itemID,
+            text: text,
+            author: .partner,
+            glossary: glossary,
+            presentation: .expanded,
+            font: PaperType.memory,
+            foregroundStyle: Paper.ink,
+            translationContext: translationContext,
+            onDownloadLanguagePack: { source, target in
+                guard let coordinator else { return }
+                let retryItems = chapterPartnerItems.isEmpty
+                    ? [TranslationItemInput(id: itemID, text: text, author: .partner, glossary: glossary, trigger: .manual)]
+                    : chapterPartnerItems
+                try await coordinator.requestLanguagePackDownload(
+                    from: source,
+                    to: target,
+                    retryItems: retryItems
+                )
+            },
+            onOpenAISettings: onOpenAISettings,
+            accessibilityIDPrefix: accessibilityIDPrefix,
+            showsLanguagePackPrompt: showsPrompt,
+            aiNotConfiguredMessage: PhoneTranslationGuidance.aiNotConfiguredMessage,
+            aiNotConfiguredActionTitle: PhoneTranslationGuidance.aiNotConfiguredActionTitle
+        )
+    }
+}
+
+/// Per-memory leaf wrapper for `MemoryCommentsBlock` inside `ChapterReadDaySection`
+/// so comment missing-pack prompt deduplication never subscribes `ChapterReadDaySection.body`.
+private struct ChapterReadCommentsLeaf: View {
+    let memoryID: String
+    let openPhotoRoute: PhoneRoute
+    let coarsePlaceName: String?
+    let glossary: TranslationGlossary
+    let chapterPartnerItems: [TranslationItemInput]
+    let onOpenAISettings: (@MainActor () -> Void)?
+    @Binding var activeTarget: CommentsComposerTarget?
+    @FocusState.Binding var focusedTarget: CommentsComposerTarget?
+
+    @Environment(\.translationCoordinator) private var coordinator
+
+    var body: some View {
+        MemoryCommentsBlock(
+            memoryID: memoryID,
+            entryContainerIdentifier: "chapter.comment",
+            openPhotoRoute: openPhotoRoute,
+            coarsePlaceName: coarsePlaceName,
+            glossary: glossary,
+            showsLanguagePackPrompt: { (commentID: String) in
+                ChapterReadTranslationSupport.showsLanguagePackPrompt(
+                    for: commentID,
+                    in: chapterPartnerItems,
+                    coordinator: coordinator
+                )
+            },
+            onDownloadLanguagePack: { source, target in
+                guard let coordinator else { return }
+                try await coordinator.requestLanguagePackDownload(
+                    from: source,
+                    to: target,
+                    retryItems: chapterPartnerItems
+                )
+            },
+            onOpenAISettings: onOpenAISettings,
+            activeTarget: $activeTarget,
+            focusedTarget: $focusedTarget
+        )
+    }
+}
+
+/// iOS-only whole-chapter partner memory card (mock-up `02-chapter-read-translation`):
+/// renders inside `.phoneCard` with the attribution (`— Name · Whole trip`) on
+/// the left and the quiet translation footnote on the right of the same line,
+/// without modifying shared `TranslatedTextBlock` for Mac.
+private struct ChapterReadPartnerTripMemoryCard: View {
+    let memory: ChapterReadCollectionMemory
+    let attribution: String
+    let glossary: TranslationGlossary
+    let coarsePlaceName: String?
+    let chapterPartnerItems: [TranslationItemInput]
+    let onOpenAISettings: (@MainActor () -> Void)?
+    let accessibilityIDPrefix: String
+
+    @Environment(\.translationCoordinator) private var coordinator
+    @Environment(\.openTranslationAISettings) private var environmentOpenAISettings
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    @State private var showingOriginal = false
+    @State private var isRefiningWithAI = false
+    @State private var inlineNotice: TranslatedTextDisplayModel.InlineNotice = .none
+    @State private var manualRefinedResult: TranslationResult?
+    @State private var actionTask: Task<Void, Never>?
+
+    private var automaticInput: TranslationItemInput {
+        TranslationItemInput(
+            id: memory.id,
+            text: memory.text,
+            author: .partner,
+            glossary: glossary,
+            trigger: .automatic
+        )
+    }
+
+    private var manualInput: TranslationItemInput {
+        TranslationItemInput(
+            id: memory.id,
+            text: memory.text,
+            author: .partner,
+            glossary: glossary,
+            trigger: .manual
+        )
+    }
+
+    private var currentState: TranslationItemState {
+        if let manualRefinedResult {
+            return .translated(manualRefinedResult)
+        }
+        guard let coordinator else { return .original }
+        return coordinator.state(for: automaticInput)
+    }
+
+    private var isAutoTranslateEnabled: Bool {
+        coordinator?.isAutoTranslateEnabled ?? false
+    }
+
+    private var isDownloadingPack: Bool {
+        guard let coordinator,
+              case .needsLanguagePack(let source, let target) = currentState
+        else {
+            return false
+        }
+        return coordinator.downloadingPairs.contains(
+            TranslationLanguagePair(source: source, target: target)
+        )
+    }
+
+    private var displayModel: TranslatedTextDisplayModel {
+        let showsPrompt: Bool = ChapterReadTranslationSupport.showsLanguagePackPrompt(
+            for: memory.id,
+            in: chapterPartnerItems,
+            coordinator: coordinator
+        )
+        return TranslatedTextDisplayModel.make(
+            originalText: memory.text,
+            author: .partner,
+            presentation: .expanded,
+            state: currentState,
+            isAutoTranslateEnabled: isAutoTranslateEnabled,
+            showingOriginal: showingOriginal,
+            isDownloadingPack: isDownloadingPack,
+            isRefiningWithAI: isRefiningWithAI,
+            notice: inlineNotice,
+            showsLanguagePackPrompt: showsPrompt
+        )
+    }
+
+    private var translationTaskKey: String {
+        let target = coordinator?.targetLanguage.canonicalCode ?? ""
+        let engine = coordinator?.defaultEngine.rawValue ?? ""
+        let packRevision = coordinator?.languagePackRevision ?? 0
+        return "\(memory.id)|\(memory.text)|\(target)|\(isAutoTranslateEnabled)|\(engine)|\(glossary.fingerprint)|\(packRevision)"
+    }
+
+    private var openAISettingsAction: (@MainActor () -> Void)? {
+        onOpenAISettings ?? environmentOpenAISettings
+    }
+
+    var body: some View {
+        let model = displayModel
+        VStack(alignment: .leading, spacing: 8) {
+            Text(verbatim: model.renderedText)
+                .font(PaperType.memory)
+                .foregroundStyle(Paper.ink)
+                .lineSpacing(2)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .animation(Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion), value: model.renderedText)
+                .accessibilityIdentifier("\(accessibilityIDPrefix).text")
+
+            if ChapterReadTripMemoryCardRule.showsTrailingFootnote(model.footnote) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        attributionLabel
+                        Spacer(minLength: 8)
+                        footnoteView(model.footnote)
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        attributionLabel
+                        footnoteView(model.footnote)
+                    }
+                }
+            } else {
+                attributionLabel
+            }
+
+            if model.notice != .none {
+                noticeView(model.notice)
+            }
+        }
+        .phoneCard(padding: 14)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(accessibilityIDPrefix)
+        .contextMenu {
+            if model.showsContextMenu {
+                contextMenuContent(model: model)
+            }
+        }
+        .onChange(of: memory.text) { _, _ in
+            showingOriginal = false
+            inlineNotice = .none
+            manualRefinedResult = nil
+        }
+        .onDisappear {
+            actionTask?.cancel()
+            actionTask = nil
+        }
+        .task(id: translationTaskKey) {
+            guard let coordinator,
+                  coordinator.isAutoTranslateEnabled
+            else {
+                return
+            }
+            let state = coordinator.state(for: automaticInput)
+            guard state == .idle || state == .translating else {
+                return
+            }
+            if state == .idle && coordinator.defaultEngine == .cloudAI {
+                await TransitionFreezeGate.shared.waitUntilSettled()
+                guard !Task.isCancelled else { return }
+                try? await Task.sleep(for: TranslatedTextBlock.cloudAutoTranslateDebounce)
+                guard !Task.isCancelled else { return }
+            }
+            _ = await coordinator.translate(automaticInput)
+        }
+    }
+
+    private var attributionLabel: some View {
+        Text(verbatim: attribution)
+            .font(.caption.weight(.medium))
+            .foregroundStyle(Paper.partner)
+            .lineLimit(1)
             .fixedSize(horizontal: false, vertical: true)
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier(memory.scope == .trip ? "chapter.tripMemory" : "chapter.dayMemory")
+    }
+
+    @ViewBuilder
+    private func footnoteView(_ footnote: TranslatedTextDisplayModel.Footnote) -> some View {
+        Group {
+            switch footnote {
+            case .none:
+                EmptyView()
+
+            case .showingTranslation(let provider, _):
+                HStack(spacing: 4) {
+                    Text(String(localized: "Translated by \(provider)", table: "Translation"))
+                        .foregroundStyle(Paper.muted)
+                        .accessibilityIdentifier("\(accessibilityIDPrefix).footnote")
+                    Text("·")
+                        .foregroundStyle(Paper.muted)
+                        .accessibilityHidden(true)
+                    Button {
+                        toggleOriginal()
+                    } label: {
+                        Text("Show original", tableName: "Translation")
+                            .foregroundStyle(Paper.accent)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("\(accessibilityIDPrefix).toggle")
+                }
+
+            case .showingOriginal(let sourceLanguage):
+                let langName = TranslatedTextFormatting.localizedLanguageName(for: sourceLanguage)
+                HStack(spacing: 4) {
+                    Text(String(localized: "\(langName) original", table: "Translation"))
+                        .foregroundStyle(Paper.muted)
+                        .accessibilityIdentifier("\(accessibilityIDPrefix).footnote")
+                    Text("·")
+                        .foregroundStyle(Paper.muted)
+                        .accessibilityHidden(true)
+                    Button {
+                        toggleOriginal()
+                    } label: {
+                        Text("Show translation", tableName: "Translation")
+                            .foregroundStyle(Paper.accent)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("\(accessibilityIDPrefix).toggle")
+                }
+
+            case .needsLanguagePack(let source, let target, let isDownloading):
+                if isDownloading {
+                    WaitingLine(text: String(localized: "Downloading language…", table: "Translation"))
+                } else {
+                    Button {
+                        triggerLanguagePackDownload(from: source, to: target)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.down.circle")
+                                .inlineIcon()
+                            Text("Tap to download language", tableName: "Translation")
+                        }
+                        .foregroundStyle(Paper.accent)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("\(accessibilityIDPrefix).download")
+                }
+
+            case .refiningWithAI:
+                WaitingLine(text: String(localized: "Refining with AI…", table: "Translation"))
+            }
+        }
+        .font(.caption)
+        .fixedSize()
+        .animation(Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion), value: footnote)
+    }
+
+    @ViewBuilder
+    private func noticeView(_ notice: TranslatedTextDisplayModel.InlineNotice) -> some View {
+        switch notice {
+        case .none:
+            EmptyView()
+        case .aiNotConfigured:
+            VStack(alignment: .leading, spacing: 4) {
+                PaperStatus(.info, PhoneTranslationGuidance.aiNotConfiguredMessage)
+                    .font(.caption)
+                if let openAISettingsAction {
+                    Button {
+                        openAISettingsAction()
+                    } label: {
+                        Text(PhoneTranslationGuidance.aiNotConfiguredActionTitle)
+                            .font(.caption)
+                            .foregroundStyle(Paper.accent)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .accessibilityIdentifier("\(accessibilityIDPrefix).aiHint")
+        case .aiRefinementFailed:
+            PaperStatus(
+                .problem,
+                String(
+                    localized: "Couldn’t refine this translation. Keeping the previous text.",
+                    table: "Translation"
+                )
+            )
+            .font(.caption)
+        case .downloadFailed:
+            PaperStatus(
+                .problem,
+                String(
+                    localized: "Couldn’t download the language pack right now.",
+                    table: "Translation"
+                )
+            )
+            .font(.caption)
+        }
+    }
+
+    @ViewBuilder
+    private func contextMenuContent(model: TranslatedTextDisplayModel) -> some View {
+        if model.canToggleOriginal {
+            Button {
+                toggleOriginal()
+            } label: {
+                if model.isShowingTranslation {
+                    Label {
+                        Text("Show original", tableName: "Translation")
+                    } icon: {
+                        Image(systemName: "globe")
+                    }
+                } else {
+                    Label {
+                        Text("Show translation", tableName: "Translation")
+                    } icon: {
+                        Image(systemName: "globe")
+                    }
+                }
+            }
+        }
+
+        if model.showsRefineWithAIAction {
+            Button {
+                triggerRefineWithAI()
+            } label: {
+                Label {
+                    Text("Refine with my AI", tableName: "Translation")
+                } icon: {
+                    Image(systemName: "sparkles")
+                }
+            }
+            .disabled(isRefiningWithAI)
+        }
+
+        if let result = model.translationResult {
+            Divider()
+            Button {
+                UIPasteboard.general.string = result.translatedText
+            } label: {
+                Label {
+                    Text("Copy translation", tableName: "Translation")
+                } icon: {
+                    Image(systemName: "doc.on.doc")
+                }
+            }
+            Button {
+                UIPasteboard.general.string = memory.text
+            } label: {
+                Label {
+                    Text("Copy original", tableName: "Translation")
+                } icon: {
+                    Image(systemName: "doc.on.doc")
+                }
+            }
+        }
+    }
+
+    private func toggleOriginal() {
+        withAnimation(Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion)) {
+            showingOriginal.toggle()
+        }
+    }
+
+    private func triggerLanguagePackDownload(
+        from source: TranslationLanguage,
+        to target: TranslationLanguage
+    ) {
+        guard let coordinator else { return }
+        inlineNotice = .none
+        actionTask?.cancel()
+        actionTask = Task { @MainActor in
+            do {
+                let retryItems = chapterPartnerItems.isEmpty ? [manualInput] : chapterPartnerItems
+                try await coordinator.requestLanguagePackDownload(
+                    from: source,
+                    to: target,
+                    retryItems: retryItems
+                )
+            } catch TranslationEngineError.cancelled, is CancellationError {
+                return
+            } catch {
+                inlineNotice = .downloadFailed
+            }
+        }
+    }
+
+    private func triggerRefineWithAI() {
+        guard let coordinator else { return }
+        inlineNotice = .none
+        isRefiningWithAI = true
+        let input = manualInput
+        let context = TranslationContext(
+            authorRoleDescription: "partner chapter memory",
+            coarsePlaceName: coarsePlaceName
+        )
+        let existingSource = currentState.translatedResult?.sourceLanguage
+        actionTask?.cancel()
+        actionTask = Task { @MainActor in
+            defer { isRefiningWithAI = false }
+            do {
+                let refined = try await coordinator.refineWithCloudAI(
+                    input,
+                    context: context,
+                    sourceLanguage: existingSource
+                )
+                guard !Task.isCancelled else { return }
+                manualRefinedResult = refined
+                withAnimation(Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion)) {
+                    showingOriginal = false
+                    inlineNotice = .none
+                }
+            } catch let failure as AIFailure where failure.kind == .notSetUp {
+                inlineNotice = .aiNotConfigured
+            } catch TranslationEngineError.cancelled, is CancellationError {
+                return
+            } catch {
+                inlineNotice = .aiRefinementFailed
+            }
+        }
     }
 }
 
