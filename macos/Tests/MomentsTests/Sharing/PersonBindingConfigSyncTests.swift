@@ -763,4 +763,118 @@ final class PersonBindingConfigSyncTests: XCTestCase {
         XCTAssertEqual(try readBindingsRow(in: makeContext(for: container)).boundPersonIDs, ["p-partner"])
         XCTAssertTrue(mergeCorrupt.needsUpload)
     }
+
+    // MARK: - 6. C1: Flag-off SyncLibrarySnapshot equivalence with main & unloaded iPhone delete
+
+    func testFlagOffSyncLibrarySnapshotLocalDecisionDeletionsMatchMain() throws {
+        XCTAssertTrue(
+            SyncLibrarySnapshot.deletionsReadWhole.contains(String(describing: LocalDecision.self)),
+            "LocalDecision must remain in deletionsReadWhole to preserve main's whole-read semantics"
+        )
+        let container = try makeContainer()
+        let main = container.mainContext
+        let syncCtx = makeContext(for: container)
+
+        // Seed Person + relations, Trip + cover choice, KnownPlaceStore, and recentDraft.
+        let person = Person(id: "p-1", name: "Alex", createdAt: t0, updatedAt: t0)
+        let trip = Trip(id: "t-1", name: "Trip", startDate: t0, endDate: t0.addingTimeInterval(3600), updatedAt: t0)
+        main.insert(person)
+        main.insert(trip)
+        let relData = try XCTUnwrap(LibraryDecisions.encode(["p-1": "partner"]))
+        let coverData = try XCTUnwrap(LibraryDecisions.encode(TripCoverChoice.encode(["t-1": "m-1"])))
+        var book = KnownPlaceBook()
+        book.places = [KnownPlace(id: "kp-1", name: "Home", role: .home, centre: GeoPoint(latitude: 1.0, longitude: 2.0), addedAt: t0)]
+        let bookData = try XCTUnwrap(LibraryDecisions.encode(book.encoded()))
+        let draftKey = CrossDeviceSyncKeys.recentDraftKey(cloudIdentifier: "cloud-c1")
+        let draftData = try XCTUnwrap(LibraryDecisions.encode(#"{"text":"draft"}"#))
+        main.insert(LocalDecision(key: PeopleDecisionKeys.relations, value: relData, updatedAt: t0))
+        main.insert(LocalDecision(key: TripCoverChoice.defaultsKey, value: coverData, updatedAt: t0))
+        main.insert(LocalDecision(key: KnownPlaceStore.key, value: bookData, updatedAt: t0))
+        main.insert(LocalDecision(key: draftKey, value: draftData, updatedAt: t0))
+        try main.save()
+
+        let storeOff = makeStore(syncCtx, dailyCirclesEnabled: { false })
+        _ = try storeOff.allRecordsWithoutPreviews()
+        XCTAssertEqual(storeOff.snapshot.wholeReads, 1)
+
+        // Flag OFF: deleting each non-binding LocalDecision row matches main verbatim
+        // (resolveLocalChanges invalidates and returns empty saved/deleted, no immediate cloud push/delete).
+        for keyToDelete in [PeopleDecisionKeys.relations, TripCoverChoice.defaultsKey, KnownPlaceStore.key, draftKey] {
+            _ = try storeOff.allRecordsWithoutPreviews()
+            let deleteChanges = try captureDidSave(main) {
+                if let row = try SyncModelCoding.find(LocalDecision.self, #Predicate { $0.key == keyToDelete }, in: main) {
+                    main.delete(row)
+                }
+            }
+            let resolved = try storeOff.resolveLocalChanges(deleteChanges)
+            XCTAssertTrue(resolved.saved.isEmpty, "Flag-off LocalDecision delete for \(keyToDelete) must not emit saves")
+            XCTAssertTrue(resolved.deleted.isEmpty, "Flag-off LocalDecision delete for \(keyToDelete) must not emit deletes")
+        }
+    }
+
+    func testFlagOnIPhoneLastBindingDeletionSyncsEvenWhenSnapshotIsUnloaded() throws {
+        let macContainer = try makeContainer()
+        let phoneContainer = try makeContainer()
+        let macSyncCtx = makeContext(for: macContainer)
+        let phoneSyncCtx = makeContext(for: phoneContainer)
+        let accounts = SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount)
+        let bindingKey = SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.personRecipientBindingsRecordID)
+
+        let pair = try makeOwnPair(macContext: macSyncCtx, phoneContext: phoneSyncCtx, dailyCirclesEnabled: { true })
+
+        // Seed 1 binding + a Trip on Mac and sync both to iPhone.
+        let trip = Trip(id: "t-unload", name: "Trip", startDate: t0, endDate: t0.addingTimeInterval(3600), updatedAt: t0)
+        macContainer.mainContext.insert(trip)
+        let initial = PersonRecipientBindings([
+            "p-partner": PersonRecipientBinding(personID: "p-partner", target: .partner, autoSend: true, updatedAt: t0)
+        ])
+        try writeBindingsRow(initial, updatedAt: t0, in: macContainer.mainContext)
+        try macContainer.mainContext.save()
+
+        let r0 = try pair.macStore.allRecords()
+        let k0 = OwnZoneScope(accounts: accounts).includedKeys(records: r0)
+        pair.macCoord.updateSharedKeys(k0)
+        pair.macCoord.reconcile(localRecords: r0.filter { k0.contains($0.key) })
+        pair.macDriver.send()
+        pair.phoneDriver.fetch()
+        try pair.phoneStore.save()
+        _ = try pair.phoneStore.allRecordsWithoutPreviews()
+
+        // Deleting an unrelated LocalDecision while binding still exists must NOT emit a binding delete!
+        let draftKey = CrossDeviceSyncKeys.recentDraftKey(cloudIdentifier: "cloud-unrelated")
+        let draftData = try XCTUnwrap(LibraryDecisions.encode(#"{"text":"temp"}"#))
+        phoneContainer.mainContext.insert(LocalDecision(key: draftKey, value: draftData, updatedAt: t0.addingTimeInterval(5)))
+        try phoneContainer.mainContext.save()
+        let unrelatedDelete = try captureDidSave(phoneContainer.mainContext) {
+            if let row = try SyncModelCoding.find(LocalDecision.self, #Predicate { $0.key == draftKey }, in: phoneContainer.mainContext) {
+                phoneContainer.mainContext.delete(row)
+            }
+        }
+        let resolvedUnrelated = try pair.phoneStore.resolveLocalChanges(unrelatedDelete)
+        XCTAssertFalse(resolvedUnrelated.deleted.contains(bindingKey))
+        XCTAssertTrue(resolvedUnrelated.deleted.isEmpty, "Other LocalDecision deletions stay main-equivalent")
+
+        // Force snapshot into unloaded (`isLoaded == false`) state via a remote Trip deletion (deletionsReadWhole).
+        _ = pair.phoneStore.applyDeletion(SyncRecordKey(.trip, "t-unload"))
+        try pair.phoneStore.save()
+        let wholeReadsBefore = pair.phoneStore.snapshot.wholeReads
+
+        // Now delete the last binding on iPhone while snapshot is unloaded (`isLoaded == false`)!
+        let phoneDeleteChanges = try captureDidSave(phoneContainer.mainContext) {
+            try writeBindingsRow(PersonRecipientBindings(), updatedAt: t0.addingTimeInterval(30), in: phoneContainer.mainContext)
+        }
+        let resolvedUnloadedDelete = try pair.phoneStore.resolveLocalChanges(phoneDeleteChanges)
+        XCTAssertEqual(pair.phoneStore.snapshot.wholeReads, wholeReadsBefore, "Snapshot was unloaded during resolveLocalChanges")
+        XCTAssertTrue(
+            resolvedUnloadedDelete.deleted.contains(bindingKey),
+            "Deleting last binding on iPhone must still resolve binding deletion when snapshot is unloaded"
+        )
+
+        pair.phoneWriter.saved(resolvedUnloadedDelete.saved, deleted: resolvedUnloadedDelete.deleted)
+        pair.phoneDriver.send()
+
+        pair.macDriver.fetch()
+        try pair.macStore.save()
+        XCTAssertTrue(try readBindingsRow(in: makeContext(for: macContainer)).isEmpty)
+    }
 }

@@ -45,11 +45,12 @@ final class SyncLibrarySnapshot {
     ]
 
     /// Deleting one of these can change rows a save does not name (a photo's
-    /// place or a place's parent), so it means a whole read. `LocalDecision`
-    /// saves and deletions are refreshed incrementally via `decisionSnapshot`.
+    /// place, a place's parent, or a person's relation/group/known-places
+    /// decision), so it means a whole read.
     static let deletionsReadWhole: Set<String> = [
         String(describing: Place.self),
-        String(describing: Trip.self)
+        String(describing: Trip.self),
+        String(describing: LocalDecision.self)
     ]
 
     private let dailyCirclesEnabled: @Sendable () -> Bool
@@ -248,12 +249,10 @@ final class SyncLibrarySnapshot {
             if let removed = rows[type]?.removeValue(forKey: id), type == .mediaItem { touched.insert(removed.id) }
         }
         let byEntity = Dictionary(grouping: changes.saved, by: \.entityName)
-        let localDecisionEntity = String(describing: LocalDecision.self)
-        let decisionChanged = byEntity[localDecisionEntity] != nil
-            || changes.deleted.contains { $0.entityName == localDecisionEntity }
+        let decisionSaved = byEntity[String(describing: LocalDecision.self)] != nil
         var personDecisionsChanged = false
         var tripDecisionsChanged = false
-        if decisionChanged {
+        if decisionSaved {
             let decisions = try SyncModelCoding.decisionSnapshot(in: context, dailyCirclesEnabled: dailyCirclesEnabled())
             personDecisionsChanged = decisions.relations != relationsByPerson || decisions.keyFaces != keyFacesByPerson
             tripDecisionsChanged = decisions.coverChoices != coverChoicesByTrip || decisions.coverFocuses != coverFocusesByTrip
@@ -421,17 +420,50 @@ final class SyncLibrarySnapshot {
         do {
             let localDecisionEntity = String(describing: LocalDecision.self)
             let deletedLocalDecision = changes.deleted.contains { $0.entityName == localDecisionEntity }
+            if dailyCirclesEnabled(), deletedLocalDecision {
+                let bindingRecordID = CrossDeviceSyncKeys.personRecipientBindingsRecordID
+                let hadBinding = !isLoaded || decisionRecords[.peopleGroup]?[bindingRecordID] != nil
+                if hadBinding {
+                    let bindingKeyName = PeopleDecisionKeys.recipientBindings
+                    let stillPresent = try SyncModelCoding.find(
+                        LocalDecision.self,
+                        #Predicate { $0.key == bindingKeyName },
+                        in: context
+                    ) != nil
+                    if !stillPresent {
+                        deletedKeys.insert(SyncRecordKey(.peopleGroup, bindingRecordID))
+                    }
+                }
+            }
+            if isLoaded {
+                if changes.deleted.contains(where: { Self.deletionsReadWhole.contains($0.entityName) }) {
+                    for id in changes.deleted {
+                        if let type = Self.recordType(of: id.entityName), let removed = rows[type]?[id] {
+                            deletedKeys.insert(removed.key)
+                        }
+                    }
+                    invalidate()
+                } else {
+                    for id in changes.deleted {
+                        guard let type = Self.recordType(of: id.entityName) else { continue }
+                        if let removed = rows[type]?.removeValue(forKey: id) {
+                            deletedKeys.insert(removed.key)
+                        }
+                    }
+                    if !changes.deleted.isEmpty { orderedMemo = nil }
+                }
+            }
+
             let byEntity = Dictionary(grouping: changes.saved, by: \.entityName)
-            let savedLocalDecision = byEntity[localDecisionEntity] != nil
-            let decisionChanged = savedLocalDecision || deletedLocalDecision
             let needsDecisions = byEntity[String(describing: Person.self)] != nil
                 || byEntity[String(describing: Trip.self)] != nil
-                || decisionChanged
+                || byEntity[localDecisionEntity] != nil
             let decisions: SyncModelCoding.DecisionSnapshot? =
                 needsDecisions ? try SyncModelCoding.decisionSnapshot(in: context, dailyCirclesEnabled: dailyCirclesEnabled()) : nil
-
-            if isLoaded {
-                if let decisions, decisionChanged {
+            if let decisions, byEntity[localDecisionEntity] != nil {
+                for group in decisions.peopleGroups { savedKeys.insert(group.key) }
+                if let book = decisions.knownPlaceBook { savedKeys.insert(book.key) }
+                if isLoaded {
                     let previousRelations = relationsByPerson
                     let previousKeyFaces = keyFacesByPerson
                     let previousCoverChoices = coverChoicesByTrip
@@ -461,36 +493,13 @@ final class SyncLibrarySnapshot {
                         : Dictionary(uniqueKeysWithValues: decisions.peopleGroups.map { ($0.id, $0) })
                     decisionRecords[.knownPlaceBook] = decisions.knownPlaceBook.map { [$0.id: $0] }
                     orderedMemo = nil
-                    if !changes.deleted.contains(where: { Self.deletionsReadWhole.contains($0.entityName) }) {
-                        if personDecisionsChanged {
-                            try reencodePeople(in: context)
-                        }
-                        if tripDecisionsChanged {
-                            try reencodeTrips(in: context)
-                        }
+                    if personDecisionsChanged {
+                        try reencodePeople(in: context)
+                    }
+                    if tripDecisionsChanged {
+                        try reencodeTrips(in: context)
                     }
                 }
-                if changes.deleted.contains(where: { Self.deletionsReadWhole.contains($0.entityName) }) {
-                    for id in changes.deleted {
-                        if let type = Self.recordType(of: id.entityName), let removed = rows[type]?[id] {
-                            deletedKeys.insert(removed.key)
-                        }
-                    }
-                    invalidate()
-                } else {
-                    for id in changes.deleted {
-                        guard let type = Self.recordType(of: id.entityName) else { continue }
-                        if let removed = rows[type]?.removeValue(forKey: id) {
-                            deletedKeys.insert(removed.key)
-                        }
-                    }
-                    if !changes.deleted.isEmpty { orderedMemo = nil }
-                }
-            }
-
-            if let decisions, savedLocalDecision {
-                for group in decisions.peopleGroups { savedKeys.insert(group.key) }
-                if let book = decisions.knownPlaceBook { savedKeys.insert(book.key) }
             }
             for (entity, ids) in byEntity {
                 let fetched: [(PersistentIdentifier, SyncRecord)]?
