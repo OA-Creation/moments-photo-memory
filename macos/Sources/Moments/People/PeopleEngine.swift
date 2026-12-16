@@ -13,7 +13,13 @@ public struct FaceCandidate: Sendable, Equatable {
     public let rect: CGRect
     public let quality: Double
     public let points: [CGPoint]
-    public init(rect: CGRect, quality: Double, points: [CGPoint]) { self.rect = rect; self.quality = quality; self.points = points }
+    public let yaw: Double?
+    public init(rect: CGRect, quality: Double, points: [CGPoint], yaw: Double? = nil) {
+        self.rect = rect
+        self.quality = quality
+        self.points = points
+        self.yaw = yaw
+    }
 }
 
 public enum FaceDetector {
@@ -81,7 +87,7 @@ public enum FaceDetector {
                 CGPoint(x: $0.x * sourceSize.width, y: sourceSize.height - $0.y * sourceSize.height)
             }
             guard points.count == 5 else { return nil }
-            return FaceCandidate(rect: box, quality: score, points: points)
+            return FaceCandidate(rect: box, quality: score, points: points, yaw: face.yaw?.doubleValue)
         }
     }
 
