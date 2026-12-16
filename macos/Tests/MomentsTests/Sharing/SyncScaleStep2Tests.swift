@@ -801,4 +801,239 @@ final class SyncScaleStep2Tests: XCTestCase {
             XCTAssertEqual(diskAfterStop.count, remainingInMemory, "Shutdown must force-flush throttled pending.json")
         }
     }
+
+    // MARK: 10. Regression (Must-Fix #1): stop()/stopForAccountChange() must not flush bases while libraryOwesASave == true
+
+    func testStopAndStopForAccountChangeDoNotFlushBasesWhenLibraryOwesASave() async throws {
+        struct SyntheticSaveError: Error, Sendable {}
+
+        for useAccountChange in [false, true] {
+            let container = try makeDiskContainer(name: "owes-save-\(useAccountChange)")
+            let zoneID = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: CKCurrentUserDefaultName)
+            let stateFolder = folder.appending(path: "owes-save-state-\(useAccountChange)", directoryHint: .isDirectory)
+            let previews = SharedPreviewFiles(folder: folder.appending(path: "owes-save-previews-\(useAccountChange)", directoryHint: .isDirectory))
+            let accounts = SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount)
+            let engine = try CloudSyncEngine.makeForTesting(
+                container: container,
+                scope: .privateDatabase,
+                zones: [CloudSyncEngine.ZoneRegistration(space: .shared, zoneID: zoneID, stateFolder: stateFolder)],
+                accounts: accounts,
+                previews: previews,
+                scaleEnabled: { true }
+            )
+
+            // Inject persistent save failure before applying a fetched server record.
+            await engine.testSetInjectSaveError { SyntheticSaveError() }
+            let tripName = SyncRecordName.make(type: .trip, id: "t-unsaved-fetched")
+            let tripRecord = SyncRecord(
+                type: .trip,
+                id: "t-unsaved-fetched",
+                fields: [
+                    SyncSchema.idField: .string("t-unsaved-fetched"),
+                    "name": .string("Unsaved Trip"),
+                    "updatedAt": .date(t0)
+                ]
+            )
+            let ckTrip = try XCTUnwrap(
+                CloudKitRecordCoding.ckRecord(
+                    from: tripRecord,
+                    space: .shared,
+                    recordName: tripName,
+                    zoneID: zoneID,
+                    systemFields: nil,
+                    assetFileByField: { _, _ in nil }
+                )
+            )
+            await engine.testApplyFetched(modifications: [ckTrip])
+
+            let tripKey = SyncRecordKey(.trip, "t-unsaved-fetched")
+            let stateOpt = await engine.testStateStore(for: .shared)
+            let state = try XCTUnwrap(stateOpt)
+            XCTAssertTrue(state.hasBase(for: tripKey), "Fetched trip must be in memory bases/ before shutdown")
+            // SwiftData does not have the trip and disk bases/ must not have it before shutdown.
+            let verifyCtx = ModelContext(container)
+            XCTAssertNil(try SyncModelCoding.find(Trip.self, #Predicate { $0.id == "t-unsaved-fetched" }, in: verifyCtx))
+            XCTAssertFalse(try SyncStateStore(folder: stateFolder, scaleEnabled: true).hasBase(for: tripKey))
+
+            // Shutdown while save is still failing must NOT flush bases/ ahead of SwiftData.
+            if useAccountChange {
+                try await engine.stopForAccountChange()
+            } else {
+                await engine.stop()
+            }
+
+            let diskStore = try SyncStateStore(folder: stateFolder, scaleEnabled: true)
+            XCTAssertFalse(
+                diskStore.hasBase(for: tripKey),
+                "Shutdown (\(useAccountChange ? "stopForAccountChange" : "stop")) must never flush bases/ while libraryOwesASave == true"
+            )
+        }
+    }
+
+    // MARK: 11. Regression (Must-Fix #3): buildBatch drains stale/missing/pushOnly discards without stalling and flushes pending.json
+
+    func testBuildBatchDrainsStaleAndPushOnlyDiscardsWithoutStallingAndFlushesPending() async throws {
+        // Case A: K = 310 missing/stale saves (> default sendBatchLimit 300) ahead of 2 valid MediaItem saves.
+        let containerA = try makeDiskContainer(name: "batch-drain-a")
+        let ctxA = ModelContext(containerA)
+        for i in 0..<310 {
+            ctxA.insert(Trip(id: String(format: "t-stale-%03d", i), name: "Stale \(i)", updatedAt: t0))
+        }
+        let validTrip = Trip(id: "t-valid-keep", name: "Keep", updatedAt: t0)
+        ctxA.insert(validTrip)
+        for i in 0..<2 {
+            let item = MediaItem(id: "m-valid-\(i)", captureDate: t0, width: 100, height: 100, title: "", trip: validTrip, updatedAt: t0)
+            item.ownerAccountID = MomentsAccount.localID
+            ctxA.insert(item)
+        }
+        try ctxA.save()
+
+        let ownKey = Data(repeating: 0x7A, count: 32)
+        let ownZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+        let stateFolderA = folder.appending(path: "batch-drain-a", directoryHint: .isDirectory)
+        let previews = SharedPreviewFiles(folder: folder.appending(path: "batch-drain-previews", directoryHint: .isDirectory))
+        let accounts = SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount)
+        let engineA = try CloudSyncEngine.makeForTesting(
+            container: containerA,
+            scope: .privateDatabase,
+            zones: [CloudSyncEngine.ZoneRegistration(space: .own, zoneID: ownZoneID, stateFolder: stateFolderA, recordNameKey: ownKey)],
+            accounts: accounts,
+            previews: previews,
+            scaleEnabled: { true }
+        )
+        _ = await engineA.reconcile(sharingScope: nil)
+
+        // Delete the 310 stale trips directly in SwiftData so local.record(for:) returns nil for all of them.
+        // Trips have lower uploadRank than MediaItem, so all 310 sit ahead of validTrip + the 2 MediaItems.
+        let deleteCtxA = ModelContext(containerA)
+        for trip in try deleteCtxA.fetch(FetchDescriptor<Trip>()) where trip.id.hasPrefix("t-stale-") {
+            deleteCtxA.delete(trip)
+        }
+        try deleteCtxA.save()
+
+        let outgoingA = await engineA.testBuildBatchOutgoing(for: .own, now: t0)
+        XCTAssertEqual(outgoingA.count, 3, "buildBatch must drain past 310 stale trips and return the 3 valid records in one pass")
+
+        // Case B: All-stale saves where context.hasChanges == false must flush pending.json and publish status.pendingCount == 0.
+        let containerB = try makeDiskContainer(name: "batch-drain-b")
+        let ctxB = ModelContext(containerB)
+        for i in 0..<5 {
+            let item = MediaItem(id: "m-gone-\(i)", captureDate: t0, width: 100, height: 100, title: "", updatedAt: t0)
+            item.ownerAccountID = MomentsAccount.localID
+            ctxB.insert(item)
+        }
+        try ctxB.save()
+        let stateFolderB = folder.appending(path: "batch-drain-b", directoryHint: .isDirectory)
+        let engineB = try CloudSyncEngine.makeForTesting(
+            container: containerB,
+            scope: .privateDatabase,
+            zones: [CloudSyncEngine.ZoneRegistration(space: .own, zoneID: ownZoneID, stateFolder: stateFolderB, recordNameKey: ownKey)],
+            accounts: accounts,
+            previews: previews,
+            scaleEnabled: { true }
+        )
+        _ = await engineB.reconcile(sharingScope: nil)
+        XCTAssertEqual(try SyncStateStore(folder: stateFolderB, scaleEnabled: true).loadPending().count, 5)
+
+        let deleteCtxB = ModelContext(containerB)
+        for item in try deleteCtxB.fetch(FetchDescriptor<MediaItem>()) {
+            deleteCtxB.delete(item)
+        }
+        try deleteCtxB.save()
+
+        let outgoingB = await engineB.testBuildBatchOutgoing(for: .own, now: t0)
+        XCTAssertTrue(outgoingB.isEmpty)
+        let statusB = await engineB.testStatus(for: .own)
+        XCTAssertEqual(statusB?.pendingCount, 0, "Published status.pendingCount must update to 0 after discarding stale items")
+        let diskPendingB = try SyncStateStore(folder: stateFolderB, scaleEnabled: true).loadPending()
+        XCTAssertEqual(diskPendingB.count, 0, "pending.json on disk must flush discarded items even when context.hasChanges == false")
+
+        // Case C: Phone pushOnly-disallowed save (context.hasChanges == false) must flush pending.json and publish pendingCount == 0.
+        let containerC = try makeDiskContainer(name: "batch-drain-c")
+        let ctxC = ModelContext(containerC)
+        let partnerTripC = Trip(id: "t-push-c", name: "Partner", updatedAt: t0)
+        let partnerPhotoC = MediaItem(id: "m-push-c", captureDate: t0, width: 100, height: 100, title: "", trip: partnerTripC, updatedAt: t0)
+        partnerPhotoC.sourceRaw = SyncModelCoding.sharedSourceRaw
+        partnerPhotoC.ownerAccountID = partnerAccount
+        let myMemC = Memory(id: "mem-push-c", text: "Phone note", author: .me, authorAccountID: MomentsAccount.localID, mediaItem: partnerPhotoC)
+        ctxC.insert(partnerTripC)
+        ctxC.insert(partnerPhotoC)
+        ctxC.insert(myMemC)
+        try ctxC.save()
+
+        let sharedZoneID = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: partnerAccount)
+        let stateFolderC = folder.appending(path: "batch-drain-c", directoryHint: .isDirectory)
+        let engineC = try CloudSyncEngine.makeForTesting(
+            container: containerC,
+            scope: .sharedDatabase,
+            zones: [CloudSyncEngine.ZoneRegistration(space: .shared, zoneID: sharedZoneID, stateFolder: stateFolderC, phonePushOnly: true, isPartner: true)],
+            accounts: accounts,
+            previews: previews,
+            scaleEnabled: { true }
+        )
+        let stateCOpt = await engineC.testStateStore(for: .shared)
+        let stateC = try XCTUnwrap(stateCOpt)
+        stateC.setBase(SyncModelCoding.record(partnerPhotoC), recordName: SyncRecordName.make(type: .mediaItem, id: partnerPhotoC.id), systemFields: nil)
+        try stateC.flushBases()
+        await engineC.phoneSyncPrepare(saved: [SyncRecordKey(.memory, myMemC.id)], deleted: [])
+        XCTAssertEqual(try SyncStateStore(folder: stateFolderC, scaleEnabled: true).loadPending().count, 1)
+
+        // Partner photo leaves the shared zone -> pushOnly now refuses myMemC without mutating SwiftData.
+        stateC.removeBase(SyncRecordKey(.mediaItem, partnerPhotoC.id))
+        try stateC.flushBases()
+
+        let outgoingC = await engineC.testBuildBatchOutgoing(for: .shared, now: t0)
+        XCTAssertTrue(outgoingC.isEmpty)
+        let statusC = await engineC.testStatus(for: .shared)
+        XCTAssertEqual(statusC?.pendingCount, 0)
+        XCTAssertEqual(try SyncStateStore(folder: stateFolderC, scaleEnabled: true).loadPending().count, 0)
+    }
+
+    // MARK: 12. Regression (Must-Fix #5): applyCheckingPresence checks .circleMeta and .knownPlaceBook
+
+    func testSwiftDataSyncStoreApplyCheckingPresenceChecksCircleMetaAndKnownPlaceBook() throws {
+        let container = try makeInMemoryContainer()
+        let accounts = SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount)
+        let storeOn = SwiftDataSyncStore(
+            context: ModelContext(container),
+            accounts: accounts,
+            orphans: SyncOrphanLinks(file: nil),
+            dailyCirclesEnabled: { true },
+            scaleEnabled: { true }
+        )
+
+        let before = storeOn.recordLookupCount
+        // Cross-circle mismatched .circleMeta early-returns in applyCircleMeta without inserting.
+        let mismatchedCircle = SyncRecord(
+            type: .circleMeta,
+            id: "circle-other",
+            fields: ["name": .string("Other"), "updatedAt": .date(t0)]
+        )
+        var circleApplied = true
+        storeOn.withApplyCircleID("circle-expected") {
+            circleApplied = storeOn.applyCheckingPresence(mismatchedCircle)
+        }
+        XCTAssertFalse(circleApplied, "Mismatched .circleMeta must return false from applyCheckingPresence")
+
+        // Non-canonical .knownPlaceBook ID is not materialized by SyncModelCoding.record(for:).
+        let badBook = SyncRecord(
+            type: .knownPlaceBook,
+            id: "non-canonical-book",
+            fields: ["payload": .string("{}"), "updatedAt": .date(t0)]
+        )
+        XCTAssertFalse(storeOn.applyCheckingPresence(badBook), "Non-canonical .knownPlaceBook must return false from applyCheckingPresence")
+        XCTAssertEqual(storeOn.recordLookupCount - before, 2, "Both .circleMeta and .knownPlaceBook must check presence via record(for:)")
+
+        // Matching .circleMeta returns true.
+        let matchingCircle = SyncRecord(
+            type: .circleMeta,
+            id: "circle-expected",
+            fields: ["name": .string("Expected"), "updatedAt": .date(t0)]
+        )
+        var matchedApplied = false
+        storeOn.withApplyCircleID("circle-expected") {
+            matchedApplied = storeOn.applyCheckingPresence(matchingCircle)
+        }
+        XCTAssertTrue(matchedApplied)
+    }
 }

@@ -842,7 +842,12 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             if let engine { removePendingChanges(for: slot.zoneID, from: engine) }
             slot.inFlight.removeAll()
             slot.registrationInFlight = nil
-            try? slot.coordinator.flush(force: isScaleEnabled)
+            if isScaleEnabled {
+                if libraryOwesASave { _ = saveLocal() }
+                if !libraryOwesASave { try? slot.coordinator.flush(force: true) }
+            } else {
+                try? slot.coordinator.flush()
+            }
         }
         slots.removeAll { $0.zoneID == zoneID }
         slotsByZoneID.removeValue(forKey: zoneID)
@@ -1931,10 +1936,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         engine = nil
         engineGeneration &+= 1
         directReadSharedGate.reset()
+        if isScaleEnabled && libraryOwesASave { _ = saveLocal() }
         for slot in slots {
             slot.inFlight.removeAll()
             slot.registrationInFlight = nil
-            if isScaleEnabled { try? slot.coordinator.flush(force: true) }
+            if isScaleEnabled, !libraryOwesASave { try? slot.coordinator.flush(force: true) }
         }
         cancelTroubleRetry()
     }
@@ -1954,13 +1960,14 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// `pending.json` (including offline delete tombstones) and `bases/` so
     /// signing back into the same account resumes without losing offline work.
     func stopForAccountChange() throws {
+        if isScaleEnabled && libraryOwesASave { _ = saveLocal() }
         letGoOfEngine()
         clearStorageHold()
         cancelTroubleRetry()
         verifiedPreviewReadyMediaIDs.removeAll(keepingCapacity: false)
         previewPresenceToken = nil
         for slot in slots {
-            if isScaleEnabled { try? slot.coordinator.flush(force: true) }
+            if isScaleEnabled, !libraryOwesASave { try? slot.coordinator.flush(force: true) }
             slot.troubles.signedOut()
             try slot.state.clearEngineState(for: scope)
         }
@@ -2020,6 +2027,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             return false
         }
         if !zoneSaves.isEmpty { engine.state.remove(pendingDatabaseChanges: zoneSaves) }
+        removePendingRecordZoneChanges(for: zoneID, from: engine)
+    }
+
+    private func removePendingRecordZoneChanges(for zoneID: CKRecordZone.ID, from engine: CKSyncEngine) {
         let recordChanges = engine.state.pendingRecordZoneChanges.filter { change in
             switch change {
             case .saveRecord(let id), .deleteRecord(let id): return id.zoneID == zoneID
@@ -2414,8 +2425,13 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         if !deletesOnly, let registration = registrationToSend(for: slot, now: now, engine: syncEngine) {
             toSave.append(registration)
         }
-        let outgoing = slot.coordinator.outgoingBatch(limit: slot.sendBatchLimit, now: now, deletesOnly: deletesOnly)
-        if isScaleEnabled, context.hasChanges { saveLocal() }
+        let outgoing = drainOutgoingBatch(
+            for: slot,
+            now: now,
+            deletesOnly: deletesOnly,
+            syncEngine: syncEngine,
+            hasRegistration: !toSave.isEmpty
+        )
         guard !outgoing.isEmpty || !toSave.isEmpty else { return nil }
         #if DEBUG
         var labRefused: [(pending: CKSyncEngine.PendingRecordZoneChange, change: SyncPendingChange, error: CKError)] = []
@@ -2472,6 +2488,45 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         #endif
         if toSave.isEmpty, toDelete.isEmpty { return nil }
         return CKSyncEngine.RecordZoneChangeBatch(recordsToSave: toSave, recordIDsToDelete: toDelete, atomicByZone: false)
+    }
+
+    /// Drains discarded stale/missing/`pushOnly`-disallowed pending entries in
+    /// bounded iterations when `SyncScaleFlag` is enabled so valid records
+    /// behind them never stall a send pass, and persists/publishes discards
+    /// even when `context.hasChanges == false`.
+    private func drainOutgoingBatch(
+        for slot: ZoneSlot,
+        now: Date,
+        deletesOnly: Bool,
+        syncEngine: CKSyncEngine?,
+        hasRegistration: Bool
+    ) -> [SyncOutgoing] {
+        guard isScaleEnabled else {
+            return slot.coordinator.outgoingBatch(limit: slot.sendBatchLimit, now: now, deletesOnly: deletesOnly)
+        }
+        let pendingBefore = slot.coordinator.pending.count
+        var currentPending = pendingBefore
+        var outgoing = slot.coordinator.outgoingBatch(limit: slot.sendBatchLimit, now: now, deletesOnly: deletesOnly)
+        while outgoing.isEmpty {
+            let after = slot.coordinator.pending.count
+            if after == 0 || after >= currentPending { break }
+            currentPending = after
+            outgoing = slot.coordinator.outgoingBatch(limit: slot.sendBatchLimit, now: now, deletesOnly: deletesOnly)
+        }
+        let discarded = slot.coordinator.pending.count != pendingBefore
+        if context.hasChanges || discarded {
+            saveLocal()
+        }
+        if discarded {
+            publish(slot: slot)
+            if outgoing.isEmpty && !hasRegistration,
+               let syncEngine,
+               slot.coordinator.pending.isEmpty,
+               slot.formats?.registrationToSend(now: now) == nil {
+                removePendingRecordZoneChanges(for: slot.zoneID, from: syncEngine)
+            }
+        }
+        return outgoing
     }
 
     private func handleZoneNotFound(
@@ -3922,13 +3977,21 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         slot(space: space)?.coordinator
     }
 
-    /// Test-only helper: simulates the `buildBatch` `outgoingBatch` + `ownersChoices`
-    /// fallback save without a live `CKSyncEngine`.
+    /// Test-only helper: simulates the `buildBatch` `drainOutgoingBatch` path
+    /// without a live `CKSyncEngine`.
     func testBuildBatchOutgoing(for space: SyncSpace, now: Date = .now, deletesOnly: Bool = false) -> [SyncOutgoing] {
         guard let slot = slot(space: space) else { return [] }
-        let outgoing = slot.coordinator.outgoingBatch(limit: slot.sendBatchLimit, now: now, deletesOnly: deletesOnly)
-        if isScaleEnabled, context.hasChanges { saveLocal() }
-        return outgoing
+        return drainOutgoingBatch(for: slot, now: now, deletesOnly: deletesOnly, syncEngine: engine, hasRegistration: false)
+    }
+
+    /// Test-only helper: injects a SwiftData save error into the engine's store.
+    func testSetInjectSaveError(_ handler: (@Sendable () -> Error?)?) {
+        store.injectSaveError = handler
+    }
+
+    /// Test-only helper: exposes current published `Status` for `space`.
+    func testStatus(for space: SyncSpace) -> Status? {
+        slot(space: space)?.status
     }
     #endif
 
