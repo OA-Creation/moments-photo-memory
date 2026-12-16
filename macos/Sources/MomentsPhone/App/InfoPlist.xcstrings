@@ -16,19 +16,19 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Moments liest deine Fotos, um sie zu übernehmen. Die Originale bleiben in Fotos."
+            "value" : "Moments zeigt deine aktuellen Fotos nach Tagen an, damit du jederzeit Erinnerungen schreiben kannst, und sichert Fotos von deinem Partner in deinen Alben. Deine Originale bleiben in Apple Fotos."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Moments reads your photos to bring them in. Your originals stay in Photos."
+            "value" : "Moments shows your recent photos by day so you can write memories anytime, and saves photos from your partner to your albums. Your originals stay in Apple Photos."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Moments 要读取你的照片才能导入，原图仍留在「照片」App 里。"
+            "value" : "Moments 会按天展示你近期拍的照片，方便随时写几句回忆，也能把对方发来的照片收进相簿；原图始终留在「照片」App 里。"
           }
         }
       }

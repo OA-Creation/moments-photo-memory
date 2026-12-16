@@ -106,7 +106,7 @@ struct RecentPage: View {
         .foregroundStyle(Paper.ink)
         .navigationBarTitleDisplayMode(.inline)
         .task {
-            await photosController.startIfNeeded()
+            await photosController.prepareIfNeeded()
         }
         .task(id: "\(shelf.revision)|\(photosController.assets.count)") {
             let graduated: [String] = actions.reconcilePendingRecentDrafts(
@@ -351,7 +351,14 @@ struct RecentPage: View {
         videoDurationsByPhotoID: [String: Double],
         livePhotoIDs: Set<String>
     ) -> some View {
-        if photosController.authorization.showsDeniedNotice {
+        if photosController.authorization.showsSoftPrompt {
+            RecentPhotosSoftPromptView(
+                isRequesting: photosController.isRequestingAuthorization
+            ) {
+                Task { await photosController.requestAuthorizationAndLoad() }
+            }
+            .padding(.horizontal, PhoneMetrics.screenInset)
+        } else if photosController.authorization.showsDeniedNotice {
             RecentPhotosDeniedView {
                 photosController.openAppSettings()
             }

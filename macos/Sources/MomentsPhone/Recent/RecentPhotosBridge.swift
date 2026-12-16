@@ -633,6 +633,8 @@ final class SyntheticRecentPhotosProvider: RecentPhotosProvider {
     var authorizationStatus: RecentPhotoAuthorization
     let limitedCount: Int
     let includePeople: Bool
+    let requestResult: RecentPhotoAuthorization?
+    private(set) var requestCount = 0
     private(set) var openSettingsCallCount = 0
     private(set) var limitedPickerCallCount = 0
     private var renderedCache: [String: UIImage] = [:]
@@ -640,11 +642,13 @@ final class SyntheticRecentPhotosProvider: RecentPhotosProvider {
     init(
         authorizationStatus: RecentPhotoAuthorization,
         limitedCount: Int = 4,
-        includePeople: Bool = true
+        includePeople: Bool = true,
+        requestResult: RecentPhotoAuthorization? = nil
     ) {
         self.authorizationStatus = authorizationStatus
         self.limitedCount = max(1, limitedCount)
         self.includePeople = includePeople
+        self.requestResult = requestResult
     }
 
     var syntheticPeople: [RecentPersonItem] {
@@ -657,7 +661,11 @@ final class SyntheticRecentPhotosProvider: RecentPhotosProvider {
     }
 
     func requestAuthorization() async -> RecentPhotoAuthorization {
-        authorizationStatus
+        requestCount += 1
+        if authorizationStatus == .notDetermined {
+            authorizationStatus = requestResult ?? .authorized
+        }
+        return authorizationStatus
     }
 
     func fetchRecentAssets(limit: Int) async -> [RecentSystemAsset] {
@@ -828,6 +836,7 @@ final class RecentPhotosController {
     private(set) var authorization: RecentPhotoAuthorization = .notDetermined
     private(set) var assets: [RecentSystemAsset] = []
     private(set) var isLoading = false
+    private(set) var isRequestingAuthorization = false
     private(set) var hasLoadedOnce = false
     let isActive: Bool
 
@@ -891,6 +900,50 @@ final class RecentPhotosController {
         authorization = current
         registerObserverIfNeeded()
         await reloadAssets()
+    }
+
+    /// Reads the current Photos authorization without triggering the system
+    /// permission sheet when `.notDetermined`, so `RecentPage` can show its
+    /// gentle explanation card before the user chooses to allow access.
+    func prepareIfNeeded() async {
+        guard isActive, let provider else { return }
+        let current: RecentPhotoAuthorization = provider.authorizationStatus
+        authorization = current
+        guard current.canShowPhotos else {
+            invalidateObserver()
+            assets = []
+            isLoading = false
+            hasLoadedOnce = !current.showsSoftPrompt
+            return
+        }
+        registerObserverIfNeeded()
+        await reloadAssets()
+    }
+
+    /// Requests Photos authorization after the user taps the soft-prompt card,
+    /// then loads recent photos when granted.
+    func requestAuthorizationAndLoad() async {
+        guard isActive, let provider, !isRequestingAuthorization else { return }
+        isRequestingAuthorization = true
+        defer { isRequestingAuthorization = false }
+        let previous: RecentPhotoAuthorization = authorization
+        var current: RecentPhotoAuthorization = provider.authorizationStatus
+        if current.needsRequest {
+            current = await provider.requestAuthorization()
+        }
+        authorization = current
+        if current.canShowPhotos {
+            if !previous.canShowPhotos && assets.isEmpty {
+                hasLoadedOnce = false
+            }
+            registerObserverIfNeeded()
+            await reloadAssets()
+        } else {
+            invalidateObserver()
+            assets = []
+            isLoading = false
+            hasLoadedOnce = !current.showsSoftPrompt
+        }
     }
 
     func refreshFromForeground() async {

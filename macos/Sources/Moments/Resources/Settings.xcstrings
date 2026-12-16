@@ -221,6 +221,28 @@
         }
       }
     },
+    "Open Settings, tap the top row to sign in to your Apple Account, then come back to Moments and your memories will appear automatically." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Öffne die Einstellungen, tippe ganz oben, um dich bei deinem Apple Account anzumelden, und komm dann zu Moments zurück – eure Erinnerungen erscheinen automatisch."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open Settings, tap the top row to sign in to your Apple Account, then come back to Moments and your memories will appear automatically."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开系统「设置」，轻点最上方登录 Apple 账号，再回到 Moments，你们的回忆就会自动出现。"
+          }
+        }
+      }
+    },
     "Provider terms limit this plan to personal use in interactive tools. Moments organizes a memory after you finish writing it; chapter judging, AI cover picking, and retries run only when you click a button. For automatic background organizing, use a pay-as-you-go API instead." : {
       "localizations" : {
         "de" : {

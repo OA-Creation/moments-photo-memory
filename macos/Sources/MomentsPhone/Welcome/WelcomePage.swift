@@ -1,11 +1,10 @@
 import MomentsCore
 import SwiftUI
-import UIKit
 
 /// Adaptive spacing and illustration metrics for `WelcomePage` so standard
 /// Dynamic Type keeps the approved 168pt hero while AX1–AX5 Accessibility
 /// Dynamic Type scales the paper plane down to 84pt and tightens vertical
-/// rhythm to keep `"Open Settings"` above the fold (Item 85 A-23).
+/// rhythm to keep the iCloud sign-in guidance card above the fold (Item 85 A-23).
 enum WelcomeLayoutMetrics {
     static let standardPaperPlaneSide: CGFloat = 168
     static let accessibilityPaperPlaneSide: CGFloat = 84
@@ -38,7 +37,6 @@ enum WelcomeLayoutMetrics {
 /// The first screen while this phone is signed out of iCloud (mock-up C1).
 /// `PhoneStatus.entry` decides when it shows.
 struct WelcomePage: View {
-    @Environment(\.openURL) private var openURL
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var isAccessibilitySize: Bool {
@@ -93,18 +91,12 @@ struct WelcomePage: View {
         PhoneNotice(
             "Sign in to iCloud first",
             symbol: "icloud.slash",
-            message: Text("Memories are kept in your own iCloud, and only the two of you can see them. Sign in under Settings › Apple Account, then come back here.")
-        ) {
-            PhoneActionButton("Open Settings", kind: .prominent, size: .large) {
-                openSystemSettings()
-            }
-            .accessibilityIdentifier("welcome.openSettings")
-        }
-    }
-
-    private func openSystemSettings() {
-        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
-        openURL(url)
+            message: Text(
+                "Open Settings, tap the top row to sign in to your Apple Account, then come back to Moments and your memories will appear automatically.",
+                tableName: "Settings"
+            )
+        )
+        .accessibilityIdentifier("welcome.signIn.guide")
     }
 }
 

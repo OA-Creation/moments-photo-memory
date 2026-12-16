@@ -21,20 +21,25 @@ final class RecentStage2Tests: XCTestCase {
         XCTAssertTrue(RecentPhotoAuthorization.authorized.canShowPhotos)
         XCTAssertFalse(RecentPhotoAuthorization.authorized.showsLimitedNotice)
         XCTAssertFalse(RecentPhotoAuthorization.authorized.showsDeniedNotice)
+        XCTAssertFalse(RecentPhotoAuthorization.authorized.showsSoftPrompt)
 
         XCTAssertTrue(RecentPhotoAuthorization.limited.canShowPhotos)
         XCTAssertTrue(RecentPhotoAuthorization.limited.showsLimitedNotice)
         XCTAssertFalse(RecentPhotoAuthorization.limited.showsDeniedNotice)
+        XCTAssertFalse(RecentPhotoAuthorization.limited.showsSoftPrompt)
 
         XCTAssertFalse(RecentPhotoAuthorization.denied.canShowPhotos)
         XCTAssertFalse(RecentPhotoAuthorization.denied.showsLimitedNotice)
         XCTAssertTrue(RecentPhotoAuthorization.denied.showsDeniedNotice)
+        XCTAssertFalse(RecentPhotoAuthorization.denied.showsSoftPrompt)
 
         XCTAssertFalse(RecentPhotoAuthorization.restricted.canShowPhotos)
         XCTAssertFalse(RecentPhotoAuthorization.restricted.showsLimitedNotice)
         XCTAssertTrue(RecentPhotoAuthorization.restricted.showsDeniedNotice)
+        XCTAssertFalse(RecentPhotoAuthorization.restricted.showsSoftPrompt)
 
         XCTAssertTrue(RecentPhotoAuthorization.notDetermined.needsRequest)
+        XCTAssertTrue(RecentPhotoAuthorization.notDetermined.showsSoftPrompt)
         XCTAssertFalse(RecentPhotoAuthorization.notDetermined.showsLimitedNotice)
         XCTAssertFalse(RecentPhotoAuthorization.notDetermined.showsDeniedNotice)
     }

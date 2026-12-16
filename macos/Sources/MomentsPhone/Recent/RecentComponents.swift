@@ -664,6 +664,64 @@ struct RecentPhotosLimitedBanner: View {
     }
 }
 
+/// Gentle explanation card shown on Recent while Photos authorization is
+/// `.notDetermined`, so Moments never interrupts cold launch with a surprise
+/// system permission alert. Tapping the button requests access.
+struct RecentPhotosSoftPromptView: View {
+    var isRequesting: Bool = false
+    let onAllow: () -> Void
+
+    var body: some View {
+        VStack(spacing: 14) {
+            photoIcon
+                .accessibilityHidden(true)
+
+            Text("See your recent photos by day", tableName: "Recent")
+                .font(PaperType.title)
+                .foregroundStyle(Paper.ink)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Text(
+                "Write a few lines of memories anytime, and save photos from your partner to your albums. Your originals stay in Apple Photos.",
+                tableName: "Recent"
+            )
+                .font(.callout)
+                .foregroundStyle(Paper.muted)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+
+            PhoneActionButton(
+                String(localized: "View My Recent Photos", table: "Recent"),
+                kind: .prominent,
+                size: .large,
+                action: onAllow
+            )
+            .disabled(isRequesting)
+            .opacity(isRequesting ? 0.6 : 1)
+            .padding(.top, 8)
+            .accessibilityIdentifier("recent.photos.softPrompt.allow")
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 24)
+        .frame(maxWidth: .infinity)
+        .phoneCard(padding: 0)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("recent.photos.softPrompt")
+    }
+
+    private var photoIcon: some View {
+        Image(systemName: "photo.on.rectangle.angled")
+            .font(PaperType.title)
+            .foregroundStyle(Paper.accent)
+            .frame(width: 52, height: 52)
+            .background(
+                Paper.accent.opacity(0.12),
+                in: RoundedRectangle(cornerRadius: PhoneRadius.thumbnail, style: .continuous)
+            )
+    }
+}
+
 /// Local photos empty/blocked view when Photos permission is `.denied` or
 /// `.restricted` (mock-up C5): crossed-out photo icon, "Moments can't see your
 /// photos", two sentences, and "Allow in Settings". Keeps shared updates above

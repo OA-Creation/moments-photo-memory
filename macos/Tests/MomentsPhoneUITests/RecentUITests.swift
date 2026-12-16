@@ -108,6 +108,27 @@ final class RecentUITests: PhoneUITestCase {
         expect("recent.photos.denied.openSettings", "Allow in Settings button missing from denied guidance")
     }
 
+    func testRecentStage2PhotosSoftPromptAppearsBeforeRequestAndLoadsOnTap() {
+        launch(scenario: "threeChapters", more: ["-MomentsPhonePhotosAccess", "notDetermined"])
+        expect("recent.whatsNew.card", "What's new should stay visible before Photos access is requested")
+        scrollToElement("recent.photos.softPrompt")
+        expect("recent.photos.softPrompt", "soft-prompt Photos card did not appear when authorization is notDetermined")
+        XCTAssertFalse(
+            app.descendants(matching: .any).matching(identifier: "recent.days.list").firstMatch.exists,
+            "local photos must not load before the user taps the soft-prompt button"
+        )
+
+        let allowButton: XCUIElement = expect("recent.photos.softPrompt.allow", "View My Recent Photos button missing from soft-prompt card")
+        allowButton.tap()
+
+        expect("recent.days.list", "tapping the soft-prompt button should request access and load day-grouped photos")
+        XCTAssertTrue(
+            app.descendants(matching: .any).matching(identifier: "recent.photos.softPrompt").firstMatch
+                .waitForNonExistence(timeout: timeout),
+            "soft-prompt card should disappear once Photos access is granted"
+        )
+    }
+
     func testWritingPopBackToRecentHasZeroPostPopJump() {
         launch()
         let title: XCUIElement = expect("recent.title", "the Recent heading did not appear")

@@ -1,7 +1,72 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
-
+    "See your recent photos by day" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sieh deine aktuellen Fotos nach Tagen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "See your recent photos by day"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "按天看看你近期拍的照片"
+          }
+        }
+      }
+    },
+    "View My Recent Photos" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Meine aktuellen Fotos ansehen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "View My Recent Photos"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "查看我的近期照片"
+          }
+        }
+      }
+    },
+    "Write a few lines of memories anytime, and save photos from your partner to your albums. Your originals stay in Apple Photos." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Schreib jederzeit ein paar Zeilen Erinnerung und sichere Fotos von deinem Partner in deinen Alben. Deine Originale bleiben immer in Apple Fotos."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Write a few lines of memories anytime, and save photos from your partner to your albums. Your originals stay in Apple Photos."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "方便随时写几句回忆，也能把对方发来的照片收进相簿；原图始终留在「照片」App 里。"
+          }
+        }
+      }
+    }
   },
   "version" : "1.0"
 }
