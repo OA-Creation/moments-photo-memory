@@ -1211,11 +1211,6 @@ final class PhonePhotoPagerCell: UICollectionViewCell {
             return
         }
         guard !Task.isCancelled, self.photoID == photoID else { return }
-        if let preferredAspect, preferredAspect.isFinite, preferredAspect > 0 {
-            onAspectRatioChange(preferredAspect)
-        } else {
-            Self.reportAspectRatio(of: loaded, to: onAspectRatioChange)
-        }
 
         if PhoneHighResLoadPolicy.shouldWaitForTransitionBeforeReveal(
             hasRAMThumbnail: hadRAMThumbnail,
@@ -1230,6 +1225,12 @@ final class PhonePhotoPagerCell: UICollectionViewCell {
                 try? await Task.sleep(for: .seconds(wait))
                 guard !Task.isCancelled, self.photoID == photoID else { return }
             }
+        }
+
+        if let preferredAspect, preferredAspect.isFinite, preferredAspect > 0 {
+            onAspectRatioChange(preferredAspect)
+        } else {
+            Self.reportAspectRatio(of: loaded, to: onAspectRatioChange)
         }
 
         sharpPhotoID = photoID

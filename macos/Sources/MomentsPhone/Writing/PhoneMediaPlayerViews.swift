@@ -312,21 +312,46 @@ enum PhoneMediaViewerGesturePolicy {
 typealias PhoneMediaAssetFetcher = @Sendable (String) async -> PHAsset?
 
 enum PhoneMediaAssetLookup {
-    // design-allow: phone-data 默认通过 Task.detached 在后台线程查询 PHAsset
+    /// Runs a blocking lookup off the main actor while propagating parent
+    /// task cancellation into the detached work unit.
+    static func runCancellableDetached<T: Sendable>(
+        priority: TaskPriority = .userInitiated,
+        operation: @escaping @Sendable () -> T?
+    ) async -> T? {
+        guard !Task.isCancelled else { return nil }
+        let work = Task.detached(priority: priority) { () -> T? in
+            guard !Task.isCancelled else { return nil }
+            return operation()
+        }
+        return await withTaskCancellationHandler {
+            await work.value
+        } onCancel: {
+            work.cancel()
+        }
+    }
+
+    // design-allow: phone-data 默认通过可取消的 Task.detached 在后台线程查询 PHAsset
     static let system: PhoneMediaAssetFetcher = { (localIdentifier: String) in
-        await Task.detached(priority: .userInitiated) {
+        await runCancellableDetached(priority: .userInitiated) {
             // design-allow: phone-data 仅按局部标识读取已解析的本地媒体 PHAsset 用于播放
             PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil).firstObject
-        }.value
+        }
     }
 }
 
-/// Pure clamping, progress, and timestamp rules for the compact iPhone video
-/// scrubber so playback scrubbing math stays deterministic in unit tests.
+/// Pure clamping, end-of-media, progress, and timestamp rules for the compact
+/// iPhone video scrubber so playback scrubbing math stays deterministic in unit tests.
 enum PhoneVideoScrubbingPolicy {
+    static let endThresholdSeconds: Double = 0.1
+
     static func clampedTime(_ seconds: Double, duration: Double) -> Double {
         guard seconds.isFinite, duration.isFinite, duration > 0 else { return 0 }
         return min(max(0, seconds), duration)
+    }
+
+    static func isAtEnd(_ seconds: Double, duration: Double) -> Bool {
+        guard duration.isFinite, duration > 0 else { return false }
+        return clampedTime(seconds, duration: duration) >= max(0, duration - endThresholdSeconds)
     }
 
     static func progress(currentTime: Double, duration: Double) -> Double {
@@ -347,6 +372,33 @@ enum PhoneVideoScrubbingPolicy {
     }
 }
 
+/// Tracks in-flight slider session values so `Slider`'s `onEditingChanged(true)`
+/// never clobbers a value already written by `Binding.set` in the same frame.
+struct PhoneVideoScrubberSessionState: Equatable, Sendable {
+    var isDragging = false
+    var scrubTime: Double = 0
+    var hasValueInCurrentDrag = false
+
+    mutating func recordValue(_ value: Double) {
+        scrubTime = value
+        hasValueInCurrentDrag = true
+    }
+
+    mutating func beginEditing(fallbackTime: Double) {
+        if !hasValueInCurrentDrag {
+            scrubTime = fallbackTime
+        }
+        isDragging = true
+    }
+
+    mutating func endEditing(fallbackTime: Double) -> Double {
+        let finalTime: Double = hasValueInCurrentDrag ? scrubTime : fallbackTime
+        isDragging = false
+        hasValueInCurrentDrag = false
+        return finalTime
+    }
+}
+
 @MainActor
 @Observable
 final class PhoneVideoPlaybackController {
@@ -364,12 +416,16 @@ final class PhoneVideoPlaybackController {
     @ObservationIgnored private let audioSession: PhoneMediaAudioSessionController
     @ObservationIgnored private let fetchAsset: PhoneMediaAssetFetcher
     @ObservationIgnored private var activeLocalIdentifier: String?
+    @ObservationIgnored private var loadGeneration: UInt64 = 0
     @ObservationIgnored private var assetFetchTask: Task<Void, Never>?
     // design-allow: phone-data 跟踪进行中的 PhotoKit 视频流请求 ID 以便切图时取消
     @ObservationIgnored private var requestID: PHImageRequestID = PHInvalidImageRequestID
+    @ObservationIgnored private var observedPlayer: AVPlayer?
     @ObservationIgnored private var endObserver: NSObjectProtocol?
     @ObservationIgnored private var timeObserver: Any?
     @ObservationIgnored private var wasPlayingBeforeScrub = false
+    @ObservationIgnored private var isSeekInProgress = false
+    @ObservationIgnored private var pendingSeek: (time: CMTime, exact: Bool)?
 
     init(
         audioSession: PhoneMediaAudioSessionController? = nil,
@@ -379,6 +435,24 @@ final class PhoneVideoPlaybackController {
         self.fetchAsset = fetchAsset
     }
 
+    deinit {
+        assetFetchTask?.cancel()
+        // design-allow: phone-data 释放控制器时取消遗留 PhotoKit 视频请求
+        if requestID != PHInvalidImageRequestID {
+            // design-allow: phone-data 释放时通过 PHImageManager 取消视频请求
+            PHImageManager.default().cancelImageRequest(requestID)
+        }
+        if let timeObserver, let observedPlayer {
+            observedPlayer.removeTimeObserver(timeObserver)
+        }
+        if let endObserver {
+            NotificationCenter.default.removeObserver(endObserver)
+        }
+        observedPlayer?.pause()
+    }
+
+    var currentGeneration: UInt64 { loadGeneration }
+
     func loadAndPlay(localIdentifier: String) {
         guard activeLocalIdentifier != localIdentifier || player == nil else {
             if !isPlaying, !hasEnded {
@@ -387,6 +461,7 @@ final class PhoneVideoPlaybackController {
             return
         }
         stop()
+        let generation: UInt64 = loadGeneration
         activeLocalIdentifier = localIdentifier
         isLoading = true
         isDownloadingFromICloud = false
@@ -395,25 +470,32 @@ final class PhoneVideoPlaybackController {
         let fetcher: PhoneMediaAssetFetcher = fetchAsset
         assetFetchTask = Task { @MainActor [weak self] in
             let asset = await fetcher(localIdentifier)
-            guard let self, !Task.isCancelled, self.activeLocalIdentifier == localIdentifier else { return }
+            guard let self,
+                  !Task.isCancelled,
+                  self.shouldAcceptCallback(generation: generation, localIdentifier: localIdentifier) else {
+                return
+            }
             self.assetFetchTask = nil
             guard let asset else {
                 self.isLoading = false
                 return
             }
-            self.requestVideoItem(for: asset, localIdentifier: localIdentifier)
+            self.requestVideoItem(for: asset, localIdentifier: localIdentifier, generation: generation)
         }
     }
 
     // design-allow: phone-data 使用后台已解析的 PHAsset 向 PHImageManager 发起视频流请求
-    private func requestVideoItem(for asset: PHAsset, localIdentifier: String) {
+    private func requestVideoItem(for asset: PHAsset, localIdentifier: String, generation: UInt64) {
         // design-allow: phone-data 配置本地/iCloud 视频播放请求选项
         let options = PHVideoRequestOptions()
         options.isNetworkAccessAllowed = true
         options.deliveryMode = .automatic
         options.progressHandler = { [weak self] (progress: Double, _, _, _) in
             Task { @MainActor [weak self] in
-                guard let self, self.activeLocalIdentifier == localIdentifier else { return }
+                guard let self,
+                      self.shouldAcceptCallback(generation: generation, localIdentifier: localIdentifier) else {
+                    return
+                }
                 if progress < 1.0 {
                     self.isDownloadingFromICloud = true
                 }
@@ -423,15 +505,22 @@ final class PhoneVideoPlaybackController {
         // design-allow: phone-data 请求本地视频 AVPlayerItem 以实现原生播放
         requestID = PHImageManager.default().requestPlayerItem(forVideo: asset, options: options) { [weak self] (item: AVPlayerItem?, _) in
             Task { @MainActor [weak self] in
-                guard let self, self.activeLocalIdentifier == localIdentifier else { return }
+                guard let self,
+                      self.shouldAcceptCallback(generation: generation, localIdentifier: localIdentifier) else {
+                    return
+                }
                 // design-allow: phone-data 清除已完成的 PhotoKit 请求 ID
                 self.requestID = PHInvalidImageRequestID
                 self.isLoading = false
                 self.isDownloadingFromICloud = false
                 guard let item else { return }
-                self.attachAndPlay(item: item)
+                self.attachAndPlay(item: item, generation: generation)
             }
         }
+    }
+
+    func shouldAcceptCallback(generation: UInt64, localIdentifier: String) -> Bool {
+        loadGeneration == generation && activeLocalIdentifier == localIdentifier
     }
 
     func togglePlayPause() {
@@ -439,10 +528,10 @@ final class PhoneVideoPlaybackController {
         if isPlaying {
             pause()
         } else {
-            if hasEnded {
-                player.seek(to: .zero)
+            if hasEnded || PhoneVideoScrubbingPolicy.isAtEnd(currentTime, duration: duration) {
                 currentTime = 0
                 hasEnded = false
+                enqueueSeek(to: .zero, exact: true, on: player)
             }
             resume()
         }
@@ -457,20 +546,18 @@ final class PhoneVideoPlaybackController {
         }
     }
 
-    func scrub(to seconds: Double, fallbackDuration: Double = 0) {
+    func scrub(to seconds: Double, fallbackDuration: Double = 0, exact: Bool = false) {
         let effectiveDuration: Double = duration > 0 ? duration : fallbackDuration
         let clamped: Double = PhoneVideoScrubbingPolicy.clampedTime(seconds, duration: effectiveDuration)
         currentTime = clamped
-        if effectiveDuration > 0 && clamped < max(0, effectiveDuration - 0.1) {
-            hasEnded = false
-        }
+        hasEnded = PhoneVideoScrubbingPolicy.isAtEnd(clamped, duration: effectiveDuration)
         guard let player else { return }
         let target = CMTime(seconds: clamped, preferredTimescale: 600)
-        player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+        enqueueSeek(to: target, exact: exact, on: player)
     }
 
     func endScrubbing(at seconds: Double, fallbackDuration: Double = 0) {
-        scrub(to: seconds, fallbackDuration: fallbackDuration)
+        scrub(to: seconds, fallbackDuration: fallbackDuration, exact: true)
         let shouldResume: Bool = wasPlayingBeforeScrub && !hasEnded
         isScrubbing = false
         wasPlayingBeforeScrub = false
@@ -494,6 +581,7 @@ final class PhoneVideoPlaybackController {
     }
 
     func stop() {
+        loadGeneration &+= 1
         assetFetchTask?.cancel()
         assetFetchTask = nil
         // design-allow: phone-data 取消未完成的 PhotoKit 视频请求避免后台泄漏
@@ -503,14 +591,7 @@ final class PhoneVideoPlaybackController {
             // design-allow: phone-data 重置请求 ID
             requestID = PHInvalidImageRequestID
         }
-        if let timeObserver, let player {
-            player.removeTimeObserver(timeObserver)
-            self.timeObserver = nil
-        }
-        if let endObserver {
-            NotificationCenter.default.removeObserver(endObserver)
-            self.endObserver = nil
-        }
+        detachPlayerObservers()
         player?.pause()
         player?.replaceCurrentItem(with: nil)
         player = nil
@@ -523,7 +604,58 @@ final class PhoneVideoPlaybackController {
         duration = 0
         isScrubbing = false
         wasPlayingBeforeScrub = false
+        isSeekInProgress = false
+        pendingSeek = nil
         audioSession.deactivateIfNeeded()
+    }
+
+    /// Exposed internally for deterministic lifecycle & observer tests.
+    var hasActiveObservers: Bool {
+        timeObserver != nil && endObserver != nil
+    }
+
+    private func detachPlayerObservers() {
+        if let timeObserver, let observedPlayer {
+            observedPlayer.removeTimeObserver(timeObserver)
+        }
+        timeObserver = nil
+        observedPlayer = nil
+        if let endObserver {
+            NotificationCenter.default.removeObserver(endObserver)
+            self.endObserver = nil
+        }
+    }
+
+    private func enqueueSeek(to target: CMTime, exact: Bool, on activePlayer: AVPlayer) {
+        pendingSeek = (time: target, exact: exact)
+        guard !isSeekInProgress else { return }
+        flushNextSeek(on: activePlayer, generation: loadGeneration)
+    }
+
+    private func flushNextSeek(on activePlayer: AVPlayer, generation: UInt64) {
+        guard loadGeneration == generation,
+              player === activePlayer,
+              let next = pendingSeek else {
+            isSeekInProgress = false
+            return
+        }
+        pendingSeek = nil
+        isSeekInProgress = true
+        let tolerance: CMTime = next.exact ? .zero : CMTime(seconds: 0.05, preferredTimescale: 600)
+        activePlayer.seek(to: next.time, toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self, weak activePlayer] _ in
+            Task { @MainActor [weak self, weak activePlayer] in
+                guard let self,
+                      let activePlayer,
+                      self.loadGeneration == generation,
+                      self.player === activePlayer else {
+                    return
+                }
+                self.isSeekInProgress = false
+                if self.pendingSeek != nil {
+                    self.flushNextSeek(on: activePlayer, generation: generation)
+                }
+            }
+        }
     }
 
     private func resume() {
@@ -534,46 +666,87 @@ final class PhoneVideoPlaybackController {
         isPlaying = true
     }
 
-    private func attachAndPlay(item: AVPlayerItem) {
+    func attachAndPlay(item: AVPlayerItem, generation: UInt64? = nil, fallbackDuration: Double = 0) {
+        let expectedGeneration: UInt64 = generation ?? loadGeneration
+        guard expectedGeneration == loadGeneration else { return }
+
+        // Always tear down any prior player and observers before mounting a new
+        // item so duplicate deliveries can never leak AVPlayer/NotificationCenter observers.
+        detachPlayerObservers()
+        player?.pause()
+        player?.replaceCurrentItem(with: nil)
+        isSeekInProgress = false
+        pendingSeek = nil
+
         let newPlayer = AVPlayer(playerItem: item)
         newPlayer.isMuted = isMuted
         newPlayer.actionAtItemEnd = .pause
         player = newPlayer
+        observedPlayer = newPlayer
         let initialDuration: Double = item.duration.seconds
         if initialDuration.isFinite && initialDuration > 0 {
             duration = initialDuration
+        } else if fallbackDuration.isFinite && fallbackDuration > 0 {
+            duration = fallbackDuration
+        } else {
+            duration = 0
         }
         currentTime = 0
+        hasEnded = false
+
         let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
-        timeObserver = newPlayer.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] (time: CMTime) in
-            Task { @MainActor [weak self] in
-                guard let self, !self.isScrubbing else { return }
-                let itemDuration: Double = self.player?.currentItem?.duration.seconds ?? 0
-                if itemDuration.isFinite && itemDuration > 0 {
-                    self.duration = itemDuration
+        timeObserver = newPlayer.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self, weak newPlayer, weak item] (time: CMTime) in
+            MainActor.assumeIsolated {
+                guard let self,
+                      let newPlayer,
+                      let item,
+                      self.loadGeneration == expectedGeneration,
+                      self.player === newPlayer,
+                      self.player?.currentItem === item else {
+                    return
                 }
-                let seconds: Double = time.seconds
-                if seconds.isFinite && seconds >= 0 {
-                    self.currentTime = self.duration > 0 ? min(seconds, self.duration) : seconds
-                }
+                self.handlePeriodicTime(time, itemDuration: item.duration)
             }
         }
         endObserver = NotificationCenter.default.addObserver(
             forName: .AVPlayerItemDidPlayToEndTime,
             object: item,
             queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.isPlaying = false
-                self.hasEnded = true
-                if self.duration > 0 {
-                    self.currentTime = self.duration
+        ) { [weak self, weak newPlayer, weak item] _ in
+            MainActor.assumeIsolated {
+                guard let self,
+                      let newPlayer,
+                      let item,
+                      self.loadGeneration == expectedGeneration,
+                      self.player === newPlayer,
+                      self.player?.currentItem === item else {
+                    return
                 }
-                self.audioSession.deactivateIfNeeded()
+                self.handlePlaybackEnded()
             }
         }
         resume()
+    }
+
+    func handlePeriodicTime(_ time: CMTime, itemDuration: CMTime) {
+        guard !isScrubbing else { return }
+        let resolvedDuration: Double = itemDuration.seconds
+        if resolvedDuration.isFinite && resolvedDuration > 0 {
+            duration = resolvedDuration
+        }
+        let seconds: Double = time.seconds
+        if seconds.isFinite && seconds >= 0 {
+            currentTime = duration > 0 ? min(seconds, duration) : seconds
+        }
+    }
+
+    func handlePlaybackEnded() {
+        isPlaying = false
+        hasEnded = true
+        if duration > 0 {
+            currentTime = duration
+        }
+        audioSession.deactivateIfNeeded()
     }
 }
 
@@ -616,6 +789,7 @@ final class PhoneLivePhotoLoader {
 
     @ObservationIgnored private let fetchAsset: PhoneMediaAssetFetcher
     @ObservationIgnored private var activeLocalIdentifier: String?
+    @ObservationIgnored private var loadGeneration: UInt64 = 0
     @ObservationIgnored private var assetFetchTask: Task<Void, Never>?
     // design-allow: phone-data 跟踪进行中的 Live Photo 请求 ID 以便切图时取消
     @ObservationIgnored private var requestID: PHImageRequestID = PHInvalidImageRequestID
@@ -624,27 +798,47 @@ final class PhoneLivePhotoLoader {
         self.fetchAsset = fetchAsset
     }
 
+    deinit {
+        assetFetchTask?.cancel()
+        // design-allow: phone-data 释放加载器时取消遗留 Live Photo 请求
+        if requestID != PHInvalidImageRequestID {
+            // design-allow: phone-data 释放时通过 PHImageManager 取消 Live Photo 请求
+            PHImageManager.default().cancelImageRequest(requestID)
+        }
+    }
+
+    var currentGeneration: UInt64 { loadGeneration }
+
+    func shouldAcceptCallback(generation: UInt64, localIdentifier: String) -> Bool {
+        loadGeneration == generation && activeLocalIdentifier == localIdentifier
+    }
+
     func load(localIdentifier: String, targetSize: CGSize) {
         guard activeLocalIdentifier != localIdentifier || livePhoto == nil else { return }
         stop()
+        let generation: UInt64 = loadGeneration
         activeLocalIdentifier = localIdentifier
         isLoading = true
 
         let fetcher: PhoneMediaAssetFetcher = fetchAsset
         assetFetchTask = Task { @MainActor [weak self] in
             let asset = await fetcher(localIdentifier)
-            guard let self, !Task.isCancelled, self.activeLocalIdentifier == localIdentifier else { return }
+            guard let self,
+                  !Task.isCancelled,
+                  self.shouldAcceptCallback(generation: generation, localIdentifier: localIdentifier) else {
+                return
+            }
             self.assetFetchTask = nil
             guard let asset else {
                 self.isLoading = false
                 return
             }
-            self.requestLivePhoto(for: asset, localIdentifier: localIdentifier, targetSize: targetSize)
+            self.requestLivePhoto(for: asset, localIdentifier: localIdentifier, targetSize: targetSize, generation: generation)
         }
     }
 
     // design-allow: phone-data 使用后台已解析的 PHAsset 请求原生 PHLivePhoto 实例
-    private func requestLivePhoto(for asset: PHAsset, localIdentifier: String, targetSize: CGSize) {
+    private func requestLivePhoto(for asset: PHAsset, localIdentifier: String, targetSize: CGSize, generation: UInt64) {
         // design-allow: phone-data 配置 Live Photo 加载请求选项
         let options = PHLivePhotoRequestOptions()
         options.isNetworkAccessAllowed = true
@@ -660,7 +854,10 @@ final class PhoneLivePhotoLoader {
             // design-allow: phone-data 判断是否为低清占位回调
             let isDegraded: Bool = (info?[PHImageResultIsDegradedKey] as? Bool) ?? false
             Task { @MainActor [weak self] in
-                guard let self, self.activeLocalIdentifier == localIdentifier else { return }
+                guard let self,
+                      self.shouldAcceptCallback(generation: generation, localIdentifier: localIdentifier) else {
+                    return
+                }
                 if let photo {
                     self.livePhoto = photo
                 }
@@ -674,6 +871,7 @@ final class PhoneLivePhotoLoader {
     }
 
     func stop() {
+        loadGeneration &+= 1
         assetFetchTask?.cancel()
         assetFetchTask = nil
         // design-allow: phone-data 取消未完成的 Live Photo 请求
@@ -825,15 +1023,14 @@ struct PhoneVideoControlsBar: View {
     var onScrub: ((Double) -> Void)? = nil
     var onEndScrubbing: ((Double) -> Void)? = nil
 
-    @State private var isDraggingScrubber = false
-    @State private var scrubTime: Double = 0
+    @State private var scrubberSession = PhoneVideoScrubberSessionState()
 
     var body: some View {
         let pauseLabel: String = String(localized: "Pause")
         let muteLabel: String = isMuted ? String(localized: "Unmute") : String(localized: "Mute")
         let resolvedDuration: Double = duration.isFinite && duration > 0 ? duration : 0
         let activeTime: Double = PhoneVideoScrubbingPolicy.clampedTime(
-            isDraggingScrubber ? scrubTime : currentTime,
+            scrubberSession.isDragging ? scrubberSession.scrubTime : currentTime,
             duration: resolvedDuration
         )
 
@@ -868,6 +1065,8 @@ struct PhoneVideoControlsBar: View {
                         .font(.caption.weight(.medium))
                         .monospacedDigit()
                         .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .fixedSize()
                         .padding(.horizontal, 10)
                         .frame(minHeight: PhoneMetrics.smallChip)
                         .glassEffect(PhoneGlass.onPhoto.glass(interactive: false), in: Capsule())
@@ -885,7 +1084,7 @@ struct PhoneVideoControlsBar: View {
         let valueBinding = Binding<Double>(
             get: { activeTime },
             set: { (updated: Double) in
-                scrubTime = updated
+                scrubberSession.recordValue(updated)
                 onScrub(updated)
             }
         )
@@ -894,16 +1093,17 @@ struct PhoneVideoControlsBar: View {
                 .font(.caption2.weight(.medium))
                 .monospacedDigit()
                 .foregroundStyle(.white)
+                .lineLimit(1)
+                .fixedSize()
                 .accessibilityHidden(true)
 
             Slider(value: valueBinding, in: 0...totalDuration) { (editing: Bool) in
                 if editing {
-                    scrubTime = activeTime
-                    isDraggingScrubber = true
+                    scrubberSession.beginEditing(fallbackTime: activeTime)
                     onBeginScrubbing?()
                 } else {
-                    isDraggingScrubber = false
-                    onEndScrubbing?(scrubTime)
+                    let finalTime: Double = scrubberSession.endEditing(fallbackTime: activeTime)
+                    onEndScrubbing?(finalTime)
                 }
             }
             .tint(.white)
@@ -915,11 +1115,13 @@ struct PhoneVideoControlsBar: View {
                 .font(.caption2.weight(.medium))
                 .monospacedDigit()
                 .foregroundStyle(Color.white.opacity(0.85))
+                .lineLimit(1)
+                .fixedSize()
                 .accessibilityHidden(true)
         }
         .padding(.horizontal, 12)
         .frame(minHeight: PhoneMetrics.control)
-        .glassEffect(PhoneGlass.onPhoto.glass(interactive: true), in: Capsule())
+        .glassEffect(PhoneGlass.onPhoto.glass(interactive: false), in: Capsule())
     }
 }
 

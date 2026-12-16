@@ -653,6 +653,7 @@ struct WritingPage: View {
                 videoController.endScrubbing(at: seconds, fallbackDuration: fallbackDuration)
             }
         )
+        .padding(.horizontal, PhoneMetrics.screenInset)
         .opacity(dragFadeOpacity)
     }
 
