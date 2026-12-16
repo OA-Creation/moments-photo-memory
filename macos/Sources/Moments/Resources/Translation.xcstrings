@@ -23,6 +23,28 @@
         }
       }
     },
+    "Apple offline translation (Default)" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple Offline-Übersetzung (Standard)"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple offline translation (Default)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple 离线翻译（默认）"
+          }
+        }
+      }
+    },
     "Automatic translation is off. Memories and replies stay in their original language (you can still right-click to translate with AI)." : {
       "localizations" : {
         "de" : {
@@ -155,6 +177,28 @@
         }
       }
     },
+    "Default translation" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Standard-Übersetzung"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Default translation"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "默认翻译方式"
+          }
+        }
+      }
+    },
     "Downloading language…" : {
       "localizations" : {
         "de" : {
@@ -173,6 +217,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在下载语言包…"
+          }
+        }
+      }
+    },
+    "My AI" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Meine KI"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "My AI"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "我的 AI"
           }
         }
       }
@@ -265,6 +331,28 @@
         }
       }
     },
+    "Set up a cloud model in AI settings to use My AI." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Richte in den KI-Einstellungen ein Cloud-Modell ein, um „Meine KI“ zu nutzen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Set up a cloud model in AI settings to use My AI."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请先在 AI 设置里配置云端模型，即可选用「我的 AI」。"
+          }
+        }
+      }
+    },
     "Set up a cloud model in Settings to refine translations with AI." : {
       "localizations" : {
         "de" : {
@@ -283,6 +371,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "请先在设置里配置云端 AI，再使用单条精译。"
+          }
+        }
+      }
+    },
+    "Set up AI" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "KI einrichten"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Set up AI"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "去配置 AI"
           }
         }
       }
@@ -415,6 +525,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "默认由 Apple 离线翻译，不联网也能用；右键单条可「用我的 AI 精译」。"
+          }
+        }
+      }
+    },
+    "Uses your configured AI service automatically for partner memories and replies." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nutzt automatisch deinen eingerichteten KI-Dienst für Erinnerungen und Antworten deines Partners."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Uses your configured AI service automatically for partner memories and replies."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自动使用你已配置的 AI 服务翻译对方写的回忆和留言。"
           }
         }
       }

@@ -673,4 +673,101 @@ final class TranslatedTextBlockTests: XCTestCase {
         XCTAssertFalse(glossary.isEmpty)
         XCTAssertNotEqual(glossary.fingerprint, TranslationGlossary.empty.fingerprint)
     }
+
+    // MARK: - Default Engine Selection & iPhone Additive Parameters
+
+    func testDefaultEngineKeyRawValuesAndUnconfiguredFallback() {
+        XCTAssertEqual(TranslationSettings.defaultEngineKey, "moments.translation.defaultEngine")
+        XCTAssertEqual(TranslationDefaultEngine.apple.rawValue, "apple")
+        XCTAssertEqual(TranslationDefaultEngine.cloudAI.rawValue, "cloudAI")
+
+        // Defaults to .apple when unset.
+        XCTAssertEqual(TranslationSettings.defaultEngine(in: defaults), .apple)
+
+        // Persists .cloudAI, but effectiveDefaultEngine always falls back to .apple when AI is not configured.
+        TranslationSettings.setDefaultEngine(.cloudAI, in: defaults)
+        XCTAssertEqual(defaults.string(forKey: TranslationSettings.defaultEngineKey), "cloudAI")
+        XCTAssertEqual(TranslationSettings.defaultEngine(in: defaults), .cloudAI)
+        XCTAssertEqual(TranslationSettings.effectiveDefaultEngine(in: defaults, isCloudAIConfigured: false), .apple)
+        XCTAssertEqual(TranslationSettings.effectiveDefaultEngine(in: defaults, isCloudAIConfigured: true), .cloudAI)
+
+        // TranslationSettingsModel prevents selecting .cloudAI when unconfigured.
+        let unconfiguredModel = TranslationSettingsModel(defaults: defaults, cloudAIConfiguredProvider: { false })
+        XCTAssertEqual(unconfiguredModel.defaultEngine, .apple)
+        XCTAssertEqual(unconfiguredModel.effectiveDefaultEngine, .apple)
+        unconfiguredModel.defaultEngine = .cloudAI
+        XCTAssertEqual(unconfiguredModel.defaultEngine, .apple)
+    }
+
+    func testCoordinatorRoutesToCloudAIWhenSelectedAndFallsBackToAppleWhenUnconfigured() async {
+        let cache = TranslationCache(
+            directoryURL: tempRoot.appendingPathComponent("DefaultEngineRouting", isDirectory: true),
+            maxAge: 90 * 86_400,
+            maxBytes: 20 * 1_024 * 1_024
+        )
+        let appleEngine = BlockStubEngine(
+            tier: .appleHighFidelity,
+            providerDisplayName: "Apple",
+            translateResult: { "Apple:\($0.text)" }
+        )
+        let cloudEngine = BlockStubEngine(
+            tier: .cloudAI(modelID: "claude-sonnet-4"),
+            providerDisplayName: "Claude",
+            availabilityStatus: .installed,
+            translateResult: { "Claude:\($0.text)" }
+        )
+
+        TranslationSettings.setDefaultEngine(.cloudAI, in: defaults)
+        let coordinator = TranslationCoordinator(
+            engine: appleEngine,
+            cache: cache,
+            settingsDefaults: defaults,
+            targetLanguageProvider: { .chineseSimplified },
+            cloudEngineProvider: { cloudEngine },
+            transitionGate: nil
+        )
+
+        let text1 = "Am Kamogawa war der Wind etwas kühl, aber mit dem heißen Kakao mussten wir lachen."
+        let state1 = await coordinator.translate(TranslationItemInput(id: "c1", text: text1, author: .partner))
+        XCTAssertEqual(state1.translatedResult?.providerDisplayName, "Claude")
+        XCTAssertEqual(state1.translatedResult?.translatedText, "Claude:\(text1)")
+
+        // When cloud AI is unavailable/unconfigured, coordinator falls back safely to Apple offline.
+        cloudEngine.availabilityStatus = .unsupported
+        let text2 = "Kurz vor Sonnenuntergang riss der Himmel auf und alle Laternen gingen an."
+        let state2 = await coordinator.translate(TranslationItemInput(id: "c2", text: text2, author: .partner))
+        XCTAssertEqual(state2.translatedResult?.providerDisplayName, "Apple")
+        XCTAssertEqual(state2.translatedResult?.translatedText, "Apple:\(text2)")
+    }
+
+    func testShowsLanguagePackPromptFalseHidesRepeatedDownloadFootnote() {
+        let model = TranslatedTextDisplayModel.make(
+            originalText: "Am Kamogawa war der Wind etwas kühl.",
+            author: .partner,
+            presentation: .expanded,
+            state: .needsLanguagePack(source: .german, target: .chineseSimplified),
+            isAutoTranslateEnabled: true,
+            showingOriginal: false,
+            isDownloadingPack: false,
+            isRefiningWithAI: false,
+            notice: .none,
+            showsLanguagePackPrompt: false
+        )
+
+        XCTAssertEqual(model.footnote, .none)
+        XCTAssertTrue(model.showsRefineWithAIAction)
+
+        // Verify additive parameters compile cleanly with custom platform copy.
+        let block = TranslatedTextBlock(
+            itemID: "m-ios",
+            text: "Am Kamogawa war der Wind etwas kühl.",
+            author: .partner,
+            showsLanguagePackPrompt: false,
+            aiNotConfiguredMessage: "Custom iPhone AI guidance.",
+            aiNotConfiguredActionTitle: "Open AI Settings"
+        )
+        XCTAssertFalse(block.showsLanguagePackPrompt)
+        XCTAssertEqual(block.aiNotConfiguredMessage, "Custom iPhone AI guidance.")
+        XCTAssertEqual(block.aiNotConfiguredActionTitle, "Open AI Settings")
+    }
 }

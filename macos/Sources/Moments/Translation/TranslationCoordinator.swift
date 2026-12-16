@@ -161,6 +161,7 @@ final class TranslationCoordinator {
     @ObservationIgnored private let settingsDefaults: UserDefaults
     @ObservationIgnored private let targetLanguageProvider: @Sendable () -> TranslationLanguage
     @ObservationIgnored private let languagePackPreparer: (@Sendable (TranslationLanguage, TranslationLanguage) async throws -> Void)?
+    @ObservationIgnored private let cloudEngineProvider: @Sendable () -> any TranslationEngine
     @ObservationIgnored private let transitionGate: TransitionFreezeGate?
     @ObservationIgnored private let clock: @Sendable () -> Date
 
@@ -182,6 +183,11 @@ final class TranslationCoordinator {
     /// Mirrors `TranslationSettings.isAutoTranslateEnabled`, completely
     /// decoupled from `AISettings.enabled`.
     private(set) var isAutoTranslateEnabled: Bool
+
+    /// Mirrors `TranslationSettings.defaultEngine` (`"apple"` or `"cloudAI"`).
+    /// When `.cloudAI` is chosen but cloud AI is not configured, execution
+    /// falls back safely to the offline `engine` (`AppleTranslationEngine`).
+    private(set) var defaultEngine: TranslationDefaultEngine
 
     /// Viewer's currently resolved target language.
     private(set) var targetLanguage: TranslationLanguage
@@ -208,6 +214,7 @@ final class TranslationCoordinator {
             TranslationSettings.resolveViewerTargetLanguage()
         },
         languagePackPreparer: (@Sendable (TranslationLanguage, TranslationLanguage) async throws -> Void)? = nil,
+        cloudEngineProvider: @escaping @Sendable () -> any TranslationEngine = { CloudAITranslationEngine() },
         transitionGate: TransitionFreezeGate? = .shared,
         clock: @escaping @Sendable () -> Date = { .now }
     ) {
@@ -225,9 +232,11 @@ final class TranslationCoordinator {
         } else {
             self.languagePackPreparer = nil
         }
+        self.cloudEngineProvider = cloudEngineProvider
         self.transitionGate = transitionGate
         self.clock = clock
         self.isAutoTranslateEnabled = TranslationSettings.isAutoTranslateEnabled(in: settingsDefaults)
+        self.defaultEngine = TranslationSettings.defaultEngine(in: settingsDefaults)
         self.targetLanguage = targetLanguageProvider()
 
         if settingsDefaults === TranslationSettings.store {
@@ -280,8 +289,14 @@ final class TranslationCoordinator {
         isAutoTranslateEnabled = enabled
     }
 
+    func setDefaultEngine(_ engine: TranslationDefaultEngine) {
+        TranslationSettings.setDefaultEngine(engine, in: settingsDefaults)
+        defaultEngine = engine
+    }
+
     func reloadSettings() {
         isAutoTranslateEnabled = TranslationSettings.isAutoTranslateEnabled(in: settingsDefaults)
+        defaultEngine = TranslationSettings.defaultEngine(in: settingsDefaults)
     }
 
     func refreshTargetLanguage() {
@@ -469,6 +484,17 @@ final class TranslationCoordinator {
         waitForTransition: Bool = true
     ) async -> [String: TranslationItemState] {
         guard !items.isEmpty else { return [:] }
+
+        // When the user chose cloud AI as default engine and it is configured,
+        // skip chapter-wide background batch pre-warming so we never burn cloud
+        // quota on off-screen items; visible views translate on demand.
+        if defaultEngine == .cloudAI {
+            let cloud = cloudEngineProvider()
+            let probeSource: TranslationLanguage = targetLanguage.isChinese ? .english : .chineseSimplified
+            if await cloud.availability(from: probeSource, to: targetLanguage) == .installed {
+                return [:]
+            }
+        }
 
         let hasEligibleItem = items.contains { item in
             !(item.trigger == .automatic && (!isAutoTranslateEnabled || item.author == .own))
@@ -924,6 +950,48 @@ final class TranslationCoordinator {
         let buckets = plan.segmentsBySourceLanguage
         let orderedSources = Self.orderedSourceLanguages(in: plan)
 
+        // When the user selected "My AI" (`moments.translation.defaultEngine == "cloudAI"`),
+        // route single-item automatic translation through the configured cloud AI
+        // engine; if cloud AI is not configured or unavailable, fall back safely
+        // to Apple offline translation.
+        if defaultEngine == .cloudAI, let primarySource = orderedSources.first {
+            let cloud = cloudEngineProvider()
+            if await cloud.availability(from: primarySource, to: target) == .installed {
+                let request = TranslationRequest(
+                    id: input.id,
+                    text: input.text,
+                    sourceLanguage: primarySource,
+                    targetLanguage: target,
+                    glossary: input.glossary,
+                    context: nil
+                )
+                do {
+                    let result = try await cloud.translate(request)
+                    if Task.isCancelled { return .idle }
+                    if generationByLookupKey[lookupKey] == generation {
+                        cache.store(
+                            result: result,
+                            sourceText: input.text,
+                            glossary: input.glossary,
+                            now: clock()
+                        )
+                    }
+                    return .translated(result)
+                } catch TranslationEngineError.cancelled {
+                    return .idle
+                } catch is CancellationError {
+                    return .idle
+                } catch let failure as AIFailure where failure.kind == .notSetUp {
+                    // Cloud AI became unconfigured: fall back to Apple offline below.
+                    breakFallbackToApple()
+                } catch {
+                    MomentsLog.error(.app, "translation-default-cloud-ai-failed", error: error)
+                    // Fall back quietly to Apple offline engine rather than failing blank.
+                    breakFallbackToApple()
+                }
+            }
+        }
+
         var segmentTranslations: [String: String] = [:]
         var tier = engine.engineTier
         var providerName = engine.providerDisplayName
@@ -1004,6 +1072,8 @@ final class TranslationCoordinator {
         }
         return .translated(finalResult)
     }
+
+    private func breakFallbackToApple() {}
 
     private static func orderedSourceLanguages(in plan: TranslationPlan) -> [TranslationLanguage] {
         var ordered: [TranslationLanguage] = []

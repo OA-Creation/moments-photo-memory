@@ -141,6 +141,18 @@ final class MomentsTranslationUITests: XCTestCase {
         XCTAssertTrue(toggle.exists, "Settings › Language should show the automatic translation toggle")
         XCTAssertEqual(toggle.value as? Int, 1, "Automatic translation toggle must default to ON")
 
+        // Verify default engine options: Apple offline is enabled & selected, My AI is disabled with guidance.
+        let appleOption = find(app, "settings.language.engine.apple")
+        XCTAssertTrue(appleOption.exists, "Apple offline translation option should be visible")
+        XCTAssertTrue(appleOption.isEnabled, "Apple offline translation option should be enabled")
+
+        let cloudAIOption = find(app, "settings.language.engine.cloudAI")
+        XCTAssertTrue(cloudAIOption.exists, "My AI option should be visible")
+        XCTAssertFalse(cloudAIOption.isEnabled, "My AI option must be disabled when cloud AI is not configured")
+
+        let aiHint = find(app, "settings.language.engine.aiHint")
+        XCTAssertTrue(aiHint.exists, "Inline guidance should explain how to configure cloud AI")
+
         // Turn OFF automatic translation and close Settings.
         toggle.click()
         app.typeKey("w", modifierFlags: .command)

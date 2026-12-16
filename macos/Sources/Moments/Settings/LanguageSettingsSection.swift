@@ -28,14 +28,20 @@ struct LanguageSettingsSection: View {
         loadLanguage: @escaping () -> AppLanguage = { AppLanguage.chosen() },
         saveLanguage: @escaping (AppLanguage) -> Void = { AppLanguage.choose($0) },
         relaunch: @escaping @MainActor () -> Void = { AppLanguage.relaunch() },
-        translationDefaults: UserDefaults = TranslationSettings.store
+        translationDefaults: UserDefaults = TranslationSettings.store,
+        cloudAIConfiguredProvider: @escaping () -> Bool = { TranslationSettings.isCloudAIConfigured() }
     ) {
         self.launchLanguage = launchLanguage
         self.loadLanguage = loadLanguage
         self.saveLanguage = saveLanguage
         self.relaunch = relaunch
         self._selectedLanguage = State(initialValue: loadLanguage())
-        self._translationSettings = State(initialValue: TranslationSettingsModel(defaults: translationDefaults))
+        self._translationSettings = State(
+            initialValue: TranslationSettingsModel(
+                defaults: translationDefaults,
+                cloudAIConfiguredProvider: cloudAIConfiguredProvider
+            )
+        )
     }
 
     private var needsRelaunch: Bool {
@@ -98,7 +104,7 @@ struct LanguageSettingsSection: View {
                 .accessibilityIdentifier("settings.language.relaunch-banner")
             }
 
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 10) {
                 Toggle(isOn: $translationSettings.isAutoTranslateEnabled) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("Translate into my language", tableName: "Translation")
@@ -116,15 +122,68 @@ struct LanguageSettingsSection: View {
                 .accessibilityIdentifier("settings.language.autoTranslate")
 
                 if translationSettings.isAutoTranslateEnabled {
-                    PaperStatus(
-                        .done,
-                        String(
-                            localized: "Uses Apple offline translation by default. Right-click any item to refine with your AI.",
-                            table: "Translation"
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Default translation", tableName: "Translation")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(Paper.muted)
+
+                        engineOptionRow(
+                            engine: .apple,
+                            title: String(localized: "Apple offline translation (Default)", table: "Translation"),
+                            isEnabled: true,
+                            identifier: "settings.language.engine.apple"
                         )
-                    )
-                    .font(.caption)
-                    .accessibilityIdentifier("settings.language.autoTranslateStatus")
+
+                        engineOptionRow(
+                            engine: .cloudAI,
+                            title: String(localized: "My AI", table: "Translation"),
+                            isEnabled: translationSettings.isCloudAIConfigured,
+                            identifier: "settings.language.engine.cloudAI"
+                        )
+
+                        if !translationSettings.isCloudAIConfigured {
+                            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                Text("Set up a cloud model in AI settings to use My AI.", tableName: "Translation")
+                                    .font(.caption)
+                                    .foregroundStyle(Paper.muted)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Button {
+                                    SettingsJump.request(SettingsJump.ai)
+                                } label: {
+                                    Text("Set up AI", tableName: "Translation")
+                                        .font(.caption)
+                                        .foregroundStyle(Paper.accent)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("settings.language.engine.setupAI")
+                            }
+                            .padding(.leading, 20)
+                            .accessibilityElement(children: .contain)
+                            .accessibilityIdentifier("settings.language.engine.aiHint")
+                        }
+                    }
+
+                    if translationSettings.effectiveDefaultEngine == .cloudAI {
+                        PaperStatus(
+                            .done,
+                            String(
+                                localized: "Uses your configured AI service automatically for partner memories and replies.",
+                                table: "Translation"
+                            )
+                        )
+                        .font(.caption)
+                        .accessibilityIdentifier("settings.language.autoTranslateStatus")
+                    } else {
+                        PaperStatus(
+                            .done,
+                            String(
+                                localized: "Uses Apple offline translation by default. Right-click any item to refine with your AI.",
+                                table: "Translation"
+                            )
+                        )
+                        .font(.caption)
+                        .accessibilityIdentifier("settings.language.autoTranslateStatus")
+                    }
                 } else {
                     Text(
                         "Automatic translation is off. Memories and replies stay in their original language (you can still right-click to translate with AI).",
@@ -137,5 +196,36 @@ struct LanguageSettingsSection: View {
                 }
             }
         }
+    }
+
+    private func engineOptionRow(
+        engine: TranslationDefaultEngine,
+        title: String,
+        isEnabled: Bool,
+        identifier: String
+    ) -> some View {
+        let isSelected = translationSettings.effectiveDefaultEngine == engine
+        return Button {
+            guard isEnabled else { return }
+            withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                translationSettings.defaultEngine = engine
+            }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: isSelected ? "largecircle.fill.circle" : "circle")
+                    .font(.callout)
+                    .foregroundStyle(isSelected ? Paper.accent : Paper.muted)
+                    .accessibilityHidden(true)
+                Text(title)
+                    .font(.callout)
+                    .foregroundStyle(isEnabled ? Paper.ink : Paper.muted)
+                Spacer(minLength: 0)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!isEnabled)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityIdentifier(identifier)
     }
 }
