@@ -142,6 +142,7 @@ targets:
       - path: Sources/Moments/Translation/AppleTranslationEngine.swift
       - path: Sources/Moments/Translation/CloudAITranslationEngine.swift
       - path: Sources/Moments/Translation/NaturalLanguageDetector.swift
+      - path: Sources/Moments/Translation/TranslatedTextBlock.swift
       - path: Sources/Moments/Translation/TranslationCache.swift
       - path: Sources/Moments/Translation/TranslationCoordinator.swift
       - path: Sources/Moments/Translation/TranslationSearchFeeder.swift
