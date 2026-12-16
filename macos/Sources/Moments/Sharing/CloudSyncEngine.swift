@@ -1052,6 +1052,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     func setZonePendingDeletion(_ pending: Bool, zoneID: CKRecordZone.ID) throws {
         guard let slot = slotsByZoneID[zoneID] else { return }
         try slot.state.setZonePendingDeletion(pending)
+        if pending, let engine { removePendingChanges(for: zoneID, from: engine) }
     }
 
     /// Records whether the owner asked iCloud to delete `space`'s zone and is
@@ -2196,14 +2197,20 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             }
             return
         }
-        let isRemotelyDeletedCircle = slot.kind.space == .circle
-            && (code == .userDeletedZone || !slot.state.allBaseKeys().isEmpty)
-        if !slot.phonePushOnly, scope == .privateDatabase, !slot.state.isZonePendingDeletion, !isRemotelyDeletedCircle {
+        if case .circle = slot.kind {
+            if shouldEndCircleForZoneGone(slot: slot, isUserDeletedZone: code == .userDeletedZone) {
+                circleZoneEnded(slot: slot)
+            } else if !slot.phonePushOnly, scope == .privateDatabase, !slot.state.isZonePendingDeletion {
+                engine?.state.add(pendingDatabaseChanges: [.saveZone(CKRecordZone(zoneID: slot.zoneID))])
+            } else {
+                MomentsLog.notice(.sharing, "non-partner-zone-not-found")
+            }
+            return
+        }
+        if !slot.phonePushOnly, scope == .privateDatabase, !slot.state.isZonePendingDeletion {
             engine?.state.add(pendingDatabaseChanges: [.saveZone(CKRecordZone(zoneID: slot.zoneID))])
         } else if slot.kind == .partnerShared {
             shareEnded()
-        } else if case .circle = slot.kind {
-            circleZoneEnded(slot: slot)
         } else {
             MomentsLog.notice(.sharing, "non-partner-zone-not-found")
         }
@@ -2822,7 +2829,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             if slot.kind == .partnerShared, (scope == .sharedDatabase || slot.phonePushOnly), hasActiveEngineForDirectRead {
                 shareEnded()
             } else if case .circle = slot.kind,
-                      (scope == .sharedDatabase || slot.phonePushOnly || Self.isUserDeletedZone(error) || slot.state.isZonePendingDeletion || !slot.state.allBaseKeys().isEmpty),
+                      shouldEndCircleForZoneGone(slot: slot, isUserDeletedZone: Self.isUserDeletedZone(error)),
                       hasActiveEngineForDirectRead {
                 circleZoneEnded(slot: slot)
             } else if slot.kind == .own, !slot.phonePushOnly, scope == .privateDatabase,
@@ -3548,6 +3555,16 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         slotsByZoneID[zoneID]?.directReadGate.isReady(now: now) ?? false
     }
     #endif
+
+    private func shouldEndCircleForZoneGone(slot: ZoneSlot, isUserDeletedZone: Bool) -> Bool {
+        if isUserDeletedZone || !slot.state.allBaseKeys().isEmpty { return true }
+        switch scope {
+        case .privateDatabase:
+            return slot.state.isZonePendingDeletion
+        case .sharedDatabase:
+            return slot.fetchedSinceStart || slot.state.engineState(for: scope) != nil
+        }
+    }
 
     private func circleZoneEnded(slot: ZoneSlot) {
         guard case .circle(let circleID) = slot.kind, !forgotten else { return }

@@ -132,6 +132,29 @@ final class CircleSharingLifecycleTests: XCTestCase {
         )
     }
 
+    private func makeCircleMetaCK(circleID: String, name: String, ownerAccountID: String, zoneID: CKRecordZone.ID) throws -> CKRecord {
+        try XCTUnwrap(
+            CloudKitRecordCoding.ckRecord(
+                from: SyncRecord(type: .circleMeta, id: circleID, fields: [
+                    "name": .string(name),
+                    "kindRaw": .string(DailyCircle.Kind.group.rawValue),
+                    "iconGlyph": .string(""),
+                    "ownerAccountID": .string(ownerAccountID),
+                    "memberNamesJSON": .string("{}"),
+                    "createdAt": .date(t0),
+                    "updatedAt": .date(t0),
+                    SyncSchema.idField: .string(circleID),
+                    SyncSchema.formatField: .int(1)
+                ]),
+                space: .circle,
+                recordName: SyncRecordName.make(type: .circleMeta, id: circleID),
+                zoneID: zoneID,
+                systemFields: nil,
+                assetFile: { _ in nil }
+            )
+        )
+    }
+
     private func seedDailyStream(
         circleID: String,
         momentID: String,
@@ -656,8 +679,9 @@ final class CircleSharingLifecycleTests: XCTestCase {
         fakeCloud.deleteZoneError = nil
         try await controller.dissolveCircle(circleID: "owned-dissolve")
 
-        // 4d. Remote owner deletes joined-remote -> participant receives zoneNotFound on sharedEngine.
+        // 4d. Remote owner deletes joined-remote after initial sync -> participant receives zoneNotFound on sharedEngine.
         let remoteGoneZone = CKRecordZone.ID(zoneName: "moments-circle-joined-remote", ownerName: "_owner2")
+        await sharedEngine.testApplyFetched(modifications: [try makeCircleMetaCK(circleID: "joined-remote", name: "Remote", ownerAccountID: "_owner2", zoneID: remoteGoneZone)])
         await sharedEngine.testSimulateZoneNotFound(.zoneNotFound, forZoneID: remoteGoneZone)
         // Allow the async Task in setCircleZoneEndedHandler to settle.
         for _ in 0..<40 {
@@ -748,6 +772,7 @@ final class CircleSharingLifecycleTests: XCTestCase {
         _ = try await controller.acceptCircleInvitation(.init(zoneName: "moments-circle-dr-gone", zoneOwnerName: "_friendX", ownerAccountID: "_friendX"))
         try seedDailyStream(circleID: "dr-gone", momentID: "dm-dr-gone", replyID: "dr-dr-gone", reactionID: "dx-dr-gone", in: container)
         let goneZone = CKRecordZone.ID(zoneName: "moments-circle-dr-gone", ownerName: "_friendX")
+        await sharedEngine.testApplyFetched(modifications: [try makeCircleMetaCK(circleID: "dr-gone", name: "DR Gone", ownerAccountID: "_friendX", zoneID: goneZone)])
 
         await sharedEngine.testConfigureDirectRead(
             policy: .init(maxZonesPerBatch: 3, interBatchDelay: 0, defaultRetryAfter: 5, maxRetriesPerZone: 1, maxSingleBackoff: 60),
@@ -1048,6 +1073,158 @@ final class CircleSharingLifecycleTests: XCTestCase {
         XCTAssertEqual(reloadedAfterForget.allBaseKeys(), [circleKey], "friend circle bases must survive leaving couple share")
         XCTAssertTrue(reloadedAfterForget.loadPending().hasPendingSave(circleKey), "friend circle pending queue must survive leaving couple share")
         XCTAssertNil(reloadedAfterForget.engineState(for: .sharedDatabase), "stale engine-shared.state must be cleared after forgetSyncing")
+    }
+
+    // MARK: - 8. Group 2 Regression: Transient zoneNotFound Guard (iPhone Owner & Fresh Participant)
+
+    func testPhoneOwnerAndFreshParticipantIgnoreTransientZoneNotFoundUntilConfirmedGone() async throws {
+        // 1. iPhone owner (phonePushOnly: true, privateDatabase): empty circle ignores transient .zoneNotFound
+        //    on both send and direct-read paths, while .userDeletedZone or post-base .zoneNotFound still purges.
+        let phoneContainer = try makeContainer()
+        let phoneStore = try SyncStateStore(folder: dir("g2-phone-store"))
+        let ownZone = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+        let ownKey = Data(repeating: 0x88, count: 32)
+        let phonePrivEngine = try CloudSyncEngine.makeForTesting(
+            container: phoneContainer,
+            scope: .privateDatabase,
+            zones: [.init(kind: .own, zoneID: ownZone, stateFolder: dir("g2-phone-own"), phonePushOnly: true, recordNameKey: ownKey)],
+            excludedZoneIDs: [CKRecordZone.ID(zoneName: SyncStateStore.ownPreviewsZoneName, ownerName: CKCurrentUserDefaultName)],
+            accounts: SyncAccountMap(currentAccountID: "_phoneMe", partnerAccountID: nil),
+            previews: SharedPreviewFiles(folder: dir("g2-phone-previews")),
+            dailyCirclesEnabled: { true }
+        )
+        let phoneCloud = FakeCircleCloud()
+        let phoneController = SharingController(phonePushOnly: true)
+        phoneController.testCircleCloud = phoneCloud
+        phoneController.testDailyCirclesEnabled = true
+        phoneController.testConfigureAccountSwitchState(
+            container: phoneContainer,
+            accountID: "_phoneMe",
+            settingsStore: phoneStore,
+            settings: SyncStateStore.Settings(),
+            ownZoneKey: ownKey,
+            privateEngine: phonePrivEngine
+        )
+        await phoneController.testWireCircleZoneEndedHandlers()
+
+        let emptyCircle = try await phoneController.createCircle(id: "phone-empty", name: "Phone Empty")
+        try seedDailyStream(circleID: "phone-empty", momentID: "dm-pe", replyID: "dr-pe", reactionID: "dx-pe", in: phoneContainer)
+
+        await phonePrivEngine.testSimulateZoneNotFound(.zoneNotFound, forZoneID: emptyCircle.zoneID)
+        await phonePrivEngine.testConfigureDirectRead(
+            policy: .init(maxZonesPerBatch: 3, interBatchDelay: 0, defaultRetryAfter: 5, maxRetriesPerZone: 1, maxSingleBackoff: 60),
+            now: { [t0] in t0 },
+            sleep: { _ in },
+            handler: { zoneID, _ in zoneID == emptyCircle.zoneID ? CKError(.zoneNotFound) : nil }
+        )
+        _ = await phonePrivEngine.readZoneDirectly()
+        try await Task.sleep(for: .milliseconds(50))
+
+        let phoneZonesAfterTransient = await phonePrivEngine.registeredCircleZoneIDs
+        XCTAssertEqual(phoneZonesAfterTransient, [emptyCircle.zoneID], "iPhone owner empty circle must survive transient zoneNotFound")
+        XCTAssertEqual(try ModelContext(phoneContainer).fetch(FetchDescriptor<DailyCircle>()).map(\.id), ["phone-empty"])
+        XCTAssertEqual(try ModelContext(phoneContainer).fetch(FetchDescriptor<DailyMoment>()).map(\.id), ["dm-pe"])
+
+        // Confirmed .userDeletedZone on empty iPhone circle DOES purge.
+        await phonePrivEngine.testSimulateZoneNotFound(.userDeletedZone, forZoneID: emptyCircle.zoneID)
+        for _ in 0..<40 {
+            let zones = await phonePrivEngine.registeredCircleZoneIDs
+            if !zones.contains(emptyCircle.zoneID) { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let phoneZonesAfterDelete = await phonePrivEngine.registeredCircleZoneIDs
+        XCTAssertTrue(phoneZonesAfterDelete.isEmpty)
+        XCTAssertTrue(try ModelContext(phoneContainer).fetch(FetchDescriptor<DailyCircle>()).isEmpty)
+
+        // Post-base .zoneNotFound on iPhone circle DOES purge.
+        let syncedPhoneCircle = try await phoneController.createCircle(id: "phone-synced", name: "Phone Synced")
+        await phonePrivEngine.testApplyFetched(modifications: [try makeCircleMetaCK(circleID: "phone-synced", name: "Phone Synced", ownerAccountID: "_phoneMe", zoneID: syncedPhoneCircle.zoneID)])
+        await phonePrivEngine.testSimulateZoneNotFound(.zoneNotFound, forZoneID: syncedPhoneCircle.zoneID)
+        for _ in 0..<40 {
+            let zones = await phonePrivEngine.registeredCircleZoneIDs
+            if !zones.contains(syncedPhoneCircle.zoneID) { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let phoneZonesAfterSynced = await phonePrivEngine.registeredCircleZoneIDs
+        XCTAssertTrue(phoneZonesAfterSynced.isEmpty)
+        XCTAssertTrue(try ModelContext(phoneContainer).fetch(FetchDescriptor<DailyCircle>()).isEmpty)
+
+        // 2. Freshly accepted participant (sharedDatabase, no base/state/fetch): transient .zoneNotFound & network/busy
+        //    must NOT purge; once a base exists (or on .userDeletedZone), dissolution purges cleanly without touching partnerShared.
+        let partContainer = try makeContainer()
+        let partStore = try SyncStateStore(folder: dir("g2-part-store"))
+        let coupleZone = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: "_coupleOwner")
+        let partSharedEngine = try CloudSyncEngine.makeForTesting(
+            container: partContainer,
+            scope: .sharedDatabase,
+            zones: [.init(kind: .partnerShared, zoneID: coupleZone, stateFolder: dir("g2-part-couple"))],
+            accounts: SyncAccountMap(currentAccountID: "_partMe", partnerAccountID: "_coupleOwner"),
+            previews: SharedPreviewFiles(folder: dir("g2-part-previews")),
+            dailyCirclesEnabled: { true }
+        )
+        let coupleEnded = OSAllocatedUnfairLock<Int>(initialState: 0)
+        await partSharedEngine.setShareEndedHandler { coupleEnded.withLock { $0 += 1 } }
+
+        let partController = SharingController(phonePushOnly: false)
+        partController.testCircleCloud = FakeCircleCloud()
+        partController.testDailyCirclesEnabled = true
+        partController.testConfigureAccountSwitchState(
+            container: partContainer,
+            accountID: "_partMe",
+            settingsStore: partStore,
+            settings: SyncStateStore.Settings(scope: .wholeLibrary, partnerAccountID: "_coupleOwner", zoneName: SyncStateStore.defaultZoneName, role: .participant, zoneOwnerName: "_coupleOwner", sharingSince: t0),
+            sharedEngine: partSharedEngine
+        )
+        await partController.testWireCircleZoneEndedHandlers()
+
+        _ = try await partController.acceptCircleInvitation(.init(zoneName: "moments-circle-fresh-join", zoneOwnerName: "_friendP", ownerAccountID: "_friendP"))
+        let freshZone = CKRecordZone.ID(zoneName: "moments-circle-fresh-join", ownerName: "_friendP")
+        try seedDailyStream(circleID: "fresh-join", momentID: "dm-fj", replyID: "dr-fj", reactionID: "dx-fj", in: partContainer)
+
+        await partSharedEngine.testSimulateZoneNotFound(.zoneNotFound, forZoneID: freshZone)
+        var nowTime = t0
+        for err in [CKError(.zoneNotFound), CKError(.networkUnavailable), CKError(.zoneBusy), CKError(.requestRateLimited)] {
+            nowTime = nowTime.addingTimeInterval(600)
+            let snapNow = nowTime
+            await partSharedEngine.testConfigureDirectRead(
+                policy: .init(maxZonesPerBatch: 3, interBatchDelay: 0, defaultRetryAfter: 1, maxRetriesPerZone: 0, maxSingleBackoff: 10),
+                now: { snapNow },
+                sleep: { _ in },
+                handler: { zoneID, _ in zoneID == freshZone ? err : nil }
+            )
+            _ = await partSharedEngine.readZoneDirectly()
+        }
+        try await Task.sleep(for: .milliseconds(50))
+
+        let partZonesAfterTransient = await partSharedEngine.registeredCircleZoneIDs
+        XCTAssertEqual(partZonesAfterTransient, [freshZone], "freshly accepted circle must survive propagation zoneNotFound and transient errors")
+        XCTAssertEqual(try ModelContext(partContainer).fetch(FetchDescriptor<DailyCircle>()).map(\.id), ["fresh-join"])
+        XCTAssertEqual(coupleEnded.withLock { $0 }, 0)
+
+        // Once initial sync establishes a base, .zoneNotFound dissolves only this circle.
+        await partSharedEngine.testApplyFetched(modifications: [try makeCircleMetaCK(circleID: "fresh-join", name: "Fresh", ownerAccountID: "_friendP", zoneID: freshZone)])
+        await partSharedEngine.testSimulateZoneNotFound(.zoneNotFound, forZoneID: freshZone)
+        for _ in 0..<40 {
+            let zones = await partSharedEngine.registeredCircleZoneIDs
+            if !zones.contains(freshZone) { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let partZonesAfterSynced = await partSharedEngine.registeredCircleZoneIDs
+        XCTAssertTrue(partZonesAfterSynced.isEmpty)
+        XCTAssertTrue(try ModelContext(partContainer).fetch(FetchDescriptor<DailyCircle>()).isEmpty)
+        XCTAssertEqual(coupleEnded.withLock { $0 }, 0)
+
+        // LiveCircleSharingCloud.isZoneOrShareGone partialFailure mixed vs all-gone boundary.
+        let mixedPartial = CKError(.partialFailure, userInfo: [CKPartialErrorsByItemIDKey: [
+            "a": CKError(.zoneNotFound),
+            "b": CKError(.networkUnavailable)
+        ]])
+        let allGonePartial = CKError(.partialFailure, userInfo: [CKPartialErrorsByItemIDKey: [
+            "a": CKError(.zoneNotFound),
+            "b": CKError(.unknownItem)
+        ]])
+        XCTAssertFalse(LiveCircleSharingCloud.isZoneOrShareGone(mixedPartial))
+        XCTAssertTrue(LiveCircleSharingCloud.isZoneOrShareGone(allGonePartial))
     }
 }
 

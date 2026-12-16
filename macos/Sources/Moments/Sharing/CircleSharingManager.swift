@@ -322,7 +322,7 @@ final class CircleSharingManager {
 
         let zoneID = CKRecordZone.ID(zoneName: zoneName, ownerName: ownerName)
         let count = try await context.registerSlot(Self.registration(circleID: circleID, zoneID: zoneID, context: context), true)
-        context.scheduleSync(true)
+        context.scheduleSync(false)
         MomentsLog.notice(.sharing, "circle-invitation-accepted", count: count)
         return circleID
     }
