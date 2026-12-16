@@ -656,4 +656,242 @@ final class CloudSyncEngineCircleSlotsAndDirectReadTests: XCTestCase {
         XCTAssertEqual(report3.interBatchSleeps, [0.5, 0.5])
         XCTAssertFalse(report3.stoppedEarlyForRateLimit)
     }
+
+    // MARK: - 5. Review Group A Regressions: Overlapping Fetch & Lifecycle Concurrency
+
+    @MainActor
+    func testDirectReadErrorsNotSwallowedWhenEngineFetchingOverlapsFlagOffAndFlagOn() async throws {
+        let partnerAccounts = SyncAccountMap(currentAccountID: "_partner", partnerAccountID: "_owner")
+        let partnerSharedZone = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: "_owner")
+
+        // 1. Flag OFF (main parity): overlapping engineFetching during direct read must NOT swallow partnerShared zoneGone.
+        XCTAssertFalse(DailyCirclesFlag.isEnabled(in: defaults))
+        let flagProvider: @Sendable () -> Bool = { [defaults = self.defaults!] in
+            DailyCirclesFlag.isEnabled(in: defaults)
+        }
+        let offContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(offContainer)
+        let offEngine = try CloudSyncEngine.makeForTesting(
+            container: offContainer,
+            scope: .sharedDatabase,
+            zones: [.init(kind: .partnerShared, zoneID: partnerSharedZone, stateFolder: dir("ov-off-shared"))],
+            accounts: partnerAccounts,
+            previews: SharedPreviewFiles(folder: dir("ov-off-previews")),
+            dailyCirclesEnabled: flagProvider
+        )
+        let offEnded = OSAllocatedUnfairLock<Int>(initialState: 0)
+        await offEngine.setShareEndedHandler { offEnded.withLock { $0 += 1 } }
+        await offEngine.testConfigureDirectRead(
+            now: { [t0] in t0 },
+            sleep: { _ in },
+            handler: { [weak offEngine] _, _ in
+                await offEngine?.testSetEngineFetching(true)
+                return CKError(.zoneNotFound)
+            }
+        )
+        _ = await offEngine.readZoneDirectly()
+        XCTAssertEqual(offEnded.withLock { $0 }, 1, "flag-off directReadFailed must still call shareEnded when engineFetching overlaps")
+
+        // 2. Flag ON: overlapping engineFetching must not swallow tokenExpired or partnerShared zoneGone,
+        //    while circle zoneGone still never ends the couple share.
+        DailyCirclesFlag.setEnabled(true, in: defaults)
+        let onContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(onContainer)
+        let onEngine = try CloudSyncEngine.makeForTesting(
+            container: onContainer,
+            scope: .sharedDatabase,
+            zones: [.init(kind: .partnerShared, zoneID: partnerSharedZone, stateFolder: dir("ov-on-shared"))],
+            accounts: partnerAccounts,
+            previews: SharedPreviewFiles(folder: dir("ov-on-previews")),
+            dailyCirclesEnabled: flagProvider
+        )
+        let onEnded = OSAllocatedUnfairLock<Int>(initialState: 0)
+        await onEngine.setShareEndedHandler { onEnded.withLock { $0 += 1 } }
+        let friendCircle = circleZoneID("ov-circle", ownerName: "_friend1")
+        let regCircle = try await onEngine.registerCircleSlot(
+            .init(kind: .circle(id: "ov-circle"), zoneID: friendCircle, stateFolder: dir("ov-on-circle"))
+        )
+        XCTAssertTrue(regCircle)
+
+        let clock = OSAllocatedUnfairLock<Date>(initialState: t0)
+        // 2a. partnerShared gets tokenExpired while engineFetching turns true mid-RPC -> tokenExpired is NOT swallowed.
+        await onEngine.testConfigureDirectRead(
+            policy: .init(maxZonesPerBatch: 3, interBatchDelay: 0.5, defaultRetryAfter: 5, maxRetriesPerZone: 1, maxSingleBackoff: 60),
+            now: { clock.withLock { $0 } },
+            sleep: { _ in },
+            handler: { [weak onEngine] zoneID, _ in
+                if zoneID == partnerSharedZone {
+                    await onEngine?.testSetEngineFetching(true)
+                    return CKError(.changeTokenExpired)
+                }
+                return nil
+            }
+        )
+        _ = await onEngine.readZoneDirectly()
+        let tokenExpired = await onEngine.testIsDirectReadTokenExpired(forZoneID: partnerSharedZone)
+        XCTAssertTrue(tokenExpired, "handleBatchedDirectReadFailure must not swallow tokenExpired when engineFetching overlaps")
+        XCTAssertEqual(onEnded.withLock { $0 }, 0)
+
+        // 2b. Reset engineFetching, advance past 15s gap; circle zoneGone while engineFetching overlaps does NOT end partner share.
+        await onEngine.testSetEngineFetching(false)
+        clock.withLock { $0 = $0.addingTimeInterval(20) }
+        await onEngine.testConfigureDirectRead(
+            now: { clock.withLock { $0 } },
+            sleep: { _ in },
+            handler: { [weak onEngine] zoneID, _ in
+                if zoneID == friendCircle {
+                    await onEngine?.testSetEngineFetching(true)
+                    return CKError(.zoneNotFound)
+                }
+                return nil
+            }
+        )
+        _ = await onEngine.readZoneDirectly()
+        XCTAssertEqual(onEnded.withLock { $0 }, 0, "circle zoneGone during overlapping fetch must never end partner share")
+
+        // 2c. Reset engineFetching, advance past 15s gap; partnerShared zoneGone while engineFetching overlaps STILL ends partner share.
+        await onEngine.testSetEngineFetching(false)
+        clock.withLock { $0 = $0.addingTimeInterval(20) }
+        await onEngine.testConfigureDirectRead(
+            now: { clock.withLock { $0 } },
+            sleep: { _ in },
+            handler: { [weak onEngine] zoneID, _ in
+                if zoneID == partnerSharedZone {
+                    await onEngine?.testSetEngineFetching(true)
+                    return CKError(.zoneNotFound)
+                }
+                return nil
+            }
+        )
+        _ = await onEngine.readZoneDirectly()
+        XCTAssertEqual(onEnded.withLock { $0 }, 1, "flag-on partnerShared zoneGone must still call shareEnded when engineFetching overlaps")
+    }
+
+    @MainActor
+    func testBatchedDirectReadDropsStaleErrorsAcrossUnregisterReregisterAndEngineRestart() async throws {
+        DailyCirclesFlag.setEnabled(true, in: defaults)
+        let flagProvider: @Sendable () -> Bool = { [defaults = self.defaults!] in
+            DailyCirclesFlag.isEnabled(in: defaults)
+        }
+
+        // 1. Unregister mid-RPC & unregister+re-register same zoneID mid-RPC:
+        //    stale slot errors never sleep, never contaminate the new slot, and never block sibling circles.
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(container)
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: container,
+            scope: .privateDatabase,
+            zones: [.init(kind: .partnerShared, zoneID: sharedZoneID, stateFolder: dir("conc-shared"))],
+            excludedZoneIDs: [ownPreviewsZoneID],
+            accounts: accounts,
+            previews: SharedPreviewFiles(folder: dir("conc-previews")),
+            dailyCirclesEnabled: flagProvider
+        )
+        let c1 = circleZoneID("conc-1")
+        let c2 = circleZoneID("conc-2")
+        let c3 = circleZoneID("conc-3")
+        let c2FolderNew = dir("conc-c2-new")
+        let c3FolderNew = dir("conc-c3-new")
+        let r1 = try await engine.registerCircleSlot(.init(kind: .circle(id: "conc-1"), zoneID: c1, stateFolder: dir("conc-c1")))
+        let r2 = try await engine.registerCircleSlot(.init(kind: .circle(id: "conc-2"), zoneID: c2, stateFolder: dir("conc-c2")))
+        let r3 = try await engine.registerCircleSlot(.init(kind: .circle(id: "conc-3"), zoneID: c3, stateFolder: dir("conc-c3")))
+        XCTAssertTrue(r1 && r2 && r3)
+
+        let sleeps = OSAllocatedUnfairLock<[TimeInterval]>(initialState: [])
+        let c3Attempts = OSAllocatedUnfairLock<[Int]>(initialState: [])
+        await engine.testConfigureDirectRead(
+            policy: .init(maxZonesPerBatch: 5, interBatchDelay: 0.5, defaultRetryAfter: 5, maxRetriesPerZone: 2, maxSingleBackoff: 30),
+            now: { [t0] in t0 },
+            sleep: { [weak engine] seconds in
+                sleeps.withLock { $0.append(seconds) }
+                // During c3's retry backoff sleep, unregister and re-register c3 as a brand-new slot.
+                _ = try? await engine?.unregisterCircleSlot(zoneID: c3, forgetState: true)
+                _ = try? await engine?.registerCircleSlot(.init(kind: .circle(id: "conc-3"), zoneID: c3, stateFolder: c3FolderNew))
+            },
+            handler: { [weak engine] zoneID, attempt in
+                if zoneID == c1 {
+                    // Unregister c1 mid-RPC, then return zoneBusy -> must be dropped without sleeping.
+                    _ = try? await engine?.unregisterCircleSlot(zoneID: c1, forgetState: true)
+                    return CKError(.zoneBusy, userInfo: [CKErrorRetryAfterKey: 10.0])
+                }
+                if zoneID == c2 {
+                    // Unregister and immediately re-register c2 mid-RPC, then return tokenExpired -> must not taint new c2.
+                    _ = try? await engine?.unregisterCircleSlot(zoneID: c2, forgetState: true)
+                    _ = try? await engine?.registerCircleSlot(.init(kind: .circle(id: "conc-2"), zoneID: c2, stateFolder: c2FolderNew))
+                    return CKError(.changeTokenExpired)
+                }
+                if zoneID == c3 {
+                    c3Attempts.withLock { $0.append(attempt) }
+                    return CKError(.zoneBusy, userInfo: [CKErrorRetryAfterKey: 1.0])
+                }
+                return nil
+            }
+        )
+
+        let report = await engine.readZoneDirectly()
+        XCTAssertFalse(report.stoppedEarlyForRateLimit)
+        XCTAssertEqual(report.batches, [[sharedZoneID, c1, c2, c3]])
+        // Only c3's single 1.0s backoff sleep happened; c1's stale 10s zoneBusy never slept.
+        XCTAssertEqual(sleeps.withLock { $0 }, [1.0])
+        // c3 attempt 1 was skipped because the slot instance changed during the sleep.
+        XCTAssertEqual(c3Attempts.withLock { $0 }, [0])
+        let newC2Expired = await engine.testIsDirectReadTokenExpired(forZoneID: c2)
+        let newC2Ready = await engine.testIsDirectReadGateReady(forZoneID: c2, now: t0)
+        XCTAssertFalse(newC2Expired, "stale slot's tokenExpired must never contaminate re-registered slot")
+        XCTAssertTrue(newC2Ready, "brand-new re-registered slot gate must remain ready")
+        let newC3Ready = await engine.testIsDirectReadGateReady(forZoneID: c3, now: t0)
+        XCTAssertTrue(newC3Ready, "re-registered c3 must not inherit stale slot's retry or backoff gate")
+
+        // 2. Engine restart (stop + start) mid-pass: stops subsequent batches and never poisons new engine's shared gate.
+        let restartContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(restartContainer)
+        let restartEngine = try CloudSyncEngine.makeForTesting(
+            container: restartContainer,
+            scope: .privateDatabase,
+            zones: [
+                .init(kind: .partnerShared, zoneID: sharedZoneID, stateFolder: dir("rst-shared")),
+                .init(kind: .own, zoneID: ownZoneID, stateFolder: dir("rst-own"), recordNameKey: ownKey)
+            ],
+            excludedZoneIDs: [ownPreviewsZoneID],
+            accounts: accounts,
+            previews: SharedPreviewFiles(folder: dir("rst-previews")),
+            dailyCirclesEnabled: flagProvider
+        )
+        let rc1 = circleZoneID("rst-1")
+        let rc2 = circleZoneID("rst-2")
+        let rr1 = try await restartEngine.registerCircleSlot(.init(kind: .circle(id: "rst-1"), zoneID: rc1, stateFolder: dir("rst-c1")))
+        let rr2 = try await restartEngine.registerCircleSlot(.init(kind: .circle(id: "rst-2"), zoneID: rc2, stateFolder: dir("rst-c2")))
+        XCTAssertTrue(rr1 && rr2)
+
+        let restartCalls = OSAllocatedUnfairLock<[CKRecordZone.ID]>(initialState: [])
+        let shouldRestartInFlight = OSAllocatedUnfairLock<Bool>(initialState: true)
+        let clock = OSAllocatedUnfairLock<Date>(initialState: t0)
+
+        await restartEngine.testConfigureDirectRead(
+            policy: .init(maxZonesPerBatch: 2, interBatchDelay: 0.5, defaultRetryAfter: 5, maxRetriesPerZone: 1, maxSingleBackoff: 30),
+            now: { clock.withLock { $0 } },
+            sleep: { _ in },
+            handler: { [weak restartEngine, ownZoneID = self.ownZoneID] zoneID, _ in
+                restartCalls.withLock { $0.append(zoneID) }
+                if zoneID == ownZoneID && shouldRestartInFlight.withLock({ $0 }) {
+                    // Simulate stop() + start() while ownZoneID RPC is in flight, then return a 120s rate limit.
+                    await restartEngine?.testSimulateEngineRestart()
+                    return CKError(.requestRateLimited, userInfo: [CKErrorRetryAfterKey: 120.0])
+                }
+                return nil
+            }
+        )
+
+        let restartReport = await restartEngine.readZoneDirectly()
+        XCTAssertEqual(restartCalls.withLock { $0 }, [sharedZoneID, ownZoneID], "restarted engine must abort before batch 2")
+        XCTAssertFalse(restartReport.stoppedEarlyForRateLimit, "stale engine rate-limit error must be dropped")
+        XCTAssertEqual(restartReport.rateLimitWaitSeconds, 0)
+
+        // Immediately run direct read on the restarted engine: shared gate was NOT poisoned, so rc1 & rc2 read right away!
+        shouldRestartInFlight.withLock { $0 = false }
+        restartCalls.withLock { $0.removeAll() }
+        let freshReport = await restartEngine.readZoneDirectly()
+        XCTAssertEqual(freshReport.batches, [[rc1, rc2]])
+        XCTAssertEqual(restartCalls.withLock { $0 }, [rc1, rc2])
+    }
 }

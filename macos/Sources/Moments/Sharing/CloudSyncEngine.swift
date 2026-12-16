@@ -209,6 +209,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     }
 
     private final class ZoneSlot {
+        let instanceID = UUID()
         let kind: ZoneSlotKind
         var space: SyncSpace { kind.space }
         let zoneID: CKRecordZone.ID
@@ -402,6 +403,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private var directReadSharedGate = ZoneDirectReadGate(minimumGap: 0)
     private var directReadBatchPolicy = ZoneDirectRead.BatchThrottlePolicy()
     private var batchedDirectReadWasTokenTake: [CKRecordZone.ID: Bool] = [:]
+    private var batchedDirectReadSlotIDs: [CKRecordZone.ID: UUID] = [:]
+    private var engineGeneration: UInt64 = 0
     #if DEBUG
     private var testDirectReadHandler: ((CKRecordZone.ID, Int) async -> Error?)?
     private var testDirectReadSleep: ((TimeInterval) async -> Void)?
@@ -1093,6 +1096,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         let configuration = CKSyncEngine.Configuration(database: database, stateSerialization: saved, delegate: self)
         let engine = CKSyncEngine(configuration)
         self.engine = engine
+        engineGeneration &+= 1
 
         var zoneSaves: [CKSyncEngine.PendingDatabaseChange] = []
         for slot in slots {
@@ -1642,6 +1646,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             if !zoneSaves.isEmpty { engine.state.remove(pendingDatabaseChanges: zoneSaves) }
         }
         engine = nil
+        engineGeneration &+= 1
         for slot in slots {
             slot.inFlight.removeAll()
             slot.registrationInFlight = nil
@@ -1751,6 +1756,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             engine.state.remove(pendingRecordZoneChanges: engine.state.pendingRecordZoneChanges)
         }
         engine = nil
+        engineGeneration &+= 1
         for slot in slots {
             slot.inFlight.removeAll()
             slot.registrationInFlight = nil
@@ -2449,11 +2455,33 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
     // MARK: Direct read
 
-    private var canRunDirectRead: Bool {
+    /// Whether an engine is currently alive for direct-read error handling
+    /// (matches `engine != nil` in production without excluding overlapping
+    /// `engineFetching`, so a `.zoneGone` or failure observed during an
+    /// in-flight RPC is never dropped).
+    private var hasActiveEngineForDirectRead: Bool {
         #if DEBUG
-        if testDirectReadHandler != nil { return !forgotten && !engineFetching }
+        if testDirectReadHandler != nil { return !forgotten }
         #endif
-        return engine != nil && !forgotten && !engineFetching
+        return engine != nil
+    }
+
+    private var canRunDirectRead: Bool {
+        hasActiveEngineForDirectRead && !engineFetching
+    }
+
+    private func isSameDirectReadEngine(
+        engineAtStart: CKSyncEngine?,
+        generationAtStart: UInt64
+    ) -> Bool {
+        engine === engineAtStart && engineGeneration == generationAtStart
+    }
+
+    private func canContinueDirectRead(
+        engineAtStart: CKSyncEngine?,
+        generationAtStart: UInt64
+    ) -> Bool {
+        canRunDirectRead && isSameDirectReadEngine(engineAtStart: engineAtStart, generationAtStart: generationAtStart)
     }
 
     private func directReadNow() -> Date {
@@ -2498,9 +2526,13 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     @discardableResult
     func readZoneDirectly() async -> ZoneDirectRead.BatchRunReport {
         guard canRunDirectRead, !directReading else { return ZoneDirectRead.BatchRunReport() }
+        let engineAtStart = engine
+        let generationAtStart = engineGeneration
         if !isDailyCirclesEnabled {
             for slot in slots {
-                guard canRunDirectRead, slot.formats?.needsUpdate != true, slotsByZoneID[slot.zoneID] === slot else { continue }
+                guard canContinueDirectRead(engineAtStart: engineAtStart, generationAtStart: generationAtStart),
+                      slot.formats?.needsUpdate != true,
+                      slotsByZoneID[slot.zoneID] === slot else { continue }
                 await readSlotDirectly(slot)
             }
             return ZoneDirectRead.BatchRunReport()
@@ -2520,9 +2552,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
         directReading = true
         batchedDirectReadWasTokenTake.removeAll(keepingCapacity: true)
+        batchedDirectReadSlotIDs.removeAll(keepingCapacity: true)
         defer {
             directReading = false
             batchedDirectReadWasTokenTake.removeAll(keepingCapacity: false)
+            batchedDirectReadSlotIDs.removeAll(keepingCapacity: false)
         }
 
         let report = await ZoneDirectRead.runBatched(
@@ -2531,51 +2565,78 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             policy: directReadBatchPolicy,
             shouldContinue: { [weak self] in
                 guard let self else { return false }
-                return await self.canRunDirectRead
+                return await self.canContinueDirectRead(engineAtStart: engineAtStart, generationAtStart: generationAtStart)
             },
             sleep: { [weak self] seconds in
                 await self?.directReadSleep(seconds)
             },
             readZone: { [weak self] zoneID, attempt in
                 guard let self else { return nil }
-                return await self.readSlotDirectlyForBatch(zoneID: zoneID, attempt: attempt)
+                return await self.readSlotDirectlyForBatch(
+                    zoneID: zoneID,
+                    attempt: attempt,
+                    engineAtStart: engineAtStart,
+                    generationAtStart: generationAtStart
+                )
             },
             onFinalFailure: { [weak self] zoneID, error in
                 guard let self else { return }
-                await self.handleBatchedDirectReadFailure(zoneID: zoneID, error: error)
+                await self.handleBatchedDirectReadFailure(
+                    zoneID: zoneID,
+                    error: error,
+                    engineAtStart: engineAtStart,
+                    generationAtStart: generationAtStart
+                )
             }
         )
-        if report.stoppedEarlyForRateLimit, report.rateLimitWaitSeconds > 0 {
+        if isSameDirectReadEngine(engineAtStart: engineAtStart, generationAtStart: generationAtStart),
+           report.stoppedEarlyForRateLimit, report.rateLimitWaitSeconds > 0 {
             directReadSharedGate.wait(report.rateLimitWaitSeconds, now: directReadNow())
             MomentsLog.notice(.sharing, "direct-read-batch-rate-limited", count: Int(report.rateLimitWaitSeconds.rounded(.up)))
         }
         return report
     }
 
-    private func readSlotDirectlyForBatch(zoneID: CKRecordZone.ID, attempt: Int) async -> Error? {
-        guard canRunDirectRead, let slot = slotsByZoneID[zoneID], slot.formats?.needsUpdate != true else { return nil }
-        if attempt == 0, !slot.directReadGate.take(now: directReadNow()) { return nil }
+    private func readSlotDirectlyForBatch(
+        zoneID: CKRecordZone.ID,
+        attempt: Int,
+        engineAtStart: CKSyncEngine?,
+        generationAtStart: UInt64
+    ) async -> Error? {
+        guard canContinueDirectRead(engineAtStart: engineAtStart, generationAtStart: generationAtStart),
+              let slot = slotsByZoneID[zoneID],
+              slot.formats?.needsUpdate != true else { return nil }
+        if attempt == 0 {
+            guard slot.directReadGate.take(now: directReadNow()) else { return nil }
+            batchedDirectReadSlotIDs[zoneID] = slot.instanceID
+        } else {
+            guard batchedDirectReadSlotIDs[zoneID] == slot.instanceID else { return nil }
+        }
         let error: Error?
         #if DEBUG
         if let testDirectReadHandler {
             batchedDirectReadWasTokenTake[zoneID] = false
             error = await testDirectReadHandler(zoneID, attempt)
         } else {
-            error = await readSlotLiveForBatch(slot, attempt: attempt)
+            error = await readSlotLiveForBatch(slot)
         }
         #else
-        error = await readSlotLiveForBatch(slot, attempt: attempt)
+        error = await readSlotLiveForBatch(slot)
         #endif
-        if error == nil, attempt > 0, slotsByZoneID[zoneID] === slot {
+        guard isSameDirectReadEngine(engineAtStart: engineAtStart, generationAtStart: generationAtStart),
+              slotsByZoneID[zoneID] === slot else {
+            return nil
+        }
+        if error == nil, attempt > 0 {
             slot.directReadGate.wait(0, now: directReadNow())
         }
         return error
     }
 
-    private func readSlotLiveForBatch(_ slot: ZoneSlot, attempt: Int) async -> Error? {
+    private func readSlotLiveForBatch(_ slot: ZoneSlot) async -> Error? {
         let wholeZone: Bool = slot.formats.map { $0.needsDeviceList || $0.needsRefetch } ?? false
         guard let start = slot.directReadToken.load(), !wholeZone else {
-            if attempt == 0, !(slot.fetchedSinceStart || startedFromSavedState) { return nil }
+            guard slot.fetchedSinceStart || startedFromSavedState else { return nil }
             batchedDirectReadWasTokenTake[slot.zoneID] = true
             return await takeDirectReadTokenCore(for: slot)
         }
@@ -2583,8 +2644,17 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         return await readSlotPagesCore(slot, startToken: start)
     }
 
-    private func handleBatchedDirectReadFailure(zoneID: CKRecordZone.ID, error: Error) async {
-        guard canRunDirectRead, let slot = slotsByZoneID[zoneID] else { return }
+    private func handleBatchedDirectReadFailure(
+        zoneID: CKRecordZone.ID,
+        error: Error,
+        engineAtStart: CKSyncEngine?,
+        generationAtStart: UInt64
+    ) async {
+        guard hasActiveEngineForDirectRead,
+              isSameDirectReadEngine(engineAtStart: engineAtStart, generationAtStart: generationAtStart),
+              let expectedSlotID = batchedDirectReadSlotIDs[zoneID],
+              let slot = slotsByZoneID[zoneID],
+              slot.instanceID == expectedSlotID else { return }
         if batchedDirectReadWasTokenTake[zoneID] == true {
             if case .wait(let seconds) = ZoneDirectRead.failure(of: error) {
                 slot.directReadGate.wait(seconds, now: directReadNow())
@@ -2597,12 +2667,16 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
     private func readSlotDirectly(_ slot: ZoneSlot) async {
         guard canRunDirectRead, !directReading, slot.formats?.needsUpdate != true else { return }
+        let engineAtStart = engine
+        let generationAtStart = engineGeneration
         #if DEBUG
         if let testDirectReadHandler {
             guard slot.directReadGate.take(now: directReadNow()) else { return }
             directReading = true
             defer { directReading = false }
-            if let error = await testDirectReadHandler(slot.zoneID, 0), slotsByZoneID[slot.zoneID] === slot {
+            if let error = await testDirectReadHandler(slot.zoneID, 0),
+               isSameDirectReadEngine(engineAtStart: engineAtStart, generationAtStart: generationAtStart),
+               slotsByZoneID[slot.zoneID] === slot {
                 await directReadFailed(error, in: slot)
             }
             return
@@ -2619,9 +2693,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         guard slot.directReadGate.take(now: directReadNow()) else { return }
         directReading = true
         defer { directReading = false }
-        let engineAtStart = engine
         if let error = await readSlotPagesCore(slot, startToken: start),
-           engine === engineAtStart,
+           isSameDirectReadEngine(engineAtStart: engineAtStart, generationAtStart: generationAtStart),
            slotsByZoneID[slot.zoneID] === slot {
             await directReadFailed(error, in: slot)
         }
@@ -2641,6 +2714,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             }
         }
         let engineAtStart = engine
+        let generationAtStart = engineGeneration
         var token = startToken
         var applied = false
         var pages = 0
@@ -2649,7 +2723,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             while true {
                 let batches = (fetchedBatches, sentBatches)
                 let page = try await ZoneDirectRead.page(in: database, zoneID: slot.zoneID, since: token)
-                guard engine === engineAtStart, engine != nil, !engineFetching,
+                guard isSameDirectReadEngine(engineAtStart: engineAtStart, generationAtStart: generationAtStart),
+                      engine != nil, !engineFetching,
                       slotsByZoneID[slot.zoneID] === slot,
                       batches == (fetchedBatches, sentBatches) else {
                     MomentsLog.notice(.sharing, "direct-read-overtaken")
@@ -2662,7 +2737,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     applied = true
                     pages += 1
                     applyFetched(modifications: page.modifications, deletions: deletions)
-                    guard engine === engineAtStart, engine != nil, slotsByZoneID[slot.zoneID] === slot else { return nil }
+                    guard isSameDirectReadEngine(engineAtStart: engineAtStart, generationAtStart: generationAtStart),
+                          engine != nil, slotsByZoneID[slot.zoneID] === slot else { return nil }
                 }
                 try slot.directReadToken.save(page.token)
                 token = page.token
@@ -2683,6 +2759,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             }
         } catch {
             if !applied { slot.coordinator.zoneIsComplete = wasComplete }
+            guard isSameDirectReadEngine(engineAtStart: engineAtStart, generationAtStart: generationAtStart),
+                  slotsByZoneID[slot.zoneID] === slot else {
+                return nil
+            }
             return error
         }
         if !applied { slot.coordinator.zoneIsComplete = wasComplete }
@@ -2693,7 +2773,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         switch ZoneDirectRead.failure(of: error) {
         case .zoneGone:
             MomentsLog.notice(.sharing, "direct-read-zone-gone")
-            if slot.kind == .partnerShared, (scope == .sharedDatabase || slot.phonePushOnly), canRunDirectRead {
+            if slot.kind == .partnerShared, (scope == .sharedDatabase || slot.phonePushOnly), hasActiveEngineForDirectRead {
                 shareEnded()
             } else if slot.kind == .own, !slot.phonePushOnly, scope == .privateDatabase,
                       (Self.isUserDeletedZone(error) || !slot.state.allBaseKeys().isEmpty) {
@@ -2747,6 +2827,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             }
         }
         let engineAtStart = engine
+        let generationAtStart = engineGeneration
         let batches = (fetchedBatches, sentBatches)
         var token: CKServerChangeToken?
         var listed: [CKRecord] = []
@@ -2760,7 +2841,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 token = page.token
                 if !page.moreComing { break }
             }
-            guard engine === engineAtStart, engine != nil, !engineFetching,
+            guard isSameDirectReadEngine(engineAtStart: engineAtStart, generationAtStart: generationAtStart),
+                  engine != nil, !engineFetching,
                   slotsByZoneID[slot.zoneID] === slot,
                   batches == (fetchedBatches, sentBatches) else { return nil }
             slot.troubles.iCloudAnswered(.fetch)
@@ -2790,13 +2872,15 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 }
                 return registry.missedByListing(present: present, listed: names, failed: Set(failed.map(\.recordName)))
             } ?? 0
-            guard engine === engineAtStart, engine != nil, !engineFetching,
+            guard isSameDirectReadEngine(engineAtStart: engineAtStart, generationAtStart: generationAtStart),
+                  engine != nil, !engineFetching,
                   slotsByZoneID[slot.zoneID] === slot,
                   batches == (fetchedBatches, sentBatches) else { return nil }
             if !fetched.isEmpty || !deletions.isEmpty {
                 MomentsLog.notice(.sharing, "direct-read-caught-up", count: fetched.count + deletions.count)
                 applyFetched(modifications: fetched, deletions: deletions)
-                guard engine === engineAtStart, engine != nil, slotsByZoneID[slot.zoneID] === slot else { return nil }
+                guard isSameDirectReadEngine(engineAtStart: engineAtStart, generationAtStart: generationAtStart),
+                      engine != nil, slotsByZoneID[slot.zoneID] === slot else { return nil }
                 fetchFinished(for: slot)
             }
             if missing == 0 {
@@ -2808,6 +2892,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             fetchEnded = true
             publishIfTroubleChanged()
         } catch {
+            guard isSameDirectReadEngine(engineAtStart: engineAtStart, generationAtStart: generationAtStart),
+                  slotsByZoneID[slot.zoneID] === slot else {
+                return nil
+            }
             return error
         }
         guard let token else { return nil }
@@ -3376,6 +3464,29 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         testDirectReadNow = now
         testDirectReadSleep = sleep
         testDirectReadHandler = handler
+    }
+
+    /// Test-only helper: sets `engineFetching` to simulate an overlapping
+    /// `CKSyncEngine` `.willFetchChanges` / `.didFetchChanges` cycle.
+    func testSetEngineFetching(_ fetching: Bool) {
+        engineFetching = fetching
+    }
+
+    /// Test-only helper: bumps `engineGeneration` to simulate `stop()` + `start()`
+    /// while a direct-read pass is suspended.
+    func testSimulateEngineRestart() {
+        engineGeneration &+= 1
+    }
+
+    /// Test-only helper: reads whether `zoneID`'s direct-read token is marked
+    /// expired, to prove stale slot failures never contaminate a re-registered slot.
+    func testIsDirectReadTokenExpired(forZoneID zoneID: CKRecordZone.ID) -> Bool {
+        slotsByZoneID[zoneID]?.directReadToken.expired ?? false
+    }
+
+    /// Test-only helper: reads whether `zoneID`'s direct-read gate is ready at `now`.
+    func testIsDirectReadGateReady(forZoneID zoneID: CKRecordZone.ID, now: Date) -> Bool {
+        slotsByZoneID[zoneID]?.directReadGate.isReady(now: now) ?? false
     }
     #endif
 
