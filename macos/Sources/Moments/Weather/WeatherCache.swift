@@ -15,6 +15,8 @@ final class WeatherCache: @unchecked Sendable {
 
     let directoryURL: URL
     private let lock = NSLock()
+    /// Serializes disk writes and `clearAll()` without blocking memory reads.
+    private let ioLock = NSLock()
     private var entries: [String: DayWeatherSnapshot] = [:]
 
     var fileURL: URL {
@@ -61,12 +63,19 @@ final class WeatherCache: @unchecked Sendable {
     func store(_ snapshot: DayWeatherSnapshot) {
         lock.lock()
         entries[snapshot.key.storageKey] = snapshot
-        let toWrite = entries
         lock.unlock()
-        persist(toWrite)
+
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        lock.lock()
+        let latest = entries
+        lock.unlock()
+        persist(latest)
     }
 
     func clearAll() {
+        ioLock.lock()
+        defer { ioLock.unlock() }
         lock.lock()
         entries.removeAll()
         lock.unlock()

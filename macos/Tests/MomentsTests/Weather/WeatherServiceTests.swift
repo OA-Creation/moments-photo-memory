@@ -272,6 +272,31 @@ final class WeatherServiceTests: XCTestCase {
         XCTAssertEqual(fetcher.callCount, 1)
     }
 
+    func testUnmatchedForecastReturnsNilAndCachesNothing() async throws {
+        let cache = WeatherCache(directoryURL: tempDir)
+        let fetcher = FakeWeatherFetcher { _ in nil }
+        let service = WeatherKitService(fetcher: fetcher, cache: cache, isEnabled: { true })
+        let request = try XCTUnwrap(
+            WeatherRequest.make(
+                latitude: 31.2304,
+                longitude: 121.4737,
+                captureDate: Date(timeIntervalSince1970: 1_718_462_262),
+                timeZone: try XCTUnwrap(TimeZone(secondsFromGMT: 8 * 3_600))
+            )
+        )
+
+        let result = await service.weather(for: request)
+        XCTAssertNil(result)
+        XCTAssertEqual(cache.count, 0, "Unmatched forecast must never cache a wrong day")
+        XCTAssertNil(service.cachedWeather(for: request))
+        XCTAssertEqual(fetcher.callCount, 1)
+    }
+
+    func testTestDataIsolationForSettingsAndCache() {
+        XCTAssertTrue(WeatherSettings.store !== UserDefaults.standard)
+        XCTAssertFalse(TestDataIsolationGuard.isRealUserDataURL(WeatherCache.liveDirectoryURL()))
+    }
+
     func testWeatherBadgeDisplayTextAndLocalizations() throws {
         let coord = try XCTUnwrap(CoarseGeoCoordinate(latitude: 35.7, longitude: 139.7))
         let key = try XCTUnwrap(WeatherQueryKey(coordinate: coord, dayKey: "2024-06-15"))

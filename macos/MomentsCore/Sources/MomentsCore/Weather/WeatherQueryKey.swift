@@ -18,6 +18,13 @@ public struct CoarseGeoCoordinate: Equatable, Hashable, Codable, Sendable {
         "\(Self.formatTenths(latitudeTenths))_\(Self.formatTenths(longitudeTenths))"
     }
 
+    /// Approximate nautical time zone for open-water fallback when offline
+    /// land-border polygons do not cover this coordinate.
+    public var nauticalTimeZone: TimeZone {
+        TimeZone(identifier: NauticalTimeZone.identifier(longitude: longitude))
+            ?? TimeZone(secondsFromGMT: 0)!
+    }
+
     public init?(latitude: Double, longitude: Double) {
         guard latitude.isFinite, longitude.isFinite,
               latitude >= -90.0, latitude <= 90.0,
@@ -72,8 +79,12 @@ public struct WeatherQueryKey: Equatable, Hashable, Codable, Sendable {
         self.dayKey = Self.formatDayKey(year: year, month: month, day: day)
     }
 
-    /// UTC midnight bounds `[start, end)` for this calendar day, ensuring sub-day
-    /// capture timestamps never leave the device.
+    /// Pure UTC midnight bounds `[day-1 00:00:00Z, day+1 00:00:00Z)` (48 hours).
+    ///
+    /// Derived solely from `dayKey` (no sub-day capture time and no timezone offset
+    /// on the wire) while guaranteeing that local midnight of `dayKey` for every
+    /// time zone from `UTC-12` through `UTC+14` (including fractional offsets and
+    /// DST transitions) falls strictly inside `[start, end)`.
     public var utcDayWindow: (start: Date, end: Date)? {
         guard let parts = Self.parseDayComponents(dayKey) else { return nil }
         var calendar = Calendar(identifier: .gregorian)
@@ -88,18 +99,41 @@ public struct WeatherQueryKey: Equatable, Hashable, Codable, Sendable {
             minute: 0,
             second: 0
         )
-        guard let start = calendar.date(from: dateComponents),
-              let end = calendar.date(byAdding: .day, value: 1, to: start) else {
+        guard let dayStartUTC = calendar.date(from: dateComponents),
+              let start = calendar.date(byAdding: .day, value: -1, to: dayStartUTC),
+              let end = calendar.date(byAdding: .day, value: 1, to: dayStartUTC) else {
             return nil
         }
         return (start, end)
     }
 
-    public static func utcDayKey(for date: Date) -> String {
+    /// Formats `date` as an ISO-8601 calendar day (`YYYY-MM-DD`) in `timeZone`.
+    public static func localDayKey(for date: Date, in timeZone: TimeZone) -> String {
         var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        calendar.timeZone = timeZone
         let c = calendar.dateComponents([.year, .month, .day], from: date)
         return formatDayKey(year: c.year ?? 0, month: c.month ?? 0, day: c.day ?? 0)
+    }
+
+    public static func utcDayKey(for date: Date) -> String {
+        localDayKey(for: date, in: TimeZone(secondsFromGMT: 0)!)
+    }
+
+    /// Picks the forecast day whose local calendar day matches `dayKey` in `locationTimeZone`.
+    ///
+    /// WeatherKit returns each `DayWeather.date` at midnight in the queried location's
+    /// local time zone. Evaluating `date + 12h` (local noon) tolerates ±1h DST or
+    /// border-zone rounding while cleanly separating adjacent days from `UTC-12` to
+    /// `UTC+14`. Returns `nil` when no candidate matches (never falls back to `first`).
+    public func selectMatchingDay<T>(
+        from candidates: [T],
+        date: (T) -> Date,
+        in locationTimeZone: TimeZone
+    ) -> T? {
+        candidates.first { candidate in
+            let noonAnchor = date(candidate).addingTimeInterval(12 * 3_600)
+            return Self.localDayKey(for: noonAnchor, in: locationTimeZone) == dayKey
+        }
     }
 
     private static func formatDayKey(year: Int, month: Int, day: Int) -> String {
@@ -141,8 +175,8 @@ public struct WeatherQueryKey: Equatable, Hashable, Codable, Sendable {
 /// The complete outbound payload sent to Apple WeatherKit.
 ///
 /// Structurally carries ONLY the 0.1-degree (~10 km) coarse coordinate and the
-/// calendar day's UTC date bounds: never exact GPS, sub-day capture time, EXIF,
-/// file names, place names, people names, or photo content.
+/// calendar day's pure-UTC midnight bounds: never exact GPS, sub-day capture time,
+/// EXIF, file names, place names, people names, or photo content.
 public struct WeatherRequest: Equatable, Hashable, Codable, Sendable {
     public let key: WeatherQueryKey
     public let startDate: Date

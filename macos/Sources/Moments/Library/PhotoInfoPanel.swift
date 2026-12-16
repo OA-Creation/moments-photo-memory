@@ -59,7 +59,15 @@ struct PhotoInfoPanel: View {
     @State private var weatherSettingsToken = 0
     @FocusState private var field: Field?
 
-    private let weatherService: WeatherKitService
+    private let weatherService: WeatherKitService?
+
+    private var isWeatherEnabled: Bool {
+        weatherService?.isFeatureEnabled ?? WeatherSettings.isEnabled()
+    }
+
+    private var resolvedWeatherService: WeatherKitService {
+        weatherService ?? .shared
+    }
 
     private struct WeatherTaskKey: Equatable {
         let request: WeatherRequest?
@@ -89,7 +97,7 @@ struct PhotoInfoPanel: View {
         isInFlight: Bool = false,
         autoFocusReply: Bool = false,
         onConsumeAutoFocusReply: (() -> Void)? = nil,
-        weatherService: WeatherKitService = .shared
+        weatherService: WeatherKitService? = nil
     ) {
         self.item = item
         self.counterpartItems = counterpartItems
@@ -101,15 +109,19 @@ struct PhotoInfoPanel: View {
         self.onConsumeAutoFocusReply = onConsumeAutoFocusReply
         self.weatherService = weatherService
         _placeText = State(initialValue: item.namedPlace ?? "")
-        let initialWeatherRequest = item.mapLocation.flatMap { location in
-            WeatherRequest.make(
-                latitude: location.latitude,
-                longitude: location.longitude,
-                captureDate: item.effectiveCaptureDate,
-                timeZone: item.captureTimeZone
-            )
+        let weatherEnabled = weatherService?.isFeatureEnabled ?? WeatherSettings.isEnabled()
+        if weatherEnabled, let location = item.mapLocation,
+           let initialWeatherRequest = WeatherRequest.make(
+               latitude: location.latitude,
+               longitude: location.longitude,
+               captureDate: item.effectiveCaptureDate,
+               timeZone: item.captureTimeZone
+           )
+        {
+            _dayWeather = State(initialValue: (weatherService ?? .shared).cachedWeather(for: initialWeatherRequest))
+        } else {
+            _dayWeather = State(initialValue: nil)
         }
-        _dayWeather = State(initialValue: initialWeatherRequest.flatMap { weatherService.cachedWeather(for: $0) })
     }
 
     var body: some View {
@@ -214,18 +226,19 @@ struct PhotoInfoPanel: View {
             }
         }
         .task(id: WeatherTaskKey(request: weatherRequest, settingsToken: weatherSettingsToken)) {
-            guard WeatherSettings.isEnabled(), let request = weatherRequest else {
+            guard isWeatherEnabled, let request = weatherRequest else {
                 dayWeather = nil
                 return
             }
-            if let cached = weatherService.cachedWeather(for: request) {
+            let service = resolvedWeatherService
+            if let cached = service.cachedWeather(for: request) {
                 dayWeather = cached
                 return
             }
             dayWeather = nil
             await TransitionFreezeGate.shared.waitUntilSettled()
             guard !Task.isCancelled else { return }
-            let fetched = await weatherService.weather(for: request)
+            let fetched = await service.weather(for: request)
             guard !Task.isCancelled else { return }
             dayWeather = fetched
         }

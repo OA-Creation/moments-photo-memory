@@ -28,8 +28,20 @@ struct AppleWeatherKitFetcher: WeatherFetching {
             for: coarseLocation,
             including: .daily(startDate: request.startDate, endDate: request.endDate)
         )
-        guard let day = forecast.first(where: { WeatherQueryKey.utcDayKey(for: $0.date) == request.key.dayKey })
-            ?? forecast.first else {
+        // Resolve the queried location's local time zone strictly on-device so
+        // WeatherKit's location-local DayWeather.date matches request.key.dayKey
+        // across UTC-12..UTC+14. Never fall back to forecast.first.
+        let point = GeoPoint(
+            latitude: request.key.coordinate.latitude,
+            longitude: request.key.coordinate.longitude
+        )
+        let locationTimeZone = OfflinePlaces.shipped?.timeZone(at: point)
+            ?? request.key.coordinate.nauticalTimeZone
+        guard let day = request.key.selectMatchingDay(
+            from: Array(forecast),
+            date: \.date,
+            in: locationTimeZone
+        ) else {
             return nil
         }
         return DayWeatherSnapshot(
@@ -51,7 +63,7 @@ struct AppleWeatherKitFetcher: WeatherFetching {
 /// - When `isEnabled()` is `false`, returns `nil` immediately with zero network calls.
 /// - Cache hits return immediately and never refetch.
 /// - Concurrent callers for the same `(dayKey, ~10 km grid)` coalesce into one fetch.
-/// - Network or entitlement errors degrade quietly to `nil`.
+/// - Network, entitlement, or unmatched-day outcomes degrade quietly to `nil` without caching.
 final class WeatherKitService: @unchecked Sendable {
     static let shared = WeatherKitService()
 
@@ -60,6 +72,10 @@ final class WeatherKitService: @unchecked Sendable {
     private let isEnabled: @Sendable () -> Bool
     private let lock = NSLock()
     private var inFlight: [WeatherQueryKey: Task<DayWeatherSnapshot?, Never>] = [:]
+
+    var isFeatureEnabled: Bool {
+        isEnabled()
+    }
 
     init(
         fetcher: any WeatherFetching = AppleWeatherKitFetcher(),
@@ -85,11 +101,19 @@ final class WeatherKitService: @unchecked Sendable {
             return hit
         }
 
-        let task: Task<DayWeatherSnapshot?, Never> = {
+        enum LookupAction {
+            case cached(DayWeatherSnapshot)
+            case awaitTask(Task<DayWeatherSnapshot?, Never>)
+        }
+
+        let action: LookupAction = {
             lock.lock()
             defer { lock.unlock() }
+            if let hit = cache.snapshot(for: request.key) {
+                return .cached(hit)
+            }
             if let existing = inFlight[request.key] {
-                return existing
+                return .awaitTask(existing)
             }
             let created = Task<DayWeatherSnapshot?, Never> { [fetcher, cache, isEnabled] in
                 guard isEnabled() else { return nil }
@@ -97,6 +121,7 @@ final class WeatherKitService: @unchecked Sendable {
                     guard let snapshot = try await fetcher.fetchDayWeather(for: request) else {
                         return nil
                     }
+                    guard isEnabled() else { return nil }
                     cache.store(snapshot)
                     return snapshot
                 } catch {
@@ -105,16 +130,22 @@ final class WeatherKitService: @unchecked Sendable {
                 }
             }
             inFlight[request.key] = created
-            return created
+            return .awaitTask(created)
         }()
 
-        let result = await task.value
-        lock.lock()
-        if inFlight[request.key] == task {
-            inFlight.removeValue(forKey: request.key)
+        switch action {
+        case .cached(let hit):
+            guard isEnabled() else { return nil }
+            return hit
+        case .awaitTask(let task):
+            let result = await task.value
+            lock.lock()
+            if inFlight[request.key] == task {
+                inFlight.removeValue(forKey: request.key)
+            }
+            lock.unlock()
+            guard isEnabled() else { return nil }
+            return result
         }
-        lock.unlock()
-        guard isEnabled() else { return nil }
-        return result
     }
 }
