@@ -350,16 +350,20 @@ final class Wave1CPhoneMomentsRecentTests: XCTestCase {
         XCTAssertTrue(session.shelf.isBuilt)
 
         let controller = MomentsAsyncProjectionController()
-        let key = MomentsInputsCacheKey(
+        let baseKey = MomentsInputsCacheKey(
             shelfRevision: session.shelf.revision,
+            collectionMemoriesRevision: session.shelf.collectionMemoriesRevision,
             cardCount: session.shelf.cards.count,
             commentsRevision: session.actions.commentsRevision,
             favoritesRevision: session.actions.favoritesRevision,
+            recentDayDraftVersion: session.actions.recentDayDraftVersion,
+            mediaIndexVersion: session.actions.mediaIndexVersion,
             peopleRevision: session.people.revision,
-            noSharedChapters: false
+            noSharedChapters: false,
+            calendarKey: MomentsGridCalendarKey(cal)
         )
         await controller.rebuildInputsIfNeeded(
-            key: key,
+            key: baseKey,
             shelf: session.shelf,
             actions: session.actions,
             people: session.people.people,
@@ -372,6 +376,166 @@ final class Wave1CPhoneMomentsRecentTests: XCTestCase {
         XCTAssertGreaterThan(controller.totalLibraryPhotos, 0)
         XCTAssertEqual(controller.snapshot.displayedCount, controller.totalLibraryPhotos)
         XCTAssertEqual(controller.filterEntries.count, session.shelf.cards.count)
+
+        // Same key hits cache without rebuilding.
+        let versionAfterFirstBuild = controller.inputsVersion
+        await controller.rebuildInputsIfNeeded(
+            key: baseKey,
+            shelf: session.shelf,
+            actions: session.actions,
+            people: session.people.people,
+            personIDsByPhoto: session.people.personIDsByPhoto,
+            filter: .none,
+            searchQuery: "",
+            calendar: cal
+        )
+        XCTAssertEqual(controller.inputsVersion, versionAfterFirstBuild, "identical MomentsInputsCacheKey must stay cached")
+
+        // B3: changing ANY ONE of collectionMemoriesRevision, recentDayDraftVersion,
+        // mediaIndexVersion, or calendarKey must invalidate the cache and rebuild.
+        let bumpedCollectionMemoriesKey = MomentsInputsCacheKey(
+            shelfRevision: baseKey.shelfRevision,
+            collectionMemoriesRevision: baseKey.collectionMemoriesRevision + 1,
+            cardCount: baseKey.cardCount,
+            commentsRevision: baseKey.commentsRevision,
+            favoritesRevision: baseKey.favoritesRevision,
+            recentDayDraftVersion: baseKey.recentDayDraftVersion,
+            mediaIndexVersion: baseKey.mediaIndexVersion,
+            peopleRevision: baseKey.peopleRevision,
+            noSharedChapters: baseKey.noSharedChapters,
+            calendarKey: baseKey.calendarKey
+        )
+        XCTAssertNotEqual(bumpedCollectionMemoriesKey, baseKey)
+        await controller.rebuildInputsIfNeeded(
+            key: bumpedCollectionMemoriesKey,
+            shelf: session.shelf,
+            actions: session.actions,
+            people: session.people.people,
+            personIDsByPhoto: session.people.personIDsByPhoto,
+            filter: .none,
+            searchQuery: "",
+            calendar: cal
+        )
+        XCTAssertEqual(controller.inputsVersion, versionAfterFirstBuild + 1, "collectionMemoriesRevision change must invalidate cache")
+
+        let bumpedDayDraftVersion = RecentActionsDayDraftVersion(
+            writtenTextRevision: baseKey.recentDayDraftVersion.writtenTextRevision,
+            chapterSourcesRevision: baseKey.recentDayDraftVersion.chapterSourcesRevision,
+            recentSyncRevision: baseKey.recentDayDraftVersion.recentSyncRevision + 1,
+            saveGeneration: baseKey.recentDayDraftVersion.saveGeneration
+        )
+        let bumpedDayDraftKey = MomentsInputsCacheKey(
+            shelfRevision: baseKey.shelfRevision,
+            collectionMemoriesRevision: bumpedCollectionMemoriesKey.collectionMemoriesRevision,
+            cardCount: baseKey.cardCount,
+            commentsRevision: baseKey.commentsRevision,
+            favoritesRevision: baseKey.favoritesRevision,
+            recentDayDraftVersion: bumpedDayDraftVersion,
+            mediaIndexVersion: baseKey.mediaIndexVersion,
+            peopleRevision: baseKey.peopleRevision,
+            noSharedChapters: baseKey.noSharedChapters,
+            calendarKey: baseKey.calendarKey
+        )
+        XCTAssertNotEqual(bumpedDayDraftKey, bumpedCollectionMemoriesKey)
+        await controller.rebuildInputsIfNeeded(
+            key: bumpedDayDraftKey,
+            shelf: session.shelf,
+            actions: session.actions,
+            people: session.people.people,
+            personIDsByPhoto: session.people.personIDsByPhoto,
+            filter: .none,
+            searchQuery: "",
+            calendar: cal
+        )
+        XCTAssertEqual(controller.inputsVersion, versionAfterFirstBuild + 2, "recentDayDraftVersion change must invalidate cache")
+
+        let bumpedMediaIndexVersion = RecentMediaIndexVersion(
+            serial: baseKey.mediaIndexVersion.serial,
+            photoPlaceRevision: baseKey.mediaIndexVersion.photoPlaceRevision,
+            liveItemsGeneration: baseKey.mediaIndexVersion.liveItemsGeneration,
+            mediaSaveGeneration: baseKey.mediaIndexVersion.mediaSaveGeneration + 1
+        )
+        let bumpedMediaIndexKey = MomentsInputsCacheKey(
+            shelfRevision: baseKey.shelfRevision,
+            collectionMemoriesRevision: bumpedDayDraftKey.collectionMemoriesRevision,
+            cardCount: baseKey.cardCount,
+            commentsRevision: baseKey.commentsRevision,
+            favoritesRevision: baseKey.favoritesRevision,
+            recentDayDraftVersion: bumpedDayDraftKey.recentDayDraftVersion,
+            mediaIndexVersion: bumpedMediaIndexVersion,
+            peopleRevision: baseKey.peopleRevision,
+            noSharedChapters: baseKey.noSharedChapters,
+            calendarKey: baseKey.calendarKey
+        )
+        XCTAssertNotEqual(bumpedMediaIndexKey, bumpedDayDraftKey)
+        await controller.rebuildInputsIfNeeded(
+            key: bumpedMediaIndexKey,
+            shelf: session.shelf,
+            actions: session.actions,
+            people: session.people.people,
+            personIDsByPhoto: session.people.personIDsByPhoto,
+            filter: .none,
+            searchQuery: "",
+            calendar: cal
+        )
+        XCTAssertEqual(controller.inputsVersion, versionAfterFirstBuild + 3, "mediaIndexVersion change must invalidate cache")
+
+        var tokyoCalendar = Calendar(identifier: .gregorian)
+        tokyoCalendar.timeZone = TimeZone(secondsFromGMT: 9 * 3600)!
+        let bumpedCalendarKey = MomentsInputsCacheKey(
+            shelfRevision: baseKey.shelfRevision,
+            collectionMemoriesRevision: bumpedMediaIndexKey.collectionMemoriesRevision,
+            cardCount: baseKey.cardCount,
+            commentsRevision: baseKey.commentsRevision,
+            favoritesRevision: baseKey.favoritesRevision,
+            recentDayDraftVersion: bumpedMediaIndexKey.recentDayDraftVersion,
+            mediaIndexVersion: bumpedMediaIndexKey.mediaIndexVersion,
+            peopleRevision: baseKey.peopleRevision,
+            noSharedChapters: baseKey.noSharedChapters,
+            calendarKey: MomentsGridCalendarKey(tokyoCalendar)
+        )
+        XCTAssertNotEqual(bumpedCalendarKey, bumpedMediaIndexKey)
+        await controller.rebuildInputsIfNeeded(
+            key: bumpedCalendarKey,
+            shelf: session.shelf,
+            actions: session.actions,
+            people: session.people.people,
+            personIDsByPhoto: session.people.personIDsByPhoto,
+            filter: .none,
+            searchQuery: "",
+            calendar: tokyoCalendar
+        )
+        XCTAssertEqual(controller.inputsVersion, versionAfterFirstBuild + 4, "calendarKey change must invalidate cache")
+    }
+
+    func testSearchDebounceResyncsOnAppearAfterDisappearCancelsPendingDebounce() async throws {
+        let controller = MomentsAsyncProjectionController()
+        XCTAssertEqual(controller.debouncedSearchText, "")
+
+        // User types a query and navigates away inside the debounce window:
+        // onDisappear cancels the pending debounce task before it fires.
+        controller.updateSearchText("Kyoto", delay: .milliseconds(80))
+        XCTAssertEqual(controller.debouncedSearchText, "", "debounced query should wait during the debounce window")
+
+        controller.cancelPendingSearchDebounce()
+        try? await Task.sleep(for: .milliseconds(120))
+        XCTAssertEqual(controller.debouncedSearchText, "", "cancelled debounce task must not fire after onDisappear")
+
+        // Returning to MomentsPage triggers onAppear: since searchText ("Kyoto") differs
+        // from debouncedSearchText (""), syncSearchTextOnAppear reconciles immediately.
+        controller.syncSearchTextOnAppear("Kyoto")
+        XCTAssertEqual(controller.debouncedSearchText, "Kyoto", "onAppear must immediately resync mismatched searchText")
+
+        // Whitespace-only text normalizes to empty on appear, and normal debouncing keeps working afterwards.
+        controller.syncSearchTextOnAppear("   ")
+        XCTAssertEqual(controller.debouncedSearchText, "")
+
+        controller.updateSearchText("Berlin", delay: .milliseconds(25))
+        let deadline = Date().addingTimeInterval(2)
+        while controller.debouncedSearchText != "Berlin" && Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(controller.debouncedSearchText, "Berlin")
     }
 
     // MARK: - #24 (S-12): Bounded concurrency, batching, offscreen cancel & cloudID batching

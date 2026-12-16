@@ -24,8 +24,6 @@ struct MomentsPage: View {
     @Environment(\.displayScale) private var displayScale
 
     @State private var searchText = ""
-    @State private var debouncedSearchText = ""
-    @State private var searchDebounceTask: Task<Void, Never>?
     @State private var isSearchPresented = false
     @State private var filter: ChapterFilter = .none
     @State private var isShowingFilter = false
@@ -52,21 +50,26 @@ struct MomentsPage: View {
 
     var body: some View {
         let shelfState: ChaptersShelfState = status.shelf(hasChapters: shelf.mayHoldChapters)
-        let normalizedDebouncedSearch: String = MomentsGridSearchQuery.normalized(from: debouncedSearchText)
+        let normalizedDebouncedSearch: String = MomentsGridSearchQuery.normalized(from: projection.debouncedSearchText)
         let hasSearch: Bool = !normalizedDebouncedSearch.isEmpty
+        let calendarKey = MomentsGridCalendarKey(calendar)
         let inputsKey = MomentsInputsCacheKey(
             shelfRevision: shelf.revision,
+            collectionMemoriesRevision: shelf.collectionMemoriesRevision,
             cardCount: shelf.cards.count,
             commentsRevision: actions.commentsRevision,
             favoritesRevision: actions.favoritesRevision,
+            recentDayDraftVersion: actions.recentDayDraftVersion,
+            mediaIndexVersion: actions.mediaIndexVersion,
             peopleRevision: people?.revision ?? 0,
-            noSharedChapters: shelfState == .noSharedChapters
+            noSharedChapters: shelfState == .noSharedChapters,
+            calendarKey: calendarKey
         )
         let sectionsKey = MomentsGridSectionsCacheKey(
             inputVersion: projection.inputsVersion,
             filter: filter,
             normalizedSearchQuery: normalizedDebouncedSearch,
-            calendarKey: MomentsGridCalendarKey(calendar)
+            calendarKey: calendarKey
         )
         let totalLibraryPhotos: Int = projection.totalLibraryPhotos
         let sectionsSnapshot: MomentsPageSectionsSnapshot = projection.snapshot
@@ -284,30 +287,23 @@ struct MomentsPage: View {
                 people: people?.people ?? [],
                 personIDsByPhoto: people?.personIDsByPhoto ?? [:],
                 filter: filter,
-                searchQuery: debouncedSearchText,
+                searchQuery: projection.debouncedSearchText,
                 calendar: calendar
             )
         }
         .task(id: sectionsKey) {
             await projection.recomputeSectionsIfNeeded(
                 key: sectionsKey,
-                searchQuery: debouncedSearchText,
+                searchQuery: projection.debouncedSearchText,
                 shelfRevision: shelf.revision,
                 calendar: calendar
             )
         }
         .onChange(of: searchText) { (_: String, updated: String) in
-            searchDebounceTask?.cancel()
-            let trimmed: String = updated.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty {
-                debouncedSearchText = ""
-                return
-            }
-            searchDebounceTask = Task { @MainActor in
-                try? await Task.sleep(for: MomentsAsyncProjectionController.searchDebounceDelay)
-                guard !Task.isCancelled else { return }
-                debouncedSearchText = updated
-            }
+            projection.updateSearchText(updated)
+        }
+        .onAppear {
+            projection.syncSearchTextOnAppear(searchText)
         }
         .onChange(of: canSelect) { (_: Bool, nowCanSelect: Bool) in
             if isSelecting && !nowCanSelect {
@@ -344,8 +340,7 @@ struct MomentsPage: View {
             }
         }
         .onDisappear {
-            searchDebounceTask?.cancel()
-            searchDebounceTask = nil
+            projection.cancelPendingSearchDebounce()
             cancelSharePreparation()
             shareUnavailableNoticeVisible = false
             if isSelecting {
@@ -564,7 +559,7 @@ struct MomentsPage: View {
                     withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
                         filter.clear()
                         searchText = ""
-                        debouncedSearchText = ""
+                        projection.updateSearchText("")
                     }
                 }
                 .accessibilityIdentifier("moments.filter.clear")
@@ -795,11 +790,15 @@ struct MomentsPageSectionsSnapshot: Sendable {
 /// Exact invalidation key for `MomentsInputsCache` and `MomentsAsyncProjectionController`.
 struct MomentsInputsCacheKey: Equatable, Hashable, Sendable {
     let shelfRevision: Int
+    let collectionMemoriesRevision: Int
     let cardCount: Int
     let commentsRevision: Int
     let favoritesRevision: Int
+    let recentDayDraftVersion: RecentActionsDayDraftVersion
+    let mediaIndexVersion: RecentMediaIndexVersion
     let peopleRevision: Int
     let noSharedChapters: Bool
+    let calendarKey: MomentsGridCalendarKey
 }
 
 /// Drives off-main-thread Moments projection, pre-folded `PhotoSearchIndex`
@@ -818,6 +817,7 @@ final class MomentsAsyncProjectionController {
     private(set) var sectionsVersion: Int = 0
     private(set) var filterEntries: [ChapterFilterEntry] = []
     private(set) var hasBuiltOnce: Bool = false
+    private(set) var debouncedSearchText: String = ""
 
     @ObservationIgnored private var inputs: [MomentsSectionInput] = []
     @ObservationIgnored private var searchIndex: PhotoSearchIndex?
@@ -825,6 +825,56 @@ final class MomentsAsyncProjectionController {
     @ObservationIgnored private var lastSectionsKey: MomentsGridSectionsCacheKey?
     @ObservationIgnored private var inputsGeneration: UInt64 = 0
     @ObservationIgnored private var sectionsGeneration: UInt64 = 0
+    @ObservationIgnored private var searchDebounceTask: Task<Void, Never>?
+
+    /// Schedules debounced propagation of `text` to `debouncedSearchText`
+    /// (clearing to empty or whitespace-only applies immediately).
+    func updateSearchText(
+        _ text: String,
+        delay: Duration = MomentsAsyncProjectionController.searchDebounceDelay
+    ) {
+        searchDebounceTask?.cancel()
+        searchDebounceTask = nil
+        let target: String = Self.effectiveSearchText(from: text)
+        if target.isEmpty {
+            if !debouncedSearchText.isEmpty {
+                debouncedSearchText = ""
+            }
+            return
+        }
+        guard debouncedSearchText != target else { return }
+        searchDebounceTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(for: delay)
+            } catch {
+                return
+            }
+            guard let self, !Task.isCancelled else { return }
+            self.searchDebounceTask = nil
+            self.debouncedSearchText = target
+        }
+    }
+
+    /// Cancels any pending search debounce task when the Moments page disappears.
+    func cancelPendingSearchDebounce() {
+        searchDebounceTask?.cancel()
+        searchDebounceTask = nil
+    }
+
+    /// Re-syncs `debouncedSearchText` immediately when returning to the Moments
+    /// page (`onAppear`) if a prior `onDisappear` cancelled an in-flight debounce.
+    func syncSearchTextOnAppear(_ currentSearchText: String) {
+        searchDebounceTask?.cancel()
+        searchDebounceTask = nil
+        let target: String = Self.effectiveSearchText(from: currentSearchText)
+        if debouncedSearchText != target {
+            debouncedSearchText = target
+        }
+    }
+
+    private static func effectiveSearchText(from text: String) -> String {
+        text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : text
+    }
 
     func rebuildInputsIfNeeded(
         key: MomentsInputsCacheKey,
