@@ -25,7 +25,7 @@ extension EnvironmentValues {
         set { self[TranslationCoordinatorKey.self] = newValue }
     }
 
-    /// Optional action invoked when the user taps "Open Settings › AI & Animation"
+    /// Optional action invoked when the user taps "Open Settings › AI & Films"
     /// from the inline notice after choosing "Refine with my AI" before
     /// configuring a cloud model.
     var openTranslationAISettings: (@MainActor () -> Void)? {
@@ -112,7 +112,8 @@ struct TranslatedTextDisplayModel: Equatable, Sendable {
         showingOriginal: Bool,
         isDownloadingPack: Bool,
         isRefiningWithAI: Bool,
-        notice: InlineNotice
+        notice: InlineNotice,
+        showsLanguagePackPrompt: Bool = true
     ) -> TranslatedTextDisplayModel {
         // Partner-only auto-translation: own text always stays on the stored
         // original with zero translation chrome.
@@ -177,9 +178,14 @@ struct TranslatedTextDisplayModel: Equatable, Sendable {
                 )
 
             case .needsLanguagePack(let source, let target):
-                let footnote: Footnote = isRefiningWithAI
-                    ? .refiningWithAI
-                    : .needsLanguagePack(source: source, target: target, isDownloading: isDownloadingPack)
+                let footnote: Footnote
+                if isRefiningWithAI {
+                    footnote = .refiningWithAI
+                } else if showsLanguagePackPrompt {
+                    footnote = .needsLanguagePack(source: source, target: target, isDownloading: isDownloadingPack)
+                } else {
+                    footnote = .none
+                }
                 return TranslatedTextDisplayModel(
                     renderedText: originalText,
                     isShowingTranslation: false,
@@ -298,6 +304,11 @@ struct TranslatedTextBlock: View {
     /// to finish translating before revealing the original text instead.
     static let inkRevealWaitWindow: Duration = .milliseconds(250)
 
+    /// Dwell debounce before issuing an automatic cloud AI translation for an
+    /// uncached visible card, preventing off-screen/prefetched grid cards from
+    /// spending cloud quota while scrolling past.
+    static let cloudAutoTranslateDebounce: Duration = .milliseconds(180)
+
     /// Stable identifier of the content record (memory, comment, chapter note).
     let itemID: String
     /// Original stored text (read-only; never mutated by this view).
@@ -331,12 +342,23 @@ struct TranslatedTextBlock: View {
     /// Optional custom handler for explicit language-pack download tap. When
     /// `nil`, delegates to `coordinator.requestLanguagePackDownload(from:to:retryItems:)`.
     let onDownloadLanguagePack: (@MainActor (TranslationLanguage, TranslationLanguage) async throws -> Void)?
-    /// Optional callback when the user taps "Open Settings › AI & Animation"
+    /// Optional callback when the user taps "Open Settings › AI & Films"
     /// from the unconfigured-AI inline notice.
     let onOpenAISettings: (@MainActor () -> Void)?
     /// Optional accessibility identifier prefix (`<prefix>.text`, `.footnote`,
     /// `.toggle`, `.download`, `.aiHint`).
     let accessibilityIDPrefix: String?
+    /// Whether this block displays the inline "Tap to download language"
+    /// prompt when an offline pack is missing (defaults to `true`; pass `false`
+    /// on repeated rows in the same list so only the first item prompts).
+    let showsLanguagePackPrompt: Bool
+    /// Optional platform-specific inline guidance shown when the user taps
+    /// "Refine with my AI" before configuring cloud AI.
+    let aiNotConfiguredMessage: String?
+    /// Optional platform-specific button title for opening AI settings from
+    /// the unconfigured-AI inline guidance (Mac and iPhone use different
+    /// Settings paths).
+    let aiNotConfiguredActionTitle: String?
 
     @Environment(\.translationCoordinator) private var environmentCoordinator
     @Environment(\.openTranslationAISettings) private var environmentOpenAISettings
@@ -367,7 +389,10 @@ struct TranslatedTextBlock: View {
         onRefineWithAI: (@MainActor (TranslationItemInput, TranslationContext?) async throws -> TranslationResult)? = nil,
         onDownloadLanguagePack: (@MainActor (TranslationLanguage, TranslationLanguage) async throws -> Void)? = nil,
         onOpenAISettings: (@MainActor () -> Void)? = nil,
-        accessibilityIDPrefix: String? = nil
+        accessibilityIDPrefix: String? = nil,
+        showsLanguagePackPrompt: Bool = true,
+        aiNotConfiguredMessage: String? = nil,
+        aiNotConfiguredActionTitle: String? = nil
     ) {
         self.itemID = itemID
         self.text = text
@@ -386,6 +411,9 @@ struct TranslatedTextBlock: View {
         self.onDownloadLanguagePack = onDownloadLanguagePack
         self.onOpenAISettings = onOpenAISettings
         self.accessibilityIDPrefix = accessibilityIDPrefix
+        self.showsLanguagePackPrompt = showsLanguagePackPrompt
+        self.aiNotConfiguredMessage = aiNotConfiguredMessage
+        self.aiNotConfiguredActionTitle = aiNotConfiguredActionTitle
     }
 
     private var coordinator: TranslationCoordinator? {
@@ -468,7 +496,8 @@ struct TranslatedTextBlock: View {
             showingOriginal: showingOriginal,
             isDownloadingPack: isDownloadingPack,
             isRefiningWithAI: isRefiningWithAI,
-            notice: inlineNotice
+            notice: inlineNotice,
+            showsLanguagePackPrompt: showsLanguagePackPrompt
         )
     }
 
@@ -533,6 +562,12 @@ struct TranslatedTextBlock: View {
                   coordinator.state(for: automaticInput) == .idle
             else {
                 return
+            }
+            if coordinator.defaultEngine == .cloudAI {
+                await TransitionFreezeGate.shared.waitUntilSettled()
+                guard !Task.isCancelled else { return }
+                try? await Task.sleep(for: Self.cloudAutoTranslateDebounce)
+                guard !Task.isCancelled else { return }
             }
             _ = await coordinator.translate(automaticInput)
         }
@@ -663,20 +698,23 @@ struct TranslatedTextBlock: View {
             EmptyView()
 
         case .aiNotConfigured:
+            let message = aiNotConfiguredMessage ?? String(
+                localized: "Set up a cloud model in Settings to refine translations with AI.",
+                table: "Translation"
+            )
+            let aiTabTitle = String(localized: "AI & Films")
+            let actionTitle = aiNotConfiguredActionTitle ?? String(
+                localized: "Open Settings › \(aiTabTitle)",
+                table: "Translation"
+            )
             VStack(alignment: .leading, spacing: 4) {
-                PaperStatus(
-                    .info,
-                    String(
-                        localized: "Set up a cloud model in Settings to refine translations with AI.",
-                        table: "Translation"
-                    )
-                )
-                .font(.caption)
+                PaperStatus(.info, message)
+                    .font(.caption)
                 if let openAISettingsAction {
                     Button {
                         openAISettingsAction()
                     } label: {
-                        Text("Open Settings › AI & Animation", tableName: "Translation")
+                        Text(actionTitle)
                             .font(.caption)
                             .foregroundStyle(Paper.accent)
                             .contentShape(Rectangle())

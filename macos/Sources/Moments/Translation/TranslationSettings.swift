@@ -8,17 +8,38 @@ extension Notification.Name {
     static let translationSettingsDidChange = Notification.Name("moments.translation.settingsDidChange")
 }
 
+/// Which engine handles automatic cross-language translation when
+/// `TranslationSettings.isAutoTranslateEnabled` is on.
+///
+/// Persisted under `TranslationSettings.defaultEngineKey`
+/// (`"moments.translation.defaultEngine"`) with raw values `"apple"` (default)
+/// and `"cloudAI"`. Whenever cloud AI is not configured, effective routing
+/// always falls back safely to `.apple`.
+enum TranslationDefaultEngine: String, CaseIterable, Identifiable, Equatable, Hashable, Sendable {
+    case apple = "apple"
+    case cloudAI = "cloudAI"
+
+    var id: String { rawValue }
+}
+
 /// Persisted setting for automatic on-device translation in the Language
 /// settings section of both the Mac and iPhone apps.
 ///
-/// Product rules (2026-12-15 decisions):
+/// Product rules (2026-12-15 / 12-16 decisions):
 /// - Defaults to `true` (on) when the person has not explicitly turned it off.
+/// - Default engine defaults to `.apple` (`"apple"`); `.cloudAI` (`"cloudAI"`)
+///   uses the configured cloud AI service and falls back to `.apple` when AI
+///   is not configured.
 /// - Completely decoupled from `AISettings.enabled` (`moments.ai.enabled`):
 ///   turning off AI organizing never turns off on-device Apple translation,
 ///   and vice versa.
 enum TranslationSettings {
     /// Single Language-section toggle key (`Bool`, defaults to `true`).
     static let autoTranslateEnabledKey = "moments.translation.autoTranslateEnabled"
+
+    /// Default translation engine key (`String`, `"apple"` or `"cloudAI"`,
+    /// defaults to `"apple"`).
+    static let defaultEngineKey = "moments.translation.defaultEngine"
 
     /// Where the setting is kept. Under UI tests this uses an isolated
     /// UserDefaults suite emptied at launch so tests never alter the real
@@ -41,6 +62,64 @@ enum TranslationSettings {
         if defaults === store {
             NotificationCenter.default.post(name: .translationSettingsDidChange, object: nil)
         }
+    }
+
+    /// Stored default translation engine (`"apple"` or `"cloudAI"`).
+    /// Defaults to `.apple` when unset or unrecognized.
+    static func defaultEngine(in defaults: UserDefaults = store) -> TranslationDefaultEngine {
+        guard let raw = defaults.string(forKey: defaultEngineKey),
+              let parsed = TranslationDefaultEngine(rawValue: raw)
+        else {
+            return .apple
+        }
+        return parsed
+    }
+
+    /// Persists the default translation engine and notifies active coordinators
+    /// when modifying the shared `store`.
+    static func setDefaultEngine(_ engine: TranslationDefaultEngine, in defaults: UserDefaults = store) {
+        defaults.set(engine.rawValue, forKey: defaultEngineKey)
+        if defaults === store {
+            NotificationCenter.default.post(name: .translationSettingsDidChange, object: nil)
+        }
+    }
+
+    /// Whether a cloud AI model is currently configured and enabled for
+    /// translation. Reuses `CloudAITranslationEngine.resolveEndpoint` so there
+    /// is one source of truth across Mac and iPhone.
+    static func isCloudAIConfigured(
+        settings: AISettings = .loadSynced(),
+        apiKey: (CloudProvider) -> String? = AIKeychain.key(for:)
+    ) -> Bool {
+        if case .success = CloudAITranslationEngine.resolveEndpoint(settings: settings, apiKey: apiKey) {
+            return true
+        }
+        return false
+    }
+
+    /// Effective default engine after checking whether cloud AI is configured.
+    /// Always falls back to `.apple` when cloud AI is not configured.
+    static func effectiveDefaultEngine(
+        stored: TranslationDefaultEngine,
+        isCloudAIConfigured: Bool
+    ) -> TranslationDefaultEngine {
+        if stored == .cloudAI && isCloudAIConfigured {
+            return .cloudAI
+        }
+        return .apple
+    }
+
+    /// Effective default engine read from `defaults` after checking whether
+    /// cloud AI is configured. Always falls back to `.apple` when cloud AI is
+    /// not configured.
+    static func effectiveDefaultEngine(
+        in defaults: UserDefaults = store,
+        isCloudAIConfigured: Bool
+    ) -> TranslationDefaultEngine {
+        effectiveDefaultEngine(
+            stored: defaultEngine(in: defaults),
+            isCloudAIConfigured: isCloudAIConfigured
+        )
     }
 
     /// Resolves the viewer's target translation language for the running app.
@@ -117,24 +196,79 @@ enum TranslationSettings {
 @Observable
 final class TranslationSettingsModel {
     private let defaults: UserDefaults
+    @ObservationIgnored private let cloudAIConfiguredProvider: () -> Bool
+    @ObservationIgnored private var isReloading = false
 
     var isAutoTranslateEnabled: Bool {
         didSet {
-            guard oldValue != isAutoTranslateEnabled else { return }
+            guard !isReloading, oldValue != isAutoTranslateEnabled else { return }
             TranslationSettings.setAutoTranslateEnabled(isAutoTranslateEnabled, in: defaults)
         }
     }
 
-    init(defaults: UserDefaults = TranslationSettings.store) {
-        self.defaults = defaults
-        self.isAutoTranslateEnabled = TranslationSettings.isAutoTranslateEnabled(in: defaults)
+    /// Persisted preference read from `defaults` (`"apple"` or `"cloudAI"`).
+    /// `reload()` updates only this display mirror and never writes back to
+    /// `defaults`, so a temporarily unconfigured AI state never overwrites a
+    /// user's saved `"cloudAI"` choice.
+    private(set) var storedDefaultEngine: TranslationDefaultEngine
+
+    /// Whether a cloud AI model is currently configured and available for
+    /// selection as the default engine.
+    private(set) var isCloudAIConfigured: Bool
+
+    /// Effective engine shown as selected in Settings (`.apple` whenever cloud
+    /// AI is not configured; automatically recovers to `.cloudAI` once AI is
+    /// configured again if `"cloudAI"` remained stored).
+    var effectiveDefaultEngine: TranslationDefaultEngine {
+        TranslationSettings.effectiveDefaultEngine(
+            stored: storedDefaultEngine,
+            isCloudAIConfigured: isCloudAIConfigured
+        )
     }
 
-    /// Re-reads the underlying defaults in case another view or test updated it.
+    /// Selected default translation engine for Settings controls.
+    /// Setting this persists ONLY explicit user changes and ignores attempts
+    /// to pick `.cloudAI` while cloud AI is unconfigured (without overwriting
+    /// a previously stored `"cloudAI"` preference).
+    var defaultEngine: TranslationDefaultEngine {
+        get { effectiveDefaultEngine }
+        set {
+            guard !(newValue == .cloudAI && !isCloudAIConfigured) else { return }
+            guard newValue != storedDefaultEngine else { return }
+            storedDefaultEngine = newValue
+            TranslationSettings.setDefaultEngine(newValue, in: defaults)
+        }
+    }
+
+    init(
+        defaults: UserDefaults = TranslationSettings.store,
+        cloudAIConfiguredProvider: @escaping () -> Bool = { TranslationSettings.isCloudAIConfigured() }
+    ) {
+        self.defaults = defaults
+        self.cloudAIConfiguredProvider = cloudAIConfiguredProvider
+        self.isCloudAIConfigured = cloudAIConfiguredProvider()
+        self.isAutoTranslateEnabled = TranslationSettings.isAutoTranslateEnabled(in: defaults)
+        self.storedDefaultEngine = TranslationSettings.defaultEngine(in: defaults)
+    }
+
+    /// Re-reads the underlying defaults and AI configuration state in case
+    /// another view, Settings tab, or test updated them. Never writes back to
+    /// `defaults`.
     func reload() {
-        let stored = TranslationSettings.isAutoTranslateEnabled(in: defaults)
-        if stored != isAutoTranslateEnabled {
-            isAutoTranslateEnabled = stored
+        isReloading = true
+        defer { isReloading = false }
+
+        let configured = cloudAIConfiguredProvider()
+        if configured != isCloudAIConfigured {
+            isCloudAIConfigured = configured
+        }
+        let storedEnabled = TranslationSettings.isAutoTranslateEnabled(in: defaults)
+        if storedEnabled != isAutoTranslateEnabled {
+            isAutoTranslateEnabled = storedEnabled
+        }
+        let storedEngine = TranslationSettings.defaultEngine(in: defaults)
+        if storedEngine != storedDefaultEngine {
+            storedDefaultEngine = storedEngine
         }
     }
 }

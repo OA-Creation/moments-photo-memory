@@ -1167,7 +1167,7 @@ enum WindowSearchFocus {
 }
 
 /// Bridges macOS `@Environment(\.openSettings)` into `openTranslationAISettings`
-/// so shared `TranslatedTextBlock` can jump straight to Settings › AI & Animation.
+/// so shared `TranslatedTextBlock` can jump straight to Settings › AI & Films.
 private struct TranslationSettingsOpenerModifier: ViewModifier {
     @Environment(\.openSettings) private var openSettings
 
@@ -1231,6 +1231,7 @@ extension MomentsApp {
                     engine: stubEngine,
                     cache: isolatedCache,
                     languagePackPreparer: { _, _ in stubEngine.markInstalled() },
+                    cloudEngineProvider: { UITestUnavailableCloudEngine() },
                     transitionGate: nil
                 )
             }
@@ -1239,6 +1240,7 @@ extension MomentsApp {
             return TranslationCoordinator(
                 engine: UITestNoOpTranslationEngine(),
                 cache: isolatedCache,
+                cloudEngineProvider: { UITestUnavailableCloudEngine() },
                 transitionGate: nil
             )
         }
@@ -1350,6 +1352,22 @@ private struct UITestNoOpTranslationEngine: TranslationEngine {
             source: request.sourceLanguage,
             target: request.targetLanguage
         )
+    }
+}
+
+/// Stub cloud engine injected in isolated UI-test / unit-test-host runs so
+/// `TranslationCoordinator` never constructs a real `CloudAITranslationEngine`
+/// or reads `AIKeychain`.
+private struct UITestUnavailableCloudEngine: TranslationEngine {
+    let engineTier: TranslationEngineTier = .cloudAI(modelID: "")
+    let providerDisplayName: String = "Cloud AI (test)"
+
+    func availability(from source: TranslationLanguage, to target: TranslationLanguage) async -> TranslationAvailability {
+        .unsupported
+    }
+
+    func translate(_ request: TranslationRequest) async throws -> TranslationResult {
+        throw AIFailure(.notSetUp, detail: "UI test stub")
     }
 }
 

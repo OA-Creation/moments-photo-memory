@@ -46,7 +46,10 @@ final class TranslationSettingsTests: XCTestCase {
 
     @MainActor
     func testSettingsModelSyncsWithDefaults() {
-        let model = TranslationSettingsModel(defaults: defaults)
+        let model = TranslationSettingsModel(
+            defaults: defaults,
+            cloudAIConfiguredProvider: { false }
+        )
         XCTAssertTrue(model.isAutoTranslateEnabled)
 
         model.isAutoTranslateEnabled = false
