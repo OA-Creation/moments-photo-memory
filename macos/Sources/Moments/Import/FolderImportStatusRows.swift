@@ -354,15 +354,9 @@ struct FolderImportProgressRow: View {
         let progress: ImportProgress = controller.progress
         let waiting: Int = controller.line.waiting.count
         HStack(spacing: 10) {
-            if let fraction = progress.fraction {
-                ProgressView(value: fraction)
-                    .frame(width: barWidth)
-                    .accessibilityIdentifier("import.progress.indicator")
-            } else {
-                WaitingLine()
-                    .frame(width: barWidth)
-                    .accessibilityIdentifier("import.progress.indicator")
-            }
+            ProgressView(value: progress.fraction ?? 0)
+                .frame(width: barWidth)
+                .accessibilityIdentifier("import.progress.indicator")
             // The words in the muted tone of a thing under way; the button
             // keeps the accent.
             HStack(spacing: 10) {

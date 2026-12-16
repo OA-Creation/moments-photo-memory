@@ -5,12 +5,12 @@ import SwiftData
 import XCTest
 @testable import Moments
 
-/// Verifies 2-B1 (PR B1a):
+/// Verifies 2-B1a (import pipeline):
 /// - Deduplicating against existing photos before per-asset filename/cloud-ID enrichment
 /// - Newest-first batched disk commits (product #16) with cross-batch trip/place reuse
-/// - Mid-import cancellation and resume (in-session and across controller relaunch)
+/// - Mid-batch interruption and resume (in-session, across relaunch, and after an app update)
+/// - Idempotency when the same photos arrive twice (within one pass or on re-import)
 /// - Background perceptual hash deferral and backfill (S-07)
-/// - Unified completion status bar auto-dismiss with hover pause (S3-3)
 @MainActor
 final class PhotosFirstImportSpeedupTests: XCTestCase {
     private let baseDate = Date(timeIntervalSince1970: 1_767_225_600)
@@ -241,33 +241,114 @@ final class PhotosFirstImportSpeedupTests: XCTestCase {
         XCTAssertTrue(afterBackfill.allSatisfy { $0.perceptualHash != nil })
     }
 
-    func testCompletedPhotosStatusResultAutoDismissesUnlessHovered() async throws {
+    func testResumeAfterAppUpdateHandlesChangedBatchSizeAndCorruptCheckpoint() async throws {
         let container = try MomentsPersistence.makeContainer(inMemory: true)
-        let source = SpeedupPhotosSource(assets: [makeAsset("synthetic-done-1", offset: 0)])
+        let defaults = try makeDefaults()
+        let location = GeoPoint(latitude: 35.6762, longitude: 139.6503)
+        let assets: [PhotosAssetDescriptor] = (0..<7).map { index in
+            makeAsset("synthetic-update-\(index)", offset: TimeInterval(index * 600), location: location)
+        }
+        let source = SpeedupPhotosSource(assets: assets)
+        let gate = AsyncBatchGate()
+        source.onEnrichBatchAsync = { batchIndex, _ in
+            if batchIndex == 1 { await gate.enterAndWait() }
+        }
+
+        // Version 1 interrupted after committing batch 0 with batchSize = 2 (newest 2 photos saved).
+        let oldImporter = PhotosImporter(
+            source: source,
+            geocoder: SpeedupGeocoder(),
+            geocodeCache: ImportGeocodeCache(fileURL: nil),
+            batchSize: 2,
+            inlinePerceptualHashLimit: 0
+        )
+        let oldController = PhotosImportController(importer: oldImporter, userDefaults: defaults)
+        oldController.configure(container: container)
+        oldController.start(selection: .all)
+        await gate.waitUntilEntered()
+        oldController.cancel()
+        await gate.release()
+        try await waitFor(oldController) { $0.state == .cancelled }
+        XCTAssertEqual(try ModelContext(container).fetchCount(FetchDescriptor<MediaItem>()), 2)
+
+        // Simulated app update: relaunched with a different batchSize (3 instead of 2).
+        source.onEnrichBatchAsync = nil
+        source.resetEnrichmentLog()
+        let updatedImporter = PhotosImporter(
+            source: source,
+            geocoder: SpeedupGeocoder(),
+            geocodeCache: ImportGeocodeCache(fileURL: nil),
+            batchSize: 3,
+            inlinePerceptualHashLimit: 0
+        )
+        let updatedController = PhotosImportController(importer: updatedImporter, userDefaults: defaults)
+        updatedController.configure(container: container)
+        guard case .cancelled = updatedController.statusResult else {
+            return XCTFail("updated app should restore Resume prompt, got \(String(describing: updatedController.statusResult))")
+        }
+
+        updatedController.retry()
+        try await waitFor(updatedController) { $0.state == .finished }
+        XCTAssertEqual(
+            source.enrichedBatches,
+            [
+                ["synthetic-update-4", "synthetic-update-3", "synthetic-update-2"],
+                ["synthetic-update-1", "synthetic-update-0"]
+            ],
+            "resume after app update must rely on saved photosLocalIdentifier, not batch offsets"
+        )
+        let verify = ModelContext(container)
+        XCTAssertEqual(try verify.fetchCount(FetchDescriptor<MediaItem>()), 7)
+        XCTAssertEqual(try verify.fetchCount(FetchDescriptor<Trip>()), 1)
+        XCTAssertNil(defaults.data(forKey: "Moments.photosImport.incompleteScope"))
+
+        // Corrupt / incompatible checkpoint from an older or damaged write is ignored safely.
+        let corruptDefaults = try makeDefaults()
+        corruptDefaults.set(Data("{not-valid-json".utf8), forKey: "Moments.photosImport.incompleteScope")
+        let safeController = PhotosImportController(importer: updatedImporter, userDefaults: corruptDefaults)
+        safeController.configure(container: container)
+        XCTAssertNil(safeController.statusResult, "unreadable checkpoint must not crash or show broken Resume")
+    }
+
+    func testSamePhotosArrivingTwiceAreIdempotentWithoutDuplicateMediaTripsOrPlaces() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let location = GeoPoint(latitude: 52.5200, longitude: 13.4050)
+        let a = makeAsset("synthetic-dup-a", offset: 0, location: location)
+        let b = makeAsset("synthetic-dup-b", offset: 300, location: location)
+        let c = makeAsset("synthetic-dup-c", offset: 600, location: location)
+        // Same photos delivered twice inside one fetch result (e.g. overlapping selection).
+        let source = SpeedupPhotosSource(assets: [a, b, a, c, b])
         let importer = PhotosImporter(
             source: source,
             geocoder: SpeedupGeocoder(),
-            geocodeCache: ImportGeocodeCache(fileURL: nil)
+            geocodeCache: ImportGeocodeCache(fileURL: nil),
+            batchSize: 2,
+            inlinePerceptualHashLimit: 0
         )
-        let controller = PhotosImportController(
-            importer: importer,
-            userDefaults: try makeDefaults(),
-            statusResultShownFor: .milliseconds(250)
-        )
-        controller.configure(container: container)
 
-        controller.start(selection: .all)
-        try await waitFor(controller) { $0.state == .finished }
-        XCTAssertEqual(controller.statusResult, .finished(importedCount: 1, skippedCount: 0))
-        XCTAssertEqual(controller.importedItemIDsResult.count, 1)
+        let first = try await importer.importPhotos(selection: .all, container: container)
+        XCTAssertEqual(first.importedCount, 3)
+        XCTAssertEqual(first.importedItemIDs.count, 3)
+        XCTAssertEqual(source.enrichedBatches.flatMap { $0 }.count, 3, "duplicates within one pass must be deduped before enrichment")
 
-        controller.statusResultIsHovered = true
-        try await Task.sleep(for: .milliseconds(450))
-        XCTAssertEqual(controller.statusResult, .finished(importedCount: 1, skippedCount: 0), "hover must keep completion bar visible")
+        let afterFirst = ModelContext(container)
+        let tripsAfterFirst = try afterFirst.fetchCount(FetchDescriptor<Trip>())
+        let placesAfterFirst = try afterFirst.fetchCount(FetchDescriptor<Place>())
+        XCTAssertEqual(try afterFirst.fetchCount(FetchDescriptor<MediaItem>()), 3)
+        XCTAssertEqual(tripsAfterFirst, 1)
+        XCTAssertGreaterThan(placesAfterFirst, 0)
 
-        controller.statusResultIsHovered = false
-        try await waitFor(controller) { $0.statusResult == nil }
-        XCTAssertTrue(controller.importedItemIDsResult.isEmpty)
+        // Second pass with the exact same photos produces zero duplicates and zero enrich calls.
+        source.resetEnrichmentLog()
+        let second = try await importer.importPhotos(selection: .all, container: container)
+        XCTAssertEqual(second.importedCount, 0)
+        XCTAssertEqual(second.skippedCount, 5)
+        XCTAssertEqual(source.enrichedBatches, [], "re-importing identical photos must not call enrichAssets")
+
+        let afterSecond = ModelContext(container)
+        XCTAssertEqual(try afterSecond.fetchCount(FetchDescriptor<MediaItem>()), 3)
+        XCTAssertEqual(try afterSecond.fetchCount(FetchDescriptor<Trip>()), tripsAfterFirst)
+        XCTAssertEqual(try afterSecond.fetchCount(FetchDescriptor<Place>()), placesAfterFirst)
     }
 
     // MARK: - Helpers

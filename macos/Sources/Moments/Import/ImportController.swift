@@ -149,8 +149,8 @@ final class ImportController {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = true
-        panel.prompt = String(localized: "Import")
+        panel.allowsMultipleSelection = false
+        panel.prompt = String(localized: "Import Folder…")
         // "Also import screenshots" beside the panel's buttons, where the
         // eye is before clicking Import; the first time with a line saying
         // what it is for.
@@ -165,9 +165,9 @@ final class ImportController {
         accessory.autoresizingMask = [.width]
         panel.accessoryView = accessory
         panel.isAccessoryViewDisclosed = true
-        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
+        guard panel.runModal() == .OK, let folder = panel.url else { return }
         ScreenshotImportChoice.noteHintSeen(defaults)
-        start(panel.urls.map { .folder($0) })
+        start(folder: folder)
     }
 
     func start(folder: URL) {

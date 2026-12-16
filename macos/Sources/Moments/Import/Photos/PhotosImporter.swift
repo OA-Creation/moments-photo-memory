@@ -195,7 +195,11 @@ public struct PhotosImporter {
             }
         }
 
-        let freshAssets = assets.filter { isIncrementalRefresh || !existingPhotos.contains($0.localIdentifier) }
+        var seenFreshLocalIDs = Set<String>()
+        let freshAssets = assets.filter {
+            guard isIncrementalRefresh || !existingPhotos.contains($0.localIdentifier) else { return false }
+            return seenFreshLocalIDs.insert($0.localIdentifier).inserted
+        }
         let initialSkippedCount = assets.count - freshAssets.count - recoveredCount
         guard !freshAssets.isEmpty else {
             try initialContext.save()
