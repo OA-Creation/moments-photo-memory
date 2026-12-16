@@ -434,6 +434,13 @@ private struct PhotoViewerOverlay: View {
     var body: some View {
         let isClosed: Bool = shared.viewerRequest == nil
         ZStack {
+            if !isClosed {
+                // Native HUD blur behind the floating card: fades in place on
+                // open/close without scaling or moving (including Reduce Motion),
+                // preventing unblurred window-edge gaps while the card scales.
+                ViewerBackdropView()
+                    .transition(.opacity)
+            }
             if let request = shared.viewerRequest {
                 let initialItem = store.liveItem(id: request.itemID).flatMap { $0.isDeleted ? nil : $0 }
                 let initialPaging = stacks.cachedPaging(for: request.itemIDs)

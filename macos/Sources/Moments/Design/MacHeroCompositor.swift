@@ -9,8 +9,23 @@ enum MacHeroLayout {
     /// Default `PhotoViewer` layout constants matching `PhotoViewer.swift`.
     static let viewerHeaderBarHeight: CGFloat = 46
     static let viewerInfoPanelWidth: CGFloat = 340
-    static let viewerCardPadding: CGFloat = 10
+    static let viewerCardPaddingRatio: CGFloat = 0.03
+    static let viewerCardPaddingMinimum: CGFloat = 12
+    static let viewerCardPaddingMaximum: CGFloat = 40
     static let viewerPhotoInset: CGFloat = 32
+
+    /// Proportional inset around the floating `PhotoViewer` card: 3% of the
+    /// window's shorter side, clamped to 12–40 pt and rounded to whole points.
+    static func viewerCardPadding(for size: CGSize) -> CGFloat {
+        let shortSide = min(size.width, size.height)
+        guard shortSide > 0 else { return viewerCardPaddingMinimum }
+        let raw = (shortSide * viewerCardPaddingRatio).rounded()
+        return min(max(raw, viewerCardPaddingMinimum), viewerCardPaddingMaximum)
+    }
+
+    static func viewerCardPadding(for bounds: CGRect) -> CGFloat {
+        viewerCardPadding(for: bounds.size)
+    }
 
     /// Predicts where `ChapterCover` lands on Frame 0 before `TripDetailView`
     /// mounts, subtracting the classic scrollbar width when macOS uses legacy
@@ -41,11 +56,12 @@ enum MacHeroLayout {
         in windowBounds: CGRect,
         headerBarHeight: CGFloat = viewerHeaderBarHeight,
         infoPanelWidth: CGFloat = viewerInfoPanelWidth,
-        cardPadding: CGFloat = viewerCardPadding,
+        cardPadding: CGFloat? = nil,
         bottomInset: CGFloat = 0
     ) -> CGSize {
-        let areaWidth = max(0, windowBounds.width - 2 * cardPadding - infoPanelWidth)
-        let areaHeight = max(0, windowBounds.height - 2 * cardPadding - headerBarHeight - bottomInset)
+        let inset = cardPadding ?? viewerCardPadding(for: windowBounds)
+        let areaWidth = max(0, windowBounds.width - 2 * inset - infoPanelWidth)
+        let areaHeight = max(0, windowBounds.height - 2 * inset - headerBarHeight - bottomInset)
         return CGSize(width: areaWidth, height: areaHeight)
     }
 
@@ -57,19 +73,20 @@ enum MacHeroLayout {
         in windowBounds: CGRect,
         headerBarHeight: CGFloat = viewerHeaderBarHeight,
         infoPanelWidth: CGFloat = viewerInfoPanelWidth,
-        cardPadding: CGFloat = viewerCardPadding,
+        cardPadding: CGFloat? = nil,
         photoInset: CGFloat = viewerPhotoInset,
         bottomInset: CGFloat = 0
     ) -> CGRect? {
         guard imageSize.width > 0, imageSize.height > 0,
               windowBounds.width > 0, windowBounds.height > 0 else { return nil }
-        let areaX = windowBounds.minX + cardPadding
-        let areaY = windowBounds.minY + cardPadding + headerBarHeight
+        let inset = cardPadding ?? viewerCardPadding(for: windowBounds)
+        let areaX = windowBounds.minX + inset
+        let areaY = windowBounds.minY + inset + headerBarHeight
         let area = viewerImageAreaSize(
             in: windowBounds,
             headerBarHeight: headerBarHeight,
             infoPanelWidth: infoPanelWidth,
-            cardPadding: cardPadding,
+            cardPadding: inset,
             bottomInset: bottomInset
         )
         guard area.width > 2 * photoInset, area.height > 2 * photoInset else { return nil }

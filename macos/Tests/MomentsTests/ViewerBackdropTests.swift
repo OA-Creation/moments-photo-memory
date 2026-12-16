@@ -1,0 +1,101 @@
+import AppKit
+import CoreGraphics
+import SwiftUI
+import XCTest
+@testable import Moments
+
+@MainActor
+final class ViewerBackdropTests: XCTestCase {
+    func testProportionalCardPaddingUsesThreePercentOfShortSideClampedTo12To40() {
+        XCTAssertEqual(MacHeroLayout.viewerCardPadding(for: CGSize.zero), 12)
+        XCTAssertEqual(MacHeroLayout.viewerCardPadding(for: CGRect.zero), 12)
+        XCTAssertEqual(MacHeroLayout.viewerCardPadding(for: CGSize(width: 400, height: 300)), 12)
+        XCTAssertEqual(MacHeroLayout.viewerCardPadding(for: CGSize(width: 900, height: 600)), 18)
+        XCTAssertEqual(MacHeroLayout.viewerCardPadding(for: CGSize(width: 1200, height: 800)), 24)
+        XCTAssertEqual(MacHeroLayout.viewerCardPadding(for: CGSize(width: 1440, height: 900)), 27)
+        XCTAssertEqual(MacHeroLayout.viewerCardPadding(for: CGSize(width: 2560, height: 1440)), 40)
+        // Portrait window uses the shorter width side (700 * 0.03 = 21).
+        XCTAssertEqual(MacHeroLayout.viewerCardPadding(for: CGSize(width: 700, height: 1200)), 21)
+    }
+
+    func testBackdropStyleConfiguresLightAndDarkHUDMaterialsCorrectly() {
+        let light = ViewerBackdropStyle.resolved(for: .light)
+        XCTAssertEqual(light.appearanceName, .aqua)
+        XCTAssertEqual(light.material, .hudWindow)
+        XCTAssertEqual(light.blendingMode, .withinWindow)
+        XCTAssertEqual(light.state, .active)
+        XCTAssertEqual(light.cardCornerRadius, PaperRadius.panel)
+        XCTAssertGreaterThanOrEqual(light.cardCornerRadius, 12)
+        XCTAssertLessThanOrEqual(light.cardCornerRadius, 14)
+        XCTAssertEqual(light.cardBorderOpacity, 0.10, accuracy: 0.001)
+        XCTAssertEqual(light.cardShadowOpacity, 0.20, accuracy: 0.001)
+
+        let dark = ViewerBackdropStyle.resolved(for: .dark)
+        XCTAssertEqual(dark.appearanceName, .darkAqua)
+        XCTAssertEqual(dark.material, .hudWindow)
+        XCTAssertEqual(dark.blendingMode, .withinWindow)
+        XCTAssertEqual(dark.state, .active)
+        XCTAssertEqual(dark.cardCornerRadius, PaperRadius.panel)
+        XCTAssertEqual(dark.cardBorderOpacity, 0.10, accuracy: 0.001)
+        XCTAssertEqual(dark.cardShadowOpacity, 0.48, accuracy: 0.001)
+        XCTAssertGreaterThan(dark.cardShadowOpacity, light.cardShadowOpacity)
+        XCTAssertGreaterThan(dark.tintShadowOpacity, light.tintShadowOpacity)
+    }
+
+    func testVisualEffectWrapperPinsAppearanceAndPassesThroughClicks() {
+        let view = PassThroughVisualEffectView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        let light = ViewerBackdropStyle.resolved(for: .light)
+        let dark = ViewerBackdropStyle.resolved(for: .dark)
+
+        ViewerBackdropVisualEffectView(style: light).apply(light, to: view)
+        XCTAssertEqual(view.material, .hudWindow)
+        XCTAssertEqual(view.blendingMode, .withinWindow)
+        XCTAssertEqual(view.state, .active)
+        XCTAssertEqual(view.appearance?.name, .aqua)
+        XCTAssertNil(view.hitTest(NSPoint(x: 10, y: 10)))
+
+        ViewerBackdropVisualEffectView(style: dark).apply(dark, to: view)
+        XCTAssertEqual(view.appearance?.name, .darkAqua)
+        XCTAssertEqual(view.material, .hudWindow)
+        XCTAssertEqual(view.blendingMode, .withinWindow)
+        XCTAssertEqual(view.state, .active)
+    }
+
+    func testCardShadowViewUpdatesCornerRadiusShadowPathAndAppearance() {
+        let light = ViewerBackdropStyle.resolved(for: .light)
+        let dark = ViewerBackdropStyle.resolved(for: .dark)
+        let shadowView = ViewerCardShadowView(style: light)
+        shadowView.frame = NSRect(x: 0, y: 0, width: 900, height: 600)
+        shadowView.layoutSubtreeIfNeeded()
+
+        XCTAssertNil(shadowView.hitTest(NSPoint(x: 50, y: 50)))
+        XCTAssertEqual(shadowView.layer?.cornerRadius, PaperRadius.panel)
+        XCTAssertEqual(shadowView.layer?.cornerCurve, .continuous)
+        XCTAssertNotNil(shadowView.layer?.shadowPath)
+        XCTAssertEqual(shadowView.layer?.shadowOpacity ?? 0, light.cardShadowOpacity, accuracy: 0.001)
+
+        shadowView.apply(style: dark)
+        XCTAssertEqual(shadowView.layer?.shadowOpacity ?? 0, dark.cardShadowOpacity, accuracy: 0.001)
+        XCTAssertEqual(shadowView.layer?.shadowRadius ?? 0, dark.cardShadowRadius, accuracy: 0.001)
+    }
+
+    func testZoomBarCollapsesAtFitAndStaysVisibleWhileZoomed() {
+        XCTAssertFalse(PhotoViewer.showsZoomBar(isVideo: false, hasImage: true, zoomState: .fit))
+        XCTAssertTrue(PhotoViewer.showsZoomBar(isVideo: false, hasImage: true, zoomState: .zoomed))
+        XCTAssertTrue(PhotoViewer.showsZoomBar(isVideo: false, hasImage: true, zoomState: .maximum))
+        XCTAssertFalse(PhotoViewer.showsZoomBar(isVideo: true, hasImage: true, zoomState: .zoomed))
+        XCTAssertFalse(PhotoViewer.showsZoomBar(isVideo: false, hasImage: false, zoomState: .zoomed))
+    }
+
+    func testZoomShortcutsWorkAcrossKeyboardLayoutsWhileZoomBarIsCollapsed() {
+        XCTAssertEqual(PhotoViewer.zoomShortcutDirection(modifiers: .command, charactersIgnoringModifiers: "="), 1)
+        XCTAssertEqual(PhotoViewer.zoomShortcutDirection(modifiers: .command, charactersIgnoringModifiers: "+"), 1)
+        XCTAssertEqual(PhotoViewer.zoomShortcutDirection(modifiers: [.command, .shift], charactersIgnoringModifiers: "="), 1)
+        XCTAssertEqual(PhotoViewer.zoomShortcutDirection(modifiers: [.command, .shift], charactersIgnoringModifiers: "+"), 1)
+        XCTAssertEqual(PhotoViewer.zoomShortcutDirection(modifiers: .command, charactersIgnoringModifiers: "-"), -1)
+        XCTAssertNil(PhotoViewer.zoomShortcutDirection(modifiers: [], charactersIgnoringModifiers: "="))
+        XCTAssertNil(PhotoViewer.zoomShortcutDirection(modifiers: [], charactersIgnoringModifiers: "-"))
+        XCTAssertNil(PhotoViewer.zoomShortcutDirection(modifiers: [.command, .option], charactersIgnoringModifiers: "="))
+        XCTAssertNil(PhotoViewer.zoomShortcutDirection(modifiers: .command, charactersIgnoringModifiers: nil))
+    }
+}

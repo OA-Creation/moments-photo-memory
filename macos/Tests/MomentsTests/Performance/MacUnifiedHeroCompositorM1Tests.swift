@@ -144,13 +144,14 @@ final class MacUnifiedHeroCompositorM1Tests: XCTestCase {
         XCTAssertEqual(shot.effectiveTarget, predicted)
         XCTAssertTrue(TransitionFreezeGate.shared.isInFlight, "Opening ViewerFlight must activate TransitionFreezeGate")
 
-        // Verify exact PhotoViewer layout math:
-        // areaX = 10, areaY = 56, areaW = 1200 - 20 - 340 = 840, areaH = 800 - 20 - 46 = 734
-        // available = (776, 670); 400x320 (5:4) fits to width=776, height=620.8
-        XCTAssertEqual(predicted.width, 776, accuracy: 0.5)
-        XCTAssertEqual(predicted.height, 620.8, accuracy: 0.5)
-        XCTAssertEqual(predicted.midX, 10 + 840 / 2, accuracy: 0.5)
-        XCTAssertEqual(predicted.midY, 56 + 734 / 2, accuracy: 0.5)
+        // Verify exact PhotoViewer layout math with 3% short-side inset (clamped 12–40 pt):
+        // inset = round(800 * 0.03) = 24; areaX = 24, areaY = 70,
+        // areaW = 1200 - 48 - 340 = 812, areaH = 800 - 48 - 46 = 706;
+        // available = (748, 642); 400x320 (5:4) fits to width=748, height=598.4
+        XCTAssertEqual(predicted.width, 748, accuracy: 0.5)
+        XCTAssertEqual(predicted.height, 598.4, accuracy: 0.5)
+        XCTAssertEqual(predicted.midX, 24 + 812 / 2, accuracy: 0.5)
+        XCTAssertEqual(predicted.midY, 70 + 706 / 2, accuracy: 0.5)
 
         flight.land(shot.id, closing: false)
         XCTAssertNil(flight.shot)

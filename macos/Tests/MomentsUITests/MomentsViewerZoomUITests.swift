@@ -245,6 +245,110 @@ final class MomentsViewerZoomUITests: XCTestCase {
         app.terminate()
     }
 
+    /// Verifies product #6 (proportional HUD-blurred backdrop, click-outside close)
+    /// and product #7 (postcard frame button, zoom bar collapsed at 1.0× and
+    /// persistent while zoomed), and captures light + system-dark synthetic shots.
+    func testBackdropInsetClickOutsideAndZoomBarCollapseBehavior() throws {
+        // 1. Light mode (default window): inset, collapsed zoom bar at 1.0×, persistent when zoomed, click-outside close.
+        let app = launch()
+        let window = app.windows.firstMatch
+        let viewer = app.descendants(matching: .any).matching(identifier: "viewer").firstMatch
+        let zoomOut = app.buttons["viewer.zoomOut"]
+        let zoomIn = app.buttons["viewer.zoomIn"]
+        let closeButton = app.buttons["viewer.close"]
+        let postcard = app.descendants(matching: .any).matching(identifier: "viewer.postcard").firstMatch
+
+        let image = openFirstPhoto(app)
+        XCTAssertTrue(viewer.waitForExistence(timeout: timeout))
+        XCTAssertTrue(postcard.waitForExistence(timeout: timeout), "Postcard button missing in viewer header")
+        XCTAssertTrue(closeButton.waitForExistence(timeout: timeout), "Close button missing in viewer header")
+        XCTAssertEqual(image.value as? String, "100%")
+        XCTAssertFalse(zoomOut.exists, "Zoom out button should stay collapsed at 1.0× fit")
+        XCTAssertFalse(zoomIn.exists, "Zoom in button should stay collapsed at 1.0× fit")
+
+        let winFrame = window.frame
+        let imageFrame = image.frame
+        let leftInset = imageFrame.minX - winFrame.minX
+        let bottomInset = winFrame.maxY - imageFrame.maxY
+        let rightEdgeInset = winFrame.maxX - closeButton.frame.maxX
+        XCTAssertGreaterThanOrEqual(leftInset, 11, "Viewer card left inset too small: \(leftInset) (image=\(imageFrame), win=\(winFrame))")
+        XCTAssertLessThanOrEqual(leftInset, 41, "Viewer card left inset exceeded 40 pt clamp: \(leftInset)")
+        XCTAssertGreaterThanOrEqual(bottomInset, 11, "Viewer card bottom inset too small: \(bottomInset)")
+        XCTAssertGreaterThanOrEqual(rightEdgeInset, 21, "Viewer card right inset + header trailing padding too small: \(rightEdgeInset)")
+
+        // Move pointer away from the photo so the fit screenshot shows the clean card without hover chevrons.
+        postcard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).hover()
+        settle(0.4)
+        capture(app, "viewer-2b2p1-01-light-fit")
+
+        // ⌘= works even while zoom bar is collapsed at 1.0×, and brings up the persistent zoom bar.
+        app.typeKey("=", modifierFlags: .command)
+        XCTAssertTrue(wait(for: image, valueNot: "100%"), "⌘= did not zoom in while zoom bar was collapsed")
+        XCTAssertTrue(zoomOut.waitForExistence(timeout: timeout), "Zoom bar did not appear after zooming in")
+        XCTAssertTrue(zoomIn.exists, "Zoom in button missing when zoom bar appeared")
+        // Hover away from the photo: zoom bar must stay persistently visible while zoomed.
+        postcard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).hover()
+        settle(0.5)
+        XCTAssertTrue(zoomOut.exists, "Zoom bar did not stay persistently visible while zoomed")
+        capture(app, "viewer-2b2p1-02-light-zoomed")
+
+        // Clicking zoom out returns to 1.0× and collapses the zoom bar again.
+        zoomOut.click()
+        XCTAssertTrue(wait(for: image, value: "100%"), "Zoom out button did not return photo to 100%")
+        XCTAssertTrue(zoomOut.waitForNonExistence(timeout: timeout), "Zoom bar did not collapse after returning to 1.0×")
+        XCTAssertFalse(zoomIn.exists, "Zoom in button remained visible at 1.0×")
+
+        // Clicking the blurred backdrop margin outside the floating card closes the viewer.
+        let marginX = max(4, leftInset / 2)
+        let marginPoint = window.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
+            .withOffset(CGVector(dx: marginX, dy: 0))
+        marginPoint.click()
+        XCTAssertTrue(viewer.waitForNonExistence(timeout: timeout), "Clicking the blurred backdrop margin did not close the viewer")
+        app.terminate()
+
+        // 2. macOS System Dark Mode (-MomentsUITestDarkMode): light warm-paper card + matching light HUD blur (no dark-frost clash).
+        let darkApp = XCUIApplication()
+        darkApp.launchArguments = ["-MomentsUITesting", "-MomentsUITestDarkMode", "-MomentsUITestGestures",
+                                   "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        darkApp.launch()
+        darkApp.activate()
+        XCTAssertTrue(darkApp.wait(for: .runningForeground, timeout: timeout))
+        XCTAssertTrue(darkApp.windows.firstMatch.waitForExistence(timeout: timeout))
+        let darkImage = openFirstPhoto(darkApp)
+        let darkZoomOut = darkApp.buttons["viewer.zoomOut"]
+        let darkPostcard = darkApp.descendants(matching: .any).matching(identifier: "viewer.postcard").firstMatch
+        XCTAssertTrue(darkPostcard.waitForExistence(timeout: timeout))
+        XCTAssertFalse(darkZoomOut.exists, "Zoom bar should stay collapsed at 1.0× in system dark mode")
+        darkPostcard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).hover()
+        settle(0.4)
+        capture(darkApp, "viewer-2b2p1-03-dark-system-fit")
+        darkApp.typeKey("=", modifierFlags: .command)
+        XCTAssertTrue(wait(for: darkImage, valueNot: "100%"), "⌘= did not zoom in under system dark mode")
+        XCTAssertTrue(darkZoomOut.waitForExistence(timeout: timeout), "Zoom bar did not appear under system dark mode")
+        darkPostcard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).hover()
+        settle(0.4)
+        capture(darkApp, "viewer-2b2p1-04-dark-system-zoomed")
+        darkApp.terminate()
+
+        // 3. Small 900×600 window: verifies proportional 18 pt inset and clean fit.
+        let smallApp = XCUIApplication()
+        smallApp.launchArguments = ["-MomentsUITesting", "-MomentsUITestSmallWindow", "-MomentsUITestGestures",
+                                    "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        smallApp.launch()
+        smallApp.activate()
+        XCTAssertTrue(smallApp.wait(for: .runningForeground, timeout: timeout))
+        XCTAssertTrue(smallApp.windows.firstMatch.waitForExistence(timeout: timeout))
+        let smallImage = openFirstPhoto(smallApp)
+        let smallPostcard = smallApp.descendants(matching: .any).matching(identifier: "viewer.postcard").firstMatch
+        XCTAssertTrue(smallPostcard.waitForExistence(timeout: timeout))
+        let smallLeftInset = smallImage.frame.minX - smallApp.windows.firstMatch.frame.minX
+        XCTAssertEqual(smallLeftInset, 18, accuracy: 2, "Expected 18 pt inset (3% of 600) in 900×600 window, got \(smallLeftInset)")
+        smallPostcard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).hover()
+        settle(0.4)
+        capture(smallApp, "viewer-2b2p1-05-light-small-900x600")
+        smallApp.terminate()
+    }
+
     // MARK: Helpers
 
     private func launch() -> XCUIApplication {
