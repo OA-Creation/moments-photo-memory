@@ -839,30 +839,33 @@ final class DailySendQueueUndoTests: XCTestCase {
         )
         XCTAssertFalse(FileManager.default.fileExists(atPath: pendingFile.path))
 
-        // B) Killed during `.sending` async render: draft remains persisted and recovers as `.unsent`.
+        // B) Killed/switched during `.sending` async render: draft remains persisted and recovers as `.unsent`.
         let sendingFile = DailySendQueue.pendingStoreURL(accountFolder: dir("sending-account"))
         let renderGate = DeferredGate()
-        do {
-            let sendingQueue = DailySendQueue(
-                dispatcher: dispatcher,
-                clock: clock.makeClock(),
-                backgroundGuard: SpyBackgroundGuard(),
-                pendingStoreURL: sendingFile,
-                isDailyCirclesEnabled: { true }
-            )
-            let draft = DailySendDraft(id: "dm-mid-render", recipients: [.circle(id: "c-friends")], remarkText: "Rendering")
-            XCTAssertTrue((try? sendingQueue.enqueue(draft, imageSource: .deferred {
-                await renderGate.wait()
-            }).get()) != nil)
-            clock.advance(by: 5.0)
-            sendingQueue.tick()
-            XCTAssertEqual(sendingQueue.items.first?.status, .sending)
-            XCTAssertTrue(FileManager.default.fileExists(atPath: sendingFile.path), "draft must stay persisted while rendering")
-            sendingQueue.clearForAccountSwitch()
-            XCTAssertTrue(sendingQueue.items.isEmpty)
-            XCTAssertNil(sendingQueue.activeCountdownItem)
-        }
+        let sendingQueue = DailySendQueue(
+            dispatcher: dispatcher,
+            clock: clock.makeClock(),
+            backgroundGuard: SpyBackgroundGuard(),
+            pendingStoreURL: sendingFile,
+            isDailyCirclesEnabled: { true }
+        )
+        let midRenderDraft = DailySendDraft(id: "dm-mid-render", recipients: [.circle(id: "c-friends")], remarkText: "Rendering")
+        XCTAssertTrue((try? sendingQueue.enqueue(midRenderDraft, imageSource: .deferred {
+            await renderGate.wait()
+        }).get()) != nil)
+        clock.advance(by: 5.0)
+        sendingQueue.tick()
+        XCTAssertEqual(sendingQueue.items.first?.status, .sending)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: sendingFile.path), "draft must stay persisted while rendering")
+        // Allow commit task to enter `renderGate.wait()`, then clear for account switch.
+        for _ in 0..<5 { await Task.yield() }
+        sendingQueue.clearForAccountSwitch()
+        XCTAssertTrue(sendingQueue.items.isEmpty)
+        XCTAssertNil(sendingQueue.activeCountdownItem)
+        // Release render gate while `sendingQueue` is still alive and wait for the cancelled task to settle.
         renderGate.release(with: nil)
+        for _ in 0..<10 { await Task.yield() }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: sendingFile.path), "cancelled commit must never delete account A's pending file")
 
         let relaunched = DailySendQueue(
             dispatcher: dispatcher,
@@ -884,5 +887,74 @@ final class DailySendQueueUndoTests: XCTestCase {
         )
         XCTAssertTrue(deduped.unsentItems.isEmpty)
         XCTAssertFalse(FileManager.default.fileExists(atPath: sendingFile.path))
+    }
+
+    // MARK: - 12. R2-1: clearForAccountSwitch during render neither deletes pending file nor dispatches
+
+    @MainActor
+    func testClearForAccountSwitchDuringRenderNeitherDeletesPendingFileNorDispatches() async throws {
+        let (container, previews, engine) = try makeMultiZoneEngine()
+        let clock = ManualClock(now: t0, monotonic: 800)
+        let sensitiveBytes = try makeSensitiveJPEGData()
+
+        for (label, releasedData) in [("nil-on-cancel", Data?.none), ("non-nil-image-after-cancel", Data?.some(sensitiveBytes))] {
+            let pendingFile = DailySendQueue.pendingStoreURL(accountFolder: dir("r2-1-\(label)"))
+            let dispatchCalls = OSAllocatedUnfairLock(initialState: 0)
+            let committedCalls = OSAllocatedUnfairLock(initialState: 0)
+            let gate = DeferredGate()
+            let baseDispatcher = makeLiveDispatcher(container: container, previews: previews, engine: engine)
+            let spyDispatcher = SpyDailySendDispatcher(
+                onDispatch: { draft, rendered, targets in
+                    dispatchCalls.withLock { $0 += 1 }
+                    return try await baseDispatcher.dispatch(draft: draft, renderedPreview: rendered, targets: targets)
+                }
+            )
+
+            let queue = DailySendQueue(
+                dispatcher: spyDispatcher,
+                clock: clock.makeClock(),
+                backgroundGuard: SpyBackgroundGuard(),
+                pendingStoreURL: pendingFile,
+                isDailyCirclesEnabled: { true },
+                onCommitted: { _, _ in committedCalls.withLock { $0 += 1 } }
+            )
+            let draft = DailySendDraft(id: "dm-r2-1-\(label)", recipients: [.couple], remarkText: "Account A draft")
+            XCTAssertTrue((try? queue.enqueue(draft, imageSource: .deferred {
+                await gate.wait()
+            }).get()) != nil)
+
+            clock.advance(by: 5.0)
+            queue.tick()
+            XCTAssertEqual(queue.items.first?.status, .sending)
+            for _ in 0..<5 { await Task.yield() }
+
+            // Account switch cancels in-flight render task while preserving account A's pending file.
+            queue.clearForAccountSwitch()
+            XCTAssertTrue(queue.items.isEmpty)
+
+            // Unblock the deferred loader AFTER clearForAccountSwitch() with nil or valid JPEG bytes.
+            gate.release(with: releasedData)
+            for _ in 0..<15 { await Task.yield() }
+            try await Task.sleep(for: .milliseconds(30))
+
+            XCTAssertEqual(dispatchCalls.withLock { $0 }, 0, "\(label): cancelled commit must never call dispatcher.dispatch")
+            XCTAssertEqual(committedCalls.withLock { $0 }, 0, "\(label): cancelled commit must never invoke onCommitted")
+            XCTAssertTrue(FileManager.default.fileExists(atPath: pendingFile.path), "\(label): account A's pending file must stay intact")
+            XCTAssertEqual(try container.mainContext.fetch(FetchDescriptor<DailyMoment>()).count, 0)
+            let sharedOutgoing = await engine.testBuildOutgoingRecords(forKind: .partnerShared)
+            XCTAssertTrue(sharedOutgoing.saves.isEmpty)
+        }
+    }
+
+    private struct SpyDailySendDispatcher: DailySendDispatcher {
+        let onDispatch: @Sendable (DailySendDraft, SharedPreview.Rendered, [DailyRecipient]) async throws -> [DailyRecipient: String]
+
+        func dispatch(
+            draft: DailySendDraft,
+            renderedPreview: SharedPreview.Rendered,
+            targets: [DailyRecipient]
+        ) async throws -> [DailyRecipient: String] {
+            try await onDispatch(draft, renderedPreview, targets)
+        }
     }
 }

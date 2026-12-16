@@ -287,6 +287,17 @@ struct LiveDailySendDispatcher: DailySendDispatcher {
         case .onlyMe: return nil
         }
     }
+
+    /// True when every target `DailyMoment` produced by `draft` (including
+    /// multi-recipient fan-out IDs) already exists in `context`.
+    static func isAlreadyCommitted(_ draft: DailySendDraft, in context: ModelContext) -> Bool {
+        let targets = draft.recipients.filter { $0 != .onlyMe }
+        guard !targets.isEmpty else { return false }
+        return targets.allSatisfy { target in
+            let id = momentID(for: draft.id, target: target, fanOutCount: targets.count)
+            return (try? SyncModelCoding.find(DailyMoment.self, #Predicate { $0.id == id }, in: context)) != nil
+        }
+    }
 }
 
 /// Client-side 5-second true-undo send queue gated behind ``DailyCirclesFlag``.
@@ -498,20 +509,33 @@ final class DailySendQueue {
         updateStatus(draftID: pending.id, to: .sending)
         backgroundGuard.begin { [weak self] in self?.handleBackgroundExpiration() }
         commitTasks[pending.id] = Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, !Task.isCancelled else { return }
             await self.performCommit(draft: draft, imageSource: imageSource)
+            guard !Task.isCancelled else { return }
             self.commitTasks.removeValue(forKey: draft.id)
             self.releaseBackgroundGuardIfIdle()
         }
     }
 
     private func performCommit(draft: DailySendDraft, imageSource: DailySendImageSource?) async {
-        guard isDailyCirclesEnabled() else { finishCommitFailure(draftID: draft.id, reason: DailySendError.featureDisabled.reasonCode); return }
-        guard let imageSource, let rendered = await imageSource.renderScrubbedPreview() else {
-            finishCommitFailure(draftID: draft.id, reason: DailySendError.previewRenderFailed.reasonCode); return
+        guard !Task.isCancelled else { return }
+        guard isDailyCirclesEnabled() else {
+            finishCommitFailure(draftID: draft.id, reason: DailySendError.featureDisabled.reasonCode)
+            return
+        }
+        guard let imageSource else {
+            finishCommitFailure(draftID: draft.id, reason: DailySendError.previewRenderFailed.reasonCode)
+            return
+        }
+        let rendered = await imageSource.renderScrubbedPreview()
+        guard !Task.isCancelled else { return }
+        guard let rendered else {
+            finishCommitFailure(draftID: draft.id, reason: DailySendError.previewRenderFailed.reasonCode)
+            return
         }
         do {
             let sentMap = try await dispatcher.dispatch(draft: draft, renderedPreview: rendered, targets: draft.recipients)
+            guard !Task.isCancelled else { return }
             _ = stateMachine.handle(.markCommitted(draftID: draft.id))
             draftsByID.removeValue(forKey: draft.id)
             updateStatus(draftID: draft.id, to: .sent(momentIDsByRecipient: sentMap))
@@ -519,8 +543,13 @@ final class DailySendQueue {
             persistUnsentCountdownStore()
             MomentsLog.notice(.sharing, "daily-send-committed", count: sentMap.count)
             onCommitted?(draft, sentMap)
-        } catch let error as DailySendError { finishCommitFailure(draftID: draft.id, reason: error.reasonCode) }
-        catch { finishCommitFailure(draftID: draft.id, reason: "dispatchFailed") }
+        } catch let error as DailySendError {
+            guard !Task.isCancelled else { return }
+            finishCommitFailure(draftID: draft.id, reason: error.reasonCode)
+        } catch {
+            guard !Task.isCancelled else { return }
+            finishCommitFailure(draftID: draft.id, reason: "dispatchFailed")
+        }
     }
 
     private func finishCommitFailure(draftID: String, reason: String) {

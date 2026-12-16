@@ -189,6 +189,7 @@ final class SharedPreviewTests: XCTestCase {
         let iptc = makeSegment(marker: 0xED, payload: Data("Photoshop 3.0\0SecretIPTC".utf8))
         let paddedComment = makeSegment(marker: 0xFE, payload: Data("SecretComment".utf8), leadingFFCount: 3)
         let midScanApp1 = makeSegment(marker: 0xE1, payload: Data("Exif\0\0MidScanGPS".utf8))
+        let midScanDHT = makeSegment(marker: 0xC4, payload: Data([0x10, 0x20, 0x30, 0x40]))
         let midScanCom = makeSegment(marker: 0xFE, payload: Data("MidScanComment".utf8))
         let sos1 = makeSegment(marker: 0xDA, payload: Data([0x01, 0x02])) + Data([0x11, 0xFF, 0x00, 0x22, 0xFF, 0xD0, 0x33])
         let sos2 = makeSegment(marker: 0xDA, payload: Data([0x01, 0x02])) + Data([0x44, 0x55])
@@ -202,6 +203,7 @@ final class SharedPreviewTests: XCTestCase {
         syntheticMultiScan.append(paddedComment)
         syntheticMultiScan.append(sos1)
         syntheticMultiScan.append(midScanApp1)
+        syntheticMultiScan.append(midScanDHT)
         syntheticMultiScan.append(midScanCom)
         syntheticMultiScan.append(sos2)
         syntheticMultiScan.append(contentsOf: [0xFF, 0xD9])
@@ -210,6 +212,7 @@ final class SharedPreviewTests: XCTestCase {
         let scrubbed = try XCTUnwrap(SharedPreview.stripMetadataSegments(from: syntheticMultiScan))
         XCTAssertTrue(scrubbed.suffix(2).elementsEqual([0xFF, 0xD9]))
         XCTAssertNotNil(scrubbed.range(of: Data("ICC_PROFILE\0".utf8)), "valid APP2 ICC profile must be kept")
+        XCTAssertNotNil(scrubbed.range(of: midScanDHT), "inter-scan DHT segment in progressive JPEG must be kept")
         XCTAssertNotNil(scrubbed.range(of: Data([0xFF, 0x00])), "entropy 0xFF 0x00 stuffing must be preserved")
         XCTAssertNotNil(scrubbed.range(of: Data([0xFF, 0xD0])), "entropy RST0 marker must be preserved")
         for secret in ["GPSLatitude", "SecretMPFPayload", "SecretIPTC", "SecretComment", "MidScanGPS", "MidScanComment", "TrailingSecretAfterEOI"] {
