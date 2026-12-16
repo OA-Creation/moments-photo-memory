@@ -301,22 +301,50 @@ struct MemoryComments: View {
     let memory: Memory
     var isLarge = false
     var autoFocusReply = false
+    var onConsumeAutoFocusReply: (() -> Void)? = nil
     @Query private var comments: [Comment]
 
-    init(memory: Memory, isLarge: Bool = false, autoFocusReply: Bool = false) {
+    init(
+        memory: Memory,
+        isLarge: Bool = false,
+        autoFocusReply: Bool = false,
+        onConsumeAutoFocusReply: (() -> Void)? = nil
+    ) {
         self.memory = memory
         self.isLarge = isLarge
         self.autoFocusReply = autoFocusReply
+        self.onConsumeAutoFocusReply = onConsumeAutoFocusReply
         let memoryID = memory.id
         _comments = Query(filter: #Predicate<Comment> { $0.memoryID == memoryID }, sort: \Comment.createdAt)
     }
 
     var body: some View {
         if isLarge {
-            CommentThreadList(memoryID: memory.id, comments: comments, autoFocusReply: autoFocusReply)
+            CommentThreadList(
+                memoryID: memory.id,
+                comments: comments,
+                autoFocusReply: autoFocusReply,
+                onConsumeAutoFocusReply: onConsumeAutoFocusReply
+            )
         } else if !comments.isEmpty {
             MemoryCommentsPopoverButton(memory: memory, count: comments.count, preloadedComments: comments)
         }
+    }
+
+    /// Expands the reply composer for `memoryID` when one-shot auto-focus is
+    /// requested and immediately invokes `onConsume` so subsequent `⌘I` toggles
+    /// do not reopen the composer.
+    static func applyAutoFocusReply(
+        _ autoFocusReply: Bool,
+        memoryID: String,
+        composingFor: inout String?,
+        onConsume: (() -> Void)?
+    ) {
+        guard autoFocusReply else { return }
+        if composingFor == nil {
+            composingFor = memoryID
+        }
+        onConsume?()
     }
 }
 
@@ -357,13 +385,20 @@ private struct CommentThreadList: View {
     let memoryID: String
     let comments: [Comment]
     var autoFocusReply = false
+    var onConsumeAutoFocusReply: (() -> Void)? = nil
     /// The comment being answered, or `memoryID` for a new comment.
     @State private var composingFor: String?
 
-    init(memoryID: String, comments: [Comment], autoFocusReply: Bool = false) {
+    init(
+        memoryID: String,
+        comments: [Comment],
+        autoFocusReply: Bool = false,
+        onConsumeAutoFocusReply: (() -> Void)? = nil
+    ) {
         self.memoryID = memoryID
         self.comments = comments
         self.autoFocusReply = autoFocusReply
+        self.onConsumeAutoFocusReply = onConsumeAutoFocusReply
         _composingFor = State(initialValue: autoFocusReply ? memoryID : nil)
     }
 
@@ -394,10 +429,21 @@ private struct CommentThreadList: View {
             }
         }
         .accessibilityIdentifier("library.comments.\(memoryID)")
+        .onAppear {
+            MemoryComments.applyAutoFocusReply(
+                autoFocusReply,
+                memoryID: memoryID,
+                composingFor: &composingFor,
+                onConsume: onConsumeAutoFocusReply
+            )
+        }
         .onChange(of: autoFocusReply) { _, focus in
-            if focus, composingFor == nil {
-                composingFor = memoryID
-            }
+            MemoryComments.applyAutoFocusReply(
+                focus,
+                memoryID: memoryID,
+                composingFor: &composingFor,
+                onConsume: onConsumeAutoFocusReply
+            )
         }
     }
 }

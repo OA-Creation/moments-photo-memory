@@ -333,6 +333,7 @@ final class ViewerFlight {
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(1))
             guard let self, self.shot?.id == id else { return }
+            self.isClosingFlightFlag = false
             self.shot = nil
             self.hidesViewerPhoto = false
             self.endFreezeWindow()

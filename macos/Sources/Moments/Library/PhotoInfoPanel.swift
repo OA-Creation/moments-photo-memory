@@ -29,6 +29,9 @@ struct PhotoInfoPanel: View {
     /// When true (opened from Partner Activity), expands and focuses the reply
     /// composer on the target memory once the info panel settles.
     var autoFocusReply: Bool = false
+    /// Called once `autoFocusReply` is consumed so toggling the info column
+    /// (`⌘I`) never reopens the reply composer.
+    var onConsumeAutoFocusReply: (() -> Void)? = nil
 
     /// Loaded lazily after `TransitionFreezeGate` settles (and cached by
     /// `PhotoInfoPanelCache`) so opening `PhotoViewer` never attaches two cold
@@ -61,7 +64,8 @@ struct PhotoInfoPanel: View {
         isEditing: Binding<Bool>,
         entrance: Bool = false,
         isInFlight: Bool = false,
-        autoFocusReply: Bool = false
+        autoFocusReply: Bool = false,
+        onConsumeAutoFocusReply: (() -> Void)? = nil
     ) {
         self.item = item
         self.counterpartItems = counterpartItems
@@ -70,6 +74,7 @@ struct PhotoInfoPanel: View {
         self.entrance = entrance
         self.isInFlight = isInFlight
         self.autoFocusReply = autoFocusReply
+        self.onConsumeAutoFocusReply = onConsumeAutoFocusReply
         _placeText = State(initialValue: item.namedPlace ?? "")
     }
 
@@ -115,13 +120,20 @@ struct PhotoInfoPanel: View {
                     if isInFlight {
                         inFlightMemoryPreview
                     } else if counterpartItems.isEmpty {
-                        PhotoMemories(item: item, state: libraryState, isLarge: true, autoFocusReply: autoFocusReply)
+                        PhotoMemories(
+                            item: item,
+                            state: libraryState,
+                            isLarge: true,
+                            autoFocusReply: autoFocusReply,
+                            onConsumeAutoFocusReply: onConsumeAutoFocusReply
+                        )
                     } else {
                         MergedPhotoMemories(
                             primary: item,
                             counterparts: counterpartItems,
                             state: libraryState,
-                            autoFocusReply: autoFocusReply
+                            autoFocusReply: autoFocusReply,
+                            onConsumeAutoFocusReply: onConsumeAutoFocusReply
                         )
                     }
                 }
@@ -140,6 +152,13 @@ struct PhotoInfoPanel: View {
                     people = cached
                 }
             }
+            consumeAutoFocusIfNoTargetMemory()
+        }
+        .onChange(of: autoFocusReply) { _, _ in
+            consumeAutoFocusIfNoTargetMemory()
+        }
+        .onChange(of: isInFlight) { _, _ in
+            consumeAutoFocusIfNoTargetMemory()
         }
         .task(id: panelListsKey) {
             let waited = TransitionFreezeGate.shared.isInFlight
@@ -822,6 +841,25 @@ struct PhotoInfoPanel: View {
         )
     }
 
+    private var hasAutoReplyTargetMemory: Bool {
+        if counterpartItems.isEmpty {
+            let allMemories = item.memories
+            let own = allMemories.filter(\.isOwn).max { $0.updatedAt < $1.updatedAt }
+            let ownID = own?.id
+            let others = allMemories.filter {
+                $0.id != ownID && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+            return Self.autoReplyTargetMemoryID(orderedMemories: others + (own.map { [$0] } ?? [])) != nil
+        }
+        let merged = Self.mergedMemoryState(primary: item, counterparts: counterpartItems)
+        return Self.autoReplyTargetMemoryID(orderedMemories: merged.orderedMemories) != nil
+    }
+
+    private func consumeAutoFocusIfNoTargetMemory() {
+        guard !isInFlight, autoFocusReply, !hasAutoReplyTargetMemory else { return }
+        onConsumeAutoFocusReply?()
+    }
+
     /// Picks which memory should expand its reply composer when opened from
     /// Partner Activity: prefers the latest partner memory, falling back to the
     /// latest own memory (e.g. when the partner replied to an own memory).
@@ -845,6 +883,7 @@ private struct MergedPhotoMemories: View {
     let counterparts: [MediaItem]
     let state: LibraryViewState
     var autoFocusReply = false
+    var onConsumeAutoFocusReply: (() -> Void)? = nil
 
     var body: some View {
         let merged = PhotoInfoPanel.mergedMemoryState(primary: primary, counterparts: counterparts)
@@ -894,7 +933,12 @@ private struct MergedPhotoMemories: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityIdentifier("library.memory.other.\(memory.id)")
-            MemoryComments(memory: memory, isLarge: true, autoFocusReply: autoReplyMemoryID == memory.id)
+            MemoryComments(
+                memory: memory,
+                isLarge: true,
+                autoFocusReply: autoReplyMemoryID == memory.id,
+                onConsumeAutoFocusReply: autoReplyMemoryID == memory.id ? onConsumeAutoFocusReply : nil
+            )
                 .padding(.leading, 12)
         }
     }
@@ -917,7 +961,12 @@ private struct MergedPhotoMemories: View {
             MemoryEditor(item: targetItem, state: state, isLarge: true)
             AINotOrganizedLine(item: targetItem)
             if let own {
-                MemoryComments(memory: own, isLarge: true, autoFocusReply: autoReplyMemoryID == own.id)
+                MemoryComments(
+                    memory: own,
+                    isLarge: true,
+                    autoFocusReply: autoReplyMemoryID == own.id,
+                    onConsumeAutoFocusReply: autoReplyMemoryID == own.id ? onConsumeAutoFocusReply : nil
+                )
                     .padding(.leading, 12)
             }
         }

@@ -3603,7 +3603,6 @@ private struct PartnerMemoryText: View {
     let memoryID: String
     let text: String
     let isLarge: Bool
-    var autoReplyMemoryID: String? = nil
     /// Latched once the words are armed, so a later redraw (after the ink
     /// disarms them) does not cut the ink short.
     @State private var inks: Bool
@@ -3648,6 +3647,9 @@ struct PhotoMemories: View {
     /// When set in the viewer (e.g. opened from Partner Activity), expands and
     /// focuses the reply composer for the matching memory once.
     var autoFocusReply: Bool = false
+    /// Called once `autoFocusReply` is consumed so subsequent `⌘I` toggles do
+    /// not reopen the reply composer.
+    var onConsumeAutoFocusReply: (() -> Void)? = nil
 
     var body: some View {
         let allMemories = item.memories
@@ -3668,7 +3670,8 @@ struct PhotoMemories: View {
                 own: own,
                 others: others,
                 isLarge: isLarge,
-                autoReplyMemoryID: autoReplyID
+                autoReplyMemoryID: autoReplyID,
+                onConsumeAutoFocusReply: onConsumeAutoFocusReply
             )
         }
     }
@@ -3685,7 +3688,12 @@ struct PhotoMemories: View {
                 // for each reason (12-05 review, item 5).
                 AINotOrganizedLine(item: item)
                 if let own {
-                    MemoryComments(memory: own, isLarge: true, autoFocusReply: autoReplyMemoryID == own.id)
+                    MemoryComments(
+                        memory: own,
+                        isLarge: true,
+                        autoFocusReply: autoReplyMemoryID == own.id,
+                        onConsumeAutoFocusReply: autoReplyMemoryID == own.id ? onConsumeAutoFocusReply : nil
+                    )
                         .padding(.leading, 12)
                 }
             }
@@ -3730,6 +3738,7 @@ private struct PhotoMemoriesWithOthers: View {
     let others: [Memory]
     let isLarge: Bool
     var autoReplyMemoryID: String? = nil
+    var onConsumeAutoFocusReply: (() -> Void)? = nil
 
     @ViewBuilder
     private func memoryText(_ memory: Memory) -> some View {
@@ -3790,7 +3799,12 @@ private struct PhotoMemoriesWithOthers: View {
     @ViewBuilder
     private func gridOrLargeComments(_ memory: Memory) -> some View {
         if isLarge {
-            MemoryComments(memory: memory, isLarge: true, autoFocusReply: autoReplyMemoryID == memory.id)
+            MemoryComments(
+                memory: memory,
+                isLarge: true,
+                autoFocusReply: autoReplyMemoryID == memory.id,
+                onConsumeAutoFocusReply: autoReplyMemoryID == memory.id ? onConsumeAutoFocusReply : nil
+            )
         } else if let watchedCounts = state.commentCounts {
             if let count = watchedCounts.countsByMemoryID[memory.id], count > 0 {
                 MemoryCommentsPopoverButton(memory: memory, count: count)
@@ -3932,7 +3946,6 @@ struct FloatingMemoryAnchor: PreferenceKey {
 /// `MemoryFieldChrome` for the viewer's column only.
 private struct LargeMemoryFieldChrome: ViewModifier {
     let isLarge: Bool
-    var autoReplyMemoryID: String? = nil
     let isFocused: Bool
     let reduceMotion: Bool
 

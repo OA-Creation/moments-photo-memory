@@ -254,6 +254,82 @@ final class ViewerShortcutsTests: XCTestCase {
         XCTAssertNil(afterDelete?.initialFocus)
     }
 
+    func testViewerInitialFocusConsumesOnceAndAllowsRepeatedPartnerOpen() {
+        let selection = SelectionModel()
+        selection.openViewer("p1", in: ["p1", "p2"], showInfo: true, initialFocus: .reply)
+        XCTAssertEqual(selection.viewerRequest?.showInfo, true)
+        XCTAssertEqual(selection.viewerRequest?.initialFocus, .reply)
+        XCTAssertEqual(selection.currentStop.viewerRequest?.showInfo, true)
+        XCTAssertNil(selection.currentStop.viewerRequest?.initialFocus)
+
+        // Consuming once clears ViewerRequest.initialFocus while preserving showInfo,
+        // so a subsequent click from Partner Activity transitions nil -> .reply and triggers .onChange.
+        XCTAssertEqual(selection.consumeViewerInitialFocus(), .reply)
+        XCTAssertNil(selection.viewerRequest?.initialFocus)
+        XCTAssertEqual(selection.viewerRequest?.showInfo, true)
+        XCTAssertNil(selection.consumeViewerInitialFocus())
+
+        selection.openViewer("p2", in: ["p1", "p2"], initialFocus: .reply)
+        XCTAssertEqual(selection.viewerRequest?.showInfo, false)
+        XCTAssertEqual(selection.viewerRequest?.initialFocus, .reply)
+        XCTAssertEqual(selection.consumeViewerInitialFocus(), .reply)
+        XCTAssertNil(selection.viewerRequest?.initialFocus)
+
+        // PhotoViewer gates autoFocusReply on settled flight and matching loaded item,
+        // and MemoryComments consumes pendingInitialFocus so ⌘I never reopens the reply box.
+        var pending: ViewerInitialFocus? = .reply
+        XCTAssertFalse(PhotoViewer.shouldAutoFocusReply(
+            pendingInitialFocus: pending,
+            hasSettledOpenFlight: false,
+            loadedItemID: "p2",
+            requestedItemID: "p2"
+        ))
+        XCTAssertFalse(PhotoViewer.shouldAutoFocusReply(
+            pendingInitialFocus: pending,
+            hasSettledOpenFlight: true,
+            loadedItemID: "p1",
+            requestedItemID: "p2"
+        ))
+        XCTAssertTrue(PhotoViewer.shouldAutoFocusReply(
+            pendingInitialFocus: pending,
+            hasSettledOpenFlight: true,
+            loadedItemID: "p2",
+            requestedItemID: "p2"
+        ))
+
+        var composingFor: String?
+        MemoryComments.applyAutoFocusReply(
+            PhotoViewer.shouldAutoFocusReply(
+                pendingInitialFocus: pending,
+                hasSettledOpenFlight: true,
+                loadedItemID: "p2",
+                requestedItemID: "p2"
+            ),
+            memoryID: "m-partner",
+            composingFor: &composingFor,
+            onConsume: { pending = nil }
+        )
+        XCTAssertEqual(composingFor, "m-partner")
+        XCTAssertNil(pending)
+
+        // After Esc/send clears composingFor and the user toggles ⌘I, reply stays closed.
+        composingFor = nil
+        let wantsOnRemount = PhotoViewer.shouldAutoFocusReply(
+            pendingInitialFocus: pending,
+            hasSettledOpenFlight: true,
+            loadedItemID: "p2",
+            requestedItemID: "p2"
+        )
+        XCTAssertFalse(wantsOnRemount)
+        MemoryComments.applyAutoFocusReply(
+            wantsOnRemount,
+            memoryID: "m-partner",
+            composingFor: &composingFor,
+            onConsume: { XCTFail("Consumed reply focus must not fire again on remount") }
+        )
+        XCTAssertNil(composingFor)
+    }
+
     func testAutoReplyTargetMemoryPrefersLatestPartnerMemoryThenFallsBackToOwn() {
         let own = Memory(id: "m-own", text: "My note", author: .me, mediaID: "p1")
         let partner1 = Memory(id: "m-partner-1", text: "First partner note", author: .partner, mediaID: "p1")

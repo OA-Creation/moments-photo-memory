@@ -404,6 +404,17 @@ struct PhotoViewer: View {
             if !isFocused {
                 isFocused = true
             }
+            _ = selection.consumeViewerInitialFocus()
+            if request.showInfo && !showingInfo {
+                showingInfo = true
+            }
+            if let pending = pendingInitialFocus {
+                if !showingInfo { showingInfo = true }
+                if pending == .memory {
+                    pendingInitialFocus = nil
+                    focusMemoryEditor()
+                }
+            }
             installEventMonitor()
             startResponderObserver()
             registerCommands()
@@ -503,12 +514,22 @@ struct PhotoViewer: View {
         // Taken apart, a shot taken out, or Undo: the strip and the photos
         // ready to slide in follow.
         .onChange(of: selection.viewerRequest?.itemIDs ?? []) { _, _ in rebuildPaging() }
+        .onChange(of: selection.viewerRequest?.showInfo) { _, wantsInfo in
+            if wantsInfo == true, !showingInfo {
+                showingInfo = true
+            }
+        }
         .onChange(of: selection.viewerRequest?.initialFocus) { _, focus in
             guard let focus else { return }
-            pendingInitialFocus = focus
+            _ = selection.consumeViewerInitialFocus()
             if !showingInfo { showingInfo = true }
             if !hasSettledOpenFlight { hasSettledOpenFlight = true }
-            if focus == .memory { focusMemoryEditor() }
+            if focus == .memory {
+                pendingInitialFocus = nil
+                focusMemoryEditor()
+            } else {
+                pendingInitialFocus = focus
+            }
         }
         .onChange(of: stacks.generation) { _, _ in
             // The grid's cell for this photo may now be another shot.
@@ -898,6 +919,7 @@ struct PhotoViewer: View {
         hasSettledOpenFlight = true
         let next = !showingInfo
         if !next {
+            pendingInitialFocus = nil
             libraryState.focusedMemoryItemID = nil
             isEditingInfo = false
             NSApp.keyWindow?.makeFirstResponder(nil)
@@ -1264,6 +1286,17 @@ struct PhotoViewer: View {
         runtimeBox.eventMonitor = nil
     }
 
+    static func shouldAutoFocusReply(
+        pendingInitialFocus: ViewerInitialFocus?,
+        hasSettledOpenFlight: Bool,
+        loadedItemID: String?,
+        requestedItemID: String
+    ) -> Bool {
+        pendingInitialFocus == .reply
+            && hasSettledOpenFlight
+            && loadedItemID == requestedItemID
+    }
+
     /// The right-hand column: when, where, who, and the words written for
     /// this photo (and any folded cross-partner duplicate counterpart), each
     /// editable in place.
@@ -1278,7 +1311,17 @@ struct PhotoViewer: View {
                 isEditing: $isEditingInfo,
                 entrance: !hasEntered,
                 isInFlight: !hasSettledOpenFlight,
-                autoFocusReply: pendingInitialFocus == .reply && hasSettledOpenFlight
+                autoFocusReply: Self.shouldAutoFocusReply(
+                    pendingInitialFocus: pendingInitialFocus,
+                    hasSettledOpenFlight: hasSettledOpenFlight,
+                    loadedItemID: item.id,
+                    requestedItemID: request.itemID
+                ),
+                onConsumeAutoFocusReply: {
+                    if pendingInitialFocus == .reply {
+                        pendingInitialFocus = nil
+                    }
+                }
             )
             .id(item.id)
         } else {
@@ -1709,6 +1752,7 @@ struct PhotoViewer: View {
             item = nil
             image = nil
             isFavorite = false
+            pendingInitialFocus = nil
             syncCommands()
             return
         }

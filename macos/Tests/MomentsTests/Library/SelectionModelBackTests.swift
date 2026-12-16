@@ -74,6 +74,28 @@ final class SelectionModelBackTests: XCTestCase {
         XCTAssertNil(model.backTarget)
     }
 
+    func testBackDoesNotReplayInitialFocusAfterOpeningFromPartnerActivity() {
+        let directStop = NavigationStop(
+            page: .library,
+            viewerRequest: ViewerRequest(itemIDs: ["p1"], itemID: "p1", initialFocus: .reply)
+        )
+        XCTAssertNil(directStop.viewerRequest?.initialFocus, "NavigationStop must strip one-shot initialFocus")
+
+        let model: SelectionModel = SelectionModel()
+        model.openViewer("p2", in: ["p1", "p2", "p3"], initialFocus: .reply)
+        XCTAssertEqual(model.viewerRequest?.initialFocus, .reply)
+        XCTAssertNil(model.currentStop.viewerRequest?.initialFocus, "currentStop must not capture initialFocus")
+
+        model.showTrip("trip-a")
+        settle(model)
+        XCTAssertNil(model.viewerRequest)
+
+        model.goBack()
+        XCTAssertEqual(model.page, .library)
+        XCTAssertEqual(model.viewerRequest, ViewerRequest(itemIDs: ["p1", "p2", "p3"], itemID: "p2", initialFocus: nil))
+        XCTAssertNil(model.viewerRequest?.initialFocus, "Going back must not reopen the reply composer")
+    }
+
     func testShowInLibraryFromTheLargeMapLeadsBackToTheMap() {
         let model: SelectionModel = SelectionModel()
         model.page = .trips
