@@ -67,6 +67,28 @@
         }
       }
     },
+    "Automatic translation is off. Memories and replies stay in their original language (you can still touch and hold to translate with AI)." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Automatische Übersetzung ist aus. Erinnerungen und Antworten bleiben im Original (Gedrückt halten für KI-Übersetzung weiterhin möglich)."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Automatic translation is off. Memories and replies stay in their original language (you can still touch and hold to translate with AI)."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已关闭自动翻译，所有回忆与留言将直接显示原文（仍可长按单条精译）。"
+          }
+        }
+      }
+    },
     "Automatically translates memories and replies your partner writes in another language. What you write stays as written." : {
       "localizations" : {
         "de" : {
@@ -525,6 +547,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "默认由 Apple 离线翻译，不联网也能用；右键单条可「用我的 AI 精译」。"
+          }
+        }
+      }
+    },
+    "Uses Apple offline translation by default. Touch and hold any item to refine with your AI." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Standardmäßig offline über Apple. Gedrückt halten, um einzelne Einträge mit deiner KI zu übersetzen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Uses Apple offline translation by default. Touch and hold any item to refine with your AI."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "默认由 Apple 离线翻译，不联网也能用；长按单条可「用我的 AI 精译」。"
           }
         }
       }

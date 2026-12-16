@@ -261,7 +261,9 @@ extension SyncCoordinator: SyncZoneCopy {
     }
 
     private func zoneRecords(of type: SyncRecordType) -> [SyncRecord] {
-        state.allBaseKeys().filter { $0.type == type }.compactMap { self.state.base(for: $0) }
+        let keys = state.allBaseKeys().filter { $0.type == type }
+        let ordered = scaleEnabled ? SyncStateStore.bucketedByShard(keys, key: { $0 }) : keys
+        return ordered.compactMap { self.state.base(for: $0) }
     }
 }
 
