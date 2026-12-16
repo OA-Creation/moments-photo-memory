@@ -56,6 +56,10 @@ struct SyncModelApplier {
     /// specific zone (`SyncModelCoding.coupleCircleID` for `.shared`, or bare
     /// `circleID` for `.circle`).
     let defaultDailyCircleID: String?
+    /// Gates `DailyCirclesFlag`-guarded synced decisions (such as
+    /// `moments.people.recipientBindings`) so flag-off devices perform zero
+    /// writes or deletions on them.
+    let dailyCirclesEnabled: Bool
 
     init(
         context: ModelContext,
@@ -63,7 +67,8 @@ struct SyncModelApplier {
         orphans: SyncOrphanLinks,
         avatars: PersonAvatarFiles? = nil,
         mediaChildLinkBatch: MediaChildLinkBatch? = nil,
-        defaultDailyCircleID: String? = nil
+        defaultDailyCircleID: String? = nil,
+        dailyCirclesEnabled: Bool = DailyCirclesFlag.isEnabled
     ) {
         self.context = context
         self.accounts = accounts
@@ -71,6 +76,7 @@ struct SyncModelApplier {
         self.avatars = avatars
         self.mediaChildLinkBatch = mediaChildLinkBatch
         self.defaultDailyCircleID = defaultDailyCircleID
+        self.dailyCirclesEnabled = dailyCirclesEnabled
     }
 
     func apply(_ record: SyncRecord) throws {
@@ -676,9 +682,28 @@ struct SyncModelApplier {
     }
 
     private func applySyncedDecisionEnvelope(_ r: SyncRecord, decisionKey: String) throws {
-        guard CrossDeviceSyncKeys.isSyncedDecisionKey(decisionKey) else { return }
+        guard CrossDeviceSyncKeys.isSyncedDecisionKey(decisionKey, dailyCirclesEnabled: dailyCirclesEnabled) else { return }
         let stamp = SyncRecord.normalizedDate(r.date("updatedAt") ?? .now)
         let payload = r.string("memberPersonIDs") ?? ""
+
+        if decisionKey == CrossDeviceSyncKeys.personRecipientBindingsKey {
+            let trimmed = payload.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+                try writeDecision(key: decisionKey, value: nil, updatedAt: stamp)
+                return
+            }
+            guard let decoded = PersonRecipientBindings.decodeStrictJSON(trimmed),
+                  let canonicalData = decoded.encodeJSONData() else {
+                MomentsLog.error(.sharing, "person-recipient-bindings-decode-failed")
+                return
+            }
+            try writeDecision(
+                key: decisionKey,
+                value: canonicalData,
+                updatedAt: stamp
+            )
+            return
+        }
 
         if decisionKey == CrossDeviceSyncKeys.recentReadActivityIDs {
             let incoming = SyncedReadStateStore.decode(payload)
@@ -946,7 +971,7 @@ struct SyncModelApplier {
 
     private func deletePeopleGroup(_ id: String, _ key: SyncRecordKey) throws -> Set<SyncRecordKey> {
         if let decisionKey = CrossDeviceSyncKeys.decisionKey(fromSyncedRecordID: id) {
-            guard CrossDeviceSyncKeys.isSyncedDecisionKey(decisionKey),
+            guard CrossDeviceSyncKeys.isSyncedDecisionKey(decisionKey, dailyCirclesEnabled: dailyCirclesEnabled),
                   let row = try find(LocalDecision.self, #Predicate { $0.key == decisionKey }) else {
                 return []
             }
@@ -1318,7 +1343,8 @@ enum OwnZoneGhostEviction {
         otherZonesHold: (SyncRecordKey) -> Bool,
         previews: SharedPreviewFiles?,
         avatars: PersonAvatarFiles?,
-        photosSource: (any PhotosAssetSource)?
+        photosSource: (any PhotosAssetSource)?,
+        dailyCirclesEnabled: Bool = DailyCirclesFlag.isEnabled
     ) async throws -> Result {
         var result = Result()
 
@@ -1658,6 +1684,7 @@ enum OwnZoneGhostEviction {
             evictedTripIDs: evictedTripIDs,
             ownZoneBaseKeys: ownZoneBaseKeys,
             hasAnySurvivingOwnContent: hasAnySurvivingOwnContent,
+            dailyCirclesEnabled: dailyCirclesEnabled,
             in: context
         )
         result.evictedDecisionCount = decisionsOutcome.deletedCount
@@ -1729,6 +1756,7 @@ enum OwnZoneGhostEviction {
         evictedTripIDs: Set<String>,
         ownZoneBaseKeys: Set<SyncRecordKey>,
         hasAnySurvivingOwnContent: Bool,
+        dailyCirclesEnabled: Bool,
         in context: ModelContext
     ) -> (deletedCount: Int, modified: Bool) {
         var deletedCount = 0
@@ -1875,7 +1903,7 @@ enum OwnZoneGhostEviction {
                 deleteDecision(bookRow)
             }
 
-            for row in rows where CrossDeviceSyncKeys.isSyncedDecisionKey(row.key) {
+            for row in rows where CrossDeviceSyncKeys.isSyncedDecisionKey(row.key, dailyCirclesEnabled: dailyCirclesEnabled) {
                 // Never delete pre-import user-written drafts.
                 if row.key.hasPrefix(CrossDeviceSyncKeys.recentDraftPrefix) { continue }
                 let recordID = CrossDeviceSyncKeys.syncedDecisionRecordID(forKey: row.key)

@@ -99,19 +99,10 @@ enum PersonBindingStore {
 
     /// Deterministic JSON encoding shared by local `LocalDecision` and S2's encrypted `moments-own` sync.
     static func encodePayload(_ bindings: PersonRecipientBindings) -> Data? {
-        let sorted = bindings.values.values.sorted { $0.personID < $1.personID }
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        encoder.dateEncodingStrategy = .iso8601
-        return try? encoder.encode(sorted)
+        bindings.encodeJSONData()
     }
 
     static func decodePayload(_ data: Data) -> PersonRecipientBindings {
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        guard let list = try? decoder.decode([PersonRecipientBinding].self, from: data) else {
-            return PersonRecipientBindings()
-        }
-        return PersonRecipientBindings(list: list)
+        PersonRecipientBindings.decodeJSON(data)
     }
 }

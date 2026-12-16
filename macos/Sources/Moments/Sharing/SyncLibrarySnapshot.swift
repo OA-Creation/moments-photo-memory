@@ -45,13 +45,18 @@ final class SyncLibrarySnapshot {
     ]
 
     /// Deleting one of these can change rows a save does not name (a photo's
-    /// place, a place's parent, or a person's relation/group/known-places
-    /// decision), so it means a whole read.
+    /// place or a place's parent), so it means a whole read. `LocalDecision`
+    /// saves and deletions are refreshed incrementally via `decisionSnapshot`.
     static let deletionsReadWhole: Set<String> = [
         String(describing: Place.self),
-        String(describing: Trip.self),
-        String(describing: LocalDecision.self)
+        String(describing: Trip.self)
     ]
+
+    private let dailyCirclesEnabled: @Sendable () -> Bool
+
+    init(dailyCirclesEnabled: @escaping @Sendable () -> Bool = { DailyCirclesFlag.isEnabled }) {
+        self.dailyCirclesEnabled = dailyCirclesEnabled
+    }
 
     private var rows: [SyncRecordType: [PersistentIdentifier: SyncRecord]] = [:]
     /// Decision-backed records (`.peopleGroup`, `.knownPlaceBook`), keyed by
@@ -161,7 +166,7 @@ final class SyncLibrarySnapshot {
             for model in models { byRow[model.persistentModelID] = encode(model) }
             fresh[type] = byRow
         }
-        let decisions = try SyncModelCoding.decisionSnapshot(in: context)
+        let decisions = try SyncModelCoding.decisionSnapshot(in: context, dailyCirclesEnabled: dailyCirclesEnabled())
         add(.place, try context.fetch(FetchDescriptor<Place>())) { SyncModelCoding.record($0) }
         add(.tag, try context.fetch(FetchDescriptor<Tag>())) { SyncModelCoding.record($0) }
         add(.userGroup, try context.fetch(FetchDescriptor<UserGroup>())) { SyncModelCoding.record($0) }
@@ -243,11 +248,13 @@ final class SyncLibrarySnapshot {
             if let removed = rows[type]?.removeValue(forKey: id), type == .mediaItem { touched.insert(removed.id) }
         }
         let byEntity = Dictionary(grouping: changes.saved, by: \.entityName)
-        let decisionSaved = byEntity[String(describing: LocalDecision.self)] != nil
+        let localDecisionEntity = String(describing: LocalDecision.self)
+        let decisionChanged = byEntity[localDecisionEntity] != nil
+            || changes.deleted.contains { $0.entityName == localDecisionEntity }
         var personDecisionsChanged = false
         var tripDecisionsChanged = false
-        if decisionSaved {
-            let decisions = try SyncModelCoding.decisionSnapshot(in: context)
+        if decisionChanged {
+            let decisions = try SyncModelCoding.decisionSnapshot(in: context, dailyCirclesEnabled: dailyCirclesEnabled())
             personDecisionsChanged = decisions.relations != relationsByPerson || decisions.keyFaces != keyFacesByPerson
             tripDecisionsChanged = decisions.coverChoices != coverChoicesByTrip || decisions.coverFocuses != coverFocusesByTrip
             relationsByPerson = decisions.relations
@@ -412,35 +419,19 @@ final class SyncLibrarySnapshot {
         var unknownRows = false
 
         do {
-            if isLoaded {
-                if changes.deleted.contains(where: { Self.deletionsReadWhole.contains($0.entityName) }) {
-                    for id in changes.deleted {
-                        if let type = Self.recordType(of: id.entityName), let removed = rows[type]?[id] {
-                            deletedKeys.insert(removed.key)
-                        }
-                    }
-                    invalidate()
-                } else {
-                    for id in changes.deleted {
-                        guard let type = Self.recordType(of: id.entityName) else { continue }
-                        if let removed = rows[type]?.removeValue(forKey: id) {
-                            deletedKeys.insert(removed.key)
-                        }
-                    }
-                    if !changes.deleted.isEmpty { orderedMemo = nil }
-                }
-            }
-
+            let localDecisionEntity = String(describing: LocalDecision.self)
+            let deletedLocalDecision = changes.deleted.contains { $0.entityName == localDecisionEntity }
             let byEntity = Dictionary(grouping: changes.saved, by: \.entityName)
+            let savedLocalDecision = byEntity[localDecisionEntity] != nil
+            let decisionChanged = savedLocalDecision || deletedLocalDecision
             let needsDecisions = byEntity[String(describing: Person.self)] != nil
                 || byEntity[String(describing: Trip.self)] != nil
-                || byEntity[String(describing: LocalDecision.self)] != nil
+                || decisionChanged
             let decisions: SyncModelCoding.DecisionSnapshot? =
-                needsDecisions ? try SyncModelCoding.decisionSnapshot(in: context) : nil
-            if let decisions, byEntity[String(describing: LocalDecision.self)] != nil {
-                for group in decisions.peopleGroups { savedKeys.insert(group.key) }
-                if let book = decisions.knownPlaceBook { savedKeys.insert(book.key) }
-                if isLoaded {
+                needsDecisions ? try SyncModelCoding.decisionSnapshot(in: context, dailyCirclesEnabled: dailyCirclesEnabled()) : nil
+
+            if isLoaded {
+                if let decisions, decisionChanged {
                     let previousRelations = relationsByPerson
                     let previousKeyFaces = keyFacesByPerson
                     let previousCoverChoices = coverChoicesByTrip
@@ -470,13 +461,36 @@ final class SyncLibrarySnapshot {
                         : Dictionary(uniqueKeysWithValues: decisions.peopleGroups.map { ($0.id, $0) })
                     decisionRecords[.knownPlaceBook] = decisions.knownPlaceBook.map { [$0.id: $0] }
                     orderedMemo = nil
-                    if personDecisionsChanged {
-                        try reencodePeople(in: context)
-                    }
-                    if tripDecisionsChanged {
-                        try reencodeTrips(in: context)
+                    if !changes.deleted.contains(where: { Self.deletionsReadWhole.contains($0.entityName) }) {
+                        if personDecisionsChanged {
+                            try reencodePeople(in: context)
+                        }
+                        if tripDecisionsChanged {
+                            try reencodeTrips(in: context)
+                        }
                     }
                 }
+                if changes.deleted.contains(where: { Self.deletionsReadWhole.contains($0.entityName) }) {
+                    for id in changes.deleted {
+                        if let type = Self.recordType(of: id.entityName), let removed = rows[type]?[id] {
+                            deletedKeys.insert(removed.key)
+                        }
+                    }
+                    invalidate()
+                } else {
+                    for id in changes.deleted {
+                        guard let type = Self.recordType(of: id.entityName) else { continue }
+                        if let removed = rows[type]?.removeValue(forKey: id) {
+                            deletedKeys.insert(removed.key)
+                        }
+                    }
+                    if !changes.deleted.isEmpty { orderedMemo = nil }
+                }
+            }
+
+            if let decisions, savedLocalDecision {
+                for group in decisions.peopleGroups { savedKeys.insert(group.key) }
+                if let book = decisions.knownPlaceBook { savedKeys.insert(book.key) }
             }
             for (entity, ids) in byEntity {
                 let fetched: [(PersistentIdentifier, SyncRecord)]?
