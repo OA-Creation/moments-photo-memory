@@ -2543,14 +2543,20 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 guard canContinueDirectRead(engineAtStart: engineAtStart, generationAtStart: generationAtStart),
                       slot.formats?.needsUpdate != true,
                       slotsByZoneID[slot.zoneID] === slot else { continue }
+                slot.directReadGate.maxHold = nil
                 await readSlotDirectly(slot)
             }
             return ZoneDirectRead.BatchRunReport()
         }
 
         let now = directReadNow()
-        directReadSharedGate.maxHold = directReadBatchPolicy.effectiveMaxSharedGateBackoff
+        let sharedCap = directReadBatchPolicy.effectiveMaxSharedGateBackoff
+        directReadSharedGate.maxHold = sharedCap
         directReadSharedGate.healClockRollbackIfNeeded(now: now)
+        for slot in slots {
+            slot.directReadGate.maxHold = sharedCap
+            slot.directReadGate.healClockRollbackIfNeeded(now: now)
+        }
         guard directReadSharedGate.isReady(now: now) else {
             MomentsLog.notice(.sharing, "direct-read-shared-gate-held")
             return ZoneDirectRead.BatchRunReport()
@@ -2810,6 +2816,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 MomentsLog.notice(.sharing, "direct-read-wait", count: ZoneDirectRead.safeLogWaitSeconds(safeSeconds))
             } else {
                 let finiteWait = (seconds.isFinite && seconds > 0) ? seconds : 0
+                slot.directReadGate.maxHold = nil
                 slot.directReadGate.wait(finiteWait, now: directReadNow())
                 MomentsLog.notice(.sharing, "direct-read-wait", count: ZoneDirectRead.safeLogWaitSeconds(finiteWait))
             }

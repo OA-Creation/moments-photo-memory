@@ -1328,5 +1328,109 @@ final class CloudSyncEngineCircleSlotsAndDirectReadTests: XCTestCase {
         let rHealed = await onEngine.readZoneDirectly()
         XCTAssertEqual(rHealed.batchesRun, 1)
         XCTAssertEqual(onReads.withLock { $0 }, 2)
+
+        // 7. Round 3 regression A: normal direct read (no .wait ever hit) followed by large rollback (-500s, -3600s)
+        //    must self-heal slot.directReadGate immediately instead of locking out for 3615s.
+        let normalContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(normalContainer)
+        let normalEngine = try CloudSyncEngine.makeForTesting(
+            container: normalContainer,
+            scope: .privateDatabase,
+            zones: [.init(kind: .partnerShared, zoneID: sharedZoneID, stateFolder: dir("r3-norm-shared"))],
+            excludedZoneIDs: [ownPreviewsZoneID],
+            accounts: accounts,
+            previews: SharedPreviewFiles(folder: dir("r3-norm-previews")),
+            dailyCirclesEnabled: flagProvider
+        )
+        let normClock = OSAllocatedUnfairLock<Date>(initialState: tHigh)
+        let normReads = OSAllocatedUnfairLock<Int>(initialState: 0)
+        await normalEngine.testConfigureDirectRead(
+            policy: .init(maxZonesPerBatch: 2, interBatchDelay: 0.5, defaultRetryAfter: 5, maxRetriesPerZone: 1, maxSingleBackoff: 60, maxSharedGateBackoff: 180),
+            now: { normClock.withLock { $0 } },
+            sleep: { _ in },
+            handler: { _, _ in
+                normReads.withLock { $0 += 1 }
+                return nil
+            }
+        )
+        let normFirst = await normalEngine.readZoneDirectly()
+        XCTAssertEqual(normFirst.batchesRun, 1)
+        XCTAssertEqual(normReads.withLock { $0 }, 1)
+
+        // Large rollback (-500s > 180s cap) and (-3600s) after a normal read self-heal immediately.
+        normClock.withLock { $0 = tHigh.addingTimeInterval(-500) }
+        let normAfter500 = await normalEngine.readZoneDirectly()
+        XCTAssertEqual(normAfter500.batchesRun, 1, "slot gate must self-heal on large rollback after a normal read")
+        XCTAssertEqual(normReads.withLock { $0 }, 2)
+
+        normClock.withLock { $0 = tHigh.addingTimeInterval(-4_100) }
+        let normAfterHour = await normalEngine.readZoneDirectly()
+        XCTAssertEqual(normAfterHour.batchesRun, 1, "slot gate must self-heal on 1-hour rollback after a normal read")
+        XCTAssertEqual(normReads.withLock { $0 }, 3)
+
+        // 8. Round 3 regression B: medium rollback (-60s <= maxSharedGateBackoff 180s) after requestRateLimited(180)
+        //    and zoneBusy(60) shifts BOTH directReadSharedGate and slot.directReadGate in lockstep.
+        let shiftClock = OSAllocatedUnfairLock<Date>(initialState: tHigh)
+        let shiftReads = OSAllocatedUnfairLock<Int>(initialState: 0)
+        let shiftError = OSAllocatedUnfairLock<Error?>(initialState: CKError(.requestRateLimited, userInfo: [CKErrorRetryAfterKey: 180.0]))
+        let shiftContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(shiftContainer)
+        let shiftEngine = try CloudSyncEngine.makeForTesting(
+            container: shiftContainer,
+            scope: .privateDatabase,
+            zones: [.init(kind: .partnerShared, zoneID: sharedZoneID, stateFolder: dir("r3-shift-shared"))],
+            excludedZoneIDs: [ownPreviewsZoneID],
+            accounts: accounts,
+            previews: SharedPreviewFiles(folder: dir("r3-shift-previews")),
+            dailyCirclesEnabled: flagProvider
+        )
+        await shiftEngine.testConfigureDirectRead(
+            policy: .init(maxZonesPerBatch: 2, interBatchDelay: 0.5, defaultRetryAfter: 5, maxRetriesPerZone: 0, maxSingleBackoff: 60, maxSharedGateBackoff: 180),
+            now: { shiftClock.withLock { $0 } },
+            sleep: { _ in },
+            handler: { _, _ in
+                shiftReads.withLock { $0 += 1 }
+                return shiftError.withLock { $0 }
+            }
+        )
+        // 8a. requestRateLimited(180) at tHigh -> rollback -60s -> blocked at tHigh-60s, unlocks in lockstep at tHigh+120s (60s earlier than unshifted tHigh+180s).
+        let rl1 = await shiftEngine.readZoneDirectly()
+        XCTAssertTrue(rl1.stoppedEarlyForRateLimit)
+        XCTAssertEqual(shiftReads.withLock { $0 }, 1)
+
+        shiftClock.withLock { $0 = tHigh.addingTimeInterval(-60) }
+        let rlHeldAtRollback = await shiftEngine.readZoneDirectly()
+        XCTAssertEqual(rlHeldAtRollback.batchesRun, 0, "medium rollback must keep both gates holding")
+        XCTAssertEqual(shiftReads.withLock { $0 }, 1)
+
+        // Advance 180s from the shifted point (to tHigh + 120s): both shared gate and slot gate unlock together.
+        shiftError.withLock { $0 = CKError(.zoneBusy, userInfo: [CKErrorRetryAfterKey: 60.0]) }
+        shiftClock.withLock { $0 = tHigh.addingTimeInterval(120) }
+        let rlUnlocked = await shiftEngine.readZoneDirectly()
+        XCTAssertEqual(rlUnlocked.batchesRun, 1, "slot gate must shift in lockstep with shared gate and unlock at tHigh+120s")
+        XCTAssertEqual(shiftReads.withLock { $0 }, 2)
+
+        // 8b. zoneBusy(60) at tHigh+120s (slot gate only, shared gate clear) -> rollback -60s to tHigh+60s ->
+        //     stays held at tHigh+60s, then unlocks at tHigh+120s (60s after shifted point, 60s earlier than unshifted tHigh+180s).
+        shiftClock.withLock { $0 = tHigh.addingTimeInterval(60) }
+        let zbHeldAtRollback = await shiftEngine.readZoneDirectly()
+        XCTAssertEqual(zbHeldAtRollback.batchesRun, 0, "zoneBusy medium rollback must remain held initially")
+        XCTAssertEqual(shiftReads.withLock { $0 }, 2)
+
+        shiftError.withLock { $0 = nil }
+        shiftClock.withLock { $0 = tHigh.addingTimeInterval(120) }
+        let zbUnlocked = await shiftEngine.readZoneDirectly()
+        XCTAssertEqual(zbUnlocked.batchesRun, 1, "zoneBusy slot gate must shift and unlock 60s after rollback point")
+        XCTAssertEqual(shiftReads.withLock { $0 }, 3)
+
+        // 8c. Switching flag OFF resets slot.directReadGate.maxHold to nil so valid >300s wait is preserved.
+        DailyCirclesFlag.setEnabled(false, in: defaults)
+        shiftError.withLock { $0 = CKError(.requestRateLimited, userInfo: [CKErrorRetryAfterKey: 600.0]) }
+        shiftClock.withLock { $0 = tHigh.addingTimeInterval(140) }
+        _ = await shiftEngine.readZoneDirectly()
+        XCTAssertEqual(shiftReads.withLock { $0 }, 4)
+        shiftClock.withLock { $0 = tHigh.addingTimeInterval(440) } // +300s later
+        _ = await shiftEngine.readZoneDirectly()
+        XCTAssertEqual(shiftReads.withLock { $0 }, 4, "switching back to flag-off must clear maxHold and keep 600s wait")
     }
 }
