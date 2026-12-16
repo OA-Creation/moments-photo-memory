@@ -255,7 +255,8 @@ final class SyncScaleStep2BenchmarkTests: XCTestCase {
         }
         let offAvgMs = elapsedMs(since: offStart) / Double(iterations)
 
-        // Cold first edit (predicate + column projection)
+        // Cold first edit (predicate + column projection after cache invalidation)
+        await engineOn.invalidatePartnerOthersTripsCache()
         let onColdStart = ContinuousClock.now
         await engineOn.phoneSyncPrepare(saved: [memKey], deleted: [])
         let onColdMs = elapsedMs(since: onColdStart)
@@ -279,64 +280,6 @@ final class SyncScaleStep2BenchmarkTests: XCTestCase {
         let summary = String(
             format: "[Step2Bench partnerRefresh own=%d partner=%d] OFF avg: %.2f ms (%d scans) | ON cold: %.2f ms, warm avg: %.3f ms (%d scan)",
             ownCount, partnerCount, offAvgMs, offFetches, onColdMs, onWarmAvgMs, onFetches
-        )
-        print(summary)
-    }
-
-    /// 4. Off-main `removeReceivedRecords` main-thread max stall < 16 ms.
-    func testBenchmarkRemoveReceivedRecordsMainThreadStall() async throws {
-        let partnerCount = benchScale >= 50_000 ? 10_000 : 1_000
-        let storeURL = folder.appending(path: "bm-remove.sqlite")
-        let container = try MomentsPersistence.makeContainer(url: storeURL)
-        containers.append(container)
-
-        let ctx = ModelContext(container)
-        let partnerTrip = Trip(id: "t-bm-rm", name: "Partner", updatedAt: t0)
-        ctx.insert(partnerTrip)
-        for i in 0..<partnerCount {
-            let item = MediaItem(id: "m-bm-rm-\(i)", captureDate: t0, width: 100, height: 100, title: "", trip: partnerTrip, updatedAt: t0)
-            item.sourceRaw = SyncModelCoding.sharedSourceRaw
-            item.ownerAccountID = partnerAccount
-            ctx.insert(item)
-            if i % 2_000 == 1_999 { try ctx.save() }
-        }
-        try ctx.save()
-
-        let settingsStore = try SyncStateStore(folder: folder.appending(path: "bm-rm-settings", directoryHint: .isDirectory))
-        let controller = SharingController()
-        controller.testSyncScaleEnabled = true
-        controller.testConfigureAccountSwitchState(
-            container: container,
-            accountID: ownerAccount,
-            settingsStore: settingsStore,
-            settings: SyncStateStore.Settings(role: .participant)
-        )
-
-        var maxStallMs: Double = 0
-        var lastTick = ContinuousClock.now
-        let monitor = Task { @MainActor in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(2))
-                let now = ContinuousClock.now
-                let gap = elapsedMs(since: lastTick)
-                // Subtract the 2ms nominal sleep to measure scheduler stall.
-                maxStallMs = max(maxStallMs, max(0, gap - 2.0))
-                lastTick = now
-            }
-        }
-
-        let start = ContinuousClock.now
-        try await controller.testRemoveReceivedRecords()
-        let totalMs = elapsedMs(since: start)
-        monitor.cancel()
-
-        let verifyCtx = ModelContext(container)
-        XCTAssertTrue(try verifyCtx.fetch(FetchDescriptor<MediaItem>()).isEmpty)
-        XCTAssertLessThan(maxStallMs, 16.0, "Off-main removeReceivedRecords must keep main-thread stall < 16 ms")
-
-        let summary = String(
-            format: "[Step2Bench removeReceived %d] total: %.2f ms | main-thread max stall: %.2f ms",
-            partnerCount, totalMs, maxStallMs
         )
         print(summary)
     }

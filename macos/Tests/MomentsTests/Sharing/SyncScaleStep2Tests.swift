@@ -378,6 +378,8 @@ final class SyncScaleStep2Tests: XCTestCase {
             // Complete initial phone catch-up first (sets didPhoneLaunchCatchUp = true).
             await engineOff.phoneSyncPrepare(saved: [], deleted: [])
             await engineOn.phoneSyncPrepare(saved: [], deleted: [])
+            // Invalidate cache so edit 1 exercises the cold predicate + tripID == nil fallback query.
+            await engineOn.invalidatePartnerOthersTripsCache()
 
             // Incremental edit 1: cold cache -> 1 fetch for both OFF and ON; identical result sets.
             await engineOff.phoneSyncPrepare(saved: [SyncRecordKey(.memory, "mem-1")], deleted: [])
@@ -400,7 +402,7 @@ final class SyncScaleStep2Tests: XCTestCase {
             XCTAssertEqual(offFetches2, 2)
             XCTAssertEqual(onFetches2, 1, "Memory edits must hit cachedPartnerOthersTrips")
 
-            // Now partner arrives with a new MediaItem in a third trip via applyFetched -> invalidates cache.
+            // Now partner arrives with a new MediaItem in a third trip via applyFetched -> refreshes cache with t-partner-c.
             let partnerTripC = Trip(id: "t-partner-c", name: "Partner C", updatedAt: t0)
             ctx.insert(partnerTripC)
             try ctx.save()
@@ -417,12 +419,18 @@ final class SyncScaleStep2Tests: XCTestCase {
             incomingMedia["updatedAt"] = t0.addingTimeInterval(30) as CKRecordValue
             await engineOn.testApplyFetched(modifications: [incomingMedia])
 
-            // Next Memory edit refreshes cache and sees t-partner-c.
+            // Next Memory edit sees t-partner-c (populated by fetchFinished/phoneCatchUp or predicate re-fetch).
             await engineOn.phoneSyncPrepare(saved: [SyncRecordKey(.memory, "mem-1")], deleted: [])
-            let onFetches3 = await engineOn.testPartnerOthersTripsFetchCount()
             let onTrips3 = await engineOn.testPartnerOthersTrips(for: .own)
-            XCTAssertEqual(onFetches3, 2, "Fetched MediaItem must invalidate cachedPartnerOthersTrips")
             XCTAssertTrue(onTrips3.contains("t-partner-c"))
+
+            // Invalidating explicitly triggers a fresh predicate fetch that also sees t-partner-c.
+            await engineOn.invalidatePartnerOthersTripsCache()
+            await engineOn.phoneSyncPrepare(saved: [SyncRecordKey(.memory, "mem-1")], deleted: [])
+            let onFetches4 = await engineOn.testPartnerOthersTripsFetchCount()
+            let onTrips4 = await engineOn.testPartnerOthersTrips(for: .own)
+            XCTAssertEqual(onFetches4, 2)
+            XCTAssertTrue(onTrips4.contains("t-partner-c"))
         }
     }
 
@@ -533,162 +541,7 @@ final class SyncScaleStep2Tests: XCTestCase {
         XCTAssertEqual(snapOn.orderedRebuildCount, 1, "ON path calls flushPending(in:) without rebuilding ordered()")
     }
 
-    // MARK: 7. SharingController.removeReceivedRecords off-main equivalence & own preservation
-
-    func testRemoveReceivedRecordsOffMainEquivalenceAndOwnPreservation() async throws {
-        func populate(_ container: ModelContainer, previews: SharedPreviewFiles) throws {
-            let ctx = ModelContext(container)
-            let partnerPlace = Place(id: "place-partner", name: "Partner Cafe", kind: .spot)
-            let ownPlace = Place(id: "place-own", name: "Own Cafe", kind: .spot)
-            let partnerTrip = Trip(id: "t-partner-only", name: "Partner Only", updatedAt: t0)
-            let mixedTrip = Trip(id: "t-mixed", name: "Mixed", updatedAt: t0)
-            ctx.insert(partnerPlace)
-            ctx.insert(ownPlace)
-            ctx.insert(partnerTrip)
-            ctx.insert(mixedTrip)
-
-            let partnerItem = MediaItem(
-                id: "m-partner-rm",
-                captureDate: t0,
-                width: 100,
-                height: 100,
-                source: .file,
-                tripID: partnerTrip.id,
-                place: partnerPlace,
-                trip: partnerTrip,
-                localDayKey: "2026-04-01"
-            )
-            partnerItem.sourceRaw = SyncModelCoding.sharedSourceRaw
-            partnerItem.ownerAccountID = partnerAccount
-
-            let ownZoneItem = MediaItem(
-                id: "m-own-zone-keep",
-                captureDate: t0,
-                width: 100,
-                height: 100,
-                source: .file,
-                tripID: mixedTrip.id,
-                place: ownPlace,
-                trip: mixedTrip,
-                localDayKey: "2026-05-01"
-            )
-            ownZoneItem.sourceRaw = SyncModelCoding.sharedSourceRaw
-            ownZoneItem.ownerAccountID = MomentsAccount.localID
-
-            let localItem = MediaItem(
-                id: "m-local-keep",
-                captureDate: t0,
-                width: 100,
-                height: 100,
-                source: .file,
-                tripID: mixedTrip.id,
-                place: ownPlace,
-                trip: mixedTrip,
-                localDayKey: "2026-05-01"
-            )
-            localItem.ownerAccountID = MomentsAccount.localID
-            ctx.insert(partnerItem)
-            ctx.insert(ownZoneItem)
-            ctx.insert(localItem)
-
-            let partnerMem = Memory(id: "mem-partner", text: "Hers", author: .partner, authorAccountID: partnerAccount, mediaItem: partnerItem)
-            let ownMem = Memory(id: "mem-own", text: "Mine", author: .me, authorAccountID: MomentsAccount.localID, mediaItem: ownZoneItem)
-            ctx.insert(partnerMem)
-            ctx.insert(ownMem)
-
-            let pNote = PhotoNote(id: "pn-p", mediaID: partnerItem.id, authorAccountID: partnerAccount, text: "note", status: .done)
-            let oNote = PhotoNote(id: "pn-o", mediaID: ownZoneItem.id, authorAccountID: MomentsAccount.localID, text: "note", status: .done)
-            let tag = Tag(id: "tag-1", displayName: "Trip")
-
-            for model in [
-                Comment(id: "c-partner", memoryID: partnerMem.id, text: "c", authorAccountID: partnerAccount, createdAt: t0),
-                Comment(id: "c-own", memoryID: ownMem.id, text: "c2", authorAccountID: MomentsAccount.localID, createdAt: t0),
-                Favorite(mediaID: partnerItem.id, accountID: partnerAccount, isFavorite: true, mediaItem: partnerItem),
-                Favorite(mediaID: ownZoneItem.id, accountID: MomentsAccount.localID, isFavorite: true, mediaItem: ownZoneItem),
-                Moments.PlaceOverride(mediaID: partnerItem.id, accountID: partnerAccount, nameOverride: "P", mediaItem: partnerItem),
-                pNote,
-                oNote,
-                PlaceNote(id: "pln-p", placeName: "Partner Cafe", text: "latte", authorAccountID: partnerAccount, sourceNoteID: pNote.id),
-                PlaceNote(id: "pln-o", placeName: "Own Cafe", text: "tea", authorAccountID: MomentsAccount.localID),
-                CollectionMemory(id: "cm-p", scope: .trip, scopeKey: partnerTrip.id, text: "t", authorAccountID: partnerAccount),
-                CollectionMemory(id: "cm-o", scope: .trip, scopeKey: mixedTrip.id, text: "t2", authorAccountID: MomentsAccount.localID),
-                UserGroupItem(id: "ugi-p", groupID: "g1", mediaID: partnerItem.id, addedBy: partnerAccount),
-                UserGroupItem(id: "ugi-o", groupID: "g1", mediaID: ownZoneItem.id, addedBy: MomentsAccount.localID),
-                FaceObservation(id: "f-p", mediaID: partnerItem.id, rect: (0, 0, 0.5, 0.5), embedding: Data(), cropData: Data(), quality: 0.9),
-                FaceObservation(id: "f-o", mediaID: ownZoneItem.id, rect: (0, 0, 0.5, 0.5), embedding: Data(), cropData: Data(), quality: 0.9),
-                FaceScanRecord(id: partnerItem.id),
-                FaceScanRecord(id: ownZoneItem.id),
-                tag
-            ] as [any PersistentModel] {
-                ctx.insert(model)
-            }
-            partnerItem.addTag(tag, context: ctx)
-            try ctx.save()
-
-            _ = try previews.write(Data([1, 2, 3]), mediaID: partnerItem.id)
-            _ = try previews.write(Data([4, 5, 6]), mediaID: ownZoneItem.id)
-        }
-
-        let containerOff = try makeDiskContainer(name: "rm-off")
-        let containerOn = try makeDiskContainer(name: "rm-on")
-        let previewsOff = SharedPreviewFiles(folder: folder.appending(path: "rm-previews-off", directoryHint: .isDirectory))
-        let previewsOn = SharedPreviewFiles(folder: folder.appending(path: "rm-previews-on", directoryHint: .isDirectory))
-        try populate(containerOff, previews: previewsOff)
-        try populate(containerOn, previews: previewsOn)
-
-        // OFF (sync) vs ON (Task.detached off-main)
-        try SharingController.removeReceivedRecords(in: containerOff, previews: previewsOff, removeThumbnails: false)
-        let removedOn = try await Task.detached(priority: .userInitiated) {
-            try SharingController.removeReceivedRecordsOffMain(in: containerOn, previews: previewsOn)
-        }.value
-
-        XCTAssertEqual(removedOn, ["m-partner-rm"])
-        XCTAssertFalse(FileManager.default.fileExists(atPath: previewsOn.url(mediaID: "m-partner-rm").path))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: previewsOn.url(mediaID: "m-own-zone-keep").path))
-
-        func snapshotIDs(_ container: ModelContainer) throws -> [String: [String]] {
-            let ctx = ModelContext(container)
-            return [
-                "media": try ctx.fetch(FetchDescriptor<MediaItem>()).map(\.id).sorted(),
-                "trips": try ctx.fetch(FetchDescriptor<Trip>()).map(\.id).sorted(),
-                "memories": try ctx.fetch(FetchDescriptor<Memory>()).map(\.id).sorted(),
-                "comments": try ctx.fetch(FetchDescriptor<Comment>()).map(\.id).sorted(),
-                "favorites": try ctx.fetch(FetchDescriptor<Favorite>()).compactMap(\.mediaID).sorted(),
-                "placeOverrides": try ctx.fetch(FetchDescriptor<Moments.PlaceOverride>()).compactMap(\.mediaID).sorted(),
-                "mediaTags": try ctx.fetch(FetchDescriptor<MediaTag>()).compactMap(\.mediaID).sorted(),
-                "photoNotes": try ctx.fetch(FetchDescriptor<PhotoNote>()).map(\.id).sorted(),
-                "placeNotes": try ctx.fetch(FetchDescriptor<PlaceNote>()).map(\.id).sorted(),
-                "collectionMemories": try ctx.fetch(FetchDescriptor<CollectionMemory>()).map(\.id).sorted(),
-                "groupItems": try ctx.fetch(FetchDescriptor<UserGroupItem>()).map(\.id).sorted(),
-                "faces": try ctx.fetch(FetchDescriptor<FaceObservation>()).map(\.id).sorted(),
-                "faceScans": try ctx.fetch(FetchDescriptor<FaceScanRecord>()).map(\.id).sorted()
-            ]
-        }
-
-        let idsOff = try snapshotIDs(containerOff)
-        let idsOn = try snapshotIDs(containerOn)
-        XCTAssertEqual(idsOn, idsOff)
-        XCTAssertEqual(idsOn["media"], ["m-local-keep", "m-own-zone-keep"])
-        XCTAssertEqual(idsOn["trips"], ["t-mixed"])
-
-        // Also exercise SharingController's async removeReceivedRecords() with testSyncScaleEnabled = true.
-        let controllerContainer = try makeDiskContainer(name: "rm-controller")
-        try populate(controllerContainer, previews: previewsOn)
-        let settingsStore = try SyncStateStore(folder: folder.appending(path: "rm-settings", directoryHint: .isDirectory))
-        let controller = SharingController()
-        controller.testSyncScaleEnabled = true
-        controller.testConfigureAccountSwitchState(
-            container: controllerContainer,
-            accountID: ownerAccount,
-            settingsStore: settingsStore,
-            settings: SyncStateStore.Settings(role: .participant)
-        )
-        try await controller.testRemoveReceivedRecords()
-        let controllerIDs = try snapshotIDs(controllerContainer)
-        XCTAssertEqual(controllerIDs["media"], ["m-local-keep", "m-own-zone-keep"])
-    }
-
-    // MARK: 8. ThumbnailCache.handleMemoryPressure() -> SharingController -> evictColdSyncShards()
+    // MARK: 7. ThumbnailCache.handleMemoryPressure() -> SharingController -> evictColdSyncShards()
 
     func testThumbnailCacheMemoryPressureEvictsCleanShardsAndKeepsDirtyShards() async throws {
         let container = try makeInMemoryContainer()
@@ -1035,5 +888,186 @@ final class SyncScaleStep2Tests: XCTestCase {
             matchedApplied = storeOn.applyCheckingPresence(matchingCircle)
         }
         XCTAssertTrue(matchedApplied)
+    }
+
+    // MARK: 13. Regression (Must-Fix #2): two-engine participant invalidation (sharedEngine -> privateEngine) + phoneCatchUp
+
+    func testTwoEngineParticipantInvalidatesCachedPartnerOthersTripsAcrossEnginesAndPhoneCatchUp() async throws {
+        let container = try makeDiskContainer(name: "two-engine-partner")
+        let ctx = ModelContext(container)
+
+        let tripA = Trip(id: "trip-A", name: "Mixed A", updatedAt: t0)
+        let tripB = Trip(id: "trip-B", name: "Partner B", updatedAt: t0)
+        let tripC = Trip(id: "trip-C", name: "Partner C", updatedAt: t0)
+        ctx.insert(tripA)
+        ctx.insert(tripB)
+        ctx.insert(tripC)
+
+        let ownPhotoA = MediaItem(id: "m-own-a", captureDate: t0, width: 100, height: 100, title: "", trip: tripA, updatedAt: t0)
+        ownPhotoA.ownerAccountID = MomentsAccount.localID
+        let partnerPhotoA = MediaItem(id: "m-partner-a", captureDate: t0, width: 100, height: 100, title: "", trip: tripA, updatedAt: t0)
+        partnerPhotoA.ownerAccountID = partnerAccount
+        partnerPhotoA.sourceRaw = SyncModelCoding.sharedSourceRaw
+        let myMem = Memory(id: "mem-own-a", text: "Mine", author: .me, authorAccountID: MomentsAccount.localID, mediaItem: ownPhotoA)
+        ctx.insert(ownPhotoA)
+        ctx.insert(partnerPhotoA)
+        ctx.insert(myMem)
+        try ctx.save()
+
+        let ownKey = Data(repeating: 0x8B, count: 32)
+        let sharedZoneID = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: partnerAccount)
+        let ownZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+        let previews = SharedPreviewFiles(folder: folder.appending(path: "two-engine-previews", directoryHint: .isDirectory))
+        let accounts = SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount)
+
+        // Real production .participant two-engine topology:
+        // sharedEngine on .sharedDatabase hosts .shared; privateEngine on .privateDatabase hosts .own.
+        let sharedEngine = try CloudSyncEngine.makeForTesting(
+            container: container,
+            scope: .sharedDatabase,
+            zones: [
+                CloudSyncEngine.ZoneRegistration(
+                    space: .shared,
+                    zoneID: sharedZoneID,
+                    stateFolder: folder.appending(path: "two-engine-shared", directoryHint: .isDirectory),
+                    phonePushOnly: true,
+                    isPartner: true
+                )
+            ],
+            accounts: accounts,
+            previews: previews,
+            scaleEnabled: { true }
+        )
+        let privateEngine = try CloudSyncEngine.makeForTesting(
+            container: container,
+            scope: .privateDatabase,
+            zones: [
+                CloudSyncEngine.ZoneRegistration(
+                    space: .own,
+                    zoneID: ownZoneID,
+                    stateFolder: folder.appending(path: "two-engine-own", directoryHint: .isDirectory),
+                    phonePushOnly: true,
+                    isPartner: true,
+                    recordNameKey: ownKey
+                )
+            ],
+            accounts: accounts,
+            previews: previews,
+            scaleEnabled: { true }
+        )
+
+        let settingsStore = try SyncStateStore(folder: folder.appending(path: "two-engine-settings", directoryHint: .isDirectory))
+        let controller = SharingController(phonePushOnly: true)
+        controller.testSyncScaleEnabled = true
+        controller.testConfigureAccountSwitchState(
+            container: container,
+            accountID: ownerAccount,
+            settingsStore: settingsStore,
+            settings: SyncStateStore.Settings(partnerAccountID: partnerAccount, role: .participant, zoneOwnerName: partnerAccount),
+            ownZoneKey: ownKey,
+            privateEngine: privateEngine,
+            sharedEngine: sharedEngine
+        )
+        await controller.testWireConfiguredEngines()
+
+        // Seed sharedEngine's base for partnerPhotoA so fetchedDeletion removes it from SwiftData.
+        let sharedStateOpt = await sharedEngine.testStateStore(for: .shared)
+        let sharedState = try XCTUnwrap(sharedStateOpt)
+        let partnerPhotoAName = SyncRecordName.make(type: .mediaItem, id: partnerPhotoA.id)
+        sharedState.setBase(SyncModelCoding.record(partnerPhotoA), recordName: partnerPhotoAName, systemFields: nil)
+        try sharedState.flushBases()
+
+        // 1. Launch catch-up + first incremental edit populates privateEngine cache = ["trip-A"].
+        await privateEngine.phoneSyncPrepare(saved: [], deleted: [])
+        await privateEngine.phoneSyncPrepare(saved: [SyncRecordKey(.memory, myMem.id)], deleted: [])
+        let initialTrips = await privateEngine.testPartnerOthersTrips(for: .own)
+        XCTAssertEqual(initialTrips, ["trip-A"])
+
+        // 2. Partner photo removed via sharedEngine -> must invalidate privateEngine's cache so trip-A is no longer stuck!
+        await sharedEngine.testApplyFetched(
+            modifications: [],
+            deletions: [(id: CKRecord.ID(recordName: partnerPhotoAName, zoneID: sharedZoneID), type: "MediaItem")]
+        )
+        await privateEngine.phoneSyncPrepare(saved: [SyncRecordKey(.memory, myMem.id)], deleted: [])
+        let afterRemoveTrips = await privateEngine.testPartnerOthersTrips(for: .own)
+        XCTAssertEqual(afterRemoveTrips, [], "Deleting partner photo on sharedEngine must invalidate privateEngine's cachedPartnerOthersTrips")
+
+        // 3. Partner photo added in trip-B via sharedEngine -> must invalidate privateEngine's cache so trip-B appears!
+        let partnerPhotoBName = SyncRecordName.make(type: .mediaItem, id: "m-partner-b")
+        let partnerPhotoBRecord = SyncRecord(
+            type: .mediaItem,
+            id: "m-partner-b",
+            fields: [
+                SyncSchema.idField: .string("m-partner-b"),
+                "tripID": .reference("trip-B"),
+                "ownerAccountID": .string(partnerAccount),
+                "kindRaw": .string(MediaKind.photo.rawValue),
+                "width": .int(100),
+                "height": .int(100),
+                "updatedAt": .date(t0.addingTimeInterval(60))
+            ]
+        )
+        let ckPartnerPhotoB = try XCTUnwrap(
+            CloudKitRecordCoding.ckRecord(
+                from: partnerPhotoBRecord,
+                space: .shared,
+                recordName: partnerPhotoBName,
+                zoneID: sharedZoneID,
+                systemFields: nil,
+                assetFileByField: { _, _ in nil }
+            )
+        )
+        await sharedEngine.testApplyFetched(modifications: [ckPartnerPhotoB])
+        await privateEngine.phoneSyncPrepare(saved: [SyncRecordKey(.memory, myMem.id)], deleted: [])
+        let afterAddTrips = await privateEngine.testPartnerOthersTrips(for: .own)
+        XCTAssertEqual(afterAddTrips, ["trip-B"], "Adding partner photo on sharedEngine must invalidate privateEngine's cachedPartnerOthersTrips")
+
+        // 4. phoneCatchUp updates cachedPartnerOthersTrips so a subsequent incremental edit does not revert to older cache.
+        let partnerPhotoCName = SyncRecordName.make(type: .mediaItem, id: "m-partner-c")
+        let partnerPhotoCRecord = SyncRecord(
+            type: .mediaItem,
+            id: "m-partner-c",
+            fields: [
+                SyncSchema.idField: .string("m-partner-c"),
+                "tripID": .reference("trip-C"),
+                "ownerAccountID": .string(partnerAccount),
+                "kindRaw": .string(MediaKind.photo.rawValue),
+                "width": .int(100),
+                "height": .int(100),
+                "updatedAt": .date(t0.addingTimeInterval(120))
+            ]
+        )
+        let ckPartnerPhotoC = try XCTUnwrap(
+            CloudKitRecordCoding.ckRecord(
+                from: partnerPhotoCRecord,
+                space: .shared,
+                recordName: partnerPhotoCName,
+                zoneID: sharedZoneID,
+                systemFields: nil,
+                assetFileByField: { _, _ in nil }
+            )
+        )
+        await sharedEngine.testApplyFetched(modifications: [ckPartnerPhotoC])
+
+        await privateEngine.testPhoneCatchUp(for: .own)
+        let afterCatchUpTrips = await privateEngine.testPartnerOthersTrips(for: .own)
+        XCTAssertEqual(afterCatchUpTrips, ["trip-B", "trip-C"])
+        // Next incremental edit (no MediaItem/Trip change) must stay ["trip-B", "trip-C"] with 0 extra DB fetch.
+        let fetchesBeforePostCatchUpEdit = await privateEngine.testPartnerOthersTripsFetchCount()
+        await privateEngine.phoneSyncPrepare(saved: [SyncRecordKey(.memory, myMem.id)], deleted: [])
+        let afterPostCatchUpEditTrips = await privateEngine.testPartnerOthersTrips(for: .own)
+        let fetchesAfterPostCatchUpEdit = await privateEngine.testPartnerOthersTripsFetchCount()
+        XCTAssertEqual(afterPostCatchUpEditTrips, ["trip-B", "trip-C"], "phoneCatchUp must update cachedPartnerOthersTrips instead of leaving stale cache")
+        XCTAssertEqual(fetchesAfterPostCatchUpEdit, fetchesBeforePostCatchUpEdit, "Post-catchUp Memory edit should hit cache populated by phoneCatchUp")
+
+        // 5. resetStaleParticipantStateIfNeeded clears received partner records and invalidates privateEngine's cache.
+        await controller.resetStaleParticipantStateIfNeeded(
+            store: settingsStore,
+            newZoneOwnerName: "_new-owner",
+            newSharingSince: t0.addingTimeInterval(3_600)
+        )
+        await privateEngine.phoneSyncPrepare(saved: [SyncRecordKey(.memory, myMem.id)], deleted: [])
+        let afterResetTrips = await privateEngine.testPartnerOthersTrips(for: .own)
+        XCTAssertEqual(afterResetTrips, [], "resetStaleParticipantStateIfNeeded must invalidate privateEngine's cachedPartnerOthersTrips")
     }
 }

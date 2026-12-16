@@ -254,6 +254,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         /// Cached trip IDs holding partner photos for push-only partner `.own`
         /// slots when `SyncScaleFlag` is enabled.
         var cachedPartnerOthersTrips: Set<String>?
+        var cachedPartnerOthersTripsEpoch: UInt64 = 0
 
         init(
             registration: ZoneRegistration,
@@ -399,6 +400,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private var onTroubleRetry: (@Sendable () -> Void)?
     private var onStorageRetry: (@Sendable () -> Void)?
     private var onOwnZoneRecreated: (@Sendable () -> Void)?
+    private var onPartnerTripsChanged: (@Sendable () -> Void)?
+    private var partnerTripsEpochProvider: (@Sendable () -> UInt64)?
+    private var lastObservedPartnerTripsEpoch: UInt64 = 0
     private let externalOtherZoneHolds = OSAllocatedUnfairLock<(@Sendable (SyncSpace, SyncRecordKey) -> Bool)?>(initialState: nil)
     private let externalOtherZoneHoldsByZoneID = OSAllocatedUnfairLock<(@Sendable (CKRecordZone.ID, SyncRecordKey) -> Bool)?>(initialState: nil)
     private var onZoneMembershipChanged: (@Sendable (SyncSpace, Set<SyncRecordKey>) -> Void)?
@@ -1120,6 +1124,14 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         onOwnZoneRecreated = handler
     }
 
+    func setPartnerTripsChangedHandler(_ handler: (@Sendable () -> Void)?) {
+        onPartnerTripsChanged = handler
+    }
+
+    func setPartnerTripsEpochProvider(_ provider: (@Sendable () -> UInt64)?) {
+        partnerTripsEpochProvider = provider
+    }
+
     /// Surfaces a `quotaExceeded` failure from a companion transport (such as
     /// ``OwnPreviewTransport``) into this engine's `SyncStorageHold` and status.
     func noteExternalStorageFull(_ error: any Error, zoneID: CKRecordZone.ID) {
@@ -1332,7 +1344,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         store.noteLocalChanges(localChanges)
         updateVerifiedPreviewCache(for: localChanges)
         if isScaleEnabled && Self.localChangesTouchPartnerTrips(localChanges) {
-            invalidatePartnerOthersTripsCache()
+            clearLocalPartnerOthersTripsCache()
         }
         guard !forgotten else { return ReconcileOutput() }
         reconciles += 1
@@ -1474,7 +1486,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 let keysTouchPartnerTrips = allSaved.contains { $0.type == .mediaItem || $0.type == .trip }
                     || allDeleted.contains { $0.type == .mediaItem || $0.type == .trip }
                 if keysTouchPartnerTrips || (!localChanges.isEmpty && Self.localChangesTouchPartnerTrips(localChanges)) || needsCatchUp {
-                    invalidatePartnerOthersTripsCache()
+                    clearLocalPartnerOthersTripsCache()
                 }
             }
             if !allSaved.isEmpty || !allDeleted.isEmpty {
@@ -1509,6 +1521,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private func phoneCatchUp(for slot: ZoneSlot) {
         guard !forgotten, let phoneWriter = slot.phoneWriter else { return }
         do {
+            if isScaleEnabled, let epoch = partnerTripsEpochProvider?(), epoch != lastObservedPartnerTripsEpoch {
+                lastObservedPartnerTripsEpoch = epoch
+                store.snapshot.invalidate()
+            }
             let records = try store.allRecordsWithoutPreviews()
             refreshPartnerOthersTrips(for: slot, preloadedRecords: records)
             store.withApplyCircleID(dailyCircleID(for: slot)) {
@@ -1528,14 +1544,21 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         guard slot.kind == .own, slot.phonePushOnly else { return }
         var trips = slot.othersTripsProvider?() ?? []
         if slot.isPartner {
+            let currentEpoch = partnerTripsEpochProvider?() ?? 0
             if let preloadedRecords {
-                trips.formUnion(OwnZoneScope.receivedTrips(records: preloadedRecords, accounts: accounts))
+                let received = OwnZoneScope.receivedTrips(records: preloadedRecords, accounts: accounts)
+                if isScaleEnabled {
+                    slot.cachedPartnerOthersTrips = received
+                    slot.cachedPartnerOthersTripsEpoch = currentEpoch
+                }
+                trips.formUnion(received)
             } else if isScaleEnabled {
-                if let cached = slot.cachedPartnerOthersTrips {
+                if let cached = slot.cachedPartnerOthersTrips, slot.cachedPartnerOthersTripsEpoch == currentEpoch {
                     trips.formUnion(cached)
                 } else {
                     let fetched = fetchPartnerOthersTripsFromStore()
                     slot.cachedPartnerOthersTrips = fetched
+                    slot.cachedPartnerOthersTripsEpoch = currentEpoch
                     trips.formUnion(fetched)
                 }
             } else {
@@ -1591,10 +1614,15 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             || changes.deleted.contains { $0.entityName == mediaName || $0.entityName == tripName }
     }
 
-    private func invalidatePartnerOthersTripsCache() {
+    private func clearLocalPartnerOthersTripsCache() {
         for slot in slots {
             slot.cachedPartnerOthersTrips = nil
         }
+    }
+
+    func invalidatePartnerOthersTripsCache() {
+        clearLocalPartnerOthersTripsCache()
+        onPartnerTripsChanged?()
     }
 
     /// The library plus every preview in the shared zone whose file is here.
@@ -1986,6 +2014,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             slot.status.catchingUp = false
             slot.troubles.reset()
         }
+        if isScaleEnabled, slots.contains(where: { $0.kind == .partnerShared }) {
+            onPartnerTripsChanged?()
+        }
         publishAll()
         for slot in slots {
             try slot.state.reset()
@@ -2052,6 +2083,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             }
         }
         slot.cachedPartnerOthersTrips = nil
+        if isScaleEnabled, slot.kind == .partnerShared {
+            onPartnerTripsChanged?()
+        }
         slot.status.catchingUp = false
         slot.troubles.reset()
         try slot.state.reset()
@@ -2834,6 +2868,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
         if context.hasChanges {
             saveLocal()
+            if isScaleEnabled, slot.kind == .partnerShared {
+                invalidatePartnerOthersTripsCache()
+            }
         }
         if slot.phoneWriter != nil {
             phoneCatchUp(for: slot)
@@ -3992,6 +4029,12 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// Test-only helper: exposes current published `Status` for `space`.
     func testStatus(for space: SyncSpace) -> Status? {
         slot(space: space)?.status
+    }
+
+    /// Test-only helper: runs `phoneCatchUp(for:)` for `space`.
+    func testPhoneCatchUp(for space: SyncSpace) {
+        guard let slot = slot(space: space) else { return }
+        phoneCatchUp(for: slot)
     }
     #endif
 

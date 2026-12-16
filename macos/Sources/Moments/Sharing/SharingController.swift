@@ -161,6 +161,10 @@ final class SharingController {
     /// partner engines (`sharedCloudDatabase` + `privateCloudDatabase`) still
     /// honor cross-zone holds.
     @ObservationIgnored private let zoneMembership = OSAllocatedUnfairLock<[SyncSpace: Set<SyncRecordKey>]>(initialState: [:])
+    /// Cross-engine generation bumped synchronously whenever `sharedEngine` or
+    /// received-record cleanup mutates partner media/trips so `privateEngine`'s
+    /// `cachedPartnerOthersTrips` invalidates without an async hop race.
+    @ObservationIgnored private let partnerTripsEpoch = OSAllocatedUnfairLock<UInt64>(initialState: 0)
     private var saveObserver: NSObjectProtocol?
     private var activationObserver: NSObjectProtocol?
     private var accountObserver: NSObjectProtocol?
@@ -1380,9 +1384,12 @@ final class SharingController {
         sync = CloudSyncEngine.Status()
         if removingReceived {
             do {
-                try await removeReceivedRecords()
+                try removeReceivedRecords()
             } catch {
                 noteFailure(error)
+            }
+            if effectiveSyncScaleEnabled {
+                partnerTripsEpoch.withLock { $0 &+= 1 }
             }
         }
         settings = SyncStateStore.Settings()
@@ -2149,9 +2156,12 @@ final class SharingController {
         syncedSharedTripIDs = []
         partnerJoinedAt = nil
         do {
-            try await removeReceivedRecords()
+            try removeReceivedRecords()
         } catch {
             MomentsLog.error(.sharing, "accept-clear-received-failed", error: error)
+        }
+        if effectiveSyncScaleEnabled {
+            partnerTripsEpoch.withLock { $0 &+= 1 }
         }
     }
 
@@ -2159,7 +2169,7 @@ final class SharingController {
     /// only them, and any orphaned partner/shared notes, comments, group
     /// memberships, and face rows belonging solely to the removed records.
     /// Own-zone synced photos (`isOwnPhoto == true`) are preserved.
-    private func removeReceivedRecords() async throws {
+    private func removeReceivedRecords() throws {
         #if DEBUG
         if let override = testRemoveReceivedOverride {
             try override()
@@ -2167,16 +2177,7 @@ final class SharingController {
         }
         #endif
         guard let modelContainer else { return }
-        if effectiveSyncScaleEnabled {
-            let removedMediaIDs = try await Task.detached(priority: .userInitiated) {
-                try Self.removeReceivedRecordsOffMain(in: modelContainer)
-            }.value
-            if !removedMediaIDs.isEmpty {
-                ThumbnailCache.shared.removeFiles(for: removedMediaIDs)
-            }
-        } else {
-            try Self.removeReceivedRecords(in: modelContainer)
-        }
+        try Self.removeReceivedRecords(in: modelContainer)
     }
 
     static func removeReceivedRecords(
@@ -2184,20 +2185,6 @@ final class SharingController {
         previews: SharedPreviewFiles? = SharedPreviewFiles.standard,
         removeThumbnails: Bool = true
     ) throws {
-        let removedMediaIDs = try removeReceivedRecordsOffMain(in: modelContainer, previews: previews)
-        if removeThumbnails, !removedMediaIDs.isEmpty {
-            ThumbnailCache.shared.removeFiles(for: removedMediaIDs)
-        }
-    }
-
-    /// Runs the 13-table received-record cleanup, partner binding eviction, and
-    /// preview file deletion in an isolated `ModelContext`, returning removed
-    /// media IDs so `@MainActor` callers can clear `ThumbnailCache` afterwards.
-    @discardableResult
-    nonisolated static func removeReceivedRecordsOffMain(
-        in modelContainer: ModelContainer,
-        previews: SharedPreviewFiles? = SharedPreviewFiles.standard
-    ) throws -> Set<String> {
         let context = ModelContext(modelContainer)
         let shared = SyncModelCoding.sharedSourceRaw
         let allItems = try context.fetch(FetchDescriptor<MediaItem>())
@@ -2354,7 +2341,9 @@ final class SharingController {
         for mediaID in removedMediaIDs {
             previews?.remove(mediaID: mediaID)
         }
-        return removedMediaIDs
+        if removeThumbnails, !removedMediaIDs.isEmpty {
+            ThumbnailCache.shared.removeFiles(for: removedMediaIDs)
+        }
     }
 
     // MARK: Syncing
@@ -2714,6 +2703,13 @@ final class SharingController {
         await eng.setStorageRetryHandler(settled)
         await eng.setTroubleRetryHandler(retry)
         await eng.setOwnZoneRecreatedHandler(ownZoneRecreated)
+        let tripsEpoch = self.partnerTripsEpoch
+        await eng.setPartnerTripsEpochProvider { tripsEpoch.withLock { $0 } }
+        if isSharedDB {
+            await eng.setPartnerTripsChangedHandler {
+                tripsEpoch.withLock { $0 &+= 1 }
+            }
+        }
         guard startLive, !self.lockedForAccountSwitch,
               self.privateEngine === eng || self.sharedEngine === eng else { return }
         await eng.start()
@@ -3239,8 +3235,11 @@ extension SharingController {
         await oldShared?.forget()
         await oldPrivate?.forget()
         if removeReceived {
-            try await removeReceivedRecords()
+            try removeReceivedRecords()
             unsyncedChanges = SyncLocalChanges()
+            if effectiveSyncScaleEnabled {
+                partnerTripsEpoch.withLock { $0 &+= 1 }
+            }
         }
         try settingsStore?.reset()
         settingsStore = nil
@@ -3418,8 +3417,13 @@ extension SharingController {
         await memoryPressureTask?.value
     }
 
-    func testRemoveReceivedRecords() async throws {
-        try await removeReceivedRecords()
+    func testWireConfiguredEngines() async {
+        if let sharedEngine {
+            await wireAndStartEngine(sharedEngine, isSharedDB: true, startLive: false)
+        }
+        if let privateEngine {
+            await wireAndStartEngine(privateEngine, isSharedDB: false, startLive: false)
+        }
     }
 }
 #endif
