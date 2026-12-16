@@ -613,19 +613,37 @@ final class MomentsLibraryPinchUITests: XCTestCase {
         XCTAssertEqual(pinchRange.min, 1.0, accuracy: 0.001)
         XCTAssertEqual(pinchRange.max, 1.0, accuracy: 0.001)
 
-        // 4. P3-4: Window switch mid-pinch (Cmd+, opens Settings) removes canvas & lands on a legal step.
-        send("pinch 0.35 80 \(finger.x) \(finger.y)")
+        // 4. P3-4: Opening Settings mid-pinch resigns key on the main Library
+        //    window, removes the canvas immediately, blocks trailing pinch
+        //    events on the non-key window, and leaves the grid on a legal step.
+        let sidebarSettings = app.descendants(matching: .any).matching(identifier: "sidebar.settings").firstMatch
+        if !sidebarSettings.exists || !sidebarSettings.isHittable {
+            send("toggle-sidebar")
+            settle(0.5)
+        }
+        send("pinch 0.35 120 \(finger.x) \(finger.y)")
         settle(0.35)
         XCTAssertTrue(pinchCanvasActive(app), "Expected pinch canvas to be active before interruption")
-        app.typeKey(",", modifierFlags: .command)
-        settle(0.6)
-        XCTAssertFalse(pinchCanvasActive(app), "Canvas stayed active after window-switch interruption")
+        app.openSettings()
+        let settingsPage = app.descendants(matching: .any).matching(identifier: "settings.page").firstMatch
+        XCTAssertTrue(settingsPage.waitForExistence(timeout: timeout), "Settings window did not open during pinch interruption")
+        let settingsWindow = app.windows.containing(.any, identifier: "settings.page").firstMatch
+        XCTAssertTrue(settingsWindow.waitForExistence(timeout: timeout), "Settings window container not found")
+        XCTAssertFalse(pinchCanvasActive(app), "Canvas stayed active after opening Settings window")
         XCTAssertEqual(pinchScale(app), 1.0, accuracy: 0.001)
-        // Wait for any remaining synthetic pinch events to drain while Settings is key.
-        settle(1.0)
-        app.typeKey("w", modifierFlags: .command)
-        settle(0.4)
-        XCTAssertTrue(slider.waitForExistence(timeout: timeout))
+        // Drain any remaining synthetic pinch events while Settings is key,
+        // proving the non-key Library window rejects restarting a pinch.
+        settle(1.8)
+        XCTAssertFalse(pinchCanvasActive(app), "Non-key Library window restarted a pinch while Settings was open")
+        let closeButton = settingsWindow.buttons[XCUIIdentifierCloseWindow]
+        if closeButton.exists && closeButton.isHittable {
+            closeButton.click()
+        } else {
+            settingsWindow.click()
+            app.typeKey("w", modifierFlags: .command)
+        }
+        XCTAssertTrue(settingsPage.waitForNonExistence(timeout: timeout), "Settings window did not close")
+        XCTAssertTrue(slider.waitForExistence(timeout: timeout), "Library zoom slider missing after closing Settings")
         XCTAssertFalse(pinchCanvasActive(app))
     }
 

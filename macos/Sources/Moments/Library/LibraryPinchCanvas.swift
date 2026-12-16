@@ -1822,6 +1822,7 @@ private final class LibraryPinchTierSheet {
     private(set) var layout: LibraryPinchWindowLayout?
     var tileCount: Int { activeTiles.count }
     var pooledTileCount: Int { activeTiles.count + spareTiles.count }
+    var renderedScale: Double { Double(contentLayer.transform.m11) }
     private(set) var hasPendingVisibleFooters = false
 
     init() {
@@ -2101,6 +2102,7 @@ final class LibraryPinchCanvasView: NSView {
     var activeTileCount: Int { activeSheet.tileCount }
     var outgoingTileCount: Int { outgoingSheet.tileCount }
     var pooledTileCount: Int { activeSheet.pooledTileCount + outgoingSheet.pooledTileCount }
+    var activeRenderedScale: Double { activeSheet.renderedScale }
     var hasPendingVisibleFooters: Bool { activeSheet.hasPendingVisibleFooters }
 
     override init(frame frameRect: NSRect) {
