@@ -139,10 +139,11 @@ final class AcceptPrefixIsolationTests: XCTestCase {
             sharingSince: t0
         )
 
+        let stubError = StubAcceptError()
         let outcome = await controller.routeAndAccept(
             invitation,
             dailyCirclesEnabled: false,
-            acceptCloudShare: { throw StubAcceptError() },
+            acceptCloudShare: { throw stubError },
             refreshAccountAfterAccept: { XCTFail("refresh must not run after cloud.accept throws") },
             rebuildAndSync: { _ in XCTFail("rebuild must not run after cloud.accept throws") }
         )
@@ -150,7 +151,7 @@ final class AcceptPrefixIsolationTests: XCTestCase {
         XCTAssertEqual(outcome, .failedPartnerShare)
         XCTAssertEqual(controller.phase, .notShared)
         XCTAssertEqual(controller.testSettingsSnapshot.role, .none)
-        XCTAssertEqual(controller.joining, .failed("iCloud unavailable"))
+        XCTAssertEqual(controller.joining, .failed(SharingController.joinFailureMessage(for: stubError)))
         XCTAssertEqual(controller.lastError, "iCloud unavailable")
     }
 
