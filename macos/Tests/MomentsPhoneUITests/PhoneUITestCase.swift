@@ -68,6 +68,45 @@ class PhoneUITestCase: XCTestCase {
         return element
     }
 
+    /// Localized title of one of the three root tabs (`tab.recent`, `tab.chapters`, `tab.moments`).
+    func rootTitle(for tabIdentifier: String) -> String {
+        Self.tabTitles[tabIdentifier]?[launchedLanguage]
+            ?? Self.tabTitles[tabIdentifier]?["en"]
+            ?? tabIdentifier
+    }
+
+    /// Native `NavigationStack` title text inside the navigation bar for one of the three root tabs.
+    func findRootTitle(for tabIdentifier: String, timeout wait: TimeInterval? = nil) -> XCUIElement? {
+        let title: String = rootTitle(for: tabIdentifier)
+        let limit: TimeInterval = wait ?? timeout
+        let barTitle: XCUIElement = app.navigationBars.staticTexts[title].firstMatch
+        if barTitle.waitForExistence(timeout: limit) {
+            return barTitle
+        }
+        let bar: XCUIElement = app.navigationBars[title].firstMatch
+        return bar.waitForExistence(timeout: 0.5) ? bar : nil
+    }
+
+    /// Fails the test if the native root tab title does not appear in the navigation bar.
+    /// When UIKit exposes both inline and large title elements in the navigation bar,
+    /// returns the tallest visible matching label so callers measure the active title.
+    @discardableResult
+    func expectRootTitle(for tabIdentifier: String, _ message: String, timeout wait: TimeInterval? = nil) -> XCUIElement {
+        let title: String = rootTitle(for: tabIdentifier)
+        let query: XCUIElementQuery = app.navigationBars.staticTexts.matching(identifier: title)
+        let first: XCUIElement = query.firstMatch
+        if first.waitForExistence(timeout: wait ?? timeout) {
+            let candidates: [XCUIElement] = query.allElementsBoundByIndex.filter { $0.exists && $0.frame.height > 0 }
+            if let tallest = candidates.max(by: { $0.frame.height < $1.frame.height }) {
+                return tallest
+            }
+            return first
+        }
+        let bar: XCUIElement = app.navigationBars[title].firstMatch
+        XCTAssertTrue(bar.waitForExistence(timeout: 0.5), message)
+        return bar
+    }
+
     /// The tabs in the order of `PhoneTab`, with their titles in each
     /// language the tests open the app in (the String Catalog's words).
     static let tabs: [String] = ["tab.recent", "tab.chapters", "tab.moments"]

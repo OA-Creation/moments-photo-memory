@@ -9,7 +9,7 @@ import XCTest
 final class RecentUITests: PhoneUITestCase {
     func testRecentShowsWhatsNewAndUnwrittenAndOpensPhoto() {
         launch()
-        expect("recent.title", "the Recent heading did not appear")
+        expectRootTitle(for: "tab.recent", "the Recent heading did not appear")
         expect("recent.whatsNew.card", "the What's new card did not appear")
         expect("recent.unwritten.heading", "the Not written yet heading did not appear")
 
@@ -37,7 +37,7 @@ final class RecentUITests: PhoneUITestCase {
     /// software keyboard, and allow tapping Back while the keyboard is up.
     func testWritingKeyboardsKeepBackButtonReachableAndInputsAboveKeyboard() {
         launch()
-        _ = expect("recent.title", "the Recent heading did not appear")
+        _ = expectRootTitle(for: "tab.recent", "the Recent heading did not appear")
 
         // 1. Comment reply auto-focus path (`focusedCommentTarget != nil`).
         let firstUpdate: XCUIElement = expect("recent.update", "no update row appeared in What's new")
@@ -132,7 +132,7 @@ final class RecentUITests: PhoneUITestCase {
 
     func testRecentStage2ShowsPeopleStripDayCollageOverflowAndOpensChapter() {
         launch(scenario: "threeChapters", more: ["-MomentsPhonePhotosAccess", "authorized"])
-        expect("recent.title", "the Recent heading did not appear")
+        expectRootTitle(for: "tab.recent", "the Recent heading did not appear")
         expect("recent.people.strip", "people strip did not appear below the Recent heading")
         expect("recent.people.all", "trailing 'N people / All' tile did not appear in the people strip")
         XCTAssertFalse(
@@ -147,7 +147,7 @@ final class RecentUITests: PhoneUITestCase {
         let chapterChip: XCUIElement = expect("recent.day.chapterChip", "expected chapter glass chip on a day belonging to a chapter")
         chapterChip.tap()
         XCTAssertTrue(
-            app.descendants(matching: .any).matching(identifier: "recent.title").firstMatch
+            app.navigationBars[rootTitle(for: "tab.recent")].firstMatch
                 .waitForNonExistence(timeout: timeout),
             "tapping the chapter glass chip did not navigate to the chapter page"
         )
@@ -269,7 +269,7 @@ final class RecentUITests: PhoneUITestCase {
 
     func testWritingPopBackToRecentHasZeroPostPopJump() {
         launch()
-        let title: XCUIElement = expect("recent.title", "the Recent heading did not appear")
+        let title: XCUIElement = expectRootTitle(for: "tab.recent", "the Recent heading did not appear")
         let unwrittenCard: XCUIElement = expect("recent.unwritten.card", "no unwritten chapter card appeared")
         settle(0.6)
 
@@ -291,7 +291,7 @@ final class RecentUITests: PhoneUITestCase {
             writingBackSwipe.waitForNonExistence(timeout: timeout),
             "left-edge swipe did not dismiss WritingPage back to Recent"
         )
-        let returnedTitleSwipe: XCUIElement = expect("recent.title", "Recent title did not reappear after swipe pop")
+        let returnedTitleSwipe: XCUIElement = expectRootTitle(for: "tab.recent", "Recent title did not reappear after swipe pop")
         let returnedCardSwipe: XCUIElement = expect("recent.unwritten.card", "Recent card did not reappear after swipe pop")
         let swipeImmediateTitleMinY: CGFloat = returnedTitleSwipe.frame.minY
         let swipeImmediateCardMinY: CGFloat = returnedCardSwipe.frame.minY
@@ -339,7 +339,7 @@ final class RecentUITests: PhoneUITestCase {
             writingBackTap.waitForNonExistence(timeout: timeout),
             "tapping Back did not dismiss WritingPage back to Recent"
         )
-        let returnedTitleTap: XCUIElement = expect("recent.title", "Recent title did not reappear after Back tap")
+        let returnedTitleTap: XCUIElement = expectRootTitle(for: "tab.recent", "Recent title did not reappear after Back tap")
         let tapImmediateTitleMinY: CGFloat = returnedTitleTap.frame.minY
         settle(0.25)
         let tap250TitleMinY: CGFloat = returnedTitleTap.frame.minY

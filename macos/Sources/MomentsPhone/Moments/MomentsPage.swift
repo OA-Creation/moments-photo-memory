@@ -192,7 +192,7 @@ struct MomentsPage: View {
         .tint(Paper.accent)
         .sensoryFeedback(.impact(weight: .light), trigger: zoomHapticTrigger)
         .navigationTitle(String(localized: "page.moments", defaultValue: "Moments"))
-        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarTitleDisplayMode(isSelecting ? .inline : .large)
         .toolbar(isTabBarHidden ? .hidden : .visible, for: .tabBar)
         .overlay(alignment: .bottom) {
             if isSelectionBarVisible {
@@ -289,11 +289,6 @@ struct MomentsPage: View {
                     .accessibilityIdentifier("moments.select.done")
                 }
             } else {
-                ToolbarItem(placement: .principal) {
-                    Color.clear
-                        .frame(width: 1, height: 1)
-                        .accessibilityHidden(true)
-                }
                 if canSelect {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button(String(localized: "Select")) {
@@ -443,8 +438,8 @@ struct MomentsPage: View {
                 sections: sections,
                 sectionsVersion: sectionsVersion,
                 tier: zoomTier,
-                header: AnyView(gridHeader(state: state, count: displayedCount)),
-                headerKey: gridHeaderKey(state: state, count: displayedCount),
+                header: AnyView(gridHeader(state: state)),
+                headerKey: gridHeaderKey(state: state),
                 isPinchEnabled: !isShowingFilter,
                 reduceMotion: effectiveReduceMotion,
                 locale: locale,
@@ -478,17 +473,18 @@ struct MomentsPage: View {
                 },
                 onTierChange: { (next: MomentsGridZoomTier, _: MomentsGridZoomTier) in
                     zoomTier = next
-                    zoomHapticTrigger += 1
+                    if PhoneHapticPolicy.triggersHaptic(for: .gridZoomTier) {
+                        zoomHapticTrigger += 1
+                    }
                     MomentsGridZoomPersistence.save(next)
                 }
             )
             .ignoresSafeArea()
+            .phoneSyncLargeTitleScrollView()
             .background(Paper.canvas.ignoresSafeArea())
         } else {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    pageHeader(count: displayedCount)
-
                     if state == .joining {
                         JoiningBanner()
                     }
@@ -523,71 +519,27 @@ struct MomentsPage: View {
     }
 
     /// What the grid shows above its photos, scrolled with them: the
-    /// page's title and count, and the banner while joining.
-    private func gridHeader(state: ChaptersShelfState, count: Int) -> some View {
-        VStack(alignment: .leading, spacing: 20) {
-            pageHeader(count: count)
-            if state == .joining {
-                JoiningBanner()
-            }
+    /// joining banner while joining (the page title lives in the native
+    /// `NavigationStack` large title bar).
+    @ViewBuilder
+    private func gridHeader(state: ChaptersShelfState) -> some View {
+        if state == .joining {
+            JoiningBanner()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .foregroundStyle(Paper.ink)
+                .tint(Paper.accent)
+                .environment(\.locale, locale)
+                .environment(\.calendar, calendar)
+        } else {
+            EmptyView()
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .foregroundStyle(Paper.ink)
-        .tint(Paper.accent)
-        .environment(\.locale, locale)
-        .environment(\.calendar, calendar)
     }
 
-    private func gridHeaderKey(state: ChaptersShelfState, count: Int) -> Int {
+    private func gridHeaderKey(state: ChaptersShelfState) -> Int {
         var hasher = Hasher()
-        hasher.combine(count)
-        hasher.combine(shelf.isBuilt)
         hasher.combine(state == .joining)
         hasher.combine(locale.identifier)
         return hasher.finalize()
-    }
-
-    private func pageHeader(count: Int) -> some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Text(String(localized: "page.moments", defaultValue: "Moments"))
-                    .font(PaperType.hero)
-                    .foregroundStyle(Paper.ink)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .accessibilityAddTraits(.isHeader)
-                    .accessibilityIdentifier("moments.title")
-                if shelf.isBuilt || count > 0 {
-                    Text(String(localized: "count.photos", defaultValue: "\(count) photos"))
-                        .font(.footnote)
-                        .monospacedDigit()
-                        .foregroundStyle(Paper.muted)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .accessibilityIdentifier("moments.count")
-                }
-                Spacer(minLength: 0)
-            }
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(String(localized: "page.moments", defaultValue: "Moments"))
-                    .font(PaperType.hero)
-                    .foregroundStyle(Paper.ink)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityAddTraits(.isHeader)
-                    .accessibilityIdentifier("moments.title")
-                if shelf.isBuilt || count > 0 {
-                    Text(String(localized: "count.photos", defaultValue: "\(count) photos"))
-                        .font(.footnote)
-                        .monospacedDigit()
-                        .foregroundStyle(Paper.muted)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("moments.count")
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(.horizontal, PhoneMetrics.textInset)
     }
 
     @ViewBuilder

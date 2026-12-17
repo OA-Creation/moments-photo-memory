@@ -103,7 +103,7 @@ iPhone 代码里：
 
 - 数字直接用 `MotionStep.tempo(on:)` 和 `MotionTiming`，不在 iPhone 那边另抄一份。
 - `Motion`、`WaitingIndicator`、`InkRevealText`、`TransientCheckmark` 和 Mac 共用（`Paper.swift` 两端都编）。
-- 写完回忆的纸飞机用 `PhonePaperPlaneSent`，两处轻震用 `phoneFeedback`，都在 `macos/Sources/MomentsPhone/Design/`（`docs/design/ui.md` 的 iPhone 一节）。
+- 写完回忆的纸飞机用 `PhonePaperPlaneSent`，写完回忆和下拉关闭两处轻震用 `phoneFeedback`（均在 `macos/Sources/MomentsPhone/Design/`，`docs/design/ui.md` 的 iPhone 一节），「时刻」网格双指捏合换档的轻震在 `MomentsPage.swift`（统一策略见 `PhoneHapticPolicy` 与第 6.7 节）。
 
 ### 防闪三问
 
@@ -232,7 +232,14 @@ Mac 和 iPhone 同一个做法（maple 12-05 定：Mac 也照定稿做，篇章�
 - **出错**：不左右抖，不弹窗。在出错的地方淡入一句话，说哪里不对、下一步怎么办。
 - **等待分三档**（`WaitingIndicator`）：不到 `waitIndicatorDelay` 完成的什么都不显示；超过就出现转圈；超过 `waitExplanationDelay`，加一句话说在等什么。转圈有底就必须在底的正中（maple 12-04 定的）。
 - **空状态**：静态的，不放循环动画。不加声音。
-- **震动**（只在 iPhone）：写完一条回忆轻震一次；下拉越过关闭的位置轻震一次。别处不加。
+- **震动**（只在 iPhone，对齐 Apple「照片」手感，策略见 `PhoneHapticPolicy`）：全 App 仅保留 3 处有意义的轻震（均为 `.impact(weight: .light)`），底部点按或横滑切标签零震动，其余操作不加：
+
+| 场景 | 震动 | 说明 |
+|---|---|---|
+| 写完回忆，纸飞机飞出 | 轻震（`.memorySent`） | 柔和确认感 |
+| 看图下拉越过关闭阈值 | 轻震（`.closeThreshold`） | 提示松手即关 |
+| 双指捏合切换「时刻」网格密疏（1 ↔ 3 ↔ 5 ↔ 9 列） | 轻震（`.gridZoomTier`） | 对齐 Apple「照片」换档手感 |
+| 底部点按或横滑切换根标签（「最近 / 篇章 / 时刻」） | 无震动（`.tabSwitch`） | 翻页安静克制，不加 `.selection` 触感 |
 
 ## 7. 纸飞机：只有这一种飞法
 
@@ -255,7 +262,7 @@ Mac 和 iPhone 同一个做法（maple 12-05 定：Mac 也照定稿做，篇章�
 | 关掉大图 | 往下拖，或点返回 | 双击照片、Esc、空格、点卡片外面 |
 | 放大转场 | 系统的 | 自己做（系统的没给 Mac） |
 | 玻璃 | 导航、标签栏、浮动条、写字面板用系统玻璃 | 工具栏用系统的；内容区是纸面，不加玻璃 |
-| 震动 | 两处（见 6.7） | 没有 |
+| 震动 | 三处轻震（见 6.7），切标签无震动 | 没有 |
 | 纸飞机 | 欢迎页、写完回忆 | 欢迎页 |
 | 悬停 | 没有 | 只在按钮和卡片上；图库格子不加 |
 

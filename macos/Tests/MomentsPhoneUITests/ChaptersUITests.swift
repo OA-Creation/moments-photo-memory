@@ -11,8 +11,7 @@ final class ChaptersUITests: PhoneUITestCase {
         XCTAssertEqual(cards.count, 3, "threeChapters scenario should show three chapter cards")
         XCTAssertTrue(firstCard.label.contains("Shared"), "shared chapter card should announce Shared: \(firstCard.label)")
 
-        let countLabel: XCUIElement = expect("chapters.count", "chapter count label is missing")
-        XCTAssertEqual(countLabel.label, "3 chapters")
+        _ = expectRootTitle(for: "tab.chapters", "Chapters navigation title is missing")
 
         firstCard.tap()
         expect("chapter.photo", "tapping a chapter card did not open the chapter reading page")
