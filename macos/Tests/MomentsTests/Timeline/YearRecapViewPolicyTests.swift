@@ -11,8 +11,8 @@ final class YearRecapViewPolicyTests: XCTestCase {
         return calendar
     }
 
-    private func fixedDate(_ year: Int, _ month: Int, _ day: Int) -> Date {
-        fixedCalendar.date(from: DateComponents(year: year, month: month, day: day, hour: 12))!
+    private func fixedDate(_ year: Int, _ month: Int, _ day: Int, hour: Int = 12) -> Date {
+        fixedCalendar.date(from: DateComponents(year: year, month: month, day: day, hour: hour))!
     }
 
     private func makeDefaults() -> UserDefaults {
@@ -117,7 +117,7 @@ final class YearRecapViewPolicyTests: XCTestCase {
         )
     }
 
-    func testReferenceDateParsesValidDebugLaunchArgument() {
+    func testReferenceDateParsesValidDebugLaunchArgumentAndRejectsInvalidOnes() {
         let parsed = YearRecapHintStore.referenceDate(
             arguments: ["Moments", YearRecapHintStore.testDateArgument, "2000-12-15"],
             calendar: fixedCalendar
@@ -127,13 +127,14 @@ final class YearRecapViewPolicyTests: XCTestCase {
         XCTAssertEqual(parts.month, 12)
         XCTAssertEqual(parts.day, 15)
 
-        let invalidHint = YearRecapHintStore.activeHint(
-            availableYears: [2000],
-            date: fixedDate(2000, 12, 15),
-            calendar: fixedCalendar,
-            store: makeDefaults()
-        )
-        XCTAssertEqual(invalidHint?.year, 2000)
+        let before = Date().addingTimeInterval(-5)
+        for bad in ["2000-02-30", "bad", ""] {
+            let fallback = YearRecapHintStore.referenceDate(
+                arguments: ["Moments", YearRecapHintStore.testDateArgument, bad],
+                calendar: fixedCalendar
+            )
+            XCTAssertGreaterThanOrEqual(fallback, before, "Malformed date '\(bad)' should fall back to now")
+        }
     }
 
     func testAvailableYearsExtractedFromTimelineDocument() {
@@ -147,7 +148,7 @@ final class YearRecapViewPolicyTests: XCTestCase {
     }
 
     @MainActor
-    func testYearRecapLoaderBuildsRecapFromInMemoryStore() async throws {
+    func testYearRecapLoaderBuildsPrebuiltPageWithResolvedDayOrdersAndDeterministicMemories() async throws {
         let container = try ModelContainer(
             for: MediaItem.self, Memory.self, Comment.self, Favorite.self, Place.self, Trip.self,
             configurations: ModelConfiguration(isStoredInMemoryOnly: true)
@@ -155,47 +156,156 @@ final class YearRecapViewPolicyTests: XCTestCase {
         let context = container.mainContext
 
         let city = Place(id: "city-kyoto", name: "Kyoto", kind: .city, latitude: 35.01, longitude: 135.76)
-        let p1 = MediaItem(
-            id: "recap-p1", captureDate: fixedDate(2026, 10, 14),
+        let pLater = MediaItem(
+            id: "recap-p2-late", captureDate: fixedDate(2026, 10, 14, hour: 18),
             latitude: 35.01, longitude: 135.76, kind: .photo,
-            width: 1200, height: 900, title: "Autumn Walk",
+            width: 1200, height: 900, title: "Evening Walk",
             place: city, localDayKey: "2026-10-14"
         )
-        let p2 = MediaItem(
-            id: "recap-p2", captureDate: fixedDate(2025, 1, 8),
+        let pEarlyNoDayKey = MediaItem(
+            id: "recap-p1-nodk", captureDate: fixedDate(2026, 10, 14, hour: 9),
+            latitude: 35.01, longitude: 135.76, kind: .photo,
+            width: 1200, height: 900, title: "Morning Tea",
+            place: city, localDayKey: nil
+        )
+        let pOtherYear = MediaItem(
+            id: "recap-p3-2025", captureDate: fixedDate(2025, 1, 8),
             kind: .photo, width: 1200, height: 900, title: "Winter Snow",
             localDayKey: "2025-01-08"
         )
-        let mem = Memory(id: "mem-1", text: "Warm tea by the river.", author: .me, mediaItem: p1)
-        let reply = Comment(id: "c-1", memoryID: "mem-1", text: "Still remember that afternoon.", authorAccountID: "partner-1")
-        let ownFav = Favorite(mediaID: p1.id, accountID: MomentsAccount.localID, isFavorite: true, mediaItem: p1)
-        let partnerFav = Favorite(mediaID: p1.id, accountID: "partner-1", isFavorite: true, mediaItem: p1)
+        let laterMem = Memory(
+            id: "mem-b", text: "Second note.", author: .partner,
+            createdAt: fixedDate(2026, 10, 14, hour: 20), mediaItem: pLater
+        )
+        let earlierMem = Memory(
+            id: "mem-a", text: "Warm tea by the river.", author: .me,
+            createdAt: fixedDate(2026, 10, 14, hour: 19), mediaItem: pLater
+        )
+        let reply = Comment(id: "c-1", memoryID: "mem-a", text: "Still remember that afternoon.", authorAccountID: "partner-1")
+        let ownFav = Favorite(mediaID: pLater.id, accountID: MomentsAccount.localID, isFavorite: true, mediaItem: pLater)
+        let partnerFav = Favorite(mediaID: pLater.id, accountID: "partner-1", isFavorite: true, mediaItem: pLater)
         context.insert(city)
-        context.insert(p1)
-        context.insert(p2)
-        context.insert(mem)
+        context.insert(pLater)
+        context.insert(pEarlyNoDayKey)
+        context.insert(pOtherYear)
+        context.insert(laterMem)
+        context.insert(earlierMem)
         context.insert(reply)
         context.insert(ownFav)
         context.insert(partnerFav)
         try context.save()
 
-        let loaded = await YearRecapLoader.loadFromContainer(
+        let loaded = await YearRecapLoader.loadPageFromContainer(
             container: container,
+            requestedYear: 2026,
             couple: RecapCouplePeople(mePersonID: "me", partnerPersonID: "partner"),
-            myPhotoIDs: ["recap-p1"], partnerPhotoIDs: ["recap-p1"],
-            coverIDs: ["recap-p1"], calendar: fixedCalendar
+            myPhotoIDs: [pLater.id], partnerPhotoIDs: [pLater.id],
+            coverIDs: [pLater.id], calendar: fixedCalendar
         )
 
         XCTAssertEqual(loaded.availableYears, [2026, 2025])
-        let recap2026 = YearRecapBuilder.build(
-            year: 2026, from: loaded.moments, couple: loaded.couple, calendar: fixedCalendar
+        let page = try XCTUnwrap(loaded.page)
+        XCTAssertEqual(page.year, 2026)
+        XCTAssertEqual(page.recap.coverPhotoID, pLater.id)
+        XCTAssertEqual(page.recap.summary.photoCount, 2)
+        XCTAssertEqual(page.recap.summary.cityCount, 1)
+        XCTAssertEqual(page.recap.summary.memoryCount, 2)
+        XCTAssertEqual(page.recap.summary.replyCount, 1)
+        if OfflinePlaces.shipped != nil {
+            XCTAssertEqual(page.recap.summary.countryCount, 1)
+        }
+        XCTAssertEqual(page.recap.months.first?.highlightSnippet, "Warm tea by the river.")
+        XCTAssertEqual(page.recap.months.first?.placeName, "Kyoto")
+        XCTAssertEqual(page.yearOrder, [pEarlyNoDayKey.id, pLater.id])
+        XCTAssertEqual(page.dayOrders["2026-10-14"], [pEarlyNoDayKey.id, pLater.id])
+    }
+
+    func testBuildPageResolvesLocalDayKeyNilFromCaptureDate() throws {
+        let mNoKey = RecapMomentInput(
+            id: "m-capture-only",
+            captureDate: fixedDate(2026, 3, 5, hour: 8),
+            localDayKey: nil
         )
-        XCTAssertEqual(recap2026?.coverPhotoID, "recap-p1")
-        XCTAssertEqual(recap2026?.summary.photoCount, 1)
-        XCTAssertEqual(recap2026?.summary.cityCount, 1)
-        XCTAssertEqual(recap2026?.summary.memoryCount, 1)
-        XCTAssertEqual(recap2026?.summary.replyCount, 1)
-        XCTAssertEqual(recap2026?.months.first?.highlightSnippet, "Warm tea by the river.")
-        XCTAssertEqual(recap2026?.months.first?.placeName, "Kyoto")
+        let mKeyedLater = RecapMomentInput(
+            id: "m-keyed",
+            captureDate: fixedDate(2026, 3, 5, hour: 15),
+            localDayKey: "2026-03-05"
+        )
+        let snapshot = YearRecapLibrarySnapshot(
+            moments: [mKeyedLater, mNoKey],
+            couple: RecapCouplePeople(),
+            availableYears: [2026]
+        )
+        let page = try XCTUnwrap(YearRecapLoader.buildPage(year: 2026, from: snapshot, calendar: fixedCalendar))
+        XCTAssertEqual(page.yearOrder, ["m-capture-only", "m-keyed"])
+        XCTAssertEqual(page.dayOrders["2026-03-05"], ["m-capture-only", "m-keyed"])
+    }
+
+    func testSingularAndPluralCountWordingInEnglishGermanAndChinese() throws {
+        let en = Locale(identifier: "en")
+        let de = Locale(identifier: "de")
+        let zh = Locale(identifier: "zh-Hans")
+
+        func buildSummary(_ moments: [RecapMomentInput]) throws -> YearRecapSummary {
+            try XCTUnwrap(YearRecapBuilder.build(year: 2026, from: moments, calendar: fixedCalendar)?.summary)
+        }
+
+        // Monthly card count
+        XCTAssertEqual(YearRecapView.momentCountText(1, locale: en), "1 moment")
+        XCTAssertEqual(YearRecapView.momentCountText(3, locale: en), "3 moments")
+        XCTAssertEqual(YearRecapView.momentCountText(1, locale: de), "1 Moment")
+        XCTAssertEqual(YearRecapView.momentCountText(3, locale: de), "3 Momente")
+        XCTAssertEqual(YearRecapView.momentCountText(1, locale: zh), "1 个时刻")
+
+        // Moments only (no cities, no memories)
+        let oneMoment = try buildSummary([
+            RecapMomentInput(id: "m1", localDayKey: "2026-04-01")
+        ])
+        XCTAssertEqual(YearRecapView.summarySentence(oneMoment, locale: en), "1 moment this year.")
+        XCTAssertEqual(YearRecapView.summarySentence(oneMoment, locale: de), "Dieses Jahr: 1 Moment.")
+        XCTAssertEqual(YearRecapView.summarySentence(oneMoment, locale: zh), "这一年留下了 1 个时刻。")
+
+        // Moments + memories, no cities (singular vs plural)
+        let oneEach = try buildSummary([
+            RecapMomentInput(id: "m1", localDayKey: "2026-04-01", hasOwnMemory: true)
+        ])
+        XCTAssertEqual(YearRecapView.summarySentence(oneEach, locale: en), "1 moment and 1 memory this year.")
+        XCTAssertEqual(YearRecapView.summarySentence(oneEach, locale: de), "Dieses Jahr: 1 Moment und 1 Erinnerung.")
+
+        // Cities with 0 memories omits "0 memories" / "0 Erinnerungen"
+        let cityNoMemories = try buildSummary([
+            RecapMomentInput(id: "m1", localDayKey: "2026-04-01", cityName: "Kyoto")
+        ])
+        XCTAssertEqual(YearRecapView.summarySentence(cityNoMemories, locale: en), "1 moment across 1 city this year.")
+        XCTAssertEqual(YearRecapView.summarySentence(cityNoMemories, locale: de), "Dieses Jahr: 1 Moment in 1 Stadt.")
+        XCTAssertEqual(YearRecapView.summarySentence(cityNoMemories, locale: zh), "这一年在 1 座城市留下了 1 个时刻。")
+
+        // Route with 0 memories omits "0 memories"
+        let routeNoMemories = try buildSummary([
+            RecapMomentInput(id: "m1", localDayKey: "2026-04-01", cityName: "Kyoto"),
+            RecapMomentInput(id: "m2", localDayKey: "2026-04-02", cityName: "Kyoto"),
+            RecapMomentInput(id: "m3", localDayKey: "2026-05-01", cityName: "Tokyo"),
+            RecapMomentInput(id: "m4", localDayKey: "2026-05-02", cityName: "Tokyo")
+        ])
+        XCTAssertEqual(YearRecapView.summarySentence(routeNoMemories, locale: en), "From Kyoto to Tokyo, 4 moments across 2 cities.")
+        XCTAssertEqual(YearRecapView.summarySentence(routeNoMemories, locale: de), "Von Kyoto bis Tokyo: 4 Momente in 2 Städten.")
+
+        // Route with singular/plural memories and cities
+        let routeAllSingularMemory = try buildSummary([
+            RecapMomentInput(id: "m1", localDayKey: "2026-04-01", hasOwnMemory: true, cityName: "Kyoto"),
+            RecapMomentInput(id: "m2", localDayKey: "2026-05-01", isVideo: true, cityName: "Tokyo")
+        ])
+        XCTAssertEqual(
+            YearRecapView.summarySentence(routeAllSingularMemory, locale: en),
+            "From Kyoto to Tokyo, 2 moments and 1 memory across 2 cities."
+        )
+        XCTAssertEqual(
+            YearRecapView.summarySentence(routeAllSingularMemory, locale: de),
+            "Von Kyoto bis Tokyo: 2 Momente und 1 Erinnerung in 2 Städten."
+        )
+        XCTAssertEqual(
+            YearRecapView.summarySentence(routeAllSingularMemory, locale: zh),
+            "从Kyoto到Tokyo，这一年在 2 座城市留下了 2 个时刻和 1 段回忆。"
+        )
     }
 }

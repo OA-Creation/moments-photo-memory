@@ -591,15 +591,17 @@ final class MomentsVisualTourUITests: XCTestCase {
         }
         back()
         if let mode = find("trips.mode", timeout: 4),
-           mode.radioButtons["回顾"].waitForExistence(timeout: 3) {
-            mode.radioButtons["回顾"].click()
+           let recapSegment = modeSegment(in: mode, id: "trips.mode.recap", titleKey: "Recap", index: 1) {
+            recapSegment.click()
             if find("recap.heading", timeout: 8) != nil {
                 settle(0.8)
                 shot("11", "年度回顾")
             } else {
                 missing("11", "年度回顾", "切到「回顾」没有显示年度回顾")
             }
-            if mode.radioButtons["书架"].exists { mode.radioButtons["书架"].click() }
+            if let shelfSegment = modeSegment(in: mode, id: "trips.mode.shelf", titleKey: "Shelf", index: 0) {
+                shelfSegment.click()
+            }
         } else {
             missing("11", "年度回顾", "篇章顶栏没有「书架 | 回顾」切换")
         }
@@ -1766,6 +1768,15 @@ final class MomentsVisualTourUITests: XCTestCase {
 
     private static var tables: [String: [String: String]] = [:]
 
+    private func modeSegment(in mode: XCUIElement, id: String, titleKey: String, index: Int) -> XCUIElement? {
+        let byIdentifier = mode.radioButtons.matching(identifier: id).firstMatch
+        if byIdentifier.waitForExistence(timeout: 1.5) { return byIdentifier }
+        let byTitle = mode.radioButtons[localized(titleKey)]
+        if byTitle.waitForExistence(timeout: 1.5) { return byTitle }
+        let byIndex = mode.radioButtons.element(boundBy: index)
+        return byIndex.waitForExistence(timeout: 1.5) ? byIndex : nil
+    }
+
     private static func table(for language: String) -> [String: String] {
         if let table = tables[language] { return table }
         // …/Debug/MomentsUITests-Runner.app/Contents/PlugIns/MomentsUITests.xctest
@@ -1773,7 +1784,7 @@ final class MomentsVisualTourUITests: XCTestCase {
         for _ in 0..<4 { products = products.deletingLastPathComponent() }
         let folder: URL = products.appendingPathComponent("Moments.app/Contents/Resources/\(language).lproj", isDirectory: true)
         var table: [String: String] = [:]
-        for name in ["Localizable.strings"] {
+        for name in ["Localizable.strings", "Review.strings"] {
             let url: URL = folder.appendingPathComponent(name)
             if let entries = NSDictionary(contentsOf: url) as? [String: String] {
                 table.merge(entries) { (_: String, new: String) -> String in new }

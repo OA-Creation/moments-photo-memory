@@ -3077,7 +3077,11 @@ private struct TripShelfChrome: View {
         .toolbar {
             ToolbarItem(placement: .principal) {
                 Picker(String(localized: "Chapters view", table: "Review"), selection: $mode) {
-                    ForEach(ChaptersMode.allCases) { item in Text(item.label).tag(item) }
+                    ForEach(ChaptersMode.allCases) { item in
+                        Text(item.label)
+                            .tag(item)
+                            .accessibilityIdentifier("trips.mode.\(item.rawValue)")
+                    }
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
