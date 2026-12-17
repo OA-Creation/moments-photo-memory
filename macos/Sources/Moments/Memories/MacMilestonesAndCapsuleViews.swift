@@ -1,0 +1,606 @@
+import Foundation
+import MomentsCore
+import SwiftData
+import SwiftUI
+import UserNotifications
+
+enum MacRecentRitualSheet: Identifiable {
+    case importantDays
+    case sealCapsule(TimeCapsule?)
+    case readCapsule([TimeCapsule])
+
+    var id: String {
+        switch self {
+        case .importantDays: "importantDays"
+        case let .sealCapsule(c): "seal.\(c?.id ?? "new")"
+        case let .readCapsule(list): "read.\(list.first?.id ?? "")"
+        }
+    }
+}
+
+/// Local persistence, evaluation, and reminder helpers for Mac Recent couple rituals
+/// (`#21` days together & important dates; `#42` time capsule seal / 24 h undo / open).
+enum MacCoupleRitualsStore {
+    static let openedCapsulesKey = "moments.capsule.openedIDs"
+    static let milestoneRemindersKey = "moments.milestones.remindersEnabled"
+    static let reminderPrefix = "moments.milestone."
+
+    static func formatDayKey(_ day: CalendarDay) -> String {
+        String(format: "%04d-%02d-%02d", day.year, day.month, day.day)
+    }
+
+    static func parseDayKey(_ key: String) -> CalendarDay? {
+        let p = key.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "-")
+        guard p.count == 3, p[0].count == 4, p[1].count == 2, p[2].count == 2,
+              let y = Int(p[0]), let m = Int(p[1]), let d = Int(p[2]),
+              (1...9999).contains(y), (1...12).contains(m), (1...31).contains(d) else { return nil }
+        let c = CalendarDay.clamped(year: y, month: m, day: d)
+        return (c.year == y && c.month == m && c.day == d) ? c : nil
+    }
+
+    static func displayDate(_ day: CalendarDay, locale: Locale, includeYear: Bool = true, wideMonth: Bool = false) -> String {
+        let date = day.startOfDay(in: .autoupdatingCurrent)
+        let month: Date.FormatStyle.Symbol.Month = wideMonth ? .wide : .abbreviated
+        return includeYear
+            ? date.formatted(.dateTime.year().month(month).day().locale(locale))
+            : date.formatted(.dateTime.month(month).day().locale(locale))
+    }
+
+    static func openedCapsuleIDs(store: any DecisionStore = LibraryDecisions.shared) -> Set<String> {
+        let raw = store.object(forKey: openedCapsulesKey)
+        let list: [String]? = (raw as? String).flatMap { $0.data(using: .utf8) }
+            .flatMap { try? JSONDecoder().decode([String].self, from: $0) } ?? (raw as? [String])
+        return Set((list ?? []).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
+    }
+
+    @discardableResult
+    static func markCapsulesOpened(_ ids: some Sequence<String>, store: any DecisionStore = LibraryDecisions.shared) -> Set<String> {
+        var current = openedCapsuleIDs(store: store)
+        let incoming = Set(ids.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
+        guard !incoming.isSubset(of: current) else { return current }
+        current.formUnion(incoming)
+        if let data = try? JSONEncoder().encode(Array(current).sorted()) {
+            store.set(String(decoding: data, as: UTF8.self), forKey: openedCapsulesKey)
+        }
+        return current
+    }
+
+    static func dismissedTodayRitualKinds(now: Date = .now, calendar: Calendar = .autoupdatingCurrent, store: any DecisionStore = LibraryDecisions.shared) -> Set<TodayCardKind> {
+        let today = TodayCardPolicy.dayKey(for: now, calendar: calendar)
+        return Set([TodayCardKind.dueCapsule, .anniversaryToday].filter { store.string(forKey: TodayCardPolicy.storageKey(for: $0)) == today })
+    }
+
+    static func dismissTodayCard(_ kind: TodayCardKind, now: Date = .now, calendar: Calendar = .autoupdatingCurrent, store: any DecisionStore = LibraryDecisions.shared) {
+        store.set(TodayCardPolicy.dayKey(for: now, calendar: calendar), forKey: TodayCardPolicy.storageKey(for: kind))
+    }
+
+    static func remindersEnabled(defaults: UserDefaults = .standard, policy: CoupleRitualPolicy = .default) -> Bool {
+        defaults.object(forKey: milestoneRemindersKey) != nil ? defaults.bool(forKey: milestoneRemindersKey) : policy.milestoneRemindersEnabledByDefault
+    }
+
+    static func setRemindersEnabled(_ enabled: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(enabled, forKey: milestoneRemindersKey)
+    }
+
+    static func togetherStart(in milestones: [MilestoneDate]) -> MilestoneDate? {
+        milestones.first { $0.id == MilestoneDate.togetherStartID } ?? milestones.first { $0.kind == .togetherStart }
+    }
+
+    static func daysTogetherSnapshot(in milestones: [MilestoneDate], now: Date = .now, calendar: Calendar = .autoupdatingCurrent, policy: CoupleRitualPolicy = .default) -> DaysTogetherSnapshot? {
+        guard let start = togetherStart(in: milestones), let day = parseDayKey(start.dayKey) else { return nil }
+        return DaysTogetherCounter.snapshot(startDay: day, now: now, calendar: calendar, policy: policy)
+    }
+
+    static func anniversaryToday(in milestones: [MilestoneDate], now: Date = .now, calendar: Calendar = .autoupdatingCurrent, policy: CoupleRitualPolicy = .default) -> (title: String, yearCount: Int?)? {
+        if let snap = daysTogetherSnapshot(in: milestones, now: now, calendar: calendar, policy: policy), snap.isAnniversaryToday {
+            let custom = togetherStart(in: milestones)?.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (custom?.isEmpty == false ? custom! : String(localized: "Anniversary", table: "Recent"), snap.nextAnniversaryNumber)
+        }
+        let others = milestones.filter { $0.id != MilestoneDate.togetherStartID && $0.kind != .togetherStart }
+        let byID = Dictionary(uniqueKeysWithValues: others.map { ($0.id, $0) })
+        let items = others.compactMap { m in parseDayKey(m.dayKey).map { MilestoneItem(id: m.id, day: $0, repeatsYearly: m.repeatsYearly) } }
+        guard let hit = DaysTogetherCounter.sortedCountdowns(items, now: now, calendar: calendar, policy: policy).first(where: \.isToday),
+              let model = byID[hit.id] else { return nil }
+        let name = model.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (name.isEmpty ? String(localized: "Important Day", table: "Recent") : name, hit.upcomingYearCount)
+    }
+
+    static func capsuleState(for capsule: TimeCapsule, openedIDs: Set<String>, now: Date = .now, calendar: Calendar = .autoupdatingCurrent, policy: CoupleRitualPolicy = .default) -> TimeCapsuleState {
+        TimeCapsuleRules.evaluate(
+            unlockDay: parseDayKey(capsule.unlockDayKey), sealedAt: capsule.sealedAt,
+            isOpened: openedIDs.contains(capsule.id), author: AuthorNames.isLocal(capsule.authorAccountID) ? .me : .partner,
+            viewer: .me, now: now, calendar: calendar, policy: policy
+        )
+    }
+
+    static func dueCapsules(in capsules: [TimeCapsule], openedIDs: Set<String>, now: Date = .now, calendar: Calendar = .autoupdatingCurrent) -> [TimeCapsule] {
+        capsules.filter { if case .readyToOpen = capsuleState(for: $0, openedIDs: openedIDs, now: now, calendar: calendar) { return true }; return false }
+            .sorted { ($0.unlockDayKey, $0.createdAt, $0.id) < ($1.unlockDayKey, $1.createdAt, $1.id) }
+    }
+
+    static func groupedLetters(for target: TimeCapsule, in all: [TimeCapsule]) -> [TimeCapsule] {
+        guard let gid = target.groupID?.trimmingCharacters(in: .whitespacesAndNewlines), !gid.isEmpty else { return [target] }
+        let matched = all.filter { $0.groupID == gid }.sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
+        return matched.isEmpty ? [target] : matched
+    }
+
+    @MainActor
+    static func upsertTogetherStart(_ day: CalendarDay, existing: MilestoneDate?, in context: ModelContext, now: Date = .now) {
+        let key = formatDayKey(day)
+        if let existing {
+            existing.dayKey = key; existing.kind = .togetherStart; existing.repeatsYearly = true; existing.updatedAt = now; existing.updatedBy = MomentsAccount.localID
+        } else {
+            context.insert(MilestoneDate(id: MilestoneDate.togetherStartID, title: "", kind: .togetherStart, dayKey: key, repeatsYearly: true, createdAt: now, updatedAt: now))
+        }
+        context.saveOrReport()
+    }
+
+    @MainActor @discardableResult
+    static func addMilestone(title: String, kind: MilestoneDate.Kind, day: CalendarDay, repeatsYearly: Bool, note: String?, in context: ModelContext, now: Date = .now) -> MilestoneDate? {
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTitle.isEmpty else { return nil }
+        let cleanNote = note?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let model = MilestoneDate(title: cleanTitle, kind: kind, dayKey: formatDayKey(day), repeatsYearly: repeatsYearly, note: cleanNote?.isEmpty == false ? cleanNote : nil, createdAt: now, updatedAt: now)
+        context.insert(model); context.saveOrReport()
+        return model
+    }
+
+    @MainActor @discardableResult
+    static func sealCapsule(editing existing: TimeCapsule?, title: String?, text: String, unlockDay: CalendarDay, in context: ModelContext, now: Date = .now, calendar: Calendar = .autoupdatingCurrent) -> TimeCapsule? {
+        let cleanText = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanText.isEmpty, case .valid = TimeCapsuleRules.validateUnlockDay(unlockDay, sealedAt: now, calendar: calendar) else { return nil }
+        let cleanTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedTitle = cleanTitle?.isEmpty == false ? cleanTitle : nil
+        let key = formatDayKey(unlockDay)
+        if let existing {
+            existing.title = resolvedTitle; existing.text = cleanText; existing.unlockDayKey = key; existing.sealedAt = now; existing.updatedAt = now
+            context.saveOrReport(); return existing
+        }
+        let capsule = TimeCapsule(title: resolvedTitle, text: cleanText, unlockDayKey: key, sealedAt: now, createdAt: now, updatedAt: now)
+        context.insert(capsule); context.saveOrReport()
+        return capsule
+    }
+
+    static func syncLocalReminders(milestones: [MilestoneDate], enabled: Bool, now: Date = .now, calendar: Calendar = .autoupdatingCurrent) {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-MomentsUITesting") || UnitTestHostDelegate.isUnitTestHost { return }
+        #endif
+        let upcoming: [(String, String, CalendarDay)] = milestones.compactMap { m in
+            guard let day = parseDayKey(m.dayKey),
+                  let next = DaysTogetherCounter.countdown(for: MilestoneItem(id: m.id, day: day, repeatsYearly: m.repeatsYearly), now: now, calendar: calendar).nextOccurrence else { return nil }
+            let name = m.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (m.id, name.isEmpty ? String(localized: "Anniversary", table: "Recent") : name, next)
+        }
+        Task {
+            let center = UNUserNotificationCenter.current()
+            let old = (await center.pendingNotificationRequests()).map(\.identifier).filter { $0.hasPrefix(reminderPrefix) }
+            if !old.isEmpty { center.removePendingNotificationRequests(withIdentifiers: old) }
+            guard enabled, !upcoming.isEmpty, (try? await center.requestAuthorization(options: [.alert, .sound])) == true else { return }
+            for (id, title, day) in upcoming {
+                let prev = day.addingDays(-1)
+                let content = UNMutableNotificationContent()
+                content.title = title; content.body = String(localized: "Tomorrow is a day you marked together.", table: "Recent"); content.sound = .default
+                let trigger = UNCalendarNotificationTrigger(dateMatching: DateComponents(year: prev.year, month: prev.month, day: prev.day, hour: 9), repeats: false)
+                try? await center.add(UNNotificationRequest(identifier: reminderPrefix + id, content: content, trigger: trigger))
+            }
+        }
+    }
+
+    #if DEBUG
+    @MainActor
+    static func seedUITestRitualsIfNeeded(milestones: [MilestoneDate], capsules: [TimeCapsule], in context: ModelContext, now: Date = .now, calendar: Calendar = .autoupdatingCurrent) {
+        let args = ProcessInfo.processInfo.arguments
+        guard args.contains("-MomentsUITesting"), args.contains("-MomentsUITestCoupleRitualsSeed"), milestones.isEmpty, capsules.isEmpty else { return }
+        let today = CalendarDay(date: now, in: calendar)
+        let start = CalendarDay.clamped(year: today.year - 3, month: today.month, day: today.day).addingDays(5)
+        context.insert(MilestoneDate(id: MilestoneDate.togetherStartID, title: "", kind: .togetherStart, dayKey: formatDayKey(start), repeatsYearly: true, createdAt: now, updatedAt: now))
+        context.insert(MilestoneDate(id: "seed-birthday", title: "Partner’s Birthday", kind: .birthday, dayKey: formatDayKey(today.addingDays(42)), repeatsYearly: true, createdAt: now, updatedAt: now))
+        context.insert(TimeCapsule(id: "seed-due", authorAccountID: "partner-seed", title: "Winter Letter", text: "Hope we still laugh over warm tea and snowy trains when we open this together.", unlockDayKey: formatDayKey(today), sealedAt: now.addingTimeInterval(-365 * 86_400), createdAt: now.addingTimeInterval(-365 * 86_400), updatedAt: now.addingTimeInterval(-365 * 86_400)))
+        context.insert(TimeCapsule(id: "seed-sealed", authorAccountID: MomentsAccount.localID, title: "Next Year Note", text: "Secret body that must stay hidden until unlock day.", unlockDayKey: formatDayKey(CalendarDay.clamped(year: today.year + 1, month: today.month, day: today.day)), sealedAt: now.addingTimeInterval(-7_200), createdAt: now.addingTimeInterval(-7_200), updatedAt: now.addingTimeInterval(-7_200)))
+        context.saveOrReport()
+    }
+    #endif
+}
+
+// MARK: - Recent Page Capsule, Today Card & Capsules Section
+
+struct MacDaysTogetherCapsule: View {
+    let snapshot: DaysTogetherSnapshot?
+    let onOpen: () -> Void
+    @State private var isHovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Button(action: onOpen) {
+            HStack(spacing: 8) {
+                Image(systemName: "heart").font(.caption.weight(.medium)).foregroundStyle(Paper.accent).inlineIcon()
+                if let snapshot {
+                    Text(String(localized: "Day \(snapshot.daysTogether) together", table: "Recent")).font(.callout.weight(.medium).monospacedDigit()).foregroundStyle(Paper.ink)
+                    Text("·").font(.callout).foregroundStyle(Paper.muted)
+                    Text(snapshot.isAnniversaryToday
+                         ? String(localized: "Year \(snapshot.nextAnniversaryNumber) today", table: "Recent")
+                         : String(localized: "\(snapshot.daysUntilNextAnniversary) days to year \(snapshot.nextAnniversaryNumber)", table: "Recent"))
+                        .font(.callout.weight(snapshot.isAnniversaryApproaching ? .medium : .regular).monospacedDigit())
+                        .foregroundStyle(snapshot.isAnniversaryApproaching ? Paper.accent : Paper.muted)
+                } else {
+                    Text(String(localized: "Set the day your story began", table: "Recent")).font(.callout).foregroundStyle(Paper.muted)
+                }
+                Spacer(minLength: 10)
+                HStack(spacing: 3) {
+                    Text(String(localized: "Important Days", table: "Recent"))
+                    Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
+                }.font(.caption.weight(.medium)).foregroundStyle(Paper.accent)
+            }
+            .padding(.horizontal, 14).padding(.vertical, 8)
+            .background(isHovering ? Paper.wellHover : Paper.well, in: Capsule()).contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .onHover { h in withAnimation(Motion.animation(Motion.settle, reduceMotion: reduceMotion)) { isHovering = h } }
+        .accessibilityIdentifier("recent.daysTogether")
+    }
+}
+
+struct MacRecentTodayRitualCard: View {
+    enum Content { case dueCapsule(TimeCapsule), anniversary(title: String, yearCount: Int?) }
+    let content: Content
+    let onAction: () -> Void
+    let onDismiss: () -> Void
+    @Environment(\.locale) private var locale
+
+    var body: some View {
+        switch content {
+        case let .dueCapsule(capsule):
+            let raw = capsule.title?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let year = Calendar.autoupdatingCurrent.component(.year, from: capsule.sealedAt)
+            let title = raw?.isEmpty == false ? raw! : String(localized: "A time capsule from \(String(year))", table: "Recent")
+            let sealed = capsule.sealedAt.formatted(.dateTime.year().month(.abbreviated).day().locale(locale))
+            PaperBanner(symbol: "envelope.badge.fill", title: title, detail: String(localized: "Ready to open today · Sealed \(sealed)", table: "Recent")) {
+                Button(String(localized: "Open"), action: onAction).buttonStyle(.borderedProminent).accessibilityIdentifier("recent.todayCapsule.open")
+            }
+            .closable(String(localized: "Dismiss for today", table: "Recent"), action: onDismiss)
+            .accessibilityIdentifier("recent.todayCapsule")
+        case let .anniversary(title, yearCount):
+            let detail = yearCount.map { String(localized: "Year \($0) today", table: "Recent") } ?? String(localized: "Today is a day you marked together.", table: "Recent")
+            PaperBanner(symbol: "heart.fill", title: title, detail: detail) {
+                Button(String(localized: "Important Days", table: "Recent"), action: onAction).buttonStyle(.borderedProminent).accessibilityIdentifier("recent.todayAnniversary.open")
+            }
+            .closable(String(localized: "Dismiss for today", table: "Recent"), action: onDismiss)
+            .accessibilityIdentifier("recent.todayAnniversary")
+        }
+    }
+}
+
+struct MacTimeCapsulesSection: View {
+    let capsules: [TimeCapsule]
+    let openedIDs: Set<String>
+    let onCompose: () -> Void
+    let onRetract: (TimeCapsule) -> Void
+    let onOpen: (TimeCapsule) -> Void
+    @Environment(\.locale) private var locale
+
+    private var ordered: [TimeCapsule] {
+        capsules.sorted { lhs, rhs in
+            func rank(_ s: TimeCapsuleState) -> Int { switch s { case .readyToOpen: 0; case .sealed: 1; case .opened, .notSealed: 2 } }
+            let l = rank(MacCoupleRitualsStore.capsuleState(for: lhs, openedIDs: openedIDs))
+            let r = rank(MacCoupleRitualsStore.capsuleState(for: rhs, openedIDs: openedIDs))
+            return l != r ? l < r : lhs.unlockDayKey < rhs.unlockDayKey
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Text(String(localized: "Time Capsules", table: "Recent")).font(PaperType.heading).foregroundStyle(Paper.ink).accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 8)
+                Button(String(localized: "Seal in a time capsule…", table: "Recent"), action: onCompose)
+                    .buttonStyle(.link).font(.caption).foregroundStyle(Paper.accent).accessibilityIdentifier("recent.capsules.compose")
+            }
+            VStack(alignment: .leading, spacing: 8) { ForEach(ordered, id: \.id) { capsuleRow($0) } }.paperCard(padding: 12)
+        }.accessibilityElement(children: .contain).accessibilityIdentifier("recent.capsules")
+    }
+
+    @ViewBuilder
+    private func capsuleRow(_ capsule: TimeCapsule) -> some View {
+        let state = MacCoupleRitualsStore.capsuleState(for: capsule, openedIDs: openedIDs)
+        let raw = capsule.title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let label = raw?.isEmpty == false ? raw! : String(localized: "Letter to the future", table: "Recent")
+        let unlockText = MacCoupleRitualsStore.parseDayKey(capsule.unlockDayKey).map { MacCoupleRitualsStore.displayDate($0, locale: locale) } ?? capsule.unlockDayKey
+        HStack(spacing: 12) {
+            Image(systemName: state.isBodyVisible ? "envelope.open" : "envelope").foregroundStyle(state.isBodyVisible ? Paper.positive : Paper.accent).inlineIcon()
+            VStack(alignment: .leading, spacing: 2) {
+                Text(label).font(.body.weight(.medium)).foregroundStyle(Paper.ink).lineLimit(1)
+                switch state {
+                case let .sealed(days, canUndo, _, _):
+                    let base = String(localized: "Opens \(unlockText) · \(days) days left", table: "Recent")
+                    Text(canUndo ? String(localized: "\(base) · Editable within 24 hours", table: "Recent") : base).font(.caption.monospacedDigit()).foregroundStyle(Paper.muted)
+                case .readyToOpen:
+                    Text(String(localized: "Ready to open today", table: "Recent")).font(.caption).foregroundStyle(Paper.accent)
+                case .opened, .notSealed:
+                    Text(String(localized: "Opened · \(unlockText)", table: "Recent")).font(.caption).foregroundStyle(Paper.positive)
+                }
+            }
+            Spacer(minLength: 8)
+            switch state {
+            case let .sealed(_, canUndo, _, _):
+                if canUndo { Button(String(localized: "Retract & edit", table: "Recent")) { onRetract(capsule) }.accessibilityIdentifier("recent.capsule.retract.\(capsule.id)") }
+            case .readyToOpen:
+                Button(String(localized: "Open")) { onOpen(capsule) }.buttonStyle(.borderedProminent).accessibilityIdentifier("recent.capsule.open.\(capsule.id)")
+            case .opened, .notSealed:
+                Button(String(localized: "Read", table: "Recent")) { onOpen(capsule) }.accessibilityIdentifier("recent.capsule.read.\(capsule.id)")
+            }
+        }.padding(.horizontal, 8).padding(.vertical, 6).background(Paper.well.opacity(0.55), in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous))
+    }
+}
+
+// MARK: - Important Days, Seal & Read Sheets
+
+struct MacImportantDaysSheet: View {
+    let milestones: [MilestoneDate]
+    @Environment(\.modelContext) private var context
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.locale) private var locale
+    @State private var editingStart = false
+    @State private var startDateDraft = Date.now
+    @State private var showingAddForm = false
+    @State private var newTitle = ""
+    @State private var newKind: MilestoneDate.Kind = .anniversary
+    @State private var newDate = Date.now
+    @State private var newRepeatsYearly = true
+    @State private var newNote = ""
+    @State private var remindersEnabled = MacCoupleRitualsStore.remindersEnabled()
+
+    private var togetherStart: MilestoneDate? { MacCoupleRitualsStore.togetherStart(in: milestones) }
+    private var snapshot: DaysTogetherSnapshot? { MacCoupleRitualsStore.daysTogetherSnapshot(in: milestones) }
+    private var otherMilestones: [(model: MilestoneDate, countdown: MilestoneCountdown)] {
+        let others = milestones.filter { $0.id != MilestoneDate.togetherStartID && $0.kind != .togetherStart }
+        let byID = Dictionary(uniqueKeysWithValues: others.map { ($0.id, $0) })
+        let items = others.compactMap { m in MacCoupleRitualsStore.parseDayKey(m.dayKey).map { MilestoneItem(id: m.id, day: $0, repeatsYearly: m.repeatsYearly) } }
+        return DaysTogetherCounter.sortedCountdowns(items, now: .now, calendar: .autoupdatingCurrent).compactMap { cd in byID[cd.id].map { ($0, cd) } }
+    }
+
+    var body: some View {
+        PaperSheet(String(localized: "Important Days", table: "Recent")) {
+            ScrollView { VStack(alignment: .leading, spacing: 16) { heroCard; milestonesSection; remindersSection } }
+                .accessibilityElement(children: .contain).accessibilityIdentifier("milestones.sheet")
+        } footer: {
+            Button(String(localized: "Done")) { dismiss() }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).accessibilityIdentifier("milestones.done")
+        }
+        .frame(width: 480, height: 540)
+        .onAppear { if let existing = togetherStart, let day = MacCoupleRitualsStore.parseDayKey(existing.dayKey) { startDateDraft = day.startOfDay(in: .autoupdatingCurrent) } }
+    }
+
+    private var heroCard: some View {
+        VStack(spacing: 8) {
+            if let snapshot, !editingStart {
+                HStack(spacing: 6) {
+                    Text(String(localized: "Together since · \(MacCoupleRitualsStore.displayDate(snapshot.startDay, locale: locale, wideMonth: true))", table: "Recent")).font(.caption).foregroundStyle(Paper.muted)
+                    Button(String(localized: "Edit")) { startDateDraft = snapshot.startDay.startOfDay(in: .autoupdatingCurrent); editingStart = true }.buttonStyle(.link).font(.caption).accessibilityIdentifier("milestones.startDate.edit")
+                }
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(snapshot.daysTogether, format: .number).font(PaperType.numeral).monospacedDigit().foregroundStyle(Paper.ink)
+                    Text(String(localized: "days", table: "Recent")).font(.callout).foregroundStyle(Paper.muted)
+                }
+                HStack(spacing: 6) {
+                    Text(String(localized: "\(snapshot.daysUntilNextAnniversary) days to year \(snapshot.nextAnniversaryNumber)", table: "Recent"))
+                    if let round = snapshot.nextRoundDayMilestone {
+                        Text("·"); Text(String(localized: "\(round.targetDay) days on \(MacCoupleRitualsStore.displayDate(round.day, locale: locale, includeYear: false))", table: "Recent"))
+                    }
+                }.font(.caption.weight(.medium).monospacedDigit()).foregroundStyle(snapshot.isAnniversaryApproaching ? Paper.accent : Paper.muted).paperChip(selected: snapshot.isAnniversaryApproaching)
+            } else {
+                Text(String(localized: "When did your story begin?", table: "Recent")).font(PaperType.heading).foregroundStyle(Paper.ink)
+                DatePicker(String(localized: "Start date", table: "Recent"), selection: $startDateDraft, in: ...Date.now, displayedComponents: .date).labelsHidden().accessibilityIdentifier("milestones.startDate.picker")
+                HStack(spacing: 10) {
+                    if togetherStart != nil { Button(String(localized: "Cancel")) { editingStart = false } }
+                    Button(String(localized: "Save")) {
+                        MacCoupleRitualsStore.upsertTogetherStart(CalendarDay(date: startDateDraft, in: .autoupdatingCurrent), existing: togetherStart, in: context)
+                        editingStart = false; MacCoupleRitualsStore.syncLocalReminders(milestones: milestones, enabled: remindersEnabled)
+                    }.buttonStyle(.borderedProminent).accessibilityIdentifier("milestones.startDate.save")
+                }
+            }
+        }.frame(maxWidth: .infinity).paperCard(padding: 16).accessibilityElement(children: .contain).accessibilityIdentifier("milestones.hero")
+    }
+
+    private var milestonesSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(String(localized: "Days we remember", table: "Recent")).font(.headline).foregroundStyle(Paper.ink)
+                Spacer(minLength: 8)
+                Button(showingAddForm ? String(localized: "Cancel") : String(localized: "Add Day", table: "Recent")) { showingAddForm.toggle() }
+                    .buttonStyle(.link).font(.callout).accessibilityIdentifier("milestones.add.toggle")
+            }
+            if showingAddForm {
+                VStack(alignment: .leading, spacing: 10) {
+                    TextField(String(localized: "Day title", table: "Recent"), text: $newTitle).textFieldStyle(.paper).accessibilityIdentifier("milestones.add.title")
+                    HStack(spacing: 12) {
+                        Picker(String(localized: "Type", table: "Recent"), selection: $newKind) {
+                            Text(String(localized: "Anniversary", table: "Recent")).tag(MilestoneDate.Kind.anniversary)
+                            Text(String(localized: "Birthday", table: "Recent")).tag(MilestoneDate.Kind.birthday)
+                            Text(String(localized: "Other", table: "Recent")).tag(MilestoneDate.Kind.custom)
+                        }.labelsHidden()
+                        DatePicker("", selection: $newDate, displayedComponents: .date).labelsHidden()
+                    }
+                    Toggle(String(localized: "Repeats every year", table: "Recent"), isOn: $newRepeatsYearly).font(.callout)
+                    TextField(String(localized: "Short note (optional)", table: "Recent"), text: $newNote).textFieldStyle(.paper)
+                    HStack {
+                        Spacer()
+                        Button(String(localized: "Add")) {
+                            if MacCoupleRitualsStore.addMilestone(title: newTitle, kind: newKind, day: CalendarDay(date: newDate, in: .autoupdatingCurrent), repeatsYearly: newRepeatsYearly, note: newNote, in: context) != nil {
+                                newTitle = ""; newNote = ""; showingAddForm = false
+                                MacCoupleRitualsStore.syncLocalReminders(milestones: milestones, enabled: remindersEnabled)
+                            }
+                        }.buttonStyle(.borderedProminent).disabled(newTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty).accessibilityIdentifier("milestones.add.save")
+                    }
+                }.paperWell(padding: 12)
+            }
+            if otherMilestones.isEmpty {
+                Text(String(localized: "Add birthdays, anniversaries, or any date worth keeping.", table: "Recent")).font(.callout).foregroundStyle(Paper.muted).frame(maxWidth: .infinity, alignment: .leading).paperWell(padding: 12)
+            } else {
+                VStack(spacing: 6) {
+                    ForEach(otherMilestones, id: \.model.id) { entry in
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(entry.model.title).font(.body.weight(.medium)).foregroundStyle(Paper.ink)
+                                let dateText = MacCoupleRitualsStore.parseDayKey(entry.model.dayKey).map { MacCoupleRitualsStore.displayDate($0, locale: locale, includeYear: false, wideMonth: true) } ?? entry.model.dayKey
+                                Text(entry.model.note.map { "\(dateText) · \($0)" } ?? dateText).font(.caption).foregroundStyle(Paper.muted).lineLimit(1)
+                            }
+                            Spacer(minLength: 8)
+                            if let days = entry.countdown.daysUntil {
+                                Text(days == 0 ? String(localized: "Today", table: "Recent") : String(localized: "In \(days) days", table: "Recent"))
+                                    .font(.caption.weight(entry.countdown.isApproaching ? .semibold : .regular).monospacedDigit()).foregroundStyle(entry.countdown.isApproaching ? Paper.accent : Paper.muted)
+                            }
+                            Button { context.delete(entry.model); context.saveOrReport(); MacCoupleRitualsStore.syncLocalReminders(milestones: milestones, enabled: remindersEnabled) } label: {
+                                Image(systemName: "trash").font(.caption).foregroundStyle(Paper.muted)
+                            }.buttonStyle(.borderless).help(String(localized: "Delete")).accessibilityLabel(String(localized: "Delete"))
+                        }.padding(.horizontal, 8).padding(.vertical, 6)
+                    }
+                }.paperWell(padding: 8)
+            }
+        }
+    }
+
+    private var remindersSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(String(localized: "Quiet reminders", table: "Recent")).font(.headline).foregroundStyle(Paper.ink)
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(String(localized: "Gentle reminder the day before", table: "Recent")).font(.body).foregroundStyle(Paper.ink)
+                    Text(String(localized: "Off by default · Stays on this Mac only", table: "Recent")).font(.caption).foregroundStyle(Paper.muted)
+                }
+                Spacer(minLength: 8)
+                Toggle("", isOn: $remindersEnabled).labelsHidden().toggleStyle(.switch)
+                    .accessibilityLabel(String(localized: "Gentle reminder the day before", table: "Recent")).accessibilityIdentifier("milestones.reminder.toggle")
+                    .onChange(of: remindersEnabled) { _, next in
+                        MacCoupleRitualsStore.setRemindersEnabled(next); MacCoupleRitualsStore.syncLocalReminders(milestones: milestones, enabled: next)
+                    }
+            }.paperWell(padding: 12)
+        }
+    }
+}
+
+struct MacTimeCapsuleSealSheet: View {
+    let editingCapsule: TimeCapsule?
+    let coupleStartDay: CalendarDay?
+    @Environment(\.modelContext) private var context
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.locale) private var locale
+    private enum DateChoice: Equatable { case oneYear, anniversary, custom }
+    @State private var title: String
+    @State private var text: String
+    @State private var choice: DateChoice
+    @State private var customDate: Date
+    @FocusState private var bodyFocused: Bool
+
+    init(editingCapsule: TimeCapsule? = nil, coupleStartDay: CalendarDay? = nil) {
+        self.editingCapsule = editingCapsule; self.coupleStartDay = coupleStartDay
+        let p = TimeCapsuleRules.presets(from: .now, coupleStartDay: coupleStartDay, calendar: .autoupdatingCurrent)
+        _title = State(initialValue: editingCapsule?.title ?? ""); _text = State(initialValue: editingCapsule?.text ?? "")
+        if let existing = editingCapsule, let day = MacCoupleRitualsStore.parseDayKey(existing.unlockDayKey) {
+            _choice = State(initialValue: day == p.oneYearFromToday ? .oneYear : (day == p.nextAnniversary ? .anniversary : .custom))
+            _customDate = State(initialValue: day.startOfDay(in: .autoupdatingCurrent))
+        } else {
+            _choice = State(initialValue: .oneYear); _customDate = State(initialValue: p.oneYearFromToday.startOfDay(in: .autoupdatingCurrent))
+        }
+    }
+
+    private var presets: TimeCapsulePresets { TimeCapsuleRules.presets(from: .now, coupleStartDay: coupleStartDay, calendar: .autoupdatingCurrent) }
+    private var chosenDay: CalendarDay {
+        switch choice { case .oneYear: presets.oneYearFromToday; case .anniversary: presets.nextAnniversary ?? presets.oneYearFromToday; case .custom: CalendarDay(date: customDate, in: .autoupdatingCurrent) }
+    }
+    private var isDateValid: Bool { if case .valid = TimeCapsuleRules.validateUnlockDay(chosenDay, sealedAt: .now, calendar: .autoupdatingCurrent) { return true }; return false }
+
+    var body: some View {
+        PaperSheet(
+            editingCapsule == nil ? String(localized: "Seal in a Time Capsule", table: "Recent") : String(localized: "Edit Sealed Capsule", table: "Recent"),
+            subtitle: String(localized: "Keep this moment for your future selves. Until the day arrives, it stays quietly sealed.", table: "Recent")
+        ) {
+            VStack(alignment: .leading, spacing: 12) {
+                TextField(String(localized: "Short title (optional)", table: "Recent"), text: $title).textFieldStyle(.paper).accessibilityIdentifier("capsule.seal.title")
+                ZStack(alignment: .topLeading) {
+                    TextEditor(text: $text).font(PaperType.memory).foregroundStyle(Paper.ink).scrollContentBackground(.hidden).focused($bodyFocused).padding(8).accessibilityIdentifier("capsule.seal.text")
+                    if text.isEmpty { Text(String(localized: "Write a letter to open together later…", table: "Recent")).font(PaperType.memory).foregroundStyle(Paper.muted).padding(.horizontal, 12).padding(.vertical, 8).allowsHitTesting(false) }
+                }.frame(minHeight: 110, maxHeight: 140).background(bodyFocused ? Paper.raised : Paper.well, in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous)).paperFocusRing(bodyFocused)
+                Text(String(localized: "When should it open?", table: "Recent")).font(.headline).foregroundStyle(Paper.ink)
+                VStack(spacing: 6) {
+                    presetRow(String(localized: "Next year today", table: "Recent"), day: presets.oneYearFromToday, selected: choice == .oneYear, id: "capsule.seal.preset.oneYear") { choice = .oneYear }
+                    if let anniv = presets.nextAnniversary { presetRow(String(localized: "Next anniversary", table: "Recent"), day: anniv, selected: choice == .anniversary, id: "capsule.seal.preset.anniversary") { choice = .anniversary } }
+                    HStack {
+                        Button { choice = .custom } label: {
+                            HStack { Text(String(localized: "Choose a date…", table: "Recent")).foregroundStyle(choice == .custom ? Paper.accent : Paper.ink); Spacer() }.contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityIdentifier("capsule.seal.preset.custom")
+                        if choice == .custom {
+                            DatePicker("", selection: $customDate, in: CalendarDay(date: .now, in: .autoupdatingCurrent).addingDays(1).startOfDay(in: .autoupdatingCurrent)..., displayedComponents: .date).labelsHidden()
+                        }
+                    }.padding(.horizontal, 10).padding(.vertical, 8).background(choice == .custom ? Paper.accent.opacity(0.09) : Paper.raised, in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous))
+                }.paperWell(padding: 8)
+                if !isDateValid { PaperStatus(.problem, String(localized: "Choose a date after today.", table: "Recent")).font(.caption) }
+                Text(String(localized: "Neither of you can peek before the open date. Within 24 hours, you can still retract and edit it.", table: "Recent")).font(.caption).foregroundStyle(Paper.muted).fixedSize(horizontal: false, vertical: true)
+            }.accessibilityElement(children: .contain).accessibilityIdentifier("capsule.seal.sheet")
+        } footer: {
+            if let existing = editingCapsule {
+                Button(String(localized: "Delete"), role: .destructive) { context.delete(existing); context.saveOrReport(); dismiss() }.accessibilityIdentifier("capsule.seal.delete")
+                Spacer(minLength: 8)
+            }
+            Button(String(localized: "Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
+            Button(editingCapsule == nil ? String(localized: "Seal", table: "Recent") : String(localized: "Seal Again", table: "Recent")) {
+                if MacCoupleRitualsStore.sealCapsule(editing: editingCapsule, title: title, text: text, unlockDay: chosenDay, in: context) != nil {
+                    PaperAnnouncement.post(String(localized: "Sealed in a time capsule", table: "Recent")); dismiss()
+                }
+            }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !isDateValid).accessibilityIdentifier("capsule.seal.confirm")
+        }.frame(width: 460, height: 540)
+    }
+
+    private func presetRow(_ label: String, day: CalendarDay, selected: Bool, id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(label).font(.body.weight(selected ? .medium : .regular)).foregroundStyle(selected ? Paper.accent : Paper.ink)
+                    Text(MacCoupleRitualsStore.displayDate(day, locale: locale, wideMonth: true)).font(.caption).foregroundStyle(Paper.muted)
+                }
+                Spacer()
+                if selected { Image(systemName: "checkmark").font(.caption.weight(.semibold)).foregroundStyle(Paper.accent) }
+            }.padding(.horizontal, 10).padding(.vertical, 8).background(selected ? Paper.accent.opacity(0.09) : Paper.raised, in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous)).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityIdentifier(id)
+    }
+}
+
+struct MacTimeCapsuleReadSheet: View {
+    let letters: [TimeCapsule]
+    let itemByID: [String: MediaItem]
+    let onOpenChapter: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.locale) private var locale
+
+    var body: some View {
+        let primary = letters.first
+        let raw = primary?.title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let heading = raw?.isEmpty == false ? raw! : String(localized: "Time Capsule", table: "Recent")
+        let sealedText = primary.map { String(localized: "Sealed on \($0.sealedAt.formatted(.dateTime.year().month(.wide).day().locale(locale)))", table: "Recent") }
+        PaperSheet(heading, subtitle: sealedText) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if let mediaID = primary?.mediaID, let media = itemByID[mediaID] {
+                        ThumbnailView(item: media, width: 640, height: 480).frame(maxWidth: .infinity).frame(height: 220)
+                            .clipShape(RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous)).padding(8)
+                            .background(Paper.printPaper, in: RoundedRectangle(cornerRadius: PaperRadius.card, style: .continuous)).shadow(color: Paper.shadow.opacity(0.08), radius: 6, y: 2)
+                    }
+                    VStack(alignment: .leading, spacing: 14) {
+                        ForEach(Array(letters.enumerated()), id: \.element.id) { index, letter in
+                            if index > 0 { Rectangle().fill(Paper.line).frame(height: 1) }
+                            let isOwn = AuthorNames.isLocal(letter.authorAccountID)
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(AuthorNames.label(isOwn: isOwn)).font(.caption.weight(.semibold)).foregroundStyle(isOwn ? Paper.accent : Paper.partner)
+                                Text(letter.text).font(PaperType.memory).foregroundStyle(Paper.ink).lineSpacing(4).textSelection(.enabled).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("capsule.read.body")
+                            }
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading).paperCard(padding: 20)
+                    PaperStatus(.done, String(localized: "Saved here so you can read it anytime", table: "Recent")).font(.caption)
+                }
+            }.accessibilityElement(children: .contain).accessibilityIdentifier("capsule.read.sheet")
+        } footer: {
+            if let tripID = primary?.tripID, !tripID.isEmpty {
+                Button(String(localized: "Open Chapter", table: "Recent")) { dismiss(); onOpenChapter(tripID) }
+            }
+            Button(String(localized: "Done")) { dismiss() }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).accessibilityIdentifier("capsule.read.done")
+        }.frame(width: 480, height: 480)
+    }
+}

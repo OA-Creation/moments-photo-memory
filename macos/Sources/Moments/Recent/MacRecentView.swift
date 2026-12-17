@@ -263,14 +263,37 @@ struct MacRecentView: View {
     @Environment(LibraryStore.self) private var store
     @Environment(SelectionModel.self) private var selection
     @Environment(SharingController.self) private var sharing: SharingController?
+    @Environment(\.modelContext) private var modelContext
     @Environment(\.locale) private var locale
     @Query private var trips: [Trip]
     @Query(sort: \CollectionMemory.createdAt) private var collectionMemories: [CollectionMemory]
+    @Query(sort: \MilestoneDate.createdAt) private var milestones: [MilestoneDate]
+    @Query(sort: \TimeCapsule.createdAt) private var timeCapsules: [TimeCapsule]
 
     @State private var onThisDayEntries: [OnThisDayEngine.Entry] = []
     @State private var onThisDayDismissed = OnThisDayEngine.isDismissedToday()
     @State private var unwrittenChapters: [RecentUnwrittenChapter] = []
     @State private var hasLoaded = false
+    @State private var activeRitualSheet: MacRecentRitualSheet?
+    @State private var openedCapsuleIDs = MacCoupleRitualsStore.openedCapsuleIDs()
+    @State private var dismissedRitualKinds = MacCoupleRitualsStore.dismissedTodayRitualKinds()
+
+    private var ritualsEnabled: Bool { CoupleRitualsFlag.isEnabled }
+
+    private var daysTogetherSnapshot: DaysTogetherSnapshot? {
+        guard ritualsEnabled else { return nil }
+        return MacCoupleRitualsStore.daysTogetherSnapshot(in: milestones)
+    }
+
+    private var dueCapsule: TimeCapsule? {
+        guard ritualsEnabled else { return nil }
+        return MacCoupleRitualsStore.dueCapsules(in: timeCapsules, openedIDs: openedCapsuleIDs).first
+    }
+
+    private var anniversaryToday: (title: String, yearCount: Int?)? {
+        guard ritualsEnabled else { return nil }
+        return MacCoupleRitualsStore.anniversaryToday(in: milestones)
+    }
 
     private var isSharingActive: Bool {
         if case .shared = sharing?.phase { return true }
@@ -285,9 +308,14 @@ struct MacRecentView: View {
     }
 
     private var activeTodayCard: TodayCardKind? {
-        let dismissed: Set<TodayCardKind> = onThisDayDismissed ? [.onThisDay] : []
+        var dismissed = dismissedRitualKinds
+        if onThisDayDismissed { dismissed.insert(.onThisDay) }
         return TodayCardPolicy.select(
-            inputs: TodayCardInputs(hasOnThisDay: !onThisDayEntries.isEmpty),
+            inputs: TodayCardInputs(
+                hasDueCapsule: dueCapsule != nil,
+                hasAnniversaryToday: anniversaryToday != nil,
+                hasOnThisDay: !onThisDayEntries.isEmpty
+            ),
             now: .now,
             dismissedKinds: dismissed
         )
@@ -309,13 +337,16 @@ struct MacRecentView: View {
 
     var body: some View {
         let todayCard = activeTodayCard
-        let showsToday = todayCard == .onThisDay && !onThisDayEntries.isEmpty
+        let showsToday = (todayCard == .dueCapsule && dueCapsule != nil)
+            || (todayCard == .anniversaryToday && anniversaryToday != nil)
+            || (todayCard == .onThisDay && !onThisDayEntries.isEmpty)
+        let showsCapsules = ritualsEnabled && !timeCapsules.isEmpty
         let showsUnwritten = !unwrittenChapters.isEmpty
         let isLoading = store.isInitialLoadInProgress || !hasLoaded
         let isAllQuiet = MacRecentPolicy.showsQuietEmptyState(
             hasLoaded: hasLoaded,
             isInitialLoadInProgress: store.isInitialLoadInProgress,
-            showsToday: showsToday,
+            showsToday: showsToday || showsCapsules,
             showsPartnerFeed: showsPartnerFeed,
             showsUnwritten: showsUnwritten
         )
@@ -324,7 +355,7 @@ struct MacRecentView: View {
             VStack(alignment: .leading, spacing: 24) {
                 header
 
-                if isLoading && !showsToday && !showsPartnerFeed && !showsUnwritten {
+                if isLoading && !showsToday && !showsPartnerFeed && !showsUnwritten && !showsCapsules {
                     ZStack {
                         Color.clear
                         WaitingIndicator()
@@ -332,7 +363,25 @@ struct MacRecentView: View {
                     .frame(maxWidth: .infinity, minHeight: 180)
                     .accessibilityIdentifier("recent.loading")
                 } else {
-                    if showsToday {
+                    if todayCard == .dueCapsule, let due = dueCapsule {
+                        MacRecentTodayRitualCard(
+                            content: .dueCapsule(due),
+                            onAction: { openCapsule(due) },
+                            onDismiss: {
+                                MacCoupleRitualsStore.dismissTodayCard(.dueCapsule)
+                                dismissedRitualKinds.insert(.dueCapsule)
+                            }
+                        )
+                    } else if todayCard == .anniversaryToday, let anniv = anniversaryToday {
+                        MacRecentTodayRitualCard(
+                            content: .anniversary(title: anniv.title, yearCount: anniv.yearCount),
+                            onAction: { activeRitualSheet = .importantDays },
+                            onDismiss: {
+                                MacCoupleRitualsStore.dismissTodayCard(.anniversaryToday)
+                                dismissedRitualKinds.insert(.anniversaryToday)
+                            }
+                        )
+                    } else if todayCard == .onThisDay, !onThisDayEntries.isEmpty {
                         Moments.OnThisDayCard(
                             entries: onThisDayEntries,
                             itemByID: store.itemsByID,
@@ -348,6 +397,16 @@ struct MacRecentView: View {
 
                     if showsPartnerFeed {
                         partnerFeedSection
+                    }
+
+                    if showsCapsules {
+                        MacTimeCapsulesSection(
+                            capsules: timeCapsules,
+                            openedIDs: openedCapsuleIDs,
+                            onCompose: { activeRitualSheet = .sealCapsule(nil) },
+                            onRetract: { activeRitualSheet = .sealCapsule($0) },
+                            onOpen: { openCapsule($0) }
+                        )
                     }
 
                     if showsUnwritten {
@@ -387,9 +446,27 @@ struct MacRecentView: View {
             PageProbe.shellReady(token: PageProbe.phaseToken)
         }
         #endif
+        .onReceive(NotificationCenter.default.publisher(for: .libraryDecisionChanged)) { note in
+            if (note.object as? String) == MacCoupleRitualsStore.openedCapsulesKey {
+                openedCapsuleIDs = MacCoupleRitualsStore.openedCapsuleIDs()
+            }
+        }
+        .sheet(item: $activeRitualSheet) { sheet in
+            switch sheet {
+            case .importantDays:
+                MacImportantDaysSheet(milestones: milestones)
+            case let .sealCapsule(editing):
+                MacTimeCapsuleSealSheet(editingCapsule: editing, coupleStartDay: daysTogetherSnapshot?.startDay)
+            case let .readCapsule(letters):
+                MacTimeCapsuleReadSheet(letters: letters, itemByID: store.itemsByID, onOpenChapter: onOpenChapter)
+            }
+        }
         .task(id: refreshKey) {
             if store.isInitialLoadInProgress { return }
             #if DEBUG
+            if ritualsEnabled {
+                MacCoupleRitualsStore.seedUITestRitualsIfNeeded(milestones: milestones, capsules: timeCapsules, in: modelContext)
+            }
             let probeToken = PageProbe.phaseToken
             #endif
             let startSerial = store.serial
@@ -410,16 +487,40 @@ struct MacRecentView: View {
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(String(localized: "Recent"))
-                .font(PaperType.hero)
-                .foregroundStyle(Paper.ink)
-                .accessibilityAddTraits(.isHeader)
-                .accessibilityIdentifier("recent.title")
-            Text(Date.now.formatted(.dateTime.weekday(.wide).month(.wide).day().locale(locale)))
-                .font(.callout)
-                .foregroundStyle(Paper.muted)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(String(localized: "Recent"))
+                        .font(PaperType.hero)
+                        .foregroundStyle(Paper.ink)
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier("recent.title")
+                    Text(Date.now.formatted(.dateTime.weekday(.wide).month(.wide).day().locale(locale)))
+                        .font(.callout)
+                        .foregroundStyle(Paper.muted)
+                }
+                Spacer(minLength: 8)
+                if ritualsEnabled {
+                    Button {
+                        activeRitualSheet = .sealCapsule(nil)
+                    } label: {
+                        Label(String(localized: "Seal in a time capsule…", table: "Recent"), systemImage: "envelope")
+                    }
+                    .accessibilityIdentifier("recent.capsule.compose")
+                }
+            }
+            if ritualsEnabled {
+                MacDaysTogetherCapsule(snapshot: daysTogetherSnapshot) {
+                    activeRitualSheet = .importantDays
+                }
+            }
         }
+    }
+
+    private func openCapsule(_ capsule: TimeCapsule) {
+        let letters = MacCoupleRitualsStore.groupedLetters(for: capsule, in: timeCapsules)
+        openedCapsuleIDs = MacCoupleRitualsStore.markCapsulesOpened(letters.map(\.id))
+        activeRitualSheet = .readCapsule(letters)
     }
 
     private var partnerFeedSection: some View {
