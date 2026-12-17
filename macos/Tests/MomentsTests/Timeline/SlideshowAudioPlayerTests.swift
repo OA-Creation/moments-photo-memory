@@ -59,11 +59,11 @@ private final class SpySlideshowAudioBackend: SlideshowAudioBackend {
     var pauseCount = 0
     var resumeCount = 0
     var stopCount = 0
-    var shouldThrowOnPlay = false
+    var playError: (any Error)?
     var canResume = true
 
     func playLooping(fileURL: URL, volume: Float, fadeIn: TimeInterval) throws {
-        if shouldThrowOnPlay { throw CocoaError(.fileReadCorruptFile) }
+        if let playError { throw playError }
         playedURLs.append(fileURL)
         lastVolume = volume
     }
@@ -120,11 +120,13 @@ final class SlideshowAudioPlayerTests: XCTestCase {
         }
 
         let backend = SpySlideshowAudioBackend()
+        let expectedHash = SlideshowAudioPlayer.sha256Hex(of: fakeAudioBytes)
         let player = SlideshowAudioPlayer(
             isMacPlatform: true,
             cacheDirectory: tempDir,
             session: makeStubSession(),
-            backend: backend
+            backend: backend,
+            expectedSHA256: { _ in expectedHash }
         )
 
         XCTAssertFalse(player.isMuted, "Mac should play light music by default")
@@ -138,9 +140,14 @@ final class SlideshowAudioPlayerTests: XCTestCase {
         XCTAssertEqual(StubSlideshowURLProtocol.requests.count, 1)
         let request = try XCTUnwrap(StubSlideshowURLProtocol.requests.first)
         XCTAssertEqual(request.url, expectedURL)
+        XCTAssertNil(request.url?.query)
+        XCTAssertNil(request.url?.fragment)
         XCTAssertEqual(request.httpMethod, "GET")
         XCTAssertFalse(request.httpShouldHandleCookies)
         XCTAssertNil(request.httpBody)
+        let headerKeys = Set((request.allHTTPHeaderFields ?? [:]).keys.map { $0.lowercased() })
+        XCTAssertFalse(headerKeys.contains("cookie"))
+        XCTAssertFalse(headerKeys.contains("authorization"))
         XCTAssertEqual(backend.playedURLs.count, 1)
         XCTAssertEqual(backend.lastVolume, SlideshowMusicCatalog.defaultVolume)
 
@@ -223,9 +230,195 @@ final class SlideshowAudioPlayerTests: XCTestCase {
         XCTAssertFalse(player.isCached(.acousticGuitar))
     }
 
+    func testChecksumMismatchRejectsDownloadWithoutCachingAndFallsBackToSilence() async throws {
+        XCTAssertEqual(
+            SlideshowAudioPlayer.sha256Hex(of: Data("hello".utf8)),
+            "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        )
+        StubSlideshowURLProtocol.reset { request in
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (response, Data("TAMPERED-AUDIO-BYTES".utf8))
+        }
+
+        let backend = SpySlideshowAudioBackend()
+        let player = SlideshowAudioPlayer(
+            isMacPlatform: true,
+            cacheDirectory: tempDir,
+            session: makeStubSession(),
+            backend: backend
+        )
+
+        player.selectTrack(.lightPiano)
+        await player.waitForCurrentLoad()
+
+        XCTAssertEqual(player.state, .silent)
+        XCTAssertFalse(player.isCached(.lightPiano), "mismatched download must never be cached")
+        XCTAssertTrue(backend.playedURLs.isEmpty)
+        XCTAssertEqual(StubSlideshowURLProtocol.requests.count, 1)
+    }
+
+    func testDefaultInstanceInTestEnvironmentNeverHitsNetwork() async {
+        let backend = SpySlideshowAudioBackend()
+        let player = SlideshowAudioPlayer(
+            isMacPlatform: true,
+            cacheDirectory: tempDir,
+            backend: backend
+        )
+        player.start()
+        await player.waitForCurrentLoad()
+
+        XCTAssertEqual(player.state, .silent)
+        XCTAssertFalse(player.isCached(.lightPiano))
+        XCTAssertTrue(backend.playedURLs.isEmpty)
+        XCTAssertTrue(SlideshowAudioPlayer.isTestEnvironment(arguments: ["app", "-MomentsUITesting"], environment: [:]))
+        XCTAssertTrue(SlideshowAudioPlayer.isTestEnvironment(arguments: ["app", "-MomentsPhoneScenario"], environment: [:]))
+        XCTAssertTrue(SlideshowAudioPlayer.isTestEnvironment(arguments: ["app", "-MomentsPhoneShowcase"], environment: [:]))
+    }
+
+    func testCacheEvictionRedownloadsOnStartAndResume() async throws {
+        let payload = Data("EVICTABLE-PIANO-AUDIO".utf8)
+        let hash = SlideshowAudioPlayer.sha256Hex(of: payload)
+        StubSlideshowURLProtocol.reset { request in
+            let response = HTTPURLResponse(
+                url: request.url!,
+                statusCode: 200,
+                httpVersion: nil,
+                headerFields: ["Content-Type": "audio/mp4", "Content-Length": "\(payload.count)"]
+            )!
+            return (response, payload)
+        }
+
+        let backend = SpySlideshowAudioBackend()
+        let player = SlideshowAudioPlayer(
+            isMacPlatform: true,
+            cacheDirectory: tempDir,
+            session: makeStubSession(),
+            backend: backend,
+            expectedSHA256: { _ in hash }
+        )
+        let cachedURL = try XCTUnwrap(player.cachedFileURL(for: .lightPiano))
+
+        player.start()
+        await player.waitForCurrentLoad()
+        XCTAssertEqual(player.state, .playing(.lightPiano))
+        XCTAssertEqual(StubSlideshowURLProtocol.requests.count, 1)
+
+        // Simulate OS Caches eviction and restart.
+        player.stop()
+        try FileManager.default.removeItem(at: cachedURL)
+        XCTAssertFalse(player.isCached(.lightPiano))
+
+        player.start()
+        await player.waitForCurrentLoad()
+        XCTAssertEqual(player.state, .playing(.lightPiano))
+        XCTAssertTrue(player.isCached(.lightPiano))
+        XCTAssertEqual(StubSlideshowURLProtocol.requests.count, 2)
+
+        // Simulate eviction while paused, then resume.
+        player.pause()
+        try FileManager.default.removeItem(at: cachedURL)
+        player.resume()
+        await player.waitForCurrentLoad()
+        XCTAssertEqual(player.state, .playing(.lightPiano))
+        XCTAssertTrue(player.isCached(.lightPiano))
+        XCTAssertEqual(StubSlideshowURLProtocol.requests.count, 3)
+    }
+
+    func testRejectsNonHTTPSHTMLTruncatedAndOversizedResponses() async throws {
+        let payload = Data("VALID-BYTES".utf8)
+        let hash = SlideshowAudioPlayer.sha256Hex(of: payload)
+        let backend = SpySlideshowAudioBackend()
+        let player = SlideshowAudioPlayer(
+            isMacPlatform: true,
+            cacheDirectory: tempDir,
+            session: makeStubSession(),
+            backend: backend,
+            expectedSHA256: { _ in hash }
+        )
+
+        // 1. Cleartext HTTP redirect (captive portal).
+        StubSlideshowURLProtocol.reset { _ in
+            let response = HTTPURLResponse(
+                url: URL(string: "http://captive.example/login")!,
+                statusCode: 200,
+                httpVersion: nil,
+                headerFields: ["Content-Type": "application/octet-stream"]
+            )!
+            return (response, payload)
+        }
+        player.selectTrack(.lightPiano)
+        await player.waitForCurrentLoad()
+        XCTAssertEqual(player.state, .silent)
+        XCTAssertFalse(player.isCached(.lightPiano))
+
+        // 2. Captive-portal HTML body over HTTPS.
+        StubSlideshowURLProtocol.reset { request in
+            let response = HTTPURLResponse(
+                url: request.url!,
+                statusCode: 200,
+                httpVersion: nil,
+                headerFields: ["Content-Type": "text/html; charset=utf-8"]
+            )!
+            return (response, payload)
+        }
+        player.selectTrack(.acousticGuitar)
+        await player.waitForCurrentLoad()
+        XCTAssertEqual(player.state, .silent)
+        XCTAssertFalse(player.isCached(.acousticGuitar))
+
+        // 3. Truncated body (Content-Length disagrees with received bytes).
+        StubSlideshowURLProtocol.reset { request in
+            let response = HTTPURLResponse(
+                url: request.url!,
+                statusCode: 200,
+                httpVersion: nil,
+                headerFields: ["Content-Type": "application/octet-stream", "Content-Length": "9999"]
+            )!
+            return (response, payload)
+        }
+        player.selectTrack(.gentleRain)
+        await player.waitForCurrentLoad()
+        XCTAssertEqual(player.state, .silent)
+        XCTAssertFalse(player.isCached(.gentleRain))
+
+        // 4. Oversized Content-Length above maxAssetBytes.
+        StubSlideshowURLProtocol.reset { request in
+            let response = HTTPURLResponse(
+                url: request.url!,
+                statusCode: 200,
+                httpVersion: nil,
+                headerFields: ["Content-Length": "\(SlideshowMusicCatalog.maxAssetBytes + 1)"]
+            )!
+            return (response, payload)
+        }
+        player.selectTrack(.lightPiano)
+        await player.waitForCurrentLoad()
+        XCTAssertEqual(player.state, .silent)
+        XCTAssertFalse(player.isCached(.lightPiano))
+        XCTAssertTrue(backend.playedURLs.isEmpty)
+    }
+
+    func testTransientAudioSessionErrorPreservesValidCachedFile() async throws {
+        let backend = SpySlideshowAudioBackend()
+        backend.playError = SlideshowAudioBackendError.audioSessionUnavailable
+        let player = SlideshowAudioPlayer(
+            isMacPlatform: true,
+            cacheDirectory: tempDir,
+            session: makeStubSession(),
+            backend: backend
+        )
+        let cachedURL = try XCTUnwrap(player.cachedFileURL(for: .lightPiano))
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        try Data("VALID-CACHED-AUDIO".utf8).write(to: cachedURL, options: .atomic)
+
+        player.start()
+        XCTAssertEqual(player.state, .silent)
+        XCTAssertTrue(player.isCached(.lightPiano), "transient audio session error must not wipe a valid cache")
+    }
+
     func testCorruptCachedFileIsRemovedAndFallsBackToSilence() async throws {
         let backend = SpySlideshowAudioBackend()
-        backend.shouldThrowOnPlay = true
+        backend.playError = SlideshowAudioBackendError.corruptAudioFile
         let player = SlideshowAudioPlayer(
             isMacPlatform: true,
             cacheDirectory: tempDir,
@@ -276,6 +469,8 @@ final class SlideshowAudioPlayerTests: XCTestCase {
 
     func testPrivacySafeSessionSendsNoCookiesOrCredentials() {
         let session = SlideshowAudioPlayer.makePrivacySafeSession()
+        XCTAssertNil(session.configuration.urlCache)
+        XCTAssertFalse(session.configuration.waitsForConnectivity)
         XCTAssertFalse(session.configuration.httpShouldSetCookies)
         XCTAssertEqual(session.configuration.httpCookieAcceptPolicy, .never)
         XCTAssertNil(session.configuration.httpCookieStorage)
@@ -291,11 +486,13 @@ final class SlideshowAudioPlayerTests: XCTestCase {
         }
 
         let backend = SpySlideshowAudioBackend()
+        let lateHash = SlideshowAudioPlayer.sha256Hex(of: Data("LATE-PIANO".utf8))
         let player = SlideshowAudioPlayer(
             isMacPlatform: true,
             cacheDirectory: tempDir,
             session: makeStubSession(),
-            backend: backend
+            backend: backend,
+            expectedSHA256: { _ in lateHash }
         )
         let cachedGuitarURL = try XCTUnwrap(player.cachedFileURL(for: .acousticGuitar))
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)

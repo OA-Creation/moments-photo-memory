@@ -166,10 +166,17 @@ final class ChapterSlideshowPlanTests: XCTestCase {
         let fileNames = Set(SlideshowMusicCatalog.assets.map(\.fileName))
         XCTAssertEqual(fileNames.count, 3)
 
+        let expectedHashes: [SlideshowTrack: String] = [
+            .lightPiano: "14c618cb731dec9d1c4ee30486f1558b168c2ef0bf9a5c1ce2db558fc44fde86",
+            .acousticGuitar: "e8002496503c5caaa3577f12da439c81d3fb0468548fd541980d0e654b875f13",
+            .gentleRain: "e630e47f7bf1d653c8f6b98ed1a278e10f188e5e955b937c0fd2d092e558b1a1",
+        ]
         for track in SlideshowTrack.musicTracks {
             let asset = SlideshowMusicCatalog.asset(for: track)
             XCTAssertNotNil(asset)
             XCTAssertEqual(asset?.licenseName, "CC0 1.0")
+            XCTAssertEqual(asset?.sha256, expectedHashes[track])
+            XCTAssertEqual(asset?.sha256.count, 64)
             XCTAssertTrue(
                 asset?.remoteURL.absoluteString.hasPrefix("https://github.com/OA-Creation/moments-photo-memory/releases/download/") == true
             )

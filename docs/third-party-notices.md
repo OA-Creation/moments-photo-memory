@@ -5,14 +5,14 @@ This file records third-party assets and their licenses used by Moments, alongsi
 ## Chapter Slideshow Background Music (Downloaded On Demand)
 
 No audio files are committed to this repository or bundled into the Mac or iPhone apps.
-The three background tracks referenced by `SlideshowMusicCatalog` (`macos/MomentsCore/Sources/MomentsCore/Chapters/ChapterSlideshowPlan.swift`) are hosted as fixed GitHub Release assets and downloaded on first use into the device Caches folder.
+The three background tracks referenced by `SlideshowMusicCatalog` (`macos/MomentsCore/Sources/MomentsCore/Chapters/ChapterSlideshowPlan.swift`) are hosted as fixed GitHub Release assets (`slideshow-audio-v1`), each converted from the Freesound HQ preview MP3 to 96 kbps AAC (`.m4a`) with `afconvert`, and downloaded on first use into the device Caches folder with SHA-256 verification before caching.
 Each source track is verified as Creative Commons CC0 1.0 Universal (Public Domain Dedication):
 
-| Track | Source Title & Author | Source Page URL | License | Source File Size & Duration | Release Asset Name |
+| Track | Source Title & Author | Source Page URL | License | Release Asset Size & Origin | Release Asset Name & SHA-256 |
 |---|---|---|---|---|---|
-| Light Piano (`lightPiano`) | Piano Happy Solo Sunset Loop Mastered by szegvari | https://freesound.org/people/szegvari/sounds/519614/ | CC0 1.0 Universal | 3.8 MB WAV (0:14.956) | `slideshow-light-piano.m4a` |
-| Acoustic Guitar (`acousticGuitar`) | Folk Guitar Music Track by Dvideoguy | https://freesound.org/people/Dvideoguy/sounds/246315/ | CC0 1.0 Universal | 5.6 MB WAV (0:33.250) | `slideshow-acoustic-guitar.m4a` |
-| Gentle Rain (`gentleRain`) | RAIN on glass window.wav by nicoproson | https://freesound.org/people/nicoproson/sounds/648529/ | CC0 1.0 Universal | 127.9 MB WAV (2:53.931) | `slideshow-gentle-rain.m4a` |
+| Light Piano (`lightPiano`) | Piano Happy Solo Sunset Loop Mastered by szegvari | https://freesound.org/people/szegvari/sounds/519614/ | CC0 1.0 Universal | 182,785 bytes (converted from Freesound HQ preview MP3 to 96 kbps AAC) | `slideshow-light-piano.m4a` (`14c618cb731dec9d1c4ee30486f1558b168c2ef0bf9a5c1ce2db558fc44fde86`) |
+| Acoustic Guitar (`acousticGuitar`) | Folk Guitar Music Track by Dvideoguy | https://freesound.org/people/Dvideoguy/sounds/246315/ | CC0 1.0 Universal | 400,076 bytes (converted from Freesound HQ preview MP3 to 96 kbps AAC) | `slideshow-acoustic-guitar.m4a` (`e8002496503c5caaa3577f12da439c81d3fb0468548fd541980d0e654b875f13`) |
+| Gentle Rain (`gentleRain`) | RAIN on glass window.wav by nicoproson | https://freesound.org/people/nicoproson/sounds/648529/ | CC0 1.0 Universal | 2,168,187 bytes (converted from Freesound HQ preview MP3 to 96 kbps AAC) | `slideshow-gentle-rain.m4a` (`e630e47f7bf1d653c8f6b98ed1a278e10f188e5e955b937c0fd2d092e558b1a1`) |
 
 ---
 

@@ -26,14 +26,16 @@ public struct SlideshowMusicAsset: Equatable, Sendable {
     public let track: SlideshowTrack
     public let fileName: String
     public let remoteURL: URL
+    public let sha256: String
     public let sourcePageURL: URL
     public let licenseName: String
     public let localizationKey: String
 
-    public init(track: SlideshowTrack, fileName: String, remoteURL: URL, sourcePageURL: URL, licenseName: String, localizationKey: String) {
+    public init(track: SlideshowTrack, fileName: String, remoteURL: URL, sha256: String, sourcePageURL: URL, licenseName: String, localizationKey: String) {
         self.track = track
         self.fileName = fileName
         self.remoteURL = remoteURL
+        self.sha256 = sha256
         self.sourcePageURL = sourcePageURL
         self.licenseName = licenseName
         self.localizationKey = localizationKey
@@ -54,6 +56,7 @@ public enum SlideshowMusicCatalog {
     public static let fadeInDuration: TimeInterval = 0.8
     public static let fadeOutDuration: TimeInterval = 0.6
     public static let downloadTimeout: TimeInterval = 15.0
+    public static let maxAssetBytes = 15 * 1024 * 1024
     public static let releaseDownloadBaseURL = "https://github.com/\(repository)/releases/download/\(releaseTag)"
 
     public static let assets: [SlideshowMusicAsset] = [
@@ -61,6 +64,7 @@ public enum SlideshowMusicCatalog {
             track: .lightPiano,
             fileName: "slideshow-light-piano.m4a",
             remoteURL: URL(string: "\(releaseDownloadBaseURL)/slideshow-light-piano.m4a")!,
+            sha256: "14c618cb731dec9d1c4ee30486f1558b168c2ef0bf9a5c1ce2db558fc44fde86",
             sourcePageURL: URL(string: "https://freesound.org/people/szegvari/sounds/519614/")!,
             licenseName: "CC0 1.0",
             localizationKey: "Light Piano"
@@ -69,6 +73,7 @@ public enum SlideshowMusicCatalog {
             track: .acousticGuitar,
             fileName: "slideshow-acoustic-guitar.m4a",
             remoteURL: URL(string: "\(releaseDownloadBaseURL)/slideshow-acoustic-guitar.m4a")!,
+            sha256: "e8002496503c5caaa3577f12da439c81d3fb0468548fd541980d0e654b875f13",
             sourcePageURL: URL(string: "https://freesound.org/people/Dvideoguy/sounds/246315/")!,
             licenseName: "CC0 1.0",
             localizationKey: "Acoustic Guitar"
@@ -77,6 +82,7 @@ public enum SlideshowMusicCatalog {
             track: .gentleRain,
             fileName: "slideshow-gentle-rain.m4a",
             remoteURL: URL(string: "\(releaseDownloadBaseURL)/slideshow-gentle-rain.m4a")!,
+            sha256: "e630e47f7bf1d653c8f6b98ed1a278e10f188e5e955b937c0fd2d092e558b1a1",
             sourcePageURL: URL(string: "https://freesound.org/people/nicoproson/sounds/648529/")!,
             licenseName: "CC0 1.0",
             localizationKey: "Gentle Rain"
