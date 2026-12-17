@@ -5,7 +5,7 @@ import Foundation
 /// Keeping these defaults in one place lets a small PR flip any product choice
 /// without hunting through Mac or iPhone views. iPhone 42 pt compact footprints bar
 /// visibility (`showsWishlistCountInCompactBar`) is owned by `TogetherFootprintsPolicy`
-/// (PR #675) and is intentionally not duplicated here.
+/// and is intentionally not duplicated here.
 public struct WishlistDisplayPolicy: Equatable, Hashable, Sendable {
     public static let `default` = WishlistDisplayPolicy()
 
@@ -231,16 +231,17 @@ public enum WishlistMatcher {
 
     /// Matches unvisited wishes against qualifying photos.
     ///
-    /// City-key and country-code normalization are injected so this matcher reuses
-    /// the package's single canonical normalizer (`TogetherFootprintsFilter` once #675 merges)
-    /// without duplicating normalization rules.
+    /// Defaults to `TogetherFootprintsFilter.canonicalCityKey` and
+    /// `TogetherFootprintsFilter.normalizedCountryCode` so wishlist matching reuses
+    /// the package's single canonical normalizer, while keeping both parameters
+    /// injectable for unit-test stubs.
     public static func evaluate(
         wishes: [WishlistEntry],
         photos: [WishlistPhotoEvidence],
         dismissalState: WishlistDismissalState = .empty,
         policy: WishlistDisplayPolicy = .default,
-        cityKey: CityKeyResolver,
-        countryCode: CountryCodeResolver? = nil
+        cityKey: CityKeyResolver = TogetherFootprintsFilter.canonicalCityKey,
+        countryCode: CountryCodeResolver? = TogetherFootprintsFilter.normalizedCountryCode
     ) -> WishlistMatchResult {
         guard policy.isAutoMatchingEnabled, !wishes.isEmpty, !photos.isEmpty else { return .empty }
         let eligible = deduplicatedEligiblePhotos(photos, cityKey: cityKey, countryCode: countryCode)
