@@ -29,6 +29,13 @@
 	     using only a 0.1-degree (~10 km) coarse coordinate and calendar day. -->
 	<key>com.apple.developer.weatherkit</key>
 	<true/>
+	<!-- Shared App Group container for production iPhone widgets and Share Extension.
+	     Uses $(MOMENTS_APP_GROUP) so this file can never expand to an empty string;
+	     local .dev signed builds use MomentsPhoneDev.entitlements (no App Group). -->
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>$(MOMENTS_APP_GROUP)</string>
+	</array>
 	<!-- Journaling Suggestions: optional out-of-process picker in iPhone
 	     "Write about this day…"; only the single suggestion the person picks
 	     enters the editable draft (no extra permissions, never auto-saved). -->

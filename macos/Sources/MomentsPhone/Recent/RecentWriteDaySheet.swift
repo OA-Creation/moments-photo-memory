@@ -326,6 +326,23 @@ struct RecentWriteDaySheet: View {
     }
 }
 
+/// Centralised display rule and warm copy for the not-imported local photo
+/// footnote (Product #32), kept in one policy for easy tweaks.
+enum RecentNotImportedHintPolicy {
+    static let isEnabled = true
+
+    static func shouldShow(isImportedToLibrary: Bool, isEnabled: Bool = isEnabled) -> Bool {
+        isEnabled && !isImportedToLibrary
+    }
+
+    static var message: String {
+        String(
+            localized: "Saved here for now — once imported on Mac, it merges into a chapter automatically.",
+            table: "Recent"
+        )
+    }
+}
+
 /// Writing sheet for a local iPhone Photos asset that is not yet part of a
 /// shared chapter in `ChapterShelf`, so tapping any phone photo lets the person
 /// write a memory immediately instead of hitting an empty shared-shelf lookup.
@@ -333,6 +350,7 @@ struct RecentLocalPhotoSheet: View {
     let photo: RecentLocalPhoto
     let photosController: RecentPhotosController
     var isVideo: Bool = false
+    var isImportedToLibrary: Bool = false
     let onSave: (String) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -353,11 +371,13 @@ struct RecentLocalPhotoSheet: View {
         initialText: String,
         photosController: RecentPhotosController,
         isVideo: Bool = false,
+        isImportedToLibrary: Bool = false,
         onSave: @escaping (String) -> Void
     ) {
         self.photo = photo
         self.photosController = photosController
         self.isVideo = isVideo
+        self.isImportedToLibrary = isImportedToLibrary
         self.onSave = onSave
         _session = State(initialValue: RecentWriteDraftSession(initialText: initialText))
     }
@@ -399,6 +419,15 @@ struct RecentLocalPhotoSheet: View {
                         in: RoundedRectangle(cornerRadius: PhoneRadius.field, style: .continuous)
                     )
                     .accessibilityIdentifier("recent.localPhoto.editor")
+
+                    if RecentNotImportedHintPolicy.shouldShow(isImportedToLibrary: isImportedToLibrary) {
+                        PaperStatus(.info, RecentNotImportedHintPolicy.message)
+                            .font(.footnote).fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, 14).padding(.vertical, 10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Paper.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: PhoneRadius.field, style: .continuous))
+                            .accessibilityIdentifier("recent.localPhoto.notImportedHint")
+                    }
                 }
             }
             .navigationTitle(title)
