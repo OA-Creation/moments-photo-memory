@@ -146,6 +146,8 @@ final class PhoneSession {
         commentDraftsDefaults: UserDefaults? = nil,
         autosaveDelay: Duration = PhoneActions.defaultAutosaveDelay,
         dailyPreviews: SharedPreviewFiles? = nil,
+        dailyDefaults: UserDefaults = .standard,
+        dailyCirclesEnabled: @escaping @MainActor () -> Bool = { DailyCirclesFlag.isEnabled },
         translationSessionHost: TranslationSessionHostController,
         translationCoordinator: TranslationCoordinator
     ) {
@@ -186,7 +188,11 @@ final class PhoneSession {
             commentDraftsDefaults: commentDraftsDefaults,
             onLocalSave: reportSave
         )
-        daily = Self.makeDailyStore(container: container, shelf: shelf, sharing: sharing, previews: dailyPreviews, onLocalSave: reportSave)
+        daily = Self.makeDailyStore(
+            container: container, shelf: shelf, sharing: sharing,
+            previews: dailyPreviews, defaults: dailyDefaults, dailyCirclesEnabled: dailyCirclesEnabled,
+            onLocalSave: reportSave
+        )
         status.onRetryJoining = { [weak self] in
             await self?.retryJoining()
         }
@@ -242,7 +248,8 @@ final class PhoneSession {
         library: PhoneLibrary,
         defaults: UserDefaults = .standard,
         lookUp: (@MainActor () async -> PhoneAccount.Check)? = nil,
-        acceptShare: AcceptShare? = nil
+        acceptShare: AcceptShare? = nil,
+        dailyCirclesEnabled: (@MainActor () -> Bool)? = nil
     ) async throws -> PhoneSession {
         try library.prepare()
         let ask: @MainActor () async -> PhoneAccount.Check = lookUp ?? { await PhoneAccount.lookUp(defaults: defaults) }
@@ -292,6 +299,7 @@ final class PhoneSession {
             engine: AppleTranslationEngine(hostBridge: translationSessionHost),
             cache: translationCache
         )
+        let resolvedDailyCirclesEnabled: @MainActor () -> Bool = dailyCirclesEnabled ?? { DailyCirclesFlag.isEnabled }
         #if DEBUG
         let session = PhoneSession(
             container: container,
@@ -304,6 +312,8 @@ final class PhoneSession {
             authorNamesDefaults: defaults,
             commentDraftsDefaults: defaults,
             dailyPreviews: SharedPreviewFiles.standard,
+            dailyDefaults: defaults,
+            dailyCirclesEnabled: resolvedDailyCirclesEnabled,
             translationSessionHost: translationSessionHost,
             translationCoordinator: translationCoordinator,
             demo: nil
@@ -320,6 +330,8 @@ final class PhoneSession {
             authorNamesDefaults: defaults,
             commentDraftsDefaults: defaults,
             dailyPreviews: SharedPreviewFiles.standard,
+            dailyDefaults: defaults,
+            dailyCirclesEnabled: resolvedDailyCirclesEnabled,
             translationSessionHost: translationSessionHost,
             translationCoordinator: translationCoordinator
         )

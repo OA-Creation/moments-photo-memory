@@ -56,6 +56,9 @@ final class PhoneDailyStore {
     @ObservationIgnored private let calendar: Calendar
     @ObservationIgnored private let onLocalSave: (Set<SyncRecordKey>, Set<SyncRecordKey>) -> Void
     @ObservationIgnored private let onPromoted: (@MainActor (DailyPromotionResult) -> Void)?
+    @ObservationIgnored var reactionLookup: (String, String, ModelContext) throws -> DailyReaction? = { momentID, accountID, context in
+        try DailyReaction.lookup(dailyMomentID: momentID, accountID: accountID, in: context)
+    }
 
     init(
         container: ModelContainer,
@@ -262,10 +265,22 @@ final class PhoneDailyStore {
     func toggleLike(momentID: String, now: Date = .now) -> Bool {
         guard isDailyCirclesEnabled, !momentID.isEmpty else { return false }
         let writeContext = ModelContext(container)
-        guard let moment = try? SyncModelCoding.find(DailyMoment.self, #Predicate { $0.id == momentID }, in: writeContext),
-              moment.deletedAt == nil else { return false }
+        writeContext.autosaveEnabled = false
+        let moment: DailyMoment?
+        do {
+            moment = try SyncModelCoding.find(DailyMoment.self, #Predicate { $0.id == momentID }, in: writeContext)
+        } catch {
+            return false
+        }
+        guard let moment, moment.deletedAt == nil else { return false }
+        let existingReaction: DailyReaction?
+        do {
+            existingReaction = try reactionLookup(momentID, MomentsAccount.localID, writeContext)
+        } catch {
+            return false
+        }
         let reaction: DailyReaction
-        if let existing = try? DailyReaction.lookup(dailyMomentID: momentID, accountID: MomentsAccount.localID, in: writeContext) {
+        if let existing = existingReaction {
             existing.isLiked.toggle()
             existing.changedAt = now
             reaction = existing
@@ -274,7 +289,10 @@ final class PhoneDailyStore {
             writeContext.insert(created)
             reaction = created
         }
-        guard writeContext.saveOrReport() else { return false }
+        guard writeContext.saveOrReport() else {
+            writeContext.rollback()
+            return false
+        }
         onLocalSave([SyncRecordKey(.dailyReaction, reaction.id)], [])
         refresh()
         return reaction.isLiked
@@ -288,17 +306,46 @@ final class PhoneDailyStore {
         guard isDailyCirclesEnabled, !momentID.isEmpty else { return nil }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
+        let normalizedParentID: String?
+        if let rawParentID = parentReplyID {
+            guard let trimmedParentID = Self.trimmedNonEmpty(rawParentID) else { return nil }
+            normalizedParentID = trimmedParentID
+        } else {
+            normalizedParentID = nil
+        }
         let writeContext = ModelContext(container)
-        guard let moment = try? SyncModelCoding.find(DailyMoment.self, #Predicate { $0.id == momentID }, in: writeContext),
-              moment.deletedAt == nil else { return nil }
-        let resolvedName = Self.trimmedNonEmpty(authorDisplayName) ?? AuthorNames.label(isOwn: true)
+        writeContext.autosaveEnabled = false
+        let moment: DailyMoment?
+        do {
+            moment = try SyncModelCoding.find(DailyMoment.self, #Predicate { $0.id == momentID }, in: writeContext)
+        } catch {
+            return nil
+        }
+        guard let moment, moment.deletedAt == nil else { return nil }
+        if let parentID = normalizedParentID {
+            let parent: DailyReply?
+            do {
+                parent = try SyncModelCoding.find(
+                    DailyReply.self,
+                    #Predicate { $0.id == parentID && $0.dailyMomentID == momentID },
+                    in: writeContext
+                )
+            } catch {
+                return nil
+            }
+            guard parent != nil else { return nil }
+        }
+        let resolvedName = Self.trimmedNonEmpty(authorDisplayName) ?? AuthorNames.label(isOwn: true, defaults: defaults)
         let reply = DailyReply(
-            dailyMomentID: momentID, parentReplyID: parentReplyID,
+            dailyMomentID: momentID, parentReplyID: normalizedParentID,
             authorAccountID: MomentsAccount.localID, authorDisplayName: resolvedName,
             text: trimmed, createdAt: now, updatedAt: now
         )
         writeContext.insert(reply)
-        guard writeContext.saveOrReport() else { return nil }
+        guard writeContext.saveOrReport() else {
+            writeContext.rollback()
+            return nil
+        }
         onLocalSave([SyncRecordKey(.dailyReply, reply.id)], [])
         refresh()
         return PhoneDailyReply(

@@ -320,6 +320,118 @@ final class PhoneDailyStoreFeedTests: XCTestCase {
         XCTAssertTrue(updated.replies.contains { $0.id == created.id && $0.text == "See you tonight!" })
     }
 
+    func testToggleLikeFetchErrorDoesNotInsertDuplicateReaction() throws {
+        var savedKeys: [SyncRecordKey] = []
+        let session = try PhoneSession.openInMemory(
+            scenario: .threeChapters,
+            onLocalSave: { saved, _ in savedKeys.append(contentsOf: saved) },
+            dailyDefaults: makeIsolatedDefaults(),
+            dailyCirclesEnabled: { true }
+        )
+        let likedTarget = DemoSeeder.demoOwnDailyMomentID
+        let unlikedTarget = DemoSeeder.demoOwnThirdTripDailyMomentID
+
+        XCTAssertTrue(session.daily.toggleLike(momentID: likedTarget))
+        let savesAfterFirstLike = savedKeys.count
+        XCTAssertEqual(try ModelContext(session.container).fetch(FetchDescriptor<DailyReaction>()).count, 1)
+
+        // When lookup throws, toggleLike must bail out instead of inserting a duplicate reaction.
+        session.daily.reactionLookup = { _, _, _ in
+            throw NSError(domain: "PhoneDailyStoreFeedTests", code: 99)
+        }
+        XCTAssertFalse(session.daily.toggleLike(momentID: likedTarget))
+        XCTAssertFalse(session.daily.toggleLike(momentID: unlikedTarget))
+
+        XCTAssertEqual(savedKeys.count, savesAfterFirstLike)
+        let reactions = try ModelContext(session.container).fetch(FetchDescriptor<DailyReaction>())
+        XCTAssertEqual(reactions.count, 1)
+        XCTAssertEqual(session.daily.moment(id: likedTarget)?.likeCount, 1)
+        XCTAssertEqual(session.daily.moment(id: likedTarget)?.isLikedByMe, true)
+        XCTAssertEqual(session.daily.moment(id: unlikedTarget)?.likeCount, 0)
+    }
+
+    func testAddReplyValidatesAndTrimsParentReplyID() throws {
+        let session = try PhoneSession.openInMemory(
+            scenario: .threeChapters,
+            dailyDefaults: makeIsolatedDefaults(),
+            dailyCirclesEnabled: { true }
+        )
+        let targetID = DemoSeeder.demoOwnDailyMomentID
+        let otherMomentID = DemoSeeder.demoOwnThirdTripDailyMomentID
+
+        let validParent = try XCTUnwrap(session.daily.addReply(momentID: targetID, text: "First note", authorDisplayName: "Me"))
+        let otherMomentReply = try XCTUnwrap(session.daily.addReply(momentID: otherMomentID, text: "Other moment note", authorDisplayName: "Me"))
+        let replyCountBeforeInvalid = try ModelContext(session.container).fetch(FetchDescriptor<DailyReply>()).count
+
+        // Whitespace / empty, non-existent, and cross-moment parentReplyID must all be rejected.
+        XCTAssertNil(session.daily.addReply(momentID: targetID, text: "Empty parent", parentReplyID: ""))
+        XCTAssertNil(session.daily.addReply(momentID: targetID, text: "Whitespace parent", parentReplyID: "   \n  "))
+        XCTAssertNil(session.daily.addReply(momentID: targetID, text: "Missing parent", parentReplyID: "reply-does-not-exist"))
+        XCTAssertNil(session.daily.addReply(momentID: targetID, text: "Cross-moment parent", parentReplyID: otherMomentReply.id))
+        XCTAssertEqual(try ModelContext(session.container).fetch(FetchDescriptor<DailyReply>()).count, replyCountBeforeInvalid)
+
+        // Valid same-moment parentReplyID with surrounding whitespace is trimmed and persisted cleanly.
+        let threaded = try XCTUnwrap(session.daily.addReply(
+            momentID: targetID,
+            text: "Threaded reply",
+            parentReplyID: "  \(validParent.id)  ",
+            authorDisplayName: "Me"
+        ))
+        XCTAssertEqual(threaded.parentReplyID, validParent.id)
+        let threadedID = threaded.id
+        let persisted = try SyncModelCoding.find(
+            DailyReply.self,
+            #Predicate { $0.id == threadedID },
+            in: ModelContext(session.container)
+        )
+        XCTAssertEqual(persisted?.parentReplyID, validParent.id)
+    }
+
+    func testAddReplyAndOpenOwnUseIsolatedUserDefaults() async throws {
+        // 1. In-memory PhoneDailyStore.addReply reads AuthorNames from its isolated defaults.
+        let inMemoryDefaults = makeIsolatedDefaults()
+        inMemoryDefaults.set("Isolated-Maple", forKey: AuthorNames.myNameKey)
+        let inMemorySession = try PhoneSession.openInMemory(
+            scenario: .threeChapters,
+            dailyDefaults: inMemoryDefaults,
+            dailyCirclesEnabled: { true }
+        )
+        let inMemoryReply = try XCTUnwrap(
+            inMemorySession.daily.addReply(momentID: DemoSeeder.demoOwnDailyMomentID, text: "From isolated defaults")
+        )
+        XCTAssertEqual(inMemoryReply.authorDisplayName, "Isolated-Maple")
+
+        // 2. PhoneSession.openOwn threads its isolated defaults into daily store (never touching UserDefaults.standard).
+        let folder = FileManager.default.temporaryDirectory
+            .appending(path: "PhoneDailyStoreFeedTests-Own-\(UUID().uuidString)", directoryHint: .isDirectory)
+        tempFolders.append(folder)
+        let ownDefaults = makeIsolatedDefaults()
+        ownDefaults.set("Own-Isolated-Author", forKey: AuthorNames.myNameKey)
+        let standardReadIDsBefore = UserDefaults.standard.stringArray(forKey: PhoneDailyStore.readMomentIDsKey)
+
+        let ownSession = try await PhoneSession.openOwn(
+            library: PhoneLibrary(folder: folder),
+            defaults: ownDefaults,
+            lookUp: { .noICloudInThisBuild },
+            dailyCirclesEnabled: { true }
+        )
+        let t1 = Date(timeIntervalSince1970: 1_700_000_000)
+        ownSession.container.mainContext.insert(DailyMoment(
+            id: "dm-own-isolated", circleID: SyncModelCoding.coupleCircleID,
+            authorAccountID: DemoSeeder.demoPartnerAccountID, authorDisplayName: "Lina",
+            captureDate: t1, createdAt: t1, updatedAt: t1, remarkText: "Isolated own test"
+        ))
+        try ownSession.container.mainContext.save()
+        ownSession.daily.refresh()
+
+        ownSession.daily.markMomentRead("dm-own-isolated")
+        let ownReply = try XCTUnwrap(ownSession.daily.addReply(momentID: "dm-own-isolated", text: "Isolated reply"))
+
+        XCTAssertEqual(ownDefaults.stringArray(forKey: PhoneDailyStore.readMomentIDsKey), ["dm-own-isolated"])
+        XCTAssertEqual(UserDefaults.standard.stringArray(forKey: PhoneDailyStore.readMomentIDsKey), standardReadIDsBefore)
+        XCTAssertEqual(ownReply.authorDisplayName, "Own-Isolated-Author")
+    }
+
     func testLoadPreviewImageAndFlagOffGuards() async throws {
         let previews = try makeTempPreviews()
         let jpeg = try makePreviewJPEG()
