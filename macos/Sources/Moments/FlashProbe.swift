@@ -163,11 +163,34 @@ enum FlashProbe {
         }
     }
 
-    private static func changedShare(_ a: [Float], _ b: [Float]) -> Float {
+    private static func changedShare(_ a: [Float], _ b: [Float], threshold: Float = 0.08) -> Float {
         guard a.count == b.count else { return 1 }
         var changed = 0
-        for i in a.indices where abs(a[i] - b[i]) > 0.08 { changed += 1 }
+        for i in a.indices where abs(a[i] - b[i]) > threshold { changed += 1 }
         return Float(changed) / Float(a.count)
+    }
+
+    /// Share of cells whose luminance steps outside the closed `[before, settled]`
+    /// range by more than `threshold`. Smooth monotonic cross-fades and split-region
+    /// transitions stay inside the interval (0), while real flashes — blank paper,
+    /// grey placeholders, empty viewer cards, or dark glitches — step outside it.
+    static func transientShare(
+        frame: [Float],
+        before: [Float]?,
+        settled: [Float],
+        threshold: Float = 0.08
+    ) -> Float {
+        guard let before else { return changedShare(frame, settled, threshold: threshold) }
+        guard frame.count == before.count, frame.count == settled.count, !frame.isEmpty else { return 1 }
+        var transient = 0
+        for i in frame.indices {
+            let low = min(before[i], settled[i]) - threshold
+            let high = max(before[i], settled[i]) + threshold
+            if frame[i] < low || frame[i] > high {
+                transient += 1
+            }
+        }
+        return Float(transient) / Float(frame.count)
     }
 
     private static func finishSession() {
@@ -187,7 +210,7 @@ enum FlashProbe {
                 let mean = frame.luma.reduce(0, +) / Float(max(frame.luma.count, 1))
                 lines.append(String(format: "%4.0fms %dx%d mean %.3f vsBefore %.2f vsEnd %.2f",
                                     (frame.time - current.start) * 1000, frame.image.width, frame.image.height, mean, vsBefore, vsEnd))
-                let score = min(vsBefore, vsEnd)
+                let score = transientShare(frame: frame.luma, before: before?.luma, settled: settled.luma)
                 if score > worstScore { worstScore = score; worst = frame }
             }
             let flash = worstScore > 0.2

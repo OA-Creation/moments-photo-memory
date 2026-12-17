@@ -802,10 +802,13 @@ struct ChapterCover<DateLine: View>: View {
                         .shadow(color: Paper.shadow.opacity(0.45), radius: 3, y: 1)
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         dateLine()
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                         if let detail {
                             Text(verbatim: "· " + detail)
                                 .font(.callout.weight(.medium).monospacedDigit())
                                 .foregroundStyle(Color.white.opacity(0.92))
+                                .lineLimit(1)
                                 .shadow(color: Paper.shadow.opacity(0.45), radius: 3, y: 1)
                                 // The page's summary line, as without a cover.
                                 .accessibilityIdentifier("trips.summary")
