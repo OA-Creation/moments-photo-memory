@@ -381,6 +381,7 @@ jobs:
           text = Path(src_path).read_text(encoding="utf-8")
           text = text.replace("$(AppIdentifierPrefix)", f"{team_id}.")
           text = text.replace("$(MOMENTS_ICLOUD_CONTAINER)", "iCloud.com.momentsphotomemory.Moments")
+          text = text.replace("$(MOMENTS_APP_GROUP)", "group.com.momentsphotomemory.Moments")
           text = text.replace("$(MOMENTS_APS_ENVIRONMENT)", "production")
           if "$(" in text:
               raise SystemExit(f"Unexpanded placeholder remains in {src_path}")
