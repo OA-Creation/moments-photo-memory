@@ -122,6 +122,147 @@ public struct PhotosImporter {
         // screenshots" (`ScreenshotImportChoice`); then they come in as
         // ordinary photos. Ones imported before stay as they are.
         let includesScreenshots = ScreenshotImportChoice.includesScreenshots()
+        let isIncrementalRefresh: Bool = {
+            if case .identifiers = selection { return true }
+            return false
+        }()
+
+        // Scope initial fetch, dedupe, ModelContext, and sorting inside a helper so
+        // temporary 50k arrays and initialContext are released before batching begins.
+        let prepared = try await prepareImport(
+            selection: selection,
+            includesScreenshots: includesScreenshots,
+            isIncrementalRefresh: isIncrementalRefresh,
+            followingEdits: followingEdits,
+            container: container,
+            progress: progress
+        )
+        if let earlySummary = prepared.earlySummary {
+            return earlySummary
+        }
+
+        var batches: [[PhotosAssetDescriptor]?] = prepared.batches.map(Optional.some)
+        var pendingBatchStops: [[PhotoStop]] = prepared.pendingBatchStops
+        let totalFreshCount = prepared.totalFreshCount
+        let batchCount = batches.count
+        var processedCount = 0
+        var totalImportedCount = prepared.recoveredCount
+        var totalSkippedCount = prepared.initialSkippedCount
+        var totalPlaceCount = 0
+        var totalCollectionCount = 0
+        var totalRouteCount = 0
+        var allImportedItemIDs = prepared.recoveredItemIDs
+        var allSummaries: [ImportTripSummary] = []
+        var allJoined: [SameTripJoin.Joined] = []
+        var knownPhotos = prepared.existingPhotos
+        var libraryStops = prepared.libraryStops
+        var importCreatedTripIDs = Set<String>()
+        let geocodeGate = ImportGeocodeGate()
+
+        for batchIndex in 0..<batchCount {
+            try Task.checkCancellation()
+            guard let rawBatch = batches[batchIndex] else { continue }
+            batches[batchIndex] = nil
+            let batchLocalIDs = rawBatch.map(\.localIdentifier)
+            let isContinuing = batchCount > 1 && batchIndex > 0
+            let continuingMessage = String(localized: "Importing the rest of your photos…", table: "PhotosLocalizable")
+            let tripReusePolicy: TripReusePolicy = isIncrementalRefresh
+                ? .anyOwnTrip
+                : (reusingExistingClusters ? .untouchedSuggestions : (importCreatedTripIDs.isEmpty ? .none : .inSession(importCreatedTripIDs)))
+            // Include remaining unimported batches' coordinates/dates as read-only
+            // usual-place context so Batch 0 recognizes home instead of creating bogus trips.
+            let batchContextStops: [PhotoStop]
+            if batchIndex + 1 < pendingBatchStops.count {
+                var combined = libraryStops
+                for futureIndex in (batchIndex + 1)..<pendingBatchStops.count {
+                    combined.append(contentsOf: pendingBatchStops[futureIndex])
+                }
+                batchContextStops = combined
+            } else {
+                batchContextStops = libraryStops
+            }
+            let batchResult = try await importBatch(
+                rawBatch: rawBatch,
+                batchIndex: batchIndex,
+                batchCount: batchCount,
+                totalFreshCount: totalFreshCount,
+                processedBeforeBatch: processedCount,
+                includesScreenshots: includesScreenshots,
+                isIncrementalRefresh: isIncrementalRefresh,
+                tripReusePolicy: tripReusePolicy,
+                reuseExistingPlaces: isIncrementalRefresh || reusingExistingClusters || batchIndex > 0,
+                shouldHashInline: prepared.shouldHashInline,
+                hasUnlinkedOwnSynced: prepared.hasUnlinkedOwnSynced,
+                geocodeGate: geocodeGate,
+                contextStops: batchContextStops,
+                knownPhotos: &knownPhotos,
+                libraryStops: &libraryStops,
+                container: container,
+                continuingMessage: isContinuing ? continuingMessage : nil,
+                progress: progress
+            )
+            source.evictCachedAssets(for: batchLocalIDs)
+            if batchIndex < pendingBatchStops.count { pendingBatchStops[batchIndex] = [] }
+            importCreatedTripIDs.formUnion(batchResult.insertedTripIDs)
+            totalImportedCount += batchResult.importedCount
+            totalSkippedCount += batchResult.skippedCount
+            totalPlaceCount += batchResult.placeCount
+            totalCollectionCount += batchResult.collectionCount
+            totalRouteCount += batchResult.routeCount
+            allImportedItemIDs.append(contentsOf: batchResult.importedItemIDs)
+            allSummaries.append(contentsOf: batchResult.trips)
+            allJoined.append(contentsOf: batchResult.joined)
+            processedCount += rawBatch.count
+
+            if batchCount > 1 && batchIndex + 1 < batchCount {
+                progress(ImportProgress(phase: .saving, completed: processedCount, total: totalFreshCount, message: continuingMessage))
+            }
+        }
+
+        progress(ImportProgress(
+            phase: .finished,
+            completed: totalFreshCount,
+            total: totalFreshCount,
+            message: totalImportedCount == 0
+                ? String(localized: "Apple Photos import is already up to date")
+                : String(localized: "Apple Photos import complete")
+        ))
+
+        return ImportSummary(
+            importedCount: totalImportedCount,
+            skippedCount: totalSkippedCount,
+            tripCount: allSummaries.count,
+            placeCount: totalPlaceCount,
+            collectionCount: totalCollectionCount,
+            routeCount: totalRouteCount,
+            trips: allSummaries,
+            importedItemIDs: allImportedItemIDs,
+            joined: allJoined
+        )
+    }
+
+    private struct PreparedImport {
+        var earlySummary: ImportSummary? = nil
+        var batches: [[PhotosAssetDescriptor]] = []
+        var pendingBatchStops: [[PhotoStop]] = []
+        var totalFreshCount: Int = 0
+        var recoveredCount: Int = 0
+        var initialSkippedCount: Int = 0
+        var recoveredItemIDs: [String] = []
+        var existingPhotos: Set<String> = []
+        var libraryStops: [PhotoStop] = []
+        var shouldHashInline: Bool = false
+        var hasUnlinkedOwnSynced: Bool = false
+    }
+
+    private func prepareImport(
+        selection: PhotosImportSelection,
+        includesScreenshots: Bool,
+        isIncrementalRefresh: Bool,
+        followingEdits: Bool,
+        container: ModelContainer,
+        progress: @escaping @Sendable (ImportProgress) -> Void
+    ) async throws -> PreparedImport {
         let fetched = try await source.fetchLightweightAssets(selection: selection, includesScreenshots: includesScreenshots)
         let assets = fetched.filter {
             !$0.isSkippedOnImport
@@ -132,16 +273,11 @@ public struct PhotosImporter {
         }
         if assets.isEmpty {
             if case .identifiers = selection {
-                return ImportSummary(importedCount: 0, skippedCount: fetched.count, tripCount: 0, placeCount: 0, collectionCount: 0, routeCount: 0, trips: [])
+                return PreparedImport(earlySummary: ImportSummary(importedCount: 0, skippedCount: fetched.count, tripCount: 0, placeCount: 0, collectionCount: 0, routeCount: 0, trips: []))
             }
             throw PhotosImportError.noAssets
         }
         progress(ImportProgress(phase: .scanning, completed: assets.count, total: assets.count, message: String(localized: "Found Apple Photos assets")))
-
-        let isIncrementalRefresh: Bool = {
-            if case .identifiers = selection { return true }
-            return false
-        }()
 
         // Dedupe first via lightweight projected fetches so incremental imports
         // never materialize 50,000 full MediaItem rows and already-imported
@@ -205,7 +341,7 @@ public struct PhotosImporter {
         guard !freshAssets.isEmpty else {
             try initialContext.save()
             progress(ImportProgress(phase: .finished, completed: 0, total: 0, message: String(localized: "Apple Photos import is already up to date")))
-            return ImportSummary(
+            return PreparedImport(earlySummary: ImportSummary(
                 importedCount: recoveredCount,
                 skippedCount: initialSkippedCount,
                 tripCount: 0,
@@ -214,11 +350,13 @@ public struct PhotosImporter {
                 routeCount: 0,
                 trips: [],
                 importedItemIDs: recoveredItemIDs
-            )
+            ))
         }
         if initialContext.hasChanges {
             try initialContext.save()
         }
+        // Evict already-imported PHAsset handles before batching begins.
+        source.retainCachedAssets(for: seenFreshLocalIDs)
 
         let sharedSourceRaw = SyncModelCoding.sharedSourceRaw
         let localOwnerID: String? = MomentsAccount.localID
@@ -228,7 +366,7 @@ public struct PhotosImporter {
             }
         )
         let hasUnlinkedOwnSynced = try initialContext.fetchCount(unlinkedCountDescriptor) > 0
-        var libraryStops = try Self.fetchLibraryStops(in: initialContext)
+        let libraryStops = try Self.fetchLibraryStops(in: initialContext)
 
         // Newest-first ordering so the first batch written to disk shows the
         // person's recent years within seconds (product #16).
@@ -250,86 +388,29 @@ public struct PhotosImporter {
                 Array(orderedFresh[$0..<min($0 + effectiveBatchSize, orderedFresh.count)])
             }
         }
-
+        let pendingBatchStops: [[PhotoStop]] = batches.count > 1
+            ? batches.map { slice in
+                slice.compactMap { asset in
+                    guard let date = asset.creationDate, let location = asset.location else { return nil }
+                    return PhotoStop(id: "pending:\(asset.localIdentifier)", date: date, coordinate: location)
+                }
+            }
+            : []
         let shouldHashInline = isIncrementalRefresh
             || hasUnlinkedOwnSynced
             || orderedFresh.count <= inlinePerceptualHashLimit
 
-        let totalFreshCount = orderedFresh.count
-        var processedCount = 0
-        var totalImportedCount = recoveredCount
-        var totalSkippedCount = initialSkippedCount
-        var totalPlaceCount = 0
-        var totalCollectionCount = 0
-        var totalRouteCount = 0
-        var allImportedItemIDs = recoveredItemIDs
-        var allSummaries: [ImportTripSummary] = []
-        var allJoined: [SameTripJoin.Joined] = []
-        var knownPhotos = existingPhotos
-        var importCreatedTripIDs = Set<String>()
-        let geocodeGate = ImportGeocodeGate()
-
-        for (batchIndex, rawBatch) in batches.enumerated() {
-            try Task.checkCancellation()
-            let isContinuing = batches.count > 1 && batchIndex > 0
-            let continuingMessage = String(localized: "Importing the rest of your photos…", table: "PhotosLocalizable")
-            let tripReusePolicy: TripReusePolicy = isIncrementalRefresh
-                ? .anyOwnTrip
-                : (reusingExistingClusters ? .untouchedSuggestions : (importCreatedTripIDs.isEmpty ? .none : .inSession(importCreatedTripIDs)))
-            let batchResult = try await importBatch(
-                rawBatch: rawBatch,
-                batchIndex: batchIndex,
-                batchCount: batches.count,
-                totalFreshCount: totalFreshCount,
-                processedBeforeBatch: processedCount,
-                includesScreenshots: includesScreenshots,
-                isIncrementalRefresh: isIncrementalRefresh,
-                tripReusePolicy: tripReusePolicy,
-                reuseExistingPlaces: isIncrementalRefresh || reusingExistingClusters || batchIndex > 0,
-                shouldHashInline: shouldHashInline,
-                hasUnlinkedOwnSynced: hasUnlinkedOwnSynced,
-                geocodeGate: geocodeGate,
-                knownPhotos: &knownPhotos,
-                libraryStops: &libraryStops,
-                container: container,
-                continuingMessage: isContinuing ? continuingMessage : nil,
-                progress: progress
-            )
-            importCreatedTripIDs.formUnion(batchResult.insertedTripIDs)
-            totalImportedCount += batchResult.importedCount
-            totalSkippedCount += batchResult.skippedCount
-            totalPlaceCount += batchResult.placeCount
-            totalCollectionCount += batchResult.collectionCount
-            totalRouteCount += batchResult.routeCount
-            allImportedItemIDs.append(contentsOf: batchResult.importedItemIDs)
-            allSummaries.append(contentsOf: batchResult.trips)
-            allJoined.append(contentsOf: batchResult.joined)
-            processedCount += rawBatch.count
-
-            if batches.count > 1 && batchIndex + 1 < batches.count {
-                progress(ImportProgress(phase: .saving, completed: processedCount, total: totalFreshCount, message: continuingMessage))
-            }
-        }
-
-        progress(ImportProgress(
-            phase: .finished,
-            completed: totalFreshCount,
-            total: totalFreshCount,
-            message: totalImportedCount == 0
-                ? String(localized: "Apple Photos import is already up to date")
-                : String(localized: "Apple Photos import complete")
-        ))
-
-        return ImportSummary(
-            importedCount: totalImportedCount,
-            skippedCount: totalSkippedCount,
-            tripCount: allSummaries.count,
-            placeCount: totalPlaceCount,
-            collectionCount: totalCollectionCount,
-            routeCount: totalRouteCount,
-            trips: allSummaries,
-            importedItemIDs: allImportedItemIDs,
-            joined: allJoined
+        return PreparedImport(
+            batches: batches,
+            pendingBatchStops: pendingBatchStops,
+            totalFreshCount: orderedFresh.count,
+            recoveredCount: recoveredCount,
+            initialSkippedCount: initialSkippedCount,
+            recoveredItemIDs: recoveredItemIDs,
+            existingPhotos: existingPhotos,
+            libraryStops: libraryStops,
+            shouldHashInline: shouldHashInline,
+            hasUnlinkedOwnSynced: hasUnlinkedOwnSynced
         )
     }
 
@@ -360,6 +441,7 @@ public struct PhotosImporter {
         shouldHashInline: Bool,
         hasUnlinkedOwnSynced: Bool,
         geocodeGate: ImportGeocodeGate,
+        contextStops: [PhotoStop],
         knownPhotos: inout Set<String>,
         libraryStops: inout [PhotoStop],
         container: ModelContainer,
@@ -513,7 +595,7 @@ public struct PhotosImporter {
                 ))
             }
         )
-        let plan = try await organizer.organize(metadata, library: libraryStops)
+        let plan = try await organizer.organize(metadata, library: contextStops)
         await geocodeCache.persist()
         progress(ImportProgress(
             phase: .organizing,
@@ -567,7 +649,7 @@ public struct PhotosImporter {
         // own, the chapters of the same trip already in Moments take the new
         // ones, judged as the chapters are now (`SameTripImport`).
         var joined: [SameTripJoin.Joined] = []
-        if !isIncrementalRefresh, let sameTrip {
+        if !isIncrementalRefresh, let sameTrip, !saveResult.insertedTripIDs.isEmpty {
             try Task.checkCancellation()
             let made: [SameTripJoin.NewChapter] = SameTripImport.newChapters(
                 plan,

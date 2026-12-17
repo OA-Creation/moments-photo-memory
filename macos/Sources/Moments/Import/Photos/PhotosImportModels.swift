@@ -230,6 +230,10 @@ public protocol PhotosAssetSource: AnyObject {
     func localIdentifiers(forCloudIdentifiers identifiers: [String]) async -> [String: String]
     /// Releases any cached PhotoKit asset handles held from an import pass.
     func clearAssetCache()
+    /// Keeps only cached asset handles whose local identifiers are still needed for fresh batches.
+    func retainCachedAssets(for localIdentifiers: Set<String>)
+    /// Releases cached asset handles for a batch that has finished importing.
+    func evictCachedAssets(for localIdentifiers: [String])
 }
 
 public extension PhotosAssetSource {
@@ -310,6 +314,8 @@ public extension PhotosAssetSource {
     }
     func localIdentifiers(forCloudIdentifiers identifiers: [String]) async -> [String: String] { [:] }
     func clearAssetCache() {}
+    func retainCachedAssets(for localIdentifiers: Set<String>) {}
+    func evictCachedAssets(for localIdentifiers: [String]) {}
 }
 
 public struct PhotosMappedAsset: Equatable, Sendable {

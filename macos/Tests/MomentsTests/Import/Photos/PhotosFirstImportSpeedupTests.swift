@@ -872,6 +872,131 @@ final class PhotosFirstImportSpeedupTests: XCTestCase {
         XCTAssertTrue(recordedError.value, "non-cancellation backfill errors must be logged, not swallowed")
     }
 
+    // MARK: - Group 3 regressions (PR #666 review items #8-#9)
+
+    func testFirstMultiBatchImportClassifiesBatch0HomePhotosAsDailyLifeUsingOlderBatchContext() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let home = GeoPoint(latitude: 48.1351, longitude: 11.5820)
+        let day: TimeInterval = 86_400
+
+        // 16 home photos across 6 months (2 photos per month for months 0..5,
+        // plus 4 newest home photos in month 6 that land alone in Batch 0).
+        var assets: [PhotosAssetDescriptor] = []
+        for month in 0..<6 {
+            let monthStart = TimeInterval(month * 30) * day
+            assets.append(makeAsset("synthetic-home-m\(month)-a", offset: monthStart, location: home))
+            assets.append(makeAsset("synthetic-home-m\(month)-b", offset: monthStart + 10 * day, location: home))
+        }
+        let recentStart = TimeInterval(6 * 30) * day
+        for idx in 0..<4 {
+            assets.append(makeAsset("synthetic-home-recent-\(idx)", offset: recentStart + TimeInterval(idx) * day, location: home))
+        }
+
+        let source = SpeedupPhotosSource(assets: assets)
+        let batch0TripCount = LockedBox<Int>(-1)
+        source.onEnrichBatch = { batchIndex, _ in
+            if batchIndex == 1 {
+                let verify = ModelContext(container)
+                batch0TripCount.set((try? verify.fetchCount(FetchDescriptor<Trip>())) ?? -1)
+            }
+        }
+        let importer = PhotosImporter(
+            source: source,
+            geocoder: SpeedupGeocoder(),
+            geocodeCache: ImportGeocodeCache(fileURL: nil),
+            batchSize: 4,
+            inlinePerceptualHashLimit: 0
+        )
+
+        let summary = try await importer.importPhotos(selection: .all, container: container)
+        XCTAssertEqual(summary.importedCount, 16)
+        XCTAssertEqual(
+            batch0TripCount.value,
+            0,
+            "Batch 0 must see older batches' usual-place context so recent home photos are not misclassified as a bogus trip"
+        )
+        let verify = ModelContext(container)
+        XCTAssertEqual(try verify.fetchCount(FetchDescriptor<Trip>()), 0)
+        let saved = try verify.fetch(FetchDescriptor<MediaItem>())
+        XCTAssertTrue(saved.allSatisfy { $0.tripID == nil })
+    }
+
+    func testLargeImportEvictsSkippedAndProcessedAssetCacheEntriesAndBoundsOffPoolEnrichment() async throws {
+        // 1. PhotoKitAssetSource cache retention/eviction drops skipped and completed handles.
+        let photoKitSource = PhotoKitAssetSource()
+        photoKitSource.storeCachedAssetsForTesting([
+            "skip-1": StubLocalIDPHAsset(stubID: "skip-1"),
+            "fresh-1": StubLocalIDPHAsset(stubID: "fresh-1"),
+            "fresh-2": StubLocalIDPHAsset(stubID: "fresh-2")
+        ])
+        photoKitSource.retainCachedAssets(for: ["fresh-1", "fresh-2"])
+        XCTAssertEqual(photoKitSource.cachedAssetCount, 2)
+        photoKitSource.evictCachedAssets(for: ["fresh-1"])
+        XCTAssertEqual(photoKitSource.cachedAssetCount, 1)
+        photoKitSource.clearAssetCache()
+        XCTAssertEqual(photoKitSource.cachedAssetCount, 0)
+
+        // 2. PhotosImporter trims skipped IDs before Batch 0 and evicts each batch as it finishes.
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let seed = ModelContext(container)
+        seed.insert(MediaItem(
+            id: "existing-evict-1",
+            captureDate: baseDate,
+            kind: .photo,
+            source: .photos,
+            title: "old.jpg",
+            photosLocalIdentifier: "synthetic-evict-old"
+        ))
+        try seed.save()
+
+        let source = SpeedupPhotosSource(assets: [
+            makeAsset("synthetic-evict-old", offset: 0),
+            makeAsset("synthetic-evict-1", offset: 60),
+            makeAsset("synthetic-evict-2", offset: 120),
+            makeAsset("synthetic-evict-3", offset: 180),
+            makeAsset("synthetic-evict-4", offset: 240)
+        ])
+        let importer = PhotosImporter(
+            source: source,
+            geocoder: SpeedupGeocoder(),
+            geocodeCache: ImportGeocodeCache(fileURL: nil),
+            batchSize: 2,
+            inlinePerceptualHashLimit: 0
+        )
+        let summary = try await importer.importPhotos(selection: .all, container: container)
+        XCTAssertEqual(summary.importedCount, 4)
+        XCTAssertEqual(
+            source.retainedCacheSets,
+            [Set(["synthetic-evict-1", "synthetic-evict-2", "synthetic-evict-3", "synthetic-evict-4"])],
+            "skipped already-imported IDs must be evicted before Batch 0 starts"
+        )
+        XCTAssertEqual(
+            source.evictedCacheBatches,
+            [
+                ["synthetic-evict-4", "synthetic-evict-3"],
+                ["synthetic-evict-2", "synthetic-evict-1"]
+            ],
+            "each batch's PHAsset handles must be evicted as soon as that batch commits"
+        )
+
+        // 3. mapOffCooperativePool bounds concurrency to maxConcurrency and preserves order.
+        let active = LockedBox<Int>(0)
+        let peak = LockedBox<Int>(0)
+        let outputs = try await PhotoKitAssetSource.mapOffCooperativePool(Array(0..<12), maxConcurrency: 4) { value in
+            let current = active.modify { count -> Int in
+                count += 1
+                return count
+            }
+            peak.modify { maxSeen in maxSeen = max(maxSeen, current) }
+            Thread.sleep(forTimeInterval: 0.015)
+            active.modify { $0 -= 1 }
+            return value * 10
+        }
+        XCTAssertEqual(outputs, (0..<12).map { $0 * 10 })
+        XCTAssertLessThanOrEqual(peak.value, 4, "enrichment concurrency must stay bounded off the cooperative pool")
+        XCTAssertGreaterThan(peak.value, 1, "enrichment should still run concurrently up to the cap")
+    }
+
     // MARK: - Helpers
 
     private func makeAsset(_ id: String, offset: TimeInterval, location: GeoPoint? = nil) -> PhotosAssetDescriptor {
@@ -946,6 +1071,8 @@ private final class SpeedupPhotosSource: PhotosAssetSource, @unchecked Sendable 
     private let lock = NSLock()
     private var _enrichedBatches: [[String]] = []
     private var _thumbnailRequests: [String] = []
+    private var _retainedCacheSets: [Set<String>] = []
+    private var _evictedCacheBatches: [[String]] = []
     private var changeHandler: (@Sendable (PhotosChangeEvent) -> Void)?
     var onEnrichBatch: (@Sendable (Int, [PhotosAssetDescriptor]) -> Void)?
     var onEnrichBatchAsync: (@Sendable (Int, [PhotosAssetDescriptor]) async -> Void)?
@@ -960,6 +1087,22 @@ private final class SpeedupPhotosSource: PhotosAssetSource, @unchecked Sendable 
 
     var thumbnailRequests: [String] {
         lock.withLock { _thumbnailRequests }
+    }
+
+    var retainedCacheSets: [Set<String>] {
+        lock.withLock { _retainedCacheSets }
+    }
+
+    var evictedCacheBatches: [[String]] {
+        lock.withLock { _evictedCacheBatches }
+    }
+
+    func retainCachedAssets(for localIdentifiers: Set<String>) {
+        lock.withLock { _retainedCacheSets.append(localIdentifiers) }
+    }
+
+    func evictCachedAssets(for localIdentifiers: [String]) {
+        lock.withLock { _evictedCacheBatches.append(localIdentifiers) }
     }
 
     func resetEnrichmentLog() {
