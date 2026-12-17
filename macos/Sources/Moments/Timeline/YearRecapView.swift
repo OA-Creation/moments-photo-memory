@@ -106,25 +106,17 @@ struct YearRecapView: View {
     let itemByID: [String: MediaItem]
     @Binding var selectedYear: Int?
     @Binding var availableYears: [Int]
+    var onOpenSmartCollection: (SmartCollectionKind) -> Void = { _ in }
 
     @Environment(LibraryStore.self) private var store
-    @Environment(SelectionModel.self) private var selection
     @Environment(\.modelContext) private var modelContext
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.locale) private var locale
     @State private var builtPage: YearRecapBuiltPage?
+    @State private var smartCollections: [SmartCollectionResult] = []
     @State private var loadedEmptyKey: Int?
 
-    private var refreshKey: Int {
-        var hasher = Hasher()
-        hasher.combine(store.serial)
-        hasher.combine(store.photoPlaceRevision)
-        hasher.combine(store.writtenTextRevision)
-        hasher.combine(store.favoriteRevision)
-        hasher.combine(store.relationRevision)
-        hasher.combine(store.photoFaceRevision)
-        return hasher.finalize()
-    }
+    private var refreshKey: Int { YearRecapLoader.refreshKey(for: store) }
 
     private var shownPage: YearRecapBuiltPage? {
         if let cached = YearRecapLoader.cachedPage(refreshKey: refreshKey, requestedYear: selectedYear) {
@@ -135,6 +127,10 @@ struct YearRecapView: View {
             return builtPage
         }
         return nil
+    }
+
+    private var shownSmartCollections: [SmartCollectionResult] {
+        YearRecapLoader.cachedSmartCollections(refreshKey: refreshKey) ?? smartCollections
     }
 
     private var isKnownEmpty: Bool {
@@ -149,6 +145,13 @@ struct YearRecapView: View {
                     VStack(alignment: .leading, spacing: 24) {
                         heroCard(page)
                         monthlySection(page)
+                        if !shownSmartCollections.isEmpty {
+                            SmartCollectionsSection(
+                                collections: shownSmartCollections,
+                                itemByID: itemByID,
+                                onOpen: onOpenSmartCollection
+                            )
+                        }
                     }
                     .frame(maxWidth: 880, alignment: .leading)
                     .frame(maxWidth: .infinity, alignment: .center)
@@ -189,6 +192,7 @@ struct YearRecapView: View {
             )
             guard !Task.isCancelled else { return }
             builtPage = result.page
+            smartCollections = result.smartCollections
             loadedEmptyKey = result.page == nil ? key : nil
             availableYears = result.availableYears
             if selectedYear == nil || !result.availableYears.contains(selectedYear ?? -1) {
@@ -364,32 +368,7 @@ struct YearRecapView: View {
         order: [String],
         @ViewBuilder caption: () -> Caption
     ) -> some View {
-        Button {
-            selection.select(photoID)
-            selection.openViewer(photoID, in: order.contains(photoID) ? order : [photoID])
-        } label: {
-            VStack(alignment: .leading, spacing: 6) {
-                Color.clear
-                    .aspectRatio(4 / 3, contentMode: .fit)
-                    .overlay {
-                        if let item = itemByID[photoID] ?? store.liveItem(id: photoID) {
-                            ThumbnailView(item: item, width: size.0, height: size.1)
-                        } else {
-                            Rectangle().fill(Paper.well)
-                        }
-                    }
-                    .clipped()
-                    .clipShape(RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous))
-                VStack(alignment: .leading, spacing: 2) { caption() }
-                    .padding(.horizontal, 4)
-            }
-            .padding(8)
-            .padding(.bottom, 4)
-            .background(Paper.printPaper, in: RoundedRectangle(cornerRadius: PaperRadius.card, style: .continuous))
-            .shadow(color: Paper.shadow.opacity(0.06), radius: 1, y: 1)
-            .shadow(color: Paper.shadow.opacity(0.07), radius: 8, y: 3)
-        }
-        .buttonStyle(.plain)
+        RecapPrintCard(photoID: photoID, itemByID: itemByID, size: size, order: order, caption: caption)
     }
 
     private func monthLabel(_ month: Int) -> String {
@@ -449,5 +428,55 @@ struct YearRecapView: View {
             table: "Review",
             locale: locale
         ))
+    }
+}
+
+/// Shared 4:3 warm-paper print card used by `YearRecapView` and `SmartCollectionsDetailView`.
+struct RecapPrintCard<Overlay: View, Caption: View>: View {
+    let photoID: String
+    let itemByID: [String: MediaItem]
+    let size: (Int, Int)
+    let order: [String]
+    let overlay: Overlay
+    let caption: Caption
+    @Environment(LibraryStore.self) private var store
+    @Environment(SelectionModel.self) private var selection
+
+    init(
+        photoID: String, itemByID: [String: MediaItem], size: (Int, Int), order: [String],
+        @ViewBuilder overlay: () -> Overlay = { EmptyView() },
+        @ViewBuilder caption: () -> Caption
+    ) {
+        self.photoID = photoID; self.itemByID = itemByID; self.size = size
+        self.order = order; self.overlay = overlay(); self.caption = caption()
+    }
+
+    var body: some View {
+        Button {
+            selection.select(photoID)
+            selection.openViewer(photoID, in: order.contains(photoID) ? order : [photoID])
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                Color.clear
+                    .aspectRatio(4 / 3, contentMode: .fit)
+                    .overlay {
+                        if let item = itemByID[photoID] ?? store.liveItem(id: photoID) {
+                            ThumbnailView(item: item, width: size.0, height: size.1)
+                        } else {
+                            Rectangle().fill(Paper.well)
+                        }
+                    }
+                    .overlay(alignment: .bottomTrailing) { overlay }
+                    .clipped()
+                    .clipShape(RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous))
+                VStack(alignment: .leading, spacing: 2) { caption }.padding(.horizontal, 4)
+            }
+            .padding(8)
+            .padding(.bottom, 4)
+            .background(Paper.printPaper, in: RoundedRectangle(cornerRadius: PaperRadius.card, style: .continuous))
+            .shadow(color: Paper.shadow.opacity(0.06), radius: 1, y: 1)
+            .shadow(color: Paper.shadow.opacity(0.07), radius: 8, y: 3)
+        }
+        .buttonStyle(.plain)
     }
 }
