@@ -120,6 +120,64 @@ final class ChapterReadUITests: PhoneUITestCase {
         expect("writing.memory", "tapping a photo did not open the photo page")
     }
 
+    func testChapterReadFilterSheetSupportsPartnerWroteAndBothWrote() {
+        launch(open: "chapter/journeyA")
+
+        let filterButton: XCUIElement = expect("chapter.filter", "the Filter button did not appear on the cover")
+        filterButton.tap()
+
+        expect("chapter.filterSheet", "tapping Filter did not open the filter sheet")
+
+        let partnerOption: XCUIElement = expect(
+            "chapter.filter.memory.partnerWrote",
+            "the Partner wrote a few words option did not appear in the grouped filter list"
+        )
+        let bothOption: XCUIElement = expect(
+            "chapter.filter.memory.bothWrote",
+            "the Both wrote option did not appear in the grouped filter list"
+        )
+        XCTAssertTrue(app.buttons["Partner wrote a few words"].firstMatch.exists, "Partner wrote a few words label missing")
+        XCTAssertTrue(app.buttons["Both wrote"].firstMatch.exists, "Both wrote label missing")
+
+        partnerOption.tap()
+        let resetButton: XCUIElement = expect("chapter.filter.reset", "Reset did not appear after choosing Partner wrote a few words")
+        XCTAssertTrue(resetButton.isHittable)
+
+        let applyPartner: XCUIElement = expect("chapter.filter.apply", "the apply button did not appear")
+        XCTAssertTrue(
+            applyPartner.label.contains("1"),
+            "Partner wrote a few words in journeyA should match 1 photo, got: \(applyPartner.label)"
+        )
+        applyPartner.tap()
+
+        let activeFilter: XCUIElement = expect("chapter.filter", "the Filter button disappeared after applying partner filter")
+        XCTAssertTrue(activeFilter.label.contains("1"), "Filter badge did not show 1 active filter: \(activeFilter.label)")
+        expect("chapter.memory", "filtering to Partner wrote a few words did not show the partner memory photo")
+
+        activeFilter.tap()
+        expect("chapter.filterSheet", "reopening the filter sheet failed")
+        expect("chapter.filter.memory.bothWrote", "Both wrote row missing on reopen").tap()
+
+        let applyBoth: XCUIElement = expect("chapter.filter.apply", "the apply button did not appear for Both wrote")
+        XCTAssertTrue(
+            applyBoth.label.contains("1"),
+            "Both wrote in journeyA should match 1 photo, got: \(applyBoth.label)"
+        )
+        applyBoth.tap()
+
+        expect("chapter.memory", "filtering to Both wrote did not show the dual-memory photo")
+
+        expect("chapter.filter", "the Filter button disappeared after applying Both wrote").tap()
+        expect("chapter.filterSheet", "reopening the filter sheet for reset failed")
+        expect("chapter.filter.reset", "Reset button did not appear when Both wrote was active").tap()
+        XCTAssertTrue(
+            app.buttons["chapter.filter.reset"].firstMatch.waitForNonExistence(timeout: timeout),
+            "Reset button stayed visible after clearing the filter"
+        )
+        expect("chapter.filter.apply", "apply button missing after reset").tap()
+        expect("chapter.photo", "chapter photos did not return after resetting filters")
+    }
+
     /// A long press on a chapter photo opens its menu with the photo lifted
     /// above it (maple 2026-12-12) instead of opening the photo page; the
     /// favorite item flips, and a plain tap still opens the photo page.
