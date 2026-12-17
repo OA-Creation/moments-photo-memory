@@ -65,6 +65,10 @@ final class MomentsImportUITests: XCTestCase {
         app.terminate()
         app.launch()
         XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout: timeout))
+        // Populated library relaunches on Recent by default; switch to Moments
+        // to verify the persisted photo count, memories, and video playback.
+        XCTAssertTrue(element(in: app, identifier: "recent.page").waitForExistence(timeout: timeout), "Populated library did not relaunch on Recent")
+        app.openMomentsLibrary(timeout: timeout)
         let persistedPhotoCount = photoCount(in: app)
         XCTAssertEqual(persistedPhotoCount, importedCount, "Imported photos were not persisted across relaunch")
         capture(app, named: "import-11-relaunched")

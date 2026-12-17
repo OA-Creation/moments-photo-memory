@@ -1,0 +1,10 @@
+# Mac · 四项侧边栏与「最近」页（2026-12-16 页面结构）
+
+maple 2026-12-16 定下 1.1.0 页面结构：Mac 侧边栏固定 4 项（最近 · 篇章 · 时刻 · 足迹），前三项与 iPhone 底部三标签同名同序；「最近删除」有内容时出现，「设置」仍在底部；有照片时默认打开「最近」（空资料库仍直开「时刻」导入引导），未共享单人态隐藏空的对方动态区；「篇章」顶部腾空，取消常驻「那年今日」与足迹小地图条，「足迹」升为独立一级页。
+
+<!-- approved: macos/Sources/Moments/Views.swift macos/Sources/Moments/Recent/MacRecentView.swift -->
+
+| 编号 | 页面 · 状态 | 样稿上有的 | 定稿 | 样稿 | 巡检站 | 测试 |
+|---|---|---|---|---|---|---|
+| mac-recent.sidebar | 主窗口 · 四项固定侧边栏 | 侧边栏按「最近 · 篇章 · 时刻 · 足迹」顺序固定 4 项（不做自定义收藏），有删除项才显示「最近删除」，底部保留「设置」；有照片时默认进入「最近」，空资料库仍打开「时刻」导入引导；点「足迹」直达全屏地图且高亮侧边栏、不显示返回按钮 | 2026-12-16 | /mnt/project-files/design/ia-1.1.0/neon/02-mac-four-pages-wireframe.png | 00-01 | `MomentsUITests/MomentsUITests/testSidebarHasRecentChaptersMomentsAndFootprints` |
+| mac-recent.page | 最近页 · 首屏骨架 | 暖纸底、大标题「最近」与当天日期；单槽位今天卡（由 `TodayCardPolicy` 控制，展示「那年今日」并支持当天收起）；共享时展示「新动态」，未共享单人态隐藏空的对方动态区；下方横向「还没写的」篇章卡片，点选直达大图写回忆 | 2026-12-16 | /mnt/project-files/design/ia-1.1.0/opus/02-mac-recent-page-recommended.png | 00-01 | `MomentsUITests/MomentsUITests/testSidebarHasRecentChaptersMomentsAndFootprints` |

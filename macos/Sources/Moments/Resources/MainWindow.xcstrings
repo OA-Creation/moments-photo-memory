@@ -159,6 +159,28 @@
         }
       }
     },
+    "Footprints" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Spuren"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Footprints"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "足迹"
+          }
+        }
+      }
+    },
     "Freezing" : {
       "localizations" : {
         "de" : {

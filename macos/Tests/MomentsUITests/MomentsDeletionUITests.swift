@@ -182,6 +182,7 @@ final class MomentsDeletionUITests: XCTestCase {
         self.app = app
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: timeout))
         XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout: timeout))
+        app.openMomentsLibrary(timeout: timeout)
         return app
     }
 

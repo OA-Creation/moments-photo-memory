@@ -101,13 +101,15 @@ final class MomentsLocationUITests: XCTestCase {
         capture(app, "\(prefix)-05-undone-evidence")
     }
 
-    /// Chapters' small map opens the large map; Fit zooms to the photos.
+    /// Opens the top-level Footprints page; Fit zooms to the photos.
     private func openMapAtPhotos(_ app: XCUIApplication) {
-        element(app, "sidebar.trips").click()
-        let footprints = element(app, "trips.footprints")
-        XCTAssertTrue(footprints.waitForExistence(timeout: timeout), "Chapters has no small map over the cards")
-        footprints.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.92)).click()
-        XCTAssertTrue(element(app, "map.view").waitForExistence(timeout: 30), "The small map did not open the large map")
+        let footprints = element(app, "sidebar.footprints")
+        if !footprints.waitForExistence(timeout: 3) {
+            app.typeKey("s", modifierFlags: [.command, .control])
+        }
+        XCTAssertTrue(footprints.waitForExistence(timeout: timeout), "Sidebar has no Footprints row")
+        footprints.click()
+        XCTAssertTrue(element(app, "map.view").waitForExistence(timeout: 30), "Footprints did not open the large map")
         let fit = element(app, "map.fit")
         XCTAssertTrue(fit.waitForExistence(timeout: timeout))
         // The fitted region needs the clustered snapshot; give it a moment.
@@ -131,6 +133,7 @@ final class MomentsLocationUITests: XCTestCase {
         let window = app.windows.firstMatch
         XCTAssertTrue(window.waitForExistence(timeout: timeout), "Moments opened no window")
         XCTAssertTrue(window.isHittable, "The Moments window is covered or off screen")
+        app.openMomentsLibrary(timeout: timeout)
         return app
     }
 

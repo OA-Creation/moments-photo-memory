@@ -27,6 +27,7 @@ final class MomentsResizeUITests: XCTestCase {
         app.launch()
         app.activate()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: launchTimeout))
+        app.openMomentsLibrary(timeout: launchTimeout)
         let anyPhoto = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'library.photo.'")).firstMatch
         XCTAssertTrue(anyPhoto.waitForExistence(timeout: launchTimeout))
         Thread.sleep(forTimeInterval: 2)
@@ -113,6 +114,7 @@ final class MomentsResizeUITests: XCTestCase {
         app.launch()
         app.activate()
         XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout: launchTimeout))
+        app.openMomentsLibrary(timeout: launchTimeout)
         XCTAssertTrue(photos(in: app).firstMatch.waitForExistence(timeout: launchTimeout))
         Thread.sleep(forTimeInterval: 1.5)
         return app

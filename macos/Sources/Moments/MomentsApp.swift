@@ -12,7 +12,7 @@ struct MomentsApp: App {
     private let modelContainer: ModelContainer?
     /// Why the library could not be opened; nil once it is open.
     private let openProblem: StoreOpenProblem?
-    @State private var selection = SelectionModel()
+    @State private var selection: SelectionModel
     @State private var libraryState = LibraryViewState()
     #if DEBUG
     @State private var importController = PageProbe.makeImportController()
@@ -351,6 +351,11 @@ struct MomentsApp: App {
             store.start(context: container.mainContext)
             #endif
             _libraryStore = State(initialValue: store)
+            let initialPage = MacRecentPolicy.initialDestination(
+                hasLibraryItems: !store.items.isEmpty,
+                isInitialLoadInProgress: store.isInitialLoadInProgress
+            )
+            _selection = State(initialValue: SelectionModel(initialPage: initialPage))
             #if DEBUG
             // The sharing lab starts at launch, not when the window appears.
             // In a test user's background session macOS sometimes restores
@@ -371,6 +376,7 @@ struct MomentsApp: App {
         } catch let error as MomentsStoreError {
             // Never open `TranslationCache.shared` when the library store
             // failed to open (both Debug and Release builds).
+            _selection = State(initialValue: SelectionModel())
             _translationCoordinator = State(initialValue: nil)
             modelContainer = nil
             switch error {
@@ -379,6 +385,7 @@ struct MomentsApp: App {
         } catch {
             // Never open `TranslationCache.shared` when the library store
             // failed to open (both Debug and Release builds).
+            _selection = State(initialValue: SelectionModel())
             _translationCoordinator = State(initialValue: nil)
             modelContainer = nil
             openProblem = Self.openingProblem(for: error, location: backups.location)
@@ -449,7 +456,7 @@ struct MomentsApp: App {
         // The B1 paper design is light only; sheets inherit the window's appearance.
         Group {
             if let modelContainer {
-                ContentView(libraryState: libraryState)
+                ContentView(libraryState: libraryState, initialSelection: selection.page)
                     .environment(selection)
                     .environment(importController)
                     .environment(noteService)
@@ -867,10 +874,14 @@ enum MainWindowMenuAvailability {
         guard hasStore, isMainWindowActive, !isViewerOpen else { return false }
         if isMapOpen { return true }
         switch page {
+        case .recent:
+            return false
         case .library:
             return !isShowingFirstLaunch
         case .trips:
             return openTripID == nil && hasLibraryItems
+        case .footprints:
+            return true
         case .recentlyDeleted:
             return false
         }

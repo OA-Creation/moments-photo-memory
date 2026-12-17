@@ -26,6 +26,7 @@ final class MomentsTranslationUITests: XCTestCase {
         app.activate()
         app.assertForeground()
         XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout: timeout), "Moments window did not open")
+        app.openMomentsLibrary(timeout: timeout)
         return app
     }
 

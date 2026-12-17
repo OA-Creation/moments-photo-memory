@@ -23,6 +23,50 @@
         }
       }
     },
+    "All caught up" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alles im Blick"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "All caught up"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "最近很安静"
+          }
+        }
+      }
+    },
+    "Browse Moments" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Momente ansehen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Browse Moments"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "看看时刻"
+          }
+        }
+      }
+    },
     "Chapter name" : {
       "localizations" : {
         "de" : {
@@ -133,6 +177,28 @@
         }
       }
     },
+    "Mark all read" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alle als gelesen markieren"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mark all read"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全部标为已读"
+          }
+        }
+      }
+    },
     "New Chapter…" : {
       "localizations" : {
         "de" : {
@@ -151,6 +217,50 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "新篇章…"
+          }
+        }
+      }
+    },
+    "New memories, On This Day highlights, and unwritten photos will appear here." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Neue Erinnerungen, „An diesem Tag“-Momente und noch unbeschriebene Fotos erscheinen hier."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "New memories, On This Day highlights, and unwritten photos will appear here."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新的回忆、那年今日和还没写回忆的照片都会出现在这里。"
+          }
+        }
+      }
+    },
+    "No recent memories or replies yet." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Noch keine neuen Erinnerungen oder Antworten."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No recent memories or replies yet."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "还没有新的回忆或留言。"
           }
         }
       }

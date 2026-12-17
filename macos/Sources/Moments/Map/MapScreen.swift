@@ -243,7 +243,7 @@ struct MapScreen: View {
         // opens. The window's back button returns to where the small map was.
         mapArea
         .compactLibraryFilters()
-        .navigationTitle(selection.mapScope?.title ?? String(localized: "Map"))
+        .navigationTitle(selection.mapScope?.title ?? String(localized: "Footprints", table: "MainWindow"))
         #if DEBUG
         .onAppear {
             PageProbe.shellReady(token: PageProbe.phaseToken)
