@@ -55,8 +55,9 @@ final class SharingController {
     /// `Phase` so iPhone's switches over `Phase` stay untouched.
     private(set) var accountProblem: SharingAccountProblem?
     /// A trip someone pressed "Share" on before sharing was set up; the
-    /// Sharing page starts with it chosen.
+    /// Sharing page consumes it once and replaces any prior pending selection.
     private(set) var preselectedTripIDs: Set<String> = []
+    private(set) var preselectionRevision: Int = 0
     private(set) var sharedTripIDs: Set<String> = []
     /// Trips currently present in `moments-shared`, observed from the active
     /// shared-zone engine (covers both the owner's and the partner's devices).
@@ -1081,6 +1082,7 @@ final class SharingController {
         await OnDemandCloudMediaStore.shared.configure()
         sharedTripIDs = []
         syncedSharedTripIDs = []
+        preselectedTripIDs = []
         partnerJoinedAt = nil
         sync = CloudSyncEngine.Status()
         ownSync = CloudSyncEngine.Status()
@@ -1222,6 +1224,7 @@ final class SharingController {
             noteSharingSince(share)
         }
         if phase != .shared(isOwner: true) { phase = .invited }
+        preselectedTripIDs = []
         try? SyncStateStore(folder: SyncStateStore.engineFolder(accountFolder: store.folder, role: .owner))
             .setZonePendingDeletion(false)
         try await rebuildEngines(folder: store.folder)
@@ -1262,7 +1265,17 @@ final class SharingController {
     }
 
     func preselect(tripID: String) {
-        preselectedTripIDs.insert(tripID)
+        preselectedTripIDs = [tripID]
+        preselectionRevision &+= 1
+    }
+
+    /// Consumes pending single-chapter preselection once so abandoned or
+    /// cleared choices never leak back into a later invitation.
+    @discardableResult
+    func consumePreselectedTripIDs() -> Set<String> {
+        let pending = preselectedTripIDs
+        preselectedTripIDs = []
+        return pending
     }
 
     /// Whether a trip's toolbar shows the Share button: not in a copy that
@@ -1413,6 +1426,7 @@ final class SharingController {
         }
         sharedTripIDs = []
         syncedSharedTripIDs = []
+        preselectedTripIDs = []
         partnerJoinedAt = nil
         phase = .notShared
         if let store = settingsStore, accounts != nil {
@@ -3275,6 +3289,7 @@ extension SharingController {
         await OnDemandCloudMediaStore.shared.configure()
         sharedTripIDs = []
         syncedSharedTripIDs = []
+        preselectedTripIDs = []
         partnerJoinedAt = nil
         sync = CloudSyncEngine.Status()
         ownSync = CloudSyncEngine.Status()

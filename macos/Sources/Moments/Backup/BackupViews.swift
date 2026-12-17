@@ -12,8 +12,11 @@ struct BackupSettingsSection: View {
 
     var body: some View {
         Section {
-            BackupSettingsRow()
-            if hasStore { MemoryArchiveSettingsRow() }
+            BackupSettingsRow(hasStore: hasStore)
+            if hasStore {
+                MemoryArchiveSettingsRow()
+                MovingToNewMacGuideRow()
+            }
         } header: {
             Text(String(localized: "Backup"))
         } footer: {
@@ -29,26 +32,51 @@ struct BackupSettingsSection: View {
     }
 }
 
-/// "Automatic backup: last today 09:12" and the one button there is.
+/// "Automatic backup: last today 09:12" with Restore, Back Up Now, and Show in Finder.
 /// Backups need no setting: they always run.
 struct BackupSettingsRow: View {
+    var hasStore = true
     @Environment(BackupController.self) private var backups
     @Environment(SharingController.self) private var sharing: SharingController?
     @State private var showingRestore = false
+    @State private var manualBackupConfirmation = 0
 
     var body: some View {
-        LabeledContent(String(localized: "Automatic backup")) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                // Whole, on more lines when it must: a reason why a backup
-                // failed is no use cut in the middle.
-                status
-                    .font(.callout)
-                    .multilineTextAlignment(.trailing)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("settings.backup-status")
-                Button(String(localized: "Restore from Backup…")) { showingRestore = true }
-                    .disabled(backups.location == nil)
-                    .accessibilityIdentifier("settings.backup-restore")
+        VStack(alignment: .leading, spacing: 10) {
+            LabeledContent(String(localized: "Automatic backup")) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    // Whole, on more lines when it must: a reason why a backup
+                    // failed is no use cut in the middle.
+                    status
+                        .font(.callout)
+                        .multilineTextAlignment(.trailing)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("settings.backup-status")
+                    Button(String(localized: "Restore from Backup…")) { showingRestore = true }
+                        .disabled(backups.location == nil)
+                        .accessibilityIdentifier("settings.backup-restore")
+                }
+            }
+            HStack(spacing: 8) {
+                TransientCheckmark(
+                    trigger: manualBackupConfirmation,
+                    label: String(localized: "Backup saved", table: "Settings")
+                )
+                Spacer(minLength: 8)
+                Button(String(localized: "Back Up Now", table: "Settings")) {
+                    Task {
+                        if await backups.backUpNow() {
+                            manualBackupConfirmation &+= 1
+                        }
+                    }
+                }
+                .disabled(!hasStore || backups.location == nil || backups.isRunning)
+                .accessibilityIdentifier("settings.backup-now")
+                Button(String(localized: "Show in Finder")) {
+                    BackupFolderReveal.reveal(location: backups.location)
+                }
+                .disabled(backups.location == nil)
+                .accessibilityIdentifier("settings.backup-show-in-finder")
             }
         }
         .onAppear { backups.refresh() }
@@ -75,6 +103,102 @@ struct BackupSettingsRow: View {
     private var lastText: String {
         guard let newest = backups.newest else { return String(localized: "No backup yet") }
         return String(format: String(localized: "Last: %@"), BackupDateText.string(newest.manifest.createdAt))
+    }
+}
+
+/// Collapsible two-path guide for moving Moments to a new Mac: iCloud sync
+/// first, or copying a backup folder offline.
+struct MovingToNewMacGuideRow: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isExpanded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Button {
+                withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                    isExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Text(String(localized: "Moving to a new Mac", table: "Settings"))
+                        .foregroundStyle(Paper.ink)
+                    Spacer()
+                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                        .font(.caption)
+                        .foregroundStyle(Paper.muted)
+                        .accessibilityHidden(true)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("settings.backup-new-mac-guide")
+
+            if isExpanded {
+                VStack(alignment: .leading, spacing: 10) {
+                    guideStep(
+                        symbol: "icloud",
+                        title: String(localized: "With iCloud", table: "Settings"),
+                        detail: String(localized: "Sign in to the same Apple Account on your new Mac and open Moments. Your memories and shared chapters sync automatically.", table: "Settings"),
+                        identifier: "settings.backup-new-mac-icloud"
+                    )
+                    guideStep(
+                        symbol: "folder",
+                        title: String(localized: "Offline with a backup", table: "Settings"),
+                        detail: String(localized: "Click “Show in Finder” above to copy a backup folder to your new Mac, then choose Restore from Backup… › Restore from Another Location… there. Original photos stay in Apple Photos or their own folders.", table: "Settings"),
+                        identifier: "settings.backup-new-mac-offline"
+                    )
+                }
+                .padding(.top, 2)
+            }
+        }
+    }
+
+    private func guideStep(symbol: String, title: String, detail: String, identifier: String) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: symbol)
+                .font(.callout)
+                .foregroundStyle(Paper.accent)
+                .frame(width: 18)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.callout.weight(.medium))
+                    .foregroundStyle(Paper.ink)
+                    .accessibilityIdentifier(identifier)
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(Paper.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
+/// Shared Finder reveal logic for both the Backup settings row and the
+/// Restore from Backup sheet.
+enum BackupFolderReveal {
+    enum Target: Equatable {
+        case select(URL)
+        case open(URL)
+    }
+
+    static func target(for location: LibraryLocation, fileManager: FileManager = .default) -> Target {
+        let folder = location.backupsFolder
+        if fileManager.fileExists(atPath: folder.path) {
+            return .select(folder)
+        }
+        return .open(location.folder)
+    }
+
+    @MainActor
+    static func reveal(location: LibraryLocation?) {
+        guard let location else { return }
+        switch target(for: location) {
+        case .select(let folder):
+            NSWorkspace.shared.activateFileViewerSelecting([folder])
+        case .open(let folder):
+            NSWorkspace.shared.open(folder)
+        }
     }
 }
 
@@ -137,6 +261,7 @@ struct RestoreBackupSheet: View {
             Button(String(localized: "Show in Finder")) { showInFinder() }
                 .disabled(backups.location == nil)
             Button(String(localized: "Done")) { dismiss() }
+                .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
                 .accessibilityIdentifier("backup.done")
         }
@@ -273,13 +398,7 @@ struct RestoreBackupSheet: View {
     }
 
     private func showInFinder() {
-        guard let location = backups.location else { return }
-        let folder = location.backupsFolder
-        if FileManager.default.fileExists(atPath: folder.path) {
-            NSWorkspace.shared.activateFileViewerSelecting([folder])
-        } else {
-            NSWorkspace.shared.open(location.folder)
-        }
+        BackupFolderReveal.reveal(location: backups.location)
     }
 }
 

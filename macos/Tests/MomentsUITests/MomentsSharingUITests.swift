@@ -155,6 +155,58 @@ final class MomentsSharingUITests: XCTestCase {
         app.terminate()
     }
 
+    /// Batch 4 D2 (#10, #34, #36, #37): Sharing shows editable display names and
+    /// Select All / Clear in the chapter picker; Backup & About shows Back Up Now,
+    /// Show in Finder, and the collapsible Moving to a new Mac guide.
+    func testSharingNamesChapterPickerAndBackupPolish() {
+        let app = launch(as: ["-MomentsUITestStorageFull"])
+        let page = app.descendants(matching: .any).matching(identifier: "settings.page").firstMatch
+        XCTAssertTrue(page.waitForExistence(timeout: launchTimeout), "Settings did not open")
+
+        // #34: Display name fields live on the Sharing tab.
+        let myNameField = app.descendants(matching: .any).matching(identifier: "sharing.author.my-name").firstMatch
+        let partnerNameField = app.descendants(matching: .any).matching(identifier: "sharing.author.partner-name").firstMatch
+        XCTAssertTrue(myNameField.waitForExistence(timeout: launchTimeout), "My name field is missing on Sharing tab")
+        XCTAssertTrue(partnerNameField.exists, "Partner name field is missing on Sharing tab")
+        capture(app, named: "d2-sharing-names-evidence")
+
+        // #10: Chapter picker exposes Select All / Clear.
+        let addChapters = app.descendants(matching: .any).matching(identifier: "sharing.chapters.add").firstMatch
+        let manageChapters = app.descendants(matching: .any).matching(identifier: "sharing.chapters.manage").firstMatch
+        let pickerTrigger = addChapters.exists ? addChapters : manageChapters
+        XCTAssertTrue(pickerTrigger.waitForExistence(timeout: launchTimeout), "No button to open the sharing chapter picker")
+        pickerTrigger.click()
+
+        let selectAll = app.descendants(matching: .any).matching(identifier: "sharing.chapters.select-all").firstMatch
+        let clear = app.descendants(matching: .any).matching(identifier: "sharing.chapters.clear").firstMatch
+        XCTAssertTrue(selectAll.waitForExistence(timeout: launchTimeout), "Chapter picker has no Select All button")
+        XCTAssertTrue(clear.exists, "Chapter picker has no Clear button")
+        if selectAll.isEnabled {
+            selectAll.click()
+        }
+        XCTAssertTrue(clear.isEnabled, "Clear stayed disabled after selecting all chapters")
+        clear.click()
+        capture(app, named: "d2-chapter-picker-evidence")
+        questionButton("取消", in: app).click()
+
+        // #36 & #37: Backup & About exposes Back Up Now, Show in Finder, and the Moving to a new Mac guide.
+        app.showSettingsTab(.backupAbout)
+        let backUpNow = app.descendants(matching: .any).matching(identifier: "settings.backup-now").firstMatch
+        let showInFinder = app.descendants(matching: .any).matching(identifier: "settings.backup-show-in-finder").firstMatch
+        let guide = app.descendants(matching: .any).matching(identifier: "settings.backup-new-mac-guide").firstMatch
+        XCTAssertTrue(backUpNow.waitForExistence(timeout: launchTimeout), "Backup section has no Back Up Now button")
+        XCTAssertTrue(showInFinder.exists, "Backup section has no Show in Finder button")
+        XCTAssertTrue(guide.exists, "Backup section has no Moving to a new Mac guide")
+
+        guide.click()
+        let iCloudStep = app.descendants(matching: .any).matching(identifier: "settings.backup-new-mac-icloud").firstMatch
+        let offlineStep = app.descendants(matching: .any).matching(identifier: "settings.backup-new-mac-offline").firstMatch
+        XCTAssertTrue(iCloudStep.waitForExistence(timeout: launchTimeout), "Expanded guide does not show the iCloud step")
+        XCTAssertTrue(offlineStep.exists, "Expanded guide does not show the offline backup step")
+        capture(app, named: "d2-backup-guide-evidence")
+        app.terminate()
+    }
+
     // MARK: Helpers
 
     /// Presses Leave and waits for its question about the 3 changes not
