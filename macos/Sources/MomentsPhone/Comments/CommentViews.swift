@@ -38,6 +38,80 @@ struct CommentNewDot: View {
     }
 }
 
+/// iPhone-specific copy for the unconfigured-AI guidance inside shared
+/// `TranslatedTextBlock`, pointing directly to iPhone Settings › Organize with AI
+/// instead of the Mac Settings › AI & Films tab.
+enum PhoneTranslationGuidance {
+    static var aiNotConfiguredMessage: String {
+        String(
+            localized: "Set up a cloud model in Settings to refine translations with AI.",
+            table: "Translation"
+        )
+    }
+
+    static var aiNotConfiguredActionTitle: String {
+        let aiSectionTitle = String(localized: "Organize with AI")
+        return String(
+            localized: "Open Settings › \(aiSectionTitle)",
+            table: "Translation"
+        )
+    }
+}
+
+/// Small round inline avatar shown before an author's name on `WritingPage`
+/// memories and replies (mock-up `01-writing-footnote-and-ai-refine`): uses
+/// `PhoneAvatar(size: .inline)` with the synced face image from `PhonePeople`,
+/// falling back to a tinted initial circle when no face photo exists.
+struct PhoneAuthorInlineAvatar: View {
+    let face: Image?
+    let name: String
+    let isOwn: Bool
+
+    static func initial(for name: String) -> String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let first = trimmed.first else { return "" }
+        return String(first).uppercased()
+    }
+
+    @MainActor
+    static func faceImage(isOwn: Bool, people: PhonePeople?) -> Image? {
+        guard let people else { return nil }
+        if isOwn {
+            return people.people
+                .first(where: { $0.relation?.role == .me })
+                .flatMap { people.avatarSwiftUIImage(for: $0.id) }
+        }
+        return people.partnerAvatarImage()
+    }
+
+    var body: some View {
+        let tint: Color = isOwn ? Paper.accent : Paper.partner
+        let initialText: String = Self.initial(for: name)
+        PhoneAvatar(face: face, size: .inline)
+            .overlay {
+                if face == nil {
+                    ZStack {
+                        Circle()
+                            .fill(tint.opacity(0.16))
+                        if !initialText.isEmpty {
+                            Text(verbatim: initialText)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(tint)
+                                .minimumScaleFactor(0.75)
+                                .lineLimit(1)
+                        } else {
+                            Image(systemName: "person.fill")
+                                .font(.caption2)
+                                .foregroundStyle(tint)
+                        }
+                    }
+                    .clipShape(Circle())
+                }
+            }
+            .accessibilityHidden(true)
+    }
+}
+
 /// One comment or reply indented under a memory (mock-up A4b): colored author
 /// name, date, serif body, and a "Reply" action (plus "Delete" with
 /// confirmation for this person's own comments). Styled like notes in a book,
@@ -48,9 +122,18 @@ struct CommentEntryRow: View {
     let partnerRepliesStay: Bool
     let onReply: () -> Void
     let onDelete: () -> Void
+    var showsAuthorAvatar: Bool = false
+    var showsLanguagePackPrompt: Bool = true
+    var glossary: TranslationGlossary = .empty
+    var onDownloadLanguagePack: (@MainActor (TranslationLanguage, TranslationLanguage) async throws -> Void)? = nil
+    var translationContext: (() -> TranslationContext)? = nil
+    var aiNotConfiguredMessage: String? = PhoneTranslationGuidance.aiNotConfiguredMessage
+    var aiNotConfiguredActionTitle: String? = PhoneTranslationGuidance.aiNotConfiguredActionTitle
+    var onOpenAISettings: (@MainActor () -> Void)? = nil
 
     @AppStorage(AuthorNames.myNameKey) private var myName = ""
     @AppStorage(AuthorNames.partnerNameKey) private var partnerName = ""
+    @Environment(PhonePeople.self) private var people: PhonePeople?
     @Environment(\.locale) private var locale
     @State private var confirmsDelete = false
 
@@ -72,12 +155,31 @@ struct CommentEntryRow: View {
                 }
             }
 
-            Text(comment.text)
-                .font(PaperType.comment)
-                .foregroundStyle(Paper.ink)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityIdentifier("comments.row.\(comment.id)")
+            if comment.isOwn {
+                Text(comment.text)
+                    .font(PaperType.comment)
+                    .foregroundStyle(Paper.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("comments.row.\(comment.id)")
+            } else {
+                TranslatedTextBlock(
+                    itemID: comment.id,
+                    text: comment.text,
+                    author: .partner,
+                    glossary: glossary,
+                    presentation: .expanded,
+                    font: PaperType.comment,
+                    foregroundStyle: Paper.ink,
+                    translationContext: translationContext,
+                    onDownloadLanguagePack: onDownloadLanguagePack,
+                    onOpenAISettings: onOpenAISettings,
+                    accessibilityIDPrefix: "comments.row.\(comment.id)",
+                    showsLanguagePackPrompt: showsLanguagePackPrompt,
+                    aiNotConfiguredMessage: aiNotConfiguredMessage,
+                    aiNotConfiguredActionTitle: aiNotConfiguredActionTitle
+                )
+            }
 
             HStack(spacing: 12) {
                 CompactInlineHitArea(visualMinWidth: PhoneMetrics.control, visualMinHeight: 24, alignment: .leading) {
@@ -133,7 +235,14 @@ struct CommentEntryRow: View {
     }
 
     private var authorLine: some View {
-        HStack(spacing: 6) {
+        HStack(alignment: .center, spacing: 6) {
+            if showsAuthorAvatar {
+                PhoneAuthorInlineAvatar(
+                    face: PhoneAuthorInlineAvatar.faceImage(isOwn: comment.isOwn, people: people),
+                    name: authorLabel,
+                    isOwn: comment.isOwn
+                )
+            }
             Text(authorLabel)
                 .font(.footnote.weight(.medium))
                 .foregroundStyle(comment.isOwn ? Paper.accent : Paper.partner)
@@ -256,6 +365,14 @@ struct MemoryCommentsBlock: View {
     var defaultComposerTarget: CommentsComposerTarget? = nil
     var entryContainerIdentifier: String? = nil
     var openPhotoRoute: PhoneRoute? = nil
+    var showsAuthorAvatar: Bool = false
+    var coarsePlaceName: String? = nil
+    var glossary: TranslationGlossary = .empty
+    var showsLanguagePackPrompt: ((String) -> Bool)? = nil
+    var onDownloadLanguagePack: (@MainActor (TranslationLanguage, TranslationLanguage) async throws -> Void)? = nil
+    var aiNotConfiguredMessage: String? = PhoneTranslationGuidance.aiNotConfiguredMessage
+    var aiNotConfiguredActionTitle: String? = PhoneTranslationGuidance.aiNotConfiguredActionTitle
+    var onOpenAISettings: (@MainActor () -> Void)? = nil
     @Binding var activeTarget: CommentsComposerTarget?
     @FocusState.Binding var focusedTarget: CommentsComposerTarget?
 
@@ -287,7 +404,7 @@ struct MemoryCommentsBlock: View {
             if !threads.isEmpty {
                 VStack(alignment: .leading, spacing: 12) {
                     ForEach(threads) { (thread: PhoneCommentThread) in
-                        threadView(thread, entries: entryInfos)
+                        threadView(thread, entries: entryInfos, allComments: rawComments)
                     }
                 }
                 .padding(.leading, 12)
@@ -348,7 +465,11 @@ struct MemoryCommentsBlock: View {
     }
 
     @ViewBuilder
-    private func threadView(_ thread: PhoneCommentThread, entries: [CommentsEntryInfo]) -> some View {
+    private func threadView(
+        _ thread: PhoneCommentThread,
+        entries: [CommentsEntryInfo],
+        allComments: [PhoneComment]
+    ) -> some View {
         let replyIDs: [String] = thread.replies.map(\.id)
         let showsThreadComposer: Bool = !alwaysShowsComposer && CommentsRule.targetBelongsToThread(
             activeTarget,
@@ -361,6 +482,7 @@ struct MemoryCommentsBlock: View {
             commentEntryView(
                 comment: thread.root,
                 entries: entries,
+                allComments: allComments,
                 onReply: { openComposer(CommentsComposerTarget(memoryID: memoryID, parentCommentID: thread.root.id)) }
             )
 
@@ -370,6 +492,7 @@ struct MemoryCommentsBlock: View {
                         commentEntryView(
                             comment: reply,
                             entries: entries,
+                            allComments: allComments,
                             onReply: { openComposer(CommentsComposerTarget(memoryID: memoryID, parentCommentID: reply.id)) }
                         )
                     }
@@ -395,14 +518,39 @@ struct MemoryCommentsBlock: View {
     private func commentEntryView(
         comment: PhoneComment,
         entries: [CommentsEntryInfo],
+        allComments: [PhoneComment],
         onReply: @escaping () -> Void
     ) -> some View {
+        let promptAllowed: Bool = showsLanguagePackPrompt?(comment.id) ?? true
         let row = CommentEntryRow(
             comment: comment,
             isHighlighted: highlight == .comment(comment.id),
             partnerRepliesStay: CommentsRule.partnerRepliesStayAfterDeleting(commentID: comment.id, in: entries),
             onReply: onReply,
-            onDelete: { deleteComment(id: comment.id) }
+            onDelete: { deleteComment(id: comment.id) },
+            showsAuthorAvatar: showsAuthorAvatar,
+            showsLanguagePackPrompt: promptAllowed,
+            glossary: glossary,
+            onDownloadLanguagePack: onDownloadLanguagePack,
+            translationContext: {
+                CloudAITranslationEngine.makePhotoContext(
+                    forPhotoID: memoryID,
+                    excludingReplyID: comment.id,
+                    replies: allComments.map { (reply: PhoneComment) in
+                        CloudAITranslationEngine.SamePhotoReply(
+                            id: reply.id,
+                            mediaID: memoryID,
+                            text: reply.text,
+                            createdAt: reply.createdAt
+                        )
+                    },
+                    authorRoleDescription: "partner reply",
+                    coarsePlaceName: coarsePlaceName
+                )
+            },
+            aiNotConfiguredMessage: aiNotConfiguredMessage,
+            aiNotConfiguredActionTitle: aiNotConfiguredActionTitle,
+            onOpenAISettings: onOpenAISettings
         )
         if let entryContainerIdentifier {
             row

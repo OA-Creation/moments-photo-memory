@@ -2,16 +2,33 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- The iPhone app's privacy manifest. Moments collects nothing and tracks
-	     no one: photos, memories and people stay on the person's devices and
-	     in their own iCloud. Below are the reasons for the system APIs that
-	     Apple asks apps to explain, as the shared code uses them. -->
+	<!-- The iPhone app's privacy manifest. Moments tracks no one and never
+	     uploads data to developer servers: photos, memories and people stay on
+	     the person's devices and in their own iCloud. When historical weather
+	     is enabled, an approximate coordinate rounded to 0.1 degrees (~10 km)
+	     and the photo's calendar day are sent on demand to Apple WeatherKit and
+	     cached locally. Below are the coarse-location disclosure and the
+	     reasons for the system APIs that Apple asks apps to explain. -->
 	<key>NSPrivacyTracking</key>
 	<false/>
 	<key>NSPrivacyTrackingDomains</key>
 	<array/>
 	<key>NSPrivacyCollectedDataTypes</key>
-	<array/>
+	<array>
+		<!-- On-demand ~10 km coarse coordinate sent to Apple WeatherKit for historical weather; not linked to identity and never used for tracking. -->
+		<dict>
+			<key>NSPrivacyCollectedDataType</key>
+			<string>NSPrivacyCollectedDataTypeCoarseLocation</string>
+			<key>NSPrivacyCollectedDataTypeLinked</key>
+			<false/>
+			<key>NSPrivacyCollectedDataTypeTracking</key>
+			<false/>
+			<key>NSPrivacyCollectedDataTypePurposes</key>
+			<array>
+				<string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string>
+			</array>
+		</dict>
+	</array>
 	<key>NSPrivacyAccessedAPITypes</key>
 	<array>
 		<!-- Settings and progress kept in the app's own defaults. -->

@@ -151,3 +151,7 @@ targets:
       - path: Sources/Moments/Translation/TranslationSessionHost.swift
       - path: Sources/Moments/Translation/TranslationSettings.swift
       - path: Sources/Moments/Translation/TranslationSyncBridge.swift
+      - path: Sources/Moments/Weather/WeatherBadge.swift
+      - path: Sources/Moments/Weather/WeatherCache.swift
+      - path: Sources/Moments/Weather/WeatherKitService.swift
+      - path: Sources/Moments/Weather/WeatherSettings.swift

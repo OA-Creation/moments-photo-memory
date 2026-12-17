@@ -12,6 +12,7 @@ struct SendDiagnosticsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var state: SendState = .preview
     @State private var saveProblem = false
+    @State private var copiedCount = 0
 
     enum SendState: Equatable {
         case preview
@@ -74,9 +75,10 @@ struct SendDiagnosticsSheet: View {
     private func sentView(_ number: String) -> some View {
         VStack(spacing: 10) {
             Image(systemName: "checkmark.circle.fill")
-                .font(.title)
+                .font(PaperType.title)
                 .imageScale(.large)
                 .foregroundStyle(Paper.positive)
+                .accessibilityHidden(true)
             Text(String(localized: "Sent"))
                 .font(PaperType.title)
             Text(number)
@@ -99,10 +101,17 @@ struct SendDiagnosticsSheet: View {
     private var footer: some View {
         switch state {
         case .sent(let number):
+            TransientCheckmark(
+                trigger: copiedCount,
+                label: String(localized: "Copied", table: "Settings")
+            )
+            .accessibilityIdentifier("diagnostics.copied")
             Button(String(localized: "Copy Number")) {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(number, forType: .string)
+                copiedCount += 1
             }
+            .accessibilityIdentifier("diagnostics.copy-number")
             Button(String(localized: "OK")) { dismiss() }
                 .keyboardShortcut(.defaultAction)
                 .buttonStyle(.borderedProminent)
@@ -111,6 +120,10 @@ struct SendDiagnosticsSheet: View {
             saveAsFileButton(isPrimary: Self.endpoint == nil)
                 .disabled(state == .sending)
                 .accessibilityIdentifier("diagnostics.save-file")
+            if state == .sending {
+                WaitingLine(text: String(localized: "Sending…"))
+                    .accessibilityIdentifier("diagnostics.sending")
+            }
             Spacer()
             Button(String(localized: "Cancel")) { dismiss() }
                 .keyboardShortcut(.cancelAction)
@@ -155,6 +168,7 @@ struct SendDiagnosticsSheet: View {
             case .success(let number):
                 MomentsLog.notice(.app, "diagnostics-sent")
                 state = .sent(number)
+                PaperAnnouncement.post(String(localized: "Sent"))
             case .failure(let failure):
                 MomentsLog.notice(.app, "diagnostics-send-failed")
                 state = .failed(failure)

@@ -321,6 +321,19 @@ final class TrailingMenuTests: XCTestCase {
         XCTAssertEqual(container.accessibilityRole(), .popover)
         let children = container.accessibilityChildren() ?? []
         XCTAssertFalse(children.isEmpty, "AXPopover container must expose hosted SwiftUI children")
+        XCTAssertEqual((container.accessibilityChildrenInNavigationOrder() ?? []).count, children.count)
+    }
+
+    func testClampedPopoverBubbleShapeBuildsContinuousPathIncludingArrow() {
+        let rect = CGRect(x: 0, y: 0, width: 320, height: 120)
+        let shape = ClampedPopoverBubbleShape(cornerRadius: PaperRadius.panel, arrowX: 160)
+        let path = shape.path(in: rect)
+        XCTAssertFalse(path.isEmpty)
+        let bounds = path.boundingRect
+        XCTAssertEqual(bounds.minX, rect.minX, accuracy: 0.5)
+        XCTAssertEqual(bounds.maxX, rect.maxX, accuracy: 0.5)
+        XCTAssertEqual(bounds.maxY, rect.maxY, accuracy: 0.5)
+        XCTAssertLessThan(bounds.minY, ClampedPopoverLayout.defaultArrowHeight / 2)
     }
 
     // MARK: - Destructive Styling & SF Symbol Icons

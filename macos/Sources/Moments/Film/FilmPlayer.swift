@@ -418,8 +418,9 @@ private struct FilmSingleVideoView: NSViewRepresentable {
 }
 
 /// Borderless `AVPlayerView` without per-player controls so side-by-side split
-/// players stay strictly controlled by the shared synchronized transport bar.
-private struct FilmBorderlessVideoView: NSViewRepresentable {
+/// players and looping style samples stay on AppKit's `AVPlayerView` instead of
+/// SwiftUI's `VideoPlayer`.
+struct FilmBorderlessVideoView: NSViewRepresentable {
     let player: AVPlayer?
     var onReadyForDisplay: (@MainActor (Bool) -> Void)? = nil
 
@@ -515,6 +516,7 @@ struct FilmPlayerSheet: View {
                 guard let film else { return }
                 FilmVideoSaver.share(film.film, title: title, from: anchor.view)
             }
+            .buttonStyle(.borderedProminent)
             .disabled(film == nil)
             .background(SharingPickerAnchor(holder: anchor))
             .accessibilityIdentifier("film.player.save")
@@ -558,16 +560,14 @@ struct FilmPlayerSheet: View {
                         ForEach(Array(ordered.enumerated()), id: \.element.id) { index, version in
                             let selected = version.id == shownID
                             let label = FilmABPlayback.pillLabel(for: version, fallbackNumber: index + 1)
-                            Button {
+                            FilmHoverChipButton(selected: selected) {
                                 director.show(version.id, of: chapterID)
                             } label: {
                                 Text(label)
                                     .font(.caption.monospacedDigit().weight(selected ? .semibold : .regular))
                                     .foregroundStyle(selected ? Paper.accent : Paper.ink)
                                     .lineLimit(1)
-                                    .paperChip(selected: selected)
                             }
-                            .buttonStyle(.plain)
                             .help(pillTooltip(for: version, shortcutIndex: index + 1))
                             .accessibilityAddTraits(selected ? .isSelected : [])
                             .accessibilityIdentifier("film.player.pill.\(version.id)")
@@ -580,7 +580,7 @@ struct FilmPlayerSheet: View {
                 Spacer(minLength: 8)
             }
 
-            Button {
+            FilmHoverChipButton(selected: isComparing) {
                 toggleCompareMode(versions: versions, shownID: shownID)
             } label: {
                 Label(
@@ -589,9 +589,7 @@ struct FilmPlayerSheet: View {
                 )
                 .font(.caption.weight(.medium))
                 .foregroundStyle(isComparing ? Paper.accent : Paper.ink)
-                .paperChip(selected: isComparing)
             }
-            .buttonStyle(.plain)
             .fixedSize()
             .accessibilityIdentifier("film.player.compare")
         }
@@ -683,6 +681,7 @@ struct FilmPlayerSheet: View {
                     ),
                     in: 0...max(split.maxDurationSeconds, 0.1)
                 )
+                .accessibilityLabel(String(localized: "Playback position"))
                 .accessibilityIdentifier("film.player.compare.scrubber")
 
                 Text(verbatim: "\(FilmABPlayback.formattedTime(split.currentSeconds)) / \(FilmABPlayback.formattedTime(split.maxDurationSeconds))")
@@ -766,27 +765,23 @@ struct FilmPlayerSheet: View {
                 .font(.caption)
                 .foregroundStyle(Paper.muted)
                 .accessibilityHidden(true)
-            Button {
+            FilmHoverChipButton(selected: split.audioSide == .left) {
                 split.setAudioSide(.left)
             } label: {
                 Text(verbatim: "A")
                     .font(.caption.weight(split.audioSide == .left ? .semibold : .regular))
                     .foregroundStyle(split.audioSide == .left ? Paper.accent : Paper.ink)
-                    .paperChip(selected: split.audioSide == .left)
             }
-            .buttonStyle(.plain)
             .accessibilityLabel(String(localized: "Audio from A"))
             .accessibilityIdentifier("film.player.compare.audio.left")
 
-            Button {
+            FilmHoverChipButton(selected: split.audioSide == .right) {
                 split.setAudioSide(.right)
             } label: {
                 Text(verbatim: "B")
                     .font(.caption.weight(split.audioSide == .right ? .semibold : .regular))
                     .foregroundStyle(split.audioSide == .right ? Paper.accent : Paper.ink)
-                    .paperChip(selected: split.audioSide == .right)
             }
-            .buttonStyle(.plain)
             .accessibilityLabel(String(localized: "Audio from B"))
             .accessibilityIdentifier("film.player.compare.audio.right")
         }
@@ -1070,5 +1065,30 @@ enum FilmVideoSaver {
                 if FilmVideoSaver.delegate === self { FilmVideoSaver.delegate = nil }
             }
         }
+    }
+}
+
+/// Chip button matching `paperChip(selected:)` with pointer hover feedback.
+private struct FilmHoverChipButton<Label: View>: View {
+    let selected: Bool
+    let action: () -> Void
+    @ViewBuilder let label: () -> Label
+    @State private var isHovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Button(action: action) {
+            label()
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(
+                    selected ? Paper.accent.opacity(0.10) : (isHovered ? Paper.wellHover : Paper.well),
+                    in: Capsule()
+                )
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .animation(Motion.animation(Motion.settle, reduceMotion: reduceMotion), value: isHovered)
     }
 }

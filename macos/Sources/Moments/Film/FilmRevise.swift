@@ -62,24 +62,45 @@ struct FilmStyleGrid: View {
     private func tile<Picture: View>(id: String, name: String, line: String, @ViewBuilder picture: () -> Picture) -> some View {
         let selected: Bool = id == styleID
         let shown: String = id == current ? String(localized: "This film now") : line
-        return Button {
+        return FilmStyleTileButton(id: id, name: name, line: shown, selected: selected, picture: picture()) {
             styleID = id
-        } label: {
+        }
+    }
+}
+
+private struct FilmStyleTileButton<Picture: View>: View {
+    let id: String
+    let name: String
+    let line: String
+    let selected: Bool
+    let picture: Picture
+    let action: () -> Void
+    @State private var isHovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Button(action: action) {
             VStack(alignment: .leading, spacing: 4) {
-                picture()
+                picture
                     .clipShape(RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous))
                 Text(name)
                     .foregroundStyle(Paper.ink)
                     .lineLimit(1)
-                Text(shown)
+                Text(line)
                     .font(.caption)
                     .foregroundStyle(Paper.muted)
                     .lineLimit(1)
             }
             .paperCard(cornerRadius: PaperRadius.group, padding: 6, selected: selected)
+            .overlay(
+                RoundedRectangle(cornerRadius: PaperRadius.group, style: .continuous)
+                    .strokeBorder(!selected && isHovered ? Paper.ink.opacity(0.14) : .clear, lineWidth: 1)
+            )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .animation(Motion.animation(Motion.settle, reduceMotion: reduceMotion), value: isHovered)
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier("film.style.\(id)")
     }
@@ -173,6 +194,7 @@ struct FilmReviseSheet: View {
                 Task { await director.revise(trip, wish: sentence, shots: shots, model: chosenModel, container: container) }
                 onStarted()
             }
+            .buttonStyle(.borderedProminent)
             .keyboardShortcut(.defaultAction)
             .disabled(wish.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             .accessibilityIdentifier("film.revise.go")
@@ -215,12 +237,33 @@ struct FilmReviseSheet: View {
 
     private func still(_ shot: FilmScript.Shot, number: Int) -> some View {
         let selected: Bool = picked.contains(shot.id)
-        return Button {
+        return FilmShotStillButton(
+            shotID: shot.id,
+            draw: shot.draw,
+            number: number,
+            image: stills[shot.id],
+            selected: selected
+        ) {
             if selected { picked.remove(shot.id) } else { picked.insert(shot.id) }
-        } label: {
+        }
+    }
+}
+
+private struct FilmShotStillButton: View {
+    let shotID: String
+    let draw: String
+    let number: Int
+    let image: CGImage?
+    let selected: Bool
+    let action: () -> Void
+    @State private var isHovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Button(action: action) {
             ZStack {
                 Paper.well
-                if let image = stills[shot.id] {
+                if let image {
                     Image(decorative: image, scale: 2)
                         .resizable()
                         .aspectRatio(contentMode: .fill)
@@ -233,14 +276,20 @@ struct FilmReviseSheet: View {
             .frame(width: 160, height: 90)
             .clipShape(RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous))
             .paperCard(cornerRadius: PaperRadius.group, padding: 2, selected: selected)
+            .overlay(
+                RoundedRectangle(cornerRadius: PaperRadius.group, style: .continuous)
+                    .strokeBorder(!selected && isHovered ? Paper.ink.opacity(0.16) : .clear, lineWidth: 1)
+            )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(shot.draw)
+        .onHover { isHovered = $0 }
+        .animation(Motion.animation(Motion.settle, reduceMotion: reduceMotion), value: isHovered)
+        .help(draw)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(String(format: String(localized: "Shot %lld"), number))
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
-        .accessibilityIdentifier("film.revise.shot.\(shot.id)")
+        .accessibilityIdentifier("film.revise.shot.\(shotID)")
     }
 }
 
@@ -309,6 +358,7 @@ struct FilmRestyleSheet: View {
                 Task { await director.restyle(trip, style: style, model: chosenModel, container: container) }
                 onStarted()
             }
+            .buttonStyle(.borderedProminent)
             .keyboardShortcut(.defaultAction)
             .disabled(!(styleChanged || modelChanged))
             .accessibilityIdentifier("film.restyle.go")

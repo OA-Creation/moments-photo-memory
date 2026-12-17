@@ -197,11 +197,13 @@ so a test never changes the Mac's real AI setup.
 | `macos/Sources/Moments/People` | Finding and recognizing faces (bundled SFace model), the People screen, relations, groups, the stored People answers |
 | `macos/Sources/Moments/Places` | Known and frequent places, Set Location, place names as shown, place search, the Places view model, loading the built-in offline map |
 | `macos/Sources/Moments/Postcards` | The print-ready postcard sheet and its renderer |
+| `macos/Sources/Moments/Recent` | Shared Mac Recent components (`OnThisDayCard.swift`, `OnThisDayEngine`) reused by the Chapters shelf and the Mac Recent page |
 | `macos/Sources/Moments/Settings` | The Settings window (one page), app language, About, Send Diagnostics |
 | `macos/Sources/Moments/Sharing` | Two-person sharing over CloudKit: the sync engine per database and its direct read of the zone (Sync now, coming to the front), record coding, applying what arrives, previews sent to the partner, the Sharing settings page, notifications, the sharing lab's remote |
 | `macos/Sources/Moments/Stacks` | Bursts of near-identical photos shown as one stack |
 | `macos/Sources/Moments/Timeline` | The Chapters page and its cards, trip grouping and edits, chapter kinds and judging, long stays, events, route maps, building the page ahead of time |
 | `macos/Sources/Moments/Translation` | On-device language detection (`NaturalLanguageDetector`), Apple `Translation` offline engine and root session host (`AppleTranslationEngine`, `TranslationSessionHost`), single-item user-triggered cloud AI refinement (`CloudAITranslationEngine`), rebuildable local cache (`TranslationCache`), L0/L1 coordinator (`TranslationCoordinator`), shared reading block (`TranslatedTextBlock`), background sync pre-warm, notification translation bridge, and search cache feeder (`TranslationSyncBridge`, `TranslationSearchFeeder`), and Language-section toggle (`TranslationSettings`), shared with the iPhone app |
+| `macos/Sources/Moments/Weather` | On-demand Apple `WeatherKit` historical daily weather lookup (`WeatherKitService`, protocol `WeatherFetching`), permanent local rebuildable cache (`WeatherCache`), feature flag (`WeatherSettings`), and quiet inline badge (`WeatherBadge`), shared with the iPhone app |
 <!-- end directories -->
 
 ## Directories of the iPhone app
@@ -243,7 +245,7 @@ screens from here together with the shared app files listed in
 | `macos/MomentsCore/Sources/MomentsCore/Import` | Which files a folder import reads, the line of folder imports (`FolderImportQueue`: waiting, stopped, failed), Apple Photos' change history, progress throttling, duplicates across sources |
 | `macos/MomentsCore/Sources/MomentsCore/Media` | The paper plane's arrival, where the memory card floats, QuickTime metadata |
 | `macos/MomentsCore/Sources/MomentsCore/MemoryBook` | What goes into a memory book, its page layout and Markdown, "Export All Memories" |
-| `macos/MomentsCore/Sources/MomentsCore/Pages` | What the iPhone's pages show worked out without the store: how iCloud and sharing read on the first screen, the Chapters page and the notices, links to a page, whose library is on the phone, the synthetic demo states |
+| `macos/MomentsCore/Sources/MomentsCore/Pages` | What pages show worked out without the store: the single-slot Today card policy (`TodayCardPolicy.swift`) shared by Mac and iPhone Recent, how iCloud and sharing read on the first screen, the Chapters page and the notices, links to a page, whose library is on the phone, the synthetic demo states |
 | `macos/MomentsCore/Sources/MomentsCore/People` | Face grouping maths, assigning faces to people, the face index, relations |
 | `macos/MomentsCore/Sources/MomentsCore/Places` | Finding trips (`TripSegmenter.swift`), clustering places, routes, the map's viewport, camera flight and pins, known places, long stays, big days, Set Location rules, the built-in offline map of countries, towns and time zones (`OfflinePlaces.swift`, data built by `scripts/build_offline_places.py`), photos taken on the way (`InTransitPhotos.swift`) |
 | `macos/MomentsCore/Sources/MomentsCore/Postcards` | Where everything sits on a postcard |
@@ -253,6 +255,7 @@ screens from here together with the shared app files listed in
 | `macos/MomentsCore/Sources/MomentsCore/Stacks` | Which photos form a burst |
 | `macos/MomentsCore/Sources/MomentsCore/Sync` | The sync model: record schema, records, merge rules, the coordinator, the pending queue, engine state, what is shared, joining the partner's photos, what each person's own zone holds and how it is spelled in CloudKit, the order of leaving or ending a share, an in-memory server for tests |
 | `macos/MomentsCore/Sources/MomentsCore/Translation` | Translation pure logic: target-language resolution, language-detection guards, mixed-language splitting, glossary and emoji protection, cache keys, translation engine protocol, strict cloud AI prompt (`AITranslationPrompt`), and output integrity guard (`AITranslationGuard`) |
+| `macos/MomentsCore/Sources/MomentsCore/Weather` | Historical weather pure logic: 0.1-degree (~10 km) coarse coordinate truncation (`CoarseGeoCoordinate`), calendar-day cache keys and minimal outbound request (`WeatherQueryKey`, `WeatherRequest`), and normalized weather condition/day snapshot (`WeatherConditionKind`, `DayWeatherSnapshot`) |
 <!-- end directories -->
 
 ## Top-level folders
