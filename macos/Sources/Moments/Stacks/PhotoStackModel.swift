@@ -344,7 +344,7 @@ final class PhotoStackModel {
             guard !Task.isCancelled else { return }
             self?.apply(next.index, duplicates: next.duplicates)
             if let model = self, model.hasFullLibraryPhotos {
-                analysis.compactHistoricalFeaturePrintsInBackground(photos: current, detector: detector)
+                analysis.compactHistoricalFeaturePrintsInBackground(photos: next.burstPhotos, detector: detector)
             }
         }
     }
@@ -365,7 +365,7 @@ final class PhotoStackModel {
         analysis: [String: PhotoStackAnalysis],
         decisions: [StackDecision],
         detector: PhotoStackDetector
-    ) -> (index: PhotoStackIndex, duplicates: CrossPartnerDuplicateResolution) {
+    ) -> (index: PhotoStackIndex, duplicates: CrossPartnerDuplicateResolution, burstPhotos: [StackPhoto]) {
         let resolvedDuplicates = CrossPartnerDuplicateResolver.resolve(duplicateCandidates)
         let burstPhotos: [StackPhoto] = resolvedDuplicates.isEmpty
             ? photos
@@ -381,7 +381,7 @@ final class PhotoStackModel {
                 quality: entry.quality
             )
         }
-        return (detector.detect(measured, decisions: decisions), resolvedDuplicates)
+        return (detector.detect(measured, decisions: decisions), resolvedDuplicates, burstPhotos)
     }
 
     /// Candidates for cross-partner duplicate folding (photos, Live Photos, and

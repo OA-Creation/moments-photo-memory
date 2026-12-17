@@ -70,11 +70,15 @@ struct PhotoStackAnalysis: Codable, Equatable, Sendable {
 @MainActor
 @Observable
 final class PhotoStackAnalysisStore {
-    static let shared = PhotoStackAnalysisStore(fileURL: PhotoStackAnalysisStore.defaultFileURL)
+    static let shared = PhotoStackAnalysisStore(
+        fileURL: PhotoStackAnalysisStore.defaultFileURL,
+        legacyFileURL: PhotoStackAnalysisStore.defaultLegacyFileURL
+    )
 
     private(set) var entries: [String: PhotoStackAnalysis] = [:]
     private(set) var revision = 0
     @ObservationIgnored private let fileURL: URL?
+    @ObservationIgnored private let legacyFileURL: URL?
     @ObservationIgnored private let writer = Writer()
     @ObservationIgnored private var loading: Task<Void, Never>?
     /// The file has been read (or there is none).
@@ -85,12 +89,15 @@ final class PhotoStackAnalysisStore {
     @ObservationIgnored private var lastSaved = Date()
     @ObservationIgnored private var generation = 0
 
-    init(fileURL: URL?) {
+    init(fileURL: URL?, legacyFileURL: URL? = nil) {
         self.fileURL = fileURL
+        self.legacyFileURL = legacyFileURL
         guard let fileURL else { return }
         isLoaded = false
         loading = Task { [weak self] in
-            let loaded = await Task.detached(priority: .utility) { Self.read(from: fileURL) }.value
+            let loaded = await Task.detached(priority: .utility) {
+                Self.read(from: fileURL, legacyFileURL: legacyFileURL)
+            }.value
             // `forgetAll` cancelled this read: what it found is no longer wanted.
             guard !Task.isCancelled else { return }
             self?.isLoaded = true
@@ -106,7 +113,17 @@ final class PhotoStackAnalysisStore {
         await loading?.value
     }
 
-    nonisolated static func read(from fileURL: URL) -> [String: PhotoStackAnalysis]? {
+    nonisolated static func read(from fileURL: URL, legacyFileURL: URL? = nil) -> [String: PhotoStackAnalysis]? {
+        if let current = readSingleFile(from: fileURL) {
+            return current
+        }
+        if let legacyFileURL, legacyFileURL != fileURL {
+            return readSingleFile(from: legacyFileURL)
+        }
+        return nil
+    }
+
+    nonisolated private static func readSingleFile(from fileURL: URL) -> [String: PhotoStackAnalysis]? {
         guard let data = try? Data(contentsOf: fileURL) else { return nil }
         return try? PropertyListDecoder().decode([String: PhotoStackAnalysis].self, from: data)
     }
@@ -121,7 +138,11 @@ final class PhotoStackAnalysisStore {
         #endif
         return MomentsPersistence.appDataFolder
             .appending(path: "Analysis", directoryHint: .isDirectory)
-            .appending(path: "photo-stacks-v1.plist")
+            .appending(path: "photo-stacks-v2.plist")
+    }
+
+    private static var defaultLegacyFileURL: URL? {
+        defaultFileURL?.deletingLastPathComponent().appending(path: "photo-stacks-v1.plist")
     }
 
     /// Maximum number of recent burst-candidate photos whose 8 KB Vision
@@ -148,11 +169,17 @@ final class PhotoStackAnalysisStore {
         historicalAge: TimeInterval = defaultHistoricalAge,
         maxRetainedVectors: Int = defaultRetainedVectorLimit
     ) -> [String: String] {
+        var plan: [String: String] = [:]
+        for photo in photos where photo.captureDate == nil {
+            if let entry = entries[photo.id], entry.featurePrint != nil, entry.failedTries == nil {
+                plan[photo.id] = "vc-\(photo.id)"
+            }
+        }
         let ordered = photos.filter { $0.captureDate != nil }.sorted {
             let l = $0.captureDate!, r = $1.captureDate!
             return l != r ? l < r : $0.id < $1.id
         }
-        guard !ordered.isEmpty else { return [:] }
+        guard !ordered.isEmpty else { return plan }
         var keepVectorIDs = Set<String>()
         if maxRetainedVectors > 0 {
             for photo in ordered.reversed() where keepVectorIDs.count < maxRetainedVectors {
@@ -171,7 +198,6 @@ final class PhotoStackAnalysisStore {
                 chains.append([photo])
             }
         }
-        var plan: [String: String] = [:]
         for chain in chains {
             guard chain.contains(where: { entries[$0.id]?.featurePrint != nil }),
                   !chain.contains(where: { keepVectorIDs.contains($0.id) }) else { continue }
@@ -185,7 +211,9 @@ final class PhotoStackAnalysisStore {
             }
             let clusterIDs = detector.visualClusterIDs(for: measured)
             for photo in chain where entries[photo.id]?.featurePrint != nil {
-                plan[photo.id] = clusterIDs[photo.id] ?? "vc-\(photo.id)"
+                if let clusterID = clusterIDs[photo.id] {
+                    plan[photo.id] = clusterID
+                }
             }
         }
         return plan
@@ -217,7 +245,7 @@ final class PhotoStackAnalysisStore {
         historicalAge: TimeInterval = defaultHistoricalAge,
         maxRetainedVectors: Int = defaultRetainedVectorLimit
     ) {
-        guard retainedFeaturePrintCount > maxRetainedVectors else { return }
+        guard retainedFeaturePrintCount > 0 else { return }
         let snapshot = entries
         Task { [weak self] in
             let plan = await Task.detached(priority: .utility) {
@@ -239,7 +267,6 @@ final class PhotoStackAnalysisStore {
             guard var entry = entries[id], entry.featurePrint != nil, entry.failedTries == nil else { continue }
             entry.featurePrint = nil
             entry.visualClusterID = clusterID
-            entry.quality?.visualClusterID = clusterID
             entries[id] = entry
             unloaded += 1
         }
@@ -340,21 +367,34 @@ final class PhotoStackAnalysisStore {
         generation += 1
         let snapshot = entries
         let generation = generation
-        Task { await writer.write(snapshot, generation: generation, to: fileURL) }
+        let legacyFileURL = legacyFileURL
+        Task { await writer.write(snapshot, generation: generation, to: fileURL, removingLegacy: legacyFileURL) }
     }
 
     /// Writes one file at a time; an older snapshot never replaces a newer one.
     private actor Writer {
         private var written = 0
 
-        func write(_ snapshot: [String: PhotoStackAnalysis], generation: Int, to fileURL: URL) {
+        func write(
+            _ snapshot: [String: PhotoStackAnalysis],
+            generation: Int,
+            to fileURL: URL,
+            removingLegacy legacyFileURL: URL?
+        ) {
             guard generation > written else { return }
             written = generation
             let encoder = PropertyListEncoder()
             encoder.outputFormat = .binary
             guard let data = try? encoder.encode(snapshot) else { return }
-            try? FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try? data.write(to: fileURL, options: .atomic)
+            do {
+                try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try data.write(to: fileURL, options: .atomic)
+                if let legacyFileURL, legacyFileURL != fileURL {
+                    try? FileManager.default.removeItem(at: legacyFileURL)
+                }
+            } catch {
+                // Keep legacy v1 cache intact when v2 did not commit atomically.
+            }
         }
     }
 }
@@ -512,12 +552,23 @@ final class PhotoStackAnalyzer {
         let videoKind = MediaKind.video.rawValue
         let descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate { $0.isScreenshot == false && $0.kindRaw != videoKind })
         guard let items = try? context.fetch(descriptor) else { return ([], [], nil) }
-        let dated = items
+        // Retain analysis entries for soft-deleted photos (30-day Recently Deleted
+        // restore), while building burst plans strictly from live, non-counterpart photos
+        // so deleted or folded partner duplicates never split live stacks during compaction.
+        let liveItems = items.filter { $0.deletedAt == nil }
+        let duplicateCandidates = PhotoStackModel.duplicateCandidates(of: liveItems)
+        let resolvedDuplicates = duplicateCandidates.isEmpty
+            ? CrossPartnerDuplicateResolution.empty
+            : CrossPartnerDuplicateResolver.resolve(duplicateCandidates)
+        let burstItems = resolvedDuplicates.isEmpty
+            ? liveItems
+            : liveItems.filter { !resolvedDuplicates.isCounterpart($0.id) }
+        let dated = burstItems
             .compactMap { item -> (MediaItem, Date)? in item.effectiveCaptureDate.map { (item, $0) } }
-            .sorted { $0.1 < $1.1 }
+            .sorted { $0.1 != $1.1 ? $0.1 < $1.1 : $0.0.id < $1.0.id }
         var result: [PendingPhoto] = []
         var stackPhotos: [StackPhoto] = []
-        stackPhotos.reserveCapacity(dated.count)
+        stackPhotos.reserveCapacity(burstItems.count)
         for (index, entry) in dated.enumerated() {
             let item = entry.0
             stackPhotos.append(StackPhoto(
@@ -530,6 +581,13 @@ final class PhotoStackAnalyzer {
             let after = index + 1 < dated.count && dated[index + 1].1.timeIntervalSince(entry.1) <= maximumGap
             guard before || after else { continue }
             result.append(PendingPhoto(id: item.id, photosLocalIdentifier: item.photosLocalIdentifier, bookmark: item.originalBookmarkData))
+        }
+        for item in burstItems where item.effectiveCaptureDate == nil {
+            stackPhotos.append(StackPhoto(
+                id: item.id,
+                captureDate: nil,
+                perceptualHash: StackPhoto.hash(fromHex: item.perceptualHash)
+            ))
         }
         return (result, stackPhotos, Set(items.map(\.id)))
     }

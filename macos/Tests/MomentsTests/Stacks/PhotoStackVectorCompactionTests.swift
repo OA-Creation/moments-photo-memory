@@ -82,11 +82,16 @@ final class PhotoStackVectorCompactionTests: XCTestCase {
         return (footprint, heapInUse)
     }
 
-    // MARK: - 1. Old library with legacy v1 vectors + downgrade readability
+    // MARK: - 1. v1 -> v2 migration, crash before commit, post-commit cleanup, and downgrade -> re-upgrade
 
-    func testOldLibraryWithLegacyV1VectorsCompactsLosslesslyAndDowngradesCleanly() async throws {
-        let url = FileManager.default.temporaryDirectory.appending(path: "legacy-v1-stacks-\(UUID().uuidString).plist")
-        defer { try? FileManager.default.removeItem(at: url) }
+    func testV1ToV2MigrationCrashSafetyAndDowngradeReupgradePreservation() async throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appending(path: "stack-v1-v2-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let v1URL = folder.appending(path: "photo-stacks-v1.plist")
+        let v2URL = folder.appending(path: "photo-stacks-v2.plist")
 
         var vecA = [Float](repeating: 0, count: 2_048); vecA[0] = 1
         var vecB = [Float](repeating: 0, count: 2_048); vecB[1] = 1
@@ -100,12 +105,7 @@ final class PhotoStackVectorCompactionTests: XCTestCase {
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary
         let legacyData = try encoder.encode(legacy)
-        try legacyData.write(to: url, options: .atomic)
-
-        // Load legacy file into current store.
-        let store = PhotoStackAnalysisStore(fileURL: url)
-        await store.loaded()
-        XCTAssertEqual(store.retainedFeaturePrintCount, 3)
+        try legacyData.write(to: v1URL, options: .atomic)
 
         // All 3 share the same dHash (0), so Vision similarity is required to keep legacy-b1 apart.
         let photos = [
@@ -113,31 +113,72 @@ final class PhotoStackVectorCompactionTests: XCTestCase {
             StackPhoto(id: "legacy-a2", captureDate: base.addingTimeInterval(1), perceptualHash: 0),
             StackPhoto(id: "legacy-b1", captureDate: base.addingTimeInterval(2), perceptualHash: 0),
         ]
+        let now = base.addingTimeInterval(30 * 86_400)
+
+        // Crash before v2 commit: reading v1 without saving leaves v1 completely intact.
+        do {
+            let crashedBeforeSave = PhotoStackAnalysisStore(fileURL: v2URL, legacyFileURL: v1URL)
+            await crashedBeforeSave.loaded()
+            XCTAssertEqual(crashedBeforeSave.retainedFeaturePrintCount, 3)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: v2URL.path))
+            XCTAssertTrue(FileManager.default.fileExists(atPath: v1URL.path))
+        }
+
+        // Failed atomic v2 write (destination blocked by an existing directory) must also keep v1 intact.
+        let blockedV2URL = folder.appending(path: "blocked-v2-dir", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: blockedV2URL, withIntermediateDirectories: true)
+        do {
+            let blockedStore = PhotoStackAnalysisStore(fileURL: blockedV2URL, legacyFileURL: v1URL)
+            await blockedStore.loaded()
+            _ = blockedStore.compactHistoricalFeaturePrints(photos: photos, now: now)
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertTrue(FileManager.default.fileExists(atPath: v1URL.path), "Failed v2 commit must leave v1 intact")
+            XCTAssertEqual(try Data(contentsOf: v1URL), legacyData)
+        }
+
+        // Normal v1 -> v2 migration and compaction.
+        let store = PhotoStackAnalysisStore(fileURL: v2URL, legacyFileURL: v1URL)
+        await store.loaded()
+        XCTAssertEqual(store.retainedFeaturePrintCount, 3)
+
         let beforeIndex = detect(photos, using: store)
         XCTAssertEqual(beforeIndex.stacks.count, 1)
         XCTAssertEqual(beforeIndex.stack(containing: "legacy-a1")?.memberIDs, ["legacy-a1", "legacy-a2"])
         XCTAssertEqual(beforeIndex.stack(containing: "legacy-a1")?.coverID, "legacy-a2")
         XCTAssertNil(beforeIndex.stack(containing: "legacy-b1"))
 
-        let now = base.addingTimeInterval(30 * 86_400)
         let unloaded = store.compactHistoricalFeaturePrints(photos: photos, now: now)
         XCTAssertEqual(unloaded, 3)
         XCTAssertEqual(store.retainedFeaturePrintCount, 0)
         XCTAssertEqual(detect(photos, using: store), beforeIndex, "Bursts and covers must stay identical after legacy compaction")
 
-        // Wait for compacted file to persist and verify size drop + reload parity.
-        let persisted = await waitForFile(url) { $0["legacy-a1"]?.featurePrint == nil && $0["legacy-a1"]?.visualClusterID != nil }
+        // Wait for v2 file to persist and verify size drop + post-commit removal of v1.
+        let persisted = await waitForFile(v2URL) { $0["legacy-a1"]?.featurePrint == nil && $0["legacy-a1"]?.visualClusterID != nil }
         XCTAssertNotNil(persisted)
-        let compactedData = try Data(contentsOf: url)
-        XCTAssertLessThan(compactedData.count, legacyData.count / 10, "Compacted plist must shrink drastically")
+        let removalDeadline = Date().addingTimeInterval(5)
+        while FileManager.default.fileExists(atPath: v1URL.path), Date() < removalDeadline {
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: v1URL.path), "Legacy v1 file must be deleted after v2 commits atomically")
+        let compactedData = try Data(contentsOf: v2URL)
+        XCTAssertLessThan(compactedData.count, legacyData.count / 10, "Compacted v2 plist must shrink drastically")
 
-        // Downgrade check: an older app decoding only LegacyPhotoStackAnalysisV1 reads the file without throwing
-        // and retains all StackQuality measurements.
-        let downgraded = try PropertyListDecoder().decode([String: LegacyPhotoStackAnalysisV1].self, from: compactedData)
-        XCTAssertEqual(downgraded.count, 3)
-        XCTAssertNil(downgraded["legacy-a1"]?.featurePrint)
-        XCTAssertEqual(downgraded["legacy-a2"]?.quality?.sharpness, 480)
-        XCTAssertEqual(downgraded["legacy-a2"]?.quality?.faceCount, 1)
+        // Downgrade -> write to v1 -> re-upgrade:
+        // Older app finds no v1 (rebuilds cleanly into v1 without dHash degradation) and can never touch v2.
+        // Even if the older app writes v1 entries without visualClusterID or featurePrint, re-upgrading reads v2.
+        let downgradedWrite: [String: LegacyPhotoStackAnalysisV1] = [
+            "legacy-a1": LegacyPhotoStackAnalysisV1(featurePrint: nil, quality: LegacyStackQualityV1(sharpness: 120, faceCount: 1, faceQuality: 0.6, eyesOpen: 1)),
+            "legacy-a2": LegacyPhotoStackAnalysisV1(featurePrint: nil, quality: LegacyStackQualityV1(sharpness: 480, faceCount: 1, faceQuality: 0.9, eyesOpen: 1)),
+            "legacy-b1": LegacyPhotoStackAnalysisV1(featurePrint: nil, quality: LegacyStackQualityV1(sharpness: 300, faceCount: 0, faceQuality: 0, eyesOpen: 0)),
+        ]
+        try encoder.encode(downgradedWrite).write(to: v1URL, options: .atomic)
+
+        let reupgraded = PhotoStackAnalysisStore(fileURL: v2URL, legacyFileURL: v1URL)
+        await reupgraded.loaded()
+        XCTAssertEqual(reupgraded.entries["legacy-a1"]?.visualClusterID, reupgraded.entries["legacy-a2"]?.visualClusterID)
+        XCTAssertNotEqual(reupgraded.entries["legacy-a1"]?.visualClusterID, reupgraded.entries["legacy-b1"]?.visualClusterID)
+        XCTAssertEqual(reupgraded.entries["legacy-a2"]?.quality?.sharpness, 480)
+        XCTAssertEqual(detect(photos, using: reupgraded), beforeIndex, "Downgrade write to v1 followed by re-upgrade must preserve v2 stacks identically")
     }
 
     // MARK: - 2. Partially compacted library (settled + already compacted + incomplete/retrying + recent)
@@ -170,8 +211,8 @@ final class PhotoStackVectorCompactionTests: XCTestCase {
         ]
 
         store.merge([
-            "done-1": PhotoStackAnalysis(featurePrint: nil, quality: StackQuality(sharpness: 100, visualClusterID: "vc-done-1"), visualClusterID: "vc-done-1"),
-            "done-2": PhotoStackAnalysis(featurePrint: nil, quality: StackQuality(sharpness: 350, visualClusterID: "vc-done-1"), visualClusterID: "vc-done-1"),
+            "done-1": PhotoStackAnalysis(featurePrint: nil, quality: StackQuality(sharpness: 100), visualClusterID: "vc-done-1"),
+            "done-2": PhotoStackAnalysis(featurePrint: nil, quality: StackQuality(sharpness: 350), visualClusterID: "vc-done-1"),
             "todo-a1": PhotoStackAnalysis(featurePrint: vecA, quality: StackQuality(sharpness: 200)),
             "todo-a2": PhotoStackAnalysis(featurePrint: vecA, quality: StackQuality(sharpness: 500)),
             "todo-b1": PhotoStackAnalysis(featurePrint: vecB, quality: StackQuality(sharpness: 250)),
@@ -196,6 +237,233 @@ final class PhotoStackVectorCompactionTests: XCTestCase {
         XCTAssertNotNil(store.entries["recent-1"]?.featurePrint, "Recent chain must retain its live vector")
         XCTAssertNotNil(store.entries["recent-2"]?.featurePrint)
         XCTAssertEqual(detect(photos, using: store), beforeIndex)
+    }
+
+    // MARK: - 2b. Data-safety stack preservation edge cases (Must-Fix #2)
+
+    func testPartiallyCompactedSingleChainDoesNotSplitOnLatePhoto() {
+        let store = PhotoStackAnalysisStore(fileURL: nil)
+        let now = base.addingTimeInterval(30 * 86_400)
+        var vecA = [Float](repeating: 0, count: 16); vecA[0] = 1
+
+        // Already-compacted [p1, p2] joined by late arrival p3 (and leading p0 in a second chain).
+        let chain1 = [
+            StackPhoto(id: "p1", captureDate: base.addingTimeInterval(0), perceptualHash: 0),
+            StackPhoto(id: "p2", captureDate: base.addingTimeInterval(1), perceptualHash: 0),
+            StackPhoto(id: "p3", captureDate: base.addingTimeInterval(2), perceptualHash: 0),
+        ]
+        let chain2 = [
+            StackPhoto(id: "q0", captureDate: base.addingTimeInterval(600), perceptualHash: 0),
+            StackPhoto(id: "q1", captureDate: base.addingTimeInterval(601), perceptualHash: 0),
+            StackPhoto(id: "q2", captureDate: base.addingTimeInterval(602), perceptualHash: 0),
+        ]
+        // Bridging chain: v2 joins two distinct already-compacted clusters -> must stay uncompacted.
+        let chain3 = [
+            StackPhoto(id: "b1", captureDate: base.addingTimeInterval(1_200), perceptualHash: 0),
+            StackPhoto(id: "b2", captureDate: base.addingTimeInterval(1_201), perceptualHash: 0),
+            StackPhoto(id: "b3", captureDate: base.addingTimeInterval(1_202), perceptualHash: 0),
+        ]
+        let allPhotos = chain1 + chain2 + chain3
+
+        store.merge([
+            "p1": PhotoStackAnalysis(featurePrint: nil, quality: StackQuality(sharpness: 100), visualClusterID: "vc-p1"),
+            "p2": PhotoStackAnalysis(featurePrint: nil, quality: StackQuality(sharpness: 300), visualClusterID: "vc-p1"),
+            "p3": PhotoStackAnalysis(featurePrint: vecA, quality: StackQuality(sharpness: 200)),
+            "q0": PhotoStackAnalysis(featurePrint: vecA, quality: StackQuality(sharpness: 150)),
+            "q1": PhotoStackAnalysis(featurePrint: nil, quality: StackQuality(sharpness: 400), visualClusterID: "vc-q1"),
+            "q2": PhotoStackAnalysis(featurePrint: nil, quality: StackQuality(sharpness: 250), visualClusterID: "vc-q1"),
+            "b1": PhotoStackAnalysis(featurePrint: nil, quality: StackQuality(sharpness: 100), visualClusterID: "vc-b1"),
+            "b2": PhotoStackAnalysis(featurePrint: vecA, quality: StackQuality(sharpness: 200)),
+            "b3": PhotoStackAnalysis(featurePrint: nil, quality: StackQuality(sharpness: 300), visualClusterID: "vc-b3"),
+        ])
+
+        let beforeIndex = detect(allPhotos, using: store)
+        XCTAssertEqual(beforeIndex.stack(containing: "p1")?.memberIDs, ["p1", "p2", "p3"])
+        XCTAssertEqual(beforeIndex.stack(containing: "q0")?.memberIDs, ["q0", "q1", "q2"])
+        XCTAssertEqual(beforeIndex.stack(containing: "b1")?.memberIDs, ["b1", "b2", "b3"])
+
+        let unloaded = store.compactHistoricalFeaturePrints(photos: allPhotos, now: now)
+        XCTAssertEqual(unloaded, 2, "p3 and q0 should compact into existing clusters while bridging b2 stays uncompacted")
+        XCTAssertEqual(store.entries["p3"]?.visualClusterID, "vc-p1")
+        XCTAssertEqual(store.entries["q0"]?.visualClusterID, "vc-q1")
+        XCTAssertNotNil(store.entries["b2"]?.featurePrint, "Bridging vector must stay intact so stack never splits")
+        XCTAssertEqual(detect(allPhotos, using: store), beforeIndex)
+    }
+
+    func testSoftDeletedPhotoInScanPlanDoesNotSplitLiveBurstDuringCompaction() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let context = container.mainContext
+
+        let live1 = MediaItem(
+            id: "live-1", captureDate: base.addingTimeInterval(0), kind: .photo,
+            photosLocalIdentifier: "SYNTH/live-1", perceptualHash: "0000000000000000"
+        )
+        let deletedMid = MediaItem(
+            id: "deleted-mid", captureDate: base.addingTimeInterval(1), kind: .photo,
+            photosLocalIdentifier: "SYNTH/deleted-mid", perceptualHash: "0000000000000000"
+        )
+        deletedMid.deletedAt = Date()
+        let live2 = MediaItem(
+            id: "live-2", captureDate: base.addingTimeInterval(2), kind: .photo,
+            photosLocalIdentifier: "SYNTH/live-2", perceptualHash: "0000000000000000"
+        )
+        for item in [live1, deletedMid, live2] { context.insert(item) }
+        try context.save()
+
+        let vecA: [Float] = [1, 0, 0, 0]
+        let vecB: [Float] = [0, 1, 0, 0]
+        let store = PhotoStackAnalysisStore(fileURL: nil)
+        store.merge([
+            "live-1": PhotoStackAnalysis(featurePrint: vecA, quality: StackQuality(sharpness: 100)),
+            "deleted-mid": PhotoStackAnalysis(featurePrint: vecB, quality: StackQuality(sharpness: 500)),
+            "live-2": PhotoStackAnalysis(featurePrint: vecA, quality: StackQuality(sharpness: 250)),
+        ])
+
+        let livePhotos = [
+            StackPhoto(id: "live-1", captureDate: base.addingTimeInterval(0), perceptualHash: 0),
+            StackPhoto(id: "live-2", captureDate: base.addingTimeInterval(2), perceptualHash: 0),
+        ]
+        let beforeLiveIndex = detect(livePhotos, using: store)
+        XCTAssertEqual(beforeLiveIndex.stack(containing: "live-1")?.memberIDs, ["live-1", "live-2"])
+
+        let box = AnalyzerPauseBox(paused: false)
+        let analyzer = PhotoStackAnalyzer(
+            store: store,
+            isPaused: { false },
+            loadImage: { _ in nil },
+            measure: { _ in
+                box.noteCall()
+                return (PhotoStackAnalysis(featurePrint: vecA, quality: StackQuality(sharpness: 100)), false)
+            }
+        )
+        analyzer.configure(container: container)
+        analyzer.analyzeIfNeeded()
+
+        let deadline = Date().addingTimeInterval(5)
+        while analyzer.isRunning, Date() < deadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+
+        XCTAssertEqual(box.callCount, 0)
+        XCTAssertNil(store.entries["live-1"]?.featurePrint)
+        XCTAssertNil(store.entries["live-2"]?.featurePrint)
+        XCTAssertNotNil(store.entries["live-1"]?.visualClusterID)
+        XCTAssertEqual(
+            store.entries["live-1"]?.visualClusterID,
+            store.entries["live-2"]?.visualClusterID,
+            "Soft-deleted photo sitting between live shots must not split their compacted cluster"
+        )
+        XCTAssertNotNil(store.entries["deleted-mid"], "Soft-deleted photo analysis stays retained for Recently Deleted restore")
+        XCTAssertEqual(detect(livePhotos, using: store), beforeLiveIndex)
+    }
+
+    func testCrossPartnerDuplicateCounterpartDoesNotBlockOrSplitCompaction() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let context = container.mainContext
+
+        let subsecondBase = base.addingTimeInterval(0.425)
+
+        let own1 = MediaItem(
+            id: "own-burst-1",
+            captureDate: subsecondBase,
+            latitude: 35.0116,
+            longitude: 135.7681,
+            kind: .photo,
+            width: 4032,
+            height: 3024,
+            perceptualHash: "0123456789abcdef"
+        )
+        own1.sourceRaw = MediaSource.photos.rawValue
+        own1.ownerAccountID = MomentsAccount.localID
+
+        let partnerCounterpart = MediaItem(
+            id: "partner-dup-1",
+            captureDate: subsecondBase.addingTimeInterval(0.02),
+            latitude: 35.01162,
+            longitude: 135.7681,
+            kind: .photo,
+            width: 2048,
+            height: 1536,
+            perceptualHash: nil
+        )
+        partnerCounterpart.sourceRaw = SyncModelCoding.sharedSourceRaw
+        partnerCounterpart.ownerAccountID = "partner-account"
+
+        let own2 = MediaItem(
+            id: "own-burst-2",
+            captureDate: subsecondBase.addingTimeInterval(1),
+            latitude: 35.0116,
+            longitude: 135.7681,
+            kind: .photo,
+            width: 4032,
+            height: 3024,
+            perceptualHash: "0123456789abcdef"
+        )
+        own2.sourceRaw = MediaSource.photos.rawValue
+        own2.ownerAccountID = MomentsAccount.localID
+
+        let items = [own1, partnerCounterpart, own2]
+        for item in items { context.insert(item) }
+        try context.save()
+
+        let vecA: [Float] = [1, 0, 0, 0]
+
+        // 1. PhotoStackModel full-library detection passes counterpart-filtered burstPhotos to background compaction.
+        let modelStore = PhotoStackAnalysisStore(fileURL: nil)
+        modelStore.merge([
+            "own-burst-1": PhotoStackAnalysis(featurePrint: vecA, quality: StackQuality(sharpness: 100)),
+            "own-burst-2": PhotoStackAnalysis(featurePrint: vecA, quality: StackQuality(sharpness: 400)),
+        ])
+        let model = PhotoStackModel(analysis: modelStore)
+        // First call marks the model initialized; second call with the full-library store key exercises the async path.
+        _ = model.update(items: [], decisions: [], waits: true)
+        _ = model.update(
+            items: items,
+            decisions: [],
+            waits: false,
+            photosKey: PhotoStackModel.key(of: items),
+            photoCount: items.count
+        )
+        let deadline = Date().addingTimeInterval(5)
+        while modelStore.retainedFeaturePrintCount > 0, Date() < deadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(modelStore.retainedFeaturePrintCount, 0, "Partner counterpart must not block full-library compaction")
+        XCTAssertNotNil(modelStore.entries["own-burst-1"]?.visualClusterID)
+        XCTAssertEqual(modelStore.entries["own-burst-1"]?.visualClusterID, modelStore.entries["own-burst-2"]?.visualClusterID)
+        XCTAssertEqual(model.index.stack(containing: "own-burst-1")?.memberIDs, ["own-burst-1", "own-burst-2"])
+        XCTAssertTrue(model.duplicates.isCounterpart("partner-dup-1"))
+
+        // 2. PhotoStackAnalyzer scanPlan also filters partner counterparts before compacting.
+        let analyzerStore = PhotoStackAnalysisStore(fileURL: nil)
+        analyzerStore.merge([
+            "own-burst-1": PhotoStackAnalysis(featurePrint: vecA, quality: StackQuality(sharpness: 100)),
+            "own-burst-2": PhotoStackAnalysis(featurePrint: vecA, quality: StackQuality(sharpness: 400)),
+        ])
+        let analyzer = PhotoStackAnalyzer(store: analyzerStore, isPaused: { false })
+        analyzer.configure(container: container)
+        analyzer.analyzeIfNeeded()
+        let analyzerDeadline = Date().addingTimeInterval(5)
+        while analyzer.isRunning, Date() < analyzerDeadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(analyzerStore.retainedFeaturePrintCount, 0)
+        XCTAssertEqual(
+            analyzerStore.entries["own-burst-1"]?.visualClusterID,
+            analyzerStore.entries["own-burst-2"]?.visualClusterID
+        )
+    }
+
+    func testUndatedPhotoWithStaleFeaturePrintCompactsCleanly() {
+        let store = PhotoStackAnalysisStore(fileURL: nil)
+        store.merge([
+            "undated-1": PhotoStackAnalysis(featurePrint: [1, 0, 0, 0], quality: StackQuality(sharpness: 120)),
+        ])
+        let photos = [StackPhoto(id: "undated-1", captureDate: nil, perceptualHash: 0)]
+        let unloaded = store.compactHistoricalFeaturePrints(photos: photos, now: base)
+        XCTAssertEqual(unloaded, 1)
+        XCTAssertNil(store.entries["undated-1"]?.featurePrint)
+        XCTAssertEqual(store.entries["undated-1"]?.visualClusterID, "vc-undated-1")
     }
 
     // MARK: - 3. Crash mid-compaction recovery & idempotence

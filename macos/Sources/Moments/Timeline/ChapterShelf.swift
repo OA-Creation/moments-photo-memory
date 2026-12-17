@@ -1458,6 +1458,7 @@ final class ChapterShelf {
                 captureDate: record.effectiveCaptureDate,
                 perceptualHash: StackPhoto.hash(fromHex: record.perceptualHash),
                 featurePrint: entry?.featurePrint,
+                visualClusterID: entry?.visualClusterID,
                 quality: entry?.quality
             ))
         }
