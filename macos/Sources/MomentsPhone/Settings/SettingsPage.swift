@@ -92,6 +92,7 @@ enum PhoneSettingsCachePolicy {
 struct SettingsPage: View {
     private enum Subpage: Hashable {
         case aiModel
+        case personBindings
         case diagnostics(ShownDiagnosticsReport)
     }
 
@@ -102,6 +103,8 @@ struct SettingsPage: View {
     @Environment(ChapterShelf.self) private var shelf
     @Environment(PhoneActions.self) private var actions: PhoneActions?
     @Environment(PhonePeople.self) private var people: PhonePeople?
+    @Environment(PhoneDailyStore.self) private var daily: PhoneDailyStore?
+    @Environment(PhoneRouter.self) private var router: PhoneRouter?
     @AppStorage(AISettings.enabledKey, store: AISettings.store) private var aiEnabled = true
     @AppStorage(AISettings.engineKey, store: AISettings.store) private var aiEngineRaw = AISettings.defaultEngine.rawValue
     @AppStorage(AuthorNames.myNameKey) private var myName = ""
@@ -195,6 +198,7 @@ struct SettingsPage: View {
     static let iCloudBackupNoteAccessibilityIdentifier = "settings.icloud-backup-note"
     static let weatherEnabledAccessibilityIdentifier = "settings.weather.enabled"
     static let weatherNoteAccessibilityIdentifier = "settings.weather.note"
+    static let personBindingsAccessibilityIdentifier = "settings.personBindings"
     static let partnerAutoSaveAccessibilityIdentifier = PartnerPhotosAutoSaveController.toggleAccessibilityIdentifier
     static let languageRowMinHeight: CGFloat = PhoneMetrics.control
     static var appSettingsURL: URL? { URL(string: UIApplication.openSettingsURLString) }
@@ -264,6 +268,7 @@ struct SettingsPage: View {
                 sharingSection(model)
                 backupSection
                 aiSection
+                memoriesAndDailySection
                 languageSection
                 weatherSection
                 aboutSection(model)
@@ -288,6 +293,8 @@ struct SettingsPage: View {
                 PhoneAIModelSheet(isPushed: true, onCommit: {
                     translationSettings.reload()
                 })
+            case .personBindings:
+                PersonBindingSettingsView()
             case .diagnostics(let shown):
                 PhoneSendDiagnosticsSheet(report: shown.report, isPushed: true)
             }
@@ -301,7 +308,11 @@ struct SettingsPage: View {
             }
             partnerAutoSave.refreshFromStore()
             translationSettings.reload()
+            daily?.reloadPersonBindings()
             weatherEnabled = WeatherSettings.isEnabled(in: weatherDefaults, arguments: weatherArguments)
+            if router?.consumePendingSettingsSubpageRequest() == .personBindings, path.last != .personBindings {
+                path.append(.personBindings)
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .weatherSettingsDidChange)) { (_: Notification) in
             let current = WeatherSettings.isEnabled(in: weatherDefaults, arguments: weatherArguments)
@@ -828,6 +839,44 @@ struct SettingsPage: View {
             return String(localized: "On-device model")
         case .cloud:
             return String(localized: "Custom")
+        }
+    }
+
+    private var personBindingSummary: String {
+        _ = daily?.bindingsRevision
+        let summaries = (people?.people ?? []).map {
+            PersonBindingPersonSummary(id: $0.id, name: $0.name, relation: $0.relation, photoCount: $0.photoCount)
+        }
+        let count = PersonBindingListModel.build(
+            people: summaries, circles: (daily?.circles ?? []).map(\.summary), bindings: daily?.personBindings ?? PersonRecipientBindings()
+        ).boundCount
+        return count > 0 ? String(localized: "\(count) people") : String(localized: "Not set", table: "Settings")
+    }
+
+    private var memoriesAndDailySection: some View {
+        Section {
+            NavigationLink(value: Subpage.personBindings) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        Text("Who photos auto-send to", tableName: "Settings").font(.body).foregroundStyle(Paper.ink)
+                        Spacer(minLength: 8)
+                        Text(verbatim: personBindingSummary).font(.subheadline).foregroundStyle(Paper.muted).monospacedDigit().lineLimit(1)
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Who photos auto-send to", tableName: "Settings").font(.body).foregroundStyle(Paper.ink).fixedSize(horizontal: false, vertical: true)
+                        Text(verbatim: personBindingSummary).font(.subheadline).foregroundStyle(Paper.muted).monospacedDigit().fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+            .accessibilityIdentifier(Self.personBindingsAccessibilityIdentifier)
+            .listRowBackground(Paper.well).listRowSeparatorTint(Paper.line)
+        } header: {
+            Text("Memories & Daily", tableName: "Settings")
+                .font(.footnote.weight(.medium)).foregroundStyle(Paper.muted).textCase(nil).accessibilityAddTraits(.isHeader)
+        } footer: {
+            Text("Choose who gets a photo when you write a memory about someone.", tableName: "Settings")
+                .font(.footnote).foregroundStyle(Paper.muted).fixedSize(horizontal: false, vertical: true).textCase(nil)
         }
     }
 

@@ -19,6 +19,7 @@ struct RecentPage: View {
     @Environment(PhoneRouter.self) private var router
     @Environment(PhoneThumbnails.self) private var thumbnails
     @Environment(PhonePeople.self) private var people: PhonePeople?
+    @Environment(PhoneDailyStore.self) private var daily: PhoneDailyStore?
     @Environment(\.recentPeople) private var injectedPeople
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.calendar) private var calendar
@@ -429,6 +430,7 @@ struct RecentPage: View {
                 model: model,
                 selectedPersonID: selectedPersonID,
                 photosController: photosController,
+                bindingMenu: makePersonBindingMenuState(),
                 onSelectPerson: { (person: RecentPersonItem) in
                     withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
                         selectedPersonID = selectedPersonID == person.id ? nil : person.id
@@ -445,6 +447,38 @@ struct RecentPage: View {
                 }
             )
         }
+    }
+
+    private func makePersonBindingMenuState() -> RecentPersonBindingMenuState? {
+        guard let daily else { return nil }
+        _ = daily.bindingsRevision
+        let entries = people?.people ?? []
+        let summaries = entries.map { PersonBindingPersonSummary(id: $0.id, name: $0.name, relation: $0.relation, photoCount: $0.photoCount) }
+        let relationByID = Dictionary(uniqueKeysWithValues: entries.compactMap { e in e.relation.map { (e.id, $0) } })
+        let targets = PersonBindingListModel.build(
+            people: summaries, circles: daily.circles.map(\.summary), bindings: daily.personBindings
+        ).targetOptions
+        return RecentPersonBindingMenuState(
+            targets: targets,
+            currentBinding: { daily.binding(for: $0) },
+            canBind: { PersonBindingListModel.canBind(personID: $0, in: summaries) },
+            canToggleAutoSend: { PersonBindingListModel.canToggleAutoSend(for: daily.binding(for: $0), relation: relationByID[$0]) },
+            targetDisplayName: { target in
+                switch target {
+                case .partner: String(localized: "Us two", table: "Recent")
+                case .circle(let id): daily.circleName(for: id) ?? String(localized: "Circle", table: "Settings")
+                }
+            },
+            onBind: { personID, target in
+                let relation = relationByID[personID]
+                let keepAuto = (daily.binding(for: personID)?.autoSend ?? false)
+                    && PersonRecipientBindings.canEnableAutoSend(relation: relation, target: target)
+                _ = try? daily.setPersonBinding(for: personID, target: target, autoSend: keepAuto, relation: relation)
+            },
+            onToggleAutoSend: { _ = try? daily.setPartnerAutoSend($1, for: $0, relation: relationByID[$0]) },
+            onUnbind: { _ = daily.removePersonBinding(for: $0) },
+            onManageBindings: { router.showPersonBindingsSettings() }
+        )
     }
 
     @ViewBuilder

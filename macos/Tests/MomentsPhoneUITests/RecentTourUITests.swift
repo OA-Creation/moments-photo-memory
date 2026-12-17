@@ -58,6 +58,21 @@ final class RecentTourUITests: PhoneTourCase {
         } else {
             missing("07", "最近（照片权限软提示）", "底栏没有「最近」")
         }
+
+        // S6-iOS: long-press bind menu on Recent people avatars.
+        relaunchWithArgs(scenario: "threeChapters", more: ["-MomentsPhoneUITestPersonBindings"])
+        if openTab("tab.recent"),
+           let avatar = find("recent.people.avatar.demo-person-alex", timeout: 8) {
+            avatar.press(forDuration: 1.2)
+            if app.buttons["Friends"].firstMatch.waitForExistence(timeout: timeout) {
+                shot("08", "最近（长按人物绑定菜单）")
+                app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.92)).tap()
+            } else {
+                missing("08", "最近（长按人物绑定菜单）", "长按人物头像没弹出绑定菜单")
+            }
+        } else {
+            missing("08", "最近（长按人物绑定菜单）", "「最近」顶部缺少人物头像条")
+        }
         finish()
     }
 

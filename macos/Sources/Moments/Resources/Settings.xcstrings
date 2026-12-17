@@ -1,6 +1,28 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Add person binding…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Personenbindung hinzufügen …"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add person binding…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "添加人物绑定…"
+          }
+        }
+      }
+    },
     "Apple Account changed" : {
       "localizations" : {
         "de" : {
@@ -19,6 +41,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Apple 账号已更换"
+          }
+        }
+      }
+    },
+    "Auto-send when you tap send" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Beim Tippen automatisch senden"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auto-send when you tap send"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "写完点发送即发"
           }
         }
       }
@@ -85,6 +129,50 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "请检查网络连接后重试。"
+          }
+        }
+      }
+    },
+    "Choose who gets a photo when you write a memory about someone." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wähle, an wen ein Foto geht, wenn du eine Erinnerung zu jemandem schreibst."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose who gets a photo when you write a memory about someone."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "写下回忆时，按认出的人物自动预选或发给对方。"
+          }
+        }
+      }
+    },
+    "Circle" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kreis"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Circle"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "小群"
           }
         }
       }
@@ -221,6 +309,72 @@
         }
       }
     },
+    "Edit person binding" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Personenbindung bearbeiten"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Edit person binding"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "修改人物绑定"
+          }
+        }
+      }
+    },
+    "Everyone else is already bound." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alle anderen Personen sind bereits verknüpft."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Everyone else is already bound."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其他人物都已经绑定了。"
+          }
+        }
+      }
+    },
+    "Face recognition stays on this iPhone. Binding rules stay in your own encrypted iCloud." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Gesichtserkennung bleibt auf diesem iPhone. Verknüpfungen bleiben verschlüsselt in deiner eigenen iCloud."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Face recognition stays on this iPhone. Binding rules stay in your own encrypted iCloud."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "人脸识别全程留在你的手机，绑定表仅加密同步在你自己的 iCloud。"
+          }
+        }
+      }
+    },
     "iCloud is busy right now. Wait a moment and try again." : {
       "localizations" : {
         "de" : {
@@ -331,6 +485,28 @@
         }
       }
     },
+    "Memories & Daily" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Erinnerungen & Alltag"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Memories & Daily"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "回忆与日常"
+          }
+        }
+      }
+    },
     "Moving to a new Mac" : {
       "localizations" : {
         "de" : {
@@ -353,6 +529,28 @@
         }
       }
     },
+    "Name people on your Mac first, and they will appear here." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Benenne Personen zuerst auf deinem Mac, dann erscheinen sie hier."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Name people on your Mac first, and they will appear here."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "先在 Mac 上给人物起名，他们就会出现在这里。"
+          }
+        }
+      }
+    },
     "No matching cities" : {
       "localizations" : {
         "de" : {
@@ -371,6 +569,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "没有匹配的城市"
+          }
+        }
+      }
+    },
+    "Not set" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nicht festgelegt"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not set"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未设置"
           }
         }
       }
@@ -419,6 +639,72 @@
         }
       }
     },
+    "On-device privacy" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Datenschutz auf diesem Gerät"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On-device privacy"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本机隐私与安全说明"
+          }
+        }
+      }
+    },
+    "Only triggers when you write a memory. Taking photos without writing never sends anything." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wird nur ausgelöst, wenn du eine Erinnerung schreibst. Fotos ohne Text werden nie gesendet."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Only triggers when you write a memory. Taking photos without writing never sends anything."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只在写了回忆时触发，拍了照不写字不会发。"
+          }
+        }
+      }
+    },
+    "Only your sweetheart can turn on auto-send. Group photos with other people always ask you to confirm." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nur bei Partner/in lässt sich automatisches Senden aktivieren. Bei Gruppenfotos mit anderen wird immer um Bestätigung gebeten."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Only your sweetheart can turn on auto-send. Group photos with other people always ask you to confirm."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只有恋人可开启自动发。合照里还有其他人时，一律需要点发送确认。"
+          }
+        }
+      }
+    },
     "Open Settings, tap the top row to sign in to your Apple Account, then come back to Moments and your memories will appear automatically." : {
       "localizations" : {
         "de" : {
@@ -437,6 +723,116 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "打开系统「设置」，轻点最上方登录 Apple 账号，再回到 Moments，你们的回忆就会自动出现。"
+          }
+        }
+      }
+    },
+    "Other people (pre-selected · tap to confirm)" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Weitere Personen (Vorauswahl · zum Senden tippen)"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Other people (pre-selected · tap to confirm)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其他人物（自动预选 · 点一下确认）"
+          }
+        }
+      }
+    },
+    "Person" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Person"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Person"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "人物"
+          }
+        }
+      }
+    },
+    "Pre-selected" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vorauswahl"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pre-selected"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "预选"
+          }
+        }
+      }
+    },
+    "Pre-selected · Swipe to unbind" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vorauswahl · Zum Trennen streichen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pre-selected · Swipe to unbind"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "预选确认 · 左滑可解绑"
+          }
+        }
+      }
+    },
+    "Pre-selected · Tap send to confirm" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vorausgewählt · Zum Senden tippen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pre-selected · Tap send to confirm"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自动预选 · 点一下发送确认"
           }
         }
       }
@@ -463,6 +859,72 @@
         }
       }
     },
+    "Recipients only receive that single preview photo and your words—never face boxes or names." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Empfänger erhalten nur dieses eine Vorschaubild und deine Worte – niemals Gesichtsrahmen oder Namen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recipients only receive that single preview photo and your words—never face boxes or names."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "对方只收到那 1 张预览图和文字，不含任何人脸框或人物名字。"
+          }
+        }
+      }
+    },
+    "Remove binding" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verknüpfung aufheben"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remove binding"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "解除绑定"
+          }
+        }
+      }
+    },
+    "Save binding" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verknüpfung sichern"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save binding"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存绑定"
+          }
+        }
+      }
+    },
     "Selected: %@" : {
       "localizations" : {
         "de" : {
@@ -481,6 +943,50 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已选：%@"
+          }
+        }
+      }
+    },
+    "Send to" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Senden an"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Send to"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "发给谁"
+          }
+        }
+      }
+    },
+    "Sends when you tap send · 5 s undo" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sendet beim Tippen · 5 Sek. widerrufbar"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sends when you tap send · 5 s undo"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "写完点发送即发 · 5 秒内可撤回"
           }
         }
       }
@@ -595,6 +1101,28 @@
         }
       }
     },
+    "Sweetheart (can auto-send)" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Partner/in (automatisch senden möglich)"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sweetheart (can auto-send)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "恋人（可开启自动发）"
+          }
+        }
+      }
+    },
     "Syncing your memories…" : {
       "localizations" : {
         "de" : {
@@ -661,6 +1189,50 @@
         }
       }
     },
+    "Unbind" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trennen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unbind"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "解绑"
+          }
+        }
+      }
+    },
+    "Us two" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wir zwei"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Us two"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "我们俩"
+          }
+        }
+      }
+    },
     "Weather" : {
       "localizations" : {
         "de" : {
@@ -679,6 +1251,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "天气"
+          }
+        }
+      }
+    },
+    "Who photos auto-send to" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Automatisch senden an"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Who photos auto-send to"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "人物自动发给谁"
           }
         }
       }

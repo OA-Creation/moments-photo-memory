@@ -3,6 +3,19 @@ import MomentsCore
 import Observation
 import SwiftData
 
+/// Plain-value projection of a `DailyCircle` for iPhone pages (`phone-data` rule).
+struct PhoneDailyCircle: Identifiable, Equatable, Hashable, Sendable {
+    let id: String
+    let name: String
+    let kind: DailyCircle.Kind
+    let iconGlyph: String
+    let lastSentAt: Date?
+
+    var summary: PersonBindingCircleSummary {
+        PersonBindingCircleSummary(id: id, name: name)
+    }
+}
+
 /// Plain-value projection of a `DailyMoment` for iPhone pages (`phone-data` rule).
 struct PhoneDailyMoment: Identifiable, Equatable, Hashable, Sendable {
     let id: String, circleID: String, sourceRecipient: DailyRecipient, isOwn: Bool
@@ -22,7 +35,10 @@ struct PhoneDailyMoment: Identifiable, Equatable, Hashable, Sendable {
 @Observable
 final class PhoneDailyStore {
     private(set) var moments: [PhoneDailyMoment] = []
+    private(set) var circles: [PhoneDailyCircle] = []
+    private(set) var personBindings = PersonRecipientBindings()
     private(set) var revision = 0
+    private(set) var bindingsRevision = 0
 
     var isDailyCirclesEnabled: Bool { dailyCirclesEnabledProvider() }
 
@@ -31,8 +47,10 @@ final class PhoneDailyStore {
     @ObservationIgnored private let previews: SharedPreviewFiles?
     @ObservationIgnored private let sharingScopeProvider: @MainActor () -> SharingScope
     @ObservationIgnored private let dailyCirclesEnabledProvider: @MainActor () -> Bool
+    @ObservationIgnored private let decisionStore: any DecisionStore
     @ObservationIgnored private let calendar: Calendar
     @ObservationIgnored private let onPromoted: (@MainActor (DailyPromotionResult) -> Void)?
+    @ObservationIgnored private let onBindingSyncChange: (@MainActor (Set<SyncRecordKey>, Set<SyncRecordKey>) -> Void)?
 
     init(
         container: ModelContainer,
@@ -40,20 +58,25 @@ final class PhoneDailyStore {
         previews: SharedPreviewFiles? = nil,
         sharingScope: @escaping @MainActor () -> SharingScope = { .selectedTrips([]) },
         dailyCirclesEnabled: @escaping @MainActor () -> Bool = { DailyCirclesFlag.isEnabled },
+        decisionStore: any DecisionStore = LibraryDecisions.shared,
         calendar: Calendar = .current,
-        onPromoted: (@MainActor (DailyPromotionResult) -> Void)? = nil
+        onPromoted: (@MainActor (DailyPromotionResult) -> Void)? = nil,
+        onBindingSyncChange: (@MainActor (Set<SyncRecordKey>, Set<SyncRecordKey>) -> Void)? = nil
     ) {
         self.container = container; self.shelf = shelf; self.previews = previews
         self.sharingScopeProvider = sharingScope; self.dailyCirclesEnabledProvider = dailyCirclesEnabled
-        self.calendar = calendar; self.onPromoted = onPromoted
+        self.decisionStore = decisionStore; self.calendar = calendar
+        self.onPromoted = onPromoted; self.onBindingSyncChange = onBindingSyncChange
     }
 
     func refresh() {
+        let readContext = ModelContext(container)
+        refreshCircles(in: readContext)
+        reloadPersonBindings()
         guard isDailyCirclesEnabled else {
             if !moments.isEmpty { moments = []; revision &+= 1 }
             return
         }
-        let readContext = ModelContext(container)
         let fetched = (try? readContext.fetch(FetchDescriptor<DailyMoment>(predicate: #Predicate { $0.deletedAt == nil }))) ?? []
         let shelfNames = Dictionary(shelf.cards.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
         let missingTripIDs = Set(fetched.compactMap { m -> String? in
@@ -139,6 +162,64 @@ final class PhoneDailyStore {
         refresh()
         onPromoted?(result)
         return result
+    }
+
+    func reloadPersonBindings() {
+        let loaded = PersonBindingStore.bindings(decisionStore)
+        if personBindings != loaded { personBindings = loaded; bindingsRevision &+= 1 }
+    }
+
+    func binding(for personID: String) -> PersonRecipientBinding? {
+        _ = bindingsRevision
+        return personBindings.binding(for: personID)
+    }
+
+    func circleName(for circleID: String) -> String? { circles.first(where: { $0.id == circleID })?.name }
+
+    @discardableResult
+    func setPersonBinding(
+        for personID: String, target: PersonRecipientTarget, autoSend: Bool = false, relation: PersonRelation?, now: Date = .now
+    ) throws -> PersonRecipientBindings {
+        let relations = PersonRelations(relation.map { [personID: $0] } ?? [:])
+        let updated = try PersonBindingStore.setBinding(
+            for: personID, target: target, autoSend: autoSend, relations: relations, defaults: decisionStore, now: now
+        )
+        personBindings = updated; bindingsRevision &+= 1
+        onBindingSyncChange?([SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.personRecipientBindingsRecordID)], [])
+        return updated
+    }
+
+    @discardableResult
+    func setPartnerAutoSend(_ enabled: Bool, for personID: String, relation: PersonRelation?, now: Date = .now) throws -> PersonRecipientBindings {
+        guard let existing = personBindings.binding(for: personID),
+              PersonRecipientBindings.canEnableAutoSend(relation: relation, target: existing.target) else { return personBindings }
+        return try setPersonBinding(for: personID, target: existing.target, autoSend: enabled, relation: relation, now: now)
+    }
+
+    @discardableResult
+    func removePersonBinding(for personID: String) -> PersonRecipientBindings {
+        let before = personBindings
+        let updated = PersonBindingStore.removeBinding(for: personID, defaults: decisionStore)
+        guard updated != before else { return updated }
+        personBindings = updated; bindingsRevision &+= 1
+        let syncKey = SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.personRecipientBindingsRecordID)
+        onBindingSyncChange?(updated.isEmpty ? [] : [syncKey], updated.isEmpty ? [syncKey] : [])
+        return updated
+    }
+
+    private func refreshCircles(in readContext: ModelContext) {
+        let fetchedCircles = (try? readContext.fetch(FetchDescriptor<DailyCircle>())) ?? []
+        let projected: [PhoneDailyCircle] = fetchedCircles.compactMap { circle in
+            guard circle.id != SyncModelCoding.coupleCircleID else { return nil }
+            let trimmed = circle.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            return PhoneDailyCircle(id: circle.id, name: trimmed, kind: circle.kind, iconGlyph: circle.iconGlyph, lastSentAt: circle.lastSentAt)
+        }.sorted { lhs, rhs in
+            if lhs.lastSentAt != rhs.lastSentAt { return (lhs.lastSentAt ?? .distantPast) > (rhs.lastSentAt ?? .distantPast) }
+            let cmp = lhs.name.localizedCaseInsensitiveCompare(rhs.name)
+            return cmp != .orderedSame ? cmp == .orderedAscending : lhs.id < rhs.id
+        }
+        if circles != projected { circles = projected; bindingsRevision &+= 1 }
     }
 
     private static func trimmedNonEmpty(_ raw: String?) -> String? {

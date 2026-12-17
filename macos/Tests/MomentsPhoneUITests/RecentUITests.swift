@@ -419,6 +419,59 @@ final class RecentUITests: PhoneUITestCase {
         _ = expectRootTitle(for: "tab.moments", "Moments heading should be visible after dismissing the People filter subpage")
     }
 
+    func testRecentPeopleAvatarLongPressBindsAndUnbinds() {
+        launch(scenario: "threeChapters", more: ["-MomentsPhoneUITestPersonBindings"])
+        _ = expectRootTitle(for: "tab.recent", "the Recent heading did not appear")
+        _ = expect("recent.people.strip", "people strip did not appear")
+
+        // 1. Long-press unbound person (Robin) -> bind to Family circle.
+        let robinAvatar: XCUIElement = expect("recent.people.avatar.demo-person-robin", "Robin avatar missing")
+        robinAvatar.press(forDuration: 1.2)
+        let familyButton: XCUIElement = app.buttons["Family"].firstMatch
+        XCTAssertTrue(familyButton.waitForExistence(timeout: timeout), "Family circle bind action missing in context menu")
+        familyButton.tap()
+        let boundPredicate = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value CONTAINS 'Family'"),
+            object: robinAvatar
+        )
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [boundPredicate], timeout: timeout),
+            .completed,
+            "binding Robin to Family did not update avatar accessibility value (got: \(String(describing: robinAvatar.value)))"
+        )
+
+        // 2. Long-press Robin again -> unbind.
+        robinAvatar.press(forDuration: 1.2)
+        let unbindButton: XCUIElement = app.buttons["Unbind"].firstMatch
+        XCTAssertTrue(unbindButton.waitForExistence(timeout: timeout), "Unbind action missing for bound avatar")
+        unbindButton.tap()
+        let unboundPredicate = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "NOT (value CONTAINS 'Family')"),
+            object: robinAvatar
+        )
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [unboundPredicate], timeout: timeout),
+            .completed,
+            "unbinding Robin did not clear bound state"
+        )
+
+        // 3. Long-press Me (Taylor) -> bind menu must NOT appear.
+        let meAvatar: XCUIElement = expect("recent.people.avatar.demo-person-me", "Me avatar missing")
+        meAvatar.press(forDuration: 1.2)
+        XCTAssertFalse(
+            app.buttons["Us two"].firstMatch.waitForExistence(timeout: 1.0),
+            "Me avatar must never show a bind-to-recipient context menu"
+        )
+
+        // 4. Long-press Alex (partner) -> Manage people bindings opens Settings › Who photos auto-send to.
+        let alexAvatar: XCUIElement = expect("recent.people.avatar.demo-person-alex", "Alex avatar missing")
+        alexAvatar.press(forDuration: 1.2)
+        let manageButton: XCUIElement = app.buttons["Manage people bindings…"].firstMatch
+        XCTAssertTrue(manageButton.waitForExistence(timeout: timeout), "Manage people bindings action missing in context menu")
+        manageButton.tap()
+        _ = expect("settings.personBindings.page", "Manage people bindings did not open Settings person bindings page")
+    }
+
     private func scrollToElement(_ identifier: String, maxSwipes: Int = 6) {
         let target: XCUIElement = app.descendants(matching: .any).matching(identifier: identifier).firstMatch
         for _ in 0..<maxSwipes {

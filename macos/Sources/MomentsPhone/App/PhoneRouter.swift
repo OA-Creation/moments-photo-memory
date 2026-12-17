@@ -28,6 +28,11 @@ final class PhoneRouter {
         case people
     }
 
+    /// One-shot request for Settings to push a specific subpage on open.
+    enum SettingsSubpageRequest: Equatable, Hashable, Sendable {
+        case personBindings
+    }
+
     var tab: PhoneTab = .recent
     var recentPath: [PhoneRoute] = []
     var chaptersPath: [PhoneRoute] = []
@@ -38,6 +43,8 @@ final class PhoneRouter {
     var isSelectingMoments = false
     /// Pending filter sheet subpage request consumed by `MomentsPage`.
     private(set) var pendingMomentsFilterRequest: MomentsFilterSheetRequest?
+    /// Pending Settings subpage request consumed by `SettingsPage`.
+    private(set) var pendingSettingsSubpageRequest: SettingsSubpageRequest?
     /// A link that could not be placed yet.
     private(set) var pending: PageLink?
     @ObservationIgnored private var pendingSince: Date?
@@ -111,7 +118,19 @@ final class PhoneRouter {
     }
 
     func showSettings() {
+        pendingSettingsSubpageRequest = nil
         isShowingSettings = true
+    }
+
+    func showPersonBindingsSettings() {
+        pendingSettingsSubpageRequest = .personBindings
+        isShowingSettings = true
+    }
+
+    @discardableResult
+    func consumePendingSettingsSubpageRequest() -> SettingsSubpageRequest? {
+        defer { pendingSettingsSubpageRequest = nil }
+        return pendingSettingsSubpageRequest
     }
 
     /// True when `tab` has no pushed destinations on its `NavigationStack`.
