@@ -368,17 +368,26 @@ struct PhotoInfoPanel: View {
     private var inFlightMemoryPreview: some View {
         let allItems = counterpartItems.isEmpty ? [item] : [item] + counterpartItems
         let allMemories = allItems.flatMap(\.memories)
-        let ownID = item.memories.filter(\.isOwn).max { $0.updatedAt < $1.updatedAt }?.id
+        let own = allMemories.filter(\.isOwn).max { $0.updatedAt < $1.updatedAt }
+        let ownID = own?.id
         let others = allMemories
             .filter { $0.id != ownID && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
             .sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
         let draft = libraryState.draft(for: item)
+        let ritualsEnabled = MacCoupleRitualPolicy.isEnabled
         return VStack(alignment: .leading, spacing: 10) {
             ForEach(others, id: \.id) { memory in
-                Text(memory.text)
-                    .font(.system(.body, design: .serif))
-                    .foregroundStyle(LibraryPalette.ink)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                if MacCoupleRitualPolicy.shouldMaskPartner(memory, own: own, surface: .detail, enabled: ritualsEnabled) {
+                    MacBlindBoxVeilCard(
+                        memoryID: memory.id,
+                        partnerName: AuthorNames.label(isOwn: false, myName: "", partnerName: "")
+                    )
+                } else {
+                    Text(memory.text)
+                        .font(.system(.body, design: .serif))
+                        .foregroundStyle(LibraryPalette.ink)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
             Text(draft.isEmpty ? String(localized: "Write a memory…") : draft)
                 .font(.system(.body, design: .serif))
@@ -953,6 +962,7 @@ private struct MergedPhotoMemories: View {
     @Environment(\.modelContext) private var modelContext
     @AppStorage(AuthorNames.myNameKey) private var myName = ""
     @AppStorage(AuthorNames.partnerNameKey) private var partnerName = ""
+    @State private var blindBoxCommitTrigger = 0
     let primary: MediaItem
     let counterparts: [MediaItem]
     let state: LibraryViewState
@@ -963,30 +973,54 @@ private struct MergedPhotoMemories: View {
     var body: some View {
         let merged = PhotoInfoPanel.mergedMemoryState(primary: primary, counterparts: counterparts)
         let ownID = merged.ownMemory?.id
+        let others = merged.orderedMemories.filter { $0.id != ownID }
         let showsNames = merged.orderedMemories.contains { !$0.isOwn }
         let includesEditableOwn = merged.orderedMemories.contains { $0.id == ownID }
+        let ritualsEnabled = MacCoupleRitualPolicy.isEnabled
+        let isAnsweringBlindBox = MacCoupleRitualPolicy.isAnsweringBlindBox(
+            own: merged.ownMemory,
+            others: others,
+            enabled: ritualsEnabled
+        )
+        let showsOpenedTogether = MacCoupleRitualPolicy.showsOpenedTogetherBadge(
+            own: merged.ownMemory,
+            others: others,
+            enabled: ritualsEnabled
+        )
         let autoReplyID: String? = autoFocusReply
             ? PhotoInfoPanel.autoReplyTargetMemoryID(orderedMemories: merged.orderedMemories)
             : nil
 
         VStack(alignment: .leading, spacing: 8) {
+            if showsOpenedTogether {
+                MacOpenedTogetherBadge(itemID: primary.id)
+            }
             ForEach(merged.orderedMemories, id: \.id) { memory in
                 if let ownID, memory.id == ownID {
                     ownEditorSection(
                         targetItem: merged.ownTargetItem,
                         own: memory,
+                        others: others,
                         showsNames: showsNames,
+                        isAnsweringBlindBox: isAnsweringBlindBox,
                         autoReplyMemoryID: autoReplyID
                     )
                 } else {
-                    otherMemorySection(memory: memory, showsNames: showsNames, autoReplyMemoryID: autoReplyID)
+                    otherMemorySection(
+                        memory: memory,
+                        own: merged.ownMemory,
+                        showsNames: showsNames,
+                        autoReplyMemoryID: autoReplyID
+                    )
                 }
             }
             if !includesEditableOwn {
                 ownEditorSection(
                     targetItem: merged.ownTargetItem,
                     own: merged.ownMemory,
+                    others: others,
                     showsNames: showsNames,
+                    isAnsweringBlindBox: isAnsweringBlindBox,
                     autoReplyMemoryID: autoReplyID
                 )
             }
@@ -994,7 +1028,22 @@ private struct MergedPhotoMemories: View {
     }
 
     @ViewBuilder
-    private func otherMemorySection(memory: Memory, showsNames: Bool, autoReplyMemoryID: String?) -> some View {
+    private func otherMemorySection(memory: Memory, own: Memory?, showsNames: Bool, autoReplyMemoryID: String?) -> some View {
+        let resolvedPartnerName = AuthorNames.label(isOwn: false, myName: myName, partnerName: partnerName)
+        if MacCoupleRitualPolicy.shouldMaskPartner(memory, own: own, surface: .detail) {
+            VStack(alignment: .leading, spacing: 2) {
+                if showsNames {
+                    Text(resolvedPartnerName).font(.caption).foregroundStyle(Paper.partner).lineLimit(1)
+                }
+                MacBlindBoxVeilCard(memoryID: memory.id, partnerName: resolvedPartnerName)
+            }
+        } else {
+            unmaskedOtherMemorySection(memory: memory, showsNames: showsNames, autoReplyMemoryID: autoReplyMemoryID)
+        }
+    }
+
+    @ViewBuilder
+    private func unmaskedOtherMemorySection(memory: Memory, showsNames: Bool, autoReplyMemoryID: String?) -> some View {
         let coarsePlace = primary.effectivePlaceName
         let glossary = TranslationGlossary.fromAuthorNames(
             myName: myName,
@@ -1041,6 +1090,9 @@ private struct MergedPhotoMemories: View {
                 },
                 accessibilityIDPrefix: "library.memory.other.\(memory.id)"
             )
+            if MacCoupleRitualPolicy.isEnabled, !memory.isOwn {
+                MacPartnerMemoryStampsView(memoryID: memory.id)
+            }
             MemoryComments(
                 memory: memory,
                 isLarge: true,
@@ -1054,21 +1106,41 @@ private struct MergedPhotoMemories: View {
     }
 
     @ViewBuilder
-    private func ownEditorSection(targetItem: MediaItem, own: Memory?, showsNames: Bool, autoReplyMemoryID: String?) -> some View {
+    private func ownEditorSection(
+        targetItem: MediaItem,
+        own: Memory?,
+        others: [Memory],
+        showsNames: Bool,
+        isAnsweringBlindBox: Bool,
+        autoReplyMemoryID: String?
+    ) -> some View {
+        let ritualsEnabled = MacCoupleRitualPolicy.isEnabled
         VStack(alignment: .leading, spacing: 2) {
-            if let own {
-                MemoryByline(
-                    memory: own,
-                    showsName: showsNames,
-                    name: AuthorNames.label(isOwn: true, myName: myName, partnerName: partnerName)
+            MacOwnMemoryBylineRow(
+                own: own,
+                showsNames: showsNames,
+                ownName: AuthorNames.label(isOwn: true, myName: myName, partnerName: partnerName),
+                partnerName: AuthorNames.label(isOwn: false, myName: myName, partnerName: partnerName)
+            )
+            MemoryEditor(
+                item: targetItem,
+                state: state,
+                isLarge: true,
+                deferAutosaveUntilCommit: isAnsweringBlindBox,
+                customPrompt: isAnsweringBlindBox
+                    ? String(localized: "Write your memory, then open together…", table: "MainWindow")
+                    : nil,
+                commitTrigger: blindBoxCommitTrigger
+            )
+            if ritualsEnabled {
+                MacRevealTogetherControls(
+                    item: targetItem,
+                    ownMemory: own,
+                    others: others,
+                    draftText: state.draft(for: targetItem),
+                    onSaveAndOpenTogether: { blindBoxCommitTrigger &+= 1 }
                 )
-            } else if showsNames {
-                Text(AuthorNames.label(isOwn: true, myName: myName, partnerName: partnerName))
-                    .font(.caption)
-                    .foregroundStyle(LibraryPalette.accent)
-                    .lineLimit(1)
             }
-            MemoryEditor(item: targetItem, state: state, isLarge: true)
             AINotOrganizedLine(item: targetItem)
             if let own {
                 MemoryComments(

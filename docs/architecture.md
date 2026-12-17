@@ -193,6 +193,7 @@ so a test never changes the Mac's real AI setup.
 | `macos/Sources/Moments/Import/Photos` | Importing from Apple Photos, image loads from Photos, catching up with Photos' changes, the import status rows |
 | `macos/Sources/Moments/Library` | The Library page (grid, filters, search, selection, keyboard), the large viewer, the shared photo lists (`LibraryStore`), the read-only photo replica, thumbnails and decoding, deletion and Recently Deleted, comments under memories |
 | `macos/Sources/Moments/Map` | The large map, the small map growing into it, where the map reads its photos |
+| `macos/Sources/Moments/Memories` | Mac couple ritual views on memories: five warm-paper memory stamps (`MemoryStamp`), opt-in "Reveal together" blind-box veil and grid preview (`CoupleRitualRules`, gated by `CoupleRitualsFlag`) |
 | `macos/Sources/Moments/Notes` | The memory field under a photo, AI organizing of what was written, applying it with undo, AI settings, author names |
 | `macos/Sources/Moments/People` | Finding and recognizing faces (bundled SFace model), the People screen, relations, groups, the stored People answers |
 | `macos/Sources/Moments/Places` | Known and frequent places, Set Location, place names as shown, place search, the Places view model, loading the built-in offline map |
