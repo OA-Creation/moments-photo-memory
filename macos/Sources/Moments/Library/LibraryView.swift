@@ -3616,6 +3616,7 @@ private struct PartnerMemoryText: View {
             presentation: isLarge ? .expanded : .compact(lineLimit: MemoryEditor.gridLines),
             font: PaperType.memory,
             foregroundStyle: LibraryPalette.ink,
+            lineSpacing: isLarge ? 2 : 0,
             inkRevealKey: (isLarge || selection?.viewerRequest == nil) ? key : nil,
             textSelectionEnabled: isLarge,
             translationContext: translationContext,
