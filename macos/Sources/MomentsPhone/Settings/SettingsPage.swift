@@ -111,6 +111,10 @@ struct SettingsPage: View {
     @State private var syncFeedbackTask: Task<Void, Never>?
     @State private var measuredFootprintBytes: Int64? = nil
     @State private var translationSettings: TranslationSettingsModel
+    @State private var weatherEnabled: Bool
+
+    private let weatherDefaults: UserDefaults
+    private let weatherArguments: [String]
 
     private var partnerAutoSave: PartnerPhotosAutoSaveController {
         PartnerPhotosAutoSaveController.shared
@@ -152,7 +156,9 @@ struct SettingsPage: View {
         syncFootprintBytes: Int64? = nil,
         translationDefaults: UserDefaults = TranslationSettings.store,
         cloudAIConfiguredProvider: @escaping () -> Bool = { TranslationSettings.isCloudAIConfigured() },
-        translationSettings: TranslationSettingsModel? = nil
+        translationSettings: TranslationSettingsModel? = nil,
+        weatherDefaults: UserDefaults = WeatherSettings.store,
+        weatherArguments: [String] = ProcessInfo.processInfo.arguments
     ) {
         self.partnerFace = partnerFace
         self.lastSync = lastSync
@@ -164,6 +170,11 @@ struct SettingsPage: View {
         self.onOpenAppSettings = onOpenAppSettings
         self.onOpenAISettings = onOpenAISettings
         self.syncFootprintBytes = syncFootprintBytes
+        self.weatherDefaults = weatherDefaults
+        self.weatherArguments = weatherArguments
+        self._weatherEnabled = State(
+            initialValue: WeatherSettings.isEnabled(in: weatherDefaults, arguments: weatherArguments)
+        )
         self._translationSettings = State(
             initialValue: translationSettings ?? TranslationSettingsModel(
                 defaults: translationDefaults,
@@ -182,6 +193,8 @@ struct SettingsPage: View {
     static let cloudFootprintAccessibilityIdentifier = "settings.cloud-footprint"
     static let exportMemoriesAccessibilityIdentifier = "settings.export-memories"
     static let iCloudBackupNoteAccessibilityIdentifier = "settings.icloud-backup-note"
+    static let weatherEnabledAccessibilityIdentifier = "settings.weather.enabled"
+    static let weatherNoteAccessibilityIdentifier = "settings.weather.note"
     static let partnerAutoSaveAccessibilityIdentifier = PartnerPhotosAutoSaveController.toggleAccessibilityIdentifier
     static let languageRowMinHeight: CGFloat = PhoneMetrics.control
     static var appSettingsURL: URL? { URL(string: UIApplication.openSettingsURLString) }
@@ -252,6 +265,7 @@ struct SettingsPage: View {
                 backupSection
                 aiSection
                 languageSection
+                weatherSection
                 aboutSection(model)
             }
             .listStyle(.insetGrouped)
@@ -287,6 +301,13 @@ struct SettingsPage: View {
             }
             partnerAutoSave.refreshFromStore()
             translationSettings.reload()
+            weatherEnabled = WeatherSettings.isEnabled(in: weatherDefaults, arguments: weatherArguments)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .weatherSettingsDidChange)) { (_: Notification) in
+            let current = WeatherSettings.isEnabled(in: weatherDefaults, arguments: weatherArguments)
+            if weatherEnabled != current {
+                weatherEnabled = current
+            }
         }
         .onChange(of: path) { (oldPath: [Subpage], newPath: [Subpage]) in
             if oldPath.contains(.aiModel), !newPath.contains(.aiModel) {
@@ -1092,6 +1113,45 @@ struct SettingsPage: View {
         return await Task.detached(priority: .utility) {
             CloudSyncFootprint.totalBytes(storeFolder: defaultFolder)
         }.value
+    }
+
+    private var weatherSection: some View {
+        Section {
+            Toggle(
+                isOn: Binding(
+                    get: { weatherEnabled },
+                    set: { next in
+                        WeatherSettings.setEnabled(next, in: weatherDefaults)
+                        weatherEnabled = WeatherSettings.isEnabled(in: weatherDefaults, arguments: weatherArguments)
+                    }
+                )
+            ) {
+                Text("Show weather for the day", tableName: "Settings")
+                    .font(.body)
+                    .foregroundStyle(Paper.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(minHeight: Self.languageRowMinHeight)
+            .accessibilityIdentifier(Self.weatherEnabledAccessibilityIdentifier)
+            .listRowBackground(Paper.well)
+            .listRowSeparatorTint(Paper.line)
+        } header: {
+            Text("Weather", tableName: "Settings")
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(Paper.muted)
+                .textCase(nil)
+                .accessibilityAddTraits(.isHeader)
+        } footer: {
+            Text(
+                "To show the weather, Moments sends a rough location (about 10 km) to Apple.",
+                tableName: "Settings"
+            )
+            .font(.footnote)
+            .foregroundStyle(Paper.muted)
+            .fixedSize(horizontal: false, vertical: true)
+            .textCase(nil)
+            .accessibilityIdentifier(Self.weatherNoteAccessibilityIdentifier)
+        }
     }
 
     private func aboutSection(_ model: PhoneSettingsRule.Presentation) -> some View {

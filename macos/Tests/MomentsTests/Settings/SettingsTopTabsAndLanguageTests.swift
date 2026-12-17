@@ -55,6 +55,7 @@ final class SettingsTopTabsAndLanguageTests: XCTestCase {
 
     func testSettingsJumpRoutesEverySectionToExactHostingTab() {
         XCTAssertEqual(SettingsTab.tab(forJumpSection: SettingsJump.language), .general)
+        XCTAssertEqual(SettingsTab.tab(forJumpSection: SettingsJump.weather), .general)
         XCTAssertEqual(SettingsTab.tab(forJumpSection: SettingsJump.places), .general)
         XCTAssertEqual(SettingsTab.tab(forJumpSection: SettingsJump.chapterKinds), .general)
 
