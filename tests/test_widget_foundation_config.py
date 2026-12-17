@@ -155,6 +155,130 @@ class WidgetFoundationConfigTests(unittest.TestCase):
             self.assertIn("MOMENTS_PHONE_APP_GROUP=group.com.momentsphotomemory.Moments", ios_dry.stdout)
             self.assertIn("MOMENTS_PHONE_WIDGET_ENTITLEMENTS=Config/MomentsPhoneWidgets.entitlements", ios_dry.stdout)
 
+    def test_check_app_archs_and_date_symbols_cover_flat_ios_main_executable_and_appex(self):
+        import os
+        import stat
+        import subprocess
+        import tempfile
+
+        def write_exec(path: Path, body: str) -> None:
+            path.write_text(body, encoding="utf-8")
+            path.chmod(path.stat().st_mode | stat.S_IXUSR)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stub_bin = root / "bin"
+            stub_bin.mkdir()
+            write_exec(stub_bin / "file", "#!/bin/sh\necho 'Mach-O 64-bit executable arm64'\n")
+            write_exec(stub_bin / "lipo", "#!/bin/sh\ncat \"$2\"\n")
+            write_exec(stub_bin / "xcrun", "#!/bin/sh\nif [ \"$1\" = \"nm\" ]; then cat \"$3\"; fi\n")
+            env = dict(os.environ)
+            env["PATH"] = f"{stub_bin}:{env.get('PATH', '')}"
+
+            # Flat iOS bundle: DemoPhone.app/DemoPhone + PlugIns/DemoWidgets.appex/DemoWidgets
+            ios_app = root / "DemoPhone.app"
+            ios_main = ios_app / "DemoPhone"
+            ios_appex = ios_app / "PlugIns" / "DemoWidgets.appex" / "DemoWidgets"
+            ios_appex.parent.mkdir(parents=True)
+            ios_main.write_text("arm64\n", encoding="utf-8")
+            ios_appex.write_text("arm64\n", encoding="utf-8")
+
+            # Mac bundle: DemoMac.app/Contents/MacOS/DemoMac + Contents/PlugIns/DemoWidgets.appex/Contents/MacOS/DemoWidgets
+            mac_app = root / "DemoMac.app"
+            mac_main = mac_app / "Contents" / "MacOS" / "DemoMac"
+            mac_appex = mac_app / "Contents" / "PlugIns" / "DemoWidgets.appex" / "Contents" / "MacOS" / "DemoWidgets"
+            mac_main.parent.mkdir(parents=True)
+            mac_appex.parent.mkdir(parents=True)
+            mac_main.write_text("arm64\n", encoding="utf-8")
+            mac_appex.write_text("arm64\n", encoding="utf-8")
+
+            for app_path in (ios_app, mac_app):
+                r_arch = subprocess.run(["bash", str(ROOT / "scripts/check_app_archs.sh"), str(app_path)], env=env, capture_output=True, text=True)
+                self.assertEqual(r_arch.returncode, 0, r_arch.stderr)
+                self.assertIn("2 binaries", r_arch.stdout)
+
+                r_date = subprocess.run(["bash", str(ROOT / "scripts/check_date_symbols.sh"), str(app_path)], env=env, capture_output=True, text=True)
+                self.assertEqual(r_date.returncode, 0, r_date.stderr)
+                self.assertIn("2 binaries", r_date.stdout)
+
+            # Corrupting ONLY the flat iOS main executable must fail both checks.
+            ios_main.write_text("x86_64\n", encoding="utf-8")
+            bad_arch = subprocess.run(["bash", str(ROOT / "scripts/check_app_archs.sh"), str(ios_app)], env=env, capture_output=True, text=True)
+            self.assertNotEqual(bad_arch.returncode, 0)
+            self.assertIn("DemoPhone", bad_arch.stderr)
+
+            ios_main.write_text("$s10Foundation4DateV2geoiySbAC_ACtFZ\n", encoding="utf-8")
+            bad_date = subprocess.run(["bash", str(ROOT / "scripts/check_date_symbols.sh"), str(ios_app)], env=env, capture_output=True, text=True)
+            self.assertNotEqual(bad_date.returncode, 0)
+            self.assertIn("DemoPhone", bad_date.stderr)
+
+            # Corrupting ONLY the embedded .appex must also fail.
+            ios_main.write_text("arm64\n", encoding="utf-8")
+            ios_appex.write_text("x86_64\n", encoding="utf-8")
+            bad_ext = subprocess.run(["bash", str(ROOT / "scripts/check_app_archs.sh"), str(ios_app)], env=env, capture_output=True, text=True)
+            self.assertNotEqual(bad_ext.returncode, 0)
+            self.assertIn("DemoWidgets", bad_ext.stderr)
+
+    def test_share_extension_activation_rule_rejects_missing_and_any_truepredicate(self):
+        import re
+        import stat
+        import subprocess
+        import sys
+        import tempfile
+
+        def extract_rule_block(path: Path) -> str:
+            text = path.read_text(encoding="utf-8")
+            m = re.search(r'(if \[\[ "\$appex_name" == \*ShareExtension\.appex \]\]; then.*?fi)', text, re.S)
+            self.assertIsNotNone(m, f"missing ShareExtension activation rule block in {path}")
+            return m.group(1)
+
+        blocks = [
+            ("release_ios.sh", extract_rule_block(ROOT / "scripts" / "release_ios.sh")),
+            ("release-ios-testflight.yml", extract_rule_block(ROOT / ".github" / "workflows" / "release-ios-testflight.yml")),
+        ]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            plist_buddy = root / "PlistBuddy"
+            plist_buddy.write_text(
+                f"#!{sys.executable}\n"
+                "import plistlib, sys\n"
+                "cmd, plist_path = sys.argv[2], sys.argv[3]\n"
+                "key_path = [p for p in cmd.split(' ', 1)[1].split(':') if p]\n"
+                "with open(plist_path, 'rb') as h: cur = plistlib.load(h)\n"
+                "for k in key_path:\n"
+                "    if isinstance(cur, dict) and k in cur: cur = cur[k]\n"
+                "    else: sys.exit(1)\n"
+                "print(cur)\n",
+                encoding="utf-8",
+            )
+            plist_buddy.chmod(plist_buddy.stat().st_mode | stat.S_IXUSR)
+
+            cases = [
+                ("missing", {"NSExtension": {"NSExtensionAttributes": {}}}, False),
+                ("empty", {"NSExtension": {"NSExtensionAttributes": {"NSExtensionActivationRule": ""}}}, False),
+                ("whitespace", {"NSExtension": {"NSExtensionAttributes": {"NSExtensionActivationRule": "  \n\t "}}}, False),
+                ("exact_truepredicate", {"NSExtension": {"NSExtensionAttributes": {"NSExtensionActivationRule": "TRUEPREDICATE"}}}, False),
+                ("trailing_space", {"NSExtension": {"NSExtensionAttributes": {"NSExtensionActivationRule": "TRUEPREDICATE "}}}, False),
+                ("lowercase", {"NSExtension": {"NSExtensionAttributes": {"NSExtensionActivationRule": "truepredicate"}}}, False),
+                ("compound", {"NSExtension": {"NSExtensionAttributes": {"NSExtensionActivationRule": "SUBQUERY(x, $y, TRUE) OR TruePredicate"}}}, False),
+                ("valid_dict", {"NSExtension": {"NSExtensionAttributes": {"NSExtensionActivationRule": {"NSExtensionActivationSupportsImageWithMaxCount": 10}}}}, True),
+                ("valid_predicate", {"NSExtension": {"NSExtensionAttributes": {"NSExtensionActivationRule": "SUBQUERY(extensionItems, $x, $x.attachments.@count > 0).@count > 0"}}}, True),
+            ]
+
+            for label, block in blocks:
+                patched = block.replace("/usr/libexec/PlistBuddy", str(plist_buddy))
+                for case_name, payload, should_pass in cases:
+                    info_path = root / f"{case_name}.plist"
+                    with open(info_path, "wb") as h:
+                        plistlib.dump(payload, h)
+                    script = f"set -euo pipefail\nappex_name=MomentsShareExtension.appex\nappex_info='{info_path}'\n{patched}\n"
+                    res = subprocess.run(["/bin/bash", "-c", script], capture_output=True, text=True)
+                    if should_pass:
+                        self.assertEqual(res.returncode, 0, f"{label}/{case_name} unexpectedly failed: {res.stderr}")
+                    else:
+                        self.assertNotEqual(res.returncode, 0, f"{label}/{case_name} unexpectedly passed")
+
 
 if __name__ == "__main__":
     unittest.main()

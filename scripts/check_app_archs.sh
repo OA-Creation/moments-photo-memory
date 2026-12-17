@@ -28,13 +28,19 @@ if [[ ! -d "$app" ]]; then
   exit 2
 fi
 
-# Every Mach-O file the bundle can load: the executables in Contents/MacOS,
-# any embedded app extension (.appex) executable, any dylib, and the binary
-# inside every framework (versioned or flat).
+# Every Mach-O file the bundle can load: the executables in Contents/MacOS
+# (or the flat iOS main executable `<App>.app/<App>`), any embedded app
+# extension (.appex) executable, any dylib, and the binary inside every
+# framework (versioned or flat).
 collect_binaries() {
   local candidate framework appex name
   if [[ -d "$app/Contents/MacOS" ]]; then
     find "$app/Contents/MacOS" -maxdepth 1 -type f -print
+  else
+    name="$(basename "$app" .app)"
+    if [[ -f "$app/$name" && ! -L "$app/$name" ]]; then
+      printf '%s\n' "$app/$name"
+    fi
   fi
   while IFS= read -r appex; do
     name="$(basename "$appex" .appex)"

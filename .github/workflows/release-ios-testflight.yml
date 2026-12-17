@@ -434,7 +434,9 @@ jobs:
               || { echo "::error::$appex_name must not carry push entitlements."; exit 1; }
             if [[ "$appex_name" == *ShareExtension.appex ]]; then
               rule="$(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionAttributes:NSExtensionActivationRule' "$appex_info" 2>/dev/null || true)"
-              [[ "$rule" != "TRUEPREDICATE" ]] \
+              [[ -n "${rule//[[:space:]]/}" ]] \
+                || { echo "::error::$appex_name is missing NSExtensionActivationRule."; exit 1; }
+              ! grep -qi 'TRUEPREDICATE' <<<"$rule" \
                 || { echo "::error::$appex_name must not use TRUEPREDICATE activation rule."; exit 1; }
             fi
           done < <(find "$app/PlugIns" -maxdepth 1 -type d -name '*.appex' | sort)

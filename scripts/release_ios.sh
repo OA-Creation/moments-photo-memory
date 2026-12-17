@@ -295,7 +295,9 @@ if [[ $dry_run -eq 0 ]]; then
       || { echo "release: $appex_name must not carry push entitlements" >&2; exit 1; }
     if [[ "$appex_name" == *ShareExtension.appex ]]; then
       rule="$(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionAttributes:NSExtensionActivationRule' "$appex_info" 2>/dev/null || true)"
-      [[ "$rule" != "TRUEPREDICATE" ]] \
+      [[ -n "${rule//[[:space:]]/}" ]] \
+        || { echo "release: $appex_name is missing NSExtensionActivationRule" >&2; exit 1; }
+      ! grep -qi 'TRUEPREDICATE' <<<"$rule" \
         || { echo "release: $appex_name must not use TRUEPREDICATE activation rule" >&2; exit 1; }
     fi
   done < <(find "$app/PlugIns" -maxdepth 1 -type d -name '*.appex' | sort)
