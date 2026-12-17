@@ -36,6 +36,40 @@ public struct CalendarDay: Codable, Comparable, Equatable, Hashable, Sendable {
         self.init(date: utcDate, in: Self.utcGregorianCalendar)
     }
 
+    /// Strictly parses an ASCII Gregorian ISO-8601 date-only string (`YYYY-MM-DD`).
+    /// Rejects timestamps, whitespace, non-padded components, non-ASCII digits,
+    /// and impossible calendar dates (such as `2025-02-29` or `2026-04-31`).
+    public init?(isoString: String) {
+        let bytes = Array(isoString.utf8)
+        guard bytes.count == 10, bytes[4] == 45, bytes[7] == 45 else { return nil }
+        func digit(_ index: Int) -> Int? {
+            let b = bytes[index]
+            guard b >= 48 && b <= 57 else { return nil }
+            return Int(b - 48)
+        }
+        guard let y0 = digit(0), let y1 = digit(1), let y2 = digit(2), let y3 = digit(3),
+              let m0 = digit(5), let m1 = digit(6),
+              let d0 = digit(8), let d1 = digit(9) else { return nil }
+        let y = y0 * 1000 + y1 * 100 + y2 * 10 + y3
+        let m = m0 * 10 + m1
+        let d = d0 * 10 + d1
+        guard (1...9999).contains(y), (1...12).contains(m), (1...31).contains(d) else { return nil }
+        let validated = CalendarDay.clamped(year: y, month: m, day: d)
+        guard validated.year == y, validated.month == m, validated.day == d else { return nil }
+        self.year = y
+        self.month = m
+        self.day = d
+    }
+
+    /// Canonical Gregorian ISO-8601 date-only string (`YYYY-MM-DD`) for `V13-Schema` storage.
+    public var isoString: String {
+        let yRaw = String(year)
+        let paddedYear = (year >= 0 && yRaw.count < 4) ? String(repeating: "0", count: 4 - yRaw.count) + yRaw : yRaw
+        let mStr = month < 10 ? "0\(month)" : "\(month)"
+        let dStr = day < 10 ? "0\(day)" : "\(day)"
+        return "\(paddedYear)-\(mStr)-\(dStr)"
+    }
+
     /// Clamps `month` to `1...12` and `day` to the valid day range of `(year, month)`
     /// (for example, clamping Feb 29 to Feb 28 in non-leap Gregorian years).
     public static func clamped(year: Int, month: Int, day: Int) -> CalendarDay {

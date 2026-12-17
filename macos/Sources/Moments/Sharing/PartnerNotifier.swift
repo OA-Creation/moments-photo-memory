@@ -27,7 +27,11 @@ enum PartnerNotifier {
 
     /// What each notice says. `partner` is the other person's label from
     /// Settings, or "Partner".
-    static func content(for notice: SyncArrivalNotices.Notice, partner: String) -> Content {
+    static func content(
+        for notice: SyncArrivalNotices.Notice,
+        partner: String,
+        coupleRitualsEnabled: Bool = CoupleRitualsFlag.isEnabled
+    ) -> Content {
         switch notice {
         case .summary(let count):
             return Content(
@@ -36,41 +40,57 @@ enum PartnerNotifier {
                 memoryID: nil
             )
         case .single(let arrival):
+            let title: String
+            let memoryID: String?
+            let dailyMomentID: String?
+            let emptyFallbackBody: String
             switch arrival.kind {
             case .memory:
-                return Content(title: String(localized: "\(partner) wrote a memory"), body: shortened(arrival.text), memoryID: arrival.memoryID)
+                title = String(localized: "\(partner) wrote a memory")
+                memoryID = arrival.memoryID; dailyMomentID = nil; emptyFallbackBody = ""
             case .comment:
-                return Content(title: String(localized: "\(partner) replied to your memory"), body: shortened(arrival.text), memoryID: arrival.memoryID)
+                title = String(localized: "\(partner) replied to your memory")
+                memoryID = arrival.memoryID; dailyMomentID = nil; emptyFallbackBody = ""
             case .reply:
-                return Content(title: String(localized: "\(partner) replied to you"), body: shortened(arrival.text), memoryID: arrival.memoryID)
+                title = String(localized: "\(partner) replied to you")
+                memoryID = arrival.memoryID; dailyMomentID = nil; emptyFallbackBody = ""
             case .dailyMoment:
                 let sender = arrival.authorName ?? partner
-                let title: String = if let circle = arrival.circleName, !circle.isEmpty {
+                title = if let circle = arrival.circleName, !circle.isEmpty {
                     String(localized: "\(sender) (\(circle)) shared a photo", table: "Recent")
                 } else {
                     String(localized: "\(sender) shared a photo", table: "Recent")
                 }
-                let body = arrival.text.isEmpty
-                    ? String(localized: "Open Moments to see it.", table: "Recent")
-                    : shortened(arrival.text)
-                return Content(title: title, body: body, memoryID: nil, dailyMomentID: arrival.dailyMomentID)
+                memoryID = nil; dailyMomentID = arrival.dailyMomentID
+                emptyFallbackBody = String(localized: "Open Moments to see it.", table: "Recent")
             case .dailyReply:
                 let sender = arrival.authorName ?? partner
-                let title: String = if let circle = arrival.circleName, !circle.isEmpty {
+                title = if let circle = arrival.circleName, !circle.isEmpty {
                     String(localized: "\(sender) (\(circle)) replied in Daily", table: "Recent")
                 } else {
                     String(localized: "\(sender) replied in Daily", table: "Recent")
                 }
-                return Content(title: title, body: shortened(arrival.text), memoryID: nil, dailyMomentID: arrival.dailyMomentID)
+                memoryID = nil; dailyMomentID = arrival.dailyMomentID; emptyFallbackBody = ""
             }
+            if arrival.isSealed {
+                let body = coupleRitualsEnabled
+                    ? String(localized: "Already written — yours and theirs open together", table: "Recent")
+                    : ""
+                return Content(title: title, body: body, memoryID: memoryID, dailyMomentID: dailyMomentID)
+            }
+            let body = arrival.text.isEmpty ? emptyFallbackBody : shortened(arrival.text)
+            return Content(title: title, body: body, memoryID: memoryID, dailyMomentID: dailyMomentID)
         }
     }
 
     /// Her new memories come in like ink the first time they are seen. A
-    /// batch (the summary) does not: many words at once simply appear.
+    /// batch (the summary) or a sealed blind-box memory does not.
     static func armInk(for notices: [SyncArrivalNotices.Notice]) {
         for notice in notices {
-            guard case .single(let arrival) = notice, arrival.kind == .memory, let memoryID = arrival.memoryID else { continue }
+            guard case .single(let arrival) = notice,
+                  arrival.kind == .memory,
+                  !arrival.isSealed,
+                  let memoryID = arrival.memoryID else { continue }
             InkReveal.arm(InkReveal.memoryKey(memoryID))
         }
     }
@@ -118,10 +138,11 @@ enum PartnerNotifier {
     ) async -> [Content] {
         guard !notices.isEmpty else { return [] }
         let deadline = ContinuousClock.now.advanced(by: timeout)
+        let coupleRitualsEnabled = CoupleRitualsFlag.isEnabled(in: defaults)
         return await withTaskGroup(of: (Int, Content).self) { group in
             for (index, notice) in notices.enumerated() {
-                let base = content(for: notice, partner: partner)
-                guard case .single(let arrival) = notice, !arrival.text.isEmpty else {
+                let base = content(for: notice, partner: partner, coupleRitualsEnabled: coupleRitualsEnabled)
+                guard case .single(let arrival) = notice, !arrival.isSealed, !arrival.text.isEmpty else {
                     group.addTask { (index, base) }
                     continue
                 }

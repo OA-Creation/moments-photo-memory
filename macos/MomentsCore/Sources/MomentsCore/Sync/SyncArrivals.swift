@@ -23,8 +23,11 @@ public struct SyncArrival: Equatable, Hashable, Sendable {
     public let recordID: String
     /// The memory the arrival belongs to (the memory itself for `.memory`).
     public let memoryID: String?
-    /// The words, trimmed.
+    /// The words, trimmed (always empty when ``isSealed`` is `true` so blind-box
+    /// text cannot leak into notifications or translation prewarm).
     public let text: String
+    /// Whether this partner memory is sealed as a blind box ("write before revealing together").
+    public let isSealed: Bool
     /// The daily moment a click/tap should open (for `.dailyMoment` / `.dailyReply`).
     public let dailyMomentID: String?
     /// Display name sent on the daily record, if any.
@@ -37,6 +40,7 @@ public struct SyncArrival: Equatable, Hashable, Sendable {
         recordID: String,
         memoryID: String?,
         text: String,
+        isSealed: Bool = false,
         dailyMomentID: String? = nil,
         authorName: String? = nil,
         circleName: String? = nil
@@ -44,7 +48,8 @@ public struct SyncArrival: Equatable, Hashable, Sendable {
         self.kind = kind
         self.recordID = recordID
         self.memoryID = memoryID
-        self.text = text
+        self.text = isSealed ? "" : text
+        self.isSealed = isSealed
         self.dailyMomentID = dailyMomentID
         self.authorName = authorName
         self.circleName = circleName
@@ -84,7 +89,14 @@ public enum SyncArrivalNotices {
         let text = (record.fields["text"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
         if record.type == .memory {
-            return SyncArrival(kind: .memory, recordID: record.id, memoryID: record.id, text: text)
+            let isSealed = record.bool("sealedUntilBothWritten") == true
+            return SyncArrival(
+                kind: .memory,
+                recordID: record.id,
+                memoryID: record.id,
+                text: isSealed ? "" : text,
+                isSealed: isSealed
+            )
         }
         let memoryID = record.fields["memoryID"]?.stringValue
         let kind: SyncArrival.Kind
@@ -124,13 +136,15 @@ public enum SyncArrivalNotices {
         let trimmedCircle = circleName?.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedCircle = (trimmedCircle?.isEmpty == false) ? trimmedCircle : nil
 
+        let isSealed = record.bool("sealedUntilBothWritten") == true
         if record.type == .dailyMoment {
             let text = (record.fields["remarkText"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             return SyncArrival(
                 kind: .dailyMoment,
                 recordID: record.id,
                 memoryID: nil,
-                text: text,
+                text: isSealed ? "" : text,
+                isSealed: isSealed,
                 dailyMomentID: record.id,
                 authorName: authorName,
                 circleName: resolvedCircle
@@ -146,7 +160,8 @@ public enum SyncArrivalNotices {
             kind: .dailyReply,
             recordID: record.id,
             memoryID: nil,
-            text: text,
+            text: isSealed ? "" : text,
+            isSealed: isSealed,
             dailyMomentID: dailyMomentID,
             authorName: authorName,
             circleName: resolvedCircle
