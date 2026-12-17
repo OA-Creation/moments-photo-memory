@@ -1242,6 +1242,143 @@ struct RecentDayAllPhotosSheet: View {
     }
 }
 
+// MARK: - Single-slot "On This Day" Today card (Product #1)
+
+/// Stores the local calendar day (`yyyy-MM-dd`) on which the user dismissed
+/// the "On This Day" card (`×` hides for today only); in-memory in UI tests.
+@MainActor
+@Observable
+final class RecentTodayCardDismissStore {
+    private(set) var dismissedDayKey: String?
+    @ObservationIgnored private let defaults: UserDefaults?
+    @ObservationIgnored private let storageKey: String
+
+    init(persistsIn defaults: UserDefaults? = nil, storageKey: String = OnThisDayPicker.dismissedStorageKey) {
+        self.defaults = defaults; self.storageKey = storageKey
+        self.dismissedDayKey = defaults?.string(forKey: storageKey)
+    }
+
+    static func liveOrInMemory(
+        mode: RecentPhotosLaunchMode = .current,
+        defaults: UserDefaults = .standard
+    ) -> RecentTodayCardDismissStore {
+        RecentTodayCardDismissStore(persistsIn: mode == .live ? defaults : nil)
+    }
+
+    func dismissToday(now: Date = .now, calendar: Calendar = .autoupdatingCurrent) {
+        let key = TodayCardPolicy.dayKey(for: now, calendar: calendar)
+        dismissedDayKey = key
+        defaults?.set(key, forKey: storageKey)
+    }
+
+    func isDismissed(on now: Date = .now, calendar: Calendar = .autoupdatingCurrent) -> Bool {
+        OnThisDayPicker.isDismissedToday(dismissedDayKey: dismissedDayKey, now: now, calendar: calendar)
+    }
+}
+
+/// Quiet single-slot "On This Day" card for Recent (Product #1, mock-ups 03 & 06).
+struct RecentOnThisDayCardView: View {
+    let selection: OnThisDayPicker.Selection
+    let myName: String
+    let partnerName: String
+    let onOpenHighlight: (OnThisDayPicker.YearHighlight) -> Void
+    let onDismiss: () -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var activeIndex = 0
+    private static let thumbnailSize = CGSize(width: 84, height: 84)
+
+    var body: some View {
+        let highlights = selection.highlights
+        let clamped = highlights.isEmpty ? 0 : min(activeIndex, highlights.count - 1)
+        if highlights.indices.contains(clamped) {
+            let highlight = highlights[clamped]
+            VStack(alignment: .leading, spacing: 8) {
+                headerRow(highlight: highlight, index: clamped, total: highlights.count)
+                contentRow(highlight: highlight)
+            }
+            .phoneCard(padding: 14)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("recent.onThisDay.card")
+            .onChange(of: selection.dayKey) { activeIndex = 0 }
+        }
+    }
+
+    private func headerRow(highlight: OnThisDayPicker.YearHighlight, index: Int, total: Int) -> some View {
+        let badgeTitle = highlight.yearsAgo == 1
+            ? String(localized: "On This Day · 1 year ago", table: "Recent")
+            : String(localized: "On This Day · \(highlight.yearsAgo) years ago", table: "Recent")
+        return HStack(spacing: 8) {
+            Circle().fill(Paper.accent).frame(width: 7, height: 7).accessibilityHidden(true)
+            Text(badgeTitle).font(.caption.weight(.semibold)).monospacedDigit()
+                .foregroundStyle(Paper.accent).lineLimit(1)
+            Spacer(minLength: 4)
+            if total > 1 {
+                Button {
+                    withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) { activeIndex = (index + 1) % total }
+                } label: {
+                    Text(verbatim: "\(index + 1) / \(total)")
+                        .font(.caption).monospacedDigit().foregroundStyle(Paper.muted)
+                        .padding(.horizontal, 8).padding(.vertical, 4).background(Paper.well, in: Capsule())
+                        .frame(minHeight: PhoneMetrics.control).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(String(localized: "Show another year", table: "Recent"))
+                .accessibilityValue(Text(verbatim: "\(index + 1) / \(total)"))
+                .accessibilityIdentifier("recent.onThisDay.pager")
+            }
+            Button(action: onDismiss) {
+                Image(systemName: "xmark").font(.caption.weight(.semibold)).foregroundStyle(Paper.muted)
+                    .frame(width: 28, height: 28).background(Paper.well, in: Circle())
+                    .frame(minWidth: PhoneMetrics.control, minHeight: PhoneMetrics.control).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(String(localized: "Dismiss for today", table: "Recent"))
+            .accessibilityIdentifier("recent.onThisDay.dismiss")
+        }
+    }
+
+    private func contentRow(highlight: OnThisDayPicker.YearHighlight) -> some View {
+        Button { onOpenHighlight(highlight) } label: {
+            HStack(alignment: .top, spacing: 12) {
+                RecentThumbnailView(photoID: highlight.photoID, size: Self.thumbnailSize, cornerRadius: PhoneRadius.thumbnail)
+                    .overlay(alignment: .bottomLeading) {
+                        if highlight.photoCount > 1 {
+                            Text(RecentDayDateFormat.photoCount(highlight.photoCount))
+                                .font(.caption2.weight(.medium)).monospacedDigit().foregroundStyle(.white)
+                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                .background(Paper.shadow.opacity(0.65), in: Capsule()).padding(6).accessibilityHidden(true)
+                        }
+                    }
+                    .overlay(alignment: .bottomTrailing) {
+                        if highlight.isFavorite && highlight.memoryLines.isEmpty {
+                            Image(systemName: "heart.fill").font(.caption2).foregroundStyle(.white)
+                                .shadow(color: Paper.shadow.opacity(0.35), radius: 2).padding(6).accessibilityHidden(true)
+                        }
+                    }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    if !highlight.title.isEmpty {
+                        Text(highlight.title).font(PaperType.heading).foregroundStyle(Paper.ink).lineLimit(1).truncationMode(.tail)
+                    }
+                    ForEach(Array(highlight.memoryLines.enumerated()), id: \.offset) { (_, line) in
+                        let author = line.isOwn ? myName : partnerName
+                        let prefix = Text(verbatim: "\(author): ").fontWeight(.medium).foregroundStyle(line.isOwn ? Paper.accent : Paper.partner)
+                        let snippet = Text(verbatim: line.text).foregroundStyle(Paper.muted)
+                        Text("\(prefix)\(snippet)")
+                            .font(PaperType.comment).lineLimit(highlight.memoryLines.count > 1 ? 1 : 2)
+                            .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true).truncationMode(.tail)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(RecentCardPressStyle())
+        .accessibilityIdentifier("recent.onThisDay.open")
+    }
+}
+
 /// Top daily shares preview card on the Recent tab (mock-up 01-recents-to-send-flow):
 /// header ("Daily shares" + optional unread count + "All ›") and up to 2 photo+text rows.
 struct RecentDailyPreviewSectionView: View {

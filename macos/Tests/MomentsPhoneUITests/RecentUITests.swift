@@ -360,6 +360,65 @@ final class RecentUITests: PhoneUITestCase {
         )
     }
 
+    func testRecentOnThisDayCardOpensPhotoAndDismissesForToday() {
+        launch(scenario: "threeChapters", more: ["-MomentsPhoneOnThisDayDate", "2026-02-03"])
+        _ = expectRootTitle(for: "tab.recent", "the Recent heading did not appear")
+
+        _ = expect("recent.onThisDay.card", "On This Day Today card did not appear on Recent")
+        let openButton: XCUIElement = expect("recent.onThisDay.open", "On This Day open target missing")
+        openButton.tap()
+        let backButton: XCUIElement = expect("writing.back", "tapping On This Day card did not open the photo page")
+        backButton.tap()
+
+        _ = expect("recent.onThisDay.card", "On This Day card should remain visible after returning from the photo")
+        let dismissButton: XCUIElement = expect("recent.onThisDay.dismiss", "On This Day dismiss button missing")
+        dismissButton.tap()
+
+        XCTAssertTrue(
+            app.descendants(matching: .any).matching(identifier: "recent.onThisDay.card").firstMatch
+                .waitForNonExistence(timeout: timeout),
+            "tapping × on On This Day card did not hide it for today"
+        )
+        _ = expect("recent.whatsNew.card", "What's new should remain visible after dismissing On This Day")
+    }
+
+    func testRecentLocalPhotoSheetShowsNotImportedFootnote() {
+        launch(scenario: "empty", more: ["-MomentsPhonePhotosAccess", "authorized", "-MomentsPhoneNoRecentPeople"])
+        _ = expect("recent.days.list", "day-grouped photos did not appear in stage 2")
+
+        let leadPhoto: XCUIElement = expect("recent.day.photo.lead", "lead local photo tile missing")
+        leadPhoto.tap()
+
+        _ = expect("recent.localPhoto.editor", "local photo memory editor did not appear")
+        _ = expect("recent.localPhoto.notImportedHint", "not-imported footnote did not appear below the local photo editor")
+
+        expect("recent.localPhoto.close", "Close button missing in local photo sheet").tap()
+        XCTAssertTrue(
+            app.descendants(matching: .any).matching(identifier: "recent.localPhoto.editor").firstMatch
+                .waitForNonExistence(timeout: timeout),
+            "closing an unchanged local photo sheet should dismiss immediately"
+        )
+    }
+
+    func testRecentPeopleAllTileSwitchesToMomentsAndOpensPeopleFilterSubpage() {
+        launch(scenario: "threeChapters", more: ["-MomentsPhonePhotosAccess", "authorized"])
+        _ = expectRootTitle(for: "tab.recent", "the Recent heading did not appear")
+
+        let allPeopleTile: XCUIElement = expect("recent.people.all", "trailing 'N people / All' tile did not appear")
+        allPeopleTile.tap()
+
+        _ = expect("chapters.filter.people.subpage", "tapping 'N people / All' did not open Moments filter sheet on its People subpage")
+        let doneButton: XCUIElement = expect("chapters.filter.people.done", "Done button missing on People filter subpage")
+        doneButton.tap()
+
+        XCTAssertTrue(
+            app.descendants(matching: .any).matching(identifier: "chapters.filter.people.subpage").firstMatch
+                .waitForNonExistence(timeout: timeout),
+            "tapping Done on People filter subpage did not dismiss the filter sheet"
+        )
+        _ = expectRootTitle(for: "tab.moments", "Moments heading should be visible after dismissing the People filter subpage")
+    }
+
     /// Verifies S5b Daily preview card on Recent (unread dot + "All ›"), pushing
     /// `DailyFeedPage`, circle filtering, `TranslatedTextBlock`, like toggling,
     /// and sending an inline reply.

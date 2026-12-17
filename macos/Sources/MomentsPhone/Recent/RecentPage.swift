@@ -30,6 +30,8 @@ struct RecentPage: View {
 
     @State private var photosController = RecentPhotosController()
     @State private var dayMemoryStore = RecentDayMemoryStore.liveOrInMemory()
+    @State private var todayDismissStore = RecentTodayCardDismissStore.liveOrInMemory()
+    @State private var todayClockTick = 0
     @State private var derivedCache = RecentPageDerivedCache<
         RecentInputsSnapshot,
         RecentFeed,
@@ -68,7 +70,15 @@ struct RecentPage: View {
                 readIDs: mergedReadIDs
             )
         }
-        let partnerName: String = AuthorNames.label(isOwn: false, myName: "", partnerName: storedPartnerName)
+        let myName = AuthorNames.label(isOwn: true, myName: storedMyName, partnerName: "")
+        let partnerName = AuthorNames.label(isOwn: false, myName: "", partnerName: storedPartnerName)
+        let _ = todayClockTick
+        let onThisDayNow = Self.onThisDayReferenceDate(calendar: calendar)
+        let todaySlot = OnThisDayPicker.selectCard(
+            candidates: inputs.onThisDayCandidates, now: onThisDayNow, calendar: calendar,
+            favoritePhotoIDs: actions.favoritePhotoIDs(), dismissedDayKey: todayDismissStore.dismissedDayKey,
+            isFiltered: selectedPersonID != nil
+        ).map { RecentTodaySlot(selection: $0, now: onThisDayNow, myName: myName, partnerName: partnerName) }
         let peopleModel: RecentPeopleStripModel = RecentPeopleStripModel.build(
             from: injectedPeople.isEmpty ? photosController.syntheticPeople : injectedPeople
         )
@@ -99,6 +109,7 @@ struct RecentPage: View {
             shelfState: shelfState,
             feed: feed,
             partnerName: partnerName,
+            todaySlot: todaySlot,
             peopleModel: peopleModel,
             dayGroups: dayGroups,
             videoPhotoIDs: videoPhotoIDs,
@@ -128,8 +139,12 @@ struct RecentPage: View {
         }
         .onChange(of: scenePhase) { (_: ScenePhase, phase: ScenePhase) in
             if phase == .active {
+                todayClockTick &+= 1
                 Task { await photosController.refreshFromForeground() }
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
+            todayClockTick &+= 1
         }
         .sheet(item: $writingDayGroup) { (group: RecentDayGroup) in
             let syncedDay: String = actions.recentDayMemories()[group.dayKey] ?? ""
@@ -156,11 +171,13 @@ struct RecentPage: View {
             let initialPhotoText: String = syncedPhotoDraft.isEmpty
                 ? dayMemoryStore.localPhotoMemory(for: photo.id)
                 : syncedPhotoDraft
+            let isImported: Bool = photo.libraryPhotoID.map { shelf.photo(id: $0) != nil } ?? false
             RecentLocalPhotoSheet(
                 photo: photo,
                 initialText: initialPhotoText,
                 photosController: photosController,
-                isVideo: videoPhotoIDs.contains(photo.id)
+                isVideo: videoPhotoIDs.contains(photo.id),
+                isImportedToLibrary: isImported
             ) { (savedText: String) in
                 persistLocalPhotoDraft(savedText, for: photo)
             }
@@ -191,6 +208,7 @@ struct RecentPage: View {
         shelfState: ChaptersShelfState,
         feed: RecentFeed,
         partnerName: String,
+        todaySlot: RecentTodaySlot?,
         peopleModel: RecentPeopleStripModel,
         dayGroups: [RecentDayGroup],
         videoPhotoIDs: Set<String>,
@@ -202,6 +220,7 @@ struct RecentPage: View {
                 shelfState: shelfState,
                 feed: feed,
                 partnerName: partnerName,
+                todaySlot: todaySlot,
                 peopleModel: peopleModel,
                 dayGroups: dayGroups,
                 videoPhotoIDs: videoPhotoIDs,
@@ -213,6 +232,7 @@ struct RecentPage: View {
                 shelfState: shelfState,
                 feed: feed,
                 partnerName: partnerName,
+                todaySlot: todaySlot,
                 peopleModel: peopleModel
             )
         }
@@ -223,6 +243,7 @@ struct RecentPage: View {
         shelfState: ChaptersShelfState,
         feed: RecentFeed,
         partnerName: String,
+        todaySlot: RecentTodaySlot?,
         peopleModel: RecentPeopleStripModel
     ) -> some View {
         if shelfState == .noSharedChapters {
@@ -264,6 +285,7 @@ struct RecentPage: View {
                         }
                         peopleStrip(model: peopleModel)
                         dailyPreviewSection(partnerName: partnerName)
+                        todayCardSlot(todaySlot)
                         if !feed.updates.isEmpty {
                             whatsNewSection(updates: feed.updates, partnerName: partnerName)
                         }
@@ -291,6 +313,7 @@ struct RecentPage: View {
         shelfState: ChaptersShelfState,
         feed: RecentFeed,
         partnerName: String,
+        todaySlot: RecentTodaySlot?,
         peopleModel: RecentPeopleStripModel,
         dayGroups: [RecentDayGroup],
         videoPhotoIDs: Set<String>,
@@ -306,6 +329,7 @@ struct RecentPage: View {
 
                     peopleStrip(model: peopleModel)
                     dailyPreviewSection(partnerName: partnerName)
+                    todayCardSlot(todaySlot)
 
                     if photosController.authorization.showsLimitedNotice {
                         RecentPhotosLimitedBanner(
@@ -325,6 +349,7 @@ struct RecentPage: View {
 
                     localPhotosSection(
                         feed: feed,
+                        hasTodayCard: todaySlot != nil,
                         dayGroups: dayGroups,
                         videoPhotoIDs: videoPhotoIDs,
                         videoDurationsByPhotoID: videoDurationsByPhotoID,
@@ -349,6 +374,7 @@ struct RecentPage: View {
     @ViewBuilder
     private func localPhotosSection(
         feed: RecentFeed,
+        hasTodayCard: Bool,
         dayGroups: [RecentDayGroup],
         videoPhotoIDs: Set<String>,
         videoDurationsByPhotoID: [String: Double],
@@ -392,7 +418,7 @@ struct RecentPage: View {
                 Spacer(minLength: 0)
             }
             .padding(.vertical, 24)
-        } else if feed.updates.isEmpty && feed.unwritten.isEmpty {
+        } else if feed.updates.isEmpty && feed.unwritten.isEmpty && !hasTodayCard {
             PaperEmptyState(
                 symbol: "photo",
                 title: String(localized: "No photos yet")
@@ -420,11 +446,42 @@ struct RecentPage: View {
                             selectedPersonID = nil
                         }
                     } else {
-                        router.tab = .moments
+                        router.showMomentsPeopleFilter()
                     }
                 }
             )
         }
+    }
+
+    @ViewBuilder
+    private func todayCardSlot(_ slot: RecentTodaySlot?) -> some View {
+        if let slot {
+            RecentOnThisDayCardView(
+                selection: slot.selection,
+                myName: slot.myName,
+                partnerName: slot.partnerName,
+                onOpenHighlight: { router.recentPath.append(.photo($0.photoID, memoryID: nil)) },
+                onDismiss: {
+                    withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                        todayDismissStore.dismissToday(now: slot.now, calendar: calendar)
+                    }
+                }
+            )
+            .padding(.horizontal, PhoneMetrics.screenInset)
+            .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: MotionTiming.minimumEntryScale)))
+        }
+    }
+
+    private static func onThisDayReferenceDate(calendar: Calendar) -> Date {
+        #if DEBUG
+        let args = ProcessInfo.processInfo.arguments
+        if let index = args.firstIndex(of: "-MomentsPhoneOnThisDayDate"),
+           index + 1 < args.count,
+           let override = OnThisDayPicker.referenceDate(fromDayKey: args[index + 1], calendar: calendar) {
+            return override
+        }
+        #endif
+        return .now
     }
 
     private var recentTranslationGlossary: TranslationGlossary {
@@ -658,6 +715,7 @@ struct RecentPage: View {
     private func buildInputs() -> RecentInputsSnapshot {
         var activities: [RecentActivityInput] = []
         var chapters: [RecentChapterInput] = []
+        var onThisDayCandidates: [OnThisDayPicker.Candidate] = []
         var chapterByDayKey: [String: (id: String, name: String)] = [:]
         var libraryPhotoByLocalID: [String: RecentLibraryPhotoLink] = [:]
         var libraryPhotoByCloudID: [String: RecentLibraryPhotoLink] = [:]
@@ -708,6 +766,11 @@ struct RecentPage: View {
                     !memory.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 }
                 photoInputs.append(RecentPhotoInput(id: photo.id, hasWrittenMemory: hasWritten))
+                onThisDayCandidates.append(OnThisDayPicker.Candidate(
+                    photoID: photo.id, chapterID: chapter.id, chapterName: chapter.name, placeName: photo.placeHint,
+                    captureDate: photo.date, localDayKey: photo.dayKey,
+                    memoryLines: photo.memories.map { OnThisDayPicker.MemoryLine(text: $0.text, isOwn: $0.isOwn) }
+                ))
 
                 for memory in photo.memories {
                     let resolvedMemoryID: String = memory.memoryID.isEmpty ? memory.id : memory.memoryID
@@ -776,6 +839,7 @@ struct RecentPage: View {
         return RecentInputsSnapshot(
             activities: activities,
             chapters: chapters,
+            onThisDayCandidates: onThisDayCandidates,
             chapterByDayKey: chapterByDayKey,
             libraryPhotoByLocalID: libraryPhotoByLocalID,
             libraryPhotoByCloudID: libraryPhotoByCloudID
@@ -783,10 +847,15 @@ struct RecentPage: View {
     }
 }
 
+private struct RecentTodaySlot {
+    let selection: OnThisDayPicker.Selection; let now: Date; let myName: String; let partnerName: String
+}
+
 /// Cached output of `RecentPage.buildInputs()` held in `RecentPageDerivedCache`.
 private struct RecentInputsSnapshot {
     let activities: [RecentActivityInput]
     let chapters: [RecentChapterInput]
+    let onThisDayCandidates: [OnThisDayPicker.Candidate]
     let chapterByDayKey: [String: (id: String, name: String)]
     let libraryPhotoByLocalID: [String: RecentLibraryPhotoLink]
     let libraryPhotoByCloudID: [String: RecentLibraryPhotoLink]
