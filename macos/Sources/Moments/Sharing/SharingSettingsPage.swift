@@ -165,6 +165,7 @@ private struct SharingLibrarySections: View {
     @State private var chosen: Set<String> = []
     @State private var isInviting = false
     @State private var showingAddTrips = false
+    @State private var pendingUnshareAfterSheet: Trip?
     @State private var tripToUnshare: Trip?
     @State private var confirmStop = false
     @State private var confirmLeave = false
@@ -202,19 +203,24 @@ private struct SharingLibrarySections: View {
     private func withDialogs<Content: View>(_ content: Content) -> some View {
         content
             .onAppear {
-                chosen.formUnion(sharing.preselectedTripIDs)
+                applyPendingPreselection()
                 mediaCacheBudget = MediaCacheBudget.current()
                 partnerAutoSave.refreshFromStore()
             }
-            .onChange(of: sharing.preselectedTripIDs) { _, preselected in
-                chosen.formUnion(preselected)
+            .onChange(of: sharing.preselectionRevision) { _, _ in
+                applyPendingPreselection()
             }
             .task(id: footprintRefreshKey) {
                 let bytes: Int64 = await SharingCloudFootprintNote.measureBytes()
                 guard !Task.isCancelled else { return }
                 cloudFootprintBytes = bytes
             }
-            .sheet(isPresented: $showingAddTrips) { addTripsSheet }
+            .sheet(isPresented: $showingAddTrips, onDismiss: {
+                if let trip = pendingUnshareAfterSheet {
+                    pendingUnshareAfterSheet = nil
+                    tripToUnshare = trip
+                }
+            }) { addTripsSheet }
             .confirmationDialog(unshareTitle, isPresented: Binding(get: { tripToUnshare != nil }, set: { if !$0 { tripToUnshare = nil } })) {
                 Button(String(localized: "Stop sharing this chapter"), role: .destructive) {
                     if let trip = tripToUnshare { sharing.setTrip(trip.id, shared: false) }
@@ -604,7 +610,7 @@ private struct SharingLibrarySections: View {
         .accessibilityIdentifier("sharing.chapters.summary")
     }
 
-    private func chapterSelectionControls(showCount: Bool) -> some View {
+    private func chapterSelectionControls(showCount: Bool, lockedSharedIDs: Set<String> = []) -> some View {
         HStack(spacing: 12) {
             if showCount {
                 Text(String(localized: "\(chosenOwnTripIDs.count) chosen"))
@@ -615,7 +621,10 @@ private struct SharingLibrarySections: View {
             }
             Spacer()
             Button(String(localized: "Select All")) {
-                chosen = SharingChapterSelectionPresentation.selectAll(ownTripIDs: ownTripIDs)
+                chosen = SharingChapterSelectionPresentation.selectAll(
+                    ownTripIDs: ownTripIDs,
+                    lockedSharedIDs: lockedSharedIDs
+                )
             }
             .buttonStyle(.link)
             .foregroundStyle(Paper.accent)
@@ -623,11 +632,15 @@ private struct SharingLibrarySections: View {
             .accessibilityIdentifier("sharing.chapters.select-all")
 
             Button(String(localized: "Clear")) {
-                chosen = SharingChapterSelectionPresentation.clearSelection()
+                chosen = SharingChapterSelectionPresentation.clearSelection(lockedSharedIDs: lockedSharedIDs)
             }
             .buttonStyle(.link)
             .foregroundStyle(Paper.accent)
-            .disabled(!SharingChapterSelectionPresentation.canClear(ownTripIDs: ownTripIDs, chosen: chosen))
+            .disabled(!SharingChapterSelectionPresentation.canClear(
+                ownTripIDs: ownTripIDs,
+                chosen: chosen,
+                lockedSharedIDs: lockedSharedIDs
+            ))
             .accessibilityIdentifier("sharing.chapters.clear")
         }
     }
@@ -679,25 +692,31 @@ private struct SharingLibrarySections: View {
             }
             .frame(width: 460)
         default:
+            let additions = SharingChapterSelectionPresentation.ownerChaptersToShare(
+                ownTripIDs: ownTripIDs,
+                alreadySharedIDs: sharing.sharedTripIDs,
+                chosen: chosen
+            )
             PaperSheet(String(localized: "Chapters to share")) {
                 VStack(alignment: .leading, spacing: 10) {
                     if !ownTrips.isEmpty {
-                        chapterSelectionControls(showCount: true)
+                        chapterSelectionControls(showCount: true, lockedSharedIDs: sharing.sharedTripIDs)
                         Divider()
                     }
-                    ScrollView { tripChecklist.padding(.vertical, 4) }
+                    ScrollView { ownerTripChecklist.padding(.vertical, 4) }
                         .frame(minHeight: 240, maxHeight: 360)
                 }
             } footer: {
                 Button(String(localized: "Cancel")) { showingAddTrips = false }
                     .keyboardShortcut(.cancelAction)
                 Button(String(localized: "Share")) {
-                    for trip in trips where chosen.contains(trip.id) != sharing.isShared(tripID: trip.id) {
-                        sharing.setTrip(trip.id, shared: chosen.contains(trip.id))
+                    for tripID in additions {
+                        sharing.setTrip(tripID, shared: true)
                     }
                     showingAddTrips = false
                 }
                 .buttonStyle(.borderedProminent)
+                .disabled(additions.isEmpty)
                 .keyboardShortcut(.defaultAction)
             }
             .frame(width: 460)
@@ -705,6 +724,13 @@ private struct SharingLibrarySections: View {
     }
 
     // MARK: Pieces
+
+    private func applyPendingPreselection() {
+        let pending = sharing.consumePreselectedTripIDs()
+        if !pending.isEmpty {
+            chosen = pending
+        }
+    }
 
     private var tripChecklist: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -720,6 +746,44 @@ private struct SharingLibrarySections: View {
                 }
                 .toggleStyle(.checkbox)
                 .accessibilityIdentifier("sharing.trip.\(trip.id)")
+            }
+        }
+    }
+
+    /// Owner-mode checklist: already-shared chapters stay checked and require
+    /// the existing destructive confirmation ("Stop sharing…") to unshare,
+    /// while unshared own chapters can be checked or cleared freely.
+    private var ownerTripChecklist: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(ownTrips) { trip in
+                let isAlreadyShared = sharing.isShared(tripID: trip.id)
+                HStack(spacing: 8) {
+                    Toggle(isOn: Binding(
+                        get: { isAlreadyShared || chosen.contains(trip.id) },
+                        set: { on in
+                            guard !isAlreadyShared else { return }
+                            if on { chosen.insert(trip.id) } else { chosen.remove(trip.id) }
+                        }
+                    )) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(trip.effectiveName)
+                            Text(tripDateLine(trip)).font(.caption).foregroundStyle(Paper.muted)
+                        }
+                    }
+                    .toggleStyle(.checkbox)
+                    .disabled(isAlreadyShared)
+                    .accessibilityIdentifier("sharing.trip.\(trip.id)")
+                    if isAlreadyShared {
+                        Spacer(minLength: 8)
+                        Button(String(localized: "Stop sharing…")) {
+                            pendingUnshareAfterSheet = trip
+                            showingAddTrips = false
+                        }
+                        .buttonStyle(.link)
+                        .foregroundStyle(Paper.accent)
+                        .accessibilityIdentifier("sharing.trip.stop.\(trip.id)")
+                    }
+                }
             }
         }
     }
@@ -1105,16 +1169,39 @@ enum SharingChapterSelectionPresentation {
         return chosenOwnIDs(ownTripIDs: ownTripIDs, chosen: chosen).count < Set(ownTripIDs).count
     }
 
-    static func canClear(ownTripIDs: [String], chosen: Set<String>) -> Bool {
-        !chosenOwnIDs(ownTripIDs: ownTripIDs, chosen: chosen).isEmpty
+    /// True when at least one removable (non-locked) own chapter is chosen.
+    /// In owner mode, already-shared chapters are passed as `lockedSharedIDs`
+    /// so Clear only clears newly added picks and never silently unshares.
+    static func canClear(ownTripIDs: [String], chosen: Set<String>, lockedSharedIDs: Set<String> = []) -> Bool {
+        !chosenOwnIDs(ownTripIDs: ownTripIDs, chosen: chosen).subtracting(lockedSharedIDs).isEmpty
     }
 
-    static func selectAll(ownTripIDs: [String]) -> Set<String> {
-        Set(ownTripIDs)
+    /// Selects all own chapters while preserving any already-shared IDs in
+    /// `lockedSharedIDs` (even if one is not currently in `ownTripIDs`).
+    static func selectAll(ownTripIDs: [String], lockedSharedIDs: Set<String> = []) -> Set<String> {
+        Set(ownTripIDs).union(lockedSharedIDs)
     }
 
-    static func clearSelection() -> Set<String> {
-        []
+    /// Clears all non-locked picks while preserving already-shared IDs.
+    static func clearSelection(lockedSharedIDs: Set<String> = []) -> Set<String> {
+        lockedSharedIDs
+    }
+
+    /// Computes only the newly added own chapter IDs to pass to
+    /// `setTrip(_, shared: true)` in owner mode. Never returns removals and
+    /// never includes non-own trip IDs.
+    static func ownerChaptersToShare(
+        ownTripIDs: [String],
+        alreadySharedIDs: Set<String>,
+        chosen: Set<String>
+    ) -> [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        for id in ownTripIDs {
+            guard chosen.contains(id), !alreadySharedIDs.contains(id), seen.insert(id).inserted else { continue }
+            result.append(id)
+        }
+        return result
     }
 
     /// Returns the single chosen own chapter ID when exactly one own chapter is
