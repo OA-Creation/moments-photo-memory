@@ -1452,6 +1452,9 @@ struct WritingPage: View {
             description: nil
         )
         let dateText: String = localPhoto.date?.formatted(.dateTime.month(.abbreviated).day().hour().minute()) ?? ""
+        let notImportedHint: String? = RecentNotImportedHintPolicy.shouldShow(isImportedToLibrary: false)
+            ? RecentNotImportedHintPolicy.message
+            : nil
         switch mode {
         case .typing:
             claudeFloatingComposerCapsule(
@@ -1459,7 +1462,8 @@ struct WritingPage: View {
                 dateText: dateText,
                 aiStatusMark: .hidden,
                 aiLastOrganizedAt: nil,
-                availableOverlayHeight: availableOverlayHeight
+                availableOverlayHeight: availableOverlayHeight,
+                notImportedHint: notImportedHint
             )
         case .reading:
             floatingReadingCard(
@@ -1471,9 +1475,24 @@ struct WritingPage: View {
                 aiStatusMark: .hidden,
                 aiLastOrganizedAt: nil,
                 versionsByMemoryID: [:],
-                screenHeight: screenHeight
+                screenHeight: screenHeight,
+                notImportedHint: notImportedHint
             )
         }
+    }
+
+    private func notImportedFootnote(_ message: String) -> some View {
+        PaperStatus(.info, message)
+            .font(.footnote)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                Paper.accent.opacity(0.08),
+                in: RoundedRectangle(cornerRadius: PhoneRadius.field, style: .continuous)
+            )
+            .accessibilityIdentifier("recent.localPhoto.notImportedHint")
     }
 
     // MARK: State A — Claude-Style 1→6 Line Floating Capsule (B1, N4, Item 106 Option 1)
@@ -1514,7 +1533,8 @@ struct WritingPage: View {
         dateText: String,
         aiStatusMark: WritingAIStatusMarkState,
         aiLastOrganizedAt: Date?,
-        availableOverlayHeight: CGFloat
+        availableOverlayHeight: CGFloat,
+        notImportedHint: String? = nil
     ) -> some View {
         let capsuleShape = RoundedRectangle(cornerRadius: PhoneRadius.group, style: .continuous)
         let inputWellShape = RoundedRectangle(cornerRadius: PhoneRadius.field, style: .continuous)
@@ -1606,6 +1626,10 @@ struct WritingPage: View {
                     .allowsHitTesting(false)
                 )
 
+            if let notImportedHint {
+                notImportedFootnote(notImportedHint)
+            }
+
             if case .failed(let reason) = aiStatusMark,
                WritingAIStateLayout.showsFailureRowInTyping(
                 hasUncommittedEdits: draftHasUnsavedEdits || actions.hasUncommittedEdits(for: ownWritingTargetID)
@@ -1685,7 +1709,8 @@ struct WritingPage: View {
         aiStatusMark: WritingAIStatusMarkState,
         aiLastOrganizedAt: Date?,
         versionsByMemoryID: [String: WritingMemoryVersionHistory],
-        screenHeight: CGFloat
+        screenHeight: CGFloat,
+        notImportedHint: String? = nil
     ) -> some View {
         let maxHeight: CGFloat = CGFloat(
             WritingComposerMetrics.readingOverlayMaxHeight(
@@ -1722,6 +1747,10 @@ struct WritingPage: View {
                 aiLastOrganizedAt: aiLastOrganizedAt,
                 versionsByMemoryID: versionsByMemoryID
             )
+
+            if let notImportedHint {
+                notImportedFootnote(notImportedHint)
+            }
         }
         .padding(.vertical, 2)
         .frame(maxWidth: .infinity, alignment: .leading)

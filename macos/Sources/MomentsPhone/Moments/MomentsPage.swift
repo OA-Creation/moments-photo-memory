@@ -29,6 +29,7 @@ struct MomentsPage: View {
     @State private var isPreservingSearchForSelection = false
     @State private var filter: ChapterFilter = .none
     @State private var isShowingFilter = false
+    @State private var filterSheetInitialSubpage: ChaptersFilterSheet.Subpage?
     @State private var projection = MomentsAsyncProjectionController()
     @State private var zoomTier: MomentsGridZoomTier
     @State private var zoomHapticTrigger = 0
@@ -302,6 +303,7 @@ struct MomentsPage: View {
                 if shelfState != .noSharedChapters && (totalLibraryPhotos > 0 || filter.isActive) {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button {
+                            filterSheetInitialSubpage = nil
                             isShowingFilter = true
                         } label: {
                             HStack(spacing: 6) {
@@ -344,6 +346,13 @@ struct MomentsPage: View {
         }
         .onAppear {
             projection.syncSearchTextOnAppear(searchText)
+            consumePendingFilterRequestIfNeeded(shelfState: shelfState)
+        }
+        .onChange(of: router?.pendingMomentsFilterRequest) { (_: PhoneRouter.MomentsFilterSheetRequest?, _: PhoneRouter.MomentsFilterSheetRequest?) in
+            consumePendingFilterRequestIfNeeded(shelfState: shelfState)
+        }
+        .onChange(of: router?.tab) { (_: PhoneTab?, _: PhoneTab?) in
+            consumePendingFilterRequestIfNeeded(shelfState: shelfState)
         }
         .onChange(of: canSelect) { (_: Bool, nowCanSelect: Bool) in
             if isSelecting && !nowCanSelect {
@@ -403,11 +412,14 @@ struct MomentsPage: View {
             MomentsShareActivityBridge(items: payload.fileURLs)
                 .ignoresSafeArea()
         }
-        .sheet(isPresented: $isShowingFilter) {
+        .sheet(isPresented: $isShowingFilter, onDismiss: {
+            filterSheetInitialSubpage = nil
+        }) {
             ChaptersFilterSheet(
                 entries: projection.filterEntries,
                 people: people?.people ?? [],
                 initialFilter: filter,
+                initialSubpage: filterSheetInitialSubpage,
                 onApply: { (next: ChapterFilter) in
                     withAnimation(Self.selectionTransitionAnimation(entering: true, reduceMotion: effectiveReduceMotion)) {
                         filter = next
@@ -418,7 +430,7 @@ struct MomentsPage: View {
                     isShowingFilter = false
                 }
             )
-            .presentationDetents([hasPeople ? .fraction(0.75) : .fraction(0.62), .large])
+            .presentationDetents([hasPeople || filterSheetInitialSubpage == .people ? .fraction(0.75) : .fraction(0.62), .large])
         }
     }
 
@@ -575,6 +587,22 @@ struct MomentsPage: View {
             return String(localized: "Filter (\(filter.activeCount))")
         }
         return String(localized: "Filter")
+    }
+
+    private func consumePendingFilterRequestIfNeeded(shelfState: ChaptersShelfState) {
+        guard router?.tab == .moments,
+              let request = router?.consumePendingMomentsFilterRequest() else {
+            return
+        }
+        guard shelfState != .noSharedChapters else { return }
+        if isSelecting {
+            exitSelectionMode()
+        }
+        switch request {
+        case .people:
+            filterSheetInitialSubpage = .people
+        }
+        isShowingFilter = true
     }
 
     private func selectionHeaderTitle(count: Int) -> String {

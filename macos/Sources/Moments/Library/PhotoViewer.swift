@@ -331,6 +331,7 @@ struct PhotoViewer: View {
 
             VStack(spacing: 0) {
                 headerBar
+                    .background(Paper.canvas)
                 HStack(spacing: 0) {
                     imageArea
                     if showingInfo {
@@ -341,16 +342,20 @@ struct PhotoViewer: View {
                     }
                 }
             }
-            .background(Paper.canvas)
             .clipShape(RoundedRectangle(cornerRadius: backdropStyle.cardCornerRadius, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: backdropStyle.cardCornerRadius, style: .continuous)
                     .strokeBorder(backdropStyle.cardBorderColor.opacity(backdropStyle.cardBorderOpacity))
             )
+            // Flatten header, image well, photo backing and info column into one
+            // composited surface so `.transition(.opacity)` fades the floating
+            // card uniformly over dark surfaces (e.g. the map) without multi-layer
+            // alpha stacking between Paper.canvas, Paper.well and Paper.raised.
+            .compositingGroup()
             // Hardware-composited rounded card shadow (`CALayer.shadowPath`) so
             // `.scale(0.985 -> 1.0)` entrance/exit transitions never re-blur a
             // full-window radius-24 shadow through RenderBox every frame.
-            .background { ViewerCardShadow(style: backdropStyle) }
+            .background { ViewerCardShadow(style: backdropStyle, isVisible: selection.viewerRequest != nil) }
             // Undo for a person changed in the column, over the card.
             .overlay(alignment: .bottom) { CorrectionUndoBar() }
             .accessibilityElement(children: .contain)
