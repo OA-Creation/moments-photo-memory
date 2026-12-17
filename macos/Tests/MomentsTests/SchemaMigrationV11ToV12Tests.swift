@@ -342,8 +342,19 @@ final class SchemaMigrationV11ToV12Tests: XCTestCase {
             try v11.mainContext.save()
         }
         do {
-            let v12 = try MomentsPersistence.makeContainer(url: v12URL)
-            v12.mainContext.insert(MediaItem(id: "v12-checksum-probe"))
+            try FileManager.default.createDirectory(
+                at: v12URL.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            let v12Schema = Schema(versionedSchema: SchemaV12.self)
+            let v12Config = ModelConfiguration(
+                "Moments-v12",
+                schema: v12Schema,
+                url: v12URL,
+                cloudKitDatabase: .none
+            )
+            let v12 = try ModelContainer(for: v12Schema, configurations: v12Config)
+            v12.mainContext.insert(DailyCircle(id: "v12-checksum-probe", name: "Probe"))
             try v12.mainContext.save()
         }
 
