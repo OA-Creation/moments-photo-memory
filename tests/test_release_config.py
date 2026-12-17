@@ -82,12 +82,14 @@ class ReleaseConfigurationTests(unittest.TestCase):
         ):
             self.assertIn(setting, app_block)
         self.assertRegex(app_block, r'MARKETING_VERSION: "\d+\.\d+\.\d+"')
-        # Each app carries its own entitlements. The UI test runner has its
-        # own, which may only let it listen (a fake AI service on 127.0.0.1).
+        # Each app and widget extension carries its own entitlements. The UI test
+        # runner has its own, which may only let it listen (a fake AI service on 127.0.0.1).
         self.assertEqual(project.count("CODE_SIGN_ENTITLEMENTS: $(MOMENTS_ENTITLEMENTS)"), 1)
         phone_block = project.split("  MomentsPhone:\n", 1)[1].split("\n  MomentsPhoneTests:\n", 1)[0]
         self.assertIn("CODE_SIGN_ENTITLEMENTS: $(MOMENTS_PHONE_ENTITLEMENTS)", phone_block)
-        self.assertEqual(project.count("CODE_SIGN_ENTITLEMENTS"), 3)
+        self.assertEqual(project.count("CODE_SIGN_ENTITLEMENTS: $(MOMENTS_MAC_WIDGET_ENTITLEMENTS)"), 1)
+        self.assertEqual(project.count("CODE_SIGN_ENTITLEMENTS: $(MOMENTS_PHONE_WIDGET_ENTITLEMENTS)"), 1)
+        self.assertEqual(project.count("CODE_SIGN_ENTITLEMENTS"), 5)
         ui_tests_block = project.split("\n  MomentsUITests:\n", 1)[1].split("\nschemes:\n", 1)[0]
         self.assertIn("CODE_SIGN_ENTITLEMENTS: Tests/MomentsUITests/MomentsUITests.entitlements", ui_tests_block)
         with open(MACOS / "Tests/MomentsUITests/MomentsUITests.entitlements", "rb") as handle:
@@ -583,6 +585,11 @@ class CloudReleaseWorkflowTests(unittest.TestCase):
                 self.assertIn("-exportArchive", export_cmd)
 
                 out_dir = runner_temp / "Moments-Builds.noindex" / "0.11.0-42"
+                expanded_ent = plistlib.loads((out_dir / "Moments.expanded.entitlements").read_bytes())
+                self.assertEqual(
+                    expanded_ent["com.apple.security.application-groups"],
+                    ["group.com.momentsphotomemory.Moments"],
+                )
                 expanded_entitlements_path = out_dir / "Moments.expanded.entitlements"
                 expanded_text = expanded_entitlements_path.read_text(encoding="utf-8")
                 self.assertNotIn("$(", expanded_text)
@@ -624,6 +631,12 @@ class CloudReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("keychain-access-groups", verify_script)
         self.assertIn("${APPLE_TEAM_ID}.${bundle_id}", verify_script)
         self.assertIn("AppIdentifierPrefix", verify_script)
+        self.assertIn("group.com.momentsphotomemory.Moments", verify_script)
+        profile_script = self.script_for("Configure temporary keychain, Developer ID certificate and provisioning profile")
+        self.assertIn("group.com.momentsphotomemory.Moments", profile_script)
+        mac_script = SCRIPT.read_text(encoding="utf-8")
+        self.assertIn('MOMENTS_APP_GROUP=$app_group', mac_script)
+        self.assertIn('<string>$app_group</string>', mac_script)
 
     def test_release_mac_script_passes_system_bash_syntax_check(self):
         result = subprocess.run(

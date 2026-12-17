@@ -1252,10 +1252,12 @@ final class ChapterShelf {
 
                 var memoryEntries: [CrossPartnerMemoryEntry] = []
                 var rawAuthorByMemoryID: [String: String] = [:]
+                var sealedByMemoryID: [String: Bool] = [:]
                 for memberID in group.allIDs {
                     if let records = memoriesByPhotoID[memberID], !records.isEmpty {
                         for memory in records {
                             rawAuthorByMemoryID[memory.id] = memory.authorRaw
+                            sealedByMemoryID[memory.id] = memory.isSealedUntilBothWritten
                             let authorKey = memory.isOwn ? MomentsAccount.localID : "partner:\(memory.authorRaw)"
                             memoryEntries.append(CrossPartnerMemoryEntry(
                                 id: memory.id,
@@ -1271,6 +1273,7 @@ final class ChapterShelf {
                         for (index, snippet) in memberSnap.memories.enumerated() {
                             let id = snippet.memoryID.isEmpty ? "\(memberID)-snippet-\(index)" : snippet.memoryID
                             rawAuthorByMemoryID[id] = snippet.authorRaw
+                            sealedByMemoryID[id] = snippet.isSealedUntilBothWritten
                             let authorKey = snippet.isOwn ? MomentsAccount.localID : "partner:\(snippet.authorRaw)"
                             memoryEntries.append(CrossPartnerMemoryEntry(
                                 id: id,
@@ -1298,7 +1301,8 @@ final class ChapterShelf {
                         text: entry.text,
                         authorRaw: rawAuthorByMemoryID[entry.id] ?? (entry.isOwn ? MemoryAuthor.me.rawValue : MemoryAuthor.partner.rawValue),
                         isOwn: entry.isOwn,
-                        memoryID: entry.id
+                        memoryID: entry.id,
+                        isSealedUntilBothWritten: sealedByMemoryID[entry.id] ?? false
                     )
                 }
 

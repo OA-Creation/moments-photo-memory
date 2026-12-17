@@ -176,7 +176,7 @@ struct MomentsProjectionSourceSnapshot: Sendable {
     let personIDsByPhoto: [String: Set<String>]
     let personTermsByID: [String: PersonSearchTerms]
     let includeComments: Bool
-    let translatedTermsBySourceHash: [String: [String]]
+    var translatedTermsBySourceHash: [String: [String]] = [:]
 }
 
 /// Pure grouping, sorting, searching, filtering, and routing helpers for the
@@ -377,10 +377,11 @@ enum MomentsGridProjection {
                             !memory.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         }
                         let writers: PhoneWriters? = resolveWriters(from: written)
-                        let memoryTexts: [String] = written.map(\.text)
+                        let searchable: [TimelineMemorySnippet] = item.searchableMemories
+                        let memoryTexts: [String] = searchable.map(\.text)
                         var commentTexts: [String] = []
                         if snapshot.includeComments {
-                            for memory in item.memories where !memory.memoryID.isEmpty {
+                            for memory in searchable where !memory.memoryID.isEmpty {
                                 if let comments = snapshot.commentsByMemory[memory.memoryID] {
                                     commentTexts.append(contentsOf: comments)
                                 }

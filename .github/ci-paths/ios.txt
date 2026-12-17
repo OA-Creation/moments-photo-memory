@@ -6,6 +6,7 @@
 # tests/test_ios_ci.py keeps this list covering everything that script counts.
 .github/ci-paths/ios.txt
 macos/Sources/MomentsPhone/**
+macos/Sources/MomentsWidgets/**
 macos/Tests/MomentsPhone*
 macos/MomentsCore/**
 macos/project.yml
