@@ -40,7 +40,7 @@ extension DemoSeeder {
     /// memories to report as not sent yet.
     @discardableResult
     static func seedSharedChapters(context: ModelContext, data: Data, unsent: Int = 0, dailyCirclesEnabled: Bool = DailyCirclesFlag.isEnabled) throws -> SharedChapters {
-        try seedIfNeeded(context: context, data: data)
+        try seedIfNeeded(context: context, data: data, dailyCirclesEnabled: dailyCirclesEnabled)
         let existingTrips: [Trip] = try context.fetch(FetchDescriptor<Trip>())
         if !existingTrips.contains(where: { (trip: Trip) -> Bool in trip.id == thirdDemoTripID }) {
             try addThirdTrip(context: context)

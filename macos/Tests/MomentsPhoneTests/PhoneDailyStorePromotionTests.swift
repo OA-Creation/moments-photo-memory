@@ -65,12 +65,21 @@ final class PhoneDailyStorePromotionTests: XCTestCase {
 
     func testFlagOffSeedsNothingAndBlocksPromotion() throws {
         XCTAssertFalse(DailyCirclesFlag.isEnabled)
-        let session = try PhoneSession.openInMemory(scenario: .threeChapters, dailyCirclesEnabled: { false })
+        let previews = try makeTempPreviews()
+        _ = try previews.write(try makePreviewJPEG(), mediaID: SharedPreview.dailyMomentPreviewKey(momentID: DemoSeeder.demoOwnDailyMomentID))
+
+        let session = try PhoneSession.openInMemory(
+            scenario: .threeChapters,
+            dailyPreviews: previews,
+            dailyCirclesEnabled: { false }
+        )
         let demo = try XCTUnwrap(session.demo)
 
         XCTAssertTrue(demo.ownDailyMomentIDs.isEmpty)
         XCTAssertFalse(session.daily.isDailyCirclesEnabled)
         XCTAssertTrue(session.daily.moments.isEmpty)
+        XCTAssertNil(session.daily.moment(id: DemoSeeder.demoOwnDailyMomentID))
+        XCTAssertNil(session.daily.previewFileURL(for: DemoSeeder.demoOwnDailyMomentID))
         XCTAssertTrue(try session.daily.chapterOptions(for: DemoSeeder.demoOwnDailyMomentID).isEmpty)
 
         XCTAssertThrowsError(try session.daily.promoteOwn(
@@ -80,8 +89,45 @@ final class PhoneDailyStorePromotionTests: XCTestCase {
             XCTAssertEqual(error as? DailyPromotionError, .featureDisabled)
         }
 
-        let persisted = try ModelContext(session.container).fetch(FetchDescriptor<DailyMoment>())
-        XCTAssertTrue(persisted.isEmpty)
+        let readContext = ModelContext(session.container)
+        XCTAssertTrue(try readContext.fetch(FetchDescriptor<DailyMoment>()).isEmpty)
+        XCTAssertTrue(try readContext.fetch(FetchDescriptor<DailyReply>()).isEmpty)
+    }
+
+    func testExplicitFlagOffOverrideBlocksSeedingEvenWhenGlobalFlagIsOn() throws {
+        let priorValue = UserDefaults.standard.object(forKey: DailyCirclesFlag.defaultsKey) as? Bool
+        DailyCirclesFlag.setEnabled(true)
+        defer { DailyCirclesFlag.setEnabled(priorValue) }
+
+        XCTAssertTrue(DailyCirclesFlag.isEnabled)
+        let session = try PhoneSession.openInMemory(scenario: .threeChapters, dailyCirclesEnabled: { false })
+        let demo = try XCTUnwrap(session.demo)
+
+        XCTAssertTrue(demo.ownDailyMomentIDs.isEmpty)
+        XCTAssertTrue(session.daily.moments.isEmpty)
+        let readContext = ModelContext(session.container)
+        XCTAssertTrue(try readContext.fetch(FetchDescriptor<DailyMoment>()).isEmpty)
+        XCTAssertTrue(try readContext.fetch(FetchDescriptor<DailyReply>()).isEmpty)
+    }
+
+    func testPreviewFileURLAndMomentReturnNilWhenFlagTurnsOffBeforeRefresh() throws {
+        let previews = try makeTempPreviews()
+        _ = try previews.write(try makePreviewJPEG(), mediaID: SharedPreview.dailyMomentPreviewKey(momentID: DemoSeeder.demoOwnDailyMomentID))
+
+        var enabled = true
+        let session = try PhoneSession.openInMemory(
+            scenario: .threeChapters,
+            dailyPreviews: previews,
+            dailyCirclesEnabled: { enabled }
+        )
+
+        XCTAssertNotNil(session.daily.previewFileURL(for: DemoSeeder.demoOwnDailyMomentID))
+        XCTAssertNotNil(session.daily.moment(id: DemoSeeder.demoOwnDailyMomentID))
+
+        // Flip flag off without calling `refresh()` — both readers must still gate immediately.
+        enabled = false
+        XCTAssertNil(session.daily.previewFileURL(for: DemoSeeder.demoOwnDailyMomentID))
+        XCTAssertNil(session.daily.moment(id: DemoSeeder.demoOwnDailyMomentID))
     }
 
     func testFlagOnSeedsSyntheticOwnDailyMomentsIdempotently() throws {

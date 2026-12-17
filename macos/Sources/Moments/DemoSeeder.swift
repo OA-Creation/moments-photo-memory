@@ -39,6 +39,14 @@ public enum DemoSeeder {
     }()
 
     public static func seedIfNeeded(context: ModelContext, data: Data) throws {
+        #if DEBUG
+        try seedIfNeeded(context: context, data: data, dailyCirclesEnabled: DailyCirclesFlag.isEnabled)
+        #else
+        try seedIfNeeded(context: context, data: data, dailyCirclesEnabled: false)
+        #endif
+    }
+
+    static func seedIfNeeded(context: ModelContext, data: Data, dailyCirclesEnabled: Bool) throws {
         let existing = try context.fetch(FetchDescriptor<MediaItem>())
         guard existing.isEmpty else { return }
         let payload = try JSONDecoder().decode(DemoPayload.self, from: data)
@@ -96,7 +104,7 @@ public enum DemoSeeder {
         }
         try context.save()
         #if DEBUG
-        try seedSyntheticDailyMomentsIfEnabled(context: context)
+        try seedSyntheticDailyMomentsIfEnabled(context: context, dailyCirclesEnabled: dailyCirclesEnabled)
         #endif
     }
 

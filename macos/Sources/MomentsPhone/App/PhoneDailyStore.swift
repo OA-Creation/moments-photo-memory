@@ -83,12 +83,13 @@ final class PhoneDailyStore {
     }
 
     func moment(id: String) -> PhoneDailyMoment? {
+        guard isDailyCirclesEnabled else { return nil }
         _ = revision
         return moments.first { $0.id == id }
     }
 
     func previewFileURL(for momentID: String) -> URL? {
-        guard let previews else { return nil }
+        guard isDailyCirclesEnabled, let previews else { return nil }
         let url = previews.url(mediaID: SharedPreview.dailyMomentPreviewKey(momentID: momentID))
         return SharedPreviewFiles.isNonEmptyFile(at: url) ? url : nil
     }
@@ -108,7 +109,7 @@ final class PhoneDailyStore {
             let card = cardsByID[rec.tripID]
             let coverPhotoID = card?.coverPhotoIDs.first ?? shelf.chapter(id: rec.tripID)?.covers.first?.id
             let start = rec.startDate ?? card?.startDate, end = rec.endDate ?? card?.endDate
-            let matchesDate = rec.matchesCaptureDate || (rec.startDate == nil && rec.endDate == nil && Self.rangeCovers(day: anchorDay, start: start, end: end, calendar: calendar))
+            let matchesDate = rec.matchesCaptureDate || ((rec.startDate == nil || rec.endDate == nil) && Self.rangeCovers(day: anchorDay, start: start, end: end, calendar: calendar))
             return DailyPromotionChapterOption(
                 id: rec.tripID, name: rec.name, startDate: start, endDate: end,
                 isSharedWithPartner: rec.isSharedWithPartner, matchesCaptureDate: matchesDate, coverPhotoID: coverPhotoID
@@ -132,7 +133,7 @@ final class PhoneDailyStore {
         case .newChapter(let name): .newChapter(name: name)
         }
         let result = try DailyPromotionService.promote(
-            momentID: momentID, to: target, in: container.mainContext, previews: previews,
+            momentID: momentID, to: target, in: ModelContext(container), previews: previews,
             includeReplies: includeReplies, calendar: calendar, now: now, dailyCirclesEnabled: isDailyCirclesEnabled
         )
         refresh()
