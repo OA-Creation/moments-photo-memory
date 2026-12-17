@@ -53,9 +53,11 @@ struct PhoneGlassButton: View {
     var iconOnly: Bool = false
     /// Fills available horizontal width instead of sizing tightly to the label.
     var fillsWidth: Bool = false
-    /// Disabled buttons pass `false` so Liquid Glass stops showing press glow.
+    /// Disabled buttons pass `false` or `.disabled(true)` so Liquid Glass
+    /// stops showing press glow.
     var isInteractiveGlass: Bool = true
     let action: () -> Void
+    @Environment(\.isEnabled) private var isEnabled
 
     init(_ titleKey: LocalizedStringKey, symbol: String? = nil, glass: PhoneGlass = .regular, iconOnly: Bool = false, fillsWidth: Bool = false, isInteractiveGlass: Bool = true, action: @escaping () -> Void) {
         self.init(title: Text(titleKey), symbol: symbol, glass: glass, iconOnly: iconOnly, fillsWidth: fillsWidth, isInteractiveGlass: isInteractiveGlass, action: action)
@@ -77,7 +79,8 @@ struct PhoneGlassButton: View {
     }
 
     var body: some View {
-        Button(action: action) {
+        let interactive: Bool = isEnabled && isInteractiveGlass
+        let button = Button(action: action) {
             HStack(spacing: 6) {
                 if let symbol {
                     if iconOnly {
@@ -101,18 +104,27 @@ struct PhoneGlassButton: View {
             }
             .font(.subheadline.weight(iconOnly ? .semibold : .medium))
             .foregroundStyle(glass.foreground)
-            .padding(.horizontal, iconOnly ? 0 : 15)
-            .padding(.vertical, iconOnly ? 0 : 4)
             .frame(
-                minWidth: PhoneMetrics.control,
+                minWidth: iconOnly ? 28 : nil,
                 maxWidth: fillsWidth ? .infinity : nil,
-                minHeight: PhoneMetrics.control
+                minHeight: 28
             )
-            .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
-        .glassEffect(glass.glass(interactive: isInteractiveGlass), in: Capsule())
+        .buttonBorderShape(iconOnly ? .circle : .capsule)
         .accessibilityLabel(title)
+
+        switch glass {
+        case .regular:
+            button
+                .buttonStyle(.glass(.regular.interactive(interactive)))
+        case .prominent:
+            button
+                .buttonStyle(.glassProminent)
+                .tint(PhoneGlass.accentFill)
+        case .onPhoto:
+            button
+                .buttonStyle(.glass(PhoneGlass.onPhoto.glass(interactive: interactive)))
+        }
     }
 }
 
@@ -142,6 +154,7 @@ struct PhoneActionButton: View {
     var kind: Kind = .prominent
     var size: Size = .large
     let action: () -> Void
+    @Environment(\.isEnabled) private var isEnabled
 
     init(_ titleKey: LocalizedStringKey, kind: Kind = .prominent, size: Size = .large, action: @escaping () -> Void) {
         self.init(title: Text(titleKey), kind: kind, size: size, action: action)
@@ -161,23 +174,35 @@ struct PhoneActionButton: View {
 
     var body: some View {
         let large: Bool = size == .large
-        let label = Button(action: action) {
-            title
-                .font(large ? Font.callout.weight(.semibold) : Font.subheadline.weight(.semibold))
-                .foregroundStyle(kind == .prominent ? Color.white : Paper.accent)
-                .lineLimit(2)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, large ? 20 : 18)
-                .padding(.vertical, 6)
-                .frame(maxWidth: large ? .infinity : nil, minHeight: large ? 52 : PhoneMetrics.control)
-                .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
         if kind == .prominent {
-            label.glassEffect(PhoneGlass.prominent.glass(interactive: true), in: Capsule())
+            Button(action: action) {
+                title
+                    .font(large ? Font.callout.weight(.semibold) : Font.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.white)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: large ? .infinity : nil, minHeight: large ? 36 : 28)
+            }
+            .buttonStyle(.glassProminent)
+            .buttonBorderShape(.capsule)
+            .tint(PhoneGlass.accentFill)
+            .opacity(isEnabled ? 1 : 0.45)
         } else {
-            label
+            Button(action: action) {
+                title
+                    .font(large ? Font.callout.weight(.semibold) : Font.subheadline.weight(.semibold))
+                    .foregroundStyle(Paper.accent)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, large ? 20 : 18)
+                    .padding(.vertical, 6)
+                    .frame(maxWidth: large ? .infinity : nil, minHeight: large ? 52 : PhoneMetrics.control)
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .opacity(isEnabled ? 1 : 0.45)
         }
     }
 }

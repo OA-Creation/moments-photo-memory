@@ -179,6 +179,57 @@ final class RecentUITests: PhoneUITestCase {
         )
     }
 
+    func testRecentStage2WriteDayCloseAsksWhenUnsavedAndDismissesWhenUnchanged() {
+        launch(scenario: "empty", more: ["-MomentsPhonePhotosAccess", "authorized", "-MomentsPhoneNoRecentPeople"])
+        expect("recent.days.list", "day-grouped photos did not appear in stage 2")
+
+        // 1. Unchanged sheet closes immediately without asking.
+        expect("recent.day.writeButton", "Write about this day button did not appear").tap()
+        _ = expect("recent.writeDay.editor", "Write Day text editor did not appear")
+        expect("recent.writeDay.close", "Close button missing in Write Day sheet").tap()
+        XCTAssertTrue(
+            app.descendants(matching: .any).matching(identifier: "recent.writeDay.editor").firstMatch
+                .waitForNonExistence(timeout: timeout),
+            "closing an unchanged Write Day sheet should dismiss immediately"
+        )
+
+        // 2. Typing unsaved text and tapping Close asks a light native question.
+        expect("recent.day.writeButton", "Write about this day button did not reappear").tap()
+        let editor: XCUIElement = expect("recent.writeDay.editor", "Write Day text editor did not reappear")
+        editor.tap()
+        editor.typeText("Sunset walk by the pier.")
+        expect("recent.writeDay.close", "Close button missing in Write Day sheet").tap()
+
+        let saveChoice: XCUIElement = expect("recent.writeDay.confirmSave", "closing with unsaved text should offer Save Draft")
+        XCTAssertTrue(saveChoice.exists)
+        _ = expect("recent.writeDay.confirmDiscard", "closing with unsaved text should offer Discard")
+
+        // Dismiss the light question (tapping Keep Writing when shown or outside
+        // the floating Liquid Glass confirmation popover) to return to the draft.
+        let keepWriting: XCUIElement = app.buttons["Keep Writing"].firstMatch
+        if keepWriting.exists {
+            keepWriting.tap()
+        } else {
+            app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap()
+        }
+        _ = expect("recent.writeDay.editor", "dismissing the question should return to the editor")
+
+        // 3. Choosing Discard closes without saving the unsaved text.
+        expect("recent.writeDay.close", "Close button missing in Write Day sheet").tap()
+        let discard: XCUIElement = expect("recent.writeDay.confirmDiscard", "Discard choice missing from close confirmation")
+        discard.tap()
+
+        XCTAssertTrue(
+            app.descendants(matching: .any).matching(identifier: "recent.writeDay.editor").firstMatch
+                .waitForNonExistence(timeout: timeout),
+            "tapping Discard should dismiss the Write Day sheet"
+        )
+        XCTAssertFalse(
+            app.descendants(matching: .any).matching(identifier: "recent.day.savedMemory").firstMatch.exists,
+            "discarded draft must not appear as a saved day memory"
+        )
+    }
+
     func testRecentStage2PhotosLimitedBannerShowsActionsAndSelectedPhotos() {
         launch(scenario: "empty", more: ["-MomentsPhonePhotosAccess", "limited", "-MomentsPhoneLimitedCount", "4"])
         expect("recent.photos.limited", "limited Photos notice did not appear")
