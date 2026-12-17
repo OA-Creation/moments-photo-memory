@@ -83,6 +83,66 @@ class WidgetFoundationConfigTests(unittest.TestCase):
         self.assertIn("PRODUCT_BUNDLE_IDENTIFIER: $(MOMENTS_PHONE_BUNDLE_ID).PhoneWidgets", project)
         self.assertIn("macos/Sources/MomentsWidgets/**", (ROOT / ".github/ci-paths/ios.txt").read_text(encoding="utf-8"))
 
+    def test_release_scripts_and_workflows_verify_embedded_appex_bundles(self):
+        import os
+        import subprocess
+        import tempfile
+
+        for script_name in ("check_app_archs.sh", "check_date_symbols.sh", "release_mac.sh", "release_ios.sh"):
+            script_path = ROOT / "scripts" / script_name
+            syntax = subprocess.run(["/bin/bash", "-n", str(script_path)], capture_output=True, text=True)
+            self.assertEqual(syntax.returncode, 0, syntax.stderr)
+
+        archs = (ROOT / "scripts" / "check_app_archs.sh").read_text(encoding="utf-8")
+        dates = (ROOT / "scripts" / "check_date_symbols.sh").read_text(encoding="utf-8")
+        for text in (archs, dates):
+            self.assertIn("*.appex", text)
+            self.assertIn("Contents/MacOS", text)
+
+        mac_wf = (ROOT / ".github" / "workflows" / "release-mac.yml").read_text(encoding="utf-8")
+        for expected in (
+            "APPLE_MAC_WIDGET_PROVISIONING_PROFILE",
+            "MOMENTS_MAC_WIDGET_ENTITLEMENTS = Config/MomentsMacWidgets.entitlements",
+            "MomentsMacWidgets.appex",
+            "com.momentsphotomemory.Moments.MacWidgets",
+            "com.apple.security.app-sandbox",
+            "WIDGET_PROFILE_UUID",
+        ):
+            self.assertIn(expected, mac_wf)
+
+        ios_wf = (ROOT / ".github" / "workflows" / "release-ios-testflight.yml").read_text(encoding="utf-8")
+        for expected in (
+            "MomentsPhoneWidgets",
+            "MomentsShareExtension",
+            "MOMENTS_PHONE_APP_GROUP=group.com.momentsphotomemory.Moments",
+            "MOMENTS_PHONE_WIDGET_ENTITLEMENTS=Config/MomentsPhoneWidgets.entitlements",
+            "MomentsPhoneWidgets.appex",
+            "TRUEPREDICATE",
+        ):
+            self.assertIn(expected, ios_wf)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {k: v for k, v in os.environ.items() if not k.startswith(("MOMENTS_TEAM_ID", "MOMENTS_ASC_"))}
+            env["MOMENTS_TEAM_ID"] = "ABCDE12345"
+
+            mac_out = Path(tmp) / "mac.noindex" / "run"
+            mac_dry = subprocess.run(
+                ["bash", str(ROOT / "scripts" / "release_mac.sh"), "--dry-run", "--out", str(mac_out)],
+                cwd=ROOT, env=env, capture_output=True, text=True,
+            )
+            self.assertEqual(mac_dry.returncode, 0, mac_dry.stderr)
+            self.assertIn("MOMENTS_MAC_WIDGET_ENTITLEMENTS=Config/MomentsMacWidgets.entitlements", mac_dry.stdout)
+            self.assertIn("MOMENTS_APP_GROUP=group.com.momentsphotomemory.Moments", mac_dry.stdout)
+
+            ios_out = Path(tmp) / "ios.noindex" / "run"
+            ios_dry = subprocess.run(
+                ["bash", str(ROOT / "scripts" / "release_ios.sh"), "--dry-run", "--out", str(ios_out)],
+                cwd=ROOT, env=env, capture_output=True, text=True,
+            )
+            self.assertEqual(ios_dry.returncode, 0, ios_dry.stderr)
+            self.assertIn("MOMENTS_PHONE_APP_GROUP=group.com.momentsphotomemory.Moments", ios_dry.stdout)
+            self.assertIn("MOMENTS_PHONE_WIDGET_ENTITLEMENTS=Config/MomentsPhoneWidgets.entitlements", ios_dry.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

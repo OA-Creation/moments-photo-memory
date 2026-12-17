@@ -114,6 +114,8 @@ bundle_id="$(xcconfig_value MOMENTS_BUNDLE_ID "$local_config")"
 [[ -n "$bundle_id" ]] || bundle_id="$(xcconfig_value MOMENTS_BUNDLE_ID "$signing")"
 container="$(xcconfig_value MOMENTS_ICLOUD_CONTAINER "$local_config")"
 [[ -n "$container" ]] || container="$(xcconfig_value MOMENTS_ICLOUD_CONTAINER "$signing")"
+app_group="$(xcconfig_value MOMENTS_APP_GROUP "$local_config")"
+[[ -n "$app_group" ]] || app_group="$(xcconfig_value MOMENTS_APP_GROUP "$signing")"
 case "$bundle_id" in
   ""|org.example.*)
     echo "release: bundle identifier '$bundle_id' is a placeholder; release builds use the final one." >&2
@@ -221,6 +223,8 @@ run xcodebuild archive \
   "DEVELOPMENT_TEAM=$team" \
   "CURRENT_PROJECT_VERSION=$build" \
   MOMENTS_ENTITLEMENTS=Config/Moments.entitlements MOMENTS_HARDENED_RUNTIME=YES \
+  MOMENTS_MAC_WIDGET_ENTITLEMENTS=Config/MomentsMacWidgets.entitlements \
+  "MOMENTS_APP_GROUP=$app_group" \
   "MOMENTS_APS_ENVIRONMENT=$aps_env"
 
 cat > "$export_options" <<PLIST
@@ -279,6 +283,10 @@ if [[ $dry_run -eq 0 ]]; then
   }
   grep -q "<string>$container</string>" "$out/entitlements.plist" \
     || { echo "release: the signed app does not name the container $container" >&2; exit 1; }
+  grep -q "<string>$app_group</string>" "$out/entitlements.plist" \
+    || { echo "release: the signed app does not name the App Group $app_group" >&2; exit 1; }
+  [[ "$(entitlement com.apple.developer.weatherkit)" == "true" ]] \
+    || { echo "release: the signed app has no WeatherKit entitlement" >&2; exit 1; }
   [[ "$(entitlement com.apple.security.personal-information.photos-library)" == "true" ]] \
     || { echo "release: the signed app has no Photos entitlement" >&2; exit 1; }
   # Export re-signs with the Developer ID profile, which may rewrite these;
@@ -311,6 +319,38 @@ if [[ $dry_run -eq 0 ]]; then
   built_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")"
   [[ "$built_id" == "$bundle_id" ]] \
     || { echo "release: built bundle identifier $built_id, expected $bundle_id" >&2; exit 1; }
+  # Embedded Mac extensions (MomentsMacWidgets.appex and any future .appex).
+  mac_widget_appex="$app/Contents/PlugIns/MomentsMacWidgets.appex"
+  [[ -d "$mac_widget_appex" ]] \
+    || { echo "release: missing embedded widget extension at $mac_widget_appex" >&2; exit 1; }
+  while IFS= read -r appex; do
+    appex_name="$(basename "$appex")"
+    codesign --verify --strict --verbose=2 "$appex"
+    appex_sig="$(codesign -dvv "$appex" 2>&1)"
+    grep -q '^Authority=Developer ID Application' <<<"$appex_sig" \
+      || { echo "release: $appex_name is not signed with Developer ID" >&2; exit 1; }
+    grep -q 'flags=.*runtime' <<<"$appex_sig" \
+      || { echo "release: $appex_name has no hardened runtime" >&2; exit 1; }
+    grep -q '^Timestamp=' <<<"$appex_sig" \
+      || { echo "release: $appex_name has no secure timestamp" >&2; exit 1; }
+    [[ -f "$appex/Contents/embedded.provisionprofile" ]] \
+      || { echo "release: $appex_name has no embedded.provisionprofile" >&2; exit 1; }
+    appex_ent="$out/${appex_name}.entitlements.plist"
+    codesign -d --entitlements - --xml "$appex" > "$appex_ent"
+    [[ "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.app-sandbox' "$appex_ent" 2>/dev/null || true)" == "true" ]] \
+      || { echo "release: $appex_name must be sandboxed (com.apple.security.app-sandbox=true)" >&2; exit 1; }
+    grep -q "<string>$app_group</string>" "$appex_ent" \
+      || { echo "release: $appex_name does not name App Group $app_group" >&2; exit 1; }
+    ! grep -q 'com.apple.developer.icloud-services' "$appex_ent" \
+      || { echo "release: $appex_name must not carry CloudKit entitlements" >&2; exit 1; }
+    appex_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$appex/Contents/Info.plist")"
+    appex_ver="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$appex/Contents/Info.plist")"
+    appex_bld="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$appex/Contents/Info.plist")"
+    [[ "$appex_id" == "${bundle_id}."* ]] \
+      || { echo "release: $appex_name bundle id $appex_id must start with ${bundle_id}." >&2; exit 1; }
+    [[ "$appex_ver" == "$version" && "$appex_bld" == "$build" ]] \
+      || { echo "release: $appex_name version $appex_ver ($appex_bld), expected $version ($build)" >&2; exit 1; }
+  done < <(find "$app/Contents/PlugIns" -maxdepth 1 -type d -name '*.appex' | sort)
 fi
 run "$root/scripts/check_app_archs.sh" "$app"
 run "$root/scripts/check_date_symbols.sh" "$app"
