@@ -1787,6 +1787,14 @@ extension View {
     func phoneLargeTitleNavigationBar() -> some View {
         background(PhoneLargeTitleBarBridge())
     }
+
+    /// Re-registers an embedded vertical `UICollectionView` (such as
+    /// `MomentsGridView`) with the root view controller's `contentScrollView`
+    /// whenever the view mounts or remounts (for example after clearing an
+    /// empty search/filter or finishing initial async projection).
+    func phoneSyncLargeTitleScrollView() -> some View {
+        background(PhoneEmbeddedScrollViewSyncBridge())
+    }
 }
 
 private struct PhoneLargeTitleBarBridge: UIViewControllerRepresentable {
@@ -1799,9 +1807,54 @@ private struct PhoneLargeTitleBarBridge: UIViewControllerRepresentable {
     }
 }
 
+private struct PhoneEmbeddedScrollViewSyncBridge: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> PhoneEmbeddedScrollViewSyncController {
+        PhoneEmbeddedScrollViewSyncController()
+    }
+
+    func updateUIViewController(_ controller: PhoneEmbeddedScrollViewSyncController, context: Context) {
+        controller.syncIfPossible()
+    }
+}
+
+@MainActor
+private final class PhoneEmbeddedScrollViewSyncController: UIViewController {
+    override func loadView() {
+        let container = UIView(frame: .zero)
+        container.isUserInteractionEnabled = false
+        container.isHidden = true
+        view = container
+    }
+
+    override func didMove(toParent parent: UIViewController?) {
+        super.didMove(toParent: parent)
+        syncIfPossible()
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        syncIfPossible()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        syncIfPossible()
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        syncIfPossible()
+    }
+
+    func syncIfPossible() {
+        guard let nav = navigationController else { return }
+        PhoneLargeTitleBarInstallerController.syncRootScrollView(in: nav)
+    }
+}
+
 @MainActor
 final class PhoneLargeTitleBarInstallerController: UIViewController {
-    private weak var lastExpandedScrollView: UIScrollView?
+    private static var lastExpandedScrollViewKey: UInt8 = 0
 
     override func loadView() {
         let container = UIView(frame: .zero)
@@ -1834,16 +1887,39 @@ final class PhoneLargeTitleBarInstallerController: UIViewController {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        expandInitialLargeTitleIfNeeded()
+        if let nav = navigationController {
+            Self.syncRootScrollView(in: nav)
+        }
     }
 
     func applyIfPossible() {
         guard let nav = navigationController else { return }
         PhoneLargeTitleAppearance.apply(to: nav.navigationBar, traits: traitCollection)
-        if let rootVC = nav.viewControllers.first {
-            syncEmbeddedCollectionScrollViewIfNeeded(in: rootVC)
-            expandInitialLargeTitleIfNeeded()
+        Self.syncRootScrollView(in: nav)
+    }
+
+    static func syncRootScrollView(in nav: UINavigationController) {
+        guard let rootVC = nav.viewControllers.first else { return }
+        syncEmbeddedCollectionScrollViewIfNeeded(in: rootVC)
+        expandInitialLargeTitleIfNeeded(in: nav, rootVC: rootVC)
+    }
+
+    /// Returns `embeddedCollection` when it is live, visible inside `rootView`,
+    /// and differs from `current` (covering both `nil` and a stale/outgoing
+    /// SwiftUI `ScrollView` left behind after an empty-filter or loading swap).
+    static func resolvedEmbeddedCollectionScrollView(
+        current: UIScrollView?,
+        embeddedCollection: UICollectionView?,
+        in rootView: UIView
+    ) -> UICollectionView? {
+        guard let embeddedCollection,
+              embeddedCollection.window != nil,
+              !embeddedCollection.isHidden,
+              embeddedCollection.isDescendant(of: rootView),
+              current !== embeddedCollection else {
+            return nil
         }
+        return embeddedCollection
     }
 
     /// On iOS 26+, a SwiftUI `NavigationStack` combining `.navigationBarTitleDisplayMode(.large)`
@@ -1851,29 +1927,33 @@ final class PhoneLargeTitleBarInstallerController: UIViewController {
     /// its scroll view at the collapsed inline offset (`largeTitle` height 0) until pulled.
     /// Expanding once synchronously at initial resting top shows both the native `.large` title
     /// and the search bar immediately, and still collapses to inline on scroll.
-    private func expandInitialLargeTitleIfNeeded() {
-        guard let nav = navigationController,
-              nav.navigationBar.prefersLargeTitles,
-              let rootVC = nav.viewControllers.first,
+    private static func expandInitialLargeTitleIfNeeded(
+        in nav: UINavigationController,
+        rootVC: UIViewController
+    ) {
+        guard nav.navigationBar.prefersLargeTitles,
               rootVC.navigationItem.largeTitleDisplayMode != .never,
               rootVC.navigationItem.searchController != nil,
-              !rootVC.navigationItem.hidesSearchBarWhenScrolling,
-              let scrollView = rootVC.contentScrollView(for: .top),
-              scrollView !== lastExpandedScrollView,
+              !rootVC.navigationItem.hidesSearchBarWhenScrolling else {
+            setLastExpandedScrollView(nil, on: nav)
+            return
+        }
+        guard let scrollView = rootVC.contentScrollView(for: .top),
+              scrollView !== lastExpandedScrollView(on: nav),
               scrollView.window != nil,
               scrollView.adjustedContentInset.top > 0 else {
             return
         }
         let distanceFromTop: CGFloat = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
         guard abs(distanceFromTop) < 1 else {
-            lastExpandedScrollView = scrollView
+            setLastExpandedScrollView(scrollView, on: nav)
             return
         }
         if nav.navigationBar.bounds.height >= 140 {
-            lastExpandedScrollView = scrollView
+            setLastExpandedScrollView(scrollView, on: nav)
             return
         }
-        lastExpandedScrollView = scrollView
+        setLastExpandedScrollView(scrollView, on: nav)
         let pullOffsetY: CGFloat = -(scrollView.adjustedContentInset.top + 60)
         scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: pullOffsetY), animated: false)
         nav.view.layoutIfNeeded()
@@ -1882,16 +1962,34 @@ final class PhoneLargeTitleBarInstallerController: UIViewController {
         nav.view.layoutIfNeeded()
     }
 
+    private final class WeakScrollViewBox {
+        weak var scrollView: UIScrollView?
+        init(_ scrollView: UIScrollView?) { self.scrollView = scrollView }
+    }
+
+    private static func lastExpandedScrollView(on nav: UINavigationController) -> UIScrollView? {
+        (objc_getAssociatedObject(nav, &lastExpandedScrollViewKey) as? WeakScrollViewBox)?.scrollView
+    }
+
+    private static func setLastExpandedScrollView(_ scrollView: UIScrollView?, on nav: UINavigationController) {
+        let box = scrollView.map(WeakScrollViewBox.init)
+        objc_setAssociatedObject(nav, &lastExpandedScrollViewKey, box, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+    }
+
     /// SwiftUI's `UIHostingController` tracks native SwiftUI `ScrollView`s for
     /// large-title collapse automatically, but a `UIViewControllerRepresentable`
     /// hosting a `UICollectionView` (`MomentsGridController`) can need its
     /// vertical scroll view registered via `setContentScrollView(_:for:)`.
-    private func syncEmbeddedCollectionScrollViewIfNeeded(in rootVC: UIViewController) {
-        guard rootVC.contentScrollView(for: .top) == nil,
-              let collectionView = Self.findVerticalCollectionView(in: rootVC.view) else {
+    private static func syncEmbeddedCollectionScrollViewIfNeeded(in rootVC: UIViewController) {
+        let embedded = findVerticalCollectionView(in: rootVC.view)
+        guard let target = resolvedEmbeddedCollectionScrollView(
+            current: rootVC.contentScrollView(for: .top),
+            embeddedCollection: embedded,
+            in: rootVC.view
+        ) else {
             return
         }
-        rootVC.setContentScrollView(collectionView, for: .top)
+        rootVC.setContentScrollView(target, for: .top)
     }
 
     private static func findVerticalCollectionView(in view: UIView?) -> UICollectionView? {

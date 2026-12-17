@@ -27,10 +27,19 @@ final class PhoneShellUITests: PhoneUITestCase {
         let shotsDir: String? = ProcessInfo.processInfo.environment["IT1_SHOTS_DIR"]
         let shotsLang: String = ProcessInfo.processInfo.environment["IT1_SHOTS_LANG"] ?? "en"
         let shotsAppearance: String = ProcessInfo.processInfo.environment["IT1_SHOTS_APPEARANCE"] ?? "light"
+        let previousAppearance = XCUIDevice.shared.appearance
         if shotsDir != nil {
             XCUIDevice.shared.appearance = shotsAppearance == "dark" ? .dark : .light
         }
-        launch(language: shotsLang, more: ["-MomentsPhoneBulkPhotos", "45"])
+        defer {
+            if shotsDir != nil {
+                XCUIDevice.shared.appearance = previousAppearance
+            }
+        }
+        launch(
+            language: shotsLang,
+            more: ["-MomentsPhoneBulkPhotos", "45", "-MomentsPhonePhotosAccess", "authorized"]
+        )
         let window: XCUIElement = app.windows.firstMatch
 
         func saveShot(_ name: String) {
@@ -61,18 +70,16 @@ final class PhoneShellUITests: PhoneUITestCase {
             saveShot("\(shortName)-\(shotsAppearance)-scrolled")
             let scrolledFrame: CGRect = titleScrolled.frame
 
-            if tab != "tab.recent" {
-                XCTAssertTrue(
-                    scrolledFrame.minY < largeFrame.minY - 12 || scrolledFrame.height < largeFrame.height - 4,
-                    "\(tab) native large title did not collapse to inline on scroll (before=\(largeFrame), scrolled=\(scrolledFrame))"
-                )
-                // Scroll gently upward so the minimized Liquid Glass tab bar expands
-                // back to 3 tabs before switching to the next tab.
-                let upStart = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
-                let upEnd = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55))
-                upStart.press(forDuration: 0.02, thenDragTo: upEnd, withVelocity: .slow, thenHoldForDuration: 0)
-                settle(0.5)
-            }
+            XCTAssertTrue(
+                scrolledFrame.minY < largeFrame.minY - 12 || scrolledFrame.height < largeFrame.height - 4,
+                "\(tab) native large title did not collapse to inline on scroll (before=\(largeFrame), scrolled=\(scrolledFrame))"
+            )
+            // Scroll gently upward so the minimized Liquid Glass tab bar expands
+            // back to 3 tabs before switching to the next tab.
+            let upStart = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
+            let upEnd = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55))
+            upStart.press(forDuration: 0.02, thenDragTo: upEnd, withVelocity: .slow, thenHoldForDuration: 0)
+            settle(0.5)
         }
     }
 

@@ -42,6 +42,58 @@ final class MomentsTabUITests: PhoneUITestCase {
         expect("chapter.photo", "Tapping a Moments section header did not open ChapterReadPage")
     }
 
+    /// Regression test for PR #700 review #1: clearing an empty filter swaps out
+    /// the empty-state SwiftUI `ScrollView` and remounts `MomentsGridView`; the
+    /// remounted `UICollectionView` must re-register as `contentScrollView` so the
+    /// native `.large` title still collapses to inline on scroll.
+    func testMomentsLargeTitleCollapsesOnScrollAfterClearingEmptyFilter() {
+        launch(more: ["-MomentsPhoneBulkPhotos", "45"])
+        XCTAssertTrue(openTab("tab.moments"), "the tab bar has no Moments tab")
+        _ = expect("moments.photo", "Moments photo grid tile is missing")
+
+        expect("moments.filter.open", "Moments filter button is missing").tap()
+        expect("chapters.filter.sheet", "Filter sheet did not appear from Moments")
+        let favoritesSwitch: XCUIElement = app.switches["chapters.filter.favorites"].firstMatch
+        if favoritesSwitch.waitForExistence(timeout: 5) {
+            let innerSwitch: XCUIElement = favoritesSwitch.switches.firstMatch
+            if innerSwitch.exists {
+                innerSwitch.tap()
+            } else {
+                favoritesSwitch.coordinate(withNormalizedOffset: CGVector(dx: 0.88, dy: 0.5)).tap()
+            }
+        } else {
+            expect("chapters.filter.favorites", "Favorites toggle is missing").tap()
+        }
+        expect("chapters.filter.apply", "Apply button is missing").tap()
+        expect("moments.emptyFiltered", "Empty filtered state did not appear")
+
+        // Clearing the filter remounts MomentsGridView after the SwiftUI ScrollView.
+        expect("moments.filter.clear", "Clear filters button is missing").tap()
+        _ = expect("moments.photo", "Photos did not return after clearing filter")
+        settle(0.6)
+
+        let titleBefore: XCUIElement = expectRootTitle(for: "tab.moments", "Moments large title missing after clearing filter")
+        let largeFrame: CGRect = titleBefore.frame
+        XCTAssertGreaterThan(
+            largeFrame.height,
+            30,
+            "Moments should display a native .large title after clearing filter (frame=\(largeFrame))"
+        )
+
+        let window: XCUIElement = app.windows.firstMatch
+        let dragStart = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.76))
+        let dragEnd = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.16))
+        dragStart.press(forDuration: 0.02, thenDragTo: dragEnd, withVelocity: .default, thenHoldForDuration: 0)
+        settle(0.6)
+
+        let titleScrolled: XCUIElement = expectRootTitle(for: "tab.moments", "Moments inline title missing after scrolling remounted grid")
+        let scrolledFrame: CGRect = titleScrolled.frame
+        XCTAssertTrue(
+            scrolledFrame.minY < largeFrame.minY - 12 || scrolledFrame.height < largeFrame.height - 4,
+            "Moments native large title did not collapse on scroll after clearing empty filter (before=\(largeFrame), scrolled=\(scrolledFrame))"
+        )
+    }
+
     /// Search is the system search field and a long press on a photo opens
     /// its menu with the photo lifted above it, favorite first (maple
     /// 2026-12-12).
@@ -829,7 +881,10 @@ final class MomentsTabUITests: PhoneUITestCase {
         expect("settings.open", "Settings button did not return after exiting selection mode")
         XCTAssertTrue(app.searchFields.firstMatch.waitForExistence(timeout: timeout), "Search field did not return after exiting selection mode")
         settle(0.25)
-        expect("moments.photo", "Moments tile missing after exiting selection mode").tap()
+        expect("moments.photo", "Moments tile missing after exiting selection mode")
+        // After scrolling up in selection mode, the first tile can sit partially
+        // behind the restored NavigationBar + SearchField; tap a mid-screen tile.
+        centerPhoto().tap()
         expect("writing.back", "normal tap did not open WritingPage after exiting selection mode")
     }
 

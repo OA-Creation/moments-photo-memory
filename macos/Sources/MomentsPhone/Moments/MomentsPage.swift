@@ -438,8 +438,8 @@ struct MomentsPage: View {
                 sections: sections,
                 sectionsVersion: sectionsVersion,
                 tier: zoomTier,
-                header: AnyView(gridHeader(state: state, count: displayedCount)),
-                headerKey: gridHeaderKey(state: state, count: displayedCount),
+                header: AnyView(gridHeader(state: state)),
+                headerKey: gridHeaderKey(state: state),
                 isPinchEnabled: !isShowingFilter,
                 reduceMotion: effectiveReduceMotion,
                 locale: locale,
@@ -480,6 +480,7 @@ struct MomentsPage: View {
                 }
             )
             .ignoresSafeArea()
+            .phoneSyncLargeTitleScrollView()
             .background(Paper.canvas.ignoresSafeArea())
         } else {
             ScrollView {
@@ -521,7 +522,7 @@ struct MomentsPage: View {
     /// joining banner while joining (the page title lives in the native
     /// `NavigationStack` large title bar).
     @ViewBuilder
-    private func gridHeader(state: ChaptersShelfState, count: Int) -> some View {
+    private func gridHeader(state: ChaptersShelfState) -> some View {
         if state == .joining {
             JoiningBanner()
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -534,7 +535,7 @@ struct MomentsPage: View {
         }
     }
 
-    private func gridHeaderKey(state: ChaptersShelfState, count: Int) -> Int {
+    private func gridHeaderKey(state: ChaptersShelfState) -> Int {
         var hasher = Hasher()
         hasher.combine(state == .joining)
         hasher.combine(locale.identifier)

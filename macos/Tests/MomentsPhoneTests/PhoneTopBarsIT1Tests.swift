@@ -170,4 +170,63 @@ final class PhoneTopBarsIT1Tests: XCTestCase {
         XCTAssertNotNil(navBar.standardAppearance.largeTitleTextAttributes[.foregroundColor] as? UIColor)
         XCTAssertNil(navBar.scrollEdgeAppearance?.backgroundColor)
     }
+
+    @MainActor
+    func testEmbeddedCollectionScrollViewReRegistersOnRemountAfterSwiftUIScrollView() {
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window: UIWindow = scene.map { UIWindow(windowScene: $0) }
+            ?? UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+        let rootVC = UIViewController()
+        let collection = UICollectionView(frame: CGRect(x: 0, y: 0, width: 393, height: 852), collectionViewLayout: UICollectionViewFlowLayout())
+        collection.alwaysBounceVertical = true
+        rootVC.view.addSubview(collection)
+        let nav = UINavigationController(rootViewController: rootVC)
+        window.rootViewController = nav
+        window.makeKeyAndVisible()
+        window.layoutIfNeeded()
+        nav.view.layoutIfNeeded()
+        XCTAssertNotNil(collection.window)
+        defer { window.isHidden = true }
+
+        // 1. Initial mount with nil contentScrollView -> registers embedded collection.
+        XCTAssertTrue(
+            PhoneLargeTitleBarInstallerController.resolvedEmbeddedCollectionScrollView(
+                current: nil,
+                embeddedCollection: collection,
+                in: rootVC.view
+            ) === collection
+        )
+
+        // 2. Remount after an empty filter/loading SwiftUI ScrollView -> re-registers new collection.
+        let previousScrollView = UIScrollView()
+        rootVC.setContentScrollView(previousScrollView, for: .top)
+        XCTAssertTrue(
+            PhoneLargeTitleBarInstallerController.resolvedEmbeddedCollectionScrollView(
+                current: rootVC.contentScrollView(for: .top),
+                embeddedCollection: collection,
+                in: rootVC.view
+            ) === collection
+        )
+        PhoneLargeTitleBarInstallerController.syncRootScrollView(in: nav)
+        XCTAssertTrue(rootVC.contentScrollView(for: .top) === collection)
+
+        // 3. Already registered to the same collection -> no-op.
+        XCTAssertNil(
+            PhoneLargeTitleBarInstallerController.resolvedEmbeddedCollectionScrollView(
+                current: rootVC.contentScrollView(for: .top),
+                embeddedCollection: collection,
+                in: rootVC.view
+            )
+        )
+
+        // 4. Hidden or detached collection -> ignored.
+        collection.isHidden = true
+        XCTAssertNil(
+            PhoneLargeTitleBarInstallerController.resolvedEmbeddedCollectionScrollView(
+                current: nil,
+                embeddedCollection: collection,
+                in: rootVC.view
+            )
+        )
+    }
 }
