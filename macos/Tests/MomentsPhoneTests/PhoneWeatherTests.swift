@@ -189,6 +189,49 @@ final class PhoneWeatherTests: XCTestCase {
             ),
             snapshot
         )
+
+        // Mismatched loaded key (e.g., photo's date or location changed in place) must NOT show stale weather.
+        let otherDayKey = try XCTUnwrap(WeatherQueryKey(coordinate: request.key.coordinate, dayKey: "2024-06-16"))
+        let staleDaySnapshot = DayWeatherSnapshot(
+            key: otherDayKey,
+            conditionKind: .rain,
+            symbolName: "cloud.rain",
+            highCelsius: 17,
+            lowCelsius: 11
+        )
+        XCTAssertNil(
+            WritingWeatherSupport.visibleSnapshot(
+                for: photoWithLocation,
+                isEnabled: true,
+                cachedLookup: { _ in nil },
+                loadedByPhotoID: [photoWithLocation.id: staleDaySnapshot]
+            ),
+            "Loaded snapshot from a different day must never be displayed for the updated photo"
+        )
+
+        let otherCoord = try XCTUnwrap(CoarseGeoCoordinate(latitude: 35.7, longitude: 139.7))
+        let otherLocKey = try XCTUnwrap(WeatherQueryKey(coordinate: otherCoord, dayKey: "2024-06-15"))
+        let staleLocSnapshot = DayWeatherSnapshot(
+            key: otherLocKey,
+            conditionKind: .clear,
+            symbolName: "sun.max",
+            highCelsius: 28,
+            lowCelsius: 20
+        )
+        XCTAssertNil(
+            WritingWeatherSupport.visibleSnapshot(
+                for: photoWithLocation,
+                isEnabled: true,
+                cachedLookup: { _ in nil },
+                loadedByPhotoID: [photoWithLocation.id: staleLocSnapshot]
+            ),
+            "Loaded snapshot from a different location must never be displayed for the updated photo"
+        )
+
+        // Fetching nil for the current photo clears any stale entry in loadedByPhotoID.
+        var loaded: [String: DayWeatherSnapshot] = [photoWithLocation.id: snapshot]
+        WritingWeatherSupport.applyFetchedResult(nil, for: photoWithLocation.id, in: &loaded)
+        XCTAssertNil(loaded[photoWithLocation.id], "A nil fetch result must clear any stale loaded snapshot")
     }
 
     func testWritingPlaceMetadataRowHasNoVerticalLayoutJumpWhileWeatherLoads() throws {

@@ -63,10 +63,12 @@ struct WritingPlaceMetadataRow: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
+                    .animation(Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion), value: dayWeather)
                 } else {
                     HStack(alignment: .center, spacing: 8) {
                         if !place.isEmpty {
                             placeNameView(place, lineLimit: 1)
+                                .layoutPriority(1)
                         }
                         if !dateText.isEmpty {
                             dateView(lineLimit: 1)
@@ -75,7 +77,6 @@ struct WritingPlaceMetadataRow: View {
                         if let dayWeather {
                             WeatherBadge(snapshot: dayWeather, font: .footnote, accessibilityID: "writing.weather")
                                 .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
                                 .transition(.opacity)
                         }
                         if placeState.description != nil {

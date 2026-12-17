@@ -166,7 +166,7 @@ final class WeatherServiceTests: XCTestCase {
         let service = WeatherKitService(
             fetcher: fetcher,
             cache: cache,
-            isEnabled: { WeatherSettings.isEnabled(in: testDefaults) }
+            isEnabled: { WeatherSettings.isEnabled(in: testDefaults, arguments: []) }
         )
 
         let utc = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
@@ -215,7 +215,7 @@ final class WeatherServiceTests: XCTestCase {
         let reloadedService = WeatherKitService(
             fetcher: reloadedFetcher,
             cache: reloadedCache,
-            isEnabled: { WeatherSettings.isEnabled(in: testDefaults) }
+            isEnabled: { WeatherSettings.isEnabled(in: testDefaults, arguments: []) }
         )
 
         XCTAssertEqual(reloadedService.cachedWeather(for: secondPhotoSameCell), firstResult)
@@ -242,7 +242,7 @@ final class WeatherServiceTests: XCTestCase {
         let service = WeatherKitService(
             fetcher: fetcher,
             cache: cache,
-            isEnabled: { WeatherSettings.isEnabled(in: testDefaults) }
+            isEnabled: { WeatherSettings.isEnabled(in: testDefaults, arguments: []) }
         )
 
         let request = try XCTUnwrap(
@@ -343,6 +343,148 @@ final class WeatherServiceTests: XCTestCase {
         XCTAssertEqual(cache.count, 0, "Unmatched forecast must never cache a wrong day")
         XCTAssertNil(service.cachedWeather(for: request))
         XCTAssertEqual(fetcher.callCount, 1)
+    }
+
+    func testTurningOffMidFetchCancelsInFlightTaskLogsNothingAndBlocksFollowUp() async throws {
+        WeatherSettings.setEnabled(true, in: defaults)
+        let testDefaults = try XCTUnwrap(defaults)
+        let center = NotificationCenter()
+        let cache = WeatherCache(directoryURL: tempDir)
+
+        final class FetchProbe: @unchecked Sendable {
+            private let lock = NSLock()
+            private var startedContinuation: CheckedContinuation<Void, Never>?
+            private var hasStarted = false
+            private var _wasCancelled = false
+
+            var wasCancelled: Bool {
+                lock.lock()
+                defer { lock.unlock() }
+                return _wasCancelled
+            }
+
+            func markStarted() {
+                lock.lock()
+                hasStarted = true
+                let cont = startedContinuation
+                startedContinuation = nil
+                lock.unlock()
+                cont?.resume()
+            }
+
+            func markCancelled() {
+                lock.lock()
+                _wasCancelled = true
+                lock.unlock()
+            }
+
+            func waitUntilStarted() async {
+                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                    lock.lock()
+                    if hasStarted {
+                        lock.unlock()
+                        continuation.resume()
+                    } else {
+                        startedContinuation = continuation
+                        lock.unlock()
+                    }
+                }
+            }
+        }
+
+        let probe = FetchProbe()
+        let fetcher = FakeWeatherFetcher { _ in
+            probe.markStarted()
+            return try await withTaskCancellationHandler {
+                try await Task.sleep(for: .seconds(10))
+                return nil
+            } onCancel: {
+                probe.markCancelled()
+            }
+        }
+
+        let service = WeatherKitService(
+            fetcher: fetcher,
+            cache: cache,
+            isEnabled: { WeatherSettings.isEnabled(in: testDefaults, arguments: []) },
+            notificationCenter: center
+        )
+        let request = try XCTUnwrap(
+            WeatherRequest.make(
+                latitude: 35.6762,
+                longitude: 139.6503,
+                captureDate: Date(timeIntervalSince1970: 1_718_462_262),
+                timeZone: try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+            )
+        )
+
+        let errorCountBefore = MomentsLog.journal.recent.filter { $0.name == "weather-fetch-failed" }.count
+        let pending = Task { await service.weather(for: request) }
+        await probe.waitUntilStarted()
+
+        // Flip Weather OFF mid-fetch and broadcast .weatherSettingsDidChange.
+        WeatherSettings.setEnabled(false, in: testDefaults)
+        center.post(name: .weatherSettingsDidChange, object: nil)
+
+        let result = await pending.value
+        XCTAssertTrue(probe.wasCancelled, "Turning Weather OFF mid-fetch must cancel the in-flight task")
+        XCTAssertNil(result)
+        XCTAssertEqual(cache.count, 0, "Cancelled mid-fetch request must not write to WeatherCache")
+        let errorCountAfter = MomentsLog.journal.recent.filter { $0.name == "weather-fetch-failed" }.count
+        XCTAssertEqual(errorCountAfter, errorCountBefore, "Turning Weather OFF mid-fetch must not log weather-fetch-failed")
+
+        // Follow-up request while OFF must start 0 new fetches.
+        let followUp = await service.weather(for: request)
+        XCTAssertNil(followUp)
+        XCTAssertEqual(fetcher.callCount, 1, "No new weather request may start after Weather is turned OFF")
+    }
+
+    func testMidFetchNonCancellationErrorAfterDisableLogsNothing() async throws {
+        enum SampleError: Error { case timedOut }
+        WeatherSettings.setEnabled(true, in: defaults)
+        let testDefaults = try XCTUnwrap(defaults)
+        let center = NotificationCenter()
+        let cache = WeatherCache(directoryURL: tempDir)
+
+        let fetcher = FakeWeatherFetcher { _ in
+            WeatherSettings.setEnabled(false, in: testDefaults)
+            center.post(name: .weatherSettingsDidChange, object: nil)
+            throw SampleError.timedOut
+        }
+        let service = WeatherKitService(
+            fetcher: fetcher,
+            cache: cache,
+            isEnabled: { WeatherSettings.isEnabled(in: testDefaults, arguments: []) },
+            notificationCenter: center
+        )
+        let request = try XCTUnwrap(
+            WeatherRequest.make(
+                latitude: 48.8566,
+                longitude: 2.3522,
+                captureDate: Date(timeIntervalSince1970: 1_718_462_262),
+                timeZone: try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+            )
+        )
+
+        let errorCountBefore = MomentsLog.journal.recent.filter { $0.name == "weather-fetch-failed" }.count
+        let result = await service.weather(for: request)
+        XCTAssertNil(result)
+        let errorCountAfter = MomentsLog.journal.recent.filter { $0.name == "weather-fetch-failed" }.count
+        XCTAssertEqual(errorCountAfter, errorCountBefore, "Errors arriving after Weather is turned OFF must not log")
+    }
+
+    func testAppleWeatherKitFetcherNeverCallsLiveServiceInTestProcess() async throws {
+        XCTAssertTrue(TestDataIsolationGuard.isTestProcess)
+        let request = try XCTUnwrap(
+            WeatherRequest.make(
+                latitude: 35.6762,
+                longitude: 139.6503,
+                captureDate: Date(timeIntervalSince1970: 1_718_462_262),
+                timeZone: try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+            )
+        )
+        let result = try await AppleWeatherKitFetcher().fetchDayWeather(for: request)
+        XCTAssertNil(result, "AppleWeatherKitFetcher must return nil without invoking live WeatherKit in a test process")
     }
 
     func testTestDataIsolationForSettingsAndCache() {

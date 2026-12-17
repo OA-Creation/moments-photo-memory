@@ -140,18 +140,46 @@ enum WritingWeatherSupport {
 
     static func visibleSnapshot(
         for photo: TimelineItemSnapshot,
+        request: WeatherRequest?,
         isEnabled: Bool,
         cachedLookup: (WeatherRequest) -> DayWeatherSnapshot?,
-        loadedByPhotoID: [String: DayWeatherSnapshot],
-        timeZone: TimeZone = .autoupdatingCurrent
+        loadedByPhotoID: [String: DayWeatherSnapshot]
     ) -> DayWeatherSnapshot? {
-        guard isEnabled, let request = request(for: photo, timeZone: timeZone) else {
+        guard isEnabled, let request else {
             return nil
         }
         if let cached = cachedLookup(request) {
             return cached
         }
-        return loadedByPhotoID[photo.id]
+        if let loaded = loadedByPhotoID[photo.id], loaded.key == request.key {
+            return loaded
+        }
+        return nil
+    }
+
+    static func visibleSnapshot(
+        for photo: TimelineItemSnapshot,
+        isEnabled: Bool,
+        cachedLookup: (WeatherRequest) -> DayWeatherSnapshot?,
+        loadedByPhotoID: [String: DayWeatherSnapshot],
+        timeZone: TimeZone = .autoupdatingCurrent
+    ) -> DayWeatherSnapshot? {
+        visibleSnapshot(
+            for: photo,
+            request: request(for: photo, timeZone: timeZone),
+            isEnabled: isEnabled,
+            cachedLookup: cachedLookup,
+            loadedByPhotoID: loadedByPhotoID
+        )
+    }
+
+    /// Updates or clears the loaded snapshot entry for `photoID` after a fetch completes.
+    static func applyFetchedResult(
+        _ fetched: DayWeatherSnapshot?,
+        for photoID: String,
+        in loadedByPhotoID: inout [String: DayWeatherSnapshot]
+    ) {
+        loadedByPhotoID[photoID] = fetched
     }
 }
 
@@ -1233,6 +1261,7 @@ struct WritingPage: View {
             _ = weatherSettingsToken
             return WritingWeatherSupport.visibleSnapshot(
                 for: photo,
+                request: activeWeatherRequest,
                 isEnabled: isWeatherEnabled,
                 cachedLookup: { resolvedWeatherService.cachedWeather(for: $0) },
                 loadedByPhotoID: dayWeatherByPhotoID
@@ -1275,10 +1304,14 @@ struct WritingPage: View {
             await focusNotificationArrivalIfNeeded(arrival)
         }
         .task(id: WeatherTaskKey(photoID: currentID, request: activeWeatherRequest, settingsToken: weatherSettingsToken)) {
-            guard isWeatherEnabled, let request = activeWeatherRequest else {
+            guard isWeatherEnabled else {
                 if !dayWeatherByPhotoID.isEmpty {
                     dayWeatherByPhotoID.removeAll()
                 }
+                return
+            }
+            guard let request = activeWeatherRequest else {
+                WritingWeatherSupport.applyFetchedResult(nil, for: currentID, in: &dayWeatherByPhotoID)
                 return
             }
             let service = resolvedWeatherService
@@ -1292,9 +1325,7 @@ struct WritingPage: View {
             guard !Task.isCancelled, isWeatherEnabled else { return }
             let fetched = await service.weather(for: request)
             guard !Task.isCancelled, isWeatherEnabled else { return }
-            if let fetched {
-                dayWeatherByPhotoID[currentID] = fetched
-            }
+            WritingWeatherSupport.applyFetchedResult(fetched, for: currentID, in: &dayWeatherByPhotoID)
         }
         .onReceive(NotificationCenter.default.publisher(for: .weatherSettingsDidChange)) { _ in
             weatherSettingsToken &+= 1

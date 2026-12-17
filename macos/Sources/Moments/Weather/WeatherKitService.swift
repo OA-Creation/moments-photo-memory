@@ -19,6 +19,11 @@ protocol WeatherFetching: Sendable {
 /// Live Apple WeatherKit fetcher using only the pre-truncated `WeatherRequest`.
 struct AppleWeatherKitFetcher: WeatherFetching {
     func fetchDayWeather(for request: WeatherRequest) async throws -> DayWeatherSnapshot? {
+        #if DEBUG
+        if TestDataIsolationGuard.isTestProcess {
+            return nil
+        }
+        #endif
         #if canImport(WeatherKit) && canImport(CoreLocation)
         let coarseLocation = CLLocation(
             latitude: request.key.coordinate.latitude,
@@ -70,8 +75,10 @@ final class WeatherKitService: @unchecked Sendable {
     private let fetcher: any WeatherFetching
     private let cache: WeatherCache
     private let isEnabled: @Sendable () -> Bool
+    private let notificationCenter: NotificationCenter
     private let lock = NSLock()
     private var inFlight: [WeatherQueryKey: Task<DayWeatherSnapshot?, Never>] = [:]
+    private var settingsObserver: NSObjectProtocol?
 
     var isFeatureEnabled: Bool {
         isEnabled()
@@ -80,11 +87,42 @@ final class WeatherKitService: @unchecked Sendable {
     init(
         fetcher: any WeatherFetching = AppleWeatherKitFetcher(),
         cache: WeatherCache = .shared,
-        isEnabled: @escaping @Sendable () -> Bool = { WeatherSettings.isEnabled() }
+        isEnabled: @escaping @Sendable () -> Bool = { WeatherSettings.isEnabled() },
+        notificationCenter: NotificationCenter = .default
     ) {
         self.fetcher = fetcher
         self.cache = cache
         self.isEnabled = isEnabled
+        self.notificationCenter = notificationCenter
+        self.settingsObserver = notificationCenter.addObserver(
+            forName: .weatherSettingsDidChange,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            guard let self, !self.isEnabled() else { return }
+            self.cancelAllInFlight()
+        }
+    }
+
+    deinit {
+        if let settingsObserver {
+            notificationCenter.removeObserver(settingsObserver)
+        }
+    }
+
+    /// Cancels all in-flight weather lookups immediately (for example when the
+    /// user switches Weather off in Settings mid-fetch).
+    func cancelAllInFlight() {
+        let tasksToCancel: [Task<DayWeatherSnapshot?, Never>] = {
+            lock.lock()
+            defer { lock.unlock() }
+            let tasks = Array(inFlight.values)
+            inFlight.removeAll()
+            return tasks
+        }()
+        for task in tasksToCancel {
+            task.cancel()
+        }
     }
 
     /// Synchronous cache lookup for zero-flicker rendering when already cached.
@@ -102,6 +140,7 @@ final class WeatherKitService: @unchecked Sendable {
         }
 
         enum LookupAction {
+            case disabled
             case cached(DayWeatherSnapshot)
             case awaitTask(Task<DayWeatherSnapshot?, Never>)
         }
@@ -109,6 +148,7 @@ final class WeatherKitService: @unchecked Sendable {
         let action: LookupAction = {
             lock.lock()
             defer { lock.unlock() }
+            guard isEnabled() else { return .disabled }
             if let hit = cache.snapshot(for: request.key) {
                 return .cached(hit)
             }
@@ -116,16 +156,18 @@ final class WeatherKitService: @unchecked Sendable {
                 return .awaitTask(existing)
             }
             let created = Task<DayWeatherSnapshot?, Never> { [fetcher, cache, isEnabled] in
-                guard isEnabled() else { return nil }
+                guard !Task.isCancelled, isEnabled() else { return nil }
                 do {
                     guard let snapshot = try await fetcher.fetchDayWeather(for: request) else {
                         return nil
                     }
-                    guard isEnabled() else { return nil }
+                    guard !Task.isCancelled, isEnabled() else { return nil }
                     cache.store(snapshot)
                     return snapshot
                 } catch {
-                    MomentsLog.error(.app, "weather-fetch-failed", error: error)
+                    if !(error is CancellationError) && !Task.isCancelled && isEnabled() {
+                        MomentsLog.error(.app, "weather-fetch-failed", error: error)
+                    }
                     return nil
                 }
             }
@@ -134,6 +176,8 @@ final class WeatherKitService: @unchecked Sendable {
         }()
 
         switch action {
+        case .disabled:
+            return nil
         case .cached(let hit):
             guard isEnabled() else { return nil }
             return hit
@@ -144,7 +188,7 @@ final class WeatherKitService: @unchecked Sendable {
                 inFlight.removeValue(forKey: request.key)
             }
             lock.unlock()
-            guard isEnabled() else { return nil }
+            guard !Task.isCancelled, isEnabled() else { return nil }
             return result
         }
     }
