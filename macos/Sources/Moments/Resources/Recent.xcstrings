@@ -116,29 +116,6 @@
         }
       }
     },
-    "Add birthdays, anniversaries, or any date worth keeping." : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Halte Geburtstage, Jahrestage oder besondere Tage fest."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Add birthdays, anniversaries, or any date worth keeping."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "记下生日、纪念日，或任何值得留住的日子。"
-          }
-        }
-      }
-    },
     "Add Day" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -158,6 +135,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "添加日子"
+          }
+        }
+      }
+    },
+    "Add birthdays, anniversaries, or any date worth keeping." : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Halte Geburtstage, Jahrestage oder besondere Tage fest."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add birthdays, anniversaries, or any date worth keeping."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "记下生日、纪念日，或任何值得留住的日子。"
           }
         }
       }
@@ -346,6 +346,72 @@
         }
       }
     },
+    "Daily" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alltag"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Daily"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "日常"
+          }
+        }
+      }
+    },
+    "Daily shares" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Geteilter Alltag"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Daily shares"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "日常分享"
+          }
+        }
+      }
+    },
+    "Daily shares · %lld unread" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Geteilter Alltag · %lld ungelesen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Daily shares · %lld unread"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "日常分享 · %lld 条未读"
+          }
+        }
+      }
+    },
     "Day %lld together" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -388,29 +454,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "日子名称"
-          }
-        }
-      }
-    },
-    "days" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tage"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "days"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "天"
           }
         }
       }
@@ -599,6 +642,29 @@
         }
       }
     },
+    "Keep Writing" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Weiterschreiben"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keep Writing"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "继续写"
+          }
+        }
+      }
+    },
     "Keep in Chapter" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -691,29 +757,6 @@
         }
       }
     },
-    "Keep Writing" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Weiterschreiben"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Keep Writing"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "继续写"
-          }
-        }
-      }
-    },
     "Kept in “%@”" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -756,6 +799,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "写给未来的信"
+          }
+        }
+      }
+    },
+    "Like" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gefällt mir"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Like"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "喜欢"
           }
         }
       }
@@ -898,6 +963,28 @@
         }
       }
     },
+    "No daily shares yet" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Noch nichts aus dem Alltag"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No daily shares yet"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "还没有日常分享"
+          }
+        }
+      }
+    },
     "No recent memories or replies yet." : {
       "extractionState" : "stale",
       "localizations" : {
@@ -917,6 +1004,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "还没有新的回忆或留言。"
+          }
+        }
+      }
+    },
+    "No shares in this circle yet" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Noch nichts in diesem Kreis"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No shares in this circle yet"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这个小群还没有日常分享"
           }
         }
       }
@@ -1099,6 +1208,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "其他"
+          }
+        }
+      }
+    },
+    "Photos you share from Recent will appear here, separate from your chapters." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fotos, die du aus „Zuletzt“ teilst, erscheinen hier – getrennt von deinen Kapiteln."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Photos you share from Recent will appear here, separate from your chapters."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你在「最近」里随手发出的照片会出现在这里，不会混进篇章。"
           }
         }
       }
@@ -1813,6 +1944,28 @@
         }
       }
     },
+    "Us" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wir zwei"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Us"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "我们俩"
+          }
+        }
+      }
+    },
     "View My Recent Photos" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -1927,6 +2080,28 @@
         }
       }
     },
+    "Write a reply…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Antwort schreiben …"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Write a reply…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "写留言…"
+          }
+        }
+      }
+    },
     "Year %lld today" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -1946,6 +2121,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "今天满 %lld 周年"
+          }
+        }
+      }
+    },
+    "days" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tage"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "days"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "天"
           }
         }
       }
