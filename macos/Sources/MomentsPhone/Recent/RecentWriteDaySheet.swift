@@ -34,6 +34,111 @@ enum RecentWriteClosePolicy {
         let trimmed: String = normalized(draft)
         return !trimmed.isEmpty && trimmed != normalized(initial)
     }
+
+    static func shouldRestoreBaselineOnDismissWithoutCommit(didBackgroundFlush: Bool, didExplicitlyFinish: Bool) -> Bool {
+        didBackgroundFlush && !didExplicitlyFinish
+    }
+}
+
+/// Pure session state for `RecentWriteDaySheet` and `RecentLocalPhotoSheet`
+/// (Product #14). Freezes `baseline` once when the sheet opens so parent
+/// re-renders after a background safety flush never overwrite the pre-edit
+/// baseline, and tracks whether a prior background flush must be rolled back
+/// when discarding or dismissing back at baseline.
+struct RecentWriteDraftSession: Equatable {
+    enum CloseTapOutcome: Equatable {
+        case askConfirmation
+        case dismiss(restoreText: String?)
+    }
+
+    struct CommitOutcome: Equatable {
+        let savedText: String
+        let playsSentFeedback: Bool
+    }
+
+    let baseline: String
+    var text: String
+    private(set) var didExplicitlyFinish = false
+    private(set) var didBackgroundFlush = false
+
+    init(initialText: String) {
+        self.baseline = initialText
+        self.text = initialText
+    }
+
+    var hasUnsavedChanges: Bool {
+        RecentWriteClosePolicy.hasUnsavedChanges(draft: text, initial: baseline)
+    }
+
+    var canCommit: Bool {
+        RecentWriteClosePolicy.canCommit(draft: text, initial: baseline)
+    }
+
+    var closeAction: RecentWriteClosePolicy.CloseAction {
+        RecentWriteClosePolicy.closeAction(draft: text, initial: baseline)
+    }
+
+    mutating func handleBackground() -> String? {
+        guard RecentWriteClosePolicy.shouldFlushOnBackground(
+            draft: text,
+            initial: baseline,
+            didExplicitlyFinish: didExplicitlyFinish
+        ) else {
+            return nil
+        }
+        didBackgroundFlush = true
+        return text
+    }
+
+    mutating func handleCloseTap() -> CloseTapOutcome {
+        switch closeAction {
+        case .askConfirmation:
+            return .askConfirmation
+        case .dismissImmediately:
+            let restore: String? = RecentWriteClosePolicy.shouldRestoreBaselineOnDismissWithoutCommit(
+                didBackgroundFlush: didBackgroundFlush,
+                didExplicitlyFinish: didExplicitlyFinish
+            ) ? baseline : nil
+            didExplicitlyFinish = true
+            didBackgroundFlush = false
+            return .dismiss(restoreText: restore)
+        }
+    }
+
+    mutating func handleDiscard() -> String? {
+        guard !didExplicitlyFinish else { return nil }
+        let restore: String? = RecentWriteClosePolicy.shouldRestoreBaselineOnDismissWithoutCommit(
+            didBackgroundFlush: didBackgroundFlush,
+            didExplicitlyFinish: didExplicitlyFinish
+        ) ? baseline : nil
+        didExplicitlyFinish = true
+        didBackgroundFlush = false
+        return restore
+    }
+
+    mutating func handleCommit() -> CommitOutcome? {
+        guard !didExplicitlyFinish else { return nil }
+        didExplicitlyFinish = true
+        didBackgroundFlush = false
+        return CommitOutcome(
+            savedText: text,
+            playsSentFeedback: RecentWriteClosePolicy.shouldPlaySentFeedback(draft: text, initial: baseline)
+        )
+    }
+
+    mutating func handleDisappear() -> String? {
+        guard !hasUnsavedChanges,
+              RecentWriteClosePolicy.shouldRestoreBaselineOnDismissWithoutCommit(
+                didBackgroundFlush: didBackgroundFlush,
+                didExplicitlyFinish: didExplicitlyFinish
+              )
+        else {
+            return nil
+        }
+        didExplicitlyFinish = true
+        didBackgroundFlush = false
+        return baseline
+    }
 }
 
 /// Stage-2 "Write about this day…" sheet (mock-up B4): keeps this day's photos
@@ -43,16 +148,13 @@ enum RecentWriteClosePolicy {
 struct RecentWriteDaySheet: View {
     let dayGroup: RecentDayGroup
     let dayTitle: String
-    let initialText: String
     let photosController: RecentPhotosController
     var videoPhotoIDs: Set<String> = []
     let onSave: (String) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
-    @State private var text: String
-    @State private var didExplicitlyFinish = false
-    @State private var didBackgroundFlush = false
+    @State private var session: RecentWriteDraftSession
     @State private var showsCloseConfirmation = false
     @State private var sentTrigger = 0
     @FocusState private var isEditorFocused: Bool
@@ -69,19 +171,10 @@ struct RecentWriteDaySheet: View {
     ) {
         self.dayGroup = dayGroup
         self.dayTitle = dayTitle
-        self.initialText = initialText
         self.photosController = photosController
         self.videoPhotoIDs = videoPhotoIDs
         self.onSave = onSave
-        _text = State(initialValue: initialText)
-    }
-
-    private var hasUnsavedChanges: Bool {
-        RecentWriteClosePolicy.hasUnsavedChanges(draft: text, initial: initialText)
-    }
-
-    private var canCommit: Bool {
-        RecentWriteClosePolicy.canCommit(draft: text, initial: initialText)
+        _session = State(initialValue: RecentWriteDraftSession(initialText: initialText))
     }
 
     var body: some View {
@@ -105,12 +198,12 @@ struct RecentWriteDaySheet: View {
                         saveAndClose()
                     }
                     .fontWeight(.semibold)
-                    .disabled(!canCommit)
+                    .disabled(!session.canCommit)
                     .accessibilityIdentifier("recent.writeDay.done")
                 }
             }
         }
-        .interactiveDismissDisabled(hasUnsavedChanges)
+        .interactiveDismissDisabled(session.hasUnsavedChanges)
         .confirmationDialog(
             String(localized: "Keep what you wrote?", table: "Recent"),
             isPresented: $showsCloseConfirmation,
@@ -134,15 +227,13 @@ struct RecentWriteDaySheet: View {
             isEditorFocused = true
         }
         .onChange(of: scenePhase) { (_: ScenePhase, phase: ScenePhase) in
-            if phase == .background,
-               RecentWriteClosePolicy.shouldFlushOnBackground(
-                draft: text,
-                initial: initialText,
-                didExplicitlyFinish: didExplicitlyFinish
-               )
-            {
-                didBackgroundFlush = true
-                onSave(text)
+            if phase == .background, let flushed = session.handleBackground() {
+                onSave(flushed)
+            }
+        }
+        .onDisappear {
+            if let restore = session.handleDisappear() {
+                onSave(restore)
             }
         }
     }
@@ -170,7 +261,7 @@ struct RecentWriteDaySheet: View {
         VStack(alignment: .leading, spacing: 8) {
             TextField(
                 String(localized: "Write about this day…"),
-                text: $text,
+                text: $session.text,
                 axis: .vertical
             )
             .font(PaperType.memory)
@@ -188,32 +279,31 @@ struct RecentWriteDaySheet: View {
     }
 
     private func handleCloseTap() {
-        switch RecentWriteClosePolicy.closeAction(draft: text, initial: initialText) {
-        case .dismissImmediately:
-            didExplicitlyFinish = true
-            dismiss()
+        switch session.handleCloseTap() {
         case .askConfirmation:
             isEditorFocused = false
             showsCloseConfirmation = true
+        case .dismiss(let restoreText):
+            if let restoreText {
+                onSave(restoreText)
+            }
+            dismiss()
         }
     }
 
     private func discardAndClose() {
-        guard !didExplicitlyFinish else { return }
-        didExplicitlyFinish = true
-        if didBackgroundFlush {
-            onSave(initialText)
+        if let restoreText = session.handleDiscard() {
+            onSave(restoreText)
         }
         dismiss()
     }
 
     private func saveAndClose() {
-        guard !didExplicitlyFinish else { return }
-        didExplicitlyFinish = true
-        if RecentWriteClosePolicy.shouldPlaySentFeedback(draft: text, initial: initialText) {
+        guard let outcome = session.handleCommit() else { return }
+        if outcome.playsSentFeedback {
             sentTrigger += 1
         }
-        onSave(text)
+        onSave(outcome.savedText)
         dismiss()
     }
 }
@@ -223,7 +313,6 @@ struct RecentWriteDaySheet: View {
 /// write a memory immediately instead of hitting an empty shared-shelf lookup.
 struct RecentLocalPhotoSheet: View {
     let photo: RecentLocalPhoto
-    let initialText: String
     let photosController: RecentPhotosController
     var isVideo: Bool = false
     let onSave: (String) -> Void
@@ -231,9 +320,7 @@ struct RecentLocalPhotoSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var text: String
-    @State private var didExplicitlyFinish = false
-    @State private var didBackgroundFlush = false
+    @State private var session: RecentWriteDraftSession
     @State private var showsCloseConfirmation = false
     @State private var sentTrigger = 0
     @FocusState private var isEditorFocused: Bool
@@ -251,19 +338,10 @@ struct RecentLocalPhotoSheet: View {
         onSave: @escaping (String) -> Void
     ) {
         self.photo = photo
-        self.initialText = initialText
         self.photosController = photosController
         self.isVideo = isVideo
         self.onSave = onSave
-        _text = State(initialValue: initialText)
-    }
-
-    private var hasUnsavedChanges: Bool {
-        RecentWriteClosePolicy.hasUnsavedChanges(draft: text, initial: initialText)
-    }
-
-    private var canCommit: Bool {
-        RecentWriteClosePolicy.canCommit(draft: text, initial: initialText)
+        _session = State(initialValue: RecentWriteDraftSession(initialText: initialText))
     }
 
     var body: some View {
@@ -289,7 +367,7 @@ struct RecentLocalPhotoSheet: View {
 
                     TextField(
                         String(localized: "Write a memory…"),
-                        text: $text,
+                        text: $session.text,
                         axis: .vertical
                     )
                     .font(PaperType.memory)
@@ -318,12 +396,12 @@ struct RecentLocalPhotoSheet: View {
                         saveAndClose()
                     }
                     .fontWeight(.semibold)
-                    .disabled(!canCommit)
+                    .disabled(!session.canCommit)
                     .accessibilityIdentifier("recent.localPhoto.done")
                 }
             }
         }
-        .interactiveDismissDisabled(hasUnsavedChanges)
+        .interactiveDismissDisabled(session.hasUnsavedChanges)
         .confirmationDialog(
             String(localized: "Keep what you wrote?", table: "Recent"),
             isPresented: $showsCloseConfirmation,
@@ -344,51 +422,48 @@ struct RecentLocalPhotoSheet: View {
         }
         .phoneFeedback(.memorySent, trigger: sentTrigger)
         .onAppear {
-            if initialText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if RecentWriteClosePolicy.normalized(session.baseline).isEmpty {
                 isEditorFocused = true
             }
         }
         .onChange(of: scenePhase) { (_: ScenePhase, phase: ScenePhase) in
-            if phase == .background,
-               RecentWriteClosePolicy.shouldFlushOnBackground(
-                draft: text,
-                initial: initialText,
-                didExplicitlyFinish: didExplicitlyFinish
-               )
-            {
-                didBackgroundFlush = true
-                onSave(text)
+            if phase == .background, let flushed = session.handleBackground() {
+                onSave(flushed)
+            }
+        }
+        .onDisappear {
+            if let restore = session.handleDisappear() {
+                onSave(restore)
             }
         }
     }
 
     private func handleCloseTap() {
-        switch RecentWriteClosePolicy.closeAction(draft: text, initial: initialText) {
-        case .dismissImmediately:
-            didExplicitlyFinish = true
-            dismiss()
+        switch session.handleCloseTap() {
         case .askConfirmation:
             isEditorFocused = false
             showsCloseConfirmation = true
+        case .dismiss(let restoreText):
+            if let restoreText {
+                onSave(restoreText)
+            }
+            dismiss()
         }
     }
 
     private func discardAndClose() {
-        guard !didExplicitlyFinish else { return }
-        didExplicitlyFinish = true
-        if didBackgroundFlush {
-            onSave(initialText)
+        if let restoreText = session.handleDiscard() {
+            onSave(restoreText)
         }
         dismiss()
     }
 
     private func saveAndClose() {
-        guard !didExplicitlyFinish else { return }
-        didExplicitlyFinish = true
-        if RecentWriteClosePolicy.shouldPlaySentFeedback(draft: text, initial: initialText) {
+        guard let outcome = session.handleCommit() else { return }
+        if outcome.playsSentFeedback {
             sentTrigger += 1
         }
-        onSave(text)
+        onSave(outcome.savedText)
         dismiss()
     }
 }

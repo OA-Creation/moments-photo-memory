@@ -173,7 +173,7 @@ iPhone 上是系统文字档的衬线版，跟着系统的字号设置走；页�
 | `outline` | 用 `Paper.line` 给东西描边 | `paperCard`、`PaperBanner`、`paperWell` |
 | `shadow` | 不是 `Paper.shadow` 的阴影 | `paperCard` 等，或 `Paper.shadow` 加透明度 |
 | `empty-state` | 系统的 `ContentUnavailableView` | `PaperEmptyState` |
-| `sheet-shell` | 名字叫 `…Sheet` 的弹窗却没用 `PaperSheet` | `PaperSheet`；iPhone 用 `PhoneSheet`，行能推出子页的用 `PhoneNavigationSheet` |
+| `sheet-shell` | 名字叫 `…Sheet` 的弹窗却没用 `PaperSheet` | `PaperSheet`；iPhone 用 `PhoneNavigationSheet` |
 | `rounded-field` | 系统圆角输入框 | `.textFieldStyle(.paper)` |
 | `raw-spinner` | 裸的转圈 `ProgressView()` | `WaitingIndicator`，一行字里用 `WaitingLine` |
 | `ns-alert` | `NSAlert` | `.alert`、`.confirmationDialog` |

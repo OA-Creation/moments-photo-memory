@@ -187,7 +187,6 @@ struct PhoneActionButton: View {
             .buttonStyle(.glassProminent)
             .buttonBorderShape(.capsule)
             .tint(PhoneGlass.accentFill)
-            .opacity(isEnabled ? 1 : 0.45)
         } else {
             Button(action: action) {
                 title
