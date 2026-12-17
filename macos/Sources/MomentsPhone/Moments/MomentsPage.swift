@@ -29,6 +29,7 @@ struct MomentsPage: View {
     @State private var isPreservingSearchForSelection = false
     @State private var filter: ChapterFilter = .none
     @State private var isShowingFilter = false
+    @State private var filterSheetInitialSubpage: ChaptersFilterSheet.Subpage?
     @State private var projection = MomentsAsyncProjectionController()
     @State private var zoomTier: MomentsGridZoomTier
     @State private var zoomHapticTrigger = 0
@@ -47,10 +48,12 @@ struct MomentsPage: View {
     @State private var shareTask: Task<Void, Never>?
     @State private var activeShareToken: UUID?
     @State private var activeShareTempDir: URL?
+    @State private var browseMode: PhoneMomentsBrowseMode
 
     init() {
         let initialTier: MomentsGridZoomTier = MomentsGridZoomPersistence.loadInitialTier()
         _zoomTier = State(initialValue: initialTier)
+        _browseMode = State(initialValue: PhoneMomentsBrowseModePersistence.loadInitialMode())
     }
 
     private var effectiveReduceMotion: Bool {
@@ -152,7 +155,7 @@ struct MomentsPage: View {
         )
         let hasActiveQuery: Bool = filter.isActive || hasSearch || !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let hasPeople: Bool = !(people?.people.isEmpty ?? true)
-        let canSelect: Bool = shelfState != .noSharedChapters && displayedCount > 0
+        let canSelect: Bool = shelfState != .noSharedChapters && displayedCount > 0 && browseMode == .grid
 
         Group {
             if shelfState == .noSharedChapters {
@@ -192,7 +195,7 @@ struct MomentsPage: View {
         .tint(Paper.accent)
         .sensoryFeedback(.impact(weight: .light), trigger: zoomHapticTrigger)
         .navigationTitle(String(localized: "page.moments", defaultValue: "Moments"))
-        .navigationBarTitleDisplayMode(isSelecting ? .inline : .large)
+        .navigationBarTitleDisplayMode(isSelecting || browseMode == .calendar ? .inline : .large)
         .toolbar(isTabBarHidden ? .hidden : .visible, for: .tabBar)
         .overlay(alignment: .bottom) {
             if isSelectionBarVisible {
@@ -302,6 +305,7 @@ struct MomentsPage: View {
                 if shelfState != .noSharedChapters && (totalLibraryPhotos > 0 || filter.isActive) {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button {
+                            filterSheetInitialSubpage = nil
                             isShowingFilter = true
                         } label: {
                             HStack(spacing: 6) {
@@ -344,6 +348,13 @@ struct MomentsPage: View {
         }
         .onAppear {
             projection.syncSearchTextOnAppear(searchText)
+            consumePendingFilterRequestIfNeeded(shelfState: shelfState)
+        }
+        .onChange(of: router?.pendingMomentsFilterRequest) { (_: PhoneRouter.MomentsFilterSheetRequest?, _: PhoneRouter.MomentsFilterSheetRequest?) in
+            consumePendingFilterRequestIfNeeded(shelfState: shelfState)
+        }
+        .onChange(of: router?.tab) { (_: PhoneTab?, _: PhoneTab?) in
+            consumePendingFilterRequestIfNeeded(shelfState: shelfState)
         }
         .onChange(of: canSelect) { (_: Bool, nowCanSelect: Bool) in
             if isSelecting && !nowCanSelect {
@@ -353,6 +364,15 @@ struct MomentsPage: View {
         .onChange(of: router?.isSelectingMoments ?? false) { (_: Bool, active: Bool) in
             if !active && isSelecting {
                 exitSelectionMode()
+            }
+        }
+        .onChange(of: browseMode) { (_: PhoneMomentsBrowseMode, updated: PhoneMomentsBrowseMode) in
+            PhoneMomentsBrowseModePersistence.save(updated)
+            if updated == .calendar && isSelecting {
+                exitSelectionMode()
+            }
+            if updated == .grid {
+                MomentsGridProjection.recordDisplayedPhotoIDs(allVisibleIDs, shelfRevision: shelf.revision)
             }
         }
         .onChange(of: projection.sectionsVersion) { (_: Int, _: Int) in
@@ -403,11 +423,14 @@ struct MomentsPage: View {
             MomentsShareActivityBridge(items: payload.fileURLs)
                 .ignoresSafeArea()
         }
-        .sheet(isPresented: $isShowingFilter) {
+        .sheet(isPresented: $isShowingFilter, onDismiss: {
+            filterSheetInitialSubpage = nil
+        }) {
             ChaptersFilterSheet(
                 entries: projection.filterEntries,
                 people: people?.people ?? [],
                 initialFilter: filter,
+                initialSubpage: filterSheetInitialSubpage,
                 onApply: { (next: ChapterFilter) in
                     withAnimation(Self.selectionTransitionAnimation(entering: true, reduceMotion: effectiveReduceMotion)) {
                         filter = next
@@ -418,7 +441,7 @@ struct MomentsPage: View {
                     isShowingFilter = false
                 }
             )
-            .presentationDetents([hasPeople ? .fraction(0.75) : .fraction(0.62), .large])
+            .presentationDetents([hasPeople || filterSheetInitialSubpage == .people ? .fraction(0.75) : .fraction(0.62), .large])
         }
     }
 
@@ -434,7 +457,14 @@ struct MomentsPage: View {
         allVisibleIDSet: Set<String>
     ) -> some View {
         if totalLibraryPhotos > 0 && !sections.isEmpty {
-            MomentsGridView(
+            if browseMode == .calendar && !isSelecting {
+                MomentsCalendarView(
+                    sections: sections,
+                    sectionsVersion: sectionsVersion,
+                    browseMode: $browseMode
+                )
+            } else {
+                MomentsGridView(
                 sections: sections,
                 sectionsVersion: sectionsVersion,
                 tier: zoomTier,
@@ -478,15 +508,19 @@ struct MomentsPage: View {
                     }
                     MomentsGridZoomPersistence.save(next)
                 }
-            )
-            .ignoresSafeArea()
-            .phoneSyncLargeTitleScrollView()
-            .background(Paper.canvas.ignoresSafeArea())
+                )
+                .ignoresSafeArea()
+                .phoneSyncLargeTitleScrollView()
+                .background(Paper.canvas.ignoresSafeArea())
+            }
         } else {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     if state == .joining {
                         JoiningBanner()
+                    }
+                    if totalLibraryPhotos > 0 && !isSelecting {
+                        MomentsBrowseModeRow(selection: $browseMode)
                     }
 
                     if (!shelf.isBuilt || !projection.hasBuiltOnce) && totalLibraryPhotos == 0 {
@@ -523,13 +557,20 @@ struct MomentsPage: View {
     /// `NavigationStack` large title bar).
     @ViewBuilder
     private func gridHeader(state: ChaptersShelfState) -> some View {
-        if state == .joining {
-            JoiningBanner()
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .foregroundStyle(Paper.ink)
-                .tint(Paper.accent)
-                .environment(\.locale, locale)
-                .environment(\.calendar, calendar)
+        if state == .joining || !isSelecting {
+            VStack(alignment: .leading, spacing: 10) {
+                if state == .joining {
+                    JoiningBanner()
+                }
+                if !isSelecting {
+                    MomentsBrowseModeRow(selection: $browseMode)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .foregroundStyle(Paper.ink)
+            .tint(Paper.accent)
+            .environment(\.locale, locale)
+            .environment(\.calendar, calendar)
         } else {
             EmptyView()
         }
@@ -538,6 +579,8 @@ struct MomentsPage: View {
     private func gridHeaderKey(state: ChaptersShelfState) -> Int {
         var hasher = Hasher()
         hasher.combine(state == .joining)
+        hasher.combine(isSelecting)
+        hasher.combine(browseMode)
         hasher.combine(locale.identifier)
         return hasher.finalize()
     }
@@ -575,6 +618,22 @@ struct MomentsPage: View {
             return String(localized: "Filter (\(filter.activeCount))")
         }
         return String(localized: "Filter")
+    }
+
+    private func consumePendingFilterRequestIfNeeded(shelfState: ChaptersShelfState) {
+        guard router?.tab == .moments,
+              let request = router?.consumePendingMomentsFilterRequest() else {
+            return
+        }
+        guard shelfState != .noSharedChapters else { return }
+        if isSelecting {
+            exitSelectionMode()
+        }
+        switch request {
+        case .people:
+            filterSheetInitialSubpage = .people
+        }
+        isShowingFilter = true
     }
 
     private func selectionHeaderTitle(count: Int) -> String {
