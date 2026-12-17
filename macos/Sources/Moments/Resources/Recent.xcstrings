@@ -89,6 +89,28 @@
         }
       }
     },
+    "Could not keep this photo in the chapter. Try again." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieses Foto konnte nicht ins Kapitel gelegt werden. Bitte versuch es noch einmal."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Could not keep this photo in the chapter. Try again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没能把这张照片收进篇章，请再试一次。"
+          }
+        }
+      }
+    },
     "Create a chapter and keep this photo in it" : {
       "localizations" : {
         "de" : {

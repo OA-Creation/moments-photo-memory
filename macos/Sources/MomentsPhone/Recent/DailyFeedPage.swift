@@ -85,6 +85,7 @@ struct DailyFeedPage: View {
     @State private var hasScrolledToInitial = false
     @State private var replyingMomentID: String?
     @State private var replyDraft = ""
+    @State private var promotingMoment: PhoneDailyMoment?
 
     private var translationGlossary: TranslationGlossary {
         people?.translationGlossary(myName: storedMyName, partnerName: storedPartnerName)
@@ -133,7 +134,8 @@ struct DailyFeedPage: View {
                                         guard !trimmed.isEmpty, daily.addReply(momentID: moment.id, text: trimmed, authorDisplayName: myName) != nil else { return }
                                         withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) { replyDraft = ""; replyingMomentID = nil }
                                     },
-                                    onOpenPromotedChapter: { router.recentPath.append(.chapter($0)) }
+                                    onOpenPromotedChapter: { router.recentPath.append(.chapter($0)) },
+                                    onPromote: { promotingMoment = moment }
                                 )
                                 .id(moment.id)
                             }
@@ -158,6 +160,9 @@ struct DailyFeedPage: View {
         .navigationTitle(String(localized: "Daily", table: "Recent"))
         .navigationBarTitleDisplayMode(.inline)
         .accessibilityIdentifier("daily.feed.page")
+        .sheet(item: $promotingMoment) { moment in
+            DailyPromoteSheet(moment: moment)
+        }
     }
 
     private func filterChipStrip(_ chips: [DailyFeedFilterChip]) -> some View {
@@ -199,6 +204,7 @@ private struct DailyFeedCardView: View {
     let onBeginReply: () -> Void
     let onSendReply: () -> Void
     let onOpenPromotedChapter: (String) -> Void
+    let onPromote: () -> Void
 
     var body: some View {
         let author = DailyFeedDisplay.authorName(for: moment, myName: myName, partnerName: partnerName)
@@ -346,6 +352,15 @@ private struct DailyFeedCardView: View {
                     .background(Paper.positive.opacity(0.12), in: Capsule())
                 }
                 .buttonStyle(.plain).accessibilityIdentifier("daily.card.promoted.\(moment.id)")
+            } else if moment.canKeepInChapter {
+                Button(action: onPromote) {
+                    Text("+ Keep in Chapter", tableName: "Recent")
+                        .font(.caption.weight(.medium)).lineLimit(1)
+                        .foregroundStyle(Paper.accent)
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .background(Paper.accent.opacity(0.12), in: Capsule())
+                }
+                .buttonStyle(.plain).accessibilityIdentifier("daily.card.promote.\(moment.id)")
             }
         }
         .padding(.top, 2)
