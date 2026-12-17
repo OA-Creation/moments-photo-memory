@@ -32,8 +32,9 @@ final class SettingsUITests: PhoneUITestCase {
 
         _ = expect("settings.ai-enabled", "the AI organize toggle is missing")
         _ = expect("settings.ai-model", "the AI model row is missing")
-        _ = expect("settings.version", "the version row is missing")
-        _ = expect("settings.sendDiagnostics", "the Send Diagnostics row is missing")
+
+        _ = scrollToElement("settings.version", message: "the version row is missing")
+        _ = scrollToElement("settings.sendDiagnostics", message: "the Send Diagnostics row is missing")
 
         expect("settings.close", "the close button is missing").tap()
         XCTAssertTrue(settings.waitForNonExistence(timeout: timeout), "close did not dismiss settings")
@@ -55,11 +56,14 @@ final class SettingsUITests: PhoneUITestCase {
             "expected offline status in sync row, got: \(sync.label)"
         )
 
-        let openDiagnostics: XCUIElement = expect("settings.sendDiagnostics", "the Send Diagnostics row is missing")
-        if !openDiagnostics.isHittable { app.swipeUp() }
+        let openDiagnostics: XCUIElement = scrollToElement("settings.sendDiagnostics", message: "the Send Diagnostics row is missing")
         openDiagnostics.tap()
 
-        let sheet: XCUIElement = expect("diagnostics.send-sheet", "Send Diagnostics sheet did not open")
+        let sheet: XCUIElement = expect("diagnostics.send-sheet", "Send Diagnostics page did not push")
+        XCTAssertTrue(
+            app.navigationBars["Send Diagnostics"].waitForExistence(timeout: timeout),
+            "Send Diagnostics should push as a second-level page with a system navigation bar"
+        )
         let preview: XCUIElement = expect("diagnostics.preview", "no diagnostics preview")
         let text: String = (preview.value as? String).flatMap { $0.isEmpty ? nil : $0 } ?? preview.label
         XCTAssertTrue(text.contains("Moments diagnostics"), "unexpected diagnostics preview: \(text)")
@@ -75,7 +79,48 @@ final class SettingsUITests: PhoneUITestCase {
         XCTAssertTrue(preview.exists, "diagnostics preview disappeared after a failed send")
         XCTAssertTrue(sendButton.exists, "retry button missing after a failed send")
 
-        expect("diagnostics.close", "close button missing on diagnostics sheet").tap()
-        XCTAssertTrue(sheet.waitForNonExistence(timeout: timeout), "close did not dismiss Send Diagnostics sheet")
+        app.navigationBars["Send Diagnostics"].buttons.firstMatch.tap()
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: timeout), "back button did not pop Send Diagnostics page")
+        XCTAssertTrue(
+            app.navigationBars["Settings"].waitForExistence(timeout: timeout),
+            "popping Send Diagnostics did not return to Settings"
+        )
+    }
+
+    func testSettingsKeepsLanguageTranslationControlsAndFaultAccessibility() {
+        launch(scenario: "updateNeeded")
+        expect("settings.open", "the settings button is missing").tap()
+        _ = expect("settings", "settings did not open")
+
+        // Tech #39: problem/fault sync row stays accessible as a container.
+        let syncFault: XCUIElement = expect("settings.sync", "the sync problem row is missing")
+        XCTAssertTrue(syncFault.exists)
+
+        // Language section shipped in #658 stays intact (auto-translate toggle + engine picker).
+        _ = scrollToElement("settings.language", message: "Language row is missing")
+        _ = scrollToElement("settings.language.autoTranslate", message: "Auto-translate toggle is missing")
+        _ = scrollToElement("settings.language.engine.apple", message: "Apple offline translation option is missing")
+        _ = scrollToElement("settings.language.engine.cloudAI", message: "My AI translation option is missing")
+    }
+
+    /// Native `List(.insetGrouped)` lazily materializes off-screen cells, so
+    /// scroll the list down until `identifier` appears and is hittable.
+    private func scrollToElement(
+        _ identifier: String,
+        message: String,
+        maxSwipes: Int = 5
+    ) -> XCUIElement {
+        if let found = find(identifier, timeout: 1.5), found.isHittable {
+            return found
+        }
+        let list: XCUIElement = app.collectionViews["settings"].firstMatch
+        let scrollTarget: XCUIElement = list.exists ? list : app
+        for _ in 0..<maxSwipes {
+            scrollTarget.swipeUp()
+            if let found = find(identifier, timeout: 1.0), found.isHittable {
+                return found
+            }
+        }
+        return expect(identifier, message)
     }
 }

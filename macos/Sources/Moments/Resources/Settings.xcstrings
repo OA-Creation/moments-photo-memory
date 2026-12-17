@@ -265,6 +265,28 @@
         }
       }
     },
+    "Number copied" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nummer kopiert"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Number copied"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已复制编号"
+          }
+        }
+      }
+    },
     "Open Settings, tap the top row to sign in to your Apple Account, then come back to Moments and your memories will appear automatically." : {
       "localizations" : {
         "de" : {
