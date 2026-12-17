@@ -14,14 +14,14 @@ struct ChaptersFilterSheet: View {
     let onApply: (ChapterFilter) -> Void
     let onCancel: () -> Void
 
-    private enum Subpage: Hashable {
+    enum Subpage: Hashable {
         case people
         case date
         case place
     }
 
     @State private var draft: ChapterFilter
-    @State private var path: [Subpage] = []
+    @State private var path: [Subpage]
     @Environment(\.calendar) private var calendar
     @Environment(\.locale) private var locale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -30,6 +30,7 @@ struct ChaptersFilterSheet: View {
         entries: [ChapterFilterEntry],
         people: [PhonePeople.Entry] = [],
         initialFilter: ChapterFilter,
+        initialSubpage: Subpage? = nil,
         onApply: @escaping (ChapterFilter) -> Void,
         onCancel: @escaping () -> Void
     ) {
@@ -39,6 +40,11 @@ struct ChaptersFilterSheet: View {
         self.onApply = onApply
         self.onCancel = onCancel
         _draft = State(initialValue: initialFilter)
+        _path = State(initialValue: Self.initialPath(for: initialSubpage))
+    }
+
+    static func initialPath(for subpage: Subpage?) -> [Subpage] {
+        subpage.map { [$0] } ?? []
     }
 
     private var previewResult: ChapterFilterResult {
@@ -93,6 +99,17 @@ struct ChaptersFilterSheet: View {
             case .people:
                 PhoneSheetPage { peoplePickerPane }
                     .navigationTitle("People")
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button(String(localized: "Done")) {
+                                onApply(draft)
+                            }
+                            .fontWeight(.semibold)
+                            .accessibilityIdentifier("chapters.filter.people.done")
+                        }
+                    }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("chapters.filter.people.subpage")
             case .date:
                 PhoneSheetPage { datePickerPane }
                     .navigationTitle("Date")

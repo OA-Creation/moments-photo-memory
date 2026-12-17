@@ -68,14 +68,20 @@ public enum DailyFeedModel {
     }
 
     public static func filtered<T>(_ items: [T], by filter: DailyFeedFilter, summary: (T) -> DailyFeedItemSummary) -> [T] {
-        filter == .all ? items : items.filter { matches(summary($0), filter: filter) }
+        let matching = filter == .all ? items : items.filter { matches(summary($0), filter: filter) }
+        return orderedNewestFirst(matching, summary: summary)
     }
 
     public static func orderedNewestFirst(_ items: [DailyFeedItemSummary]) -> [DailyFeedItemSummary] {
+        orderedNewestFirst(items) { $0 }
+    }
+
+    public static func orderedNewestFirst<T>(_ items: [T], summary: (T) -> DailyFeedItemSummary) -> [T] {
         items.sorted { lhs, rhs in
-            if lhs.createdAt != rhs.createdAt { return lhs.createdAt > rhs.createdAt }
-            if lhs.displayDate != rhs.displayDate { return lhs.displayDate > rhs.displayDate }
-            return lhs.id < rhs.id
+            let l = summary(lhs), r = summary(rhs)
+            if l.createdAt != r.createdAt { return l.createdAt > r.createdAt }
+            if l.displayDate != r.displayDate { return l.displayDate > r.displayDate }
+            return l.id < r.id
         }
     }
 
@@ -120,7 +126,8 @@ public enum DailyFeedModel {
         extra.sort { lhs, rhs in
             let l = latestByCircle[lhs.id] ?? .distantPast, r = latestByCircle[rhs.id] ?? .distantPast
             if l != r { return l > r }
-            if lhs.name != rhs.name { return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending }
+            let nameOrder = lhs.name.localizedCaseInsensitiveCompare(rhs.name)
+            if nameOrder != .orderedSame { return nameOrder == .orderedAscending }
             return lhs.id < rhs.id
         }
         return result + extra.map { DailyFeedFilterChip(filter: .circle(id: $0.id), circleName: $0.name, unreadCount: unreadByCircle[$0.id] ?? 0) }
