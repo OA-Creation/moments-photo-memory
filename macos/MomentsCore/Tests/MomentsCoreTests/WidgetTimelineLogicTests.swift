@@ -104,4 +104,16 @@ struct WidgetTimelineLogicTests {
         #expect(interval >= 4 * 3600)
         #expect(86400 / interval <= 6)
     }
+
+    @Test func lockScreenOnThisDaySubtitleOmitsDuplicatePrefixAndEmptyCity() {
+        #expect(WidgetTimelineLogic.lockScreenOnThisDaySubtitle(agoLabel: "2 years ago", coarseCity: "Kyoto") == "2 years ago · Kyoto")
+        #expect(WidgetTimelineLogic.lockScreenOnThisDaySubtitle(agoLabel: "1 year ago", coarseCity: "   ") == "1 year ago")
+        #expect(WidgetTimelineLogic.lockScreenOnThisDaySubtitle(agoLabel: "1 year ago", coarseCity: nil) == "1 year ago")
+    }
+
+    @Test func emptyPartnerDisplayNameFallsBackCleanly() {
+        #expect(WidgetTimelineLogic.resolvedPartnerDisplayName("", fallback: "Your partner") == "Your partner")
+        #expect(WidgetTimelineLogic.resolvedPartnerDisplayName("   \n ", fallback: "Your partner") == "Your partner")
+        #expect(WidgetTimelineLogic.resolvedPartnerDisplayName("  Sora ", fallback: "Your partner") == "Sora")
+    }
 }

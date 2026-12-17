@@ -73,4 +73,14 @@ public enum WidgetTimelineLogic {
     public static func partnerRefreshDate(after date: Date) -> Date {
         date.addingTimeInterval(partnerFallbackRefreshInterval)
     }
+
+    public static func resolvedPartnerDisplayName(_ raw: String, fallback: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? fallback : trimmed
+    }
+
+    public static func lockScreenOnThisDaySubtitle(agoLabel: String, coarseCity: String?) -> String {
+        let city = coarseCity?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return [agoLabel, (city?.isEmpty == false ? city : nil)].compactMap { $0 }.joined(separator: " · ")
+    }
 }
