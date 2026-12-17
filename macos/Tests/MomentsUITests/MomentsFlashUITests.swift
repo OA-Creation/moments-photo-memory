@@ -2,7 +2,8 @@ import XCTest
 
 /// Clicks must not make the window flash. The app records its own windows
 /// after every click (FlashProbe, -MomentsUITestFlashDir); a flash is a frame
-/// that differs from both the frame before the click and the settled frame.
+/// where more than 20% of cells depart from a coherent before→settled
+/// transition or reverse back against before→settled progress.
 /// Besides the sidebar, it steps the Library zoom across the compact tier,
 /// opens and closes a photo and a chapter, moves the large map between the
 /// globe and the photos, and opens a photo from a place on the map.
