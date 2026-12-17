@@ -8,8 +8,7 @@ final class MomentsTabUITests: PhoneUITestCase {
         launch()
         XCTAssertTrue(openTab("tab.moments"), "the tab bar has no Moments tab")
 
-        expect("moments.title", "Moments hero title is missing")
-        expect("moments.count", "Moments photo count label is missing")
+        expectRootTitle(for: "tab.moments", "Moments hero title is missing")
         let firstHeader: XCUIElement = expect("moments.section.header", "Moments section header is missing")
         let firstPhoto: XCUIElement = expect("moments.photo", "Moments photo grid tile is missing")
 
@@ -41,6 +40,58 @@ final class MomentsTabUITests: PhoneUITestCase {
         // Tapping a chapter section header opens ChapterReadPage.
         firstHeader.tap()
         expect("chapter.photo", "Tapping a Moments section header did not open ChapterReadPage")
+    }
+
+    /// Regression test for PR #700 review #1: clearing an empty filter swaps out
+    /// the empty-state SwiftUI `ScrollView` and remounts `MomentsGridView`; the
+    /// remounted `UICollectionView` must re-register as `contentScrollView` so the
+    /// native `.large` title still collapses to inline on scroll.
+    func testMomentsLargeTitleCollapsesOnScrollAfterClearingEmptyFilter() {
+        launch(more: ["-MomentsPhoneBulkPhotos", "45"])
+        XCTAssertTrue(openTab("tab.moments"), "the tab bar has no Moments tab")
+        _ = expect("moments.photo", "Moments photo grid tile is missing")
+
+        expect("moments.filter.open", "Moments filter button is missing").tap()
+        expect("chapters.filter.sheet", "Filter sheet did not appear from Moments")
+        let favoritesSwitch: XCUIElement = app.switches["chapters.filter.favorites"].firstMatch
+        if favoritesSwitch.waitForExistence(timeout: 5) {
+            let innerSwitch: XCUIElement = favoritesSwitch.switches.firstMatch
+            if innerSwitch.exists {
+                innerSwitch.tap()
+            } else {
+                favoritesSwitch.coordinate(withNormalizedOffset: CGVector(dx: 0.88, dy: 0.5)).tap()
+            }
+        } else {
+            expect("chapters.filter.favorites", "Favorites toggle is missing").tap()
+        }
+        expect("chapters.filter.apply", "Apply button is missing").tap()
+        expect("moments.emptyFiltered", "Empty filtered state did not appear")
+
+        // Clearing the filter remounts MomentsGridView after the SwiftUI ScrollView.
+        expect("moments.filter.clear", "Clear filters button is missing").tap()
+        _ = expect("moments.photo", "Photos did not return after clearing filter")
+        settle(0.6)
+
+        let titleBefore: XCUIElement = expectRootTitle(for: "tab.moments", "Moments large title missing after clearing filter")
+        let largeFrame: CGRect = titleBefore.frame
+        XCTAssertGreaterThan(
+            largeFrame.height,
+            30,
+            "Moments should display a native .large title after clearing filter (frame=\(largeFrame))"
+        )
+
+        let window: XCUIElement = app.windows.firstMatch
+        let dragStart = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.76))
+        let dragEnd = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.16))
+        dragStart.press(forDuration: 0.02, thenDragTo: dragEnd, withVelocity: .default, thenHoldForDuration: 0)
+        settle(0.6)
+
+        let titleScrolled: XCUIElement = expectRootTitle(for: "tab.moments", "Moments inline title missing after scrolling remounted grid")
+        let scrolledFrame: CGRect = titleScrolled.frame
+        XCTAssertTrue(
+            scrolledFrame.minY < largeFrame.minY - 12 || scrolledFrame.height < largeFrame.height - 4,
+            "Moments native large title did not collapse on scroll after clearing empty filter (before=\(largeFrame), scrolled=\(scrolledFrame))"
+        )
     }
 
     /// Search is the system search field and a long press on a photo opens
@@ -94,7 +145,7 @@ final class MomentsTabUITests: PhoneUITestCase {
             let end: XCUICoordinate = point(x: frame.midX - min(frame.width * 0.6, 70), y: frame.midY + 4, in: window)
             start.press(forDuration: 0.05, thenDragTo: end, withVelocity: velocity, thenHoldForDuration: 0)
             XCTAssertNil(find("writing.back", timeout: 1.5), "a \(speed) swipe to the left from a Moments photo opened it")
-            expect("moments.title", "a swipe to the left on the last tab left Moments")
+            expectRootTitle(for: "tab.moments", "a swipe to the left on the last tab left Moments")
         }
 
         // From the leading edge, over the first column: not a tap either.
@@ -128,7 +179,7 @@ final class MomentsTabUITests: PhoneUITestCase {
         // A tap still opens the photo.
         middlePhoto(identifier: "moments.photo").tap()
         expect("writing.back", "a plain tap on a Moments photo no longer opens it").tap()
-        expect("moments.title", "Moments did not come back after closing the photo")
+        expectRootTitle(for: "tab.moments", "Moments did not come back after closing the photo")
         settle(0.5)
 
         // A swipe to the right from a photo goes to Chapters, without opening it.
@@ -485,7 +536,7 @@ final class MomentsTabUITests: PhoneUITestCase {
         launch()
         XCTAssertTrue(openTab("tab.moments"), "the tab bar has no Moments tab")
 
-        let title: XCUIElement = expect("moments.title", "Moments title is missing")
+        let title: XCUIElement = expectRootTitle(for: "tab.moments", "Moments title is missing")
         let photo: XCUIElement = expect("moments.photo", "Moments photo grid tile is missing")
         settle(0.6)
 
@@ -830,7 +881,10 @@ final class MomentsTabUITests: PhoneUITestCase {
         expect("settings.open", "Settings button did not return after exiting selection mode")
         XCTAssertTrue(app.searchFields.firstMatch.waitForExistence(timeout: timeout), "Search field did not return after exiting selection mode")
         settle(0.25)
-        expect("moments.photo", "Moments tile missing after exiting selection mode").tap()
+        expect("moments.photo", "Moments tile missing after exiting selection mode")
+        // After scrolling up in selection mode, the first tile can sit partially
+        // behind the restored NavigationBar + SearchField; tap a mid-screen tile.
+        centerPhoto().tap()
         expect("writing.back", "normal tap did not open WritingPage after exiting selection mode")
     }
 
@@ -1015,8 +1069,6 @@ final class MomentsTabUITests: PhoneUITestCase {
         XCTAssertTrue(openTab("tab.moments"), "the tab bar has no Moments tab")
         let grid: XCUIElement = expect("moments.grid", "the Moments grid is missing")
         expect("moments.photo", "Moments photo grid tile is missing")
-        let countLabel: XCUIElement = expect("moments.count", "Moments photo count label is missing")
-        let fullCountLabel: String = countLabel.label
         XCTAssertEqual(columns(of: grid), 3, "the grid starts at three columns")
 
         // P1-3: pinch 3 -> 5 -> 9, tap 9 -> 5, spread 5 -> 3 under Reduce Motion.
@@ -1039,7 +1091,7 @@ final class MomentsTabUITests: PhoneUITestCase {
         // to them, dismisses the keyboard and hides the search field, fades in
         // the selection bar without overlapping the TabBar, and exiting returns
         // to the original search results with the query preserved.
-        assertSearchSelectionOptionB(countLabel: countLabel, fullCountLabel: fullCountLabel, reduceMotion: true)
+        assertSearchSelectionOptionB(reduceMotion: true)
 
         // P3: open photo and single-tap toggles chrome cleanly under Reduce Motion.
         settle(0.3)
@@ -1056,7 +1108,7 @@ final class MomentsTabUITests: PhoneUITestCase {
         XCTAssertTrue(writingBack.waitForExistence(timeout: timeout) && writingBack.isHittable,
                       "second single tap under Reduce Motion did not restore viewer chrome")
         writingBack.tap()
-        expect("moments.title", "Moments did not return after closing WritingPage")
+        expectRootTitle(for: "tab.moments", "Moments did not return after closing WritingPage")
     }
 
     /// P2-8 (option B) under standard motion: entering Select from search results
@@ -1068,15 +1120,11 @@ final class MomentsTabUITests: PhoneUITestCase {
         XCTAssertTrue(openTab("tab.moments"), "the tab bar has no Moments tab")
         expect("moments.grid", "the Moments grid is missing")
         expect("moments.photo", "Moments photo grid tile is missing")
-        let countLabel: XCUIElement = expect("moments.count", "Moments photo count label is missing")
-        let fullCountLabel: String = countLabel.label
 
-        assertSearchSelectionOptionB(countLabel: countLabel, fullCountLabel: fullCountLabel, reduceMotion: false)
+        assertSearchSelectionOptionB(reduceMotion: false)
     }
 
     private func assertSearchSelectionOptionB(
-        countLabel: XCUIElement,
-        fullCountLabel: String,
         reduceMotion: Bool
     ) {
         func numericCount(from text: String) -> Int {
@@ -1084,24 +1132,30 @@ final class MomentsTabUITests: PhoneUITestCase {
             return Int(digits) ?? 0
         }
 
-        let fullCount: Int = numericCount(from: fullCountLabel)
-        XCTAssertGreaterThan(fullCount, 0, "expected a non-empty synthetic Moments library")
+        let sectionHeaders = app.descendants(matching: .any).matching(identifier: "moments.section.header")
+        let photoTiles = app.descendants(matching: .any).matching(identifier: "moments.photo")
+        let initialSectionCount: Int = sectionHeaders.count
+        XCTAssertGreaterThan(initialSectionCount, 1, "expected multiple synthetic Moments sections before searching")
 
         let searchField: XCUIElement = app.searchFields.firstMatch
         XCTAssertTrue(searchField.waitForExistence(timeout: timeout), "Search field is missing")
         searchField.tap()
         searchField.typeText("journeyC")
-        let filteredPredicate = NSPredicate(format: "label != %@", fullCountLabel)
-        let filteredExpectation = XCTNSPredicateExpectation(predicate: filteredPredicate, object: countLabel)
+        let filteredDeadline = Date().addingTimeInterval(timeout)
+        while Date() < filteredDeadline {
+            if sectionHeaders.count == 1 {
+                break
+            }
+            settle(0.15)
+        }
         XCTAssertEqual(
-            XCTWaiter.wait(for: [filteredExpectation], timeout: timeout),
-            .completed,
-            "typing 'journeyC' did not filter the Moments grid (stayed '\(countLabel.label)')"
+            sectionHeaders.count,
+            1,
+            "typing 'journeyC' did not filter the Moments grid to 1 section (got \(sectionHeaders.count))"
         )
-        let filteredCountLabel: String = countLabel.label
-        let filteredCount: Int = numericCount(from: filteredCountLabel)
-        XCTAssertGreaterThan(filteredCount, 0, "filtered search results should contain matching photos")
-        XCTAssertLessThan(filteredCount, fullCount, "filtered search results should be a strict subset of the library")
+        let filteredPhotoCount: Int = photoTiles.count
+        XCTAssertGreaterThan(filteredPhotoCount, 0, "filtered search results should contain matching photos")
+        XCTAssertLessThan(filteredPhotoCount, 45, "filtered search results should be a strict subset of the library")
 
         expect("moments.select.enter", "Select button is missing while searching").tap()
         let selectionBar: XCUIElement = expect(
@@ -1119,19 +1173,17 @@ final class MomentsTabUITests: PhoneUITestCase {
         XCTAssertEqual(app.keyboards.count, 0, "keyboard stayed up after entering selection mode from search")
         settle(0.35)
         XCTAssertEqual(
-            countLabel.label,
-            filteredCountLabel,
-            "entering selection mode dropped the active search filter ('\(countLabel.label)' != '\(filteredCountLabel)')"
+            sectionHeaders.count,
+            1,
+            "entering selection mode dropped the active search filter (sections=\(sectionHeaders.count))"
         )
 
         // Select All must scope strictly to the filtered search results, not the full library.
         toggleAllButton.tap()
         settle(0.25)
-        XCTAssertEqual(
-            numericCount(from: selectionCountLabel.label),
-            filteredCount,
-            "Select All in search selection did not match filtered result count"
-        )
+        let selectAllFilteredCount: Int = numericCount(from: selectionCountLabel.label)
+        XCTAssertGreaterThan(selectAllFilteredCount, 0, "Select All in search selection did not select filtered results")
+        XCTAssertLessThan(selectAllFilteredCount, 45, "Select All in search selection selected the full library instead of filtered subset")
         toggleAllButton.tap()
         settle(0.25)
         XCTAssertEqual(numericCount(from: selectionCountLabel.label), 0, "Deselect All did not clear selection")
@@ -1149,9 +1201,9 @@ final class MomentsTabUITests: PhoneUITestCase {
         settle(0.25)
         XCTAssertFalse(showSelectedButton.isSelected, "Show Selected did not deactivate")
         XCTAssertEqual(
-            countLabel.label,
-            filteredCountLabel,
-            "deactivating Show Selected did not return to the search result count"
+            sectionHeaders.count,
+            1,
+            "deactivating Show Selected did not return to the filtered search section"
         )
 
         let favButton: XCUIElement = expect("moments.select.favorite", "Batch Favorite button is missing")
@@ -1161,8 +1213,8 @@ final class MomentsTabUITests: PhoneUITestCase {
         favButton.tap()
         settle(0.25)
         XCTAssertEqual(
-            countLabel.label,
-            filteredCountLabel,
+            sectionHeaders.count,
+            1,
             "batch favorite inside search selection lost the search filter"
         )
 
@@ -1179,9 +1231,9 @@ final class MomentsTabUITests: PhoneUITestCase {
         )
         XCTAssertEqual(app.keyboards.count, 0, "keyboard unexpectedly opened after exiting selection mode")
         XCTAssertEqual(
-            countLabel.label,
-            filteredCountLabel,
-            "Moments photo count did not stay on search results after exiting selection mode"
+            sectionHeaders.count,
+            1,
+            "Moments grid did not stay on search results after exiting selection mode"
         )
 
         // Clearing the restored search query returns cleanly to the full library.
@@ -1195,12 +1247,17 @@ final class MomentsTabUITests: PhoneUITestCase {
                 cancelButton.tap()
             }
         }
-        let restoredPredicate = NSPredicate(format: "label == %@", fullCountLabel)
-        let restoredExpectation = XCTNSPredicateExpectation(predicate: restoredPredicate, object: countLabel)
-        XCTAssertEqual(
-            XCTWaiter.wait(for: [restoredExpectation], timeout: timeout),
-            .completed,
-            "clearing the preserved search did not restore the full library ('\(countLabel.label)' != '\(fullCountLabel)')"
+        let restoreDeadline = Date().addingTimeInterval(timeout)
+        while Date() < restoreDeadline {
+            if sectionHeaders.count >= initialSectionCount {
+                break
+            }
+            settle(0.15)
+        }
+        XCTAssertGreaterThanOrEqual(
+            sectionHeaders.count,
+            initialSectionCount,
+            "clearing the preserved search did not restore the full library (sections=\(sectionHeaders.count), expected>=\(initialSectionCount))"
         )
     }
 }

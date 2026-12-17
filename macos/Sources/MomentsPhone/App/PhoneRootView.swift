@@ -84,7 +84,6 @@ private struct PhoneSessionView: View {
 
     @State private var knownPartnerActivityIDs: Set<String>?
     @State private var partnerToast: PhonePartnerToastPresentation?
-    @State private var tabSelectionHapticTrigger = 0
     @State private var tabBarMinimizeController = PhoneTabBarMinimizeController()
     @State private var photoZoomRegistry = PhonePhotoZoomSourceRegistry()
     @State private var routeFreezeToken: TransitionFreezeGate.Token?
@@ -279,6 +278,7 @@ private struct PhoneSessionView: View {
     private var tabs: some View {
         let partnerName: String = AuthorNames.label(isOwn: false, myName: "", partnerName: storedPartnerName)
         let _ = session.people.revision
+        let selfFace: Image? = session.people.selfAvatarImage()
         let partnerFace: Image? = session.people.partnerAvatarImage()
         let bottomInset: CGFloat = max(
             PhonePartnerToastLayout.bottomClearance(tabBarHidden: isActiveRouteHidingTabBar),
@@ -290,6 +290,7 @@ private struct PhoneSessionView: View {
                 Tab(entry.title, systemImage: entry.symbol, value: entry) {
                     NavigationStack(path: path(of: entry)) {
                         root(of: entry)
+                            .phoneLargeTitleNavigationBar()
                             .phoneSidewaysSwipeGuard(isEnabled: !(entry == .moments && router.isSelectingMoments))
                             .safeAreaInset(edge: .top, spacing: 0) {
                                 if path(of: entry).wrappedValue.isEmpty {
@@ -301,12 +302,13 @@ private struct PhoneSessionView: View {
                             }
                             .toolbar {
                                 if !(entry == .moments && router.isSelectingMoments) {
-                                    ToolbarItem(placement: .topBarTrailing) {
+                                    ToolbarItem(placement: .topBarLeading) {
                                         Button {
                                             router.showSettings()
                                         } label: {
-                                            Label("Settings", systemImage: "person.crop.circle")
+                                            PhoneSettingsAvatarLabel(face: selfFace)
                                         }
+                                        .accessibilityLabel(Text("Settings"))
                                         .accessibilityIdentifier("settings.open")
                                     }
                                 }
@@ -325,7 +327,6 @@ private struct PhoneSessionView: View {
                             let target: PhoneTab = allTabs[index]
                             if router.tab != target {
                                 router.tab = target
-                                tabSelectionHapticTrigger += 1
                             }
                         },
                         minimizeController: tabBarMinimizeController
@@ -345,7 +346,6 @@ private struct PhoneSessionView: View {
                 router.isSelectingMoments = false
             }
         }
-        .sensoryFeedback(.selection, trigger: tabSelectionHapticTrigger)
         .overlay(alignment: .bottom) {
             if let toast = partnerToast {
                 RecentPartnerToastView(
@@ -497,6 +497,49 @@ private struct PhoneSessionView: View {
 private struct StoreFailureDiagnostics: Identifiable {
     let id = UUID()
     let report: DiagnosticsReport
+}
+
+/// Top-left Settings toolbar label (Product #4): shows the user's own circular
+/// face avatar when synced from `PhonePeople`, falling back to the
+/// `person.crop.circle` SF Symbol otherwise.
+private struct PhoneSettingsAvatarLabel: View {
+    let face: Image?
+
+    var body: some View {
+        if let face {
+            face
+                .renderingMode(.original)
+                .resizable()
+                .scaledToFill()
+                .frame(width: 30, height: 30)
+                .clipShape(Circle())
+                .accessibilityHidden(true)
+        } else {
+            Image(systemName: PhonePeople.SettingsAvatarPresentation.fallbackSymbolName)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
+/// Unified iPhone haptic policy (Product #45, `docs/design/motion.md` §6.7 & §8).
+/// Only three meaningful moments produce a light tap; tab switching is silent.
+enum PhoneHapticEvent: CaseIterable, Equatable, Hashable, Sendable {
+    case memorySent
+    case closeThreshold
+    case gridZoomTier
+    case tabSwitch
+}
+
+enum PhoneHapticPolicy {
+    static let activeEvents: Set<PhoneHapticEvent> = [
+        .memorySent,
+        .closeThreshold,
+        .gridZoomTier,
+    ]
+
+    static func triggersHaptic(for event: PhoneHapticEvent) -> Bool {
+        activeEvents.contains(event)
+    }
 }
 
 /// Freeze window policy for iPhone `NavigationStack` route pushes: aligned to

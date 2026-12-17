@@ -48,13 +48,8 @@ struct ChaptersPage: View {
             }
         }
         .navigationTitle("Chapters")
-        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarTitleDisplayMode(.large)
         .toolbar {
-            ToolbarItem(placement: .principal) {
-                Color.clear
-                    .frame(width: 1, height: 1)
-                    .accessibilityHidden(true)
-            }
             if state != .noSharedChapters && (!shelf.cards.isEmpty || filter.isActive) {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -105,8 +100,6 @@ struct ChaptersPage: View {
     ) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                pageHeader(count: displayedCards.count)
-
                 if state == .joining {
                     JoiningBanner()
                 }
@@ -171,47 +164,6 @@ struct ChaptersPage: View {
         .background(Paper.canvas.ignoresSafeArea())
         .foregroundStyle(Paper.ink)
         .tint(Paper.accent)
-    }
-
-    private func pageHeader(count: Int) -> some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Text("Chapters")
-                    .font(PaperType.hero)
-                    .foregroundStyle(Paper.ink)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .accessibilityAddTraits(.isHeader)
-                if shelf.isBuilt || count > 0 {
-                    Text(String(localized: "\(count) chapters"))
-                        .font(.footnote)
-                        .monospacedDigit()
-                        .foregroundStyle(Paper.muted)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .accessibilityIdentifier("chapters.count")
-                }
-                Spacer(minLength: 0)
-            }
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Chapters")
-                    .font(PaperType.hero)
-                    .foregroundStyle(Paper.ink)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityAddTraits(.isHeader)
-                if shelf.isBuilt || count > 0 {
-                    Text(String(localized: "\(count) chapters"))
-                        .font(.footnote)
-                        .monospacedDigit()
-                        .foregroundStyle(Paper.muted)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("chapters.count")
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(.horizontal, PhoneMetrics.textInset)
     }
 
     @ViewBuilder
