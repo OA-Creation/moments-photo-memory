@@ -360,6 +360,71 @@ final class RecentUITests: PhoneUITestCase {
         )
     }
 
+    /// Product #19 (S5a-1): tapping a local phone photo on Recent opens the
+    /// full-screen `WritingPage` (retiring the half-screen `RecentLocalPhotoSheet`),
+    /// supports left/right paging across recent photos, and persists written memories.
+    func testRecentStage2TappingLocalPhotoOpensFullScreenWritingPageWithPagingAndSavesDraft() {
+        launch(scenario: "empty", more: ["-MomentsPhonePhotosAccess", "authorized", "-MomentsPhoneNoRecentPeople"])
+        expect("recent.days.list", "day-grouped photos did not appear in stage 2")
+
+        let leadPhoto: XCUIElement = expect("recent.day.photo.lead", "lead photo tile missing from Recent day collage")
+        leadPhoto.tap()
+
+        _ = expect("writing.back", "tapping a local Recent photo should open full-screen WritingPage")
+        XCTAssertFalse(
+            app.descendants(matching: .any).matching(identifier: "recent.localPhoto.editor").firstMatch.exists,
+            "retired half-screen RecentLocalPhotoSheet must not appear"
+        )
+
+        let pager: XCUIElement = expect("writing.pager", "full-screen horizontal pager missing for local Recent photos")
+        let initialPageValue: String = (pager.value as? String) ?? ""
+        XCTAssertTrue(
+            initialPageValue.hasPrefix("1/"),
+            "expected local Recent deck to start on page 1, got: \(initialPageValue)"
+        )
+
+        // Write a memory on photo 1 via the unified full-screen composer.
+        let prompt: XCUIElement = expect("writing.prompt", "Write a memory prompt missing on unwritten local photo")
+        prompt.tap()
+        let editor: XCUIElement = expect("writing.editor", "floating composer editor did not open for local photo")
+        editor.typeText("Fresh warm croissant by the river.")
+
+        // Tap photo backdrop above the card to dismiss keyboard and settle into reading mode.
+        let window: XCUIElement = app.windows.firstMatch
+        window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.28)).tap()
+
+        let savedMemory: XCUIElement = expect("writing.memory.own", "written local photo memory did not settle into reading card")
+        XCTAssertTrue(
+            savedMemory.label.contains("Fresh warm croissant by the river."),
+            "expected saved local memory text, got: \(savedMemory.label)"
+        )
+
+        // Swipe left to page 2, then swipe right back to page 1 and confirm persistence.
+        let swipeStart = window.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.42))
+        let swipeEnd = window.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.42))
+        swipeStart.press(forDuration: 0.02, thenDragTo: swipeEnd, withVelocity: .fast, thenHoldForDuration: 0)
+        settle(0.4)
+
+        let secondPageValue: String = (pager.value as? String) ?? ""
+        XCTAssertTrue(
+            secondPageValue.hasPrefix("2/"),
+            "swiping left should advance to page 2 of local Recent photos, got: \(secondPageValue)"
+        )
+        _ = expect("writing.prompt", "unwritten second local photo should show Write a memory prompt")
+
+        swipeEnd.press(forDuration: 0.02, thenDragTo: swipeStart, withVelocity: .fast, thenHoldForDuration: 0)
+        settle(0.4)
+
+        let returnedMemory: XCUIElement = expect("writing.memory.own", "paging back to photo 1 should preserve its saved memory")
+        XCTAssertTrue(
+            returnedMemory.label.contains("Fresh warm croissant by the river."),
+            "expected preserved memory text after paging back, got: \(returnedMemory.label)"
+        )
+
+        expect("writing.back", "back button missing after paging local photos").tap()
+        _ = expect("recent.days.list", "tapping Back should return cleanly to Recent")
+    }
+
     private func scrollToElement(_ identifier: String, maxSwipes: Int = 6) {
         let target: XCUIElement = app.descendants(matching: .any).matching(identifier: identifier).firstMatch
         for _ in 0..<maxSwipes {

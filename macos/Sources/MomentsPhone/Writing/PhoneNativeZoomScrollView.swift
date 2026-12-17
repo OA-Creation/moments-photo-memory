@@ -467,6 +467,7 @@ struct PhonePhotoPagerView: UIViewRepresentable {
     let resetZoomToken: Int
     let isRightToLeft: Bool
     let thumbnails: PhoneThumbnails
+    var customImageLoader: PhoneLocalPhotoImageLoader? = nil
     let activePlaybackOverlay: AnyView?
     var restingVerticalOffset: CGFloat = 0
     var knownAspectRatio: ((String) -> Double?)? = nil
@@ -521,6 +522,7 @@ struct PhonePhotoPagerView: UIViewRepresentable {
                 resetZoomToken: resetZoomToken,
                 isRightToLeft: isRightToLeft,
                 thumbnails: thumbnails,
+                customImageLoader: customImageLoader,
                 activePlaybackOverlay: activePlaybackOverlay,
                 restingVerticalOffset: restingVerticalOffset,
                 knownAspectRatio: knownAspectRatio,
@@ -549,6 +551,7 @@ struct PhonePhotoPagerConfiguration {
     let resetZoomToken: Int
     let isRightToLeft: Bool
     let thumbnails: PhoneThumbnails
+    var customImageLoader: PhoneLocalPhotoImageLoader? = nil
     let activePlaybackOverlay: AnyView?
     var restingVerticalOffset: CGFloat = 0
     var knownAspectRatio: ((String) -> Double?)? = nil
@@ -849,6 +852,7 @@ final class PhonePhotoPagerContainerView: UIView, UICollectionViewDataSource, UI
             isZoomEnabled: isActive && config.isZoomEnabled,
             reduceMotion: config.reduceMotion,
             thumbnails: config.thumbnails,
+            customImageLoader: config.customImageLoader,
             overlay: cellOverlay,
             restingVerticalOffset: isActive ? config.restingVerticalOffset : 0,
             knownAspectRatio: config.knownAspectRatio?(pageID),
@@ -1093,6 +1097,7 @@ final class PhonePhotoPagerCell: UICollectionViewCell {
         isZoomEnabled: Bool,
         reduceMotion: Bool,
         thumbnails: PhoneThumbnails,
+        customImageLoader: PhoneLocalPhotoImageLoader? = nil,
         overlay: AnyView?,
         restingVerticalOffset: CGFloat = 0,
         knownAspectRatio: Double? = nil,
@@ -1137,15 +1142,16 @@ final class PhonePhotoPagerCell: UICollectionViewCell {
         }
 
         let targetLongEdge: Int = PhoneThumbnails.quantizedScreenLongEdge(for: viewportSize, scale: displayScale)
-        let edition: Int = thumbnails.edition(of: photoID)
+        let edition: Int = customImageLoader?.edition(photoID) ?? thumbnails.edition(of: photoID)
         let nextLoadKey = "\(photoID)-\(targetLongEdge)-\(edition)"
-        let ramImage: UIImage? = thumbnails.bestCachedImage(for: photoID)
+        let ramImage: UIImage? = customImageLoader?.bestCachedImage(photoID) ?? thumbnails.bestCachedImage(for: photoID)
 
         if let cachedSharp = Self.cachedSharpImage(
             for: photoID,
             targetLongEdge: targetLongEdge,
             ramFallback: ramImage,
-            thumbnails: thumbnails
+            thumbnails: thumbnails,
+            customImageLoader: customImageLoader
         ) {
             sharpPhotoID = photoID
             sharpImage = cachedSharp
@@ -1153,9 +1159,10 @@ final class PhonePhotoPagerCell: UICollectionViewCell {
         }
 
         let activeSharp: UIImage? = (sharpPhotoID == photoID) ? sharpImage : nil
-        let isDemo: Bool = thumbnails.isSyntheticDemo(photoID: photoID)
+        let isDemo: Bool = customImageLoader?.isSyntheticDemo(photoID) ?? thumbnails.isSyntheticDemo(photoID: photoID)
         let resolvedDemoAspect: Double? = isDemo
-            ? thumbnails.displayAspectRatio(for: photoID, shelfAspectRatio: knownAspectRatio)
+            ? (customImageLoader?.displayAspectRatio(photoID, knownAspectRatio)
+                ?? thumbnails.displayAspectRatio(for: photoID, shelfAspectRatio: knownAspectRatio))
             : nil
         let preferredAspect: Double? = isDemo ? resolvedDemoAspect : (activeSharp == nil ? knownAspectRatio : nil)
         coordinator.configure(
@@ -1195,6 +1202,7 @@ final class PhonePhotoPagerCell: UICollectionViewCell {
                 viewportSize: viewportSize,
                 reduceMotion: reduceMotion,
                 thumbnails: thumbnails,
+                customImageLoader: customImageLoader,
                 knownAspectRatio: knownAspectRatio,
                 onAspectRatioChange: onAspectRatioChange,
                 onBrightnessChange: onBrightnessChange
@@ -1208,24 +1216,27 @@ final class PhonePhotoPagerCell: UICollectionViewCell {
         viewportSize: CGSize,
         reduceMotion: Bool,
         thumbnails: PhoneThumbnails,
+        customImageLoader: PhoneLocalPhotoImageLoader?,
         knownAspectRatio: Double?,
         onAspectRatioChange: @escaping (Double) -> Void,
         onBrightnessChange: @escaping (Double?) -> Void
     ) async {
         guard targetLongEdge > 0 else { return }
         let startedAt = ContinuousClock.now
-        let ramThumbnail: UIImage? = thumbnails.bestCachedImage(for: photoID)
+        let ramThumbnail: UIImage? = customImageLoader?.bestCachedImage(photoID) ?? thumbnails.bestCachedImage(for: photoID)
         let hadRAMThumbnail: Bool = ramThumbnail != nil
-        let isDemo: Bool = thumbnails.isSyntheticDemo(photoID: photoID)
+        let isDemo: Bool = customImageLoader?.isSyntheticDemo(photoID) ?? thumbnails.isSyntheticDemo(photoID: photoID)
         let preferredAspect: Double? = isDemo
-            ? thumbnails.displayAspectRatio(for: photoID, shelfAspectRatio: knownAspectRatio)
+            ? (customImageLoader?.displayAspectRatio(photoID, knownAspectRatio)
+                ?? thumbnails.displayAspectRatio(for: photoID, shelfAspectRatio: knownAspectRatio))
             : nil
 
         if let cachedSharp = Self.cachedSharpImage(
             for: photoID,
             targetLongEdge: targetLongEdge,
             ramFallback: ramThumbnail,
-            thumbnails: thumbnails
+            thumbnails: thumbnails,
+            customImageLoader: customImageLoader
         ) {
             sharpPhotoID = photoID
             sharpImage = cachedSharp
@@ -1256,7 +1267,13 @@ final class PhonePhotoPagerCell: UICollectionViewCell {
             guard !Task.isCancelled, self.photoID == photoID else { return }
         }
 
-        guard let loaded: UIImage = await thumbnails.image(for: photoID, longEdgePixels: targetLongEdge) else {
+        let loadedImage: UIImage?
+        if let customImageLoader {
+            loadedImage = await customImageLoader.loadImage(photoID, targetLongEdge)
+        } else {
+            loadedImage = await thumbnails.image(for: photoID, longEdgePixels: targetLongEdge)
+        }
+        guard let loaded: UIImage = loadedImage else {
             return
         }
         guard !Task.isCancelled, self.photoID == photoID else { return }
@@ -1285,9 +1302,10 @@ final class PhonePhotoPagerCell: UICollectionViewCell {
         sharpPhotoID = photoID
         sharpImage = loaded
         sharpVisible = true
+        let refreshedRAM: UIImage? = customImageLoader?.bestCachedImage(photoID) ?? thumbnails.bestCachedImage(for: photoID)
         coordinator.configure(
             photoID: photoID,
-            ramImage: thumbnails.bestCachedImage(for: photoID),
+            ramImage: refreshedRAM,
             sharpImage: loaded,
             sharpVisible: true,
             viewportSize: viewportSize,
@@ -1315,9 +1333,11 @@ final class PhonePhotoPagerCell: UICollectionViewCell {
         for photoID: String,
         targetLongEdge: Int,
         ramFallback: UIImage?,
-        thumbnails: PhoneThumbnails
+        thumbnails: PhoneThumbnails,
+        customImageLoader: PhoneLocalPhotoImageLoader?
     ) -> UIImage? {
-        if let exact = thumbnails.cachedImage(for: photoID, longEdgePixels: targetLongEdge) {
+        if let exact = customImageLoader?.exactCachedImage(photoID, targetLongEdge)
+            ?? thumbnails.cachedImage(for: photoID, longEdgePixels: targetLongEdge) {
             return exact
         }
         if let ramFallback,

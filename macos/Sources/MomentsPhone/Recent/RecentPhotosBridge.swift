@@ -62,6 +62,7 @@ protocol RecentPhotosProvider: AnyObject {
     func requestAuthorization() async -> RecentPhotoAuthorization
     func fetchRecentAssets(limit: Int) async -> [RecentSystemAsset]
     func cachedThumbnail(forLocalIdentifier localIdentifier: String, pixelSize: CGSize) -> UIImage?
+    func anyCachedThumbnail(forLocalIdentifier localIdentifier: String) -> UIImage?
     func thumbnail(forLocalIdentifier localIdentifier: String, pixelSize: CGSize) async -> UIImage?
     func observeChanges(_ handler: @escaping @Sendable () -> Void) -> (any PhotosChangeObservation)?
     func presentLimitedLibraryPicker()
@@ -71,6 +72,10 @@ protocol RecentPhotosProvider: AnyObject {
 
 extension RecentPhotosProvider {
     var syntheticPeople: [RecentPersonItem] { [] }
+
+    func anyCachedThumbnail(forLocalIdentifier localIdentifier: String) -> UIImage? {
+        nil
+    }
 
     func cloudIdentifiers(forLocalIdentifiers localIdentifiers: [String]) async -> [String: String] {
         [:]
@@ -508,6 +513,21 @@ final class LiveRecentPhotosProvider: RecentPhotosProvider {
         thumbnailCache.object(forKey: cacheKey(for: localIdentifier, pixelSize: pixelSize))
     }
 
+    func anyCachedThumbnail(forLocalIdentifier localIdentifier: String) -> UIImage? {
+        guard let keys = cachedKeysByLocalID[localIdentifier], !keys.isEmpty else { return nil }
+        var best: UIImage?
+        var bestArea: CGFloat = 0
+        for key in keys {
+            guard let image = thumbnailCache.object(forKey: key) else { continue }
+            let area: CGFloat = image.size.width * image.scale * image.size.height * image.scale
+            if best == nil || area > bestArea {
+                best = image
+                bestArea = area
+            }
+        }
+        return best
+    }
+
     func thumbnail(forLocalIdentifier localIdentifier: String, pixelSize: CGSize) async -> UIImage? {
         let key: NSString = cacheKey(for: localIdentifier, pixelSize: pixelSize)
         if let cached: UIImage = thumbnailCache.object(forKey: key) {
@@ -712,6 +732,10 @@ final class SyntheticRecentPhotosProvider: RecentPhotosProvider {
     }
 
     func cachedThumbnail(forLocalIdentifier localIdentifier: String, pixelSize: CGSize) -> UIImage? {
+        renderedCache[localIdentifier]
+    }
+
+    func anyCachedThumbnail(forLocalIdentifier localIdentifier: String) -> UIImage? {
         renderedCache[localIdentifier]
     }
 
@@ -1027,6 +1051,28 @@ final class RecentPhotosController {
         return provider.cachedThumbnail(
             forLocalIdentifier: localIdentifier,
             pixelSize: CGSize(width: pixels.width, height: pixels.height)
+        )
+    }
+
+    func anyCachedThumbnail(forLocalIdentifier localIdentifier: String) -> UIImage? {
+        provider?.anyCachedThumbnail(forLocalIdentifier: localIdentifier)
+    }
+
+    func cachedImage(forLocalIdentifier localIdentifier: String, longEdgePixels: Int) -> UIImage? {
+        guard let provider, longEdgePixels > 0 else { return nil }
+        let side = CGFloat(longEdgePixels)
+        return provider.cachedThumbnail(
+            forLocalIdentifier: localIdentifier,
+            pixelSize: CGSize(width: side, height: side)
+        )
+    }
+
+    func image(forLocalIdentifier localIdentifier: String, longEdgePixels: Int) async -> UIImage? {
+        guard let provider, longEdgePixels > 0 else { return nil }
+        let side = CGFloat(longEdgePixels)
+        return await provider.thumbnail(
+            forLocalIdentifier: localIdentifier,
+            pixelSize: CGSize(width: side, height: side)
         )
     }
 
