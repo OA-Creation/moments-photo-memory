@@ -46,6 +46,15 @@ extension MediaItem {
             .sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
     }
 
+    /// Written memories whose text may be searched without spoiling a partner's
+    /// sealed blind-box memory before this person saves an own memory.
+    var searchableMemories: [Memory] {
+        let hasOwn = hasOwnWrittenMemory
+        return writtenMemories.filter { memory in
+            memory.isOwn || !memory.isSealedUntilBothWritten || hasOwn
+        }
+    }
+
     /// The memory this Mac's person edits on the photo: their newest one.
     var ownMemory: Memory? {
         memories.filter(\.isOwn).max { $0.updatedAt < $1.updatedAt }
