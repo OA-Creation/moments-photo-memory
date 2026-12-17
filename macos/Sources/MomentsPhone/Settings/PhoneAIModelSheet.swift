@@ -16,6 +16,9 @@ struct PhoneAIModelSheet: View {
     /// `true` when pushed inside `SettingsPage`'s `NavigationStack`; `false`
     /// when presented directly as a standalone sheet.
     var isPushed: Bool = false
+    /// Called after `commitEdits()` finishes (e.g. during `onDisappear` after
+    /// popping back to `SettingsPage`) so callers can reload dependent state.
+    var onCommit: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -958,6 +961,7 @@ struct PhoneAIModelSheet: View {
             presetID: presetID
         )
         if !throttleHeard { tellTheThrottle() }
+        onCommit?()
     }
 
     private func commitAndDismiss() {
