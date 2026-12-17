@@ -1,180 +1,181 @@
 import Foundation
 
-/// Which footprints the map displays: all geotagged places, or only places
-/// both people visited together.
-public enum FootprintsScope: String, CaseIterable, Equatable, Hashable, Codable, Sendable {
-    case all
-    case together
+/// Which footprints the map displays: all geotagged places, or only places visited together.
+public enum FootprintsScope: String, CaseIterable, Hashable, Codable, Sendable {
+    case all, together
 }
 
 /// Which of the two people in the couple a photo signal belongs to.
-public enum TogetherParticipant: String, CaseIterable, Equatable, Hashable, Codable, Sendable {
-    case me
-    case partner
+public enum TogetherParticipant: String, CaseIterable, Hashable, Codable, Sendable {
+    case me, partner
 
-    /// Resolves recognized face person IDs against `"me"` and `"partner"`
-    /// relation IDs (`PersonRelations.personID(for:)`).
+    /// Resolves recognized face person IDs against `"me"` and `"partner"` relation IDs.
     public static func faces(
         in personIDs: Set<String>,
         mePersonID: String?,
         partnerPersonID: String?
     ) -> Set<TogetherParticipant> {
         var matched: Set<TogetherParticipant> = []
-        if let mePersonID, !mePersonID.isEmpty, personIDs.contains(mePersonID) {
-            matched.insert(.me)
-        }
-        if let partnerPersonID,
-           !partnerPersonID.isEmpty,
-           partnerPersonID != mePersonID,
-           personIDs.contains(partnerPersonID) {
+        if let me = mePersonID?.trimmedNonEmpty, personIDs.contains(me) { matched.insert(.me) }
+        if let partner = partnerPersonID?.trimmedNonEmpty, partner != mePersonID?.trimmedNonEmpty,
+           personIDs.contains(partner) {
             matched.insert(.partner)
         }
         return matched
     }
 }
 
+/// How recognized faces contribute to "Been there together" matching:
+/// `.disabled`, `.samePhotoOnly` (P-Map Q2 Option B), or `.sameCitySameDay` (Option A).
+public enum TogetherFaceMatchMode: String, CaseIterable, Hashable, Codable, Sendable {
+    case disabled, samePhotoOnly, sameCitySameDay
+}
+
 /// Why a photo qualified for the "Been there together" footprints scope.
-public struct TogetherMatchReasons: OptionSet, Equatable, Hashable, Sendable {
+public struct TogetherMatchReasons: OptionSet, Hashable, Sendable {
     public let rawValue: Int
     public init(rawValue: Int) { self.rawValue = rawValue }
 
-    /// Belongs to a shared chapter ("结伴的篇章").
     public static let sharedChapter = TogetherMatchReasons(rawValue: 1 << 0)
-    /// Both people appeared in faces in the same city on the same local day
-    /// (or together in the same photo frame).
     public static let sameCitySameDayFaces = TogetherMatchReasons(rawValue: 1 << 1)
-    /// Both people contributed/owned photos in the same city on the same local day.
     public static let sameCitySameDayOwners = TogetherMatchReasons(rawValue: 1 << 2)
-    /// Cross-channel owner + face presence (only when `allowCrossChannelPresence` is enabled).
     public static let sameCitySameDayCrossChannel = TogetherMatchReasons(rawValue: 1 << 3)
 }
 
-/// Centralized rules and display conditions for "Been there together" footprints
-/// and the compact 42 pt footprints bar (Batch 5 P-Map / Section 5 #4).
-/// Keeping all toggles and thresholds here lets a small PR flip any choice in one place.
-public struct TogetherFootprintsPolicy: Equatable, Hashable, Sendable {
+/// Centralized, immutable rules and display conditions for "Been there together"
+/// footprints and the compact 42 pt footprints bar (Batch 5 P-Map / Section 5 #4).
+public struct TogetherFootprintsPolicy: Hashable, Sendable {
+    /// P-Map Q2 Option A + Section 5 #4 recommended defaults.
     public static let `default` = TogetherFootprintsPolicy()
 
-    // Matching rules (P-Map Q2 recommended Option A: shared chapters ∪ same-city same-day).
-    public var includeSharedChapters: Bool
-    public var includeSameCitySameDay: Bool
-    public var matchBothFacesInSameCityDay: Bool
-    public var matchBothOwnersInSameCityDay: Bool
-    /// Off by default so saving a partner's solo selfie locally does not mark that city as together.
-    public var allowCrossChannelPresence: Bool
-    /// Strict fallback (P-Map Q2 Option B): face matching requires both faces in the same photo.
-    public var requireSamePhotoCoAppearance: Bool
+    /// P-Map Q2 Option B preset: only photos containing both people's faces in one frame.
+    public static let strictSamePhotoOnly = TogetherFootprintsPolicy(
+        includeSharedChapters: false,
+        faceMatchMode: .samePhotoOnly,
+        matchBothOwnersInSameCityDay: false,
+        allowCrossChannelSameCityDay: false
+    )
 
-    // Compact 42 pt bar & scope toggle visibility (Section 5 item 4).
-    public var showsTogetherCountInCompactBar: Bool
-    public var minimumTogetherCountriesForCompactBar: Int
-    /// Section 5 #4 recommended: omit wishlist count from the narrow 375 pt compact bar;
-    /// wishlist stays inside the full-screen map.
-    public var showsWishlistCountInCompactBar: Bool
-    public var showsTogetherToggleWithoutPartner: Bool
+    public let includeSharedChapters: Bool
+    public let faceMatchMode: TogetherFaceMatchMode
+    public let matchBothOwnersInSameCityDay: Bool
+    /// Off by default so saving a partner's solo selfie locally does not mark that city as together.
+    public let allowCrossChannelSameCityDay: Bool
+    public let showsTogetherCountInCompactBar: Bool
+    public let minimumTogetherCountriesForCompactBar: Int
+    /// Section 5 #4 recommended: omit wishlist count from the narrow 375 pt compact bar.
+    public let showsWishlistCountInCompactBar: Bool
+    public let showsTogetherToggleWithoutPartner: Bool
 
     public init(
         includeSharedChapters: Bool = true,
-        includeSameCitySameDay: Bool = true,
-        matchBothFacesInSameCityDay: Bool = true,
+        faceMatchMode: TogetherFaceMatchMode = .sameCitySameDay,
         matchBothOwnersInSameCityDay: Bool = true,
-        allowCrossChannelPresence: Bool = false,
-        requireSamePhotoCoAppearance: Bool = false,
+        allowCrossChannelSameCityDay: Bool = false,
         showsTogetherCountInCompactBar: Bool = true,
         minimumTogetherCountriesForCompactBar: Int = 1,
         showsWishlistCountInCompactBar: Bool = false,
         showsTogetherToggleWithoutPartner: Bool = false
     ) {
         self.includeSharedChapters = includeSharedChapters
-        self.includeSameCitySameDay = includeSameCitySameDay
-        self.matchBothFacesInSameCityDay = matchBothFacesInSameCityDay
+        self.faceMatchMode = faceMatchMode
         self.matchBothOwnersInSameCityDay = matchBothOwnersInSameCityDay
-        self.allowCrossChannelPresence = allowCrossChannelPresence
-        self.requireSamePhotoCoAppearance = requireSamePhotoCoAppearance
+        self.allowCrossChannelSameCityDay = allowCrossChannelSameCityDay
         self.showsTogetherCountInCompactBar = showsTogetherCountInCompactBar
         self.minimumTogetherCountriesForCompactBar = max(1, minimumTogetherCountriesForCompactBar)
         self.showsWishlistCountInCompactBar = showsWishlistCountInCompactBar
         self.showsTogetherToggleWithoutPartner = showsTogetherToggleWithoutPartner
     }
+
+    var needsCityDayBuckets: Bool {
+        faceMatchMode == .sameCitySameDay || matchBothOwnersInSameCityDay || allowCrossChannelSameCityDay
+    }
 }
 
 /// Plain-value input describing one photo for "Been there together" evaluation.
-public struct TogetherFootprintsPhoto: Equatable, Hashable, Sendable {
+public struct TogetherFootprintsPhoto: Hashable, Sendable {
     public let id: String
     public let tripID: String?
     public let isInSharedChapter: Bool
     public let countryCode: String?
     public let cityName: String?
-    /// City-level `PlaceCluster.id` fallback when `cityName` is not yet geocoded.
     public let cityClusterID: String?
-    /// Local calendar day ordinal (`PhotoStop.dayOrdinal(from:)`), nil when undated.
     public let dayOrdinal: Int?
     public let owner: TogetherParticipant?
     public let faces: Set<TogetherParticipant>
-    /// Excluded from visited country/city counts and same-city same-day matching.
     public let isInTransit: Bool
-    /// Geocoding confirmed no city name (offline-only / nothing found): counts country, not city.
     public let isUnnamedPlace: Bool
 
     public init(
-        id: String, tripID: String? = nil, isInSharedChapter: Bool = false,
-        countryCode: String? = nil, cityName: String? = nil, cityClusterID: String? = nil,
-        dayOrdinal: Int? = nil, owner: TogetherParticipant? = nil,
-        faces: Set<TogetherParticipant> = [], isInTransit: Bool = false,
+        id: String,
+        tripID: String? = nil,
+        isInSharedChapter: Bool = false,
+        countryCode: String? = nil,
+        cityName: String? = nil,
+        cityClusterID: String? = nil,
+        dayOrdinal: Int? = nil,
+        owner: TogetherParticipant? = nil,
+        faces: Set<TogetherParticipant> = [],
+        isInTransit: Bool = false,
         isUnnamedPlace: Bool = false
     ) {
-        self.id = id; self.tripID = tripID; self.isInSharedChapter = isInSharedChapter
-        self.countryCode = countryCode; self.cityName = cityName; self.cityClusterID = cityClusterID
-        self.dayOrdinal = dayOrdinal; self.owner = owner; self.faces = faces
-        self.isInTransit = isInTransit; self.isUnnamedPlace = isUnnamedPlace
+        self.id = id
+        self.tripID = tripID
+        self.isInSharedChapter = isInSharedChapter
+        self.countryCode = countryCode
+        self.cityName = cityName
+        self.cityClusterID = cityClusterID
+        self.dayOrdinal = dayOrdinal
+        self.owner = owner
+        self.faces = faces
+        self.isInTransit = isInTransit
+        self.isUnnamedPlace = isUnnamedPlace
     }
 
-    /// Accepts a `yyyy-MM-dd` local day key or capture `Date` + time zone offset (matching `PhotoStop`).
-    public init(
-        id: String, tripID: String? = nil, isInSharedChapter: Bool = false,
-        countryCode: String? = nil, cityName: String? = nil, cityClusterID: String? = nil,
-        dayKey: String?, date: Date? = nil, timeZoneOffsetMinutes: Int? = nil,
-        owner: TogetherParticipant? = nil, faces: Set<TogetherParticipant> = [],
-        isInTransit: Bool = false, isUnnamedPlace: Bool = false
-    ) {
-        let resolvedDay: Int?
-        if let parsed = PhotoStop.dayOrdinal(from: dayKey) {
-            resolvedDay = parsed
-        } else if let date, date != .distantPast {
-            let shifted = date.timeIntervalSince1970 + Double((timeZoneOffsetMinutes ?? 0) * 60)
-            resolvedDay = Int((shifted / 86_400).rounded(.down))
-        } else {
-            resolvedDay = nil
+    /// Resolves a local calendar day ordinal (days since 1970-01-01) from a
+    /// `yyyy-MM-dd` day key, else from `date` using `timeZoneOffsetMinutes`,
+    /// `timeZoneIdentifier` (DST-aware), or UTC.
+    public static func resolveDayOrdinal(
+        dayKey: String? = nil,
+        date: Date? = nil,
+        timeZoneOffsetMinutes: Int? = nil,
+        timeZoneIdentifier: String? = nil
+    ) -> Int? {
+        if let trimmed = dayKey?.trimmedNonEmpty, let parsed = PhotoStop.dayOrdinal(from: trimmed) {
+            return parsed
         }
-        self.init(
-            id: id, tripID: tripID, isInSharedChapter: isInSharedChapter,
-            countryCode: countryCode, cityName: cityName, cityClusterID: cityClusterID,
-            dayOrdinal: resolvedDay, owner: owner, faces: faces,
-            isInTransit: isInTransit, isUnnamedPlace: isUnnamedPlace
-        )
+        guard let date, date != .distantPast, date != .distantFuture else { return nil }
+        let offsetSeconds: Double
+        if let timeZoneOffsetMinutes {
+            offsetSeconds = Double(timeZoneOffsetMinutes) * 60
+        } else if let tzID = timeZoneIdentifier?.trimmedNonEmpty, let tz = TimeZone(identifier: tzID) {
+            offsetSeconds = Double(tz.secondsFromGMT(for: date))
+        } else {
+            offsetSeconds = 0
+        }
+        let shifted = date.timeIntervalSince1970 + offsetSeconds
+        let days = (shifted / 86_400).rounded(.down)
+        guard shifted.isFinite, days.isFinite, days >= Double(Int.min), days < Double(Int.max) else {
+            return nil
+        }
+        return Int(days)
     }
 }
 
 /// Country and city count summary for one footprints scope (`all` or `together`).
-public struct FootprintsCountSummary: Equatable, Hashable, Sendable {
-    public let countryCount: Int
-    public let cityCount: Int
+public struct FootprintsCountSummary: Hashable, Sendable {
     public let photoCount: Int
     public let countryCodes: Set<String>
     public let cityKeys: Set<String>
 
-    public static let empty = FootprintsCountSummary(
-        countryCount: 0, cityCount: 0, photoCount: 0, countryCodes: [], cityKeys: []
-    )
-    public var isEmpty: Bool { photoCount == 0 && countryCount == 0 && cityCount == 0 }
-    public var hasAnyPlace: Bool { countryCount > 0 || cityCount > 0 }
+    public static let empty = FootprintsCountSummary(photoCount: 0, countryCodes: [], cityKeys: [])
 
-    public init(
-        countryCount: Int, cityCount: Int, photoCount: Int,
-        countryCodes: Set<String>, cityKeys: Set<String>
-    ) {
-        self.countryCount = max(0, countryCount)
-        self.cityCount = max(0, cityCount)
+    public var countryCount: Int { countryCodes.count }
+    public var cityCount: Int { cityKeys.count }
+    public var isEmpty: Bool { photoCount == 0 && countryCodes.isEmpty && cityKeys.isEmpty }
+    public var hasAnyPlace: Bool { !countryCodes.isEmpty || !cityKeys.isEmpty }
+
+    public init(photoCount: Int, countryCodes: Set<String>, cityKeys: Set<String>) {
         self.photoCount = max(0, photoCount)
         self.countryCodes = countryCodes
         self.cityKeys = cityKeys
@@ -182,17 +183,14 @@ public struct FootprintsCountSummary: Equatable, Hashable, Sendable {
 }
 
 /// Display decisions for the compact iPhone 42 pt footprints bar.
-public struct FootprintsCompactBarState: Equatable, Hashable, Sendable {
+public struct FootprintsCompactBarState: Hashable, Sendable {
     public let isVisible: Bool
     public let allCountries: Int
     public let allCities: Int
     public let togetherCountries: Int?
     public let wishlistCount: Int?
 
-    public init(
-        isVisible: Bool, allCountries: Int, allCities: Int,
-        togetherCountries: Int?, wishlistCount: Int?
-    ) {
+    public init(isVisible: Bool, allCountries: Int, allCities: Int, togetherCountries: Int?, wishlistCount: Int?) {
         self.isVisible = isVisible
         self.allCountries = max(0, allCountries)
         self.allCities = max(0, allCities)
@@ -222,9 +220,10 @@ public struct TogetherFootprintsResult: Equatable, Sendable {
         policy: TogetherFootprintsPolicy = .default
     ) -> FootprintsCompactBarState {
         let clampedWishlist = max(0, wishlistCount)
-        let shownWishlist: Int? = (policy.showsWishlistCountInCompactBar && clampedWishlist > 0) ? clampedWishlist : nil
-        let shownTogether: Int? = (policy.showsTogetherCountInCompactBar
-            && together.countryCount >= policy.minimumTogetherCountriesForCompactBar) ? together.countryCount : nil
+        let minCountries = max(1, policy.minimumTogetherCountriesForCompactBar)
+        let shownWishlist = (policy.showsWishlistCountInCompactBar && clampedWishlist > 0) ? clampedWishlist : nil
+        let shownTogether = (policy.showsTogetherCountInCompactBar && together.countryCount >= minCountries)
+            ? together.countryCount : nil
         return FootprintsCompactBarState(
             isVisible: all.hasAnyPlace || shownWishlist != nil,
             allCountries: all.countryCount,
@@ -250,9 +249,13 @@ public enum TogetherFootprintsFilter {
         let dayOrdinal: Int
     }
 
-    private struct CityDayPresence {
-        var faces: Set<TogetherParticipant> = []
-        var owners: Set<TogetherParticipant> = []
+    private struct Entry {
+        let photo: TogetherFootprintsPhoto
+        let country: String?
+        let namedCity: String?
+        let clusterID: String?
+        let cityDay: CityDayKey?
+        var pendingClusterKey: String? { (!photo.isUnnamedPlace && clusterID != nil) ? "cluster:\(clusterID!)" : nil }
     }
 
     private struct PlaceAccumulator {
@@ -261,40 +264,32 @@ public enum TogetherFootprintsFilter {
         var namedCityKeys: Set<String> = []
         var pendingClusterKeys: Set<String> = []
 
-        mutating func add(countryCode: String?, namedCityKey: String?, pendingClusterKey: String?) {
+        mutating func add(_ entry: Entry) {
             photoCount += 1
-            if let countryCode { countryCodes.insert(countryCode) }
-            if let namedCityKey { namedCityKeys.insert(namedCityKey) }
-            else if let pendingClusterKey { pendingClusterKeys.insert(pendingClusterKey) }
+            if let country = entry.country { countryCodes.insert(country) }
+            if let namedCity = entry.namedCity { namedCityKeys.insert(namedCity) }
+            else if let pending = entry.pendingClusterKey { pendingClusterKeys.insert(pending) }
         }
 
         func finish(useNamedCities: Bool) -> FootprintsCountSummary {
-            let cities = useNamedCities ? namedCityKeys : pendingClusterKeys
-            return FootprintsCountSummary(
-                countryCount: countryCodes.count,
-                cityCount: cities.count,
+            FootprintsCountSummary(
                 photoCount: photoCount,
                 countryCodes: countryCodes,
-                cityKeys: cities
+                cityKeys: useNamedCities ? namedCityKeys : pendingClusterKeys
             )
         }
     }
 
-    /// Normalizes an ISO country code to trimmed uppercase; ignores blank or `"unknown"`.
+    /// Normalizes an ISO country code to trimmed uppercase, ignoring blank or `"unknown"`.
     public static func normalizedCountryCode(_ raw: String?) -> String? {
-        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
-            return nil
-        }
-        let upper = trimmed.uppercased()
-        return upper == "UNKNOWN" ? nil : upper
+        guard let upper = raw?.trimmedNonEmpty?.uppercased(), upper != "UNKNOWN" else { return nil }
+        return upper
     }
 
     /// Canonical city key matching `FootprintsCitySummary` (`"<COUNTRY>|<foldedCity>"`,
     /// with lowercase `"unknown"` when `countryCode` is absent).
     public static func canonicalCityKey(countryCode: String?, cityName: String?) -> String? {
-        guard let trimmed = cityName?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
-            return nil
-        }
+        guard let trimmed = cityName?.trimmedNonEmpty else { return nil }
         let folded = SearchFolding.fold(trimmed)
         let country = normalizedCountryCode(countryCode) ?? "unknown"
         return "\(country)|\(folded.isEmpty ? trimmed : folded)"
@@ -305,72 +300,48 @@ public enum TogetherFootprintsFilter {
         sharedTripIDs: Set<String> = [],
         policy: TogetherFootprintsPolicy = .default
     ) -> TogetherFootprintsResult {
-        guard !photos.isEmpty else {
-            return TogetherFootprintsResult(
-                all: .empty, together: .empty,
-                togetherPhotoIDs: [], togetherCityClusterIDs: [], matchReasonsByPhotoID: [:]
-            )
-        }
-
-        // Deduplicate by `photo.id` (first-wins) and ignore in-transit or unlocated photos
-        // so counts, `togetherPhotoIDs`, and `InTransitPhotos` classification stay consistent.
         var seenIDs: Set<String> = []
         seenIDs.reserveCapacity(photos.count)
-        var cityDayPresence: [CityDayKey: CityDayPresence] = [:]
-        var entries: [(
-            photo: TogetherFootprintsPhoto,
-            country: String?,
-            namedCity: String?,
-            clusterID: String?,
-            cityDay: CityDayKey?
-        )] = []
+        var cityDayPresence: [CityDayKey: (faces: Set<TogetherParticipant>, owners: Set<TogetherParticipant>)] = [:]
+        var entries: [Entry] = []
         entries.reserveCapacity(photos.count)
 
         for photo in photos {
-            guard seenIDs.insert(photo.id).inserted else { continue }
-            guard !photo.isInTransit else { continue }
-
+            guard seenIDs.insert(photo.id).inserted, !photo.isInTransit else { continue }
             let country = normalizedCountryCode(photo.countryCode)
             let namedCity = photo.isUnnamedPlace ? nil : canonicalCityKey(countryCode: country, cityName: photo.cityName)
-            let clusterID = trimmedNonEmpty(photo.cityClusterID)
+            let clusterID = photo.cityClusterID?.trimmedNonEmpty
             guard country != nil || namedCity != nil || clusterID != nil else { continue }
 
             let cityBucket = namedCity ?? clusterID.map { "cluster:\($0)" }
-            let cityDay: CityDayKey? = (cityBucket != nil && photo.dayOrdinal != nil)
-                ? CityDayKey(cityBucket: cityBucket!, dayOrdinal: photo.dayOrdinal!)
-                : nil
-            entries.append((photo, country, namedCity, clusterID, cityDay))
+            let cityDay = (cityBucket != nil && photo.dayOrdinal != nil)
+                ? CityDayKey(cityBucket: cityBucket!, dayOrdinal: photo.dayOrdinal!) : nil
+            entries.append(Entry(photo: photo, country: country, namedCity: namedCity, clusterID: clusterID, cityDay: cityDay))
 
-            if policy.includeSameCitySameDay, let cityDay {
-                var presence = cityDayPresence[cityDay] ?? CityDayPresence()
+            if policy.needsCityDayBuckets, let cityDay {
+                var presence = cityDayPresence[cityDay] ?? ([], [])
                 presence.faces.formUnion(photo.faces)
                 if let owner = photo.owner { presence.owners.insert(owner) }
                 cityDayPresence[cityDay] = presence
             }
         }
 
-        var qualifyingBuckets: [CityDayKey: TogetherMatchReasons] = [:]
-        if policy.includeSameCitySameDay {
-            for (key, presence) in cityDayPresence {
+        let qualifyingBuckets: [CityDayKey: TogetherMatchReasons] = policy.needsCityDayBuckets
+            ? cityDayPresence.compactMapValues { presence in
                 var reasons: TogetherMatchReasons = []
-                if !policy.requireSamePhotoCoAppearance,
-                   policy.matchBothFacesInSameCityDay,
-                   presence.faces.contains(.me), presence.faces.contains(.partner) {
+                if policy.faceMatchMode == .sameCitySameDay, hasBoth(presence.faces) {
                     reasons.insert(.sameCitySameDayFaces)
                 }
-                if policy.matchBothOwnersInSameCityDay,
-                   presence.owners.contains(.me), presence.owners.contains(.partner) {
+                if policy.matchBothOwnersInSameCityDay, hasBoth(presence.owners) {
                     reasons.insert(.sameCitySameDayOwners)
                 }
-                if policy.allowCrossChannelPresence, reasons.isEmpty {
-                    let combined = presence.faces.union(presence.owners)
-                    if combined.contains(.me), combined.contains(.partner) {
-                        reasons.insert(.sameCitySameDayCrossChannel)
-                    }
+                if policy.allowCrossChannelSameCityDay, reasons.isEmpty,
+                   hasBoth(presence.faces.union(presence.owners)) {
+                    reasons.insert(.sameCitySameDayCrossChannel)
                 }
-                if !reasons.isEmpty { qualifyingBuckets[key] = reasons }
+                return reasons.isEmpty ? nil : reasons
             }
-        }
+            : [:]
 
         var allAcc = PlaceAccumulator()
         var togetherAcc = PlaceAccumulator()
@@ -380,22 +351,14 @@ public enum TogetherFootprintsFilter {
 
         for entry in entries {
             let photo = entry.photo
-            let pendingClusterKey: String? = (!photo.isUnnamedPlace && entry.clusterID != nil)
-                ? "cluster:\(entry.clusterID!)" : nil
-
-            allAcc.add(countryCode: entry.country, namedCityKey: entry.namedCity, pendingClusterKey: pendingClusterKey)
+            allAcc.add(entry)
 
             var reasons: TogetherMatchReasons = []
-            if policy.includeSharedChapters {
-                let inShared = photo.isInSharedChapter
-                    || (trimmedNonEmpty(photo.tripID).map { sharedTripIDs.contains($0) } ?? false)
-                if inShared {
-                    reasons.insert(.sharedChapter)
-                }
+            if policy.includeSharedChapters,
+               photo.isInSharedChapter || (photo.tripID?.trimmedNonEmpty.map { sharedTripIDs.contains($0) } ?? false) {
+                reasons.insert(.sharedChapter)
             }
-            if (policy.requireSamePhotoCoAppearance
-                || (policy.includeSameCitySameDay && policy.matchBothFacesInSameCityDay)),
-               photo.faces.contains(.me), photo.faces.contains(.partner) {
+            if policy.faceMatchMode != .disabled, hasBoth(photo.faces) {
                 reasons.insert(.sameCitySameDayFaces)
             }
             if let cityDay = entry.cityDay, let bucketReasons = qualifyingBuckets[cityDay] {
@@ -405,12 +368,11 @@ public enum TogetherFootprintsFilter {
             if !reasons.isEmpty {
                 togetherPhotoIDs.insert(photo.id)
                 reasonsByID[photo.id] = reasons
-                togetherAcc.add(countryCode: entry.country, namedCityKey: entry.namedCity, pendingClusterKey: pendingClusterKey)
+                togetherAcc.add(entry)
                 if let clusterID = entry.clusterID { togetherClusterIDs.insert(clusterID) }
             }
         }
 
-        // Keep city-counting mode aligned across both scopes so `together.cityCount <= all.cityCount`.
         let useNamedCities = !allAcc.namedCityKeys.isEmpty
         return TogetherFootprintsResult(
             all: allAcc.finish(useNamedCities: useNamedCities),
@@ -421,10 +383,14 @@ public enum TogetherFootprintsFilter {
         )
     }
 
-    private static func trimmedNonEmpty(_ raw: String?) -> String? {
-        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
-            return nil
-        }
-        return trimmed
+    private static func hasBoth(_ participants: Set<TogetherParticipant>) -> Bool {
+        participants.contains(.me) && participants.contains(.partner)
+    }
+}
+
+private extension String {
+    var trimmedNonEmpty: String? {
+        let trimmed = trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 }
