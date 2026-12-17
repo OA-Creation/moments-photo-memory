@@ -447,10 +447,13 @@ final class SlideshowAudioPlayerTests: XCTestCase {
         try Data("AUDIO".utf8).write(to: cachedURL, options: .atomic)
 
         player.selectTrack(.none)
+        XCTAssertTrue(player.isMuted, "selecting .none must keep isMuted truthful")
         XCTAssertEqual(player.state, .silent)
         XCTAssertTrue(StubSlideshowURLProtocol.requests.isEmpty)
 
-        player.setMuted(false)
+        // Single toggleMute() must restore playback on the default track.
+        player.toggleMute()
+        XCTAssertFalse(player.isMuted)
         XCTAssertEqual(player.selectedTrack, .lightPiano)
         XCTAssertEqual(player.state, .playing(.lightPiano))
 
@@ -465,6 +468,54 @@ final class SlideshowAudioPlayerTests: XCTestCase {
         player.toggleMute()
         XCTAssertTrue(player.isMuted)
         XCTAssertEqual(player.state, .silent)
+    }
+
+    func testPauseWhileLoadingNewTrackStopsPreviousTrack() async throws {
+        let gate = DispatchSemaphore(value: 0)
+        StubSlideshowURLProtocol.reset { request in
+            _ = gate.wait(timeout: .now() + 2)
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (response, Data("SLOW-GUITAR".utf8))
+        }
+
+        let backend = SpySlideshowAudioBackend()
+        let guitarHash = SlideshowAudioPlayer.sha256Hex(of: Data("SLOW-GUITAR".utf8))
+        let player = SlideshowAudioPlayer(
+            isMacPlatform: true,
+            cacheDirectory: tempDir,
+            session: makeStubSession(),
+            backend: backend,
+            expectedSHA256: { _ in guitarHash }
+        )
+        let cachedPianoURL = try XCTUnwrap(player.cachedFileURL(for: .lightPiano))
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        try Data("CACHED-PIANO".utf8).write(to: cachedPianoURL, options: .atomic)
+
+        player.selectTrack(.lightPiano)
+        XCTAssertEqual(player.state, .playing(.lightPiano))
+        let stopsBeforeSwitch = backend.stopCount
+
+        player.selectTrack(.acousticGuitar)
+        XCTAssertEqual(player.state, .loading(.acousticGuitar))
+        XCTAssertGreaterThan(backend.stopCount, stopsBeforeSwitch, "switching to an uncached track must stop the previous track")
+
+        player.pause()
+        gate.signal()
+        await player.waitForCurrentLoad()
+        XCTAssertEqual(player.state, .paused(.acousticGuitar))
+        XCTAssertGreaterThanOrEqual(backend.stopCount, stopsBeforeSwitch + 2)
+    }
+
+    func testIOSPlatformDefaultStartsUnmuted() {
+        let backend = SpySlideshowAudioBackend()
+        let player = SlideshowAudioPlayer(
+            isMacPlatform: false,
+            cacheDirectory: tempDir,
+            session: makeStubSession(),
+            backend: backend
+        )
+        XCTAssertFalse(player.isMuted, "iOS starts unmuted and delegates muting to AVAudioSession .ambient")
+        XCTAssertEqual(player.selectedTrack, SlideshowMusicCatalog.defaultTrack)
     }
 
     func testPrivacySafeSessionSendsNoCookiesOrCredentials() {
@@ -511,13 +562,17 @@ final class SlideshowAudioPlayerTests: XCTestCase {
         XCTAssertEqual(backend.playedURLs, [cachedGuitarURL])
     }
 
-    func testAVFoundationBackendConfiguresSessionBeforePlayback() {
+    func testAVFoundationBackendConfiguresAndDeactivatesSession() {
         var configured = false
-        let backend = AVFoundationSlideshowAudioBackend(configureSession: {
-            configured = true
-        })
+        var deactivated = false
+        let backend = AVFoundationSlideshowAudioBackend(
+            configureSession: { configured = true },
+            deactivateSession: { deactivated = true }
+        )
         let missingURL = tempDir.appendingPathComponent("missing.m4a")
         XCTAssertThrowsError(try backend.playLooping(fileURL: missingURL, volume: 0.35, fadeIn: 0.2))
         XCTAssertTrue(configured, "audio session hook must run before initializing AVAudioPlayer")
+        backend.stop(fadeOut: 0)
+        XCTAssertTrue(deactivated, "stopping playback must deactivate the audio session")
     }
 }

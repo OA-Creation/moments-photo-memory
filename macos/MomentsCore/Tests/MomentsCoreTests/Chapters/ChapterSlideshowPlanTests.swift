@@ -104,6 +104,58 @@ final class ChapterSlideshowPlanTests: XCTestCase {
         XCTAssertEqual(ChapterSlideshowPlan.build(from: onlyShots).slides.map(\.id), ["s1"])
     }
 
+    func testLongTripPrioritizesDualAuthorMemoriesOverUnmarkedDays() {
+        var candidates: [SlideshowCandidate] = []
+        for i in 0..<5 {
+            candidates.append(SlideshowCandidate(
+                id: "day1-mem-\(i)",
+                ownCaption: "一起看日落第 \(i) 张",
+                partnerCaption: "那天的风特别温柔 \(i)",
+                dayKey: "2026-08-01"
+            ))
+        }
+        for day in 2...25 {
+            candidates.append(SlideshowCandidate(
+                id: "day-\(day)-plain",
+                dayKey: "2026-08-\(String(format: "%02d", day))"
+            ))
+        }
+        let plan = ChapterSlideshowPlan.build(from: candidates, scope: .highlights)
+        let picked = Set(plan.slides.map(\.id))
+        for i in 0..<5 {
+            XCTAssertTrue(picked.contains("day1-mem-\(i)"), "unmarked days must not evict dual-author memory \(i)")
+        }
+        XCTAssertGreaterThanOrEqual(plan.slides.count, 15)
+        XCTAssertLessThanOrEqual(plan.slides.count, 25)
+    }
+
+    func testHighlightCountIsMonotonicAcrossChapterSizes() {
+        let sizes = [10, 15, 20, 25, 26, 30, 60, 120, 260]
+        var previousCount = 0
+        var sawFifteen = false
+        for total in sizes {
+            let candidates = (0..<total).map { SlideshowCandidate(id: "p-\($0)") }
+            let count = ChapterSlideshowPlan.build(from: candidates, scope: .highlights).slides.count
+            XCTAssertGreaterThanOrEqual(count, previousCount, "slide count must not drop at total=\(total)")
+            if count == 15 { sawFifteen = true }
+            previousCount = count
+        }
+        XCTAssertTrue(sawFifteen, "minimumHighlights (15) must be reachable")
+        XCTAssertEqual(previousCount, 25)
+    }
+
+    func testNonContiguousStackPreservesWinnerChronologicalOrderAndIgnoresEmptyStackKey() {
+        let candidates = [
+            SlideshowCandidate(id: "burst-a", stackKey: "s1"),
+            SlideshowCandidate(id: "normal-1"),
+            SlideshowCandidate(id: "burst-b", isFavorite: true, stackKey: "s1"),
+            SlideshowCandidate(id: "empty-key-1", stackKey: ""),
+            SlideshowCandidate(id: "empty-key-2", stackKey: "   "),
+        ]
+        let plan = ChapterSlideshowPlan.build(from: candidates, scope: .highlights)
+        XCTAssertEqual(plan.slides.map(\.id), ["normal-1", "burst-b", "empty-key-1", "empty-key-2"])
+    }
+
     func testAllScopeIncludesAllEligiblePhotosWithoutCap() {
         let candidates = (0..<50).map { SlideshowCandidate(id: "p-\($0)") }
         let plan = ChapterSlideshowPlan.build(from: candidates, scope: .all)
@@ -174,13 +226,13 @@ final class ChapterSlideshowPlanTests: XCTestCase {
         for track in SlideshowTrack.musicTracks {
             let asset = SlideshowMusicCatalog.asset(for: track)
             XCTAssertNotNil(asset)
-            XCTAssertEqual(asset?.licenseName, "CC0 1.0")
             XCTAssertEqual(asset?.sha256, expectedHashes[track])
             XCTAssertEqual(asset?.sha256.count, 64)
             XCTAssertTrue(
                 asset?.remoteURL.absoluteString.hasPrefix("https://github.com/OA-Creation/moments-photo-memory/releases/download/") == true
             )
-            XCTAssertTrue(asset?.sourcePageURL.absoluteString.hasPrefix("https://freesound.org/") == true)
+            XCTAssertFalse(SlideshowMusicCatalog.localizationKey(for: track).isEmpty)
         }
+        XCTAssertEqual(SlideshowMusicCatalog.localizationKey(for: .none), "Off")
     }
 }

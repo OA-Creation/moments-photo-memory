@@ -13,8 +13,7 @@ enum SlideshowAudioState: Equatable, Sendable {
 
 /// Distinguishes transient audio-session failures from genuinely corrupt cached audio files.
 enum SlideshowAudioBackendError: Error, Equatable, Sendable {
-    case audioSessionUnavailable
-    case corruptAudioFile
+    case audioSessionUnavailable, corruptAudioFile
 }
 
 /// Low-level audio playback contract so unit tests run silently without emitting sound.
@@ -31,11 +30,19 @@ protocol SlideshowAudioBackend: AnyObject {
 @MainActor
 final class AVFoundationSlideshowAudioBackend: SlideshowAudioBackend {
     private var player: AVAudioPlayer?
+    private var fadeOutTask: Task<Void, Never>?
     private let configureSession: () throws -> Void
+    private let deactivateSession: () -> Void
 
-    init(configureSession: @escaping () throws -> Void = AVFoundationSlideshowAudioBackend.configurePlatformAudioSession) {
+    init(
+        configureSession: @escaping () throws -> Void = AVFoundationSlideshowAudioBackend.configurePlatformAudioSession,
+        deactivateSession: @escaping () -> Void = AVFoundationSlideshowAudioBackend.deactivatePlatformAudioSession
+    ) {
         self.configureSession = configureSession
+        self.deactivateSession = deactivateSession
     }
+
+    deinit { fadeOutTask?.cancel() }
 
     nonisolated static func configurePlatformAudioSession() throws {
         #if os(iOS)
@@ -47,20 +54,21 @@ final class AVFoundationSlideshowAudioBackend: SlideshowAudioBackend {
         #endif
     }
 
+    nonisolated static func deactivatePlatformAudioSession() {
+        #if os(iOS)
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        #endif
+    }
+
     func playLooping(fileURL: URL, volume: Float, fadeIn: TimeInterval) throws {
-        do {
-            try configureSession()
-        } catch {
-            throw SlideshowAudioBackendError.audioSessionUnavailable
-        }
+        cancelFadeOut()
+        do { try configureSession() } catch { throw SlideshowAudioBackendError.audioSessionUnavailable }
         player?.stop()
         do {
             let audioPlayer = try AVAudioPlayer(contentsOf: fileURL)
             audioPlayer.numberOfLoops = -1
             audioPlayer.volume = 0
-            guard audioPlayer.prepareToPlay(), audioPlayer.play() else {
-                throw SlideshowAudioBackendError.corruptAudioFile
-            }
+            guard audioPlayer.prepareToPlay(), audioPlayer.play() else { throw SlideshowAudioBackendError.corruptAudioFile }
             audioPlayer.setVolume(volume, fadeDuration: fadeIn)
             player = audioPlayer
         } catch let err as SlideshowAudioBackendError {
@@ -70,28 +78,52 @@ final class AVFoundationSlideshowAudioBackend: SlideshowAudioBackend {
         }
     }
 
-    func pause() { player?.pause() }
+    func pause() {
+        cancelFadeOut()
+        player?.pause()
+    }
 
     @discardableResult
     func resume(volume: Float, fadeIn: TimeInterval) -> Bool {
+        cancelFadeOut()
         guard let player else { return false }
-        if !player.isPlaying { player.play() }
+        player.volume = 0
+        guard player.play() else { return false }
         player.setVolume(volume, fadeDuration: fadeIn)
         return true
     }
 
     func stop(fadeOut: TimeInterval) {
-        guard let current = player else { return }
-        if fadeOut > 0, current.isPlaying { current.setVolume(0, fadeDuration: fadeOut) }
-        current.stop()
+        cancelFadeOut()
+        guard let current = player else {
+            deactivateSession()
+            return
+        }
         player = nil
+        if fadeOut > 0, current.isPlaying {
+            current.setVolume(0, fadeDuration: fadeOut)
+            fadeOutTask = Task { [weak self, current] in
+                try? await Task.sleep(for: .seconds(fadeOut))
+                current.stop()
+                guard !Task.isCancelled else { return }
+                self?.deactivateSession()
+            }
+        } else {
+            current.stop()
+            deactivateSession()
+        }
+    }
+
+    private func cancelFadeOut() {
+        fadeOutTask?.cancel()
+        fadeOutTask = nil
     }
 }
 
 /// Shared on-demand slideshow music player for Mac and iPhone.
 /// Mac plays gently by default; iPhone uses `.ambient` to follow the hardware silent switch.
 /// Each CC0 track downloads once on first selection from a fixed GitHub Release URL into Caches,
-/// sending no user data; failures fall back to `.silent` with no error UI.
+/// verified with SHA-256 and sending no user data; failures fall back to `.silent` with no error UI.
 @MainActor
 @Observable
 final class SlideshowAudioPlayer {
@@ -122,14 +154,11 @@ final class SlideshowAudioPlayer {
         isMac ? !SlideshowMusicCatalog.macPlaysByDefault : false
     }
 
-    /// True in unit-test hosts and UI-test / demo launches (Debug and Release),
-    /// ensuring default instances never fire live GitHub requests during tests.
     nonisolated static func isTestEnvironment(
         arguments: [String] = ProcessInfo.processInfo.arguments,
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Bool {
-        if TestDataIsolationGuard.isTestProcess { return true }
-        if environment["XCTestConfigurationFilePath"] != nil { return true }
+        if TestDataIsolationGuard.isTestProcess || environment["XCTestConfigurationFilePath"] != nil { return true }
         return arguments.contains {
             $0.hasPrefix("-MomentsUITest") || $0 == "-MomentsPhoneScenario" || $0 == "-MomentsPhoneShowcase"
         }
@@ -160,6 +189,10 @@ final class SlideshowAudioPlayer {
         return URLSession(configuration: configuration)
     }
 
+    nonisolated static func sha256Hex(of data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
     init(
         defaultTrack: SlideshowTrack = SlideshowMusicCatalog.defaultTrack,
         isMacPlatform: Bool = SlideshowAudioPlayer.defaultIsMacPlatform,
@@ -180,13 +213,7 @@ final class SlideshowAudioPlayer {
         self.expectedSHA256 = expectedSHA256
     }
 
-    deinit {
-        loadTask?.cancel()
-    }
-
-    nonisolated static func sha256Hex(of data: Data) -> String {
-        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-    }
+    deinit { loadTask?.cancel() }
 
     func cachedFileURL(for track: SlideshowTrack) -> URL? {
         SlideshowMusicCatalog.asset(for: track).map { cacheDirectory.appendingPathComponent($0.fileName, isDirectory: false) }
@@ -200,20 +227,30 @@ final class SlideshowAudioPlayer {
 
     func start(track: SlideshowTrack? = nil) {
         if let track { selectedTrack = track }
-        if isMuted || selectedTrack.isSilent { cancelAndSilence(); return }
+        if isMuted || selectedTrack.isSilent {
+            stopPlayback(transitionTo: .silent, fadeOut: SlideshowMusicCatalog.fadeOutDuration)
+            return
+        }
         loadAndPlay(selectedTrack)
     }
 
     func selectTrack(_ track: SlideshowTrack) {
         selectedTrack = track
-        if track.isSilent { cancelAndSilence(); return }
+        if track.isSilent {
+            isMuted = true
+            stopPlayback(transitionTo: .silent, fadeOut: SlideshowMusicCatalog.fadeOutDuration)
+            return
+        }
         isMuted = false
         loadAndPlay(track)
     }
 
     func setMuted(_ muted: Bool) {
         isMuted = muted
-        if muted { cancelAndSilence(); return }
+        if muted {
+            stopPlayback(transitionTo: .silent, fadeOut: SlideshowMusicCatalog.fadeOutDuration)
+            return
+        }
         if selectedTrack.isSilent { selectedTrack = SlideshowMusicCatalog.defaultTrack }
         loadAndPlay(selectedTrack)
     }
@@ -225,8 +262,7 @@ final class SlideshowAudioPlayer {
             backend.pause()
             state = .paused(track)
         } else if case .loading(let track) = state {
-            generation &+= 1; loadTask?.cancel(); loadTask = nil
-            state = .paused(track)
+            stopPlayback(transitionTo: .paused(track), fadeOut: 0)
         }
     }
 
@@ -239,34 +275,34 @@ final class SlideshowAudioPlayer {
         }
     }
 
-    func stop() {
-        generation &+= 1; loadTask?.cancel(); loadTask = nil
-        backend.stop(fadeOut: SlideshowMusicCatalog.fadeOutDuration)
-        state = .idle
-    }
-
+    func stop() { stopPlayback(transitionTo: .idle, fadeOut: SlideshowMusicCatalog.fadeOutDuration) }
     func waitForCurrentLoad() async { await loadTask?.value }
 
-    private func cancelAndSilence() {
-        generation &+= 1; loadTask?.cancel(); loadTask = nil
-        backend.stop(fadeOut: SlideshowMusicCatalog.fadeOutDuration)
-        state = .silent
+    private func cancelLoad() {
+        generation &+= 1
+        loadTask?.cancel()
+        loadTask = nil
+    }
+
+    private func stopPlayback(transitionTo nextState: SlideshowAudioState, fadeOut: TimeInterval) {
+        cancelLoad()
+        backend.stop(fadeOut: fadeOut)
+        state = nextState
     }
 
     private func loadAndPlay(_ track: SlideshowTrack) {
-        generation &+= 1
+        cancelLoad()
         let expectedGeneration = generation
-        loadTask?.cancel(); loadTask = nil
-
         guard let asset = SlideshowMusicCatalog.asset(for: track), let localURL = cachedFileURL(for: track) else {
-            cancelAndSilence(); return
+            stopPlayback(transitionTo: .silent, fadeOut: SlideshowMusicCatalog.fadeOutDuration)
+            return
         }
         if isCached(track) {
             playLocalFile(localURL, track: track)
             return
         }
+        backend.stop(fadeOut: SlideshowMusicCatalog.fadeOutDuration)
         guard allowNetworkDownload else {
-            backend.stop(fadeOut: 0)
             state = .silent
             return
         }
@@ -284,9 +320,7 @@ final class SlideshowAudioPlayer {
                     destinationURL: localURL,
                     session: urlSession
                 )
-                guard let self, !Task.isCancelled, self.generation == expectedGeneration, !self.isMuted, self.selectedTrack == track else {
-                    return
-                }
+                guard let self, !Task.isCancelled, self.generation == expectedGeneration, !self.isMuted, self.selectedTrack == track else { return }
                 self.playLocalFile(localURL, track: track)
             } catch is CancellationError {
                 return
@@ -323,18 +357,7 @@ final class SlideshowAudioPlayer {
         destinationURL: URL,
         session: URLSession
     ) async throws {
-        let data = try await fetchTrackData(from: url, expectedSHA256: expectedSHA256, session: session)
-        try Task.checkCancellation()
-        TestDataIsolationGuard.assertSafeFileURL(cacheDirectory, purpose: "SlideshowAudioPlayer")
-        TestDataIsolationGuard.assertSafeFileURL(destinationURL, purpose: "SlideshowAudioPlayer")
-        try FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
-        try data.write(to: destinationURL, options: .atomic)
-    }
-
-    private nonisolated static func fetchTrackData(from url: URL, expectedSHA256: String, session: URLSession) async throws -> Data {
-        guard url.scheme?.lowercased() == "https" else {
-            throw URLError(.unsupportedURL)
-        }
+        guard url.scheme?.lowercased() == "https" else { throw URLError(.unsupportedURL) }
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.httpShouldHandleCookies = false
@@ -342,26 +365,18 @@ final class SlideshowAudioPlayer {
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse,
               (200...299).contains(http.statusCode),
-              http.url?.scheme?.lowercased() == "https" else {
-            throw URLError(.badServerResponse)
-        }
+              http.url?.scheme?.lowercased() == "https" else { throw URLError(.badServerResponse) }
         if let contentType = http.value(forHTTPHeaderField: "Content-Type")?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-           contentType.hasPrefix("text/") {
-            throw URLError(.cannotDecodeContentData)
-        }
+           contentType.hasPrefix("text/") { throw URLError(.cannotDecodeContentData) }
         let maxBytes = SlideshowMusicCatalog.maxAssetBytes
-        if http.expectedContentLength > Int64(maxBytes) {
-            throw URLError(.dataLengthExceedsMaximum)
-        }
-        guard !data.isEmpty, data.count <= maxBytes else {
-            throw URLError(.badServerResponse)
-        }
-        if http.expectedContentLength > 0, Int64(data.count) != http.expectedContentLength {
-            throw URLError(.networkConnectionLost)
-        }
-        guard sha256Hex(of: data) == expectedSHA256 else {
-            throw URLError(.cannotDecodeRawData)
-        }
-        return data
+        if http.expectedContentLength > Int64(maxBytes) { throw URLError(.dataLengthExceedsMaximum) }
+        guard !data.isEmpty, data.count <= maxBytes else { throw URLError(.badServerResponse) }
+        if http.expectedContentLength > 0, Int64(data.count) != http.expectedContentLength { throw URLError(.networkConnectionLost) }
+        guard sha256Hex(of: data) == expectedSHA256 else { throw URLError(.cannotDecodeRawData) }
+        try Task.checkCancellation()
+        TestDataIsolationGuard.assertSafeFileURL(cacheDirectory, purpose: "SlideshowAudioPlayer")
+        TestDataIsolationGuard.assertSafeFileURL(destinationURL, purpose: "SlideshowAudioPlayer")
+        try FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
+        try data.write(to: destinationURL, options: .atomic)
     }
 }
