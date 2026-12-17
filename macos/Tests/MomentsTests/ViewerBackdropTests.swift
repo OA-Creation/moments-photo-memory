@@ -1,5 +1,6 @@
 import AppKit
 import CoreGraphics
+import MomentsCore
 import SwiftUI
 import XCTest
 @testable import Moments
@@ -149,5 +150,70 @@ final class ViewerBackdropTests: XCTestCase {
         XCTAssertTrue(view.isHidden)
         XCTAssertEqual(view.state, .inactive)
         XCTAssertEqual(view.alphaValue, 0, accuracy: 0.001)
+    }
+
+    func testWindowHostedVisualEffectDefersBlurRevealUntilCardFadeInAndCancelsOnEarlyClose() async throws {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: true
+        )
+        let view = PassThroughVisualEffectView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        window.contentView?.addSubview(view)
+        let light = ViewerBackdropStyle.resolved(for: .light)
+
+        view.apply(style: light, isVisible: false)
+        XCTAssertTrue(view.isHidden)
+        XCTAssertEqual(view.state, .inactive)
+
+        // Opening in a live window keeps CABackdropLayer hidden during MotionTiming.fadeIn
+        // so it does not snap bright over a dark surface before the card fades in.
+        view.apply(style: light, isVisible: true)
+        XCTAssertTrue(view.isHidden)
+        XCTAssertEqual(view.state, .inactive)
+
+        // Closing before the reveal fires cancels it cleanly.
+        view.apply(style: light, isVisible: false)
+        try await Task.sleep(for: .seconds(MotionTiming.fadeIn + 0.08))
+        XCTAssertTrue(view.isHidden)
+        XCTAssertEqual(view.state, .inactive)
+
+        // Re-opening and letting MotionTiming.fadeIn finish activates the HUD blur.
+        view.apply(style: light, isVisible: true)
+        XCTAssertTrue(view.isHidden)
+        try await Task.sleep(for: .seconds(MotionTiming.fadeIn + 0.08))
+        XCTAssertFalse(view.isHidden)
+        XCTAssertEqual(view.state, .active)
+        XCTAssertEqual(view.alphaValue, 1, accuracy: 0.001)
+    }
+
+    func testWindowHostedCardShadowDefersRevealUntilCardFadeInAndCancelsOnRemoval() async throws {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: true
+        )
+        let light = ViewerBackdropStyle.resolved(for: .light)
+
+        let cancelledShadow = ViewerCardShadowView(style: light)
+        cancelledShadow.frame = NSRect(x: 0, y: 0, width: 300, height: 200)
+        window.contentView?.addSubview(cancelledShadow)
+        XCTAssertTrue(cancelledShadow.isHidden)
+        XCTAssertEqual(cancelledShadow.alphaValue, 0, accuracy: 0.001)
+
+        cancelledShadow.removeFromSuperview()
+        try await Task.sleep(for: .seconds(MotionTiming.fadeIn + 0.08))
+        XCTAssertTrue(cancelledShadow.isHidden)
+        XCTAssertEqual(cancelledShadow.alphaValue, 0, accuracy: 0.001)
+
+        let revealedShadow = ViewerCardShadowView(style: light)
+        revealedShadow.frame = NSRect(x: 0, y: 0, width: 300, height: 200)
+        window.contentView?.addSubview(revealedShadow)
+        XCTAssertTrue(revealedShadow.isHidden)
+        try await Task.sleep(for: .seconds(MotionTiming.fadeIn + 0.08))
+        XCTAssertFalse(revealedShadow.isHidden)
+        XCTAssertEqual(revealedShadow.alphaValue, 1, accuracy: 0.001)
     }
 }
