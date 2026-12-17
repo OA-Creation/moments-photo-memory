@@ -188,7 +188,7 @@ final class ViewerBackdropTests: XCTestCase {
         XCTAssertEqual(view.alphaValue, 1, accuracy: 0.001)
     }
 
-    func testWindowHostedCardShadowDefersRevealUntilCardFadeInAndCancelsOnRemoval() async throws {
+    func testWindowHostedCardShadowDefersRevealCancelsOnDetachAndRevealsOnReattach() async throws {
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
             styleMask: [.titled],
@@ -197,23 +197,59 @@ final class ViewerBackdropTests: XCTestCase {
         )
         let light = ViewerBackdropStyle.resolved(for: .light)
 
-        let cancelledShadow = ViewerCardShadowView(style: light)
-        cancelledShadow.frame = NSRect(x: 0, y: 0, width: 300, height: 200)
-        window.contentView?.addSubview(cancelledShadow)
-        XCTAssertTrue(cancelledShadow.isHidden)
-        XCTAssertEqual(cancelledShadow.alphaValue, 0, accuracy: 0.001)
+        let shadow = ViewerCardShadowView(style: light)
+        shadow.frame = NSRect(x: 0, y: 0, width: 300, height: 200)
+        window.contentView?.addSubview(shadow)
+        XCTAssertTrue(shadow.isHidden)
+        XCTAssertEqual(shadow.alphaValue, 0, accuracy: 0.001)
 
-        cancelledShadow.removeFromSuperview()
+        // Detaching before MotionTiming.fadeIn finishes cancels the pending reveal.
+        shadow.removeFromSuperview()
         try await Task.sleep(for: .seconds(MotionTiming.fadeIn + 0.08))
-        XCTAssertTrue(cancelledShadow.isHidden)
-        XCTAssertEqual(cancelledShadow.alphaValue, 0, accuracy: 0.001)
+        XCTAssertTrue(shadow.isHidden)
+        XCTAssertEqual(shadow.alphaValue, 0, accuracy: 0.001)
 
-        let revealedShadow = ViewerCardShadowView(style: light)
-        revealedShadow.frame = NSRect(x: 0, y: 0, width: 300, height: 200)
-        window.contentView?.addSubview(revealedShadow)
-        XCTAssertTrue(revealedShadow.isHidden)
+        // Re-attaching must reschedule reveal rather than staying permanently hidden.
+        window.contentView?.addSubview(shadow)
+        XCTAssertTrue(shadow.isHidden)
+        XCTAssertEqual(shadow.alphaValue, 0, accuracy: 0.001)
         try await Task.sleep(for: .seconds(MotionTiming.fadeIn + 0.08))
-        XCTAssertFalse(revealedShadow.isHidden)
-        XCTAssertEqual(revealedShadow.alphaValue, 1, accuracy: 0.001)
+        XCTAssertFalse(shadow.isHidden)
+        XCTAssertEqual(shadow.alphaValue, 1, accuracy: 0.001)
+    }
+
+    func testWindowHostedCardShadowCancelsPendingRevealOnCloseWhileAttachedAndReopensCleanly() async throws {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: true
+        )
+        let light = ViewerBackdropStyle.resolved(for: .light)
+
+        let shadow = ViewerCardShadowView(style: light, isVisible: true)
+        shadow.frame = NSRect(x: 0, y: 0, width: 300, height: 200)
+        window.contentView?.addSubview(shadow)
+        XCTAssertTrue(shadow.isHidden)
+        XCTAssertEqual(shadow.alphaValue, 0, accuracy: 0.001)
+
+        // Quick close while the view remains attached during Motion.fadeOut cancels
+        // the reveal task immediately so the shadow/fill never pops in mid-dismissal.
+        shadow.apply(style: light, isVisible: false)
+        try await Task.sleep(for: .seconds(MotionTiming.fadeIn + 0.08))
+        XCTAssertTrue(shadow.isHidden)
+        XCTAssertEqual(shadow.alphaValue, 0, accuracy: 0.001)
+
+        // Reopening while still attached schedules a fresh reveal timer.
+        shadow.apply(style: light, isVisible: true)
+        XCTAssertTrue(shadow.isHidden)
+        try await Task.sleep(for: .seconds(MotionTiming.fadeIn + 0.08))
+        XCTAssertFalse(shadow.isHidden)
+        XCTAssertEqual(shadow.alphaValue, 1, accuracy: 0.001)
+
+        // Closing after reveal hides the shadow/fill immediately.
+        shadow.apply(style: light, isVisible: false)
+        XCTAssertTrue(shadow.isHidden)
+        XCTAssertEqual(shadow.alphaValue, 0, accuracy: 0.001)
     }
 }
