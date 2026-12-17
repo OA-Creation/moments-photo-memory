@@ -21,6 +21,8 @@ enum PartnerNotifier {
         var body: String
         /// The memory a click should open, when there is one.
         var memoryID: String?
+        /// The daily moment a click/tap should open, when there is one.
+        var dailyMomentID: String? = nil
     }
 
     /// What each notice says. `partner` is the other person's label from
@@ -34,13 +36,33 @@ enum PartnerNotifier {
                 memoryID: nil
             )
         case .single(let arrival):
-            let title: String
             switch arrival.kind {
-            case .memory: title = String(localized: "\(partner) wrote a memory")
-            case .comment: title = String(localized: "\(partner) replied to your memory")
-            case .reply: title = String(localized: "\(partner) replied to you")
+            case .memory:
+                return Content(title: String(localized: "\(partner) wrote a memory"), body: shortened(arrival.text), memoryID: arrival.memoryID)
+            case .comment:
+                return Content(title: String(localized: "\(partner) replied to your memory"), body: shortened(arrival.text), memoryID: arrival.memoryID)
+            case .reply:
+                return Content(title: String(localized: "\(partner) replied to you"), body: shortened(arrival.text), memoryID: arrival.memoryID)
+            case .dailyMoment:
+                let sender = arrival.authorName ?? partner
+                let title: String = if let circle = arrival.circleName, !circle.isEmpty {
+                    String(localized: "\(sender) (\(circle)) shared a photo", table: "Recent")
+                } else {
+                    String(localized: "\(sender) shared a photo", table: "Recent")
+                }
+                let body = arrival.text.isEmpty
+                    ? String(localized: "Open Moments to see it.", table: "Recent")
+                    : shortened(arrival.text)
+                return Content(title: title, body: body, memoryID: nil, dailyMomentID: arrival.dailyMomentID)
+            case .dailyReply:
+                let sender = arrival.authorName ?? partner
+                let title: String = if let circle = arrival.circleName, !circle.isEmpty {
+                    String(localized: "\(sender) (\(circle)) replied in Daily", table: "Recent")
+                } else {
+                    String(localized: "\(sender) replied in Daily", table: "Recent")
+                }
+                return Content(title: title, body: shortened(arrival.text), memoryID: nil, dailyMomentID: arrival.dailyMomentID)
             }
-            return Content(title: title, body: shortened(arrival.text), memoryID: arrival.memoryID)
         }
     }
 
@@ -99,19 +121,20 @@ enum PartnerNotifier {
         return await withTaskGroup(of: (Int, Content).self) { group in
             for (index, notice) in notices.enumerated() {
                 let base = content(for: notice, partner: partner)
-                guard case .single(let arrival) = notice else {
+                guard case .single(let arrival) = notice, !arrival.text.isEmpty else {
                     group.addTask { (index, base) }
                     continue
                 }
                 let remaining = ContinuousClock.now.duration(to: deadline)
                 let itemTimeout: Duration = remaining > .zero ? remaining : .zero
+                let senderName = arrival.authorName ?? partner
                 group.addTask { @MainActor in
                     let body = await translatedBody(
                         for: arrival.text, id: arrival.recordID, author: .partner,
-                        partnerName: partner, glossary: glossary, defaults: defaults,
+                        partnerName: senderName, glossary: glossary, defaults: defaults,
                         timeout: itemTimeout, bridge: bridge
                     )
-                    return (index, Content(title: base.title, body: body, memoryID: base.memoryID))
+                    return (index, Content(title: base.title, body: body, memoryID: base.memoryID, dailyMomentID: base.dailyMomentID))
                 }
             }
             var resolved = Array<Content?>(repeating: nil, count: notices.count)
@@ -149,8 +172,13 @@ enum PartnerNotifier {
                 note.title = content.title
                 note.body = content.body
                 note.sound = .default
-                if let memoryID = content.memoryID { note.userInfo = [PageLink.notificationMemoryKey: memoryID] }
-                note.threadIdentifier = "moments.partner"
+                if let dailyMomentID = content.dailyMomentID {
+                    note.userInfo = [PageLink.notificationDailyMomentKey: dailyMomentID]
+                    note.threadIdentifier = "moments.daily"
+                } else {
+                    if let memoryID = content.memoryID { note.userInfo = [PageLink.notificationMemoryKey: memoryID] }
+                    note.threadIdentifier = "moments.partner"
+                }
                 try? await center.add(UNNotificationRequest(identifier: UUID().uuidString, content: note, trigger: nil))
             }
         }

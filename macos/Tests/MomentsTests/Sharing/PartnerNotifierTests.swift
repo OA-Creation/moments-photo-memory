@@ -52,4 +52,40 @@ final class PartnerNotifierTests: XCTestCase {
         XCTAssertTrue(InkReveal.consume(InkReveal.memoryKey(memoryID)))
         XCTAssertFalse(InkReveal.isArmed(InkReveal.memoryKey(commentID)), "A comment is not her memory")
     }
+
+    func testDailyMomentAndReplyNoticesCarryDailyMomentIDAndCircleContext() {
+        let couplePhoto = PartnerNotifier.content(
+            for: .single(SyncArrival(
+                kind: .dailyMoment, recordID: "dm-1", memoryID: nil,
+                text: "Sunset walk", dailyMomentID: "dm-1", authorName: "Lina", circleName: nil
+            )),
+            partner: "Sam"
+        )
+        XCTAssertEqual(couplePhoto.title, "Lina shared a photo")
+        XCTAssertEqual(couplePhoto.body, "Sunset walk")
+        XCTAssertNil(couplePhoto.memoryID)
+        XCTAssertEqual(couplePhoto.dailyMomentID, "dm-1")
+
+        let circlePhotoOnly = PartnerNotifier.content(
+            for: .single(SyncArrival(
+                kind: .dailyMoment, recordID: "dm-2", memoryID: nil,
+                text: "", dailyMomentID: "dm-2", authorName: "Ajie", circleName: "Good Friends"
+            )),
+            partner: "Sam"
+        )
+        XCTAssertEqual(circlePhotoOnly.title, "Ajie (Good Friends) shared a photo")
+        XCTAssertEqual(circlePhotoOnly.body, "Open Moments to see it.")
+        XCTAssertEqual(circlePhotoOnly.dailyMomentID, "dm-2")
+
+        let circleReply = PartnerNotifier.content(
+            for: .single(SyncArrival(
+                kind: .dailyReply, recordID: "dr-1", memoryID: nil,
+                text: "Love this!", dailyMomentID: "dm-2", authorName: "Mia", circleName: "Good Friends"
+            )),
+            partner: "Sam"
+        )
+        XCTAssertEqual(circleReply.title, "Mia (Good Friends) replied in Daily")
+        XCTAssertEqual(circleReply.body, "Love this!")
+        XCTAssertEqual(circleReply.dailyMomentID, "dm-2")
+    }
 }

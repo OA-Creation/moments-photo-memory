@@ -736,6 +736,8 @@ struct MomentsApp: App {
                 selection.select(item.id)
                 selection.openViewer(item.id, in: [item.id])
             }
+        case .daily:
+            selection.requestedDestination = .recent
         }
     }
 

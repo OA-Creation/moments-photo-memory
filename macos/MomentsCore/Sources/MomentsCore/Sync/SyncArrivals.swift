@@ -13,6 +13,10 @@ public struct SyncArrival: Equatable, Hashable, Sendable {
         case comment
         /// The other person replied to this person's comment.
         case reply
+        /// Someone shared a new daily photo in the couple or a friend circle.
+        case dailyMoment
+        /// Someone replied on a daily photo.
+        case dailyReply
     }
 
     public let kind: Kind
@@ -21,12 +25,29 @@ public struct SyncArrival: Equatable, Hashable, Sendable {
     public let memoryID: String?
     /// The words, trimmed.
     public let text: String
+    /// The daily moment a click/tap should open (for `.dailyMoment` / `.dailyReply`).
+    public let dailyMomentID: String?
+    /// Display name sent on the daily record, if any.
+    public let authorName: String?
+    /// Circle display name for non-couple circle arrivals, if known.
+    public let circleName: String?
 
-    public init(kind: Kind, recordID: String, memoryID: String?, text: String) {
+    public init(
+        kind: Kind,
+        recordID: String,
+        memoryID: String?,
+        text: String,
+        dailyMomentID: String? = nil,
+        authorName: String? = nil,
+        circleName: String? = nil
+    ) {
         self.kind = kind
         self.recordID = recordID
         self.memoryID = memoryID
         self.text = text
+        self.dailyMomentID = dailyMomentID
+        self.authorName = authorName
+        self.circleName = circleName
     }
 }
 
@@ -81,5 +102,54 @@ public enum SyncArrivalNotices {
         // unknown parent (not here yet) stays quiet.
         guard let found = author(about), accounts.role(of: found) == .me else { return nil }
         return SyncArrival(kind: kind, recordID: record.id, memoryID: memoryID, text: text)
+    }
+
+    /// Decides whether a daily record (`.dailyMoment` or `.dailyReply`) from the
+    /// server is an arrival from someone else worth notifying.
+    public static func dailyArrival(
+        of record: SyncRecord,
+        known: Bool,
+        accounts: SyncAccountMap,
+        circleName: String? = nil
+    ) -> SyncArrival? {
+        guard !known, record.type == .dailyMoment || record.type == .dailyReply else { return nil }
+        guard record.fields["deletedAt"] == nil else { return nil }
+        guard let authorID = record.fields["authorAccountID"]?.stringValue,
+              !authorID.isEmpty,
+              accounts.role(of: authorID) != .me else {
+            return nil
+        }
+        let rawName = record.fields["authorDisplayName"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let authorName = (rawName?.isEmpty == false) ? rawName : nil
+        let trimmedCircle = circleName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedCircle = (trimmedCircle?.isEmpty == false) ? trimmedCircle : nil
+
+        if record.type == .dailyMoment {
+            let text = (record.fields["remarkText"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return SyncArrival(
+                kind: .dailyMoment,
+                recordID: record.id,
+                memoryID: nil,
+                text: text,
+                dailyMomentID: record.id,
+                authorName: authorName,
+                circleName: resolvedCircle
+            )
+        }
+        let text = (record.fields["text"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty,
+              let dailyMomentID = record.fields["dailyMomentID"]?.stringValue,
+              !dailyMomentID.isEmpty else {
+            return nil
+        }
+        return SyncArrival(
+            kind: .dailyReply,
+            recordID: record.id,
+            memoryID: nil,
+            text: text,
+            dailyMomentID: dailyMomentID,
+            authorName: authorName,
+            circleName: resolvedCircle
+        )
     }
 }

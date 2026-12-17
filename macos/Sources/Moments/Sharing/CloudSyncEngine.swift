@@ -3092,8 +3092,18 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     }
                 ) else { continue }
                 guard inboundRecordMatchesSlot(record, slot: slot) else { continue }
-                if slot.kind == .partnerShared, slot.announcesArrivals, let arrival = slot.coordinator.arrival(of: record) {
-                    arrivals.append(arrival)
+                if slot.announcesArrivals {
+                    let isDailyRecord = record.type == .dailyMoment || record.type == .dailyReply
+                    let allowsDaily = isDailyCirclesEnabled
+                    let circleName: String? = {
+                        guard case .circle(let id) = slot.kind else { return nil }
+                        return slot.coordinator.localCircleName(id: id)
+                    }()
+                    let canAnnounce = (slot.kind == .partnerShared && (!isDailyRecord || allowsDaily))
+                        || (allowsDaily && isDailyRecord && slot.space == .circle)
+                    if canAnnounce, let arrival = slot.coordinator.arrival(of: record, circleName: circleName) {
+                        arrivals.append(arrival)
+                    }
                 }
                 store.withApplyCircleID(dailyCircleID(for: slot)) {
                     slot.coordinator.fetched(

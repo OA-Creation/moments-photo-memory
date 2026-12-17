@@ -7,6 +7,7 @@ final class PageLinkTests: XCTestCase {
         XCTAssertEqual(PageLink(notification: ["memoryID": "memory-1"]), .memory("memory-1"))
         XCTAssertEqual(PageLink(notification: ["memoryID": "memory-1", "photoID": "photo-1"]), .memory("memory-1"))
         XCTAssertEqual(PageLink(notification: ["photoID": "photo-1"]), .photo("photo-1"))
+        XCTAssertEqual(PageLink(notification: [PageLink.notificationDailyMomentKey: "dm-1"]), .daily("dm-1"))
     }
 
     func testANotificationWithoutALinkOpensNothing() {
@@ -16,11 +17,12 @@ final class PageLinkTests: XCTestCase {
     }
 
     func testPathsGoBothWays() {
-        for link in [PageLink.chapter("trip-1"), .photo("photo/with/slash"), .memory("m")] {
+        for link in [PageLink.chapter("trip-1"), .photo("photo/with/slash"), .memory("m"), .daily(nil), .daily("dm/1")] {
             XCTAssertEqual(PageLink(path: link.path), link)
         }
         XCTAssertNil(PageLink(path: "photo/"))
         XCTAssertNil(PageLink(path: "photo"))
+        XCTAssertNil(PageLink(path: "daily/"))
         XCTAssertNil(PageLink(path: "album/1"))
     }
 

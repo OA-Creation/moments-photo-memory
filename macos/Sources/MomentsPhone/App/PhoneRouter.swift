@@ -68,11 +68,20 @@ final class PhoneRouter {
         }
     }
 
-    /// Opens a link on the Chapters tab: the chapter, then the photo when
-    /// the link names one. Returns false and keeps the link when the
-    /// chapters built so far do not hold it.
+    /// Opens a link on the appropriate tab: `.daily` opens `DailyFeedPage` on
+    /// the Recent tab immediately; chapter/photo/memory links open on the
+    /// Chapters tab once `shelf` holds them (else retained as `pending`).
     @discardableResult
     func open(_ link: PageLink, in shelf: ChapterShelf, now: Date = Date()) -> Bool {
+        if case .daily(let momentID) = link {
+            pending = nil
+            pendingSince = nil
+            isShowingSettings = false
+            isSelectingMoments = false
+            tab = .recent
+            recentPath = [.dailyFeed(momentID: momentID)]
+            return true
+        }
         guard let path: [PhoneRoute] = Self.path(to: link, in: shelf) else {
             hold(link, now: now)
             return false
@@ -138,6 +147,8 @@ final class PhoneRouter {
             guard let photoID = shelf.photoID(ofMemory: memoryID),
                   let chapterID = shelf.chapterID(containingPhoto: photoID) else { return nil }
             return [.chapter(chapterID), .photo(photoID, memoryID: memoryID)]
+        case .daily(let momentID):
+            return [.dailyFeed(momentID: momentID)]
         }
     }
 }

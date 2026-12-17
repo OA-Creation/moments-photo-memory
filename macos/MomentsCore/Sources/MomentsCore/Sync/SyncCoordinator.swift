@@ -1838,17 +1838,27 @@ public final class SyncCoordinator {
     /// Whether a record about to be passed to ``fetched(_:recordName:systemFields:)``
     /// is new words from the other person worth a notification. Call it
     /// first: after `fetched` the record is known.
-    public func arrival(of serverRecord: SyncRecord) -> SyncArrival? {
+    public func arrival(of serverRecord: SyncRecord, circleName: String? = nil) -> SyncArrival? {
         guard serverRecord.type.spaces.contains(space) else { return nil }
         // Words this build cannot read yet are announced by the updated one.
         if let formats, SyncFormat.format(of: serverRecord) > formats.reads { return nil }
         let record = accounts.fromWire(decodeID(serverRecord))
         if ignoresKey?(record.key) == true { return nil }
         let known = state.hasBase(for: record.key) || local.record(for: record.key) != nil
+        if record.type == .dailyMoment || record.type == .dailyReply {
+            return SyncArrivalNotices.dailyArrival(of: record, known: known, accounts: accounts, circleName: circleName)
+        }
         return SyncArrivalNotices.arrival(of: record, known: known, accounts: accounts) { key in
             guard let found = self.local.record(for: key) else { return nil }
             return .some(found.fields["authorAccountID"]?.stringValue)
         }
+    }
+
+    /// Reads the stored display name of a circle from its local `CircleMeta` record, if present.
+    public func localCircleName(id circleID: String) -> String? {
+        let raw = local.record(for: SyncRecordKey(.circleMeta, circleID))?.fields["name"]?.stringValue
+        let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (trimmed?.isEmpty == false) ? trimmed : nil
     }
 
     /// A record changed on the server (sent by the other person or by this

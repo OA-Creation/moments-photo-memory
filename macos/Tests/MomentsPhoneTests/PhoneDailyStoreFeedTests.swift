@@ -156,4 +156,22 @@ final class PhoneDailyStoreFeedTests: XCTestCase {
         XCTAssertTrue(session.daily.preview.isEmpty)
         XCTAssertTrue(session.daily.filterChips.isEmpty)
     }
+
+    func testDailyNotificationDeepLinkRoutesDirectlyToRecentDailyFeed() throws {
+        let session = try PhoneSession.openInMemory(
+            scenario: .threeChapters,
+            dailyDefaults: makeIsolatedDefaults(),
+            dailyCirclesEnabled: { true }
+        )
+        let router = PhoneRouter()
+        router.tab = .chapters
+        router.isShowingSettings = true
+
+        let link = try XCTUnwrap(PageLink(notification: [PageLink.notificationDailyMomentKey: "dm-deep-1"]))
+        XCTAssertTrue(router.open(link, in: session.shelf))
+        XCTAssertEqual(router.tab, .recent)
+        XCTAssertEqual(router.recentPath, [.dailyFeed(momentID: "dm-deep-1")])
+        XCTAssertFalse(router.isShowingSettings)
+        XCTAssertNil(router.pending)
+    }
 }
