@@ -176,6 +176,7 @@ Timeline/LongStays.swift
 Timeline/PagePrebuildSliceRule.swift
 Timeline/PlacePhotoSource.swift
 Timeline/SharedTripJoining.swift
+Timeline/SlideshowAudioPlayer.swift
 Timeline/TimelineGrouping.swift
 Timeline/TimelineModels.swift
 Timeline/TripAssignmentLocks.swift
@@ -197,3 +198,9 @@ Translation/TranslationSearchFeeder.swift
 Translation/TranslationSessionHost.swift
 Translation/TranslationSettings.swift
 Translation/TranslationSyncBridge.swift
+
+# Weather
+Weather/WeatherBadge.swift
+Weather/WeatherCache.swift
+Weather/WeatherKitService.swift
+Weather/WeatherSettings.swift

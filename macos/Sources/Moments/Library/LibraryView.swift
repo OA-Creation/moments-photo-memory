@@ -2635,8 +2635,12 @@ private struct FirstLaunchImportView: View {
     private var photosProgressRow: some View {
         let progress: ImportProgress = photos.progress
         return HStack(spacing: 10) {
-            ProgressView(value: progress.fraction ?? 0)
-                .frame(width: 240)
+            if let fraction = progress.fraction {
+                ProgressView(value: fraction)
+                    .frame(width: 240)
+            } else {
+                WaitingLine()
+            }
             if progress.total > 0 {
                 Text("\(progress.completed)/\(progress.total)")
                     .rollingDigits(progress.completed)

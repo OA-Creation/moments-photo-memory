@@ -132,6 +132,7 @@ targets:
       - path: Sources/Moments/Timeline/PagePrebuildSliceRule.swift
       - path: Sources/Moments/Timeline/PlacePhotoSource.swift
       - path: Sources/Moments/Timeline/SharedTripJoining.swift
+      - path: Sources/Moments/Timeline/SlideshowAudioPlayer.swift
       - path: Sources/Moments/Timeline/TimelineGrouping.swift
       - path: Sources/Moments/Timeline/TimelineModels.swift
       - path: Sources/Moments/Timeline/TripAssignmentLocks.swift
@@ -151,3 +152,7 @@ targets:
       - path: Sources/Moments/Translation/TranslationSessionHost.swift
       - path: Sources/Moments/Translation/TranslationSettings.swift
       - path: Sources/Moments/Translation/TranslationSyncBridge.swift
+      - path: Sources/Moments/Weather/WeatherBadge.swift
+      - path: Sources/Moments/Weather/WeatherCache.swift
+      - path: Sources/Moments/Weather/WeatherKitService.swift
+      - path: Sources/Moments/Weather/WeatherSettings.swift

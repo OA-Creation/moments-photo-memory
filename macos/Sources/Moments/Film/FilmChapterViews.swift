@@ -230,6 +230,7 @@ struct FilmToolbarButton: View {
     let setupPopover: ClampedPopoverState
     var director: FilmDirector = .shared
     @Environment(ClampedPopoverState.self) private var filterPopover: ClampedPopoverState?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let stage: FilmStage? = director.stage(for: chapterID)
@@ -250,6 +251,7 @@ struct FilmToolbarButton: View {
                 Text(String(localized: "Film"))
             } icon: {
                 Image(systemName: state.symbolName)
+                    .symbolEffect(.pulse, isActive: state.isConnected && state.isBusy && !reduceMotion)
             }
             .opacity(state.contentOpacity)
         }
@@ -621,6 +623,8 @@ struct FilmPosterRow: View {
     let chapterID: String
     let title: String
     @Binding var panel: FilmPanel?
+    @State private var isPosterHovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let director = FilmDirector.shared
 
     var body: some View {
@@ -636,13 +640,20 @@ struct FilmPosterRow: View {
                             .clipShape(RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous))
                         Image(systemName: "play.fill")
                             .font(.title2)
-                            .foregroundStyle(Paper.ink)
+                            .foregroundStyle(isPosterHovered ? Paper.accent : Paper.ink)
                             .frame(width: 46, height: 46)
                             .background(.regularMaterial, in: Circle())
+                            .overlay(
+                                Circle()
+                                    .strokeBorder(isPosterHovered ? Paper.accent.opacity(0.35) : .clear, lineWidth: 1)
+                            )
                             .frame(width: 256, height: 144)
                     }
+                    .contentShape(RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous))
                 }
                 .buttonStyle(.plain)
+                .onHover { isPosterHovered = $0 }
+                .animation(Motion.animation(Motion.settle, reduceMotion: reduceMotion), value: isPosterHovered)
                 .help(String(localized: "Play"))
                 .accessibilityLabel(String(localized: "Play"))
                 .accessibilityIdentifier("film.poster")

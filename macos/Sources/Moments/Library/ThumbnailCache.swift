@@ -403,6 +403,7 @@ final class ThumbnailCache {
         bestVariantByID.withLock { $0.removeAll(keepingCapacity: false) }
         SharedPreviewProducer.clearDegradedFileCache()
         SharedPreviewFiles.presence.clearCache()
+        SharingController.current?.handleMemoryPressure()
     }
 
     #if DEBUG

@@ -173,6 +173,7 @@ struct FilmCastSheet: View {
                 Task { await director.drawCharacters(from: trip, title: title, note: note, container: container) }
                 onClose()
             }
+            .buttonStyle(.borderedProminent)
             .keyboardShortcut(.defaultAction)
             .accessibilityIdentifier("film.cast.start")
         }
@@ -247,6 +248,7 @@ struct FilmCharacterSheet: View {
                 director.approveCharacters()
                 onClose()
             }
+            .buttonStyle(.borderedProminent)
             .keyboardShortcut(.defaultAction)
             .accessibilityIdentifier("film.characters.approve")
         }
@@ -307,6 +309,7 @@ struct FilmCharactersRedrawSheet: View {
                     director.approveCharacters()
                     onClose()
                 }
+                .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
                 .accessibilityIdentifier("film.characters.redraw.approve")
             } else {
@@ -316,6 +319,7 @@ struct FilmCharactersRedrawSheet: View {
                     Task { await director.redrawCharacters(wish: note, container: container) }
                     onClose()
                 }
+                .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
                 .disabled(director.characterStage != nil)
                 .accessibilityIdentifier("film.characters.redraw.go")
@@ -412,6 +416,7 @@ struct FilmStartSheet: View {
                 }
                 onClose()
             }
+            .buttonStyle(.borderedProminent)
             .keyboardShortcut(.defaultAction)
             .disabled(styleID.isEmpty || (ownWords && words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
             .accessibilityIdentifier("film.start.go")
@@ -592,6 +597,7 @@ struct FilmScriptSheet: View {
                 Task { await director.draw(trip, script: editedScript, model: chosenModel, container: container) }
                 onClose()
             }
+            .buttonStyle(.borderedProminent)
             .keyboardShortcut(.defaultAction)
             .disabled(script?.shots.isEmpty ?? true)
             .accessibilityIdentifier("film.script.draw")
@@ -701,16 +707,9 @@ struct FilmScriptSheet: View {
             Text(String(format: String(localized: "%@ s"), shot.seconds.formatted(.number.precision(.fractionLength(0...1)))))
                 .font(.callout.monospacedDigit())
                 .foregroundStyle(Paper.muted)
-            Button {
+            FilmScriptDeleteShotButton {
                 change { $0.deleteShot(shot.id) }
-            } label: {
-                Image(systemName: "xmark")
-                    .foregroundStyle(Paper.muted)
             }
-            .buttonStyle(.plain)
-            .help(String(localized: "Take this shot out"))
-            .accessibilityLabel(String(localized: "Take this shot out"))
-            .accessibilityIdentifier("film.script.delete")
         }
         .padding(.vertical, 4)
         // A row of its own, so its × and subtitles keep their identifiers.
@@ -898,5 +897,28 @@ enum FilmScriptPhotoResolver {
             return ThumbnailSource(id: mediaID, isSyncedPhoto: true)
         }
         return nil
+    }
+}
+
+private struct FilmScriptDeleteShotButton: View {
+    let action: () -> Void
+    @State private var isHovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "xmark")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(isHovered ? Paper.ink : Paper.muted)
+                .frame(width: 24, height: 24)
+                .background(isHovered ? Paper.wellHover : Color.clear, in: Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .animation(Motion.animation(Motion.settle, reduceMotion: reduceMotion), value: isHovered)
+        .help(String(localized: "Take this shot out"))
+        .accessibilityLabel(String(localized: "Take this shot out"))
+        .accessibilityIdentifier("film.script.delete")
     }
 }
