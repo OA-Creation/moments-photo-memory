@@ -148,6 +148,9 @@ targets:
       - path: Sources/Moments/Resources/Translation.xcstrings
       - path: Sources/Moments/Resources/WorldOutline.bin
         buildPhase: resources
+      # Offline town gazetteer (281 KB) for coarse city-name extraction without network.
+      - path: Sources/Moments/Resources/OfflinePlaces/OfflineTowns.bin
+        buildPhase: resources
       # On-device SFace face embedding model for bound-person matching on iPhone
       # (same pinned package as Mac; bytes untouched, zero embeddings leave device).
       - path: Sources/Moments/People/SFace.mlpackage
@@ -195,6 +198,7 @@ targets:
     platform: iOS
     sources:
       - path: Tests/MomentsPhoneTests
+      - path: Sources/MomentsShareExtension/ShareExtensionImageProcessor.swift
     dependencies:
       - target: MomentsPhone
     settings:

@@ -83,22 +83,19 @@ jobs:
           # 1. Read MARKETING_VERSION from macos/project.yml (Mac, iPhone and extensions must match).
           mac_version="$(awk '/^  Moments:$/ { inside = 1; next } /^  [A-Za-z]+:$/ { inside = 0 } inside && /MARKETING_VERSION:/ { gsub(/[^0-9.]/, "", $2); print $2; exit }' macos/project.yml)"
           phone_version="$(awk '/^  MomentsPhone:$/ { inside = 1; next } /^  [A-Za-z]+:$/ { inside = 0 } inside && /MARKETING_VERSION:/ { gsub(/[^0-9.]/, "", $2); print $2; exit }' macos/project.yml)"
-          share_ext_version="$(awk '/^  MomentsShareExtension:$/ { inside = 1; next } /^  [A-Za-z]+:$/ { inside = 0 } inside && /MARKETING_VERSION:/ { gsub(/[^0-9.]/, "", $2); print $2; exit }' macos/project.yml)"
-          if [[ -z "$mac_version" || -z "$phone_version" || -z "$share_ext_version" ]]; then
-            echo "::error::Could not read MARKETING_VERSION from macos/project.yml (Mac='$mac_version', iPhone='$phone_version', ShareExtension='$share_ext_version')."
+          if [[ -z "$mac_version" || -z "$phone_version" ]]; then
+            echo "::error::Could not read MARKETING_VERSION from macos/project.yml (Mac='$mac_version', iPhone='$phone_version')."
             exit 1
           fi
-          if [[ "$mac_version" != "$phone_version" || "$phone_version" != "$share_ext_version" ]]; then
-            echo "::error::MARKETING_VERSION mismatch in macos/project.yml (Mac=$mac_version, iPhone=$phone_version, ShareExtension=$share_ext_version)."
+          if [[ "$mac_version" != "$phone_version" ]]; then
+            echo "::error::MARKETING_VERSION mismatch in macos/project.yml (Mac=$mac_version, iPhone=$phone_version)."
             exit 1
           fi
           for ext_target in MomentsPhoneWidgets MomentsShareExtension; do
-            if grep -q "^  ${ext_target}:$" macos/project.yml; then
-              ext_version="$(awk -v t="  ${ext_target}:" '$0 == t { inside = 1; next } /^  [A-Za-z]+:$/ { inside = 0 } inside && /MARKETING_VERSION:/ { gsub(/[^0-9.]/, "", $2); print $2; exit }' macos/project.yml)"
-              if [[ "$ext_version" != "$phone_version" ]]; then
-                echo "::error::${ext_target} MARKETING_VERSION ($ext_version) does not match MomentsPhone MARKETING_VERSION ($phone_version) in macos/project.yml."
-                exit 1
-              fi
+            ext_version="$(awk -v t="  ${ext_target}:" '$0 == t { inside = 1; next } /^  [A-Za-z]+:$/ { inside = 0 } inside && /MARKETING_VERSION:/ { gsub(/[^0-9.]/, "", $2); print $2; exit }' macos/project.yml)"
+            if [[ -z "$ext_version" || "$ext_version" != "$phone_version" ]]; then
+              echo "::error::${ext_target} MARKETING_VERSION (${ext_version:-missing}) does not match MomentsPhone MARKETING_VERSION ($phone_version) in macos/project.yml."
+              exit 1
             fi
           done
 
@@ -397,12 +394,11 @@ jobs:
             || { echo "::error::Signed app uses aps-environment '$signed_aps_env', expected production."; exit 1; }
           grep -q "<string>${APPLE_TEAM_ID}.${bundle_id}</string>" "$RELEASE_OUT/entitlements.plist" \
             || { echo "::error::Signed app is missing keychain-access-groups entry ${APPLE_TEAM_ID}.${bundle_id}."; exit 1; }
-          grep -q "<string>group.${bundle_id}</string>" "$RELEASE_OUT/entitlements.plist" \
-            || { echo "::error::Signed app is missing application-groups entry group.${bundle_id}."; exit 1; }
           [[ "$(entitlement get-task-allow)" != "true" ]] \
             || { echo "::error::Signed app allows debugging (get-task-allow=true)."; exit 1; }
 
           # Verify embedded iOS extensions (MomentsPhoneWidgets.appex and MomentsShareExtension.appex).
+          app_group="group.${bundle_id}"
           phone_widget_appex="$app/PlugIns/MomentsPhoneWidgets.appex"
           test -d "$phone_widget_appex" \
             || { echo "::error::MomentsPhoneWidgets.appex is missing from $app/PlugIns."; exit 1; }
@@ -415,10 +411,13 @@ jobs:
             appex_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$appex_info" 2>/dev/null || true)"
             appex_ver="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$appex_info" 2>/dev/null || true)"
             appex_bld="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$appex_info" 2>/dev/null || true)"
+            appex_group="$(/usr/libexec/PlistBuddy -c 'Print :MomentsAppGroupIdentifier' "$appex_info" 2>/dev/null || true)"
             [[ "$appex_id" == "${bundle_id}."* ]] \
               || { echo "::error::$appex_name CFBundleIdentifier '$appex_id' must start with '${bundle_id}.'."; exit 1; }
             [[ "$appex_ver" == "$VERSION" && "$appex_bld" == "$BUILD_NUMBER" ]] \
               || { echo "::error::$appex_name version is $appex_ver ($appex_bld), expected $VERSION ($BUILD_NUMBER)."; exit 1; }
+            [[ "$appex_group" == "$app_group" ]] \
+              || { echo "::error::$appex_name MomentsAppGroupIdentifier is '$appex_group', expected '$app_group'."; exit 1; }
             test -f "$appex/embedded.mobileprovision" \
               || { echo "::error::$appex_name is missing embedded.mobileprovision."; exit 1; }
             test -f "$appex/PrivacyInfo.xcprivacy" \
@@ -430,20 +429,41 @@ jobs:
               || { echo "::error::$appex_name is not signed with Apple Distribution."; exit 1; }
             appex_ent="$RELEASE_OUT/${appex_name}.entitlements.plist"
             codesign -d --entitlements - --xml "$appex" > "$appex_ent"
-            grep -q "<string>group.com.momentsphotomemory.Moments</string>" "$appex_ent" \
-              || { echo "::error::$appex_name is missing App Group group.com.momentsphotomemory.Moments."; exit 1; }
-            [[ "$(/usr/libexec/PlistBuddy -c 'Print :get-task-allow' "$appex_ent" 2>/dev/null || true)" != "true" ]] \
-              || { echo "::error::$appex_name allows debugging (get-task-allow=true)."; exit 1; }
-            ! grep -q 'com.apple.developer.icloud-services' "$appex_ent" \
-              || { echo "::error::$appex_name must not carry CloudKit entitlements."; exit 1; }
-            ! grep -q 'aps-environment' "$appex_ent" \
-              || { echo "::error::$appex_name must not carry push entitlements."; exit 1; }
+            python3 -c 'if True:
+              import plistlib, sys
+              ent_path, expected_group, name = sys.argv[1], sys.argv[2], sys.argv[3]
+              with open(ent_path, "rb") as fh:
+                  ent = plistlib.load(fh)
+              allowed = {
+                  "com.apple.security.application-groups",
+                  "application-identifier",
+                  "com.apple.developer.team-identifier",
+                  "beta-reports-active",
+                  "get-task-allow",
+              }
+              extra = sorted(set(ent.keys()) - allowed)
+              if extra:
+                  sys.exit("::error::" + name + " has disallowed entitlements: " + ", ".join(extra))
+              if ent.get("com.apple.security.application-groups") != [expected_group]:
+                  sys.exit("::error::" + name + " application-groups " + repr(ent.get("com.apple.security.application-groups")) + " != " + repr([expected_group]))
+              if ent.get("get-task-allow") is True:
+                  sys.exit("::error::" + name + " allows debugging (get-task-allow=true).")
+            ' "$appex_ent" "$app_group" "$appex_name"
             if [[ "$appex_name" == *ShareExtension.appex ]]; then
-              rule="$(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionAttributes:NSExtensionActivationRule' "$appex_info" 2>/dev/null || true)"
-              [[ -n "${rule//[[:space:]]/}" ]] \
-                || { echo "::error::$appex_name is missing NSExtensionActivationRule."; exit 1; }
-              ! grep -qi 'TRUEPREDICATE' <<<"$rule" \
-                || { echo "::error::$appex_name must not use TRUEPREDICATE activation rule."; exit 1; }
+              python3 -c 'if True:
+                import plistlib, sys
+                info_path, name = sys.argv[1], sys.argv[2]
+                with open(info_path, "rb") as fh:
+                    info = plistlib.load(fh)
+                rule = info.get("NSExtension", {}).get("NSExtensionAttributes", {}).get("NSExtensionActivationRule")
+                if not isinstance(rule, dict):
+                    sys.exit("::error::" + name + " NSExtensionActivationRule must be an explicit image-only dictionary (never string / TRUEPREDICATE); got " + repr(rule))
+                if set(rule.keys()) != {"NSExtensionActivationSupportsImageWithMaxCount"}:
+                    sys.exit("::error::" + name + " NSExtensionActivationRule has unexpected keys: " + repr(sorted(rule.keys())))
+                count = rule["NSExtensionActivationSupportsImageWithMaxCount"]
+                if isinstance(count, bool) or not isinstance(count, int) or not (1 <= count <= 9):
+                    sys.exit("::error::" + name + " NSExtensionActivationSupportsImageWithMaxCount must be an integer 1..9; got " + repr(count))
+              ' "$appex_info" "$appex_name"
             fi
           done < <(find "$app/PlugIns" -maxdepth 1 -type d -name '*.appex' | sort)
 

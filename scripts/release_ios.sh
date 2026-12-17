@@ -285,8 +285,6 @@ if [[ $dry_run -eq 0 ]]; then
     || { echo "release: the signed app uses push environment '$signed_aps_env', expected production" >&2; exit 1; }
   [[ "$(entitlement get-task-allow)" != "true" ]] \
     || { echo "release: the signed app allows debugging (a development profile)" >&2; exit 1; }
-  grep -q "<string>group.$bundle_id</string>" "$out/entitlements.plist" \
-    || { echo "release: the signed app does not name App Group group.$bundle_id" >&2; exit 1; }
   [[ -f "$app/PrivacyInfo.xcprivacy" ]] \
     || { echo "release: the app has no privacy manifest" >&2; exit 1; }
   # Embedded iOS extensions (MomentsPhoneWidgets.appex and MomentsShareExtension.appex).
@@ -302,10 +300,13 @@ if [[ $dry_run -eq 0 ]]; then
     appex_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$appex_info" 2>/dev/null || true)"
     appex_ver="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$appex_info" 2>/dev/null || true)"
     appex_bld="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$appex_info" 2>/dev/null || true)"
+    appex_group="$(/usr/libexec/PlistBuddy -c 'Print :MomentsAppGroupIdentifier' "$appex_info" 2>/dev/null || true)"
     [[ "$appex_id" == "${bundle_id}."* ]] \
       || { echo "release: $appex_name bundle id $appex_id must start with ${bundle_id}." >&2; exit 1; }
     [[ "$appex_ver" == "$version" && "$appex_bld" == "$build" ]] \
       || { echo "release: $appex_name version $appex_ver ($appex_bld), expected $version ($build)" >&2; exit 1; }
+    [[ "$appex_group" == "$app_group" ]] \
+      || { echo "release: $appex_name MomentsAppGroupIdentifier is '$appex_group', expected '$app_group'" >&2; exit 1; }
     [[ -f "$appex/embedded.mobileprovision" ]] \
       || { echo "release: $appex_name has no embedded.mobileprovision" >&2; exit 1; }
     [[ -f "$appex/PrivacyInfo.xcprivacy" ]] \
@@ -317,20 +318,41 @@ if [[ $dry_run -eq 0 ]]; then
       || { echo "release: $appex_name is not signed for distribution" >&2; exit 1; }
     appex_ent="$out/${appex_name}.entitlements.plist"
     codesign -d --entitlements - --xml "$appex" > "$appex_ent"
-    grep -q "<string>$app_group</string>" "$appex_ent" \
-      || { echo "release: $appex_name does not name App Group $app_group" >&2; exit 1; }
-    [[ "$(/usr/libexec/PlistBuddy -c 'Print :get-task-allow' "$appex_ent" 2>/dev/null || true)" != "true" ]] \
-      || { echo "release: $appex_name allows debugging (get-task-allow=true)" >&2; exit 1; }
-    ! grep -q 'com.apple.developer.icloud-services' "$appex_ent" \
-      || { echo "release: $appex_name must not carry CloudKit entitlements" >&2; exit 1; }
-    ! grep -q 'aps-environment' "$appex_ent" \
-      || { echo "release: $appex_name must not carry push entitlements" >&2; exit 1; }
+    python3 -c '
+import plistlib, sys
+ent_path, expected_group, name = sys.argv[1], sys.argv[2], sys.argv[3]
+with open(ent_path, "rb") as fh:
+    ent = plistlib.load(fh)
+allowed = {
+    "com.apple.security.application-groups",
+    "application-identifier",
+    "com.apple.developer.team-identifier",
+    "beta-reports-active",
+    "get-task-allow",
+}
+extra = sorted(set(ent.keys()) - allowed)
+if extra:
+    sys.exit("release: " + name + " has disallowed entitlements: " + ", ".join(extra))
+if ent.get("com.apple.security.application-groups") != [expected_group]:
+    sys.exit("release: " + name + " application-groups " + repr(ent.get("com.apple.security.application-groups")) + " != " + repr([expected_group]))
+if ent.get("get-task-allow") is True:
+    sys.exit("release: " + name + " allows debugging (get-task-allow=true)")
+' "$appex_ent" "$app_group" "$appex_name"
     if [[ "$appex_name" == *ShareExtension.appex ]]; then
-      rule="$(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionAttributes:NSExtensionActivationRule' "$appex_info" 2>/dev/null || true)"
-      [[ -n "${rule//[[:space:]]/}" ]] \
-        || { echo "release: $appex_name is missing NSExtensionActivationRule" >&2; exit 1; }
-      ! grep -qi 'TRUEPREDICATE' <<<"$rule" \
-        || { echo "release: $appex_name must not use TRUEPREDICATE activation rule" >&2; exit 1; }
+      python3 -c '
+import plistlib, sys
+info_path, name = sys.argv[1], sys.argv[2]
+with open(info_path, "rb") as fh:
+    info = plistlib.load(fh)
+rule = info.get("NSExtension", {}).get("NSExtensionAttributes", {}).get("NSExtensionActivationRule")
+if not isinstance(rule, dict):
+    sys.exit("release: " + name + " NSExtensionActivationRule must be an explicit image-only dictionary (never string / TRUEPREDICATE); got " + repr(rule))
+if set(rule.keys()) != {"NSExtensionActivationSupportsImageWithMaxCount"}:
+    sys.exit("release: " + name + " NSExtensionActivationRule has unexpected keys: " + repr(sorted(rule.keys())))
+count = rule["NSExtensionActivationSupportsImageWithMaxCount"]
+if isinstance(count, bool) or not isinstance(count, int) or not (1 <= count <= 9):
+    sys.exit("release: " + name + " NSExtensionActivationSupportsImageWithMaxCount must be an integer 1..9; got " + repr(count))
+' "$appex_info" "$appex_name"
     fi
   done < <(find "$app/PlugIns" -maxdepth 1 -type d -name '*.appex' | sort)
 fi

@@ -106,7 +106,9 @@ class ReleaseConfigurationTests(unittest.TestCase):
         settings = {key.strip(): value.strip() for key, value in settings.items()}
         self.assertEqual(settings["MOMENTS_PHONE_BUNDLE_ID"], "com.momentsphotomemory.Moments.dev")
         self.assertEqual(settings["MOMENTS_PHONE_ICLOUD_CONTAINER"], "")
+        self.assertEqual(settings["MOMENTS_PHONE_APP_GROUP"], "")
         self.assertEqual(settings["MOMENTS_PHONE_ENTITLEMENTS"], "")
+        self.assertEqual(settings["MOMENTS_PHONE_WIDGET_ENTITLEMENTS"], "")
         self.assertEqual(settings["MOMENTS_SHARE_EXT_ENTITLEMENTS"], "")
         self.assertEqual(settings["MOMENTS_PHONE_ICLOUD_ENVIRONMENT"], "Development")
         self.assertIn("#include? \"LocalPhone.xcconfig\"", config)

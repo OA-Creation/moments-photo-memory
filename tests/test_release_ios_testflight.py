@@ -202,7 +202,7 @@ class ReleaseIOSTestFlightWorkflowTests(unittest.TestCase):
         )
         self.assertEqual(entitlements["aps-environment"], "$(MOMENTS_APS_ENVIRONMENT)")
         self.assertIn("$(AppIdentifierPrefix)com.momentsphotomemory.Moments", entitlements["keychain-access-groups"])
-        self.assertEqual(entitlements["com.apple.security.application-groups"], ["$(MOMENTS_PHONE_APP_GROUP)"])
+        self.assertEqual(entitlements["com.apple.security.application-groups"], ["$(MOMENTS_APP_GROUP)"])
 
         with open(MACOS / "Config" / "MomentsShareExtension-Info.plist", "rb") as handle:
             ext_info = plistlib.load(handle)

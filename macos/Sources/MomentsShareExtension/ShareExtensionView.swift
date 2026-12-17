@@ -12,7 +12,8 @@ final class ShareExtensionViewModel {
     var chapters: [ShareExtensionChapterSummary] = []
     var partnerDisplayName = ""
     var stagedImages: [ShareExtensionStagedImage] = []
-    var previewImages: [UIImage] = []
+    var leadPreviewImage: UIImage?
+    var expectedPhotoCount = 0
     var droppedOverflowCount = 0
     var isLoading = true
     var isSaving = false
@@ -34,16 +35,40 @@ final class ShareExtensionViewModel {
     func loadImages(from providers: [NSItemProvider]) async {
         isLoading = true
         let clamped = ShareExtensionQueue.clampImages(providers)
+        expectedPhotoCount = clamped.kept.count
         droppedOverflowCount = clamped.droppedCount
-        var staged: [ShareExtensionStagedImage] = [], thumbs: [UIImage] = []
-        for provider in clamped.kept {
-            if let loaded = await ShareExtensionImageLoader.load(provider: provider) {
+        let language = Locale.preferredLanguages.first ?? "en"
+        let batch = await Self.loadBatchOffMain(providers: clamped.kept, preferredLanguage: language)
+        guard !Task.isCancelled else { return }
+        stagedImages = batch.staged
+        leadPreviewImage = batch.leadPreviewJPEG.flatMap(UIImage.init(data:))
+        isLoading = false
+        if batch.staged.isEmpty { errorKey = "No photos found to save." }
+    }
+
+    nonisolated private static func loadBatchOffMain(
+        providers: [NSItemProvider],
+        preferredLanguage: String
+    ) async -> (staged: [ShareExtensionStagedImage], leadPreviewJPEG: Data?) {
+        let towns = ShareExtensionImageProcessor.loadShippedOfflineTowns()
+        var staged: [ShareExtensionStagedImage] = []
+        var leadPreviewJPEG: Data?
+        staged.reserveCapacity(providers.count)
+        for provider in providers {
+            if Task.isCancelled { return ([], nil) }
+            if let loaded = await ShareExtensionImageProcessor.load(
+                provider: provider,
+                needsPreview: leadPreviewJPEG == nil,
+                towns: towns,
+                preferredLanguage: preferredLanguage
+            ) {
                 staged.append(loaded.staged)
-                if let ui = UIImage(data: loaded.previewJPEG) { thumbs.append(ui) }
+                if leadPreviewJPEG == nil {
+                    leadPreviewJPEG = loaded.previewJPEG
+                }
             }
         }
-        stagedImages = staged; previewImages = thumbs; isLoading = false
-        if staged.isEmpty { errorKey = "No photos found to save." }
+        return (staged, leadPreviewJPEG)
     }
 
     @discardableResult
@@ -122,9 +147,10 @@ struct ShareExtensionView: View {
     }
 
     private var previewCard: some View {
-        HStack(spacing: 12) {
+        let shownCount = viewModel.isLoading ? viewModel.expectedPhotoCount : viewModel.stagedImages.count
+        return HStack(spacing: 12) {
             ZStack {
-                if let lead = viewModel.previewImages.first {
+                if let lead = viewModel.leadPreviewImage {
                     Image(uiImage: lead).resizable().scaledToFill()
                         .frame(width: 64, height: 48)
                         .clipShape(RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous))
@@ -135,14 +161,14 @@ struct ShareExtensionView: View {
                 }
             }
             .overlay(alignment: .bottomTrailing) {
-                if viewModel.stagedImages.count > 1 {
-                    Text("\(viewModel.stagedImages.count)").font(.caption2.weight(.semibold)).monospacedDigit()
+                if shownCount > 1 {
+                    Text("\(shownCount)").font(.caption2.weight(.semibold)).monospacedDigit()
                         .foregroundStyle(.white).padding(.horizontal, 6).padding(.vertical, 2)
                         .background(Paper.ink.opacity(0.72), in: Capsule()).padding(4)
                 }
             }
             VStack(alignment: .leading, spacing: 4) {
-                Text("\(viewModel.stagedImages.count) photos").font(.subheadline.weight(.semibold)).monospacedDigit()
+                Text("\(shownCount) photos").font(.subheadline.weight(.semibold)).monospacedDigit()
                 Text("Keeps capture date and place automatically", tableName: "Recent")
                     .font(.caption).foregroundStyle(Paper.muted).fixedSize(horizontal: false, vertical: true)
                 if viewModel.droppedOverflowCount > 0 {
@@ -192,26 +218,31 @@ struct ShareExtensionView: View {
                 Text("Open Moments first to see your chapters here.", tableName: "Recent")
                     .font(.caption).foregroundStyle(Paper.muted).padding(.vertical, 6)
             } else {
-                ForEach(viewModel.chapters.prefix(8)) { chapter in
-                    Button {
-                        viewModel.destination = .chapter(id: chapter.id, name: chapter.name)
-                        viewModel.isShowingChapterPicker = false
-                    } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(chapter.name).font(.subheadline.weight(.medium)).foregroundStyle(Paper.ink).lineLimit(1)
-                                if let range = chapter.dateRangeText { Text(range).font(.caption).foregroundStyle(Paper.muted) }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(viewModel.chapters) { chapter in
+                            Button {
+                                viewModel.destination = .chapter(id: chapter.id, name: chapter.name)
+                                viewModel.isShowingChapterPicker = false
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(chapter.name).font(.subheadline.weight(.medium)).foregroundStyle(Paper.ink).lineLimit(1)
+                                        if let range = chapter.dateRangeText { Text(range).font(.caption).foregroundStyle(Paper.muted) }
+                                    }
+                                    Spacer(minLength: 8)
+                                    if chapter.isSharedWithPartner {
+                                        Text("Shared chapter", tableName: "Recent").font(.caption2).foregroundStyle(Paper.partner)
+                                    }
+                                }
+                                .padding(.horizontal, 10).padding(.vertical, 8)
+                                .background(Paper.raised, in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous))
                             }
-                            Spacer(minLength: 8)
-                            if chapter.isSharedWithPartner {
-                                Text("Shared chapter", tableName: "Recent").font(.caption2).foregroundStyle(Paper.partner)
-                            }
+                            .buttonStyle(.plain)
                         }
-                        .padding(.horizontal, 10).padding(.vertical, 8)
-                        .background(Paper.raised, in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous))
                     }
-                    .buttonStyle(.plain)
                 }
+                .frame(maxHeight: 240)
             }
         }
         .paperWell(cornerRadius: PaperRadius.group, padding: 10)

@@ -1,3 +1,4 @@
+import MomentsCore
 import SwiftData
 import XCTest
 @testable import MomentsPhone
@@ -11,6 +12,13 @@ final class PhoneShellTests: XCTestCase {
         let value = Bundle.main.object(forInfoDictionaryKey: key) as? String
         XCTAssertEqual(value?.trimmingCharacters(in: .whitespaces), "", "an unsigned build must not name a container")
         XCTAssertNil(SharingController.configuredContainerIdentifier)
+    }
+
+    @MainActor
+    func testUnsignedBuildNamesNoAppGroup() {
+        let value = Bundle.main.object(forInfoDictionaryKey: ShareExtensionAppGroup.infoPlistKey) as? String
+        XCTAssertEqual(value?.trimmingCharacters(in: .whitespaces), "", "an unsigned build must not name an App Group")
+        XCTAssertNil(ShareExtensionAppGroup.configuredIdentifier(infoPlistValue: value))
     }
 
     func testCommittedBuildIsTheTestApp() {
