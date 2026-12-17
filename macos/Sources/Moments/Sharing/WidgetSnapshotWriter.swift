@@ -36,13 +36,42 @@ final class WidgetSnapshotWriter: @unchecked Sendable {
             return (TestDataIsolationGuard.testTempURL("Moments-TestWidgetAppGroup"), isolatedTestDefaults(), testDefaultsSuiteName)
         }
         #endif
-        let override = bundle.object(forInfoDictionaryKey: WidgetAppGroupChannel.infoPlistKey) as? String
-        guard let groupID = WidgetAppGroupChannel.identifier(forBundleIdentifier: bundle.bundleIdentifier, infoPlistOverride: override),
-              isEntitled(toAppGroup: groupID),
-              let container = fileManager.containerURL(forSecurityApplicationGroupIdentifier: groupID) else {
+        let infoValue = bundle.object(forInfoDictionaryKey: WidgetAppGroupChannel.infoPlistKey) as? String
+        #if os(macOS)
+        let isMacOS = true
+        #else
+        let isMacOS = false
+        #endif
+        guard let groupID = resolveAppGroupID(
+            infoPlistValue: infoValue,
+            bundleIdentifier: bundle.bundleIdentifier,
+            isMacOS: isMacOS,
+            entitlementCheck: isEntitled(toAppGroup:)
+        ), let container = fileManager.containerURL(forSecurityApplicationGroupIdentifier: groupID) else {
             return (nil, nil, nil)
         }
         return (container, UserDefaults(suiteName: groupID), groupID)
+    }
+
+    /// Resolves the entitled App Group identifier for the current platform:
+    /// - On iOS: strictly requires a valid non-empty `MomentsAppGroupIdentifier`
+    ///   in `Info.plist` (never falls back to `bundleIdentifier`, so unsigned/CI/.dev
+    ///   builds with an empty key degrade cleanly to a no-op).
+    /// - On macOS: verifies the running binary holds `com.apple.security.application-groups`
+    ///   for the resolved group via `SecTaskCopyValueForEntitlement`.
+    static func resolveAppGroupID(
+        infoPlistValue: String?,
+        bundleIdentifier: String?,
+        isMacOS: Bool,
+        entitlementCheck: (String) -> Bool
+    ) -> String? {
+        if isMacOS {
+            guard let groupID = WidgetAppGroupChannel.identifier(
+                forBundleIdentifier: bundleIdentifier, infoPlistOverride: infoPlistValue
+            ), entitlementCheck(groupID) else { return nil }
+            return groupID
+        }
+        return WidgetAppGroupChannel.configuredIdentifier(fromInfoPlist: infoPlistValue)
     }
 
     static func isEntitled(toAppGroup groupID: String) -> Bool {
@@ -70,6 +99,7 @@ final class WidgetSnapshotWriter: @unchecked Sendable {
     }
 
     func setAlwaysHideTextOnLockScreen(_ alwaysHide: Bool) {
+        guard containerURL != nil || defaults != nil else { return }
         ioLock.lock(); defer { ioLock.unlock() }
         if let defaults {
             TestDataIsolationGuard.assertSafeUserDefaults(defaults, suiteName: defaultsSuiteName, purpose: "WidgetSnapshotWriter")
@@ -87,10 +117,8 @@ final class WidgetSnapshotWriter: @unchecked Sendable {
     func write(snapshot: WidgetSnapshot, thumbnailDataByFilename: [String: Data] = [:]) -> Bool {
         guard let containerURL else { return false }
         ioLock.lock(); defer { ioLock.unlock() }
-        let policy = WidgetPrivacyPolicy(
-            hidePrivateTextOnLockScreen: true,
-            alwaysHideTextOnLockScreen: alwaysHideTextOnLockScreen || snapshot.privacyPolicy.alwaysHideTextOnLockScreen
-        )
+        let alwaysHide = defaults != nil ? alwaysHideTextOnLockScreen : snapshot.privacyPolicy.alwaysHideTextOnLockScreen
+        let policy = WidgetPrivacyPolicy(hidePrivateTextOnLockScreen: true, alwaysHideTextOnLockScreen: alwaysHide)
         do {
             try persistSnapshotsLocked(snapshot.withPrivacyPolicy(policy).sanitized(), thumbnailDataByFilename: thumbnailDataByFilename, in: containerURL)
             reloadTimelinesHandler()
@@ -114,6 +142,7 @@ final class WidgetSnapshotWriter: @unchecked Sendable {
     }
 
     func clearSnapshot() {
+        guard containerURL != nil || defaults != nil else { return }
         ioLock.lock(); defer { ioLock.unlock() }
         if let containerURL {
             let dir = WidgetAppGroupChannel.widgetsDirectoryURL(in: containerURL)
@@ -131,28 +160,29 @@ final class WidgetSnapshotWriter: @unchecked Sendable {
     static func prepareThumbnailJPEGData(from image: CGImage, maxPixelSize: Int = maxThumbnailDimension, compressionQuality: Double = 0.78) -> Data? {
         let w = image.width, h = image.height
         guard w > 0, h > 0, maxPixelSize > 0 else { return nil }
-        let target: CGImage
         let longest = max(w, h)
-        if longest > maxPixelSize {
-            let scale = Double(maxPixelSize) / Double(longest)
-            let tw = max(1, Int((Double(w) * scale).rounded())), th = max(1, Int((Double(h) * scale).rounded()))
-            let cs = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
-            guard let ctx = CGContext(data: nil, width: tw, height: th, bitsPerComponent: 8, bytesPerRow: 0,
-                                      space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-            ctx.interpolationQuality = .high
-            ctx.draw(image, in: CGRect(x: 0, y: 0, width: tw, height: th))
-            guard let scaled = ctx.makeImage() else { return nil }
-            target = scaled
-        } else { target = image }
+        let scale = longest > maxPixelSize ? Double(maxPixelSize) / Double(longest) : 1.0
+        let tw = max(1, Int((Double(w) * scale).rounded())), th = max(1, Int((Double(h) * scale).rounded()))
+        let cs = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        // Always redraw into sRGB without alpha (noneSkipLast + white matte) so
+        // every size drops original profiles and never emits alpha-in-JPEG warnings.
+        guard let ctx = CGContext(data: nil, width: tw, height: th, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: cs, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        ctx.setFillColor(Paper.cgColor(Paper.printPaper))
+        ctx.fill(CGRect(x: 0, y: 0, width: tw, height: th))
+        ctx.interpolationQuality = .high
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: tw, height: th))
+        guard let target = ctx.makeImage() else { return nil }
         let output = NSMutableData()
         guard let dest = CGImageDestinationCreateWithData(output, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
         let options: [CFString: Any] = [
             kCGImageDestinationLossyCompressionQuality: max(0.3, min(0.95, compressionQuality)),
         ]
         CGImageDestinationAddImage(dest, target, options as CFDictionary)
-        guard CGImageDestinationFinalize(dest) else { return nil }
-        let data = output as Data
-        return data.count <= maxThumbnailBytes ? data : nil
+        guard CGImageDestinationFinalize(dest),
+              let stripped = SharedPreview.stripMetadataSegments(from: output as Data),
+              !stripped.isEmpty, stripped.count <= maxThumbnailBytes else { return nil }
+        return stripped
     }
 
     #if DEBUG
@@ -183,8 +213,11 @@ final class WidgetSnapshotWriter: @unchecked Sendable {
         if let thumbnailDataByFilename {
             for (rawName, data) in thumbnailDataByFilename {
                 guard let safe = WidgetAppGroupChannel.sanitizedThumbnailFilename(rawName),
-                      referenced.contains(safe), !data.isEmpty, data.count <= Self.maxThumbnailBytes else { continue }
-                try writeProtectedAtomically(data, to: thumbsDir.appendingPathComponent(safe, isDirectory: false))
+                      referenced.contains(safe), !data.isEmpty, data.count <= Self.maxThumbnailBytes,
+                      // Fail-closed: strip all EXIF/GPS/XMP/IPTC/COM segments before writing.
+                      let stripped = SharedPreview.stripMetadataSegments(from: data),
+                      !stripped.isEmpty, stripped.count <= Self.maxThumbnailBytes else { continue }
+                try writeProtectedAtomically(stripped, to: thumbsDir.appendingPathComponent(safe, isDirectory: false))
             }
             for name in (try? fm.contentsOfDirectory(atPath: thumbsDir.path)) ?? [] where !referenced.contains(name) {
                 let stale = thumbsDir.appendingPathComponent(name, isDirectory: false)

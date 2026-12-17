@@ -233,6 +233,8 @@ if [[ $dry_run -eq 0 ]]; then
     || { echo "release: ITSAppUsesNonExemptEncryption is not false" >&2; exit 1; }
   [[ "$(value MomentsCloudKitContainerIdentifier)" == "$container" ]] \
     || { echo "release: the app does not name the iCloud container $container" >&2; exit 1; }
+  [[ "$(value MomentsAppGroupIdentifier)" == "$app_group" ]] \
+    || { echo "release: the app does not name the App Group $app_group" >&2; exit 1; }
   [[ -n "$(value NSPhotoLibraryUsageDescription)" ]] \
     || { echo "release: no NSPhotoLibraryUsageDescription" >&2; exit 1; }
   codesign --verify --deep --strict --verbose=2 "$app"

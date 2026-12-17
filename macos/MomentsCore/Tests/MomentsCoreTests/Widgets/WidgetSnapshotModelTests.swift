@@ -204,4 +204,49 @@ final class WidgetSnapshotModelTests: XCTestCase {
         XCTAssertTrue(TestDataIsolationGuard.isRealUserDefaults(suite, suiteName: WidgetAppGroupChannel.productionGroupID))
         XCTAssertTrue(TestDataIsolationGuard.isRealUserDefaults(suite, suiteName: WidgetAppGroupChannel.devGroupID))
     }
+
+    func testBlindBoxOnThisDayMemoriesDotfilesAndLimitEdgeCasesAreStrippedByConstruction() throws {
+        let now = Date(timeIntervalSince1970: 1_765_880_000)
+        let sealedPartnerSecret = "SEALED_ON_THIS_DAY_PARTNER_BLIND_BOX_SECRET"
+        let sealedOwnSecret = "SEALED_ON_THIS_DAY_OWN_BLIND_BOX_SECRET"
+        let snapshot = WidgetSnapshot(
+            generatedAt: now,
+            calendarDayKey: "2026-12-17",
+            onThisDay: [
+                WidgetOnThisDayItem(
+                    id: "otd-sealed",
+                    photoID: "photo-sealed",
+                    year: 2024,
+                    yearsAgo: 2,
+                    placeTitle: "Kyoto",
+                    coarseCity: "Kyoto",
+                    dateDisplay: "2024-11-14",
+                    thumbnailFilename: ".hidden.jpg",
+                    ownMemory: WidgetMemoryLine(authorInitial: "M", snippet: sealedOwnSecret, isOwn: true, isBlindBoxMasked: true),
+                    partnerMemory: WidgetMemoryLine(authorInitial: "S", snippet: sealedPartnerSecret, isOwn: false, isBlindBoxMasked: true)
+                ),
+            ],
+            latestFromPartner: WidgetPartnerMomentItem(
+                id: "p-link",
+                photoID: "photo-9",
+                memoryID: "mem-9",
+                authorInitial: "S",
+                partnerDisplayName: "Partner",
+                memorySnippet: "Visible line",
+                writtenAt: now,
+                deepLinkPath: "invalid-path"
+            )
+        )
+
+        let clean = snapshot.sanitized()
+        let rawJSON = try XCTUnwrap(String(data: WidgetSnapshotStoreReader.makeEncoder().encode(clean), encoding: .utf8))
+        XCTAssertNil(clean.onThisDay.first?.ownMemory)
+        XCTAssertNil(clean.onThisDay.first?.partnerMemory)
+        XCTAssertNil(clean.onThisDay.first?.thumbnailFilename, "Leading-dot thumbnail filename must be rejected")
+        XCTAssertFalse(rawJSON.contains(sealedPartnerSecret))
+        XCTAssertFalse(rawJSON.contains(sealedOwnSecret))
+        XCTAssertEqual(clean.latestFromPartner?.deepLinkPath, "memory/mem-9")
+        XCTAssertEqual(WidgetSnapshot.sanitizeText("hello", limit: 1), "…")
+        XCTAssertNil(WidgetSnapshot.sanitizeText("hello", limit: 0))
+    }
 }

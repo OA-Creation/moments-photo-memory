@@ -360,6 +360,8 @@ jobs:
             || { echo "::error::ITSAppUsesNonExemptEncryption must be false."; exit 1; }
           [[ "$(plist_val MomentsCloudKitContainerIdentifier)" == "$container" ]] \
             || { echo "::error::MomentsCloudKitContainerIdentifier is '$(plist_val MomentsCloudKitContainerIdentifier)', expected '$container'."; exit 1; }
+          [[ "$(plist_val MomentsAppGroupIdentifier)" == "group.com.momentsphotomemory.Moments" ]] \
+            || { echo "::error::MomentsAppGroupIdentifier is '$(plist_val MomentsAppGroupIdentifier)', expected 'group.com.momentsphotomemory.Moments'."; exit 1; }
           [[ -n "$(plist_val NSPhotoLibraryUsageDescription)" ]] \
             || { echo "::error::NSPhotoLibraryUsageDescription is missing."; exit 1; }
 

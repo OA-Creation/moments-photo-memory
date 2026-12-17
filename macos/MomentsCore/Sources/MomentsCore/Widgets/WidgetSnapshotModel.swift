@@ -15,9 +15,17 @@ public enum WidgetAppGroupChannel {
     public static let snapshotUpdatedAtKey = "moments.widgets.snapshotUpdatedAt"
     public static let snapshotRevisionKey = "moments.widgets.snapshotRevision"
 
+    /// Strictly parses an explicit `MomentsAppGroupIdentifier` Info.plist value
+    /// without falling back to `bundleIdentifier` (used on iOS so unsigned/CI/.dev
+    /// builds with an empty value degrade cleanly to a no-op).
+    public static func configuredIdentifier(fromInfoPlist value: String?) -> String? {
+        guard let raw = value?.trimmingCharacters(in: .whitespacesAndNewlines),
+              raw.hasPrefix("group."), !raw.contains("$(") else { return nil }
+        return raw
+    }
+
     public static func identifier(forBundleIdentifier bundleIdentifier: String?, infoPlistOverride: String? = nil) -> String? {
-        if let raw = infoPlistOverride?.trimmingCharacters(in: .whitespacesAndNewlines),
-           raw.hasPrefix("group."), !raw.contains("$(") { return raw }
+        if let configured = configuredIdentifier(fromInfoPlist: infoPlistOverride) { return configured }
         guard let id = bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty else { return nil }
         if id == devBundlePrefix || id.hasPrefix(devBundlePrefix + ".") { return devGroupID }
         if id == productionBundlePrefix || id.hasPrefix(productionBundlePrefix + ".") { return productionGroupID }
@@ -30,10 +38,10 @@ public enum WidgetAppGroupChannel {
     public static func thumbnailsDirectoryURL(in c: URL) -> URL { widgetsDirectoryURL(in: c).appendingPathComponent(thumbnailsFolderName, isDirectory: true) }
     public static func shareInboxDirectoryURL(in c: URL) -> URL { c.appendingPathComponent(shareInboxFolderName, isDirectory: true) }
 
-    /// Accepts only flat relative filenames (no slashes, traversal, or absolute paths).
+    /// Accepts only flat relative filenames (no slashes, traversal, leading dots, or absolute paths).
     public static func sanitizedThumbnailFilename(_ raw: String?) -> String? {
         guard let t = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !t.isEmpty, t != ".", t != "..", !t.contains("/"), !t.contains("\\"), !t.contains(".."), t.count <= 96 else {
+              !t.isEmpty, !t.hasPrefix("."), !t.contains("/"), !t.contains("\\"), !t.contains(".."), t.count <= 96 else {
             return nil
         }
         let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-")
@@ -77,9 +85,18 @@ public struct WidgetPrivacyPolicy: Codable, Equatable, Hashable, Sendable {
 
 public struct WidgetMemoryLine: Codable, Equatable, Hashable, Sendable {
     public let authorInitial, snippet: String
-    public let isOwn: Bool
-    public init(authorInitial: String, snippet: String, isOwn: Bool) {
-        self.authorInitial = authorInitial; self.snippet = snippet; self.isOwn = isOwn
+    public let isOwn, isBlindBoxMasked: Bool
+    public init(authorInitial: String, snippet: String, isOwn: Bool, isBlindBoxMasked: Bool = false) {
+        self.authorInitial = authorInitial; self.snippet = snippet
+        self.isOwn = isOwn; self.isBlindBoxMasked = isBlindBoxMasked
+    }
+    private enum CodingKeys: String, CodingKey { case authorInitial, snippet, isOwn, isBlindBoxMasked }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        authorInitial = try c.decode(String.self, forKey: .authorInitial)
+        snippet = try c.decode(String.self, forKey: .snippet)
+        isOwn = try c.decode(Bool.self, forKey: .isOwn)
+        isBlindBoxMasked = try c.decodeIfPresent(Bool.self, forKey: .isBlindBoxMasked) ?? false
     }
 }
 
@@ -204,7 +221,8 @@ public struct WidgetSnapshot: Codable, Equatable, Hashable, Sendable {
                 placeTitle: Self.sanitizeText(p.placeTitle, limit: Self.maxPlaceLength), writtenAt: p.writtenAt,
                 thumbnailFilename: WidgetAppGroupChannel.sanitizedThumbnailFilename(p.thumbnailFilename),
                 isBlindBoxMasked: p.isBlindBoxMasked,
-                deepLinkPath: PageLink(path: p.deepLinkPath)?.path ?? PageLink.photo(p.photoID).path
+                deepLinkPath: PageLink(path: p.deepLinkPath)?.path
+                    ?? (p.memoryID.flatMap { $0.isEmpty ? nil : PageLink.memory($0).path } ?? PageLink.photo(p.photoID).path)
             )
         }
         return WidgetSnapshot(schemaVersion: Self.currentSchemaVersion, generatedAt: generatedAt, calendarDayKey: calendarDayKey,
@@ -236,17 +254,18 @@ public struct WidgetSnapshot: Codable, Equatable, Hashable, Sendable {
     }
 
     public static func sanitizeText(_ raw: String?, limit: Int) -> String? {
-        guard let raw else { return nil }
+        guard let raw, limit > 0 else { return nil }
         let collapsed = raw.split(whereSeparator: \.isNewline)
             .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: " ")
         guard !collapsed.isEmpty else { return nil }
-        guard limit > 1, collapsed.count > limit else { return collapsed }
+        guard collapsed.count > limit else { return collapsed }
+        if limit == 1 { return "…" }
         return String(collapsed.prefix(limit - 1)).trimmingCharacters(in: .whitespaces) + "…"
     }
     public static func singleInitial(_ raw: String) -> String { raw.trimmingCharacters(in: .whitespacesAndNewlines).first.map(String.init) ?? "" }
     private static func sanitizeLine(_ line: WidgetMemoryLine?) -> WidgetMemoryLine? {
-        guard let line, let snippet = sanitizeText(line.snippet, limit: maxSnippetLength) else { return nil }
-        return WidgetMemoryLine(authorInitial: singleInitial(line.authorInitial), snippet: snippet, isOwn: line.isOwn)
+        guard let line, !line.isBlindBoxMasked, let snippet = sanitizeText(line.snippet, limit: maxSnippetLength) else { return nil }
+        return WidgetMemoryLine(authorInitial: singleInitial(line.authorInitial), snippet: snippet, isOwn: line.isOwn, isBlindBoxMasked: false)
     }
 }
 

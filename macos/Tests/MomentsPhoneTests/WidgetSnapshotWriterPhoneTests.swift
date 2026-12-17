@@ -47,5 +47,15 @@ final class WidgetSnapshotWriterPhoneTests: XCTestCase {
         writer.setAlwaysHideTextOnLockScreen(true)
         XCTAssertTrue(writer.alwaysHideTextOnLockScreen)
         XCTAssertTrue(try XCTUnwrap(writer.readSnapshot()).privacyPolicy.alwaysHideTextOnLockScreen)
+
+        // Unsigned iOS build (empty MomentsAppGroupIdentifier) degrades to nil with zero reloads.
+        XCTAssertNil(WidgetSnapshotWriter.resolveAppGroupID(
+            infoPlistValue: "", bundleIdentifier: "com.momentsphotomemory.Moments.dev", isMacOS: false, entitlementCheck: { _ in true }
+        ))
+        var reloads = 0
+        let unavailable = WidgetSnapshotWriter(containerURL: nil, defaults: nil, reloadTimelines: { reloads += 1 })
+        unavailable.setAlwaysHideTextOnLockScreen(true)
+        unavailable.clearSnapshot()
+        XCTAssertEqual(reloads, 0)
     }
 }
