@@ -12,11 +12,14 @@ struct ChaptersPage: View {
     @Environment(PhoneStatus.self) private var status
     @Environment(PhoneActions.self) private var actions
     @Environment(PhonePeople.self) private var people: PhonePeople?
+    @Environment(PhoneRouter.self) private var router: PhoneRouter?
     @Environment(\.calendar) private var calendar
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var filter: ChapterFilter = .none
     @State private var isShowingFilter = false
+    @State private var isShowingFootprintsMap = false
+    @State private var footprintsWorld: PhoneFootprintsWorld = .empty
     @State private var searchText = ""
     @State private var renamingTarget: ChapterRenameTarget?
 
@@ -90,6 +93,35 @@ struct ChaptersPage: View {
         .chapterRenameAlert(target: $renamingTarget) { (target: ChapterRenameTarget, updatedName: String) in
             _ = shelf.renameChapter(id: target.id, to: updatedName)
         }
+        .task(id: footprintsTaskKey) {
+            let input = PhoneFootprintsBuilder.collectInput(shelf: shelf, status: status, people: people)
+            let built = await PhoneFootprintsBuilder.buildAsync(input: input)
+            guard !Task.isCancelled else { return }
+            footprintsWorld = built
+        }
+        .fullScreenCover(isPresented: $isShowingFootprintsMap) {
+            PhoneFootprintsMapView(
+                world: footprintsWorld,
+                isOffline: !status.facts.isOnline,
+                selfAvatar: people?.selfAvatarImage(),
+                partnerAvatar: people?.partnerAvatarImage(),
+                onOpenChapter: { (chapterID: String) in
+                    isShowingFootprintsMap = false
+                    router?.chaptersPath.append(.chapter(chapterID))
+                },
+                onClose: { isShowingFootprintsMap = false }
+            )
+        }
+    }
+
+    private var footprintsTaskKey: Int {
+        PhoneFootprintsBuilder.taskKey(
+            shelfRevision: shelf.revision,
+            cardCount: shelf.cards.count,
+            sharedChapterIDs: shelf.sharedChapterIDs,
+            peopleRevision: people?.revision ?? 0,
+            sharing: status.facts.sharing
+        )
     }
 
     @ViewBuilder
@@ -105,6 +137,13 @@ struct ChaptersPage: View {
                 }
 
                 StatusNoticeStack(horizontalInset: PhoneMetrics.screenInset)
+
+                if trimmedSearchText.isEmpty, !filter.isActive, footprintsWorld.compactBarState.isVisible {
+                    PhoneFootprintsBar(state: footprintsWorld.compactBarState) {
+                        isShowingFootprintsMap = true
+                    }
+                    .padding(.horizontal, PhoneMetrics.screenInset)
+                }
 
                 Group {
                     if !shelf.isBuilt && shelf.cards.isEmpty {

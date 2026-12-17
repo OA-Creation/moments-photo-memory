@@ -599,29 +599,6 @@
         }
       }
     },
-    "Keep in “%@”" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "In „%@“ legen"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Keep in “%@”"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "收进「%@」"
-          }
-        }
-      }
-    },
     "Keep in Chapter" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -641,6 +618,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "收进篇章"
+          }
+        }
+      }
+    },
+    "Keep in “%@”" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In „%@“ legen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keep in “%@”"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "收进「%@」"
           }
         }
       }
@@ -944,6 +944,50 @@
         }
       }
     },
+    "On This Day · %lld years ago" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "An diesem Tag · vor %lld Jahren"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On This Day · %lld years ago"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "那年今日 · %lld 年前"
+          }
+        }
+      }
+    },
+    "On This Day · 1 year ago" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "An diesem Tag · vor 1 Jahr"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On This Day · 1 year ago"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "那年今日 · 1 年前"
+          }
+        }
+      }
+    },
     "Only you" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -1243,6 +1287,28 @@
         }
       }
     },
+    "Saved here for now — once imported on Mac, it merges into a chapter automatically." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vorerst hier gesichert – nach dem Import auf dem Mac wird es automatisch mit dem Kapitel zusammengeführt."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saved here for now — once imported on Mac, it merges into a chapter automatically."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "先记在这里，回到 Mac 导入后会自动合并进篇章。"
+          }
+        }
+      }
+    },
     "Saved here so you can read it anytime" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -1514,6 +1580,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "简短标题（选填）"
+          }
+        }
+      }
+    },
+    "Show another year" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ein anderes Jahr ansehen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show another year"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "换看另一年"
           }
         }
       }

@@ -22,6 +22,12 @@ enum PhoneRoute: Hashable {
 @MainActor
 @Observable
 final class PhoneRouter {
+    /// One-shot request for the Moments tab to present its filter sheet on a
+    /// specific subpage (Product #35, Question 4 option A).
+    enum MomentsFilterSheetRequest: Equatable, Hashable, Sendable {
+        case people
+    }
+
     var tab: PhoneTab = .recent
     var recentPath: [PhoneRoute] = []
     var chaptersPath: [PhoneRoute] = []
@@ -30,6 +36,8 @@ final class PhoneRouter {
     /// True while the Moments tab is in multi-selection mode so root chrome
     /// hides Settings and disables horizontal tab switching.
     var isSelectingMoments = false
+    /// Pending filter sheet subpage request consumed by `MomentsPage`.
+    private(set) var pendingMomentsFilterRequest: MomentsFilterSheetRequest?
     /// A link that could not be placed yet.
     private(set) var pending: PageLink?
     @ObservationIgnored private var pendingSince: Date?
@@ -78,6 +86,7 @@ final class PhoneRouter {
         pendingSince = nil
         isShowingSettings = false
         isSelectingMoments = false
+        pendingMomentsFilterRequest = nil
         tab = .chapters
         chaptersPath = path
         return true
@@ -119,8 +128,26 @@ final class PhoneRouter {
     func showChaptersForJoining() {
         isShowingSettings = false
         isSelectingMoments = false
+        pendingMomentsFilterRequest = nil
         tab = .chapters
         chaptersPath = []
+    }
+
+    /// Switches to the Moments tab at root and opens its filter sheet on the
+    /// People subpage (Product #35, Question 4 option A).
+    func showMomentsPeopleFilter() {
+        isShowingSettings = false
+        isSelectingMoments = false
+        momentsPath = []
+        pendingMomentsFilterRequest = .people
+        tab = .moments
+    }
+
+    /// Consumes and returns any pending Moments filter sheet request.
+    @discardableResult
+    func consumePendingMomentsFilterRequest() -> MomentsFilterSheetRequest? {
+        defer { pendingMomentsFilterRequest = nil }
+        return pendingMomentsFilterRequest
     }
 
     static func path(to link: PageLink, in shelf: ChapterShelf) -> [PhoneRoute]? {
