@@ -749,6 +749,28 @@
         }
       }
     },
+    "Widgets aren't available in this copy" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Widgets sind in dieser Version nicht verfügbar"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Widgets aren't available in this copy"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这个版本还不能用小组件"
+          }
+        }
+      }
+    },
     "With iCloud" : {
       "localizations" : {
         "de" : {

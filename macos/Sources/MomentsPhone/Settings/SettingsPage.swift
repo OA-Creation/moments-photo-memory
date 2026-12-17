@@ -1165,12 +1165,18 @@ struct SettingsPage: View {
         }
     }
 
+    static func isWidgetLockScreenToggleEnabled(for writer: WidgetSnapshotWriter) -> Bool {
+        writer.isAvailable
+    }
+
     private var widgetsSection: some View {
-        Section {
+        let widgetsAvailable = Self.isWidgetLockScreenToggleEnabled(for: widgetWriter)
+        return Section {
             Toggle(
                 isOn: Binding(
-                    get: { alwaysHideWidgetLockScreenText },
+                    get: { widgetsAvailable ? alwaysHideWidgetLockScreenText : false },
                     set: { next in
+                        guard widgetsAvailable else { return }
                         widgetWriter.setAlwaysHideTextOnLockScreen(next)
                         alwaysHideWidgetLockScreenText = widgetWriter.alwaysHideTextOnLockScreen
                     }
@@ -1178,9 +1184,10 @@ struct SettingsPage: View {
             ) {
                 Text("Always hide memory text on Lock Screen", tableName: "Settings")
                     .font(.body)
-                    .foregroundStyle(Paper.ink)
+                    .foregroundStyle(widgetsAvailable ? Paper.ink : Paper.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            .disabled(!widgetsAvailable)
             .frame(minHeight: Self.languageRowMinHeight)
             .accessibilityIdentifier(Self.widgetLockScreenHideAccessibilityIdentifier)
             .listRowBackground(Paper.well)
@@ -1193,7 +1200,9 @@ struct SettingsPage: View {
                 .accessibilityAddTraits(.isHeader)
         } footer: {
             Text(
-                "By default, Lock Screen widgets hide private text while locked and reveal it after unlocking. Turn this on to keep memory text hidden on the Lock Screen even after unlocking.",
+                widgetsAvailable
+                    ? "By default, Lock Screen widgets hide private text while locked and reveal it after unlocking. Turn this on to keep memory text hidden on the Lock Screen even after unlocking."
+                    : "Widgets aren't available in this copy",
                 tableName: "Settings"
             )
             .font(.footnote)
