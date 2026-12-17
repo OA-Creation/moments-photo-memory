@@ -3,6 +3,8 @@
 <plist version="1.0">
 <dict>
 	<!-- high-risk: iPhone widget extension identity and WidgetKit extension point -->
+	<key>MomentsAppGroupIdentifier</key>
+	<string>$(MOMENTS_PHONE_APP_GROUP)</string>
 	<key>NSExtension</key>
 	<dict>
 		<key>NSExtensionPointIdentifier</key>

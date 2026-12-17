@@ -70,10 +70,14 @@ class WidgetFoundationConfigTests(unittest.TestCase):
         self.assertEqual(phone_w["com.apple.security.application-groups"], ["$(MOMENTS_PHONE_APP_GROUP)"])
         self.assertNotIn("com.apple.developer.icloud-services", phone_w)
 
-        for plist_name in ("MomentsMacWidgets-Info.plist", "MomentsPhoneWidgets-Info.plist"):
+        for plist_name, expected_group in (
+            ("MomentsMacWidgets-Info.plist", "$(MOMENTS_APP_GROUP)"),
+            ("MomentsPhoneWidgets-Info.plist", "$(MOMENTS_PHONE_APP_GROUP)"),
+        ):
             with open(MACOS / "Config" / plist_name, "rb") as handle:
                 info = plistlib.load(handle)
             self.assertEqual(info["NSExtension"]["NSExtensionPointIdentifier"], "com.apple.widgetkit-extension")
+            self.assertEqual(info["MomentsAppGroupIdentifier"], expected_group)
 
         with open(MACOS / "Sources" / "MomentsWidgets" / "PrivacyInfo.xcprivacy", "rb") as handle:
             manifest = plistlib.load(handle)
