@@ -43,7 +43,7 @@ final class MomentsTitleBarUITests: XCTestCase {
         let title = window.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 260, dy: 26))
 
         // The page title, on every page.
-        for page in ["sidebar.trips", "sidebar.library"] {
+        for page in ["sidebar.recent", "sidebar.trips", "sidebar.library"] {
             let item = element(in: app, identifier: page)
             XCTAssertTrue(item.waitForExistence(timeout: launchTimeout), "Missing \(page)")
             item.click()

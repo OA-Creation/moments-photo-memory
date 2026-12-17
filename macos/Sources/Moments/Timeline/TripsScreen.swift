@@ -3105,10 +3105,6 @@ private struct TripShelfView: View, Equatable {
     /// Who was on each chapter, by its id, worked out once per change to the
     /// chapters, the faces or the names, not by each card.
     @State private var companions: [String: [PeopleStripEntry]] = [:]
-    /// Quiet "On This Day" anniversary highlights from past years (C-01),
-    /// computed off-body in `.task` so tab switching stays instant on 50k libraries.
-    @State private var onThisDayEntries: [OnThisDayEngine.Entry] = []
-    @State private var onThisDayDismissed = OnThisDayEngine.isDismissedToday()
 
     static func == (lhs: TripShelfView, rhs: TripShelfView) -> Bool {
         lhs.renderToken == rhs.renderToken
@@ -3116,16 +3112,6 @@ private struct TripShelfView: View, Equatable {
 
     /// At most this many faces on a card.
     static let companionLimit = 5
-
-    private var onThisDayKey: Int {
-        var hasher = Hasher()
-        hasher.combine(renderToken)
-        hasher.combine(store.favoriteRevision)
-        hasher.combine(store.writtenTextRevision)
-        hasher.combine(onThisDayDismissed)
-        hasher.combine(OnThisDayEngine.todayKey())
-        return hasher.finalize()
-    }
 
     private var companionsKey: Int {
         var hasher = Hasher()
@@ -3165,26 +3151,6 @@ private struct TripShelfView: View, Equatable {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .center, spacing: 20) {
-                    if !onThisDayDismissed, !onThisDayEntries.isEmpty, selection.filteredItemIDs == nil {
-                        OnThisDayCard(
-                            entries: onThisDayEntries,
-                            itemByID: itemByID,
-                            onOpenPhoto: { photoID in
-                                let order = store.regularItems.map(\.id)
-                                selection.select(photoID)
-                                selection.openViewer(photoID, in: order.contains(photoID) ? order : [photoID])
-                            },
-                            onDismiss: {
-                                OnThisDayEngine.dismissToday()
-                                onThisDayDismissed = true
-                                onThisDayEntries = []
-                            }
-                        )
-                    }
-                    // Where the chapters happened, as one small map over
-                    // the cards: a stamp opens its chapter, the map itself
-                    // the large map of every photo.
-                    ChapterFootprints(trips: shownTrips, onOpen: onOpen)
                     if shownTrips.isEmpty && selection.filteredItemIDs != nil {
                         PaperEmptyState(
                             symbol: "line.3.horizontal.decrease",
@@ -3271,69 +3237,6 @@ private struct TripShelfView: View, Equatable {
                     }
                     .accessibilityIdentifier("trips.empty.everyday")
                 }
-            }
-            .task(id: onThisDayKey) {
-                if onThisDayDismissed || OnThisDayEngine.isDismissedToday() {
-                    onThisDayDismissed = true
-                    onThisDayEntries = []
-                    return
-                }
-                let calendar = Calendar.autoupdatingCurrent
-                let now = Date.now
-                let parts = calendar.dateComponents([.year, .month, .day], from: now)
-                guard let currentYear = parts.year, let month = parts.month, let day = parts.day else {
-                    onThisDayEntries = []
-                    return
-                }
-                let suffix = String(format: "-%02d-%02d", month, day)
-                var tripNames: [String: String] = [:]
-                for chapter in trips where !chapter.isUnsorted {
-                    tripNames[chapter.id] = TripText.name(chapter)
-                }
-                var dayMemoriesByKey: [String: (text: String, isOwn: Bool)] = [:]
-                var tripMemoriesByID: [String: (text: String, isOwn: Bool)] = [:]
-                for memory in memories {
-                    let trimmed = memory.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !trimmed.isEmpty else { continue }
-                    let isOwn = AuthorNames.isLocal(memory.authorAccountID)
-                    if memory.scope == .trip {
-                        if tripMemoriesByID[memory.scopeKey] == nil {
-                            tripMemoriesByID[memory.scopeKey] = (trimmed, isOwn)
-                        }
-                    } else if dayMemoriesByKey[memory.scopeKey] == nil {
-                        dayMemoriesByKey[memory.scopeKey] = (trimmed, isOwn)
-                    }
-                }
-                // Fast O(N) suffix check rejects >99.7% of 50k items without touching Calendar.
-                var candidates: [OnThisDayEngine.Candidate] = []
-                for item in store.regularItems {
-                    guard let key = item.localDayKey, key.hasSuffix(suffix), key.count >= 4,
-                          let year = Int(key.prefix(4)), year < currentYear else { continue }
-                    let photoMemory = item.memories.first { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-                    let collectionFallback = dayMemoriesByKey[key] ?? item.tripID.flatMap { tripMemoriesByID[$0] }
-                    let memoryText = photoMemory?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? collectionFallback?.text
-                    let isOwnMemory = photoMemory?.isOwn ?? collectionFallback?.isOwn ?? true
-                    let isFavorite = item.isFavorite
-                    guard (memoryText != nil && !(memoryText?.isEmpty ?? true)) || isFavorite else { continue }
-                    let title = item.tripID.flatMap { tripNames[$0] } ?? item.namedPlace ?? ""
-                    candidates.append(OnThisDayEngine.Candidate(
-                        photoID: item.id,
-                        dayKey: key,
-                        year: year,
-                        title: title,
-                        memoryText: memoryText,
-                        isOwnMemory: isOwnMemory,
-                        isFavorite: isFavorite,
-                        tripID: item.tripID
-                    ))
-                }
-                guard !Task.isCancelled else { return }
-                onThisDayEntries = OnThisDayEngine.select(
-                    candidates: candidates,
-                    currentYear: currentYear,
-                    month: month,
-                    day: day
-                )
             }
             .task(id: companionsKey) {
                 var sets: [String: Set<String>] = [:]

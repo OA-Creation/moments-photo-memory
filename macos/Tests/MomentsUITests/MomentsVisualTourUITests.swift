@@ -67,6 +67,18 @@ final class MomentsVisualTourUITests: XCTestCase {
 
     // MARK: The groups, in the order of the overview
 
+    /// Recent: the default landing page and the fixed 4-item sidebar.
+    func test00Recent() {
+        begin("00", "最近", arguments: [])
+        guard find("recent.page", timeout: 20) != nil else {
+            missing("01", "最近与四项侧边栏", "默认没有打开「最近」")
+            return finish()
+        }
+        settle(1.0)
+        shot("01", "最近与四项侧边栏")
+        finish()
+    }
+
     /// The Library: photos, the row of faces, selection, menus, filters,
     /// search, the sheets reached from a photo, and the bars after a change.
     func test01Library() {
@@ -442,6 +454,7 @@ final class MomentsVisualTourUITests: XCTestCase {
     /// A burst shown as one stack, in the grid and in the viewer.
     func test03Stack() {
         begin("03", "连拍", arguments: ["-MomentsUITestBurst"])
+        find("sidebar.library")?.click()
         guard let stack = findPrefix("library.stack.", timeout: 20) else {
             missing("01", "「时刻」里的连拍", "没有连拍")
             return finish()
@@ -658,16 +671,13 @@ final class MomentsVisualTourUITests: XCTestCase {
     /// the counts of countries and cities.
     func test07Map() {
         begin("07", "地图", arguments: [])
-        find("sidebar.trips")?.click()
-        guard let footprints = find("trips.footprints", timeout: 20) else {
-            missing("01", "大地图：地球", "篇章页没有小地图")
+        guard let footprints = find("sidebar.footprints", timeout: 20) else {
+            missing("01", "大地图：地球", "侧边栏没有「足迹」")
             return finish()
         }
-        settle(0.8)
-        // The small map's margin, clear of the stamps.
-        footprints.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.92)).click()
+        footprints.click()
         guard find("map.view", timeout: 30) != nil else {
-            missing("01", "大地图：地球", "小地图没有打开大地图")
+            missing("01", "大地图：地球", "「足迹」没有打开大地图")
             return finish()
         }
         settle(2.0)
@@ -1641,6 +1651,9 @@ final class MomentsVisualTourUITests: XCTestCase {
     }
 
     private func firstPhoto() -> XCUIElement? {
+        if findPrefix("library.photo.", timeout: 2) == nil {
+            find("sidebar.library")?.click()
+        }
         guard let photo = findPrefix("library.photo.", timeout: 30) else {
             missing("00", "时刻", "「时刻」里没有照片")
             return nil

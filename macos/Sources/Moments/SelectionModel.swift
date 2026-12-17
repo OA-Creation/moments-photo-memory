@@ -4,8 +4,10 @@ import Observation
 /// The window's pages: the sidebar destinations other screens can ask the
 /// window to switch to.
 enum SidebarDestination: Hashable {
-    case library
+    case recent
     case trips
+    case library
+    case footprints
     case recentlyDeleted
 }
 
@@ -226,7 +228,9 @@ final class SelectionModel {
         locationItemIDs = selectedItemIDs.contains(itemID) ? Array(selectedItemIDs) : [itemID]
     }
 
-    init() {}
+    init(initialPage: SidebarDestination = .library) {
+        self.page = initialPage
+    }
 
     /// A click on a photo, the way Photos and Finder grids handle it:
     /// a plain click selects just that photo and a second plain click
@@ -358,7 +362,18 @@ final class SelectionModel {
     // MARK: Going back
 
     /// The page the window shows; the window keeps it current.
-    var page: SidebarDestination = .library
+    var page: SidebarDestination = .library {
+        didSet {
+            if page != .footprints && mapScope == nil {
+                mapOpenPlaceItemID = nil
+            }
+        }
+    }
+    /// True when the full map is on screen, either as the top-level Footprints
+    /// sidebar page or as a scoped overlay opened from a small map.
+    private var showsFullMap: Bool {
+        mapScope != nil || page == .footprints
+    }
     /// Where each jump came from, oldest first. A click in the sidebar starts
     /// over; the back button returns to the newest.
     private(set) var backStack: [NavigationStop] = []
@@ -373,7 +388,7 @@ final class SelectionModel {
             libraryScope: libraryScope,
             openTripID: openTripID,
             mapScope: mapScope,
-            mapItemID: mapScope == nil ? nil : mapOpenPlaceItemID,
+            mapItemID: showsFullMap ? mapOpenPlaceItemID : nil,
             viewerRequest: viewerRequest?.withoutInitialFocus()
         )
     }
@@ -421,7 +436,7 @@ final class SelectionModel {
             libraryScope: libraryScope,
             openTripID: openTripID,
             mapScope: mapScope,
-            mapItemID: mapScope == nil ? nil : mapOpenPlaceItemID,
+            mapItemID: showsFullMap ? mapOpenPlaceItemID : nil,
             viewerRequest: nil
         )
     }
@@ -461,8 +476,9 @@ final class SelectionModel {
         // The map opens again at the place it had open. The photo is
         // selected too, as "Show on Map" does: the map keeps a place open
         // through a zoom only while one of its photos is selected.
-        mapFocusRequest = stop.mapScope == nil ? nil : stop.mapItemID
-        if stop.mapScope != nil, let itemID = stop.mapItemID { select(itemID) }
+        let restoresMap = stop.mapScope != nil || stop.page == .footprints
+        mapFocusRequest = restoresMap ? stop.mapItemID : nil
+        if restoresMap, let itemID = stop.mapItemID { select(itemID) }
         page = stop.page
         viewerRequest = stop.viewerRequest?.withoutInitialFocus()
     }

@@ -12,17 +12,17 @@ final class MomentsUITests: XCTestCase {
     private let launchTimeout: TimeInterval = 12
 
     func testNavigationScreenshotsEnglish() {
-        let app = launch(language: "en")
+        let app = launch(language: "en", openLibrary: false)
         navigateAndCapture(app, prefix: "en", settleMap: true)
     }
 
     func testNavigationScreenshotsChinese() {
-        let app = launch(language: "zh-Hans")
+        let app = launch(language: "zh-Hans", openLibrary: false)
         navigateAndCapture(app, prefix: "zh-Hans", settleMap: true)
     }
 
     func testNavigationScreenshotsGermanDarkSmallWindow() {
-        let app = launch(language: "de", darkMode: true, smallWindow: true)
+        let app = launch(language: "de", darkMode: true, smallWindow: true, openLibrary: false)
         // The app is light only: with the Mac in Dark Mode the window must still
         // render the light paper palette, not light text on a light background.
         assertWindowRendersLight(app)
@@ -842,17 +842,17 @@ final class MomentsUITests: XCTestCase {
         RunLoop.current.run(until: Date().addingTimeInterval(NSEvent.doubleClickInterval + 0.3))
     }
 
-    /// Opens the large map of every photo the way a person does: Chapters,
-    /// then the small map over the cards. The click lands on the small map's
-    /// margin, clear of the stamps (a stamp opens its chapter instead).
+    /// Opens the top-level Footprints page from the sidebar.
     @discardableResult
     private func openLargeMap(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
-        element(in: app, identifier: "sidebar.trips").click()
-        let footprints = element(in: app, identifier: "trips.footprints")
-        XCTAssertTrue(footprints.waitForExistence(timeout: launchTimeout), "Chapters has no small map over the cards", file: file, line: line)
-        footprints.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.92)).click()
+        let footprints = element(in: app, identifier: "sidebar.footprints")
+        if !footprints.waitForExistence(timeout: 3) {
+            app.typeKey("s", modifierFlags: [.command, .control])
+        }
+        XCTAssertTrue(footprints.waitForExistence(timeout: launchTimeout), "Sidebar has no Footprints row", file: file, line: line)
+        footprints.click()
         let map = element(in: app, identifier: "map.view")
-        XCTAssertTrue(map.waitForExistence(timeout: 30), "The small map did not open the large map", file: file, line: line)
+        XCTAssertTrue(map.waitForExistence(timeout: 30), "Footprints did not open the large map", file: file, line: line)
         return map
     }
 
@@ -1218,10 +1218,8 @@ final class MomentsUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 1.0)
         capture(app, named: "back-map-02-returned-evidence")
 
-        // The map was opened from Chapters: Back closes it there.
-        back.click()
-        XCTAssertTrue(map.waitForNonExistence(timeout: launchTimeout), "Back did not close the large map")
-        XCTAssertTrue(back.waitForNonExistence(timeout: launchTimeout), "Chapters has nothing to go back to, yet shows Back")
+        // Footprints is a top-level page: once back on it, Back disappears.
+        XCTAssertTrue(back.waitForNonExistence(timeout: launchTimeout), "Top-level Footprints has nothing to go back to, yet shows Back")
     }
 
     func testPlacesPanelIsCompactAndCloses() {
@@ -1387,24 +1385,28 @@ final class MomentsUITests: XCTestCase {
         add(attachment)
     }
 
-    /// The app follows the Mac's language: the sidebar comes from the
+    /// The app follows the Mac's language: the 4-item sidebar comes from the
     /// catalog in German (small window) and in Chinese.
     func testSidebarIsTranslated() {
-        let cases = [
-            ("de", true, "Momente"),
-            ("zh-Hans", false, "时刻"),
+        let cases: [(String, Bool, [(String, String)])] = [
+            ("de", true, [("sidebar.recent", "Zuletzt"), ("sidebar.trips", "Kapitel"), ("sidebar.library", "Momente"), ("sidebar.footprints", "Spuren")]),
+            ("zh-Hans", false, [("sidebar.recent", "最近"), ("sidebar.trips", "篇章"), ("sidebar.library", "时刻"), ("sidebar.footprints", "足迹")]),
         ]
-        for (language, smallWindow, libraryLabel) in cases {
-            let app = launch(language: language, smallWindow: smallWindow)
+        for (language, smallWindow, expectedRows) in cases {
+            let app = launch(language: language, smallWindow: smallWindow, openLibrary: false)
             // The small window may start with the sidebar folded away.
             let library = element(in: app, identifier: "sidebar.library")
             let sidebarShown = library.waitForExistence(timeout: smallWindow ? 5 : launchTimeout)
             XCTAssertTrue(sidebarShown || smallWindow, "The sidebar is missing in \(language)")
             if sidebarShown {
-                // macOS puts a sidebar row's text in the value of its static text.
-                let parts = [library] + library.descendants(matching: .any).allElementsBoundByIndex
-                let texts = parts.flatMap { [$0.label, $0.title, $0.value as? String ?? ""] }.filter { !$0.isEmpty }
-                XCTAssertTrue(texts.contains(libraryLabel), "The sidebar reads \(texts), not \(libraryLabel), in \(language)")
+                for (identifier, label) in expectedRows {
+                    let row = element(in: app, identifier: identifier)
+                    XCTAssertTrue(row.exists, "Missing \(identifier) in \(language)")
+                    // macOS puts a sidebar row's text in the value of its static text.
+                    let parts = [row] + row.descendants(matching: .any).allElementsBoundByIndex
+                    let texts = parts.flatMap { [$0.label, $0.title, $0.value as? String ?? ""] }.filter { !$0.isEmpty }
+                    XCTAssertTrue(texts.contains(label), "The sidebar row \(identifier) reads \(texts), not \(label), in \(language)")
+                }
             }
             capture(app, named: "language-01-\(language)-evidence")
             app.terminate()
@@ -1481,9 +1483,9 @@ final class MomentsUITests: XCTestCase {
         capture(app, named: "small-01-library-evidence")
 
         element(in: app, identifier: "sidebar.trips").click()
-        let footprints = element(in: app, identifier: "trips.footprints")
-        XCTAssertTrue(footprints.waitForExistence(timeout: launchTimeout), "Chapters has no small map over the cards")
-        XCTAssertTrue(app.windows.firstMatch.frame.contains(footprints.frame), "The small map \(footprints.frame) spills outside the window")
+        let firstCard = element(in: app, identifier: "trips.card.journeyA")
+        XCTAssertTrue(firstCard.waitForExistence(timeout: launchTimeout), "Chapters has no chapter card")
+        XCTAssertTrue(app.windows.firstMatch.frame.contains(firstCard.frame), "The first chapter card \(firstCard.frame) spills outside the window")
         capture(app, named: "small-02-chapters-evidence")
 
         openLargeMap(app)
@@ -1494,13 +1496,16 @@ final class MomentsUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 1.5)
         capture(app, named: "small-03-map-evidence")
         XCTAssertFalse(stats.frame.intersects(toolbar.frame), "Countries card \(stats.frame) overlaps the map controls \(toolbar.frame)")
-        let back = element(in: app, identifier: "window.back")
-        XCTAssertTrue(back.waitForExistence(timeout: launchTimeout), "The large map has no Back in the small window")
-        back.click()
-        XCTAssertTrue(footprints.waitForExistence(timeout: launchTimeout), "Back did not return to Chapters")
 
-        // A chapter: its people, its route map and its days fit side by side.
-        element(in: app, identifier: "trips.card.journeyA").click()
+        // A chapter: its people, its route map and its days fit side by side,
+        // and clicking the route map opens the scoped overlay map with Back.
+        let sidebarTrips = element(in: app, identifier: "sidebar.trips")
+        if !sidebarTrips.waitForExistence(timeout: 3) {
+            app.typeKey("s", modifierFlags: [.command, .control])
+        }
+        sidebarTrips.click()
+        XCTAssertTrue(firstCard.waitForExistence(timeout: launchTimeout))
+        firstCard.click()
         let tripMemory = element(in: app, identifier: "trips.memory.trip")
         XCTAssertTrue(tripMemory.waitForExistence(timeout: launchTimeout))
         let route = element(in: app, identifier: "trips.map")
@@ -1508,6 +1513,11 @@ final class MomentsUITests: XCTestCase {
         XCTAssertTrue(app.windows.firstMatch.frame.contains(route.frame), "The route map \(route.frame) spills outside the window")
         XCTAssertFalse(route.frame.intersects(tripMemory.frame), "The route map overlaps the memory line")
         capture(app, named: "small-04-chapter-evidence")
+        route.click()
+        let back = element(in: app, identifier: "window.back")
+        XCTAssertTrue(back.waitForExistence(timeout: launchTimeout), "The scoped map has no Back in the small window")
+        back.click()
+        XCTAssertTrue(tripMemory.waitForExistence(timeout: launchTimeout), "Back did not return to the chapter")
     }
 
     func testFootprintsGlobeFitsSmallWindow() {
@@ -1684,24 +1694,55 @@ final class MomentsUITests: XCTestCase {
         add(note)
     }
 
-    /// The sidebar holds the two pages the app is for and nothing else:
-    /// people, the map and the timeline are not pages, and nothing is tucked
-    /// under a "More" row.
-    func testSidebarHasOnlyLibraryAndChapters() {
-        let app = launch(language: "en")
-        for identifier in ["sidebar.library", "sidebar.trips", "sidebar.settings"] {
-            XCTAssertTrue(element(in: app, identifier: identifier).waitForExistence(timeout: launchTimeout), "Missing \(identifier)")
+    /// The sidebar holds the fixed 4 pages (Recent · Chapters · Moments ·
+    /// Footprints) in the same order as iPhone tabs plus Footprints, opens on
+    /// Recent by default for a populated library (hiding the empty partner
+    /// feed when not sharing), clears the top of Chapters, and promotes
+    /// Footprints to a top-level page.
+    func testSidebarHasRecentChaptersMomentsAndFootprints() {
+        let app = launch(language: "en", openLibrary: false)
+        let recent = element(in: app, identifier: "sidebar.recent")
+        let trips = element(in: app, identifier: "sidebar.trips")
+        let library = element(in: app, identifier: "sidebar.library")
+        let footprints = element(in: app, identifier: "sidebar.footprints")
+        let settings = element(in: app, identifier: "sidebar.settings")
+        for (name, row) in [("sidebar.recent", recent), ("sidebar.trips", trips), ("sidebar.library", library), ("sidebar.footprints", footprints), ("sidebar.settings", settings)] {
+            XCTAssertTrue(row.waitForExistence(timeout: launchTimeout), "Missing \(name)")
         }
-        for identifier in ["sidebar.more", "sidebar.map", "sidebar.people", "sidebar.timeline", "sidebar.review", "sidebar.places", "sidebar.footprints", "sidebar.import", "sidebar.new-group"] {
-            XCTAssertFalse(element(in: app, identifier: identifier).exists, "\(identifier) should have left the sidebar")
+        XCTAssertLessThan(recent.frame.midY, trips.frame.midY, "Recent must sit above Chapters")
+        XCTAssertLessThan(trips.frame.midY, library.frame.midY, "Chapters must sit above Moments")
+        XCTAssertLessThan(library.frame.midY, footprints.frame.midY, "Moments must sit above Footprints")
+        for identifier in ["sidebar.more", "sidebar.map", "sidebar.people", "sidebar.timeline", "sidebar.review", "sidebar.places", "sidebar.import", "sidebar.new-group"] {
+            XCTAssertFalse(element(in: app, identifier: identifier).exists, "\(identifier) should not be in the sidebar")
         }
-        // The Library opens straight on its photos: no banner, no rows of controls.
+
+        // Default landing on a populated library is Recent; when not sharing,
+        // the empty partner feed stays hidden while unwritten chapters show.
+        XCTAssertTrue(element(in: app, identifier: "recent.page").waitForExistence(timeout: launchTimeout), "App did not open on Recent by default")
+        XCTAssertTrue(element(in: app, identifier: "recent.unwritten").waitForExistence(timeout: launchTimeout), "Recent did not show unwritten chapters")
+        XCTAssertFalse(element(in: app, identifier: "recent.whatsNew").exists, "Empty partner feed should stay hidden when not sharing")
+        capture(app, named: "sidebar-01-four-pages-recent-evidence")
+
+        // Chapters top is cleared (no On This Day card or footprints mini-map),
+        // and Chapters brings its own + instead of the Library import +.
+        trips.click()
+        XCTAssertTrue(element(in: app, identifier: "trips.new").waitForExistence(timeout: launchTimeout))
+        XCTAssertTrue(element(in: app, identifier: "trips.card.journeyA").waitForExistence(timeout: launchTimeout), "First chapter card missing on cleared shelf")
+        XCTAssertFalse(element(in: app, identifier: "trips.onThisDay").exists, "On This Day moved to Recent and must not sit on Chapters")
+        XCTAssertFalse(element(in: app, identifier: "trips.footprints").exists, "Footprints mini-map moved to sidebar and must not sit on Chapters")
+        let importButton = element(in: app, identifier: "toolbar.import")
+        XCTAssertTrue(importButton.waitForNonExistence(timeout: launchTimeout), "Chapters still shows the import +")
+        capture(app, named: "sidebar-02-chapters-cleared-evidence")
+
+        // Moments opens straight on its photos: no banner, no rows of controls,
+        // with the + import menu.
+        library.click()
+        XCTAssertTrue(element(in: app, identifier: "library.photoCount").waitForExistence(timeout: launchTimeout))
         for identifier in ["library.review-banner", "library.type-filter", "filter.date", "reorganize.all"] {
             XCTAssertFalse(element(in: app, identifier: identifier).exists, "\(identifier) is back")
         }
-        capture(app, named: "sidebar-01-two-pages-evidence")
-
-        let importButton = element(in: app, identifier: "toolbar.import")
+        capture(app, named: "sidebar-03-moments-evidence")
+        XCTAssertTrue(importButton.waitForExistence(timeout: launchTimeout), "Moments is missing the + import button")
         importButton.click()
         // Scoped to the button: the File menu has the same two commands.
         XCTAssertTrue(importButton.menuItems["Import Folder…"].waitForExistence(timeout: launchTimeout), "The + button did not open its menu")
@@ -1709,10 +1750,12 @@ final class MomentsUITests: XCTestCase {
         capture(app, named: "toolbar-01-import-menu-evidence")
         app.typeKey(.escape, modifierFlags: [])
 
-        // Chapters brings its own +; the import + belongs to the Library.
-        element(in: app, identifier: "sidebar.trips").click()
-        XCTAssertTrue(element(in: app, identifier: "trips.new").waitForExistence(timeout: launchTimeout))
-        XCTAssertTrue(importButton.waitForNonExistence(timeout: launchTimeout), "Chapters still shows the import +")
+        // Footprints is a top-level page with no Back button.
+        footprints.click()
+        XCTAssertTrue(element(in: app, identifier: "map.view").waitForExistence(timeout: 30), "Footprints sidebar row did not open the map")
+        XCTAssertFalse(element(in: app, identifier: "window.back").exists, "Top-level Footprints should not show a Back button")
+        Thread.sleep(forTimeInterval: 1.5)
+        capture(app, named: "sidebar-04-footprints-evidence")
     }
 
     /// The filters on every page sit behind the toolbar's Filter button, right
@@ -1847,14 +1890,10 @@ final class MomentsUITests: XCTestCase {
         element(in: app, identifier: "sidebar.trips").click()
         let card = element(in: app, identifier: "trips.card.journeyA")
         XCTAssertTrue(card.waitForExistence(timeout: launchTimeout))
-
-        // A stamp on the small map over the cards opens its chapter.
-        let stamp = element(in: app, identifier: "trips.footprint.journeyA")
-        XCTAssertTrue(stamp.waitForExistence(timeout: launchTimeout), "The chapter has no stamp on the small map")
-        capture(app, named: "chapter-01-footprints-evidence")
-        stamp.click()
+        capture(app, named: "chapter-01-shelf-evidence")
+        card.click()
         let tripMemory = element(in: app, identifier: "trips.memory.trip")
-        XCTAssertTrue(tripMemory.waitForExistence(timeout: launchTimeout), "The stamp did not open its chapter")
+        XCTAssertTrue(tripMemory.waitForExistence(timeout: launchTimeout), "The card did not open its chapter")
 
         let route = element(in: app, identifier: "trips.map")
         XCTAssertTrue(route.waitForExistence(timeout: launchTimeout), "The chapter has no route map")
@@ -2600,7 +2639,7 @@ final class MomentsUITests: XCTestCase {
     }
 
     /// Leaving the large map removes its map view, so MapKit stops drawing
-    /// frames while you browse the Library or Chapters.
+    /// frames while you browse Recent, Moments or Chapters.
     func testMapViewIsReleasedAfterLeavingTheMap() {
         let app = launch(language: "en", mapProbe: true)
         let probe = element(in: app, identifier: "debug.mapviews")
@@ -2608,14 +2647,23 @@ final class MomentsUITests: XCTestCase {
         XCTAssertEqual(probe.label, "mapviews=0")
         let onMap = NSPredicate(format: "label != %@", "mapviews=0")
         let gone = NSPredicate(format: "label == %@", "mapviews=0")
-        // Back, and a click on either page in the sidebar, all leave the map.
-        for exit in ["window.back", "sidebar.library", "sidebar.trips"] {
+        // Leaving top-level Footprints via any other sidebar page releases MapKit.
+        for exit in ["sidebar.recent", "sidebar.library", "sidebar.trips"] {
             openLargeMap(app)
-            XCTAssertEqual(XCTWaiter.wait(for: [expectation(for: onMap, evaluatedWith: probe)], timeout: 10), .completed, "The probe found no map view on the large map")
+            XCTAssertEqual(XCTWaiter.wait(for: [expectation(for: onMap, evaluatedWith: probe)], timeout: 10), .completed, "The probe found no map view on Footprints")
             element(in: app, identifier: exit).click()
             XCTAssertEqual(XCTWaiter.wait(for: [expectation(for: gone, evaluatedWith: probe)], timeout: 5), .completed, "A map view is still alive after \(exit): \(probe.label)")
-            XCTAssertTrue(element(in: app, identifier: "map.view").waitForNonExistence(timeout: launchTimeout), "\(exit) did not leave the large map")
+            XCTAssertTrue(element(in: app, identifier: "map.view").waitForNonExistence(timeout: launchTimeout), "\(exit) did not leave Footprints")
         }
+        // Leaving a scoped map overlay via Back releases MapKit too.
+        element(in: app, identifier: "trips.card.journeyA").click()
+        let route = element(in: app, identifier: "trips.map")
+        XCTAssertTrue(route.waitForExistence(timeout: launchTimeout))
+        route.click()
+        XCTAssertEqual(XCTWaiter.wait(for: [expectation(for: onMap, evaluatedWith: probe)], timeout: 10), .completed, "The probe found no map view on scoped map")
+        element(in: app, identifier: "window.back").click()
+        XCTAssertEqual(XCTWaiter.wait(for: [expectation(for: gone, evaluatedWith: probe)], timeout: 5), .completed, "A map view is still alive after Back: \(probe.label)")
+        XCTAssertTrue(element(in: app, identifier: "map.view").waitForNonExistence(timeout: launchTimeout), "Back did not leave the scoped map")
     }
 
     /// "Zoom to photos" and "Whole world" move the camera evenly through the
@@ -2765,8 +2813,11 @@ final class MomentsUITests: XCTestCase {
     }
 
     private func navigateAndCapture(_ app: XCUIApplication, prefix: String, settleMap: Bool) {
-        let library = element(in: app, identifier: "sidebar.library")
-        XCTAssertTrue(library.waitForExistence(timeout: launchTimeout))
+        XCTAssertTrue(element(in: app, identifier: "recent.page").waitForExistence(timeout: launchTimeout))
+        capture(app, named: "\(prefix)-00-recent-evidence")
+
+        app.openMomentsLibrary(timeout: launchTimeout)
+        XCTAssertTrue(element(in: app, identifier: "library.photoCount").waitForExistence(timeout: launchTimeout))
         capture(app, named: "\(prefix)-01-library-evidence")
 
         openLargeMap(app)
@@ -2778,9 +2829,11 @@ final class MomentsUITests: XCTestCase {
         fit.click()
         if settleMap { Thread.sleep(forTimeInterval: 2.0) }
         capture(app, named: "\(prefix)-03-map-places-evidence")
-        element(in: app, identifier: "window.back").click()
 
         let trips = element(in: app, identifier: "sidebar.trips")
+        if !trips.waitForExistence(timeout: 3) {
+            app.typeKey("s", modifierFlags: [.command, .control])
+        }
         XCTAssertTrue(trips.waitForExistence(timeout: launchTimeout))
         trips.click()
         // Locale-independent: a trip cover card proves the screen rendered.
@@ -2805,7 +2858,7 @@ final class MomentsUITests: XCTestCase {
     /// `timeZone` (an identifier such as "UTC") sets the app's clock, for a
     /// test whose expected days depend on it: the demo photos carry no day
     /// of their own, so the Mac's time zone decides the day each is on.
-    private func launch(language: String, darkMode: Bool = false, smallWindow: Bool = false, mapProbe: Bool = false, timeZone: String? = nil, extraArguments: [String] = []) -> XCUIApplication {
+    private func launch(language: String, darkMode: Bool = false, smallWindow: Bool = false, mapProbe: Bool = false, timeZone: String? = nil, extraArguments: [String] = [], openLibrary: Bool = true) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-MomentsUITesting", "-AppleLanguages", "(\(language))", "-AppleLocale", language] + extraArguments
         if let timeZone { app.launchEnvironment["TZ"] = timeZone }
@@ -2818,6 +2871,9 @@ final class MomentsUITests: XCTestCase {
         app.launch()
         app.activate()
         requireFrontmostWindow(app)
+        if openLibrary {
+            app.openMomentsLibrary(timeout: launchTimeout)
+        }
         return app
     }
 
@@ -2890,20 +2946,16 @@ final class MomentsUITests: XCTestCase {
         XCTAssertEqual(selectCircles.count, 1, "Only the single selected print card should show a selection mark")
         capture(app, named: "w1ep3-02-print-card-selected-zh")
 
-        // #9: Chapters mini-map shows top-right "Expand Map" pill and opens Map.
-        element(in: app, identifier: "sidebar.trips").click()
-        let expandMap = element(in: app, identifier: "trips.footprints.expand")
-        XCTAssertTrue(expandMap.waitForExistence(timeout: launchTimeout), "Mini-map Expand Map pill is missing")
-        capture(app, named: "w1ep3-03-chapters-minimap-zh")
-
-        expandMap.click()
-        let back = element(in: app, identifier: "window.back")
-        XCTAssertTrue(back.waitForExistence(timeout: launchTimeout), "Clicking Expand Map did not open the full map")
-        back.click()
+        // Footprints is now a top-level sidebar destination; verify it opens
+        // directly, then return to Chapters and check the shared cover badge (#8).
+        element(in: app, identifier: "sidebar.footprints").click()
+        XCTAssertTrue(element(in: app, identifier: "map.view").waitForExistence(timeout: 30), "Footprints sidebar row did not open the full map")
+        capture(app, named: "w1ep3-03-footprints-zh")
 
         // #8: Open the shared chapter and verify the cover's dual-avatar Shared badge.
+        element(in: app, identifier: "sidebar.trips").click()
         let card = element(in: app, identifier: "trips.card.journeyA")
-        XCTAssertTrue(card.waitForExistence(timeout: launchTimeout), "Chapter card missing after returning from Map")
+        XCTAssertTrue(card.waitForExistence(timeout: launchTimeout), "Chapter card missing on Chapters shelf")
         card.click()
         let sharedBadge = element(in: app, identifier: "trips.chapterCover.shared")
         XCTAssertTrue(sharedBadge.waitForExistence(timeout: launchTimeout), "Shared cover badge is missing")

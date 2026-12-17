@@ -19,6 +19,17 @@ extension XCUIApplication {
         return back
     }
 
+    /// Navigates to Moments (`sidebar.library`) when a test starts on the
+    /// default Recent landing page. Handles a folded sidebar in small windows.
+    func openMomentsLibrary(timeout: TimeInterval = 12, file: StaticString = #filePath, line: UInt = #line) {
+        let library: XCUIElement = descendants(matching: .any).matching(identifier: "sidebar.library").firstMatch
+        if !library.waitForExistence(timeout: 3) {
+            typeKey("s", modifierFlags: [.command, .control])
+        }
+        XCTAssertTrue(library.waitForExistence(timeout: timeout), "sidebar.library is missing", file: file, line: line)
+        library.click()
+    }
+
     /// Opens Settings with the gear at the foot of the sidebar, and with
     /// Command-comma only where the sidebar is hidden.
     ///

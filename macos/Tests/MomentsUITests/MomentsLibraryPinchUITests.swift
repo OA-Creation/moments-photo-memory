@@ -202,6 +202,7 @@ final class MomentsLibraryPinchUITests: XCTestCase {
         app.activate()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 30))
         XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout: 30))
+        app.openMomentsLibrary(timeout: 30)
         let slider = app.sliders["library.zoom"]
         XCTAssertTrue(slider.waitForExistence(timeout: 30))
         let photo = photos(app).element(boundBy: 0)
@@ -398,6 +399,7 @@ final class MomentsLibraryPinchUITests: XCTestCase {
         app.activate()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 30))
         XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout: 30))
+        app.openMomentsLibrary(timeout: 30)
         let slider = app.sliders["library.zoom"]
         XCTAssertTrue(slider.waitForExistence(timeout: 30))
         XCTAssertTrue(photos(app).element(boundBy: 0).waitForExistence(timeout: 30))
@@ -759,6 +761,7 @@ final class MomentsLibraryPinchUITests: XCTestCase {
         app.activate()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: timeout))
         XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout: timeout))
+        app.openMomentsLibrary(timeout: timeout)
         let photo = photos(app).element(boundBy: 0)
         XCTAssertTrue(photo.waitForExistence(timeout: timeout), "The Library shows no photos")
         app.assertForeground()

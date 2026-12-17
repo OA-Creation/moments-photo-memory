@@ -6,9 +6,14 @@ import MapKit
 import UniformTypeIdentifiers
 
 struct ContentView: View {
-    @State private var selection: SidebarDestination? = .library
+    @State private var selection: SidebarDestination?
     /// Owned by the app so Library filters and scroll survive sidebar switches.
     let libraryState: LibraryViewState
+
+    init(libraryState: LibraryViewState, initialSelection: SidebarDestination = .recent) {
+        self.libraryState = libraryState
+        _selection = State(initialValue: initialSelection)
+    }
     @Environment(SelectionModel.self) private var shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(ImportController.self) private var importController
@@ -58,12 +63,19 @@ struct ContentView: View {
         NavigationSplitView {
             VStack(spacing: 0) {
                 List(selection: sidebarSelection) {
-                    // The two pages the app is for: the photos, and the
-                    // chapters to look back on. People and places are not
-                    // pages: they show on the photos and chapters themselves.
+                    // Fixed 4-item navigation (2026-12-16 IA): first three
+                    // match iPhone tabs in the same order, plus Footprints.
                     Section {
-                        sidebarRow(String(localized: "page.moments", defaultValue: "Moments"), icon: "photo.on.rectangle.angled", section: .library, identifier: "sidebar.library")
+                        sidebarRow(
+                            String(localized: "Recent"),
+                            icon: "clock",
+                            section: .recent,
+                            identifier: "sidebar.recent",
+                            count: partnerActivity.unreadCount > 0 ? partnerActivity.unreadCount : nil
+                        )
                         sidebarRow(String(localized: "Chapters"), icon: "book.pages", section: .trips, identifier: "sidebar.trips")
+                        sidebarRow(String(localized: "page.moments", defaultValue: "Moments"), icon: "photo.on.rectangle.angled", section: .library, identifier: "sidebar.library")
+                        sidebarRow(String(localized: "Footprints", table: "MainWindow"), icon: "map", section: .footprints, identifier: "sidebar.footprints")
                     }
 
                     // Shown once something was deleted, like a Trash that
@@ -107,11 +119,18 @@ struct ContentView: View {
                 // stands in front of the page until Back.
                 MapScreen()
             } page: {
-                switch selection ?? .library {
-                case .library:
-                    LibraryView(state: libraryState)
+                switch selection ?? .recent {
+                case .recent:
+                    MacRecentView(partnerActivity: partnerActivity) { tripID in
+                        selection = .trips
+                        shared.openTripID = tripID
+                    }
                 case .trips:
                     TripsScreen()
+                case .library:
+                    LibraryView(state: libraryState)
+                case .footprints:
+                    MapScreen()
                 case .recentlyDeleted:
                     RecentlyDeletedScreen()
                 }
@@ -151,7 +170,7 @@ struct ContentView: View {
                 WindowBackToolbarContent(action: goBack)
                 // Each page's + adds that page's thing: photos in the
                 // Library; Chapters brings its own.
-                if (selection ?? .library) == .library && shared.mapScope == nil {
+                if (selection ?? .recent) == .library && shared.mapScope == nil {
                     ToolbarItem(placement: .primaryAction) {
                         ImportToolbarButton()
                     }
@@ -266,7 +285,7 @@ struct ContentView: View {
             chapterFlight.cancel()
             filterPopover.dismiss()
             partnerActivityPopover.dismiss()
-            let page: SidebarDestination = section ?? .library
+            let page: SidebarDestination = section ?? .recent
             // Back already moved the model to this page, with the photo it
             // reopens; any other switch closes the viewer.
             guard shared.page != page else { return }
@@ -1118,7 +1137,7 @@ private struct PartnerActivityPopoverOverlay: View {
     }
 }
 
-private struct PartnerActivityRow: View {
+struct PartnerActivityRow: View {
     let entry: PartnerActivityItem
     let media: MediaItem?
     let kindLabel: String

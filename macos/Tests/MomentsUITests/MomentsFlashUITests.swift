@@ -65,7 +65,7 @@ final class MomentsFlashUITests: XCTestCase {
             step(name) { app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.08)).click() }
         }
 
-        for name in ["trips", "library", "trips", "library", "library"] {
+        for name in ["trips", "library", "recent", "library", "library"] {
             sidebar(name)
         }
         blank("blank")
@@ -92,11 +92,11 @@ final class MomentsFlashUITests: XCTestCase {
         step("chapter open", settle: 2.5) { card.click() }
         step("chapter close", settle: 2.5) { app.typeKey("[", modifierFlags: .command) }
 
-        // The large map: to the photos, back to the globe and to the photos
-        // again (the pins change size between the two), then a place and
-        // one of its photos.
-        let footprints = find("trips.footprints")
-        step("map open", settle: 3) { footprints.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.92)).click() }
+        // The top-level Footprints map: to the photos, back to the globe and
+        // to the photos again (the pins change size between the two), then a
+        // place and one of its photos.
+        let footprints = find("sidebar.footprints")
+        step("map open", settle: 3) { footprints.click() }
         XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "map.view").firstMatch.waitForExistence(timeout: 30))
         Thread.sleep(forTimeInterval: 1)
         let fit = find("map.fit")

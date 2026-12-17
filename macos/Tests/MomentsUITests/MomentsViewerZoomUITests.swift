@@ -89,6 +89,7 @@ final class MomentsViewerZoomUITests: XCTestCase {
         burstApp.activate()
         XCTAssertTrue(burstApp.wait(for: .runningForeground, timeout: timeout))
         XCTAssertTrue(burstApp.windows.firstMatch.waitForExistence(timeout: timeout))
+        burstApp.openMomentsLibrary(timeout: timeout)
         let burstTrace = burstApp.descendants(matching: .any).matching(identifier: "debug.viewerFlight").firstMatch
         XCTAssertTrue(burstTrace.waitForExistence(timeout: timeout))
         let burstPhoto = burstApp.descendants(matching: .any).matching(identifier: "library.photo.demo-burst-1").firstMatch
@@ -161,6 +162,7 @@ final class MomentsViewerZoomUITests: XCTestCase {
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: timeout))
         let window = app.windows.firstMatch
         XCTAssertTrue(window.waitForExistence(timeout: timeout))
+        app.openMomentsLibrary(timeout: timeout)
 
         let photos = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier BEGINSWITH %@", "library.photo."))
@@ -322,6 +324,7 @@ final class MomentsViewerZoomUITests: XCTestCase {
         darkApp.activate()
         XCTAssertTrue(darkApp.wait(for: .runningForeground, timeout: timeout))
         XCTAssertTrue(darkApp.windows.firstMatch.waitForExistence(timeout: timeout))
+        darkApp.openMomentsLibrary(timeout: timeout)
         let darkImage = openFirstPhoto(darkApp)
         let darkZoomOut = darkApp.buttons["viewer.zoomOut"]
         let darkPostcard = darkApp.descendants(matching: .any).matching(identifier: "viewer.postcard").firstMatch
@@ -346,6 +349,7 @@ final class MomentsViewerZoomUITests: XCTestCase {
         smallApp.activate()
         XCTAssertTrue(smallApp.wait(for: .runningForeground, timeout: timeout))
         XCTAssertTrue(smallApp.windows.firstMatch.waitForExistence(timeout: timeout))
+        smallApp.openMomentsLibrary(timeout: timeout)
         let smallImage = openFirstPhoto(smallApp)
         let smallPostcard = smallApp.descendants(matching: .any).matching(identifier: "viewer.postcard").firstMatch
         XCTAssertTrue(smallPostcard.waitForExistence(timeout: timeout))
@@ -367,6 +371,7 @@ final class MomentsViewerZoomUITests: XCTestCase {
         app.activate()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: timeout))
         XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout: timeout))
+        app.openMomentsLibrary(timeout: timeout)
         return app
     }
 

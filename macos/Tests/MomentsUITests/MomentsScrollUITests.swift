@@ -25,6 +25,7 @@ final class MomentsScrollUITests: XCTestCase {
         app.launch()
         app.activate()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: launchTimeout))
+        app.openMomentsLibrary(timeout: launchTimeout)
         let anyPhoto = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'library.photo.'")).firstMatch
         XCTAssertTrue(anyPhoto.waitForExistence(timeout: launchTimeout))
         Thread.sleep(forTimeInterval: 2)

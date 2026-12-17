@@ -199,6 +199,7 @@ final class MomentsCorrectionsUITests: XCTestCase {
         let window = app.windows.firstMatch
         XCTAssertTrue(window.waitForExistence(timeout: timeout), "Moments opened no window")
         XCTAssertTrue(window.isHittable, "The Moments window is covered or off screen")
+        app.openMomentsLibrary(timeout: timeout)
         return app
     }
 

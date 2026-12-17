@@ -633,8 +633,8 @@ enum PageProbe {
         } else {
             try? await Task.sleep(for: .seconds(2))
         }
-        // The large map is opened the way a small map opens it, then left.
-        await measure("Map") { selection?.showMap(title: "Map", itemIDs: nil) }
+        // Footprints is a top-level sidebar page; measure it and the other pages.
+        await measure("Map") { selection?.requestedDestination = .footprints }
         let destinations: [(String, SidebarDestination)] = [
             ("Chapters", .trips), ("Library", .library)
         ]

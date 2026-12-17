@@ -450,6 +450,7 @@ final class MomentsViewerShortcutsUITests: XCTestCase {
         app.activate()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: timeout))
         XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout: timeout))
+        app.openMomentsLibrary(timeout: timeout)
         return app
     }
 
