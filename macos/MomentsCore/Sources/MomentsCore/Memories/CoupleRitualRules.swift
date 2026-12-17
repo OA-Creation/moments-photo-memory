@@ -1,5 +1,99 @@
 import Foundation
 
+// MARK: - Calendar Day (Time-Zone-Independent Gregorian Date)
+
+/// A time-zone-independent Gregorian calendar date (`year`, `month`, `day`) for
+/// date-only couple rituals synced between two people (couple start date,
+/// important milestone dates, and time-capsule unlock day).
+///
+/// Storage contract for `V13-Schema`: persist date-only values as UTC midnight
+/// (`utcMidnight`) or ISO `YYYY-MM-DD` strings so both partners decode the exact
+/// same calendar date regardless of time zone, while resolving `now` in each
+/// viewer's local `Calendar.timeZone`.
+public struct CalendarDay: Codable, Comparable, Equatable, Hashable, Sendable {
+    public let year: Int
+    public let month: Int
+    public let day: Int
+
+    public init(year: Int, month: Int, day: Int) {
+        self.year = year
+        self.month = month
+        self.day = day
+    }
+
+    /// Extracts the Gregorian `(year, month, day)` of `date` in `calendar.timeZone`,
+    /// normalizing non-Gregorian calendars (such as `.japanese`) to Gregorian years.
+    public init(date: Date, in calendar: Calendar) {
+        let gregorian = Self.gregorianCalendar(timeZone: calendar.timeZone)
+        let components = gregorian.dateComponents([.year, .month, .day], from: date)
+        self.year = components.year ?? 1970
+        self.month = components.month ?? 1
+        self.day = components.day ?? 1
+    }
+
+    /// Decodes a UTC-midnight storage timestamp (the `V13-Schema` date-only wire format).
+    public init(utcDate: Date) {
+        self.init(date: utcDate, in: Self.utcGregorianCalendar)
+    }
+
+    /// Clamps `month` to `1...12` and `day` to the valid day range of `(year, month)`
+    /// (for example, clamping Feb 29 to Feb 28 in non-leap Gregorian years).
+    public static func clamped(year: Int, month: Int, day: Int) -> CalendarDay {
+        let safeMonth = min(max(1, month), 12)
+        let monthStart = utcGregorianCalendar.date(
+            from: DateComponents(year: year, month: safeMonth, day: 1)
+        ) ?? Date(timeIntervalSince1970: 0)
+        let maxDay = utcGregorianCalendar.range(of: .day, in: .month, for: monthStart)?.count ?? 28
+        return CalendarDay(year: year, month: safeMonth, day: min(max(1, day), maxDay))
+    }
+
+    public static func gregorianCalendar(timeZone: TimeZone) -> Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        return calendar
+    }
+
+    public static let utcGregorianCalendar: Calendar = gregorianCalendar(
+        timeZone: TimeZone(secondsFromGMT: 0)!
+    )
+
+    /// Midnight (`00:00`) at the start of this Gregorian calendar day in `calendar.timeZone`.
+    public func startOfDay(in calendar: Calendar) -> Date {
+        let gregorian = Self.gregorianCalendar(timeZone: calendar.timeZone)
+        let date = gregorian.date(from: DateComponents(year: year, month: month, day: day))
+            ?? Date(timeIntervalSince1970: 0)
+        return gregorian.startOfDay(for: date)
+    }
+
+    /// UTC midnight timestamp representing this date-only value for `V13-Schema` persistence.
+    public var utcMidnight: Date {
+        startOfDay(in: Self.utcGregorianCalendar)
+    }
+
+    /// Signed whole calendar days from `self` to `other` (immune to 23 h / 25 h DST days).
+    public func days(to other: CalendarDay) -> Int {
+        Self.utcGregorianCalendar.dateComponents(
+            [.day],
+            from: utcMidnight,
+            to: other.utcMidnight
+        ).day ?? 0
+    }
+
+    /// Returns the Gregorian calendar day `delta` days after `self`.
+    public func addingDays(_ delta: Int) -> CalendarDay {
+        guard let date = Self.utcGregorianCalendar.date(byAdding: .day, value: delta, to: utcMidnight) else {
+            return self
+        }
+        return CalendarDay(utcDate: date)
+    }
+
+    public static func < (lhs: CalendarDay, rhs: CalendarDay) -> Bool {
+        if lhs.year != rhs.year { return lhs.year < rhs.year }
+        if lhs.month != rhs.month { return lhs.month < rhs.month }
+        return lhs.day < rhs.day
+    }
+}
+
 // MARK: - Participant, Surface & Text Visibility
 
 /// Which person in the two-person Moments share owns or views a couple ritual.
@@ -137,7 +231,10 @@ public enum MemoryStampRules {
         guard limit > 0, policy.enabledStamps.contains(kind) else { return normalized }
         var mine = normalized.filter { $0.author == author }, others = normalized.filter { $0.author != author }
         if mine.count >= limit {
-            mine.sort { $0.stampedAt < $1.stampedAt }
+            mine.sort { lhs, rhs in
+                if lhs.stampedAt != rhs.stampedAt { return lhs.stampedAt < rhs.stampedAt }
+                return displayRank(lhs.kind, policy: policy) > displayRank(rhs.kind, policy: policy)
+            }
             mine.removeFirst(mine.count - limit + 1)
         }
         mine.append(MemoryStampEntry(author: author, kind: kind, stampedAt: now))
@@ -234,108 +331,177 @@ public enum BlindBoxRules {
 // MARK: - Days-Together Counter & Milestones (#21)
 
 public struct RoundDayMilestone: Equatable, Hashable, Sendable {
-    public let targetDay: Int, date: Date, daysRemaining: Int
-    public init(targetDay: Int, date: Date, daysRemaining: Int) {
-        self.targetDay = targetDay; self.date = date; self.daysRemaining = daysRemaining
+    public let targetDay: Int
+    public let day: CalendarDay
+    public let daysRemaining: Int
+
+    public init(targetDay: Int, day: CalendarDay, daysRemaining: Int) {
+        self.targetDay = targetDay
+        self.day = day
+        self.daysRemaining = daysRemaining
     }
 }
 
 public struct DaysTogetherSnapshot: Equatable, Hashable, Sendable {
-    public let startDay: Date, referenceDay: Date, daysTogether: Int
-    public let nextAnniversaryNumber: Int, nextAnniversaryDate: Date, daysUntilNextAnniversary: Int
-    public let isAnniversaryToday: Bool, isAnniversaryApproaching: Bool
+    public let startDay: CalendarDay
+    public let referenceDay: CalendarDay
+    public let daysTogether: Int
+    public let nextAnniversaryNumber: Int
+    public let nextAnniversaryDay: CalendarDay
+    public let daysUntilNextAnniversary: Int
+    public let isAnniversaryToday: Bool
+    public let isAnniversaryApproaching: Bool
     public let nextRoundDayMilestone: RoundDayMilestone?
 
     public init(
-        startDay: Date, referenceDay: Date, daysTogether: Int, nextAnniversaryNumber: Int,
-        nextAnniversaryDate: Date, daysUntilNextAnniversary: Int, isAnniversaryToday: Bool,
-        isAnniversaryApproaching: Bool, nextRoundDayMilestone: RoundDayMilestone?
+        startDay: CalendarDay,
+        referenceDay: CalendarDay,
+        daysTogether: Int,
+        nextAnniversaryNumber: Int,
+        nextAnniversaryDay: CalendarDay,
+        daysUntilNextAnniversary: Int,
+        isAnniversaryToday: Bool,
+        isAnniversaryApproaching: Bool,
+        nextRoundDayMilestone: RoundDayMilestone?
     ) {
-        self.startDay = startDay; self.referenceDay = referenceDay; self.daysTogether = daysTogether
-        self.nextAnniversaryNumber = nextAnniversaryNumber; self.nextAnniversaryDate = nextAnniversaryDate
-        self.daysUntilNextAnniversary = daysUntilNextAnniversary; self.isAnniversaryToday = isAnniversaryToday
-        self.isAnniversaryApproaching = isAnniversaryApproaching; self.nextRoundDayMilestone = nextRoundDayMilestone
+        self.startDay = startDay
+        self.referenceDay = referenceDay
+        self.daysTogether = daysTogether
+        self.nextAnniversaryNumber = nextAnniversaryNumber
+        self.nextAnniversaryDay = nextAnniversaryDay
+        self.daysUntilNextAnniversary = daysUntilNextAnniversary
+        self.isAnniversaryToday = isAnniversaryToday
+        self.isAnniversaryApproaching = isAnniversaryApproaching
+        self.nextRoundDayMilestone = nextRoundDayMilestone
     }
 }
 
 public struct MilestoneItem: Identifiable, Equatable, Hashable, Sendable {
-    public let id: String, date: Date, repeatsYearly: Bool
-    public init(id: String, date: Date, repeatsYearly: Bool = true) {
-        self.id = id; self.date = date; self.repeatsYearly = repeatsYearly
+    public let id: String
+    public let day: CalendarDay
+    public let repeatsYearly: Bool
+
+    public init(id: String, day: CalendarDay, repeatsYearly: Bool = true) {
+        self.id = id
+        self.day = day
+        self.repeatsYearly = repeatsYearly
     }
 }
 
 public struct MilestoneCountdown: Identifiable, Equatable, Hashable, Sendable {
-    public let id: String, nextOccurrence: Date?, daysUntil: Int?
-    public let isToday: Bool, isApproaching: Bool, upcomingYearCount: Int?
+    public let id: String
+    public let nextOccurrence: CalendarDay?
+    public let daysUntil: Int?
+    public let isToday: Bool
+    public let isApproaching: Bool
+    public let upcomingYearCount: Int?
+
     public init(
-        id: String, nextOccurrence: Date?, daysUntil: Int?,
-        isToday: Bool, isApproaching: Bool, upcomingYearCount: Int?
+        id: String,
+        nextOccurrence: CalendarDay?,
+        daysUntil: Int?,
+        isToday: Bool,
+        isApproaching: Bool,
+        upcomingYearCount: Int?
     ) {
-        self.id = id; self.nextOccurrence = nextOccurrence; self.daysUntil = daysUntil
-        self.isToday = isToday; self.isApproaching = isApproaching; self.upcomingYearCount = upcomingYearCount
+        self.id = id
+        self.nextOccurrence = nextOccurrence
+        self.daysUntil = daysUntil
+        self.isToday = isToday
+        self.isApproaching = isApproaching
+        self.upcomingYearCount = upcomingYearCount
     }
 }
 
 public enum DaysTogetherCounter {
-    /// Returns the couple's days-together snapshot on `now`, or `nil` when `startDate` is in the future.
+    /// Returns the couple's days-together snapshot on `now` (resolved in `calendar.timeZone`
+    /// on the Gregorian calendar), or `nil` when `startDay` is in the future.
     public static func snapshot(
-        startDate: Date, now: Date, calendar: Calendar, policy: CoupleRitualPolicy = .default
+        startDay: CalendarDay,
+        now: Date,
+        calendar: Calendar,
+        policy: CoupleRitualPolicy = .default
     ) -> DaysTogetherSnapshot? {
-        let startDay = calendar.startOfDay(for: startDate), today = calendar.startOfDay(for: now)
+        let today = CalendarDay(date: now, in: calendar)
         if today < startDay { return nil }
 
-        let elapsed = max(0, calendar.dateComponents([.day], from: startDay, to: today).day ?? 0)
+        let elapsed = max(0, startDay.days(to: today))
         let daysTogether = elapsed + (policy.daysTogetherStartsAtOne ? 1 : 0)
-        let startYear = calendar.component(.year, from: startDay)
-        let (annivYear, annivDate) = nextAnnualOccurrence(
-            matching: startDay, from: today, minYear: startYear + 1, strictlyAfter: false, calendar: calendar
+        let (annivYear, annivDay) = nextAnnualOccurrence(
+            matching: startDay,
+            from: today,
+            minYear: startDay.year + 1,
+            strictlyAfter: false
         )
-        let daysUntil = max(0, calendar.dateComponents([.day], from: today, to: annivDate).day ?? 0)
+        let daysUntil = max(0, today.days(to: annivDay))
         let window = max(0, policy.anniversaryApproachingDays)
+
         return DaysTogetherSnapshot(
-            startDay: startDay, referenceDay: today, daysTogether: daysTogether,
-            nextAnniversaryNumber: max(1, annivYear - startYear), nextAnniversaryDate: annivDate,
-            daysUntilNextAnniversary: daysUntil, isAnniversaryToday: daysUntil == 0,
+            startDay: startDay,
+            referenceDay: today,
+            daysTogether: daysTogether,
+            nextAnniversaryNumber: max(1, annivYear - startDay.year),
+            nextAnniversaryDay: annivDay,
+            daysUntilNextAnniversary: daysUntil,
+            isAnniversaryToday: daysUntil == 0,
             isAnniversaryApproaching: daysUntil <= window,
             nextRoundDayMilestone: roundDayMilestone(
-                daysTogether: daysTogether, today: today, step: policy.roundDayMilestoneStep, calendar: calendar
+                daysTogether: daysTogether,
+                today: today,
+                step: policy.roundDayMilestoneStep
             )
         )
     }
 
     public static func countdown(
-        for item: MilestoneItem, now: Date, calendar: Calendar, policy: CoupleRitualPolicy = .default
+        for item: MilestoneItem,
+        now: Date,
+        calendar: Calendar,
+        policy: CoupleRitualPolicy = .default
     ) -> MilestoneCountdown {
-        let originDay = calendar.startOfDay(for: item.date), today = calendar.startOfDay(for: now)
+        let today = CalendarDay(date: now, in: calendar)
         let window = max(0, policy.anniversaryApproachingDays)
 
-        let target: (date: Date, yearCount: Int?)?
+        let target: (day: CalendarDay, yearCount: Int?)?
         if item.repeatsYearly {
-            let originYear = calendar.component(.year, from: originDay)
-            let (year, occ) = nextAnnualOccurrence(
-                matching: originDay, from: today, minYear: originYear, strictlyAfter: false, calendar: calendar
+            let (year, occurrence) = nextAnnualOccurrence(
+                matching: item.day,
+                from: today,
+                minYear: item.day.year,
+                strictlyAfter: false
             )
-            target = (occ, year > originYear ? (year - originYear) : nil)
+            target = (occurrence, year > item.day.year ? (year - item.day.year) : nil)
         } else {
-            target = (originDay < today) ? nil : (originDay, nil)
+            target = (item.day < today) ? nil : (item.day, nil)
         }
 
         guard let target else {
             return MilestoneCountdown(
-                id: item.id, nextOccurrence: nil, daysUntil: nil,
-                isToday: false, isApproaching: false, upcomingYearCount: nil
+                id: item.id,
+                nextOccurrence: nil,
+                daysUntil: nil,
+                isToday: false,
+                isApproaching: false,
+                upcomingYearCount: nil
             )
         }
-        let days = max(0, calendar.dateComponents([.day], from: today, to: target.date).day ?? 0)
+
+        let days = max(0, today.days(to: target.day))
         return MilestoneCountdown(
-            id: item.id, nextOccurrence: target.date, daysUntil: days,
-            isToday: days == 0, isApproaching: days <= window, upcomingYearCount: target.yearCount
+            id: item.id,
+            nextOccurrence: target.day,
+            daysUntil: days,
+            isToday: days == 0,
+            isApproaching: days <= window,
+            upcomingYearCount: target.yearCount
         )
     }
 
     public static func sortedCountdowns(
-        _ items: [MilestoneItem], now: Date, calendar: Calendar, policy: CoupleRitualPolicy = .default
+        _ items: [MilestoneItem],
+        now: Date,
+        calendar: Calendar,
+        policy: CoupleRitualPolicy = .default
     ) -> [MilestoneCountdown] {
         items.map { countdown(for: $0, now: now, calendar: calendar, policy: policy) }.sorted { lhs, rhs in
             switch (lhs.daysUntil, rhs.daysUntil) {
@@ -347,57 +513,62 @@ public enum DaysTogetherCounter {
         }
     }
 
-    /// Resolves the next annual occurrence (clamping Feb 29 to Feb 28 in non-leap years).
+    /// Resolves the next annual Gregorian occurrence (clamping Feb 29 to Feb 28 in non-leap years).
     static func nextAnnualOccurrence(
-        matching origin: Date, from today: Date, minYear: Int, strictlyAfter: Bool, calendar: Calendar
-    ) -> (year: Int, date: Date) {
-        let comps = calendar.dateComponents([.month, .day], from: origin)
-        let month = comps.month ?? 1, day = comps.day ?? 1
-        var year = max(calendar.component(.year, from: today), minYear)
-        var date = annualOccurrence(month: month, day: day, inYear: year, calendar: calendar)
-        if strictlyAfter ? !(today < date) : (date < today) {
-            year += 1; date = annualOccurrence(month: month, day: day, inYear: year, calendar: calendar)
+        matching origin: CalendarDay,
+        from today: CalendarDay,
+        minYear: Int,
+        strictlyAfter: Bool
+    ) -> (year: Int, day: CalendarDay) {
+        var year = max(today.year, minYear)
+        var day = CalendarDay.clamped(year: year, month: origin.month, day: origin.day)
+        if strictlyAfter ? !(today < day) : (day < today) {
+            year += 1
+            day = CalendarDay.clamped(year: year, month: origin.month, day: origin.day)
         }
-        return (year, date)
-    }
-
-    private static func annualOccurrence(month: Int, day: Int, inYear year: Int, calendar: Calendar) -> Date {
-        let monthStart = calendar.date(from: DateComponents(year: year, month: month, day: 1)) ?? Date(timeIntervalSince1970: 0)
-        let maxDay = calendar.range(of: .day, in: .month, for: monthStart)?.count ?? 28
-        let target = calendar.date(from: DateComponents(year: year, month: month, day: min(max(1, day), maxDay))) ?? monthStart
-        return calendar.startOfDay(for: target)
+        return (year, day)
     }
 
     private static func roundDayMilestone(
-        daysTogether: Int, today: Date, step: Int, calendar: Calendar
+        daysTogether: Int,
+        today: CalendarDay,
+        step: Int
     ) -> RoundDayMilestone? {
         guard step > 0 else { return nil }
         let targetDay = (daysTogether > 0 && daysTogether % step == 0)
-            ? daysTogether : ((max(0, daysTogether) / step) + 1) * step
+            ? daysTogether
+            : ((max(0, daysTogether) / step) + 1) * step
         let remaining = max(0, targetDay - daysTogether)
-        guard let date = calendar.date(byAdding: .day, value: remaining, to: today) else { return nil }
-        return RoundDayMilestone(targetDay: targetDay, date: calendar.startOfDay(for: date), daysRemaining: remaining)
+        return RoundDayMilestone(
+            targetDay: targetDay,
+            day: today.addingDays(remaining),
+            daysRemaining: remaining
+        )
     }
 }
 
 // MARK: - Time Capsule & 24-Hour Undo Rule (#42)
 
 public enum TimeCapsuleDateValidation: Equatable, Hashable, Sendable {
-    case valid(unlockDay: Date), mustBeInFuture
+    case valid(unlockDay: CalendarDay)
+    case mustBeInFuture
 }
 
 public struct TimeCapsulePresets: Equatable, Hashable, Sendable {
-    public let oneYearFromToday: Date, nextAnniversary: Date?
-    public init(oneYearFromToday: Date, nextAnniversary: Date?) {
-        self.oneYearFromToday = oneYearFromToday; self.nextAnniversary = nextAnniversary
+    public let oneYearFromToday: CalendarDay
+    public let nextAnniversary: CalendarDay?
+
+    public init(oneYearFromToday: CalendarDay, nextAnniversary: CalendarDay?) {
+        self.oneYearFromToday = oneYearFromToday
+        self.nextAnniversary = nextAnniversary
     }
 }
 
 public enum TimeCapsuleState: Equatable, Hashable, Sendable {
     case notSealed
     case sealed(daysUntilUnlock: Int, canUndo: Bool, undoDeadline: Date?, canPeekBody: Bool)
-    case readyToOpen(unlockDay: Date)
-    case opened(unlockDay: Date)
+    case readyToOpen(unlockDay: CalendarDay)
+    case opened(unlockDay: CalendarDay)
 
     public var isBodyVisible: Bool {
         switch self {
@@ -406,6 +577,7 @@ public enum TimeCapsuleState: Equatable, Hashable, Sendable {
         case .readyToOpen: false
         }
     }
+
     public var canUndoSeal: Bool {
         if case let .sealed(_, canUndo, _, _) = self { return canUndo }
         return false
@@ -413,61 +585,139 @@ public enum TimeCapsuleState: Equatable, Hashable, Sendable {
 }
 
 public enum TimeCapsuleRules {
-    public static func validateUnlockDate(
-        _ unlockDate: Date, sealedAt: Date, calendar: Calendar
+    /// Ensures `unlockDay` falls strictly after the viewer's current calendar day at `sealedAt`.
+    public static func validateUnlockDay(
+        _ unlockDay: CalendarDay,
+        sealedAt: Date,
+        calendar: Calendar
     ) -> TimeCapsuleDateValidation {
-        let sealDay = calendar.startOfDay(for: sealedAt), unlockDay = calendar.startOfDay(for: unlockDate)
+        let sealDay = CalendarDay(date: sealedAt, in: calendar)
         return sealDay < unlockDay ? .valid(unlockDay: unlockDay) : .mustBeInFuture
     }
 
-    public static func presets(from now: Date, coupleStartDate: Date?, calendar: Calendar) -> TimeCapsulePresets {
-        let today = calendar.startOfDay(for: now)
-        let oneYear = calendar.date(byAdding: .year, value: 1, to: today).map { calendar.startOfDay(for: $0) } ?? today
-        let nextAnniv = coupleStartDate.map {
-            DaysTogetherCounter.nextAnnualOccurrence(
-                matching: $0, from: today, minYear: calendar.component(.year, from: today), strictlyAfter: true, calendar: calendar
-            ).date
+    /// Computes quick unlock presets ("Next year today" and optional next anniversary).
+    /// Returns `nextAnniversary: nil` when `coupleStartDay` is in the future (matching
+    /// `DaysTogetherCounter.snapshot`).
+    public static func presets(
+        from now: Date,
+        coupleStartDay: CalendarDay?,
+        calendar: Calendar
+    ) -> TimeCapsulePresets {
+        let today = CalendarDay(date: now, in: calendar)
+        let oneYear = CalendarDay.clamped(year: today.year + 1, month: today.month, day: today.day)
+        let nextAnniversary: CalendarDay?
+        if let startDay = coupleStartDay, !(today < startDay) {
+            nextAnniversary = DaysTogetherCounter.nextAnnualOccurrence(
+                matching: startDay,
+                from: today,
+                minYear: startDay.year + 1,
+                strictlyAfter: true
+            ).day
+        } else {
+            nextAnniversary = nil
         }
-        return TimeCapsulePresets(oneYearFromToday: oneYear, nextAnniversary: nextAnniv)
+        return TimeCapsulePresets(oneYearFromToday: oneYear, nextAnniversary: nextAnniversary)
     }
 
     public static func evaluate(
-        unlockDate: Date?, sealedAt: Date?, isOpened: Bool, author: CoupleRitualParticipant,
-        viewer: CoupleRitualParticipant, now: Date, calendar: Calendar, policy: CoupleRitualPolicy = .default
+        unlockDay: CalendarDay?,
+        sealedAt: Date?,
+        isOpened: Bool,
+        author: CoupleRitualParticipant,
+        viewer: CoupleRitualParticipant,
+        now: Date,
+        calendar: Calendar,
+        policy: CoupleRitualPolicy = .default
     ) -> TimeCapsuleState {
-        guard let unlockDate else { return .notSealed }
-        let unlockDay = calendar.startOfDay(for: unlockDate)
+        guard let unlockDay else { return .notSealed }
         if isOpened { return .opened(unlockDay: unlockDay) }
-        let today = calendar.startOfDay(for: now)
+
+        let today = CalendarDay(date: now, in: calendar)
         if !(today < unlockDay) { return .readyToOpen(unlockDay: unlockDay) }
-        let daysUntil = max(1, calendar.dateComponents([.day], from: today, to: unlockDay).day ?? 1)
-        let canUndo = sealedAt.flatMap {
-            undoRemainingSeconds(sealedAt: $0, now: now, author: author, viewer: viewer, policy: policy)
-        } != nil
-        let deadline = canUndo ? sealedAt?.addingTimeInterval(policy.timeCapsuleUndoWindow) : nil
-        let canPeek = (viewer == author) ? policy.timeCapsuleAuthorCanPeekWhileSealed : policy.timeCapsulePartnerCanPeekWhileSealed
-        return .sealed(daysUntilUnlock: daysUntil, canUndo: canUndo, undoDeadline: deadline, canPeekBody: canPeek)
+
+        let daysUntil = max(1, today.days(to: unlockDay))
+        let deadline = sealedAt.flatMap {
+            effectiveUndoDeadline(
+                sealedAt: $0,
+                unlockDay: unlockDay,
+                now: now,
+                author: author,
+                viewer: viewer,
+                calendar: calendar,
+                policy: policy
+            )
+        }
+        let canPeek = (viewer == author)
+            ? policy.timeCapsuleAuthorCanPeekWhileSealed
+            : policy.timeCapsulePartnerCanPeekWhileSealed
+        return .sealed(
+            daysUntilUnlock: daysUntil,
+            canUndo: deadline != nil,
+            undoDeadline: deadline,
+            canPeekBody: canPeek
+        )
     }
 
-    /// Remaining seconds inside the author's 24-hour retract window, or `nil` if unavailable.
+    /// Remaining seconds inside the author's 24-hour retract window (clamped to `unlockDay`
+    /// start-of-day in `calendar.timeZone`), or `nil` when undo is unavailable or unlock day arrived.
     public static func undoRemainingSeconds(
-        sealedAt: Date, now: Date, author: CoupleRitualParticipant, viewer: CoupleRitualParticipant,
+        sealedAt: Date,
+        unlockDay: CalendarDay,
+        now: Date,
+        author: CoupleRitualParticipant,
+        viewer: CoupleRitualParticipant,
+        calendar: Calendar,
         policy: CoupleRitualPolicy = .default
     ) -> TimeInterval? {
-        guard viewer == author, policy.timeCapsuleUndoWindow > 0, !(now < sealedAt) else { return nil }
-        let deadline = sealedAt.addingTimeInterval(policy.timeCapsuleUndoWindow)
-        return deadline < now ? nil : max(0, deadline.timeIntervalSince(now))
+        guard let deadline = effectiveUndoDeadline(
+            sealedAt: sealedAt,
+            unlockDay: unlockDay,
+            now: now,
+            author: author,
+            viewer: viewer,
+            calendar: calendar,
+            policy: policy
+        ) else {
+            return nil
+        }
+        return max(0, deadline.timeIntervalSince(now))
+    }
+
+    private static func effectiveUndoDeadline(
+        sealedAt: Date,
+        unlockDay: CalendarDay,
+        now: Date,
+        author: CoupleRitualParticipant,
+        viewer: CoupleRitualParticipant,
+        calendar: Calendar,
+        policy: CoupleRitualPolicy
+    ) -> Date? {
+        guard viewer == author, policy.timeCapsuleUndoWindow > 0, !(now < sealedAt) else {
+            return nil
+        }
+        let today = CalendarDay(date: now, in: calendar)
+        guard today < unlockDay else { return nil }
+
+        let unlockMoment = unlockDay.startOfDay(in: calendar)
+        guard now < unlockMoment else { return nil }
+
+        let rawDeadline = sealedAt.addingTimeInterval(policy.timeCapsuleUndoWindow)
+        let deadline = rawDeadline < unlockMoment ? rawDeadline : unlockMoment
+        return deadline < now ? nil : deadline
     }
 
     public static func displayText(
-        _ rawText: String?, state: TimeCapsuleState, policy: CoupleRitualPolicy = .default
+        _ rawText: String?,
+        state: TimeCapsuleState,
+        policy: CoupleRitualPolicy = .default
     ) -> RitualMemoryTextDisplay {
         guard let trimmed = BlindBoxInput.normalizedText(rawText) else { return .empty }
         switch state {
         case .notSealed, .opened: return .visible(trimmed)
         case let .sealed(_, _, _, canPeek):
             return canPeek ? .visible(trimmed) : .masked(copyKey: policy.copyKeys.timeCapsuleSealedHint)
-        case .readyToOpen: return .masked(copyKey: policy.copyKeys.timeCapsuleOpenAction)
+        case .readyToOpen:
+            return .masked(copyKey: policy.copyKeys.timeCapsuleOpenAction)
         }
     }
 }
@@ -478,8 +728,10 @@ public enum TimeCapsuleRules {
 /// Recent feed, chapter read) can accidentally leak a sealed partner memory.
 public enum CoupleRitualMemoryDisplay {
     public static func resolvePartnerText(
-        blindBox: BlindBoxInput, capsuleState: TimeCapsuleState,
-        surface: MemoryDisplaySurface, policy: CoupleRitualPolicy = .default
+        blindBox: BlindBoxInput,
+        capsuleState: TimeCapsuleState,
+        surface: MemoryDisplaySurface,
+        policy: CoupleRitualPolicy = .default
     ) -> RitualMemoryTextDisplay {
         guard blindBox.trimmedPartnerText != nil else { return .empty }
         if !capsuleState.isBodyVisible {

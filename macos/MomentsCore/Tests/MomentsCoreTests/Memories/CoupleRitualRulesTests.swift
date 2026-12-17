@@ -4,24 +4,19 @@ import XCTest
 
 final class CoupleRitualRulesTests: XCTestCase {
     private var utcCalendar: Calendar {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        CalendarDay.utcGregorianCalendar
+    }
+
+    private func calendar(identifier: Calendar.Identifier = .gregorian, timeZoneID: String) throws -> Calendar {
+        var calendar = Calendar(identifier: identifier)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: timeZoneID), "Invalid time zone: \(timeZoneID)")
         return calendar
     }
 
-    private func utcDate(_ iso: String) throws -> Date {
+    private func isoDate(_ iso: String) throws -> Date {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime]
         return try XCTUnwrap(formatter.date(from: iso), "Invalid ISO date: \(iso)")
-    }
-
-    private func utcDay(_ year: Int, _ month: Int, _ day: Int) throws -> Date {
-        var components = DateComponents()
-        components.year = year
-        components.month = month
-        components.day = day
-        components.timeZone = TimeZone(secondsFromGMT: 0)
-        return try XCTUnwrap(utcCalendar.date(from: components))
     }
 
     // MARK: - Policy Defaults
@@ -64,50 +59,45 @@ final class CoupleRitualRulesTests: XCTestCase {
     }
 
     func testStampToggleAddsReplacesRemovesAndPreservesPartnerStamp() throws {
-        let t1 = try utcDate("2026-12-16T10:00:00Z")
-        let t2 = try utcDate("2026-12-16T10:05:00Z")
-        let t3 = try utcDate("2026-12-16T10:10:00Z")
+        let t1 = try isoDate("2026-12-16T10:00:00Z")
+        let t2 = try isoDate("2026-12-16T10:05:00Z")
+        let t3 = try isoDate("2026-12-16T10:10:00Z")
 
         let partnerExisting = [MemoryStampEntry(author: .partner, kind: .love, stampedAt: t1)]
 
-        // Me adds .iRememberToo beside partner's .love.
         let added = MemoryStampRules.toggle(.iRememberToo, by: .me, in: partnerExisting, at: t2)
         XCTAssertEqual(added.count, 2)
         XCTAssertEqual(added.map(\.kind), [.love, .iRememberToo])
 
-        // Me picks .wantToGoAgain -> replaces my previous single stamp; partner's stays untouched.
         let replaced = MemoryStampRules.toggle(.wantToGoAgain, by: .me, in: added, at: t3)
         XCTAssertEqual(replaced.count, 2)
         XCTAssertTrue(replaced.contains(where: { $0.author == .partner && $0.kind == .love }))
         XCTAssertTrue(replaced.contains(where: { $0.author == .me && $0.kind == .wantToGoAgain }))
 
-        // Me taps .wantToGoAgain again -> removes my stamp, leaving only partner's.
         let removed = MemoryStampRules.toggle(.wantToGoAgain, by: .me, in: replaced, at: t3)
         XCTAssertEqual(removed, partnerExisting)
     }
 
     func testStampPolicyCanRestrictEnabledKindsWhileAllowingRemoval() throws {
-        let t1 = try utcDate("2026-12-16T10:00:00Z")
+        let t1 = try isoDate("2026-12-16T10:00:00Z")
         let fourStampPolicy = CoupleRitualPolicy(
             enabledStamps: [.love, .laughed, .hug, .iRememberToo]
         )
 
         XCTAssertEqual(MemoryStampRules.availableKinds(policy: fourStampPolicy).count, 4)
 
-        // Adding a disabled kind is ignored.
         let unchanged = MemoryStampRules.toggle(.wantToGoAgain, by: .me, in: [], at: t1, policy: fourStampPolicy)
         XCTAssertTrue(unchanged.isEmpty)
 
-        // Removing a previously synced disabled kind still works.
         let existing = [MemoryStampEntry(author: .me, kind: .wantToGoAgain, stampedAt: t1)]
         let cleared = MemoryStampRules.toggle(.wantToGoAgain, by: .me, in: existing, at: t1, policy: fourStampPolicy)
         XCTAssertTrue(cleared.isEmpty)
     }
 
     func testStampNormalizeDeduplicatesAndOrdersDeterministically() throws {
-        let t1 = try utcDate("2026-12-16T09:00:00Z")
-        let t2 = try utcDate("2026-12-16T09:30:00Z")
-        let t3 = try utcDate("2026-12-16T10:00:00Z")
+        let t1 = try isoDate("2026-12-16T09:00:00Z")
+        let t2 = try isoDate("2026-12-16T09:30:00Z")
+        let t3 = try isoDate("2026-12-16T10:00:00Z")
 
         let raw = [
             MemoryStampEntry(author: .partner, kind: .hug, stampedAt: t1),
@@ -116,19 +106,25 @@ final class CoupleRitualRulesTests: XCTestCase {
             MemoryStampEntry(author: .me, kind: .love, stampedAt: t3),
         ]
 
-        // Default limit = 1 per author keeps me's newest (.love at t3) and partner's (.hug at t1).
         let singleLimit = MemoryStampRules.normalize(raw)
         XCTAssertEqual(singleLimit.count, 2)
         XCTAssertEqual(singleLimit[0], MemoryStampEntry(author: .me, kind: .love, stampedAt: t3))
         XCTAssertEqual(singleLimit[1], MemoryStampEntry(author: .partner, kind: .hug, stampedAt: t1))
 
-        // Higher limit = 2 keeps both of me's deduplicated stamps and sorts .me before .partner for .hug.
         let multiPolicy = CoupleRitualPolicy(maxStampsPerAuthorPerMemory: 2)
         let multiLimit = MemoryStampRules.normalize(raw, policy: multiPolicy)
         XCTAssertEqual(multiLimit.count, 3)
         XCTAssertEqual(multiLimit[0], MemoryStampEntry(author: .me, kind: .love, stampedAt: t3))
         XCTAssertEqual(multiLimit[1], MemoryStampEntry(author: .me, kind: .hug, stampedAt: t2))
         XCTAssertEqual(multiLimit[2], MemoryStampEntry(author: .partner, kind: .hug, stampedAt: t1))
+
+        // Equal-timestamp tie eviction when limit > 1 evicts lowest-priority kind (.hug) first, keeping .love.
+        let tied = [
+            MemoryStampEntry(author: .me, kind: .love, stampedAt: t1),
+            MemoryStampEntry(author: .me, kind: .hug, stampedAt: t1),
+        ]
+        let afterTieAdd = MemoryStampRules.toggle(.laughed, by: .me, in: tied, at: t2, policy: multiPolicy)
+        XCTAssertEqual(afterTieAdd.map(\.kind), [.love, .laughed])
     }
 
     // MARK: - Blind-Box Mask State Machine
@@ -141,10 +137,7 @@ final class CoupleRitualRulesTests: XCTestCase {
             partnerSealed: true
         )
         XCTAssertEqual(BlindBoxRules.evaluate(input), .empty)
-        XCTAssertEqual(
-            BlindBoxRules.partnerDisplayText(for: input, surface: .detail),
-            .empty
-        )
+        XCTAssertEqual(BlindBoxRules.partnerDisplayText(for: input, surface: .detail), .empty)
     }
 
     func testBlindBoxUnsealedShowsPartnerTextEverywhere() {
@@ -164,17 +157,32 @@ final class CoupleRitualRulesTests: XCTestCase {
         }
     }
 
-    func testBlindBoxWaitingForPartnerWhenOnlyMeWroteSealed() {
-        let input = BlindBoxInput(
+    func testBlindBoxWaitingForPartnerAndSymmetricOpenedTogether() {
+        let waiting = BlindBoxInput(
             ownText: "Kept a surprise note.",
             partnerText: nil,
             ownSealed: true,
             partnerSealed: false
         )
-        let state = BlindBoxRules.evaluate(input)
+        let state = BlindBoxRules.evaluate(waiting)
         XCTAssertEqual(state, .waitingForPartner)
         XCTAssertFalse(BlindBoxRules.showsOpenedTogetherBadge(for: state))
-        XCTAssertEqual(BlindBoxRules.partnerDisplayText(for: input, surface: .recentFeed), .empty)
+        XCTAssertEqual(BlindBoxRules.partnerDisplayText(for: waiting, surface: .recentFeed), .empty)
+
+        // Symmetric reveal: only I sealed, partner then wrote -> .openedTogether.
+        let symmetricReveal = BlindBoxInput(
+            ownText: "Kept a surprise note.",
+            partnerText: "You smiled when the train arrived.",
+            ownSealed: true,
+            partnerSealed: false
+        )
+        let revealed = BlindBoxRules.evaluate(symmetricReveal)
+        XCTAssertEqual(revealed, .openedTogether)
+        XCTAssertTrue(BlindBoxRules.showsOpenedTogetherBadge(for: revealed))
+        XCTAssertEqual(
+            BlindBoxRules.partnerDisplayText(for: symmetricReveal, surface: .gridPreview),
+            .visible("You smiled when the train arrived.")
+        )
     }
 
     func testBlindBoxMasksPartnerTextAcrossAllSurfacesUntilViewerWrites() {
@@ -190,7 +198,6 @@ final class CoupleRitualRulesTests: XCTestCase {
         XCTAssertEqual(state, .maskedWaitingForMe)
         XCTAssertFalse(BlindBoxRules.showsOpenedTogetherBadge(for: state))
 
-        // Section 5 item 3: hidden everywhere (detail, grid preview, Recent feed, chapter read).
         let expectedPlaceholder = CoupleRitualPolicy.default.copyKeys.sealedPartnerPreview
         for surface in MemoryDisplaySurface.allCases {
             XCTAssertTrue(BlindBoxRules.shouldMaskPartnerText(state: state, surface: surface))
@@ -200,7 +207,6 @@ final class CoupleRitualRulesTests: XCTestCase {
             )
         }
 
-        // Once I save my own memory, both open together everywhere.
         let openedInput = BlindBoxInput(
             ownText: "The sea breeze was cold but you smiled.",
             partnerText: secret,
@@ -233,7 +239,6 @@ final class CoupleRitualRulesTests: XCTestCase {
         customPolicy.hideSealedPartnerTextInPreviews = false
         customPolicy.copyKeys.sealedPartnerPreview = "Custom gentle line"
 
-        // Detail remains masked with the customized copy key; secondary previews immediately unmasked.
         XCTAssertEqual(
             BlindBoxRules.partnerDisplayText(for: input, surface: .detail, policy: customPolicy),
             .masked(copyKey: "Custom gentle line")
@@ -247,7 +252,6 @@ final class CoupleRitualRulesTests: XCTestCase {
             .visible(secret)
         )
 
-        // Selective surface masking (e.g. mask Recent feed only, not grid preview).
         var recentOnlyPolicy = CoupleRitualPolicy.default
         recentOnlyPolicy.blindBoxMaskedPreviewSurfaces = [.detail, .recentFeed]
         XCTAssertEqual(
@@ -260,24 +264,24 @@ final class CoupleRitualRulesTests: XCTestCase {
         )
     }
 
-    // MARK: - Days-Together Counter & Milestones
+    // MARK: - Days-Together Counter & Milestones (Gregorian, Time Zones, DST, Leap Day)
 
-    func testDaysTogetherReturnsNilForFutureStartDate() throws {
-        let start = try utcDay(2027, 1, 1)
-        let now = try utcDay(2026, 12, 16)
-        XCTAssertNil(DaysTogetherCounter.snapshot(startDate: start, now: now, calendar: utcCalendar))
+    func testDaysTogetherReturnsNilForFutureStartDay() throws {
+        let start = CalendarDay(year: 2027, month: 1, day: 1)
+        let now = try isoDate("2026-12-16T12:00:00Z")
+        XCTAssertNil(DaysTogetherCounter.snapshot(startDay: start, now: now, calendar: utcCalendar))
     }
 
     func testDaysTogetherOnStartDayCountsDayOneAndFirstAnniversaryNextYear() throws {
-        let start = try utcDate("2026-12-16T08:00:00Z")
-        let laterSameDay = try utcDate("2026-12-16T22:30:00Z")
+        let start = CalendarDay(year: 2026, month: 12, day: 16)
+        let laterSameDay = try isoDate("2026-12-16T22:30:00Z")
         let snapshot = try XCTUnwrap(
-            DaysTogetherCounter.snapshot(startDate: start, now: laterSameDay, calendar: utcCalendar)
+            DaysTogetherCounter.snapshot(startDay: start, now: laterSameDay, calendar: utcCalendar)
         )
 
         XCTAssertEqual(snapshot.daysTogether, 1)
         XCTAssertEqual(snapshot.nextAnniversaryNumber, 1)
-        XCTAssertEqual(snapshot.nextAnniversaryDate, try utcDay(2027, 12, 16))
+        XCTAssertEqual(snapshot.nextAnniversaryDay, CalendarDay(year: 2027, month: 12, day: 16))
         XCTAssertEqual(snapshot.daysUntilNextAnniversary, 365)
         XCTAssertFalse(snapshot.isAnniversaryToday)
         XCTAssertFalse(snapshot.isAnniversaryApproaching)
@@ -286,12 +290,11 @@ final class CoupleRitualRulesTests: XCTestCase {
     }
 
     func testDaysTogetherApproachingSevenDayHighlightAndAnniversaryRollover() throws {
-        let start = try utcDay(2023, 12, 28)
+        let start = CalendarDay(year: 2023, month: 12, day: 28)
+        let dec16 = try isoDate("2026-12-16T12:00:00Z")
 
-        // 12 days before 3rd anniversary (2026-12-16): not yet in 7-day highlight window.
-        let dec16 = try utcDay(2026, 12, 16)
         let snap12 = try XCTUnwrap(
-            DaysTogetherCounter.snapshot(startDate: start, now: dec16, calendar: utcCalendar)
+            DaysTogetherCounter.snapshot(startDay: start, now: dec16, calendar: utcCalendar)
         )
         XCTAssertEqual(snap12.daysTogether, 1085)
         XCTAssertEqual(snap12.nextAnniversaryNumber, 3)
@@ -299,91 +302,218 @@ final class CoupleRitualRulesTests: XCTestCase {
         XCTAssertFalse(snap12.isAnniversaryToday)
         XCTAssertFalse(snap12.isAnniversaryApproaching)
 
-        // Zero-based policy variant matches 1,084 elapsed days & Jan 1 -> 1,100.
         let elapsedPolicy = CoupleRitualPolicy(daysTogetherStartsAtOne: false)
         let snapElapsed = try XCTUnwrap(
-            DaysTogetherCounter.snapshot(startDate: start, now: dec16, calendar: utcCalendar, policy: elapsedPolicy)
+            DaysTogetherCounter.snapshot(startDay: start, now: dec16, calendar: utcCalendar, policy: elapsedPolicy)
         )
         XCTAssertEqual(snapElapsed.daysTogether, 1084)
         XCTAssertEqual(snapElapsed.nextRoundDayMilestone?.targetDay, 1100)
         XCTAssertEqual(snapElapsed.nextRoundDayMilestone?.daysRemaining, 16)
-        XCTAssertEqual(snapElapsed.nextRoundDayMilestone?.date, try utcDay(2027, 1, 1))
+        XCTAssertEqual(snapElapsed.nextRoundDayMilestone?.day, CalendarDay(year: 2027, month: 1, day: 1))
 
-        // 8 days before -> still false; 7 days before -> approaching true.
         let dec20 = try XCTUnwrap(
-            DaysTogetherCounter.snapshot(startDate: start, now: try utcDay(2026, 12, 20), calendar: utcCalendar)
+            DaysTogetherCounter.snapshot(startDay: start, now: try isoDate("2026-12-20T09:00:00Z"), calendar: utcCalendar)
         )
         XCTAssertEqual(dec20.daysUntilNextAnniversary, 8)
         XCTAssertFalse(dec20.isAnniversaryApproaching)
 
         let dec21 = try XCTUnwrap(
-            DaysTogetherCounter.snapshot(startDate: start, now: try utcDay(2026, 12, 21), calendar: utcCalendar)
+            DaysTogetherCounter.snapshot(startDay: start, now: try isoDate("2026-12-21T09:00:00Z"), calendar: utcCalendar)
         )
         XCTAssertEqual(dec21.daysUntilNextAnniversary, 7)
         XCTAssertTrue(dec21.isAnniversaryApproaching)
 
-        // Exact 3rd anniversary day.
         let dec28 = try XCTUnwrap(
-            DaysTogetherCounter.snapshot(startDate: start, now: try utcDay(2026, 12, 28), calendar: utcCalendar)
+            DaysTogetherCounter.snapshot(startDay: start, now: try isoDate("2026-12-28T09:00:00Z"), calendar: utcCalendar)
         )
         XCTAssertEqual(dec28.nextAnniversaryNumber, 3)
         XCTAssertEqual(dec28.daysUntilNextAnniversary, 0)
         XCTAssertTrue(dec28.isAnniversaryToday)
         XCTAssertTrue(dec28.isAnniversaryApproaching)
 
-        // Day after 3rd anniversary rolls to 4th anniversary.
         let dec29 = try XCTUnwrap(
-            DaysTogetherCounter.snapshot(startDate: start, now: try utcDay(2026, 12, 29), calendar: utcCalendar)
+            DaysTogetherCounter.snapshot(startDay: start, now: try isoDate("2026-12-29T09:00:00Z"), calendar: utcCalendar)
         )
         XCTAssertEqual(dec29.nextAnniversaryNumber, 4)
-        XCTAssertEqual(dec29.nextAnniversaryDate, try utcDay(2027, 12, 28))
+        XCTAssertEqual(dec29.nextAnniversaryDay, CalendarDay(year: 2027, month: 12, day: 28))
         XCTAssertEqual(dec29.daysUntilNextAnniversary, 364)
         XCTAssertFalse(dec29.isAnniversaryToday)
         XCTAssertFalse(dec29.isAnniversaryApproaching)
     }
 
-    func testDaysTogetherHandlesLeapDayAnniversary() throws {
-        let leapStart = try utcDay(2024, 2, 29)
+    func testDaysTogetherHandlesLeapDayAnniversaryAndRollovers() throws {
+        let leapStart = CalendarDay(year: 2024, month: 2, day: 29)
 
         // In non-leap 2025, Feb 29 clamps to Feb 28.
         let feb28NonLeap = try XCTUnwrap(
-            DaysTogetherCounter.snapshot(startDate: leapStart, now: try utcDay(2025, 2, 28), calendar: utcCalendar)
+            DaysTogetherCounter.snapshot(startDay: leapStart, now: try isoDate("2025-02-28T10:00:00Z"), calendar: utcCalendar)
         )
         XCTAssertEqual(feb28NonLeap.nextAnniversaryNumber, 1)
-        XCTAssertEqual(feb28NonLeap.nextAnniversaryDate, try utcDay(2025, 2, 28))
+        XCTAssertEqual(feb28NonLeap.nextAnniversaryDay, CalendarDay(year: 2025, month: 2, day: 28))
         XCTAssertTrue(feb28NonLeap.isAnniversaryToday)
 
-        // In leap 2028, Feb 29 is preserved.
+        // Day after clamped anniversary (2025-03-01) rolls cleanly to 2nd anniversary (2026-02-28).
+        let mar1NonLeap = try XCTUnwrap(
+            DaysTogetherCounter.snapshot(startDay: leapStart, now: try isoDate("2025-03-01T10:00:00Z"), calendar: utcCalendar)
+        )
+        XCTAssertEqual(mar1NonLeap.nextAnniversaryNumber, 2)
+        XCTAssertEqual(mar1NonLeap.nextAnniversaryDay, CalendarDay(year: 2026, month: 2, day: 28))
+        XCTAssertEqual(mar1NonLeap.daysUntilNextAnniversary, 364)
+        XCTAssertFalse(mar1NonLeap.isAnniversaryToday)
+
+        // In leap 2028, Feb 28 is 1 day before Feb 29; Feb 29 itself is anniversary day.
         let feb28Leap = try XCTUnwrap(
-            DaysTogetherCounter.snapshot(startDate: leapStart, now: try utcDay(2028, 2, 28), calendar: utcCalendar)
+            DaysTogetherCounter.snapshot(startDay: leapStart, now: try isoDate("2028-02-28T10:00:00Z"), calendar: utcCalendar)
         )
         XCTAssertEqual(feb28Leap.nextAnniversaryNumber, 4)
-        XCTAssertEqual(feb28Leap.nextAnniversaryDate, try utcDay(2028, 2, 29))
+        XCTAssertEqual(feb28Leap.nextAnniversaryDay, CalendarDay(year: 2028, month: 2, day: 29))
         XCTAssertEqual(feb28Leap.daysUntilNextAnniversary, 1)
         XCTAssertFalse(feb28Leap.isAnniversaryToday)
         XCTAssertTrue(feb28Leap.isAnniversaryApproaching)
+
+        let feb29Leap = try XCTUnwrap(
+            DaysTogetherCounter.snapshot(startDay: leapStart, now: try isoDate("2028-02-29T10:00:00Z"), calendar: utcCalendar)
+        )
+        XCTAssertEqual(feb29Leap.nextAnniversaryNumber, 4)
+        XCTAssertEqual(feb29Leap.daysUntilNextAnniversary, 0)
+        XCTAssertTrue(feb29Leap.isAnniversaryToday)
+    }
+
+    func testCalendarDayNormalizesJapaneseCalendarAndPreventsCrossTimeZoneDrift() throws {
+        // Non-Gregorian calendar (.japanese): Heisei 30 (2018-12-28) -> Reiwa 8 (2026-12-16).
+        let japaneseTokyo = try calendar(identifier: .japanese, timeZoneID: "Asia/Tokyo")
+        let pickedInJapan = try isoDate("2018-12-28T00:00:00+09:00")
+        let startDay = CalendarDay(date: pickedInJapan, in: japaneseTokyo)
+        XCTAssertEqual(startDay, CalendarDay(year: 2018, month: 12, day: 28))
+
+        let nowTokyo = try isoDate("2026-12-16T10:00:00+09:00")
+        let japanSnap = try XCTUnwrap(
+            DaysTogetherCounter.snapshot(startDay: startDay, now: nowTokyo, calendar: japaneseTokyo)
+        )
+        XCTAssertEqual(japanSnap.referenceDay, CalendarDay(year: 2026, month: 12, day: 16))
+        XCTAssertEqual(japanSnap.nextAnniversaryNumber, 8)
+        XCTAssertEqual(japanSnap.nextAnniversaryDay, CalendarDay(year: 2026, month: 12, day: 28))
+        XCTAssertEqual(japanSnap.daysUntilNextAnniversary, 12)
+
+        // Cross-time-zone persistence: Berlin local midnight -> CalendarDay -> utcMidnight -> London & New York.
+        let berlin = try calendar(timeZoneID: "Europe/Berlin")
+        let london = try calendar(timeZoneID: "Europe/London")
+        let newYork = try calendar(timeZoneID: "America/New_York")
+
+        let berlinLocalMidnight = try isoDate("2023-12-28T00:00:00+01:00")
+        let syncedStart = CalendarDay(date: berlinLocalMidnight, in: berlin)
+        let persistedUTC = syncedStart.utcMidnight
+        XCTAssertEqual(CalendarDay(utcDate: persistedUTC), CalendarDay(year: 2023, month: 12, day: 28))
+
+        // At local noon on 2026-12-28 in Berlin, London, and New York, all three see 3rd anniversary today.
+        let berlinSnap = try XCTUnwrap(
+            DaysTogetherCounter.snapshot(startDay: CalendarDay(utcDate: persistedUTC), now: try isoDate("2026-12-28T12:00:00+01:00"), calendar: berlin)
+        )
+        let londonSnap = try XCTUnwrap(
+            DaysTogetherCounter.snapshot(startDay: CalendarDay(utcDate: persistedUTC), now: try isoDate("2026-12-28T12:00:00Z"), calendar: london)
+        )
+        let nySnap = try XCTUnwrap(
+            DaysTogetherCounter.snapshot(startDay: CalendarDay(utcDate: persistedUTC), now: try isoDate("2026-12-28T12:00:00-05:00"), calendar: newYork)
+        )
+        XCTAssertTrue(berlinSnap.isAnniversaryToday)
+        XCTAssertTrue(londonSnap.isAnniversaryToday)
+        XCTAssertTrue(nySnap.isAnniversaryToday)
+        XCTAssertEqual(berlinSnap.daysTogether, londonSnap.daysTogether)
+        XCTAssertEqual(londonSnap.daysTogether, nySnap.daysTogether)
+
+        // Same instant (2026-12-27T18:00:00Z) in Tokyo (Dec 28 03:00) vs New York (Dec 27 13:00).
+        let tokyo = try calendar(timeZoneID: "Asia/Tokyo")
+        let sharedInstant = try isoDate("2026-12-27T18:00:00Z")
+        let tokyoAtInstant = try XCTUnwrap(
+            DaysTogetherCounter.snapshot(startDay: syncedStart, now: sharedInstant, calendar: tokyo)
+        )
+        let nyAtInstant = try XCTUnwrap(
+            DaysTogetherCounter.snapshot(startDay: syncedStart, now: sharedInstant, calendar: newYork)
+        )
+        XCTAssertTrue(tokyoAtInstant.isAnniversaryToday)
+        XCTAssertEqual(nyAtInstant.daysUntilNextAnniversary, 1)
+        XCTAssertEqual(tokyoAtInstant.daysTogether - nyAtInstant.daysTogether, 1)
+    }
+
+    func testDaysTogetherAndCapsulesSurviveDSTSpringForwardAndFallBack() throws {
+        let newYork = try calendar(timeZoneID: "America/New_York")
+        let berlin = try calendar(timeZoneID: "Europe/Berlin")
+        let start = CalendarDay(year: 2026, month: 3, day: 7)
+
+        // America/New_York spring-forward: 2026-03-08 has 23 hours.
+        let beforeSpring = try XCTUnwrap(
+            DaysTogetherCounter.snapshot(startDay: start, now: try isoDate("2026-03-08T01:30:00-05:00"), calendar: newYork)
+        )
+        let afterSpring = try XCTUnwrap(
+            DaysTogetherCounter.snapshot(startDay: start, now: try isoDate("2026-03-09T01:30:00-04:00"), calendar: newYork)
+        )
+        XCTAssertEqual(beforeSpring.daysTogether, 2)
+        XCTAssertEqual(afterSpring.daysTogether, 3)
+
+        // Europe/Berlin fall-back: 2026-10-25 has 25 hours.
+        let fallStart = CalendarDay(year: 2026, month: 10, day: 24)
+        let onFallBack = try XCTUnwrap(
+            DaysTogetherCounter.snapshot(startDay: fallStart, now: try isoDate("2026-10-25T23:30:00+01:00"), calendar: berlin)
+        )
+        let afterFallBack = try XCTUnwrap(
+            DaysTogetherCounter.snapshot(startDay: fallStart, now: try isoDate("2026-10-26T00:30:00+01:00"), calendar: berlin)
+        )
+        XCTAssertEqual(onFallBack.daysTogether, 2)
+        XCTAssertEqual(afterFallBack.daysTogether, 3)
+
+        // DST spring-forward undo clamp: sealed at 2026-03-07 23:30 EST, unlockDay = 2026-03-09.
+        // Because 2026-03-08 is 23 hours, sealedAt + 24 h = 2026-03-09 00:30 EDT > unlockDay midnight (00:00 EDT).
+        let sealedAt = try isoDate("2026-03-07T23:30:00-05:00")
+        let unlockDay = CalendarDay(year: 2026, month: 3, day: 9)
+        let expectedUnlockMidnight = try isoDate("2026-03-09T00:00:00-04:00")
+        let checkTime = try isoDate("2026-03-08T23:00:00-04:00")
+
+        let state = TimeCapsuleRules.evaluate(
+            unlockDay: unlockDay,
+            sealedAt: sealedAt,
+            isOpened: false,
+            author: .me,
+            viewer: .me,
+            now: checkTime,
+            calendar: newYork
+        )
+        XCTAssertEqual(
+            state,
+            .sealed(daysUntilUnlock: 1, canUndo: true, undoDeadline: expectedUnlockMidnight, canPeekBody: false)
+        )
+        XCTAssertEqual(
+            TimeCapsuleRules.undoRemainingSeconds(
+                sealedAt: sealedAt,
+                unlockDay: unlockDay,
+                now: checkTime,
+                author: .me,
+                viewer: .me,
+                calendar: newYork
+            ),
+            3_600
+        )
     }
 
     func testRoundDayMilestoneCelebratesExactMultiple() throws {
-        let start = try utcDay(2026, 1, 1)
-        let day100 = try XCTUnwrap(utcCalendar.date(byAdding: .day, value: 99, to: start))
+        let start = CalendarDay(year: 2026, month: 1, day: 1)
+        let day100 = start.addingDays(99)
         let snap = try XCTUnwrap(
-            DaysTogetherCounter.snapshot(startDate: start, now: day100, calendar: utcCalendar)
+            DaysTogetherCounter.snapshot(startDay: start, now: day100.utcMidnight, calendar: utcCalendar)
         )
         XCTAssertEqual(snap.daysTogether, 100)
         XCTAssertEqual(snap.nextRoundDayMilestone?.targetDay, 100)
         XCTAssertEqual(snap.nextRoundDayMilestone?.daysRemaining, 0)
-        XCTAssertEqual(snap.nextRoundDayMilestone?.date, day100)
+        XCTAssertEqual(snap.nextRoundDayMilestone?.day, day100)
     }
 
     func testSortedMilestoneCountdownsOrderSoonestFirstAndPastOneTimeLast() throws {
-        let now = try utcDay(2026, 12, 16)
+        let now = try isoDate("2026-12-16T12:00:00Z")
         let items = [
-            MilestoneItem(id: "lin-birthday", date: try utcDay(1996, 8, 6), repeatsYearly: true),
-            MilestoneItem(id: "past-trip", date: try utcDay(2025, 5, 1), repeatsYearly: false),
-            MilestoneItem(id: "anniversary", date: try utcDay(2023, 12, 28), repeatsYearly: true),
-            MilestoneItem(id: "su-birthday", date: try utcDay(1997, 3, 19), repeatsYearly: true),
-            MilestoneItem(id: "today-event", date: try utcDay(2026, 12, 16), repeatsYearly: false),
+            MilestoneItem(id: "lin-birthday", day: CalendarDay(year: 1996, month: 8, day: 6), repeatsYearly: true),
+            MilestoneItem(id: "past-trip", day: CalendarDay(year: 2025, month: 5, day: 1), repeatsYearly: false),
+            MilestoneItem(id: "anniversary", day: CalendarDay(year: 2023, month: 12, day: 28), repeatsYearly: true),
+            MilestoneItem(id: "su-birthday", day: CalendarDay(year: 1997, month: 3, day: 19), repeatsYearly: true),
+            MilestoneItem(id: "today-event", day: CalendarDay(year: 2026, month: 12, day: 16), repeatsYearly: false),
         ]
 
         let sorted = DaysTogetherCounter.sortedCountdowns(items, now: now, calendar: utcCalendar)
@@ -401,49 +531,117 @@ final class CoupleRitualRulesTests: XCTestCase {
 
     // MARK: - Time Capsule & 24-Hour Undo Rule
 
-    func testTimeCapsuleUnlockDateMustBeStrictlyFutureDay() throws {
-        let sealedAt = try utcDate("2026-12-16T09:00:00Z")
-        let yesterday = try utcDate("2026-12-15T23:59:59Z")
-        let laterToday = try utcDate("2026-12-16T23:59:59Z")
-        let tomorrowEarly = try utcDate("2026-12-17T00:01:00Z")
+    func testTimeCapsuleUnlockDayMustBeStrictlyFutureDay() throws {
+        let sealedAt = try isoDate("2026-12-16T09:00:00Z")
+        let yesterday = CalendarDay(year: 2026, month: 12, day: 15)
+        let today = CalendarDay(year: 2026, month: 12, day: 16)
+        let tomorrow = CalendarDay(year: 2026, month: 12, day: 17)
 
         XCTAssertEqual(
-            TimeCapsuleRules.validateUnlockDate(yesterday, sealedAt: sealedAt, calendar: utcCalendar),
+            TimeCapsuleRules.validateUnlockDay(yesterday, sealedAt: sealedAt, calendar: utcCalendar),
             .mustBeInFuture
         )
         XCTAssertEqual(
-            TimeCapsuleRules.validateUnlockDate(laterToday, sealedAt: sealedAt, calendar: utcCalendar),
+            TimeCapsuleRules.validateUnlockDay(today, sealedAt: sealedAt, calendar: utcCalendar),
             .mustBeInFuture
         )
         XCTAssertEqual(
-            TimeCapsuleRules.validateUnlockDate(tomorrowEarly, sealedAt: sealedAt, calendar: utcCalendar),
-            .valid(unlockDay: try utcDay(2026, 12, 17))
+            TimeCapsuleRules.validateUnlockDay(tomorrow, sealedAt: sealedAt, calendar: utcCalendar),
+            .valid(unlockDay: tomorrow)
         )
     }
 
-    func testTimeCapsulePresetsSuggestNextYearAndFutureAnniversary() throws {
-        let dec16 = try utcDate("2026-12-16T14:00:00Z")
-        let start = try utcDay(2023, 12, 28)
-        let presets = TimeCapsuleRules.presets(from: dec16, coupleStartDate: start, calendar: utcCalendar)
+    func testTimeCapsulePresetsHandleNormalFutureStartAndLeapDayNow() throws {
+        let dec16 = try isoDate("2026-12-16T14:00:00Z")
+        let start = CalendarDay(year: 2023, month: 12, day: 28)
+        let presets = TimeCapsuleRules.presets(from: dec16, coupleStartDay: start, calendar: utcCalendar)
+        XCTAssertEqual(presets.oneYearFromToday, CalendarDay(year: 2027, month: 12, day: 16))
+        XCTAssertEqual(presets.nextAnniversary, CalendarDay(year: 2026, month: 12, day: 28))
 
-        XCTAssertEqual(presets.oneYearFromToday, try utcDay(2027, 12, 16))
-        XCTAssertEqual(presets.nextAnniversary, try utcDay(2026, 12, 28))
+        // On anniversary day itself, skips to next year's anniversary (strictly future).
+        let onAnniversary = try isoDate("2026-12-28T10:00:00Z")
+        let presetsOnDay = TimeCapsuleRules.presets(from: onAnniversary, coupleStartDay: start, calendar: utcCalendar)
+        XCTAssertEqual(presetsOnDay.nextAnniversary, CalendarDay(year: 2027, month: 12, day: 28))
 
-        // On anniversary day itself, preset skips to next year's anniversary (strictly future).
-        let onAnniversary = try utcDate("2026-12-28T10:00:00Z")
-        let presetsOnDay = TimeCapsuleRules.presets(from: onAnniversary, coupleStartDate: start, calendar: utcCalendar)
-        XCTAssertEqual(presetsOnDay.nextAnniversary, try utcDay(2027, 12, 28))
+        // Future coupleStartDay returns nil for nextAnniversary (never before start day or start day itself).
+        let futureFar = CalendarDay(year: 2028, month: 1, day: 10)
+        let futureNear = CalendarDay(year: 2027, month: 1, day: 10)
+        XCTAssertNil(TimeCapsuleRules.presets(from: dec16, coupleStartDay: futureFar, calendar: utcCalendar).nextAnniversary)
+        XCTAssertNil(TimeCapsuleRules.presets(from: dec16, coupleStartDay: futureNear, calendar: utcCalendar).nextAnniversary)
+
+        // Leap-day now (2024-02-29) clamps oneYearFromToday and 1st anniversary cleanly to 2025-02-28.
+        let leapNow = try isoDate("2024-02-29T15:00:00Z")
+        let leapStart = CalendarDay(year: 2024, month: 2, day: 29)
+        let leapPresets = TimeCapsuleRules.presets(from: leapNow, coupleStartDay: leapStart, calendar: utcCalendar)
+        XCTAssertEqual(leapPresets.oneYearFromToday, CalendarDay(year: 2025, month: 2, day: 28))
+        XCTAssertEqual(leapPresets.nextAnniversary, CalendarDay(year: 2025, month: 2, day: 28))
+    }
+
+    func testTimeCapsuleUndoDeadlineClampedToUnlockDayAndConsistentWithEvaluate() throws {
+        let sealedAt = try isoDate("2026-12-16T22:00:00Z")
+        let unlockDay = CalendarDay(year: 2026, month: 12, day: 17)
+        let unlockMidnight = try isoDate("2026-12-17T00:00:00Z")
+
+        // 30 min after sealing: raw 24 h deadline (22:00 tomorrow) exceeds unlockDay midnight -> clamped to 00:00Z.
+        let at2230 = try isoDate("2026-12-16T22:30:00Z")
+        let stateBeforeUnlock = TimeCapsuleRules.evaluate(
+            unlockDay: unlockDay,
+            sealedAt: sealedAt,
+            isOpened: false,
+            author: .me,
+            viewer: .me,
+            now: at2230,
+            calendar: utcCalendar
+        )
+        XCTAssertEqual(
+            stateBeforeUnlock,
+            .sealed(daysUntilUnlock: 1, canUndo: true, undoDeadline: unlockMidnight, canPeekBody: false)
+        )
+        XCTAssertEqual(
+            TimeCapsuleRules.undoRemainingSeconds(
+                sealedAt: sealedAt,
+                unlockDay: unlockDay,
+                now: at2230,
+                author: .me,
+                viewer: .me,
+                calendar: utcCalendar
+            ),
+            5_400
+        )
+
+        // After unlockDay arrives (00:30Z): evaluate is .readyToOpen and undoRemainingSeconds is nil.
+        let at0030 = try isoDate("2026-12-17T00:30:00Z")
+        let stateAfterUnlock = TimeCapsuleRules.evaluate(
+            unlockDay: unlockDay,
+            sealedAt: sealedAt,
+            isOpened: false,
+            author: .me,
+            viewer: .me,
+            now: at0030,
+            calendar: utcCalendar
+        )
+        XCTAssertEqual(stateAfterUnlock, .readyToOpen(unlockDay: unlockDay))
+        XCTAssertFalse(stateAfterUnlock.canUndoSeal)
+        XCTAssertNil(
+            TimeCapsuleRules.undoRemainingSeconds(
+                sealedAt: sealedAt,
+                unlockDay: unlockDay,
+                now: at0030,
+                author: .me,
+                viewer: .me,
+                calendar: utcCalendar
+            )
+        )
     }
 
     func testTimeCapsule24HourUndoWindowForAuthorOnlyAndNoPeeking() throws {
-        let sealedAt = try utcDate("2026-12-16T12:00:00Z")
-        let unlockDate = try utcDay(2027, 12, 16)
-        let expectedDeadline = try utcDate("2026-12-17T12:00:00Z")
+        let sealedAt = try isoDate("2026-12-16T12:00:00Z")
+        let unlockDay = CalendarDay(year: 2027, month: 12, day: 16)
+        let expectedDeadline = try isoDate("2026-12-17T12:00:00Z")
 
-        // Author 1 hour after sealing: cannot peek, CAN undo.
-        let plus1h = try utcDate("2026-12-16T13:00:00Z")
+        let plus1h = try isoDate("2026-12-16T13:00:00Z")
         let authorWithin = TimeCapsuleRules.evaluate(
-            unlockDate: unlockDate,
+            unlockDay: unlockDay,
             sealedAt: sealedAt,
             isOpened: false,
             author: .me,
@@ -458,14 +656,16 @@ final class CoupleRitualRulesTests: XCTestCase {
         XCTAssertFalse(authorWithin.isBodyVisible)
         XCTAssertTrue(authorWithin.canUndoSeal)
         XCTAssertEqual(
-            TimeCapsuleRules.undoRemainingSeconds(sealedAt: sealedAt, now: plus1h, author: .me, viewer: .me),
-            23 * 3600
+            TimeCapsuleRules.undoRemainingSeconds(
+                sealedAt: sealedAt, unlockDay: unlockDay, now: plus1h,
+                author: .me, viewer: .me, calendar: utcCalendar
+            ),
+            23 * 3_600
         )
 
-        // Exact 24-hour boundary: still undoable (0 s remaining).
-        let exact24h = try utcDate("2026-12-17T12:00:00Z")
+        let exact24h = try isoDate("2026-12-17T12:00:00Z")
         let authorAtBoundary = TimeCapsuleRules.evaluate(
-            unlockDate: unlockDate,
+            unlockDay: unlockDay,
             sealedAt: sealedAt,
             isOpened: false,
             author: .me,
@@ -475,14 +675,16 @@ final class CoupleRitualRulesTests: XCTestCase {
         )
         XCTAssertTrue(authorAtBoundary.canUndoSeal)
         XCTAssertEqual(
-            TimeCapsuleRules.undoRemainingSeconds(sealedAt: sealedAt, now: exact24h, author: .me, viewer: .me),
+            TimeCapsuleRules.undoRemainingSeconds(
+                sealedAt: sealedAt, unlockDay: unlockDay, now: exact24h,
+                author: .me, viewer: .me, calendar: utcCalendar
+            ),
             0
         )
 
-        // 1 second past 24 hours: undo expired.
-        let past24h = try utcDate("2026-12-17T12:00:01Z")
+        let past24h = try isoDate("2026-12-17T12:00:01Z")
         let authorAfter = TimeCapsuleRules.evaluate(
-            unlockDate: unlockDate,
+            unlockDay: unlockDay,
             sealedAt: sealedAt,
             isOpened: false,
             author: .me,
@@ -496,12 +698,14 @@ final class CoupleRitualRulesTests: XCTestCase {
         )
         XCTAssertFalse(authorAfter.canUndoSeal)
         XCTAssertNil(
-            TimeCapsuleRules.undoRemainingSeconds(sealedAt: sealedAt, now: past24h, author: .me, viewer: .me)
+            TimeCapsuleRules.undoRemainingSeconds(
+                sealedAt: sealedAt, unlockDay: unlockDay, now: past24h,
+                author: .me, viewer: .me, calendar: utcCalendar
+            )
         )
 
-        // Partner within 24 hours: NEVER allowed to undo or peek.
         let partnerWithin = TimeCapsuleRules.evaluate(
-            unlockDate: unlockDate,
+            unlockDay: unlockDay,
             sealedAt: sealedAt,
             isOpened: false,
             author: .me,
@@ -516,15 +720,16 @@ final class CoupleRitualRulesTests: XCTestCase {
         XCTAssertFalse(partnerWithin.canUndoSeal)
         XCTAssertFalse(partnerWithin.isBodyVisible)
 
-        // Clock before sealedAt never allows undo.
-        let beforeSeal = try utcDate("2026-12-16T11:59:59Z")
+        let beforeSeal = try isoDate("2026-12-16T11:59:59Z")
         XCTAssertNil(
-            TimeCapsuleRules.undoRemainingSeconds(sealedAt: sealedAt, now: beforeSeal, author: .me, viewer: .me)
+            TimeCapsuleRules.undoRemainingSeconds(
+                sealedAt: sealedAt, unlockDay: unlockDay, now: beforeSeal,
+                author: .me, viewer: .me, calendar: utcCalendar
+            )
         )
 
-        // Missing sealedAt timestamp (legacy/synced record) stays safely sealed without undo.
         let missingSealTimestamp = TimeCapsuleRules.evaluate(
-            unlockDate: unlockDate,
+            unlockDay: unlockDay,
             sealedAt: nil,
             isOpened: false,
             author: .me,
@@ -539,13 +744,13 @@ final class CoupleRitualRulesTests: XCTestCase {
     }
 
     func testTimeCapsulePolicyCanDisableUndoOrAllowAuthorPeek() throws {
-        let sealedAt = try utcDate("2026-12-16T12:00:00Z")
-        let unlockDate = try utcDay(2027, 12, 16)
-        let now = try utcDate("2026-12-16T12:05:00Z")
+        let sealedAt = try isoDate("2026-12-16T12:00:00Z")
+        let unlockDay = CalendarDay(year: 2027, month: 12, day: 16)
+        let now = try isoDate("2026-12-16T12:05:00Z")
 
         let noUndoPolicy = CoupleRitualPolicy(timeCapsuleUndoWindow: 0)
         let stateNoUndo = TimeCapsuleRules.evaluate(
-            unlockDate: unlockDate,
+            unlockDay: unlockDay,
             sealedAt: sealedAt,
             isOpened: false,
             author: .me,
@@ -558,7 +763,7 @@ final class CoupleRitualRulesTests: XCTestCase {
 
         let authorPeekPolicy = CoupleRitualPolicy(timeCapsuleAuthorCanPeekWhileSealed: true)
         let stateAuthorPeek = TimeCapsuleRules.evaluate(
-            unlockDate: unlockDate,
+            unlockDay: unlockDay,
             sealedAt: sealedAt,
             isOpened: false,
             author: .me,
@@ -574,7 +779,7 @@ final class CoupleRitualRulesTests: XCTestCase {
         )
 
         let statePartnerNoPeek = TimeCapsuleRules.evaluate(
-            unlockDate: unlockDate,
+            unlockDay: unlockDay,
             sealedAt: sealedAt,
             isOpened: false,
             author: .me,
@@ -587,13 +792,12 @@ final class CoupleRitualRulesTests: XCTestCase {
     }
 
     func testTimeCapsuleReadyToOpenAndOpenedTransitions() throws {
-        let sealedAt = try utcDate("2026-12-16T23:00:00Z")
-        let unlockDay = try utcDay(2026, 12, 17)
-        let unlockMoment = try utcDate("2026-12-17T00:00:00Z")
+        let sealedAt = try isoDate("2026-12-16T23:00:00Z")
+        let unlockDay = CalendarDay(year: 2026, month: 12, day: 17)
+        let unlockMoment = try isoDate("2026-12-17T00:00:00Z")
 
-        // Even though only 1 hour passed since sealing, unlock day arrived -> readyToOpen (no undo).
         let ready = TimeCapsuleRules.evaluate(
-            unlockDate: unlockDay,
+            unlockDay: unlockDay,
             sealedAt: sealedAt,
             isOpened: false,
             author: .me,
@@ -605,10 +809,29 @@ final class CoupleRitualRulesTests: XCTestCase {
         XCTAssertFalse(ready.isBodyVisible)
         XCTAssertFalse(ready.canUndoSeal)
 
-        // Once opened (even if local clock lags behind a partner in an earlier timezone), stays opened.
-        let earlierLocalClock = try utcDate("2026-12-16T23:30:00Z")
+        // Same instant (2026-12-16T18:00:00Z): Tokyo is Dec 17 (.readyToOpen), New York is Dec 16 (.sealed).
+        let tokyo = try calendar(timeZoneID: "Asia/Tokyo")
+        let newYork = try calendar(timeZoneID: "America/New_York")
+        let crossZoneNow = try isoDate("2026-12-16T18:00:00Z")
+        XCTAssertEqual(
+            TimeCapsuleRules.evaluate(
+                unlockDay: unlockDay, sealedAt: try isoDate("2026-12-15T10:00:00Z"), isOpened: false,
+                author: .partner, viewer: .me, now: crossZoneNow, calendar: tokyo
+            ),
+            .readyToOpen(unlockDay: unlockDay)
+        )
+        XCTAssertEqual(
+            TimeCapsuleRules.evaluate(
+                unlockDay: unlockDay, sealedAt: try isoDate("2026-12-15T10:00:00Z"), isOpened: false,
+                author: .partner, viewer: .me, now: crossZoneNow, calendar: newYork
+            ),
+            .sealed(daysUntilUnlock: 1, canUndo: false, undoDeadline: nil, canPeekBody: false)
+        )
+
+        // Once opened by either partner, stays opened even if the other viewer's local clock lags.
+        let earlierLocalClock = try isoDate("2026-12-16T23:30:00Z")
         let opened = TimeCapsuleRules.evaluate(
-            unlockDate: unlockDay,
+            unlockDay: unlockDay,
             sealedAt: sealedAt,
             isOpened: true,
             author: .me,
@@ -623,9 +846,9 @@ final class CoupleRitualRulesTests: XCTestCase {
     // MARK: - Unified Partner Memory Visibility
 
     func testUnifiedDisplayKeepsCapsuleMaskedOverBlindBoxUntilOpened() throws {
-        let unlockDay = try utcDay(2027, 12, 16)
-        let sealedAt = try utcDate("2026-12-16T12:00:00Z")
-        let now = try utcDate("2026-12-16T15:00:00Z")
+        let unlockDay = CalendarDay(year: 2027, month: 12, day: 16)
+        let sealedAt = try isoDate("2026-12-16T12:00:00Z")
+        let now = try isoDate("2026-12-16T15:00:00Z")
         let policy = CoupleRitualPolicy.default
 
         let bothWrote = BlindBoxInput(
@@ -635,9 +858,8 @@ final class CoupleRitualRulesTests: XCTestCase {
             partnerSealed: true
         )
 
-        // Sealed capsule hides text even though both wrote.
         let sealedCapsule = TimeCapsuleRules.evaluate(
-            unlockDate: unlockDay,
+            unlockDay: unlockDay,
             sealedAt: sealedAt,
             isOpened: false,
             author: .partner,
@@ -654,7 +876,6 @@ final class CoupleRitualRulesTests: XCTestCase {
             .masked(copyKey: policy.copyKeys.timeCapsuleSealedHint)
         )
 
-        // Ready-to-open capsule shows open action until tapped.
         let readyCapsule = TimeCapsuleState.readyToOpen(unlockDay: unlockDay)
         XCTAssertEqual(
             CoupleRitualMemoryDisplay.resolvePartnerText(
@@ -665,7 +886,6 @@ final class CoupleRitualRulesTests: XCTestCase {
             .masked(copyKey: policy.copyKeys.timeCapsuleOpenAction)
         )
 
-        // Opened capsule still respects blind-box if viewer hasn't written yet.
         let openedCapsule = TimeCapsuleState.opened(unlockDay: unlockDay)
         let waitingForMe = BlindBoxInput(
             ownText: nil,
@@ -682,7 +902,6 @@ final class CoupleRitualRulesTests: XCTestCase {
             .masked(copyKey: policy.copyKeys.sealedPartnerPreview)
         )
 
-        // Opened capsule + both wrote -> visible!
         XCTAssertEqual(
             CoupleRitualMemoryDisplay.resolvePartnerText(
                 blindBox: bothWrote,
