@@ -2004,14 +2004,20 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         sharedPreviewStreamTask = Task { [weak self] in
             var batchSources = missingSources
             while !Task.isCancelled, !batchSources.isEmpty {
-                _ = await SharedPreviewProducer.produceStreaming(batchSources, into: previews) { producedIDs in
+                _ = await SharedPreviewProducer.produceStreaming(
+                    batchSources,
+                    into: previews,
+                    reportExistingValid: true
+                ) { [weak self] producedIDs in
                     guard let self else { return false }
                     return await self.enqueueProducedSharedPreviews(producedIDs, generation: generation)
                 }
                 guard let self, !Task.isCancelled else { break }
                 batchSources = await self.nextSharedPreviewBatchOrFinish(generation: generation)
             }
-            if Task.isCancelled { await self?.clearSharedPreviewStreamIfMatching(generation: generation) }
+            if Task.isCancelled {
+                await self?.clearSharedPreviewStreamIfMatching(generation: generation)
+            }
         }
     }
 

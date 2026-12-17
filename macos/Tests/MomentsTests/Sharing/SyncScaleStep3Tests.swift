@@ -289,7 +289,7 @@ final class SyncScaleStep3Tests: XCTestCase {
         XCTAssertEqual(previewFileCount(in: onPreviews), 45)
         // Verify pending.json on disk persisted all 45 previews too.
         let reloadedStore = try SyncStateStore(folder: folder.appending(path: "on-state", directoryHint: .isDirectory), scaleEnabled: true)
-        let diskPreviewSaves = try reloadedStore.loadPending().keys(for: .save).filter { $0.type == .previewAsset }
+        let diskPreviewSaves = reloadedStore.loadPending().keys(for: .save).filter { $0.type == .previewAsset }
         XCTAssertEqual(diskPreviewSaves.count, 45)
     }
 
@@ -851,6 +851,231 @@ final class SyncScaleStep3Tests: XCTestCase {
         let expectedFinalNames = Set(smallerDesired.map { OwnPreviewTransport.recordName(mediaID: $0, key: key) })
         XCTAssertEqual(coalBackend.snapshotState().presentNames, expectedFinalNames, "pass 2 must converge to the latest desired set")
     }
+
+    // MARK: - 8. Group 1 Regression Tests (Review Items #1 & #2)
+
+    func testOverlappingProduceStreamingStaysBoundedAt4ProcessWideAndReportsAlreadyValid() async throws {
+        let previewsA = SharedPreviewFiles(folder: folder.appending(path: "overlap-a", directoryHint: .isDirectory))
+        let previewsB = SharedPreviewFiles(folder: folder.appending(path: "overlap-b", directoryHint: .isDirectory))
+        let sourcesA = (0..<16).map { i in
+            SharedPreviewProducer.Source(mediaID: "oa-\(i)", photosLocalIdentifier: nil, bookmark: nil, pixelWidth: 640, pixelHeight: 480)
+        }
+        let sourcesB = (0..<16).map { i in
+            SharedPreviewProducer.Source(mediaID: "ob-\(i)", photosLocalIdentifier: nil, bookmark: nil, pixelWidth: 640, pixelHeight: 480)
+        }
+        let sampleImage = Self.makeSyntheticImage(width: 640, height: 480, seed: 71)
+        let metrics = OSAllocatedUnfairLock(initialState: (active: 0, peak: 0))
+
+        async let madeA = SharedPreviewProducer.produceStreamingForTesting(
+            sourcesA,
+            into: previewsA,
+            maxConcurrency: 4,
+            batchSize: 8,
+            loadImage: { _ in
+                metrics.withLock { box in
+                    box.active += 1
+                    if box.active > box.peak { box.peak = box.active }
+                }
+                try? await Task.sleep(for: .milliseconds(15))
+                metrics.withLock { $0.active -= 1 }
+                return sampleImage
+            },
+            onBatch: { _ in true }
+        )
+        async let madeB = SharedPreviewProducer.produceStreamingForTesting(
+            sourcesB,
+            into: previewsB,
+            maxConcurrency: 4,
+            batchSize: 8,
+            loadImage: { _ in
+                metrics.withLock { box in
+                    box.active += 1
+                    if box.active > box.peak { box.peak = box.active }
+                }
+                try? await Task.sleep(for: .milliseconds(15))
+                metrics.withLock { $0.active -= 1 }
+                return sampleImage
+            },
+            onBatch: { _ in true }
+        )
+        let (countA, countB) = await (madeA, madeB)
+        XCTAssertEqual(countA, 16)
+        XCTAssertEqual(countB, 16)
+        let finalMetrics = metrics.withLock { $0 }
+        XCTAssertEqual(finalMetrics.active, 0)
+        XCTAssertLessThanOrEqual(finalMetrics.peak, 4, "overlapping streams must stay bounded at 4 workers machine-wide, never 8")
+        XCTAssertGreaterThanOrEqual(finalMetrics.peak, 2)
+
+        // Verify reportExistingValid reports files already written on disk without re-decoding them.
+        let loadCalls = OSAllocatedUnfairLock(initialState: 0)
+        let reported = OSAllocatedUnfairLock(initialState: [String]())
+        let madeAgain = await SharedPreviewProducer.produceStreamingForTesting(
+            Array(sourcesA.prefix(5)),
+            into: previewsA,
+            reportExistingValid: true,
+            loadImage: { _ in
+                loadCalls.withLock { $0 += 1 }
+                return sampleImage
+            },
+            onBatch: { batch in
+                reported.withLock { $0.append(contentsOf: batch) }
+                return true
+            }
+        )
+        XCTAssertEqual(madeAgain, 0, "already-valid files must not inflate made count")
+        XCTAssertEqual(loadCalls.withLock { $0 }, 0, "already-valid files must not be re-decoded")
+        XCTAssertEqual(Set(reported.withLock { $0 }), Set(sourcesA.prefix(5).map(\.mediaID)))
+    }
+
+    @MainActor
+    func testCloudSyncEnginePhase2EnqueuesPreviewsEvenWhenOwnPreviewTransportWritesThemFirst() async throws {
+        let sharedZoneID = CKRecordZone.ID(zoneName: SharingController.zoneName, ownerName: CKCurrentUserDefaultName)
+        let ownPreviewsZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownPreviewsZoneName, ownerName: CKCurrentUserDefaultName)
+        let accounts = SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount)
+        let original = try writeSyntheticOriginal(name: "race-photo", seed: 72)
+
+        let container = try makeInMemoryContainer()
+        let ctx = container.mainContext
+        let trip = Trip(id: "t-race", name: "Concurrent Previews", updatedAt: t0)
+        ctx.insert(trip)
+        var ownSources: [SharedPreviewProducer.Source] = []
+        for i in 0..<30 {
+            let id = String(format: "r-%02d", i)
+            let item = MediaItem(
+                id: id,
+                captureDate: t0.addingTimeInterval(Double(i * 60)),
+                width: 640,
+                height: 480,
+                title: "Race \(i)",
+                trip: trip,
+                updatedAt: t0
+            )
+            item.ownerAccountID = MomentsAccount.localID
+            item.originalBookmarkData = original.bookmark
+            ctx.insert(item)
+            ownSources.append(SharedPreviewProducer.Source(
+                mediaID: id,
+                photosLocalIdentifier: nil,
+                bookmark: original.bookmark,
+                pixelWidth: 640,
+                pixelHeight: 480
+            ))
+        }
+        try ctx.save()
+
+        let sharedPreviews = SharedPreviewFiles(folder: folder.appending(path: "race-previews", directoryHint: .isDirectory))
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: container,
+            scope: .privateDatabase,
+            zones: [
+                CloudSyncEngine.ZoneRegistration(
+                    space: .shared,
+                    zoneID: sharedZoneID,
+                    stateFolder: folder.appending(path: "race-state", directoryHint: .isDirectory)
+                )
+            ],
+            accounts: accounts,
+            previews: sharedPreviews,
+            scaleEnabled: { true }
+        )
+
+        let gate = AsyncStreamGate()
+        let hits = OSAllocatedUnfairLock(initialState: 0)
+        await engine.testSetSharedPreviewBatchObserver { _ in
+            let n = hits.withLock { c -> Int in c += 1; return c }
+            if n == 1 {
+                gate.signalEntered()
+                await gate.waitRelease()
+            }
+        }
+
+        _ = await engine.reconcile(sharingScope: .selectedTrips(["t-race"]))
+        await gate.waitEntered()
+
+        // While CloudSyncEngine Phase 2 is paused after batch 1 (20 items), OwnPreviewTransport
+        // runs on the EXACT same SharedPreviewFiles folder and produces the remaining 10 files first.
+        let ownBackend = StreamingMockOwnPreviewBackend(previews: sharedPreviews)
+        let ownTransport = OwnPreviewTransport(
+            backend: ownBackend,
+            zoneID: ownPreviewsZoneID,
+            nameKey: Data(repeating: 0x72, count: 32),
+            previews: sharedPreviews,
+            uploadBatchSize: 20,
+            scaleEnabled: { true }
+        )
+        await ownTransport.syncPreviews(desiredMediaIDs: Set(ownSources.map(\.mediaID)), sources: ownSources)
+        XCTAssertEqual(previewFileCount(in: sharedPreviews), 30, "OwnPreviewTransport wrote all remaining previews to disk first")
+
+        gate.release()
+        _ = await engine.waitForSharedPreviewStream()
+
+        let pending = await engine.testPendingKeys(for: sharedZoneID)
+        let previewSaves = pending.saves.filter { $0.type == .previewAsset }
+        XCTAssertEqual(previewSaves.count, 30, "CloudSyncEngine Phase 2 must still enqueue all 30 PreviewAssets even when OwnPreviewTransport wrote the files first")
+    }
+
+    func testOwnPreviewTransportUploadsConcurrentlyUpgradedDegradedServerPreviewAndKeepsOfflineUnclean() async throws {
+        let key = Data(repeating: 0x73, count: 32)
+        let zoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownPreviewsZoneName, ownerName: CKCurrentUserDefaultName)
+        let original = try writeSyntheticOriginal(name: "deg-conc", seed: 73)
+        let crispData = try XCTUnwrap(SharedPreview.render(Self.makeSyntheticImage(width: 640, height: 480, seed: 74))).data
+
+        // 1) Server holds degraded `deg-conc-1`; ready item `ready-first` uploads in batch 1, and
+        // right before produceStreaming checks `deg-conc-1`, an external writer upgrades it to crisp.
+        let previews = SharedPreviewFiles(folder: folder.appending(path: "deg-conc-previews", directoryHint: .isDirectory))
+        _ = try previews.write(crispData, mediaID: "ready-first")
+        try writeDegradedPreview(mediaID: "deg-conc-1", into: previews)
+        let degName = OwnPreviewTransport.recordName(mediaID: "deg-conc-1", key: key)
+        let backend = StreamingMockOwnPreviewBackend(previews: previews, initialServerNames: [degName])
+        backend.setOnBatchHook(1) {
+            // Simulate CloudSyncEngine Phase 2 upgrading `deg-conc-1` on disk right before
+            // OwnPreviewTransport's produceStreaming inspects it.
+            _ = try? previews.write(crispData, mediaID: "deg-conc-1")
+        }
+        let transport = OwnPreviewTransport(
+            backend: backend,
+            zoneID: zoneID,
+            nameKey: key,
+            previews: previews,
+            uploadBatchSize: 20,
+            scaleEnabled: { true }
+        )
+        let degSource = SharedPreviewProducer.Source(
+            mediaID: "deg-conc-1",
+            photosLocalIdentifier: nil,
+            bookmark: original.bookmark,
+            pixelWidth: 640,
+            pixelHeight: 480
+        )
+        await transport.syncPreviews(desiredMediaIDs: ["ready-first", "deg-conc-1"], sources: [degSource])
+        let snapshot = backend.snapshotState()
+        XCTAssertEqual(snapshot.batchSizes, [1, 1], "both ready-first and concurrently upgraded deg-conc-1 must upload")
+        XCTAssertTrue(snapshot.savedRecordNames.contains(degName), "concurrently upgraded degraded server preview must be re-uploaded")
+
+        // 2) An un-upgradable degraded server preview (offline original) must NOT mark the pass clean.
+        let offlinePreviews = SharedPreviewFiles(folder: folder.appending(path: "deg-offline-previews", directoryHint: .isDirectory))
+        try writeDegradedPreview(mediaID: "deg-offline", into: offlinePreviews)
+        let offlineName = OwnPreviewTransport.recordName(mediaID: "deg-offline", key: key)
+        let offlineBackend = StreamingMockOwnPreviewBackend(previews: offlinePreviews, initialServerNames: [offlineName])
+        let offlineTransport = OwnPreviewTransport(
+            backend: offlineBackend,
+            zoneID: zoneID,
+            nameKey: key,
+            previews: offlinePreviews,
+            uploadBatchSize: 20,
+            scaleEnabled: { true }
+        )
+        let offlineSource = SharedPreviewProducer.Source(
+            mediaID: "deg-offline",
+            photosLocalIdentifier: nil,
+            bookmark: nil,
+            pixelWidth: 640,
+            pixelHeight: 480
+        )
+        await offlineTransport.syncPreviews(desiredMediaIDs: ["deg-offline"], sources: [offlineSource], pruneStrays: true)
+        let cachedClean = await offlineTransport.testHasCleanDesiredCache()
+        XCTAssertFalse(cachedClean, "un-upgraded degraded server preview must never mark lastCleanDesiredMediaIDs clean")
+    }
 }
 
 // MARK: - Test Support
@@ -911,6 +1136,7 @@ private final class AsyncStreamGate: @unchecked Sendable {
 private final class StreamingMockOwnPreviewBackend: OwnPreviewCloudBackend, @unchecked Sendable {
     private struct State {
         var presentNames: Set<String>
+        var savedRecordNames: [String] = []
         var batchSizes: [Int] = []
         var diskCountAtBatch: [Int] = []
         var errorAtBatch: [Int: any Error] = [:]
@@ -933,8 +1159,8 @@ private final class StreamingMockOwnPreviewBackend: OwnPreviewCloudBackend, @unc
         state.withLock { $0.hookAtBatch[batchNumber] = hook }
     }
 
-    func snapshotState() -> (presentNames: Set<String>, batchSizes: [Int], diskCountAtBatch: [Int]) {
-        state.withLock { ($0.presentNames, $0.batchSizes, $0.diskCountAtBatch) }
+    func snapshotState() -> (presentNames: Set<String>, savedRecordNames: [String], batchSizes: [Int], diskCountAtBatch: [Int]) {
+        state.withLock { ($0.presentNames, $0.savedRecordNames, $0.batchSizes, $0.diskCountAtBatch) }
     }
 
     func ensureZone(_ zoneID: CKRecordZone.ID) async throws {}
@@ -968,17 +1194,19 @@ private final class StreamingMockOwnPreviewBackend: OwnPreviewCloudBackend, @unc
             if let hook { await hook() }
             if let error { throw error }
         }
-        var saved = Set<CKRecord.ID>()
-        var deleted = Set<CKRecord.ID>()
-        state.withLock { box in
+        let (saved, deleted): (Set<CKRecord.ID>, Set<CKRecord.ID>) = state.withLock { box in
+            var saved = Set<CKRecord.ID>()
+            var deleted = Set<CKRecord.ID>()
             for record in saving {
                 box.presentNames.insert(record.recordID.recordName)
+                box.savedRecordNames.append(record.recordID.recordName)
                 saved.insert(record.recordID)
             }
             for id in deleting {
                 box.presentNames.remove(id.recordName)
                 deleted.insert(id)
             }
+            return (saved, deleted)
         }
         return OwnPreviewModifyOutcome(saved: saved, deleted: deleted)
     }
