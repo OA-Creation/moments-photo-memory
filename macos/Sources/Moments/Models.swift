@@ -1250,6 +1250,9 @@ public final class MediaItem {
     /// The ``ImportSource`` ids this photo was found in, one per line. `nil`
     /// for photos imported before import sources were recorded.
     public var importSourceIDsRaw: String?
+    /// JSON provenance snapshot (`PromotedDailySource`) when this item was
+    /// copied from a daily moment into a chapter; `nil` for ordinary photos.
+    public var dailySourceJSON: String? = nil
 
     @Relationship(inverse: \Place.items)
     public var place: Place?
@@ -1307,7 +1310,8 @@ public final class MediaItem {
         reviewDecisionRaw: String? = nil,
         reviewOverridePlaceID: String? = nil,
         reviewOverrideDateUTC: Date? = nil,
-        reviewMemoryDraft: String? = nil
+        reviewMemoryDraft: String? = nil,
+        dailySourceJSON: String? = nil
     ) {
         self.id = id
         self.captureDate = captureDate
@@ -1349,6 +1353,7 @@ public final class MediaItem {
         self.reviewOverridePlaceID = reviewOverridePlaceID
         self.reviewOverrideDateUTC = reviewOverrideDateUTC
         self.reviewMemoryDraft = reviewMemoryDraft
+        self.dailySourceJSON = dailySourceJSON
         self.place = place
         self.trip = trip
     }
@@ -1468,6 +1473,10 @@ public final class Memory {
     public var updatedAt: Date
     public var revision: Int
     public var updatedBy: String?
+    /// Blind-box flag ("write before revealing together"): `true` keeps the
+    /// partner's text masked until both partners have saved a memory on this
+    /// photo. Optional so V12 -> V13 stays a lightweight migration.
+    public var sealedUntilBothWritten: Bool? = nil
     public var mediaItem: MediaItem?
     @Relationship(deleteRule: .cascade, inverse: \MemoryRevision.memory)
     public var revisions: [MemoryRevision] = []
@@ -1482,7 +1491,8 @@ public final class Memory {
         revision: Int = 1,
         updatedBy: String? = nil,
         mediaItem: MediaItem? = nil,
-        mediaID: String? = nil
+        mediaID: String? = nil,
+        sealedUntilBothWritten: Bool? = nil
     ) {
         self.id = id
         self.mediaID = mediaItem?.id ?? mediaID
@@ -1493,12 +1503,17 @@ public final class Memory {
         self.updatedAt = updatedAt
         self.revision = revision
         self.updatedBy = updatedBy
+        self.sealedUntilBothWritten = sealedUntilBothWritten
         self.mediaItem = mediaItem
     }
 
     public var author: MemoryAuthor {
         get { MemoryAuthor(rawValue: authorRaw) ?? .me }
         set { authorRaw = newValue.rawValue }
+    }
+
+    public var isSealedUntilBothWritten: Bool {
+        sealedUntilBothWritten ?? false
     }
 }
 
@@ -1799,6 +1814,209 @@ public final class DailyReaction {
         let targetID = recordID(dailyMomentID: dailyMomentID, accountID: accountID)
         return try context.fetch(FetchDescriptor<DailyReaction>(predicate: #Predicate { $0.id == targetID })).first
     }
+}
+
+/// One person's quiet stamp response on a `Memory` (`perAccount` record).
+/// Clearing a stamp sets `stampKindRaw` to `nil` (soft-clear) to avoid
+/// offline delete-vs-resurrect races across devices.
+@Model
+public final class MemoryStamp {
+    #Index<MemoryStamp>([\.id], [\.memoryID])
+
+    public var id: String
+    public var memoryID: String
+    public var accountID: String
+    public var stampKindRaw: String?
+    public var changedAt: Date
+
+    public init(
+        id: String? = nil,
+        memoryID: String,
+        accountID: String = MomentsAccount.localID,
+        stampKindRaw: String? = nil,
+        changedAt: Date = .now
+    ) {
+        self.id = id ?? Self.recordID(memoryID: memoryID, accountID: accountID)
+        self.memoryID = memoryID
+        self.accountID = accountID
+        self.stampKindRaw = stampKindRaw
+        self.changedAt = changedAt
+    }
+
+    public var stampKind: MemoryStampKind? {
+        get { stampKindRaw.flatMap(MemoryStampKind.init(rawValue:)) }
+        set { stampKindRaw = newValue?.rawValue }
+    }
+
+    public static func recordID(memoryID: String, accountID: String) -> String {
+        "\(memoryID):\(accountID)"
+    }
+
+    public static func lookup(memoryID: String, accountID: String, in context: ModelContext) throws -> MemoryStamp? {
+        let targetID = recordID(memoryID: memoryID, accountID: accountID)
+        return try context.fetch(FetchDescriptor<MemoryStamp>(predicate: #Predicate { $0.id == targetID })).first
+    }
+}
+
+/// A shared couple milestone date (the "together since" start date, an
+/// anniversary, a birthday, or a custom date). Stored as a time-zone-independent
+/// Gregorian `YYYY-MM-DD` key; local reminder toggles stay out of this table.
+@Model
+public final class MilestoneDate {
+    #Index<MilestoneDate>([\.id], [\.kindRaw], [\.dayKey])
+
+    public enum Kind: String, Codable, CaseIterable, Hashable, Sendable {
+        case togetherStart
+        case anniversary
+        case birthday
+        case custom
+    }
+
+    /// Deterministic singleton ID for the couple's "together since" start date.
+    public static let togetherStartID = "couple:together-start"
+
+    public var id: String
+    public var title: String
+    public var kindRaw: String
+    public var dayKey: String
+    public var repeatsYearly: Bool
+    public var note: String?
+    public var linkedTripID: String?
+    public var createdByAccountID: String
+    public var createdAt: Date
+    public var updatedAt: Date
+    public var updatedBy: String?
+
+    public init(
+        id: String = UUID().uuidString,
+        title: String = "",
+        kind: Kind = .custom,
+        dayKey: String,
+        repeatsYearly: Bool = true,
+        note: String? = nil,
+        linkedTripID: String? = nil,
+        createdByAccountID: String = MomentsAccount.localID,
+        createdAt: Date = .now,
+        updatedAt: Date = .now,
+        updatedBy: String? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.kindRaw = kind.rawValue
+        self.dayKey = dayKey
+        self.repeatsYearly = repeatsYearly
+        self.note = note
+        self.linkedTripID = linkedTripID
+        self.createdByAccountID = createdByAccountID
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.updatedBy = updatedBy
+    }
+
+    public var kind: Kind {
+        get { Kind(rawValue: kindRaw) ?? .custom }
+        set { kindRaw = newValue.rawValue }
+    }
+}
+
+/// A sealed letter to the future, standalone (`mediaID == nil`) or attached to
+/// a photo (`mediaID != nil`). Kept in its own table so older clients ignore it
+/// without spoiling sealed text; per-person opened IDs live in `LocalDecision`.
+@Model
+public final class TimeCapsule {
+    #Index<TimeCapsule>([\.id], [\.unlockDayKey], [\.mediaID])
+
+    public var id: String
+    public var groupID: String?
+    public var mediaID: String?
+    public var tripID: String?
+    public var authorAccountID: String
+    public var title: String?
+    public var text: String
+    public var unlockDayKey: String
+    public var sealedAt: Date
+    public var createdAt: Date
+    public var updatedAt: Date
+
+    public init(
+        id: String = UUID().uuidString,
+        groupID: String? = nil,
+        mediaID: String? = nil,
+        tripID: String? = nil,
+        authorAccountID: String = MomentsAccount.localID,
+        title: String? = nil,
+        text: String,
+        unlockDayKey: String,
+        sealedAt: Date = .now,
+        createdAt: Date = .now,
+        updatedAt: Date = .now
+    ) {
+        self.id = id
+        self.groupID = groupID
+        self.mediaID = mediaID
+        self.tripID = tripID
+        self.authorAccountID = authorAccountID
+        self.title = title
+        self.text = text
+        self.unlockDayKey = unlockDayKey
+        self.sealedAt = sealedAt
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+}
+
+/// A place the couple wants to visit together (place, who suggested it, and an
+/// optional one-line reason). Dismissed arrival prompts live in `LocalDecision`
+/// rather than in this table.
+@Model
+public final class WishlistPlace {
+    #Index<WishlistPlace>([\.id], [\.visitedAt])
+
+    public var id: String
+    public var displayName: String
+    public var cityName: String?
+    public var countryCode: String?
+    public var latitude: Double?
+    public var longitude: Double?
+    public var proposedByAccountID: String
+    public var reason: String?
+    public var visitedAt: Date?
+    public var visitedTripID: String?
+    public var createdAt: Date
+    public var updatedAt: Date
+    public var updatedBy: String?
+
+    public init(
+        id: String = UUID().uuidString,
+        displayName: String,
+        cityName: String? = nil,
+        countryCode: String? = nil,
+        latitude: Double? = nil,
+        longitude: Double? = nil,
+        proposedByAccountID: String = MomentsAccount.localID,
+        reason: String? = nil,
+        visitedAt: Date? = nil,
+        visitedTripID: String? = nil,
+        createdAt: Date = .now,
+        updatedAt: Date = .now,
+        updatedBy: String? = nil
+    ) {
+        self.id = id
+        self.displayName = displayName
+        self.cityName = cityName
+        self.countryCode = countryCode
+        self.latitude = latitude
+        self.longitude = longitude
+        self.proposedByAccountID = proposedByAccountID
+        self.reason = reason
+        self.visitedAt = visitedAt
+        self.visitedTripID = visitedTripID
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.updatedBy = updatedBy
+    }
+
+    public var isVisited: Bool { visitedAt != nil }
 }
 
 @Model
@@ -4570,13 +4788,27 @@ public enum SchemaV10: VersionedSchema {
     public static let models: [any PersistentModel.Type] = SchemaV9.models + [Comment.self]
 }
 
-/// Current live schema: V11 plus the four daily-sharing entities (`DailyCircle`,
-/// `DailyMoment`, `DailyReply`, `DailyReaction`). Only standalone tables are
-/// added and none of the 20 V11 entities change, so the stage is lightweight.
-/// Frozen `SchemaV11` lives in `SchemaV11Frozen.swift`; `SchemaV12` keeps
-/// referencing the top-level live classes until `SchemaV13` takes over.
+/// Frozen V12 schema: V11 plus the four daily-sharing entities (`DailyCircle`,
+/// `DailyMoment`, `DailyReply`, `DailyReaction`). References the frozen
+/// `SchemaV11` relationship-graph classes so V12 keeps its exact shipped
+/// checksum and entity hashes after V13 extends `MediaItem` and `Memory`.
 public enum SchemaV12: VersionedSchema {
     public static let versionIdentifier = Schema.Version(12, 0, 0)
+    public static let models: [any PersistentModel.Type] = SchemaV11.models + [
+        DailyCircle.self,
+        DailyMoment.self,
+        DailyReply.self,
+        DailyReaction.self
+    ]
+}
+
+/// Current live schema: V12 plus two optional fields (`MediaItem.dailySourceJSON`,
+/// `Memory.sealedUntilBothWritten`) and four standalone couple-ritual entities
+/// (`MemoryStamp`, `MilestoneDate`, `TimeCapsule`, `WishlistPlace`). Every
+/// addition is an optional column or a new standalone table, so the V12 -> V13
+/// stage is lightweight.
+public enum SchemaV13: VersionedSchema {
+    public static let versionIdentifier = Schema.Version(13, 0, 0)
     public static let models: [any PersistentModel.Type] = [
         MediaItem.self,
         Memory.self,
@@ -4601,12 +4833,16 @@ public enum SchemaV12: VersionedSchema {
         DailyCircle.self,
         DailyMoment.self,
         DailyReply.self,
-        DailyReaction.self
+        DailyReaction.self,
+        MemoryStamp.self,
+        MilestoneDate.self,
+        TimeCapsule.self,
+        WishlistPlace.self
     ]
 }
 
 public enum MomentsMigrationPlan: SchemaMigrationPlan {
-    public static let schemas: [any VersionedSchema.Type] = [SchemaV1.self, SchemaV2.self, SchemaV3.self, SchemaV4.self, SchemaV5.self, SchemaV6.self, SchemaV7.self, SchemaV8.self, SchemaV9.self, SchemaV10.self, SchemaV11.self, SchemaV12.self]
+    public static let schemas: [any VersionedSchema.Type] = [SchemaV1.self, SchemaV2.self, SchemaV3.self, SchemaV4.self, SchemaV5.self, SchemaV6.self, SchemaV7.self, SchemaV8.self, SchemaV9.self, SchemaV10.self, SchemaV11.self, SchemaV12.self, SchemaV13.self]
 
     /// Legacy v1 stores are handled by the launch-time safety gate below.
     /// Every later stage is lightweight: each version only adds tables,
@@ -4614,9 +4850,9 @@ public enum MomentsMigrationPlan: SchemaMigrationPlan {
     /// shapes the live classes no longer match are frozen as nested copies:
     /// V5 and V6 in this file, V7 in SchemaV7Frozen.swift, and the entities
     /// that gained indexes in V11 as V8 to V10 had them, in
-    /// SchemaV10Frozen.swift. V11 is frozen in SchemaV11Frozen.swift; V12 is
-    /// the live, top-level classes. A new version freezes the shapes it changes
-    /// and adds a stage here.
+    /// SchemaV10Frozen.swift. V11 and V12 share the frozen relationship-graph
+    /// classes in SchemaV11Frozen.swift; V13 is the live, top-level classes.
+    /// A new version freezes the shapes it changes and adds a stage here.
     public static let stages: [MigrationStage] = [
         .lightweight(fromVersion: SchemaV2.self, toVersion: SchemaV3.self),
         .lightweight(fromVersion: SchemaV3.self, toVersion: SchemaV4.self),
@@ -4627,7 +4863,8 @@ public enum MomentsMigrationPlan: SchemaMigrationPlan {
         .lightweight(fromVersion: SchemaV8.self, toVersion: SchemaV9.self),
         .lightweight(fromVersion: SchemaV9.self, toVersion: SchemaV10.self),
         .lightweight(fromVersion: SchemaV10.self, toVersion: SchemaV11.self),
-        .lightweight(fromVersion: SchemaV11.self, toVersion: SchemaV12.self)
+        .lightweight(fromVersion: SchemaV11.self, toVersion: SchemaV12.self),
+        .lightweight(fromVersion: SchemaV12.self, toVersion: SchemaV13.self)
     ]
 }
 
@@ -4754,7 +4991,7 @@ public enum MomentsPersistence {
         if inMemory {
             let configuration = ModelConfiguration(isStoredInMemoryOnly: true)
             return try ModelContainer(
-                for: Schema(versionedSchema: SchemaV12.self),
+                for: Schema(versionedSchema: SchemaV13.self),
                 migrationPlan: MomentsMigrationPlan.self,
                 configurations: configuration
             )
@@ -4779,12 +5016,12 @@ public enum MomentsPersistence {
 
         let configuration = ModelConfiguration(
             "Moments",
-            schema: Schema(versionedSchema: SchemaV12.self),
+            schema: Schema(versionedSchema: SchemaV13.self),
             url: storeURL,
             cloudKitDatabase: .none
         )
         return try ModelContainer(
-            for: Schema(versionedSchema: SchemaV12.self),
+            for: Schema(versionedSchema: SchemaV13.self),
             migrationPlan: MomentsMigrationPlan.self,
             configurations: configuration
         )
@@ -4977,6 +5214,26 @@ public enum MomentsPersistence {
         )
         return try ModelContainer(
             for: Schema(versionedSchema: SchemaV11.self),
+            configurations: configuration
+        )
+    }
+
+    /// Creates a V12 store (before the V13 couple-ritual tables and optional
+    /// `MediaItem`/`Memory` fields) for the V12 -> V13 migration test.
+    /// Production stores are opened through ``makeContainer``.
+    public static func makeV12Container(url: URL) throws -> ModelContainer {
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        let configuration = ModelConfiguration(
+            "Moments-v12",
+            schema: Schema(versionedSchema: SchemaV12.self),
+            url: url,
+            cloudKitDatabase: .none
+        )
+        return try ModelContainer(
+            for: Schema(versionedSchema: SchemaV12.self),
             configurations: configuration
         )
     }
