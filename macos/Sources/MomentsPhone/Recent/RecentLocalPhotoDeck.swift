@@ -21,7 +21,9 @@ struct PhoneLocalPhotoImageLoader {
 /// #19), retiring the half-screen `RecentLocalPhotoSheet`. Keeps the ordered
 /// recent local photos across visible day groups so swiping left/right moves
 /// smoothly across local-only photos and library-backed photos alike while
-/// persisting drafts through `RecentDayMemoryStore` and `PhoneActions`.
+/// persisting drafts synchronously whenever a cached `cloudIdentifier` is
+/// available (eliminating stale-draft resurrection on fast paging, clearing,
+/// autosave, or app backgrounding).
 @MainActor
 final class PhoneRecentPhotoDeck {
     let photos: [RecentLocalPhoto]
@@ -32,7 +34,15 @@ final class PhoneRecentPhotoDeck {
     private let livePhotoIDs: Set<String>
     private let photosController: RecentPhotosController
     private let dayMemoryStore: RecentDayMemoryStore
-    private let persistDraftHandler: @MainActor (String, RecentLocalPhoto) -> Void
+    private let actions: PhoneActions?
+    private let customPersistHandler: (@MainActor (String, RecentLocalPhoto) -> Void)?
+    /// Records mid-deck graduations when `saveRecentLocalPhotoDraft` returns
+    /// `.attachedToMediaItem(mediaID:)` so paging away and back in the same
+    /// deck reads the real `Memory` instead of appearing empty.
+    private var attachedLibraryIDByPhotoID: [String: String] = [:]
+    /// Per-photo serialized async cloud-ID lookup tasks (used only when
+    /// `photosController.cachedCloudIdentifier` is not yet populated).
+    private var pendingCloudLookupTasks: [String: Task<Void, Never>] = [:]
 
     init(
         photos: [RecentLocalPhoto],
@@ -41,7 +51,8 @@ final class PhoneRecentPhotoDeck {
         livePhotoIDs: Set<String> = [],
         photosController: RecentPhotosController,
         dayMemoryStore: RecentDayMemoryStore,
-        onPersistDraft: @escaping @MainActor (String, RecentLocalPhoto) -> Void
+        actions: PhoneActions? = nil,
+        onPersistDraft: (@MainActor (String, RecentLocalPhoto) -> Void)? = nil
     ) {
         var seen: Set<String> = []
         var uniquePhotos: [RecentLocalPhoto] = []
@@ -60,7 +71,14 @@ final class PhoneRecentPhotoDeck {
         self.livePhotoIDs = livePhotoIDs
         self.photosController = photosController
         self.dayMemoryStore = dayMemoryStore
-        self.persistDraftHandler = onPersistDraft
+        self.actions = actions
+        self.customPersistHandler = onPersistDraft
+    }
+
+    deinit {
+        for task in pendingCloudLookupTasks.values {
+            task.cancel()
+        }
     }
 
     func photo(for id: String) -> RecentLocalPhoto? {
@@ -68,15 +86,22 @@ final class PhoneRecentPhotoDeck {
     }
 
     func libraryPhotoID(for id: String, in shelf: ChapterShelf) -> String? {
-        guard let libID = photosByID[id]?.libraryPhotoID else { return nil }
+        guard let libID = attachedLibraryIDByPhotoID[id] ?? photosByID[id]?.libraryPhotoID else {
+            return nil
+        }
         let canonical: String = shelf.primaryPhotoID(for: libID)
         return shelf.photo(id: canonical) != nil ? canonical : nil
     }
 
     func initialDraft(for photo: RecentLocalPhoto, actions: PhoneActions) -> String {
-        let cachedCloudID: String? = photo.localAssetID.flatMap { localID in
-            photosController.assets.first(where: { $0.localIdentifier == localID })?.cloudIdentifier
+        if let attachedID = attachedLibraryIDByPhotoID[photo.id] {
+            let attachedText: String = actions.memoryText(for: attachedID)
+            if !attachedText.isEmpty {
+                return attachedText
+            }
         }
+        let localID: String = photo.localAssetID ?? photo.id
+        let cachedCloudID: String? = photosController.cachedCloudIdentifier(forLocalIdentifier: localID)
         let syncedDraft: String = actions.recentLocalPhotoDraft(forCloudIdentifier: cachedCloudID)
         if !syncedDraft.isEmpty {
             return syncedDraft
@@ -84,8 +109,73 @@ final class PhoneRecentPhotoDeck {
         return dayMemoryStore.localPhotoMemory(for: photo.id)
     }
 
-    func saveDraft(_ text: String, for photo: RecentLocalPhoto) {
-        persistDraftHandler(text, photo)
+    /// Persists a local photo draft synchronously to both `dayMemoryStore` and
+    /// `PhoneActions` whenever `cloudIdentifier` is cached in `photosController`,
+    /// eliminating any async window during fast paging, clearing, autosaving,
+    /// or backgrounding. When `cloudIdentifier` is not cached yet, cancels any
+    /// prior lookup for `photo.id` and re-reads the latest text from
+    /// `dayMemoryStore` upon completion so stale drafts can never overwrite newer edits.
+    func saveDraft(_ text: String, for photo: RecentLocalPhoto, actions: PhoneActions? = nil) {
+        if let customPersistHandler {
+            customPersistHandler(text, photo)
+            return
+        }
+        let resolvedActions: PhoneActions? = actions ?? self.actions
+        dayMemoryStore.saveLocalPhotoMemory(text, for: photo.id)
+        pendingCloudLookupTasks[photo.id]?.cancel()
+        pendingCloudLookupTasks.removeValue(forKey: photo.id)
+
+        guard let resolvedActions else { return }
+        let localID: String = photo.localAssetID ?? photo.id
+        if let cachedCloudID = photosController.cachedCloudIdentifier(forLocalIdentifier: localID) {
+            let outcome: RecentDraftSaveOutcome = resolvedActions.saveRecentLocalPhotoDraft(
+                text,
+                localIdentifier: localID,
+                cloudIdentifier: cachedCloudID
+            )
+            handleSaveOutcome(outcome, for: photo)
+            return
+        }
+
+        let photoID: String = photo.id
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let cloudID: String? = await self.photosController.cloudIdentifier(forLocalIdentifier: localID)
+            guard !Task.isCancelled else { return }
+            let latestText: String = self.dayMemoryStore.localPhotoMemory(for: photoID)
+            let outcome: RecentDraftSaveOutcome = resolvedActions.saveRecentLocalPhotoDraft(
+                latestText,
+                localIdentifier: localID,
+                cloudIdentifier: cloudID
+            )
+            self.handleSaveOutcome(outcome, for: photo)
+            self.pendingCloudLookupTasks.removeValue(forKey: photoID)
+        }
+        pendingCloudLookupTasks[photoID] = task
+    }
+
+    private func handleSaveOutcome(_ outcome: RecentDraftSaveOutcome, for photo: RecentLocalPhoto) {
+        if case .attachedToMediaItem(let mediaID) = outcome {
+            attachedLibraryIDByPhotoID[photo.id] = mediaID
+            dayMemoryStore.saveLocalPhotoMemory("", for: photo.id)
+        }
+    }
+
+    func waitForPendingLookups() async {
+        while !pendingCloudLookupTasks.isEmpty {
+            let tasks = Array(pendingCloudLookupTasks.values)
+            for task in tasks {
+                await task.value
+            }
+        }
+    }
+
+    func bestCachedImage(for pageID: String, thumbnails: PhoneThumbnails, shelf: ChapterShelf) -> UIImage? {
+        if let libID = libraryPhotoID(for: pageID, in: shelf) {
+            return thumbnails.bestCachedImage(for: libID)
+        }
+        guard let localID = photosByID[pageID]?.localAssetID else { return nil }
+        return photosController.anyCachedThumbnail(forLocalIdentifier: localID)
     }
 
     func playbackInfo(for photo: RecentLocalPhoto) -> PhoneMediaPlaybackInfo? {
@@ -97,15 +187,14 @@ final class PhoneRecentPhotoDeck {
         } else {
             return nil
         }
-        let cloudID: String? = photo.localAssetID.flatMap { localID in
-            photosController.assets.first(where: { $0.localIdentifier == localID })?.cloudIdentifier
-        }
+        let localID: String? = photo.localAssetID
+        let cloudID: String? = localID.flatMap { photosController.cachedCloudIdentifier(forLocalIdentifier: $0) }
         return PhoneMediaPlaybackInfo(
             photoID: photo.id,
             kind: kind,
             duration: videoDurationsByPhotoID[photo.id],
             isOwnPhoto: true,
-            photosLocalIdentifier: photo.localAssetID,
+            photosLocalIdentifier: localID,
             photosCloudIdentifier: cloudID
         )
     }
@@ -119,12 +208,7 @@ final class PhoneRecentPhotoDeck {
                 return 0
             },
             bestCachedImage: { [weak self, thumbnails, shelf] pageID in
-                guard let self else { return nil }
-                if let libID = self.libraryPhotoID(for: pageID, in: shelf) {
-                    return thumbnails.bestCachedImage(for: libID)
-                }
-                guard let localID = self.photosByID[pageID]?.localAssetID else { return nil }
-                return self.photosController.anyCachedThumbnail(forLocalIdentifier: localID)
+                self?.bestCachedImage(for: pageID, thumbnails: thumbnails, shelf: shelf)
             },
             exactCachedImage: { [weak self, thumbnails, shelf] pageID, longEdge in
                 guard let self else { return nil }

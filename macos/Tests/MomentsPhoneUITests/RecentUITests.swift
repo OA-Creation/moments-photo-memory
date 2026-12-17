@@ -425,6 +425,68 @@ final class RecentUITests: PhoneUITestCase {
         _ = expect("recent.days.list", "tapping Back should return cleanly to Recent")
     }
 
+    func testRecentOnThisDayCardOpensPhotoAndDismissesForToday() {
+        launch(scenario: "threeChapters", more: ["-MomentsPhoneOnThisDayDate", "2026-02-03"])
+        _ = expectRootTitle(for: "tab.recent", "the Recent heading did not appear")
+
+        _ = expect("recent.onThisDay.card", "On This Day Today card did not appear on Recent")
+        let openButton: XCUIElement = expect("recent.onThisDay.open", "On This Day open target missing")
+        openButton.tap()
+        let backButton: XCUIElement = expect("writing.back", "tapping On This Day card did not open the photo page")
+        backButton.tap()
+
+        _ = expect("recent.onThisDay.card", "On This Day card should remain visible after returning from the photo")
+        let dismissButton: XCUIElement = expect("recent.onThisDay.dismiss", "On This Day dismiss button missing")
+        dismissButton.tap()
+
+        XCTAssertTrue(
+            app.descendants(matching: .any).matching(identifier: "recent.onThisDay.card").firstMatch
+                .waitForNonExistence(timeout: timeout),
+            "tapping × on On This Day card did not hide it for today"
+        )
+        _ = expect("recent.whatsNew.card", "What's new should remain visible after dismissing On This Day")
+    }
+
+    /// Product #32 (IT2) preserved inside the unified full-screen `WritingPage`
+    /// flow (S5a-1, #19): shows the quiet not-imported footnote in both reading
+    /// and typing modes for local-only Recent photos and closes cleanly via Back.
+    func testRecentLocalPhotoSheetShowsNotImportedFootnote() {
+        launch(scenario: "empty", more: ["-MomentsPhonePhotosAccess", "authorized", "-MomentsPhoneNoRecentPeople"])
+        _ = expect("recent.days.list", "day-grouped photos did not appear in stage 2")
+
+        let leadPhoto: XCUIElement = expect("recent.day.photo.lead", "lead local photo tile missing")
+        leadPhoto.tap()
+
+        _ = expect("writing.back", "tapping a local photo did not open full-screen WritingPage")
+        _ = expect("recent.localPhoto.notImportedHint", "not-imported footnote did not appear on full-screen local photo")
+
+        expect("writing.prompt", "Write a memory prompt missing on local photo").tap()
+        _ = expect("writing.editor", "floating composer editor did not appear for local photo")
+        _ = expect("recent.localPhoto.notImportedHint", "not-imported footnote should stay visible while writing on local photo")
+
+        expect("writing.back", "Back button missing on full-screen local photo").tap()
+        _ = expect("recent.days.list", "tapping Back should return cleanly to Recent")
+    }
+
+    func testRecentPeopleAllTileSwitchesToMomentsAndOpensPeopleFilterSubpage() {
+        launch(scenario: "threeChapters", more: ["-MomentsPhonePhotosAccess", "authorized"])
+        _ = expectRootTitle(for: "tab.recent", "the Recent heading did not appear")
+
+        let allPeopleTile: XCUIElement = expect("recent.people.all", "trailing 'N people / All' tile did not appear")
+        allPeopleTile.tap()
+
+        _ = expect("chapters.filter.people.subpage", "tapping 'N people / All' did not open Moments filter sheet on its People subpage")
+        let doneButton: XCUIElement = expect("chapters.filter.people.done", "Done button missing on People filter subpage")
+        doneButton.tap()
+
+        XCTAssertTrue(
+            app.descendants(matching: .any).matching(identifier: "chapters.filter.people.subpage").firstMatch
+                .waitForNonExistence(timeout: timeout),
+            "tapping Done on People filter subpage did not dismiss the filter sheet"
+        )
+        _ = expectRootTitle(for: "tab.moments", "Moments heading should be visible after dismissing the People filter subpage")
+    }
+
     private func scrollToElement(_ identifier: String, maxSwipes: Int = 6) {
         let target: XCUIElement = app.descendants(matching: .any).matching(identifier: identifier).firstMatch
         for _ in 0..<maxSwipes {
