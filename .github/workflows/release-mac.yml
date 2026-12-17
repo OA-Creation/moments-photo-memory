@@ -292,6 +292,8 @@ jobs:
           fi
           grep -q "<string>iCloud.com.momentsphotomemory.Moments</string>" "$profile_plist" \
             || { echo "::error::Provisioning profile does not include iCloud.com.momentsphotomemory.Moments."; exit 1; }
+          grep -q "<string>group.com.momentsphotomemory.Moments</string>" "$profile_plist" \
+            || { echo "::error::Provisioning profile does not include App Group group.com.momentsphotomemory.Moments."; exit 1; }
 
           xcode_profiles="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
           legacy_profiles="$HOME/Library/MobileDevice/Provisioning Profiles"
@@ -381,6 +383,7 @@ jobs:
           text = Path(src_path).read_text(encoding="utf-8")
           text = text.replace("$(AppIdentifierPrefix)", f"{team_id}.")
           text = text.replace("$(MOMENTS_ICLOUD_CONTAINER)", "iCloud.com.momentsphotomemory.Moments")
+          text = text.replace("$(MOMENTS_APP_GROUP)", "group.com.momentsphotomemory.Moments")
           text = text.replace("$(MOMENTS_APS_ENVIRONMENT)", "production")
           if "$(" in text:
               raise SystemExit(f"Unexpanded placeholder remains in {src_path}")
@@ -495,6 +498,8 @@ jobs:
           }
           grep -q "<string>$container</string>" "$RELEASE_OUT/entitlements.plist" \
             || { echo "::error::Signed app does not name iCloud container $container."; exit 1; }
+          grep -q "<string>group.com.momentsphotomemory.Moments</string>" "$RELEASE_OUT/entitlements.plist" \
+            || { echo "::error::Signed app does not name App Group group.com.momentsphotomemory.Moments."; exit 1; }
           signed_keychain_groups="$(entitlement keychain-access-groups)"
           grep -qF "${APPLE_TEAM_ID}.${bundle_id}" <<<"$signed_keychain_groups" \
             || { echo "::error::Signed app keychain-access-groups does not include ${APPLE_TEAM_ID}.${bundle_id}."; exit 1; }

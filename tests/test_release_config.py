@@ -583,6 +583,11 @@ class CloudReleaseWorkflowTests(unittest.TestCase):
                 self.assertIn("-exportArchive", export_cmd)
 
                 out_dir = runner_temp / "Moments-Builds.noindex" / "0.11.0-42"
+                expanded_ent = plistlib.loads((out_dir / "Moments.expanded.entitlements").read_bytes())
+                self.assertEqual(
+                    expanded_ent["com.apple.security.application-groups"],
+                    ["group.com.momentsphotomemory.Moments"],
+                )
                 expanded_entitlements_path = out_dir / "Moments.expanded.entitlements"
                 expanded_text = expanded_entitlements_path.read_text(encoding="utf-8")
                 self.assertNotIn("$(", expanded_text)
@@ -624,6 +629,12 @@ class CloudReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("keychain-access-groups", verify_script)
         self.assertIn("${APPLE_TEAM_ID}.${bundle_id}", verify_script)
         self.assertIn("AppIdentifierPrefix", verify_script)
+        self.assertIn("group.com.momentsphotomemory.Moments", verify_script)
+        profile_script = self.script_for("Configure temporary keychain, Developer ID certificate and provisioning profile")
+        self.assertIn("group.com.momentsphotomemory.Moments", profile_script)
+        mac_script = SCRIPT.read_text(encoding="utf-8")
+        self.assertIn('MOMENTS_APP_GROUP=$app_group', mac_script)
+        self.assertIn('<string>$app_group</string>', mac_script)
 
     def test_release_mac_script_passes_system_bash_syntax_check(self):
         result = subprocess.run(

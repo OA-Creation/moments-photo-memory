@@ -65,6 +65,9 @@ enum SyncModelCoding {
         record.set("deletedAt", item.deletedAt)
         record.set("deletedBy", item.deletedBy)
         record.set("ownerAccountID", item.ownerAccountID)
+        if let dailySourceJSON = item.dailySourceJSON, !dailySourceJSON.isEmpty {
+            record.set("dailySourceJSON", dailySourceJSON)
+        }
         record.set("updatedAt", item.updatedAt)
         record.set("updatedBy", item.updatedBy)
         return record
@@ -124,6 +127,9 @@ enum SyncModelCoding {
         record.set("authorAccountID", memory.authorAccountID)
         record.set("createdAt", memory.createdAt)
         record.set("revision", memory.revision)
+        if memory.isSealedUntilBothWritten {
+            record.set("sealedUntilBothWritten", true)
+        }
         record.set("updatedAt", memory.updatedAt)
         record.set("updatedBy", memory.updatedBy)
         return record
