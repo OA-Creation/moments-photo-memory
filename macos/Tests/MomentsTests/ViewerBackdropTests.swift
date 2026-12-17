@@ -1,5 +1,6 @@
 import AppKit
 import CoreGraphics
+import MomentsCore
 import SwiftUI
 import XCTest
 @testable import Moments
@@ -149,5 +150,106 @@ final class ViewerBackdropTests: XCTestCase {
         XCTAssertTrue(view.isHidden)
         XCTAssertEqual(view.state, .inactive)
         XCTAssertEqual(view.alphaValue, 0, accuracy: 0.001)
+    }
+
+    func testWindowHostedVisualEffectDefersBlurRevealUntilCardFadeInAndCancelsOnEarlyClose() async throws {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: true
+        )
+        let view = PassThroughVisualEffectView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        window.contentView?.addSubview(view)
+        let light = ViewerBackdropStyle.resolved(for: .light)
+
+        view.apply(style: light, isVisible: false)
+        XCTAssertTrue(view.isHidden)
+        XCTAssertEqual(view.state, .inactive)
+
+        // Opening in a live window keeps CABackdropLayer hidden during MotionTiming.fadeIn
+        // so it does not snap bright over a dark surface before the card fades in.
+        view.apply(style: light, isVisible: true)
+        XCTAssertTrue(view.isHidden)
+        XCTAssertEqual(view.state, .inactive)
+
+        // Closing before the reveal fires cancels it cleanly.
+        view.apply(style: light, isVisible: false)
+        try await Task.sleep(for: .seconds(MotionTiming.fadeIn + 0.08))
+        XCTAssertTrue(view.isHidden)
+        XCTAssertEqual(view.state, .inactive)
+
+        // Re-opening and letting MotionTiming.fadeIn finish activates the HUD blur.
+        view.apply(style: light, isVisible: true)
+        XCTAssertTrue(view.isHidden)
+        try await Task.sleep(for: .seconds(MotionTiming.fadeIn + 0.08))
+        XCTAssertFalse(view.isHidden)
+        XCTAssertEqual(view.state, .active)
+        XCTAssertEqual(view.alphaValue, 1, accuracy: 0.001)
+    }
+
+    func testWindowHostedCardShadowDefersRevealCancelsOnDetachAndRevealsOnReattach() async throws {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: true
+        )
+        let light = ViewerBackdropStyle.resolved(for: .light)
+
+        let shadow = ViewerCardShadowView(style: light)
+        shadow.frame = NSRect(x: 0, y: 0, width: 300, height: 200)
+        window.contentView?.addSubview(shadow)
+        XCTAssertTrue(shadow.isHidden)
+        XCTAssertEqual(shadow.alphaValue, 0, accuracy: 0.001)
+
+        // Detaching before MotionTiming.fadeIn finishes cancels the pending reveal.
+        shadow.removeFromSuperview()
+        try await Task.sleep(for: .seconds(MotionTiming.fadeIn + 0.08))
+        XCTAssertTrue(shadow.isHidden)
+        XCTAssertEqual(shadow.alphaValue, 0, accuracy: 0.001)
+
+        // Re-attaching must reschedule reveal rather than staying permanently hidden.
+        window.contentView?.addSubview(shadow)
+        XCTAssertTrue(shadow.isHidden)
+        XCTAssertEqual(shadow.alphaValue, 0, accuracy: 0.001)
+        try await Task.sleep(for: .seconds(MotionTiming.fadeIn + 0.08))
+        XCTAssertFalse(shadow.isHidden)
+        XCTAssertEqual(shadow.alphaValue, 1, accuracy: 0.001)
+    }
+
+    func testWindowHostedCardShadowCancelsPendingRevealOnCloseWhileAttachedAndReopensCleanly() async throws {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: true
+        )
+        let light = ViewerBackdropStyle.resolved(for: .light)
+
+        let shadow = ViewerCardShadowView(style: light, isVisible: true)
+        shadow.frame = NSRect(x: 0, y: 0, width: 300, height: 200)
+        window.contentView?.addSubview(shadow)
+        XCTAssertTrue(shadow.isHidden)
+        XCTAssertEqual(shadow.alphaValue, 0, accuracy: 0.001)
+
+        // Quick close while the view remains attached during Motion.fadeOut cancels
+        // the reveal task immediately so the shadow/fill never pops in mid-dismissal.
+        shadow.apply(style: light, isVisible: false)
+        try await Task.sleep(for: .seconds(MotionTiming.fadeIn + 0.08))
+        XCTAssertTrue(shadow.isHidden)
+        XCTAssertEqual(shadow.alphaValue, 0, accuracy: 0.001)
+
+        // Reopening while still attached schedules a fresh reveal timer.
+        shadow.apply(style: light, isVisible: true)
+        XCTAssertTrue(shadow.isHidden)
+        try await Task.sleep(for: .seconds(MotionTiming.fadeIn + 0.08))
+        XCTAssertFalse(shadow.isHidden)
+        XCTAssertEqual(shadow.alphaValue, 1, accuracy: 0.001)
+
+        // Closing after reveal hides the shadow/fill immediately.
+        shadow.apply(style: light, isVisible: false)
+        XCTAssertTrue(shadow.isHidden)
+        XCTAssertEqual(shadow.alphaValue, 0, accuracy: 0.001)
     }
 }

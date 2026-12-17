@@ -1142,9 +1142,13 @@ final class PhonePhotoPagerCell: UICollectionViewCell {
         }
 
         let targetLongEdge: Int = PhoneThumbnails.quantizedScreenLongEdge(for: viewportSize, scale: displayScale)
-        let edition: Int = customImageLoader?.edition(photoID) ?? thumbnails.edition(of: photoID)
+        let edition: Int = customImageLoader != nil
+            ? customImageLoader!.edition(photoID)
+            : thumbnails.edition(of: photoID)
         let nextLoadKey = "\(photoID)-\(targetLongEdge)-\(edition)"
-        let ramImage: UIImage? = customImageLoader?.bestCachedImage(photoID) ?? thumbnails.bestCachedImage(for: photoID)
+        let ramImage: UIImage? = customImageLoader != nil
+            ? customImageLoader!.bestCachedImage(photoID)
+            : thumbnails.bestCachedImage(for: photoID)
 
         if let cachedSharp = Self.cachedSharpImage(
             for: photoID,
@@ -1159,10 +1163,13 @@ final class PhonePhotoPagerCell: UICollectionViewCell {
         }
 
         let activeSharp: UIImage? = (sharpPhotoID == photoID) ? sharpImage : nil
-        let isDemo: Bool = customImageLoader?.isSyntheticDemo(photoID) ?? thumbnails.isSyntheticDemo(photoID: photoID)
+        let isDemo: Bool = customImageLoader != nil
+            ? customImageLoader!.isSyntheticDemo(photoID)
+            : thumbnails.isSyntheticDemo(photoID: photoID)
         let resolvedDemoAspect: Double? = isDemo
-            ? (customImageLoader?.displayAspectRatio(photoID, knownAspectRatio)
-                ?? thumbnails.displayAspectRatio(for: photoID, shelfAspectRatio: knownAspectRatio))
+            ? (customImageLoader != nil
+                ? customImageLoader!.displayAspectRatio(photoID, knownAspectRatio)
+                : thumbnails.displayAspectRatio(for: photoID, shelfAspectRatio: knownAspectRatio))
             : nil
         let preferredAspect: Double? = isDemo ? resolvedDemoAspect : (activeSharp == nil ? knownAspectRatio : nil)
         coordinator.configure(
@@ -1223,12 +1230,17 @@ final class PhonePhotoPagerCell: UICollectionViewCell {
     ) async {
         guard targetLongEdge > 0 else { return }
         let startedAt = ContinuousClock.now
-        let ramThumbnail: UIImage? = customImageLoader?.bestCachedImage(photoID) ?? thumbnails.bestCachedImage(for: photoID)
+        let ramThumbnail: UIImage? = customImageLoader != nil
+            ? customImageLoader!.bestCachedImage(photoID)
+            : thumbnails.bestCachedImage(for: photoID)
         let hadRAMThumbnail: Bool = ramThumbnail != nil
-        let isDemo: Bool = customImageLoader?.isSyntheticDemo(photoID) ?? thumbnails.isSyntheticDemo(photoID: photoID)
+        let isDemo: Bool = customImageLoader != nil
+            ? customImageLoader!.isSyntheticDemo(photoID)
+            : thumbnails.isSyntheticDemo(photoID: photoID)
         let preferredAspect: Double? = isDemo
-            ? (customImageLoader?.displayAspectRatio(photoID, knownAspectRatio)
-                ?? thumbnails.displayAspectRatio(for: photoID, shelfAspectRatio: knownAspectRatio))
+            ? (customImageLoader != nil
+                ? customImageLoader!.displayAspectRatio(photoID, knownAspectRatio)
+                : thumbnails.displayAspectRatio(for: photoID, shelfAspectRatio: knownAspectRatio))
             : nil
 
         if let cachedSharp = Self.cachedSharpImage(
@@ -1302,7 +1314,9 @@ final class PhonePhotoPagerCell: UICollectionViewCell {
         sharpPhotoID = photoID
         sharpImage = loaded
         sharpVisible = true
-        let refreshedRAM: UIImage? = customImageLoader?.bestCachedImage(photoID) ?? thumbnails.bestCachedImage(for: photoID)
+        let refreshedRAM: UIImage? = customImageLoader != nil
+            ? customImageLoader!.bestCachedImage(photoID)
+            : thumbnails.bestCachedImage(for: photoID)
         coordinator.configure(
             photoID: photoID,
             ramImage: refreshedRAM,
@@ -1336,8 +1350,13 @@ final class PhonePhotoPagerCell: UICollectionViewCell {
         thumbnails: PhoneThumbnails,
         customImageLoader: PhoneLocalPhotoImageLoader?
     ) -> UIImage? {
-        if let exact = customImageLoader?.exactCachedImage(photoID, targetLongEdge)
-            ?? thumbnails.cachedImage(for: photoID, longEdgePixels: targetLongEdge) {
+        let exact: UIImage?
+        if let customImageLoader {
+            exact = customImageLoader.exactCachedImage(photoID, targetLongEdge)
+        } else {
+            exact = thumbnails.cachedImage(for: photoID, longEdgePixels: targetLongEdge)
+        }
+        if let exact {
             return exact
         }
         if let ramFallback,

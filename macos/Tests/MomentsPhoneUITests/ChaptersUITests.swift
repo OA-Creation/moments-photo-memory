@@ -190,4 +190,92 @@ final class ChaptersUITests: PhoneUITestCase {
         XCTAssertTrue(openTab("tab.chapters"), "the tab bar has no Chapters tab")
         expect("chapters.joining", "joining scenario should show JoiningBanner")
     }
+
+    func testFootprintsBarOpensWorldMapAndSwitchesAllAndTogetherInChinese() {
+        let captureAppearance = ProcessInfo.processInfo.environment["M3_APPEARANCE"]
+        let shouldCapture = ProcessInfo.processInfo.environment["M3_CAPTURE_SHOTS"] == "1"
+        if let captureAppearance {
+            XCUIDevice.shared.appearance = captureAppearance == "dark" ? .dark : .light
+        }
+        defer {
+            if captureAppearance != nil { XCUIDevice.shared.appearance = .light }
+        }
+        func attachShot(_ name: String) {
+            guard shouldCapture else { return }
+            settle(0.8)
+            let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+        let suffix = captureAppearance == "dark" ? "dark" : "light"
+
+        launch(language: "zh-Hans", more: ["-MomentsPhoneUITestFootprintsSamples"])
+        XCTAssertTrue(openTab("tab.chapters"), "the tab bar has no Chapters tab")
+
+        let bar: XCUIElement = expect("chapters.footprints.bar", "Chapters should show the 42 pt footprints bar")
+        XCTAssertTrue(bar.label.contains("足迹"), "Footprints bar should include 足迹: \(bar.label)")
+        XCTAssertTrue(bar.label.contains("5 国"), "Footprints bar should show country count: \(bar.label)")
+        XCTAssertTrue(bar.label.contains("5 城"), "Footprints bar should show city count: \(bar.label)")
+        XCTAssertTrue(bar.label.contains("一起 4 国"), "Footprints bar should show together count: \(bar.label)")
+        XCTAssertFalse(bar.label.contains("想去"), "Footprints bar must omit wishlist count: \(bar.label)")
+        attachShot("m3-bar-\(suffix)")
+
+        bar.tap()
+        expect("footprints.map.screen", "Tapping footprints bar did not open full-screen world map")
+        let scopeSwitch: XCUIElement = expect("footprints.map.scope", "World map should show All footprints | Together switch")
+        let allHeadline: XCUIElement = expect("footprints.map.headline", "World map headline missing")
+        XCTAssertTrue(allHeadline.label.contains("5 个国家"), "All scope headline mismatch: \(allHeadline.label)")
+        let windowFrame: CGRect = app.windows.firstMatch.frame
+        let soloPin: XCUIElement = app.buttons["雷克雅未克"].firstMatch
+        let sharedPin: XCUIElement = app.buttons["慕尼黑"].firstMatch
+        XCTAssertTrue(soloPin.waitForExistence(timeout: timeout), "Solo city pin should appear on All footprints map")
+        XCTAssertTrue(sharedPin.waitForExistence(timeout: timeout), "Shared city pin should appear on All footprints map")
+        XCTAssertTrue(windowFrame.intersects(soloPin.frame), "Solo pin should be framed on-screen: \(soloPin.frame)")
+        XCTAssertTrue(windowFrame.intersects(sharedPin.frame), "Shared pin should be framed on-screen: \(sharedPin.frame)")
+        attachShot("m3-map-all-\(suffix)")
+
+        let togetherButton: XCUIElement = scopeSwitch.buttons["一起去过"].firstMatch
+        XCTAssertTrue(togetherButton.waitForExistence(timeout: timeout), "Together segment button missing")
+        togetherButton.tap()
+        settle(0.6)
+
+        let togetherHeadline: XCUIElement = expect("footprints.map.headline", "Together headline missing")
+        XCTAssertTrue(togetherHeadline.label.contains("4 国"), "Together scope headline should filter solo cities: \(togetherHeadline.label)")
+        XCTAssertTrue(soloPin.waitForNonExistence(timeout: timeout), "Solo city pin should disappear in Together scope")
+        XCTAssertTrue(sharedPin.waitForExistence(timeout: timeout), "Shared city pin should remain visible in Together scope")
+        XCTAssertTrue(windowFrame.intersects(sharedPin.frame), "Shared pin should remain framed on-screen in Together scope: \(sharedPin.frame)")
+        attachShot("m3-map-together-\(suffix)")
+
+        let allButton: XCUIElement = scopeSwitch.buttons["全部足迹"].firstMatch
+        allButton.tap()
+        settle(0.3)
+
+        expect("footprints.map.countriesButton", "Visited countries button missing").tap()
+        expect("footprints.countries.sheet", "Visited countries sheet did not appear")
+        expect("footprints.countries.close", "Visited countries close button missing").tap()
+        XCTAssertTrue(
+            app.descendants(matching: .any)["footprints.countries.sheet"].waitForNonExistence(timeout: timeout),
+            "Visited countries sheet did not close"
+        )
+
+        expect("footprints.map.close", "Close button missing on world map").tap()
+        XCTAssertTrue(
+            app.descendants(matching: .any)["footprints.map.screen"].waitForNonExistence(timeout: timeout),
+            "World map did not dismiss"
+        )
+    }
+
+    func testFootprintsMapHidesTogetherSwitchWithoutPartnerOrSharing() {
+        launch(language: "zh-Hans", more: ["-MomentsPhoneUITestFootprintsSamples", "-MomentsPhoneUITestFootprintsSolo"])
+        XCTAssertTrue(openTab("tab.chapters"), "the tab bar has no Chapters tab")
+
+        let bar: XCUIElement = expect("chapters.footprints.bar", "Solo user with geotagged chapters should still see footprints bar")
+        XCTAssertFalse(bar.label.contains("一起"), "Solo bar must omit together count: \(bar.label)")
+
+        bar.tap()
+        expect("footprints.map.screen", "World map did not open in solo mode")
+        XCTAssertNil(find("footprints.map.scope", timeout: 1.0), "Together switch must stay hidden without partner or sharing")
+        expect("footprints.map.close", "Close button missing").tap()
+    }
 }

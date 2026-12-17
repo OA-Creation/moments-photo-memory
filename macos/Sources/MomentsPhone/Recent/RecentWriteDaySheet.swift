@@ -307,3 +307,20 @@ struct RecentWriteDaySheet: View {
         dismiss()
     }
 }
+
+/// Centralised display rule and warm copy for the not-imported local photo
+/// footnote (Product #32), kept in one policy for easy tweaks.
+enum RecentNotImportedHintPolicy {
+    static let isEnabled = true
+
+    static func shouldShow(isImportedToLibrary: Bool, isEnabled: Bool = isEnabled) -> Bool {
+        isEnabled && !isImportedToLibrary
+    }
+
+    static var message: String {
+        String(
+            localized: "Saved here for now — once imported on Mac, it merges into a chapter automatically.",
+            table: "Recent"
+        )
+    }
+}
