@@ -4573,10 +4573,31 @@ public enum SchemaV10: VersionedSchema {
 /// Current live schema: V11 plus the four daily-sharing entities (`DailyCircle`,
 /// `DailyMoment`, `DailyReply`, `DailyReaction`). Only standalone tables are
 /// added and none of the 20 V11 entities change, so the stage is lightweight.
-/// Frozen `SchemaV11` lives in `SchemaV11Frozen.swift`.
+/// Frozen `SchemaV11` lives in `SchemaV11Frozen.swift`; `SchemaV12` keeps
+/// referencing the top-level live classes until `SchemaV13` takes over.
 public enum SchemaV12: VersionedSchema {
     public static let versionIdentifier = Schema.Version(12, 0, 0)
-    public static let models: [any PersistentModel.Type] = SchemaV11.models + [
+    public static let models: [any PersistentModel.Type] = [
+        MediaItem.self,
+        Memory.self,
+        MemoryRevision.self,
+        Place.self,
+        PlaceOverride.self,
+        Trip.self,
+        Tag.self,
+        MediaTag.self,
+        Favorite.self,
+        UserGroup.self,
+        UserGroupItem.self,
+        Person.self,
+        FaceObservation.self,
+        FaceScanRecord.self,
+        PhotoNote.self,
+        PlaceNote.self,
+        CollectionMemory.self,
+        ImportSource.self,
+        LocalDecision.self,
+        Comment.self,
         DailyCircle.self,
         DailyMoment.self,
         DailyReply.self,
