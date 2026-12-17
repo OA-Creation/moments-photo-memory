@@ -307,4 +307,124 @@ final class MapTogetherFootprintsTests: XCTestCase {
             signalsByID: ["p2": MapTogetherPhotoSignals(id: "p2", owner: .partner)]
         ))
     }
+
+    func testYearFilterPreservesQualificationForTimezoneSplitCouplePair() {
+        // Couple visits Tokyo on local 2025-01-01 (Asia/Tokyo, UTC+9):
+        // - p-tokyo-me: 2024-12-31 17:00 UTC (2025-01-01 02:00 JST) -> Calendar.current in Americas/UTC buckets into 2024
+        // - p-tokyo-partner: 2025-01-01 06:00 UTC (2025-01-01 15:00 JST) -> 2025
+        // Plus a solo 2025 photo in Reykjavik that must stay excluded in Together scope.
+        let tokyo = PlaceCluster(
+            id: "c-tokyo", level: .city, stopIDs: ["p-tokyo-me", "p-tokyo-partner"],
+            center: GeoPoint(latitude: 35.68, longitude: 139.77), firstDate: dayNextYear
+        )
+        let reykjavik = PlaceCluster(
+            id: "c-reykjavik", level: .city, stopIDs: ["p-ice-solo"],
+            center: GeoPoint(latitude: 64.15, longitude: -21.94), firstDate: dayNextYear
+        )
+        let snapshot = FootprintsSnapshot(
+            cityClusters: [tokyo, reykjavik],
+            overviewSegments: [],
+            cameraTarget: FootprintsCalculator.cameraTarget(for: [tokyo, reykjavik])
+        )
+        let geocoding: [String: FootprintsGeocodeResult] = [
+            "c-tokyo": FootprintsGeocodeResult(countryCode: "JP", countryName: "Japan", cityName: "Tokyo"),
+            "c-reykjavik": FootprintsGeocodeResult(countryCode: "IS", countryName: "Iceland", cityName: "Reykjavik")
+        ]
+        let signals: [String: MapTogetherPhotoSignals] = [
+            "p-tokyo-me": MapTogetherPhotoSignals(
+                id: "p-tokyo-me", owner: .me, dayKey: "2025-01-01",
+                timeZoneOffsetMinutes: 540, timeZoneIdentifier: "Asia/Tokyo"
+            ),
+            "p-tokyo-partner": MapTogetherPhotoSignals(
+                id: "p-tokyo-partner", owner: .partner, dayKey: "2025-01-01",
+                timeZoneOffsetMinutes: 540, timeZoneIdentifier: "Asia/Tokyo"
+            ),
+            "p-ice-solo": MapTogetherPhotoSignals(id: "p-ice-solo", owner: .me, dayKey: "2025-06-01")
+        ]
+        let context = MapTogetherContext(
+            signalsByID: signals, factsByID: [:], mePersonID: nil, partnerPersonID: nil,
+            myFacePhotoIDs: [], partnerFacePhotoIDs: [], sharedTripIDs: [],
+            hasPartnerOrSharing: true, isTopLevelFootprints: true
+        )
+
+        // Year 2025 keeps only partner's half of the timezone-split pair.
+        let evalYear2025Together = MapTogetherFootprints.evaluate(
+            snapshot: snapshot, geocoding: geocoding, offline: [:], nothingFound: [],
+            context: context, requestedScope: .together,
+            visiblePhotoIDs: ["p-tokyo-partner"]
+        )
+        XCTAssertEqual(evalYear2025Together.result.togetherPhotoIDs, ["p-tokyo-me", "p-tokyo-partner"])
+        XCTAssertEqual(evalYear2025Together.displayedSummary.countryCount, 1)
+        XCTAssertEqual(evalYear2025Together.displayedSummary.cityCount, 1)
+        XCTAssertEqual(evalYear2025Together.displayedSummary.countryCodes, ["JP"])
+        XCTAssertEqual(evalYear2025Together.displayedSummary.photoCount, 1)
+
+        // Even if visiblePhotoIDs includes all 2025 photos (both together survivor and solo),
+        // Together counts only Tokyo while All counts both Tokyo and Reykjavik.
+        let evalYear2025Both = MapTogetherFootprints.evaluate(
+            snapshot: snapshot, geocoding: geocoding, offline: [:], nothingFound: [],
+            context: context, requestedScope: .together,
+            visiblePhotoIDs: ["p-tokyo-partner", "p-ice-solo"]
+        )
+        XCTAssertEqual(evalYear2025Both.displayedSummary.countryCount, 1)
+        XCTAssertEqual(evalYear2025Both.displayedSummary.cityCount, 1)
+        XCTAssertEqual(evalYear2025Both.displayedSummary.countryCodes, ["JP"])
+
+        let evalYear2025All = MapTogetherFootprints.evaluate(
+            snapshot: snapshot, geocoding: geocoding, offline: [:], nothingFound: [],
+            context: context, requestedScope: .all,
+            visiblePhotoIDs: ["p-tokyo-partner", "p-ice-solo"]
+        )
+        XCTAssertEqual(evalYear2025All.displayedSummary.countryCount, 2)
+        XCTAssertEqual(evalYear2025All.displayedSummary.cityCount, 2)
+    }
+
+    func testNeedsPinRebuildAfterGeocodingDetectsTogetherSetAndScopeChanges() {
+        // Two separate city clusters in Tokyo on the same day: before geocoding,
+        // each has its own cluster bucket (no match); once both geocode to JP/Tokyo,
+        // they merge into one city bucket and qualify as Together.
+        let west = PlaceCluster(id: "c-west", level: .city, stopIDs: ["p-me"], center: GeoPoint(latitude: 35.65, longitude: 139.60), firstDate: day1)
+        let east = PlaceCluster(id: "c-east", level: .city, stopIDs: ["p-partner"], center: GeoPoint(latitude: 35.70, longitude: 139.95), firstDate: day1)
+        let snapshot = FootprintsSnapshot(
+            cityClusters: [west, east], overviewSegments: [],
+            cameraTarget: FootprintsCalculator.cameraTarget(for: [west, east])
+        )
+        let signals: [String: MapTogetherPhotoSignals] = [
+            "p-me": MapTogetherPhotoSignals(id: "p-me", owner: .me, dayKey: "2024-05-17"),
+            "p-partner": MapTogetherPhotoSignals(id: "p-partner", owner: .partner, dayKey: "2024-05-17")
+        ]
+        let context = MapTogetherContext(
+            signalsByID: signals, factsByID: [:], mePersonID: nil, partnerPersonID: nil,
+            myFacePhotoIDs: [], partnerFacePhotoIDs: [], sharedTripIDs: [],
+            hasPartnerOrSharing: true, isTopLevelFootprints: true
+        )
+        let geocoded: [String: FootprintsGeocodeResult] = [
+            "c-west": FootprintsGeocodeResult(countryCode: "JP", countryName: "Japan", cityName: "Tokyo"),
+            "c-east": FootprintsGeocodeResult(countryCode: "JP", countryName: "Japan", cityName: "Tokyo")
+        ]
+
+        let beforeTogether = MapTogetherFootprints.evaluate(
+            snapshot: snapshot, geocoding: [:], offline: [:], nothingFound: [],
+            context: context, requestedScope: .together
+        )
+        let afterTogether = MapTogetherFootprints.evaluate(
+            snapshot: snapshot, geocoding: geocoded, offline: [:], nothingFound: [],
+            context: context, requestedScope: .together
+        )
+        XCTAssertTrue(beforeTogether.result.togetherPhotoIDs.isEmpty)
+        XCTAssertEqual(afterTogether.result.togetherPhotoIDs, ["p-me", "p-partner"])
+        XCTAssertTrue(MapTogetherFootprints.needsPinRebuildAfterGeocoding(previous: beforeTogether, updated: afterTogether))
+        XCTAssertFalse(MapTogetherFootprints.needsPinRebuildAfterGeocoding(previous: afterTogether, updated: afterTogether))
+
+        // In .all scope, geocoding arrival does not require rebuilding pins.
+        let beforeAll = MapTogetherFootprints.evaluate(
+            snapshot: snapshot, geocoding: [:], offline: [:], nothingFound: [],
+            context: context, requestedScope: .all
+        )
+        let afterAll = MapTogetherFootprints.evaluate(
+            snapshot: snapshot, geocoding: geocoded, offline: [:], nothingFound: [],
+            context: context, requestedScope: .all
+        )
+        XCTAssertFalse(MapTogetherFootprints.needsPinRebuildAfterGeocoding(previous: beforeAll, updated: afterAll))
+    }
 }

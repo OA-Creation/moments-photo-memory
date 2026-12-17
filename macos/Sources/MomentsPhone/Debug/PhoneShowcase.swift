@@ -88,7 +88,7 @@ struct PhoneShowcase: View {
         case .controls: ShowcaseControls()
         case .cards: ShowcaseCards()
         case .plane: ShowcasePlane()
-        case .sheet: ShowcaseHeading(title: "Sheet", note: "PhoneSheet, phoneGroup") {
+        case .sheet: ShowcaseHeading(title: "Sheet", note: "PhoneNavigationSheet, PhoneSheetPage, phoneGroup") {
             PhoneActionButton("Settings", kind: .plain, size: .small) { showsSheet = true }
         }
         }
@@ -372,37 +372,45 @@ private struct ShowcasePlane: View {
     }
 }
 
-/// The sheet the showcase opens: the shell, its round glass buttons, a
-/// group of rows.
+/// The sheet the showcase opens: the native navigation shell, toolbar buttons,
+/// and a group of rows.
 private struct ShowcaseSheet: View {
     let close: () -> Void
     @State private var favoritesOnly = true
 
     var body: some View {
-        PhoneSheet("Settings") {
-            VStack(alignment: .leading, spacing: 20) {
-                VStack(alignment: .leading, spacing: 0) {
-                    Toggle("Favorites only", isOn: $favoritesOnly)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 12)
-                    Divider()
-                        .padding(.leading, 16)
-                    Text("Sharing")
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 12)
-                    Divider()
-                        .padding(.leading, 16)
-                    Text("Backups")
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 12)
+        PhoneNavigationSheet {
+            PhoneSheetPage {
+                VStack(alignment: .leading, spacing: 20) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Toggle("Favorites only", isOn: $favoritesOnly)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 12)
+                        Divider()
+                            .padding(.leading, 16)
+                        Text("Sharing")
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 12)
+                        Divider()
+                            .padding(.leading, 16)
+                        Text("Backups")
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 12)
+                    }
+                    .phoneGroup()
+                    PhoneActionButton("Done") { close() }
                 }
-                .phoneGroup()
-                PhoneActionButton("Done") { close() }
             }
-        } leading: {
-            PhoneGlassButton("Close", symbol: "xmark", iconOnly: true) { close() }
-        } trailing: {
-            PhoneGlassButton("Done", symbol: "checkmark", glass: .prominent, iconOnly: true) { close() }
+            .navigationTitle("Settings")
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(role: .close) { close() }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { close() }
+                        .fontWeight(.semibold)
+                }
+            }
         }
     }
 }

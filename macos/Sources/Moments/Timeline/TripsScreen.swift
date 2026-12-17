@@ -5053,6 +5053,8 @@ struct TripDayHeading: View {
                     } label: {
                         Image(systemName: "ellipsis")
                             .foregroundStyle(Paper.muted)
+                            .frame(minWidth: 24, minHeight: 22)
+                            .contentShape(Rectangle())
                     }
                 }
             }

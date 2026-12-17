@@ -268,7 +268,24 @@ enum TrailingMenuPresenter {
             gap: gap,
             windowBoundsInView: windowBoundsInView
         )
-        menu.popUp(positioning: nil, at: origin, in: targetView)
+        let target = presentationTarget(for: targetView, origin: origin)
+        menu.popUp(positioning: nil, at: target.origin, in: target.view)
+    }
+
+    /// Chooses the `NSView` passed to `NSMenu.popUp(positioning:at:in:)`.
+    ///
+    /// SwiftUI wraps `.buttonStyle(.borderless)` in an internal `SwiftUIAppKitButton`
+    /// inside `NSScrollView` and exposes a separate synthetic `AXButton`, leaving the
+    /// backing `NSView` outside the accessibility tree. Popping an `NSMenu` directly in
+    /// that hidden view orphans its `AXMenu` from VoiceOver and XCUITest (`app.menuItems`).
+    /// Converting `origin` to `window.contentView` keeps the exact screen position,
+    /// window appearance, and layout direction while attaching `AXMenu` to an accessible
+    /// top-level window container.
+    static func presentationTarget(for anchorView: NSView, origin: NSPoint) -> (view: NSView, origin: NSPoint) {
+        if let contentView = anchorView.window?.contentView, contentView !== anchorView {
+            return (contentView, anchorView.convert(origin, to: contentView))
+        }
+        return (anchorView, origin)
     }
 
     /// Resolves the live `NSView` for a trigger button, working both for

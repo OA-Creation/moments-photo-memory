@@ -599,4 +599,37 @@ final class TrailingMenuTests: XCTestCase {
         observer.detach()
         XCTAssertFalse(commands.isMainWindowActive)
     }
+
+    func testPresentationTargetPromotesHiddenAnchorToWindowContentViewAndPreservesPosition() {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 500, height: 400),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: true
+        )
+        guard let contentView = window.contentView else {
+            return XCTFail("Expected window contentView")
+        }
+
+        // Any nested subview (such as SwiftUIAppKitButton / TrailingMenuAnchorView inside
+        // a ScrollView) promotes to window.contentView with exact coordinate conversion.
+        let container = NSView(frame: NSRect(x: 40, y: 60, width: 300, height: 200))
+        let nestedAnchor = NSView(frame: NSRect(x: 250, y: 80, width: 24, height: 22))
+        container.addSubview(nestedAnchor)
+        contentView.addSubview(container)
+
+        let localOrigin = NSPoint(x: -176, y: -4)
+        let promoted = TrailingMenuPresenter.presentationTarget(for: nestedAnchor, origin: localOrigin)
+        XCTAssertTrue(promoted.view === contentView)
+        let expectedOrigin = nestedAnchor.convert(localOrigin, to: contentView)
+        XCTAssertEqual(promoted.origin.x, expectedOrigin.x, accuracy: 0.01)
+        XCTAssertEqual(promoted.origin.y, expectedOrigin.y, accuracy: 0.01)
+
+        // A detached view (no window) stays as its own host without crashing.
+        let detached = NSView(frame: NSRect(x: 0, y: 0, width: 24, height: 22))
+        let direct = TrailingMenuPresenter.presentationTarget(for: detached, origin: localOrigin)
+        XCTAssertTrue(direct.view === detached)
+        XCTAssertEqual(direct.origin.x, localOrigin.x, accuracy: 0.01)
+        XCTAssertEqual(direct.origin.y, localOrigin.y, accuracy: 0.01)
+    }
 }

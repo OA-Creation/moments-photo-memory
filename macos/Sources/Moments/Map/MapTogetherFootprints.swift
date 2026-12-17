@@ -45,7 +45,7 @@ struct MapTogetherPhotoSignals: Equatable, Sendable {
         let isOwn = record.ownerAccountID.map { $0 == MomentsAccount.localID }
             ?? (record.sourceRaw != SyncModelCoding.sharedSourceRaw)
         self.init(
-            id: record.id, tripID: record.tripID ?? record.tripRelationID, owner: isOwn ? .me : .partner,
+            id: record.id, tripID: record.tripRelationID ?? record.tripID, owner: isOwn ? .me : .partner,
             dayKey: record.dayKey, timeZoneOffsetMinutes: record.localTimeZoneOffsetMinutes,
             timeZoneIdentifier: record.timeZoneIdentifier
         )
@@ -53,7 +53,7 @@ struct MapTogetherPhotoSignals: Equatable, Sendable {
 
     init(item: MediaItem) {
         self.init(
-            id: item.id, tripID: item.tripID ?? item.trip?.id,
+            id: item.id, tripID: item.trip?.id ?? item.tripID,
             owner: SyncModelCoding.isOwnPhoto(item) ? .me : .partner,
             dayKey: PhotoNoteDay.key(
                 localDayKey: item.localDayKey,
@@ -211,15 +211,48 @@ enum MapTogetherFootprints {
             && baseResult.shouldShowTogetherToggle(hasPartnerOrSharing: context.hasPartnerOrSharing, policy: policy.filterPolicy)
         let effectiveScope: FootprintsScope = showsToggle ? requestedScope : .all
         let displayedResult = visiblePhotoIDs.map { visible in
-            TogetherFootprintsFilter.evaluate(
-                photos: photos.filter { visible.contains($0.id) },
-                sharedTripIDs: context.sharedTripIDs, policy: policy.filterPolicy
+            // Preserve qualification already decided by `baseResult` so a year
+            // slice that keeps only one half of a timezone-split same-city
+            // same-day pair still counts its country and city consistently with
+            // the displayed pins and popovers.
+            let preserved = photos.compactMap { photo -> TogetherFootprintsPhoto? in
+                guard visible.contains(photo.id) else { return nil }
+                return TogetherFootprintsPhoto(
+                    id: photo.id, tripID: photo.tripID,
+                    isInSharedChapter: baseResult.togetherPhotoIDs.contains(photo.id),
+                    countryCode: photo.countryCode, cityName: photo.cityName,
+                    cityClusterID: photo.cityClusterID, dayOrdinal: photo.dayOrdinal,
+                    owner: photo.owner, faces: photo.faces,
+                    isInTransit: photo.isInTransit, isUnnamedPlace: photo.isUnnamedPlace
+                )
+            }
+            return TogetherFootprintsFilter.evaluate(
+                photos: preserved,
+                sharedTripIDs: [],
+                policy: TogetherFootprintsPolicy(
+                    includeSharedChapters: true,
+                    faceMatchMode: .disabled,
+                    matchBothOwnersInSameCityDay: false,
+                    allowCrossChannelSameCityDay: false
+                )
             )
         } ?? baseResult
         return MapTogetherEvaluation(
             result: baseResult, showsToggle: showsToggle, effectiveScope: effectiveScope,
             displayedSummary: displayedResult.summary(for: effectiveScope)
         )
+    }
+
+    /// True when geocoding arrival changed the effective scope or the qualifying
+    /// `Together` photo set so pins, routes, and `world.snapshot` must rebuild
+    /// alongside `worldSummary`.
+    static func needsPinRebuildAfterGeocoding(
+        previous: MapTogetherEvaluation,
+        updated: MapTogetherEvaluation
+    ) -> Bool {
+        updated.effectiveScope != previous.effectiveScope
+            || (updated.effectiveScope == .together
+                && updated.result.togetherPhotoIDs != previous.result.togetherPhotoIDs)
     }
 
     /// Projects `base` to `keptIDs`, keeping surviving cluster IDs intact so

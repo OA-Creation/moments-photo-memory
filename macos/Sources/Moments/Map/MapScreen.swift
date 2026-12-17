@@ -422,6 +422,12 @@ struct MapScreen: View {
                 || baseWorld.offline != currentOffline
                 || baseWorld.nothingFound != currentNothingFound {
                 recomputeTogetherEvaluationOnMain()
+                if MapTogetherFootprints.needsPinRebuildAfterGeocoding(
+                    previous: built.displayedEval,
+                    updated: togetherEvaluation
+                ) {
+                    togetherGeocodeRevision &+= 1
+                }
             } else {
                 togetherEvaluation = built.displayedEval
             }
@@ -764,44 +770,67 @@ struct MapScreen: View {
         }
     }
 
-    /// The countries card and the map controls share one row, so they can
-    /// never overlap: when the window is narrow the buttons drop their words
-    /// first, then the map style becomes a small menu, and if needed the
-    /// `All footprints | Together` switch stacks above the compact controls.
+    private var showsWorldSummary: Bool {
+        isWorldView && !world.snapshot.cityClusters.isEmpty
+    }
+
+    /// The countries card and the map controls share one row when they fit, so
+    /// they can never overlap: as the window narrows the buttons drop their
+    /// words first, then the map style becomes a small menu, and finally the
+    /// stats card stacks above the right-aligned controls (for example in
+    /// German `Together` + geocoding states at 900×600).
     private var topBar: some View {
-        HStack(alignment: .top, spacing: 10) {
-            if isWorldView, !world.snapshot.cityClusters.isEmpty {
-                worldSummary.fixedSize()
-            }
-            Spacer(minLength: 0)
-            ViewThatFits(in: .horizontal) {
-                topBarControls(.full)
-                topBarControls(.iconButtons)
-                topBarControls(.compact)
-                topBarControls(.stackedCompact)
-            }
+        ViewThatFits(in: .horizontal) {
+            topBarRow(.full)
+            topBarRow(.iconButtons)
+            topBarRow(.compact)
+            topBarStacked
         }
         .padding(14)
     }
 
-    private enum ToolbarFit { case full, iconButtons, compact, stackedCompact }
+    private enum ToolbarFit { case full, iconButtons, compact }
 
-    @ViewBuilder
-    private func topBarControls(_ fit: ToolbarFit) -> some View {
-        if togetherEvaluation.showsToggle {
-            if fit == .stackedCompact {
-                VStack(alignment: .trailing, spacing: 8) {
+    private func topBarRow(_ fit: ToolbarFit) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            if showsWorldSummary {
+                worldSummary.fixedSize()
+            }
+            Spacer(minLength: 0)
+            HStack(alignment: .top, spacing: 8) {
+                if togetherEvaluation.showsToggle {
                     scopeSwitch
-                    mapToolbar(.compact)
                 }
-            } else {
-                HStack(alignment: .top, spacing: 8) {
-                    scopeSwitch
-                    mapToolbar(fit)
+                mapToolbar(fit)
+            }
+        }
+    }
+
+    private var topBarStacked: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if showsWorldSummary {
+                HStack(spacing: 0) {
+                    worldSummary.fixedSize()
+                    Spacer(minLength: 0)
                 }
             }
-        } else {
-            mapToolbar(fit == .stackedCompact ? .compact : fit)
+            HStack(spacing: 0) {
+                Spacer(minLength: 0)
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .top, spacing: 8) {
+                        if togetherEvaluation.showsToggle { scopeSwitch }
+                        mapToolbar(.iconButtons)
+                    }
+                    HStack(alignment: .top, spacing: 8) {
+                        if togetherEvaluation.showsToggle { scopeSwitch }
+                        mapToolbar(.compact)
+                    }
+                    VStack(alignment: .trailing, spacing: 8) {
+                        if togetherEvaluation.showsToggle { scopeSwitch }
+                        mapToolbar(.compact)
+                    }
+                }
+            }
         }
     }
 
@@ -896,10 +925,12 @@ struct MapScreen: View {
                 HStack(spacing: 4) {
                     Image(systemName: "person.2.fill")
                         .font(.caption)
+                        .accessibilityHidden(true)
                     Text("Together", tableName: "MainWindow")
                         .font(.caption.weight(.medium))
                 }
                 .foregroundStyle(Paper.accent)
+                .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("map.stats.togetherBadge")
             }
 
@@ -1637,10 +1668,12 @@ struct MapScreen: View {
     private func applyGeocodingUpdate(_ batch: FootprintsGeocodeBatch, isGeocoding: Bool, didEncounterError: Bool) {
         baseWorld.apply(batch, isGeocoding: isGeocoding, didEncounterError: didEncounterError)
         world.apply(batch, isGeocoding: isGeocoding, didEncounterError: didEncounterError)
-        let previousTogetherIDs = togetherEvaluation.result.togetherPhotoIDs
+        let previousEvaluation = togetherEvaluation
         recomputeTogetherEvaluationOnMain()
-        if togetherEvaluation.effectiveScope == .together,
-           togetherEvaluation.result.togetherPhotoIDs != previousTogetherIDs {
+        if MapTogetherFootprints.needsPinRebuildAfterGeocoding(
+            previous: previousEvaluation,
+            updated: togetherEvaluation
+        ) {
             togetherGeocodeRevision &+= 1
         }
     }

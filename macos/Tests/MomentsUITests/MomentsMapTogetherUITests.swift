@@ -94,8 +94,16 @@ final class MomentsMapTogetherUITests: XCTestCase {
     }
 
     func testFootprintsTogetherSwitchDoesNotOverlapInSmallWindow() {
+        assertSmallWindowNoOverlap(language: "zh-Hans", togetherTitle: "一起去过", screenshotPrefix: "m2-footprints-small-window-zh")
+    }
+
+    func testFootprintsTogetherSwitchDoesNotOverlapInSmallWindowGerman() {
+        assertSmallWindowNoOverlap(language: "de", togetherTitle: "Gemeinsam", screenshotPrefix: "m2-footprints-small-window-de")
+    }
+
+    private func assertSmallWindowNoOverlap(language: String, togetherTitle: String, screenshotPrefix: String) {
         let app = launch(
-            language: "zh-Hans",
+            language: language,
             smallWindow: true,
             extraArguments: [
                 "-MomentsUITestPlacesOffline",
@@ -113,14 +121,25 @@ final class MomentsMapTogetherUITests: XCTestCase {
         XCTAssertTrue(scope.waitForExistence(timeout: timeout))
         XCTAssertTrue(toolbar.waitForExistence(timeout: timeout))
         Thread.sleep(forTimeInterval: 1.0)
-        capture(app, named: "m2-footprints-small-window-zh")
+        capture(app, named: "\(screenshotPrefix)-all")
+        assertTopBarGeometry(windowFrame: windowFrame, stats: stats, scope: scope, toolbar: toolbar, state: "\(language) all")
 
-        XCTAssertTrue(windowFrame.contains(stats.frame), "Stats card \(stats.frame) spills outside \(windowFrame)")
-        XCTAssertTrue(windowFrame.contains(scope.frame), "Scope switch \(scope.frame) spills outside \(windowFrame)")
-        XCTAssertTrue(windowFrame.contains(toolbar.frame), "Toolbar \(toolbar.frame) spills outside \(windowFrame)")
-        XCTAssertFalse(stats.frame.intersects(scope.frame), "Stats \(stats.frame) overlaps scope switch \(scope.frame)")
-        XCTAssertFalse(stats.frame.intersects(toolbar.frame), "Stats \(stats.frame) overlaps toolbar \(toolbar.frame)")
-        XCTAssertFalse(scope.frame.intersects(toolbar.frame), "Scope switch \(scope.frame) overlaps toolbar \(toolbar.frame)")
+        let togetherSegment = segmentButton(in: scope, title: togetherTitle)
+        XCTAssertTrue(togetherSegment.waitForExistence(timeout: timeout))
+        togetherSegment.click()
+        XCTAssertTrue(element(in: app, identifier: "map.stats.togetherBadge").waitForExistence(timeout: timeout))
+        Thread.sleep(forTimeInterval: 1.0)
+        capture(app, named: "\(screenshotPrefix)-together")
+        assertTopBarGeometry(windowFrame: windowFrame, stats: stats, scope: scope, toolbar: toolbar, state: "\(language) together")
+    }
+
+    private func assertTopBarGeometry(windowFrame: CGRect, stats: XCUIElement, scope: XCUIElement, toolbar: XCUIElement, state: String) {
+        XCTAssertTrue(windowFrame.contains(stats.frame), "[\(state)] Stats card \(stats.frame) spills outside \(windowFrame)")
+        XCTAssertTrue(windowFrame.contains(scope.frame), "[\(state)] Scope switch \(scope.frame) spills outside \(windowFrame)")
+        XCTAssertTrue(windowFrame.contains(toolbar.frame), "[\(state)] Toolbar \(toolbar.frame) spills outside \(windowFrame)")
+        XCTAssertFalse(stats.frame.intersects(scope.frame), "[\(state)] Stats \(stats.frame) overlaps scope switch \(scope.frame)")
+        XCTAssertFalse(stats.frame.intersects(toolbar.frame), "[\(state)] Stats \(stats.frame) overlaps toolbar \(toolbar.frame)")
+        XCTAssertFalse(scope.frame.intersects(toolbar.frame), "[\(state)] Scope switch \(scope.frame) overlaps toolbar \(toolbar.frame)")
     }
 
     func testFootprintsTogetherSwitchHiddenWithoutPartnerOrSharing() {
