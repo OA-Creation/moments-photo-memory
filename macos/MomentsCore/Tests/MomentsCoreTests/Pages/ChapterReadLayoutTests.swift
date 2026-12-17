@@ -131,4 +131,64 @@ final class ChapterReadLayoutTests: XCTestCase {
         filter.personIDs = ["sam"]
         XCTAssertEqual(filter.matchingIDs(in: photos), ["p2", "p3"])
     }
+
+    func testFilterSupportsPartnerWroteAndBothWroteMatchingMacSemantics() {
+        let none = ChapterReadPhotoInput(id: "none", dayKey: "2000-02-01", placeName: "Kyoto")
+        let ownOnly = ChapterReadPhotoInput(id: "own", dayKey: "2000-02-01", placeName: "Kyoto", isFavorite: true, hasOwnMemory: true)
+        let partnerOnly = ChapterReadPhotoInput(id: "partner", dayKey: "2000-02-01", placeName: "Kyoto", isFavorite: true, hasPartnerMemory: true)
+        let both = ChapterReadPhotoInput(id: "both", dayKey: "2000-02-02", placeName: "Osaka", isFavorite: true, hasOwnMemory: true, hasPartnerMemory: true)
+        let all: [ChapterReadPhotoInput] = [none, ownOnly, partnerOnly, both]
+
+        XCTAssertEqual(ChapterReadFilter(memory: .all).matchingIDs(in: all), ["none", "own", "partner", "both"])
+        XCTAssertEqual(ChapterReadFilter(memory: .written).matchingIDs(in: all), ["own", "partner", "both"])
+        XCTAssertEqual(ChapterReadFilter(memory: .notWrittenYet).matchingIDs(in: all), ["none"])
+
+        var partnerFilter = ChapterReadFilter(memory: .partnerWrote)
+        XCTAssertFalse(partnerFilter.isEmpty)
+        XCTAssertEqual(partnerFilter.activeCount, 1)
+        XCTAssertEqual(partnerFilter.matchingIDs(in: all), ["partner"])
+
+        var bothFilter = ChapterReadFilter(memory: .bothWrote)
+        XCTAssertFalse(bothFilter.isEmpty)
+        XCTAssertEqual(bothFilter.activeCount, 1)
+        XCTAssertEqual(bothFilter.matchingIDs(in: all), ["both"])
+
+        // Combines cleanly with other dimensions and resets via clear().
+        bothFilter.placeName = "Kyoto"
+        XCTAssertEqual(bothFilter.activeCount, 2)
+        XCTAssertEqual(bothFilter.matchingIDs(in: all), [])
+        bothFilter.placeName = "Osaka"
+        XCTAssertEqual(bothFilter.matchingIDs(in: all), ["both"])
+
+        partnerFilter.clear()
+        XCTAssertTrue(partnerFilter.isEmpty)
+        XCTAssertEqual(partnerFilter.memory, .all)
+    }
+
+    func testMemoryModeMatchesWritersDirectly() {
+        XCTAssertTrue(ChapterReadFilter.MemoryMode.all.matches(writers: nil))
+        XCTAssertTrue(ChapterReadFilter.MemoryMode.all.matches(writers: .me))
+        XCTAssertTrue(ChapterReadFilter.MemoryMode.all.matches(writers: .partner))
+        XCTAssertTrue(ChapterReadFilter.MemoryMode.all.matches(writers: .both))
+
+        XCTAssertFalse(ChapterReadFilter.MemoryMode.written.matches(writers: nil))
+        XCTAssertTrue(ChapterReadFilter.MemoryMode.written.matches(writers: .me))
+        XCTAssertTrue(ChapterReadFilter.MemoryMode.written.matches(writers: .partner))
+        XCTAssertTrue(ChapterReadFilter.MemoryMode.written.matches(writers: .both))
+
+        XCTAssertTrue(ChapterReadFilter.MemoryMode.notWrittenYet.matches(writers: nil))
+        XCTAssertFalse(ChapterReadFilter.MemoryMode.notWrittenYet.matches(writers: .me))
+        XCTAssertFalse(ChapterReadFilter.MemoryMode.notWrittenYet.matches(writers: .partner))
+        XCTAssertFalse(ChapterReadFilter.MemoryMode.notWrittenYet.matches(writers: .both))
+
+        XCTAssertFalse(ChapterReadFilter.MemoryMode.partnerWrote.matches(writers: nil))
+        XCTAssertFalse(ChapterReadFilter.MemoryMode.partnerWrote.matches(writers: .me))
+        XCTAssertTrue(ChapterReadFilter.MemoryMode.partnerWrote.matches(writers: .partner))
+        XCTAssertFalse(ChapterReadFilter.MemoryMode.partnerWrote.matches(writers: .both))
+
+        XCTAssertFalse(ChapterReadFilter.MemoryMode.bothWrote.matches(writers: nil))
+        XCTAssertFalse(ChapterReadFilter.MemoryMode.bothWrote.matches(writers: .me))
+        XCTAssertFalse(ChapterReadFilter.MemoryMode.bothWrote.matches(writers: .partner))
+        XCTAssertTrue(ChapterReadFilter.MemoryMode.bothWrote.matches(writers: .both))
+    }
 }

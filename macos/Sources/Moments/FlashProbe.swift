@@ -6,9 +6,10 @@ import UniformTypeIdentifiers
 /// UI-test-only, enabled by `-MomentsUITestFlashDir <folder>`: after every
 /// click or key press it captures Moments' own windows about 60 times a
 /// second for 1.5 s and writes a per-frame report plus the frames of any
-/// flash (a frame that differs from both the frame before the click and the
-/// settled frame) into the folder. Own windows need no screen-recording
-/// permission, so this also works on the CI Mac.
+/// flash (a frame where more than 20% of cells depart from a coherent
+/// before→settled cross-fade/split transition or reverse back against
+/// before→settled progress) into the folder. Own windows need no
+/// screen-recording permission, so this also works on the CI Mac.
 @MainActor
 enum FlashProbe {
     private struct Frame {
@@ -165,15 +166,29 @@ enum FlashProbe {
 
     private static func changedShare(_ a: [Float], _ b: [Float], threshold: Float = 0.08) -> Float {
         guard a.count == b.count else { return 1 }
+        guard !a.isEmpty else { return 0 }
         var changed = 0
         for i in a.indices where abs(a[i] - b[i]) > threshold { changed += 1 }
         return Float(changed) / Float(a.count)
     }
 
-    /// Share of cells whose luminance steps outside the closed `[before, settled]`
-    /// range by more than `threshold`. Smooth monotonic cross-fades and split-region
-    /// transitions stay inside the interval (0), while real flashes — blank paper,
-    /// grey placeholders, empty viewer cards, or dark glitches — step outside it.
+    /// Fits a single global linear cross-fade factor `alpha` in `[0, 1]` from
+    /// `before` toward `settled` for `frame`.
+    private static func coherentBlendAlpha(frame: [Float], before: [Float], settled: [Float]) -> Float {
+        var numerator: Float = 0
+        var denominator: Float = 0
+        for i in frame.indices {
+            let delta = settled[i] - before[i]
+            numerator += (frame[i] - before[i]) * delta
+            denominator += delta * delta
+        }
+        guard denominator > 1e-6 else { return 0 }
+        return min(1, max(0, numerator / denominator))
+    }
+
+    /// Share of cells in a single frame that deviate by more than `threshold`
+    /// from all three coherent states (`before`, `settled`, and the global
+    /// linear cross-fade `before + alpha * (settled - before)`).
     static func transientShare(
         frame: [Float],
         before: [Float]?,
@@ -181,16 +196,82 @@ enum FlashProbe {
         threshold: Float = 0.08
     ) -> Float {
         guard let before else { return changedShare(frame, settled, threshold: threshold) }
-        guard frame.count == before.count, frame.count == settled.count, !frame.isEmpty else { return 1 }
+        guard frame.count == before.count, frame.count == settled.count else { return 1 }
+        guard !frame.isEmpty else { return 0 }
+        let alpha = coherentBlendAlpha(frame: frame, before: before, settled: settled)
         var transient = 0
         for i in frame.indices {
-            let low = min(before[i], settled[i]) - threshold
-            let high = max(before[i], settled[i]) + threshold
-            if frame[i] < low || frame[i] > high {
+            let b = before[i]
+            let s = settled[i]
+            let f = frame[i]
+            let blended = b + alpha * (s - b)
+            let ok = abs(f - b) <= threshold || abs(f - s) <= threshold || abs(f - blended) <= threshold
+            if !ok {
                 transient += 1
             }
         }
         return Float(transient) / Float(frame.count)
+    }
+
+    /// Per-frame transient scores across a full capture session.
+    ///
+    /// A cell counts as transient on a frame if either:
+    /// 1. It deviates by more than `threshold` from `before[i]`, `settled[i]`,
+    ///    and the frame's coherent linear cross-fade `(1 - alpha) * before[i] + alpha * settled[i]`, OR
+    /// 2. It reverses back against the `before[i] -> settled[i]` direction by
+    ///    more than `threshold` relative to the furthest progress reached on
+    ///    earlier frames (catching double-flashes and non-monotonic bounces).
+    static func sessionTransientScores(
+        frames: [[Float]],
+        before: [Float]?,
+        threshold: Float = 0.08
+    ) -> [Float] {
+        guard let settled = frames.last else { return [] }
+        guard let before else {
+            return frames.map { changedShare($0, settled, threshold: threshold) }
+        }
+        let count = settled.count
+        var maxProgress = [Float](repeating: 0, count: count)
+        var scores: [Float] = []
+        scores.reserveCapacity(frames.count)
+        for frame in frames {
+            guard frame.count == before.count, frame.count == count else {
+                scores.append(1)
+                continue
+            }
+            guard count > 0 else {
+                scores.append(0)
+                continue
+            }
+            let alpha = coherentBlendAlpha(frame: frame, before: before, settled: settled)
+            var transient = 0
+            for i in 0..<count {
+                let b = before[i]
+                let s = settled[i]
+                let f = frame[i]
+                let delta = s - b
+                let blended = b + alpha * delta
+                let spatiallyOk = abs(f - b) <= threshold || abs(f - s) <= threshold || abs(f - blended) <= threshold
+                var reversed = false
+                let span = abs(delta)
+                if span > 1e-6 {
+                    let sign: Float = delta > 0 ? 1 : -1
+                    let progress = (f - b) * sign
+                    if progress < maxProgress[i] - threshold {
+                        reversed = true
+                    }
+                    let clampedProgress = min(span, progress)
+                    if clampedProgress > maxProgress[i] {
+                        maxProgress[i] = clampedProgress
+                    }
+                }
+                if !spatiallyOk || reversed {
+                    transient += 1
+                }
+            }
+            scores.append(Float(transient) / Float(count))
+        }
+        return scores
     }
 
     private static func finishSession() {
@@ -201,16 +282,17 @@ enum FlashProbe {
         for (number, frames) in current.frames.sorted(by: { $0.key < $1.key }) {
             guard let settled = frames.last else { continue }
             let before = current.before[number]
+            let scores = sessionTransientScores(frames: frames.map(\.luma), before: before?.luma)
             var worst: Frame?
             var worstScore: Float = 0
             var lines: [String] = []
-            for frame in frames {
+            for (index, frame) in frames.enumerated() {
                 let vsBefore = before.map { changedShare(frame.luma, $0.luma) } ?? 1
                 let vsEnd = changedShare(frame.luma, settled.luma)
                 let mean = frame.luma.reduce(0, +) / Float(max(frame.luma.count, 1))
-                lines.append(String(format: "%4.0fms %dx%d mean %.3f vsBefore %.2f vsEnd %.2f",
-                                    (frame.time - current.start) * 1000, frame.image.width, frame.image.height, mean, vsBefore, vsEnd))
-                let score = transientShare(frame: frame.luma, before: before?.luma, settled: settled.luma)
+                let score = scores[index]
+                lines.append(String(format: "%4.0fms %dx%d mean %.3f vsBefore %.2f vsEnd %.2f transient %.2f",
+                                    (frame.time - current.start) * 1000, frame.image.width, frame.image.height, mean, vsBefore, vsEnd, score))
                 if score > worstScore { worstScore = score; worst = frame }
             }
             let flash = worstScore > 0.2

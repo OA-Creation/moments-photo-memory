@@ -1196,43 +1196,47 @@ struct RecentDayAllPhotosSheet: View {
     )
 
     var body: some View {
-        PhoneSheet(dayTitle) {
-            LazyVGrid(columns: columns, spacing: 4) {
-                ForEach(dayGroup.photos) { (photo: RecentLocalPhoto) in
-                    Button {
-                        dismiss()
-                        onSelectPhoto(photo)
-                    } label: {
-                        Color.clear
-                            .aspectRatio(1, contentMode: .fit)
-                            .overlay {
-                                GeometryReader { (proxy: GeometryProxy) in
-                                    RecentPhotoTileView(
-                                        photo: photo,
-                                        size: proxy.size,
-                                        cornerRadius: PhoneRadius.thumbnail,
-                                        photosController: photosController,
-                                        isVideo: videoPhotoIDs.contains(photo.id),
-                                        videoDuration: videoDurationsByPhotoID[photo.id],
-                                        isLivePhoto: livePhotoIDs.contains(photo.id)
-                                    )
+        PhoneNavigationSheet {
+            PhoneSheetPage {
+                LazyVGrid(columns: columns, spacing: 4) {
+                    ForEach(dayGroup.photos) { (photo: RecentLocalPhoto) in
+                        Button {
+                            dismiss()
+                            onSelectPhoto(photo)
+                        } label: {
+                            Color.clear
+                                .aspectRatio(1, contentMode: .fit)
+                                .overlay {
+                                    GeometryReader { (proxy: GeometryProxy) in
+                                        RecentPhotoTileView(
+                                            photo: photo,
+                                            size: proxy.size,
+                                            cornerRadius: PhoneRadius.thumbnail,
+                                            photosController: photosController,
+                                            isVideo: videoPhotoIDs.contains(photo.id),
+                                            videoDuration: videoDurationsByPhotoID[photo.id],
+                                            isLivePhoto: livePhotoIDs.contains(photo.id)
+                                        )
+                                    }
                                 }
-                            }
-                            .contentShape(RoundedRectangle(cornerRadius: PhoneRadius.thumbnail, style: .continuous))
+                                .contentShape(RoundedRectangle(cornerRadius: PhoneRadius.thumbnail, style: .continuous))
+                        }
+                        .buttonStyle(RecentCardPressStyle())
+                        .accessibilityIdentifier("recent.dayGrid.photo")
                     }
-                    .buttonStyle(RecentCardPressStyle())
-                    .accessibilityIdentifier("recent.dayGrid.photo")
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("recent.dayGrid.grid")
+            }
+            .navigationTitle(dayTitle)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(role: .close) {
+                        dismiss()
+                    }
+                    .accessibilityIdentifier("recent.dayGrid.close")
                 }
             }
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("recent.dayGrid.grid")
-        } leading: {
-            PhoneGlassButton("Close", symbol: "xmark", iconOnly: true) {
-                dismiss()
-            }
-            .accessibilityIdentifier("recent.dayGrid.close")
-        } trailing: {
-            EmptyView()
         }
         .accessibilityIdentifier("recent.dayGrid.sheet")
     }

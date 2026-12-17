@@ -92,11 +92,8 @@ struct ChaptersPage: View {
             )
             .presentationDetents([availablePeople.isEmpty ? .fraction(0.62) : .fraction(0.75), .large])
         }
-        .sheet(item: $renamingTarget) { (target: ChapterRenameTarget) in
-            ChapterRenameSheet(initialName: target.currentName) { (updatedName: String) in
-                _ = shelf.renameChapter(id: target.id, to: updatedName)
-            }
-            .presentationDetents([.fraction(0.32), .medium])
+        .chapterRenameAlert(target: $renamingTarget) { (target: ChapterRenameTarget, updatedName: String) in
+            _ = shelf.renameChapter(id: target.id, to: updatedName)
         }
     }
 
@@ -410,62 +407,76 @@ struct ChaptersPage: View {
     }
 }
 
-/// Identifies a chapter being renamed in `ChapterRenameSheet`.
+/// Identifies a chapter being renamed in the native rename alert.
 struct ChapterRenameTarget: Identifiable, Equatable {
     let id: String
     let currentName: String
 }
 
-/// Shared warm-paper sheet for renaming a chapter on iPhone (Chapters card
-/// context menu and ChapterRead top-bar overflow menu).
-struct ChapterRenameSheet: View {
-    let initialName: String
-    let onSave: (String) -> Void
-
-    @Environment(\.dismiss) private var dismiss
-    @State private var draft: String
-    @FocusState private var isFieldFocused: Bool
-
-    init(initialName: String, onSave: @escaping (String) -> Void) {
-        self.initialName = initialName
-        self.onSave = onSave
-        _draft = State(initialValue: initialName)
+/// Pure decision helper for chapter renaming (Product #46).
+enum ChapterRenamePolicy {
+    static func normalizedName(_ draft: String) -> String {
+        draft.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    var body: some View {
-        PhoneSheet("Rename") {
-            let fieldShape = RoundedRectangle(cornerRadius: PhoneRadius.field, style: .continuous)
-            TextField("Chapter name", text: $draft)
-                .textFieldStyle(.plain)
-                .font(.body)
-                .foregroundStyle(Paper.ink)
-                .submitLabel(.done)
-                .focused($isFieldFocused)
-                .onSubmit {
-                    commitAndClose()
+    static func canSave(draft: String, original: String) -> Bool {
+        let trimmed: String = normalizedName(draft)
+        return !trimmed.isEmpty && trimmed != normalizedName(original)
+    }
+}
+
+extension View {
+    /// Presents a native `.alert` with a text field to rename a chapter
+    /// (Product #46, matching Apple Photos album renaming).
+    func chapterRenameAlert(
+        target: Binding<ChapterRenameTarget?>,
+        onSave: @escaping (ChapterRenameTarget, String) -> Void
+    ) -> some View {
+        modifier(ChapterRenameAlertModifier(target: target, onSave: onSave))
+    }
+}
+
+private struct ChapterRenameAlertModifier: ViewModifier {
+    @Binding var target: ChapterRenameTarget?
+    let onSave: (ChapterRenameTarget, String) -> Void
+
+    @State private var draft = ""
+
+    private var isPresented: Binding<Bool> {
+        Binding(
+            get: { target != nil },
+            set: { (presented: Bool) in
+                if !presented { target = nil }
+            }
+        )
+    }
+
+    func body(content: Content) -> some View {
+        let currentTarget: ChapterRenameTarget? = target
+        let canSave: Bool = currentTarget.map {
+            ChapterRenamePolicy.canSave(draft: draft, original: $0.currentName)
+        } ?? false
+        content
+            .onChange(of: target) { (_: ChapterRenameTarget?, updated: ChapterRenameTarget?) in
+                if let updated {
+                    draft = updated.currentName
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
-                .background(Paper.well, in: fieldShape)
-                .accessibilityIdentifier("chapter.rename.field")
-        } leading: {
-            PhoneGlassButton("Close", symbol: "xmark", iconOnly: true) {
-                dismiss()
             }
-            .accessibilityIdentifier("chapter.rename.close")
-        } trailing: {
-            PhoneGlassButton("Save", glass: .prominent) {
-                commitAndClose()
+            .alert("Rename", isPresented: isPresented) {
+                TextField("Chapter name", text: $draft)
+                    .accessibilityIdentifier("chapter.rename.field")
+                Button("Cancel", role: .cancel) {
+                    target = nil
+                }
+                .accessibilityIdentifier("chapter.rename.close")
+                Button("Save") {
+                    if let currentTarget, ChapterRenamePolicy.canSave(draft: draft, original: currentTarget.currentName) {
+                        onSave(currentTarget, ChapterRenamePolicy.normalizedName(draft))
+                    }
+                    target = nil
+                }
+                .disabled(!canSave)
+                .accessibilityIdentifier("chapter.rename.save")
             }
-            .accessibilityIdentifier("chapter.rename.save")
-        }
-        .onAppear {
-            isFieldFocused = true
-        }
-    }
-
-    private func commitAndClose() {
-        onSave(draft)
-        dismiss()
     }
 }

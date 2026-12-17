@@ -171,11 +171,13 @@ struct ViewerBackdropView: View {
 /// `NSVisualEffectView` wrapper configured for `ViewerBackdropStyle`.
 ///
 /// Kept mounted with `isHidden = true` and `state = .inactive` while closed
-/// for zero idle GPU blur cost and zero Frame-0 allocation on open. On close,
-/// hides immediately because WindowServer's `CABackdropLayer` does not blend
-/// intermediate `alphaValue` during exit animations and would otherwise leave a
-/// 100% opaque blur curtain over the window until teardown; the SwiftUI warm
-/// veil layer handles the exit fade when no close flight is running.
+/// for zero idle GPU blur cost and zero Frame-0 allocation on open. Because
+/// WindowServer's `CABackdropLayer` does not blend intermediate `alphaValue`
+/// during either entrance or exit animations, the visual effect view stays
+/// hidden while the SwiftUI warm veil and floating card fade in over
+/// `MotionTiming.fadeIn` (preventing a Frame-0 full-window blur snap over dark
+/// surfaces such as the satellite map), activates once the card has landed,
+/// and hides immediately on close.
 struct ViewerBackdropVisualEffectView: NSViewRepresentable {
     let style: ViewerBackdropStyle
     var isVisible: Bool = true
@@ -214,6 +216,8 @@ struct ViewerBackdropVisualEffectView: NSViewRepresentable {
 final class PassThroughVisualEffectView: NSVisualEffectView {
     private var hasConfiguredVisibility = false
     private var isBackdropVisible = false
+    private var currentStyle: ViewerBackdropStyle = .resolved(for: .light)
+    private var openRevealTask: Task<Void, Never>?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -225,9 +229,14 @@ final class PassThroughVisualEffectView: NSVisualEffectView {
         fatalError("init(coder:) is not supported")
     }
 
+    deinit {
+        openRevealTask?.cancel()
+    }
+
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     func apply(style: ViewerBackdropStyle, isVisible: Bool) {
+        currentStyle = style
         if material != style.material {
             material = style.material
         }
@@ -248,13 +257,15 @@ final class PassThroughVisualEffectView: NSVisualEffectView {
         }
 
         guard isBackdropVisible != isVisible else {
-            if isVisible && state != style.state {
+            if isVisible && !isHidden && state != style.state {
                 state = style.state
             }
             return
         }
 
         isBackdropVisible = isVisible
+        openRevealTask?.cancel()
+        openRevealTask = nil
 
         if !isVisible {
             // Hide immediately so WindowServer never leaves a 100% opaque
@@ -273,12 +284,20 @@ final class PassThroughVisualEffectView: NSVisualEffectView {
             return
         }
 
-        state = style.state
-        isHidden = false
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = MotionTiming.fadeIn
-            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            self.animator().alphaValue = 1
+        // Keep `CABackdropLayer` hidden while the SwiftUI warm veil and floating
+        // card fade in (`MotionTiming.fadeIn`), then reveal the HUD blur behind
+        // the already-opaque card so opening over dark surfaces (e.g. the map)
+        // never snaps a bright blur curtain across the full window on Frame 0.
+        isHidden = true
+        state = .inactive
+        alphaValue = 0
+        openRevealTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(MotionTiming.fadeIn))
+            guard let self, !Task.isCancelled, self.isBackdropVisible, self.window != nil else { return }
+            self.openRevealTask = nil
+            self.state = self.currentStyle.state
+            self.isHidden = false
+            self.alphaValue = 1
         }
     }
 }
@@ -302,6 +321,8 @@ final class ViewerCardShadowView: NSView {
     private var currentStyle: ViewerBackdropStyle
     private var lastShadowSize: CGSize = .zero
     private var lastShadowRadius: CGFloat = .zero
+    private var hasScheduledReveal = false
+    private var openRevealTask: Task<Void, Never>?
 
     init(style: ViewerBackdropStyle) {
         self.currentStyle = style
@@ -315,7 +336,38 @@ final class ViewerCardShadowView: NSView {
         fatalError("init(coder:) is not supported")
     }
 
+    deinit {
+        openRevealTask?.cancel()
+    }
+
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil {
+            openRevealTask?.cancel()
+            openRevealTask = nil
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil, !hasScheduledReveal else { return }
+        hasScheduledReveal = true
+        // Keep the opaque card-fill shadow layer hidden while the SwiftUI card
+        // fades in (`MotionTiming.fadeIn`) so its backing never double-stacks
+        // opacity behind the translucent card over dark surfaces such as the map.
+        isHidden = true
+        alphaValue = 0
+        openRevealTask?.cancel()
+        openRevealTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(MotionTiming.fadeIn))
+            guard let self, !Task.isCancelled, self.window != nil else { return }
+            self.openRevealTask = nil
+            self.isHidden = false
+            self.alphaValue = 1
+        }
+    }
 
     func apply(style: ViewerBackdropStyle) {
         guard currentStyle != style else { return }

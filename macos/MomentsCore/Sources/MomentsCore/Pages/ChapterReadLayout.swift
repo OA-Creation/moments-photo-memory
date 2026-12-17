@@ -118,10 +118,31 @@ public struct ChapterReadPhotoInput: Identifiable, Equatable, Sendable {
 public struct ChapterReadFilter: Equatable, Sendable {
     public enum MemoryMode: String, CaseIterable, Identifiable, Sendable {
         case all
-        case notWrittenYet
         case written
+        case notWrittenYet
+        case partnerWrote
+        case bothWrote
 
         public var id: String { rawValue }
+
+        /// Matches Mac's `LibraryMemoryFilter` author-split semantics using
+        /// `ChapterReadWriters`:
+        /// - `.partnerWrote`: partner wrote and you have not written yet
+        /// - `.bothWrote`: both partners wrote
+        public func matches(writers: ChapterReadWriters?) -> Bool {
+            switch self {
+            case .all:
+                true
+            case .written:
+                writers != nil
+            case .notWrittenYet:
+                writers == nil
+            case .partnerWrote:
+                writers == .partner
+            case .bothWrote:
+                writers == .both
+            }
+        }
     }
 
     public var memory: MemoryMode
@@ -171,13 +192,8 @@ public struct ChapterReadFilter: Equatable, Sendable {
 
     /// Whether `photo` passes every active criterion.
     public func matches(_ photo: ChapterReadPhotoInput) -> Bool {
-        switch memory {
-        case .all:
-            break
-        case .notWrittenYet:
-            if photo.hasAnyMemory { return false }
-        case .written:
-            if !photo.hasAnyMemory { return false }
+        if !memory.matches(writers: photo.writers) {
+            return false
         }
         switch mediaType {
         case .all:

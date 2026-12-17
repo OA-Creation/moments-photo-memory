@@ -792,7 +792,7 @@ struct ChapterCover<DateLine: View>: View {
                     .transition(.opacity)
             }
 
-            HStack(alignment: .bottom, spacing: 20) {
+            HStack(alignment: .bottom, spacing: 0) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(name)
                         .font(PaperType.hero)
@@ -803,7 +803,7 @@ struct ChapterCover<DateLine: View>: View {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         dateLine()
                             .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
+                            .layoutPriority(1)
                         if let detail {
                             Text(verbatim: "· " + detail)
                                 .font(.callout.weight(.medium).monospacedDigit())
@@ -817,7 +817,7 @@ struct ChapterCover<DateLine: View>: View {
                 }
                 .allowsHitTesting(!isRepositioning)
 
-                Spacer(minLength: 0)
+                Spacer(minLength: 16)
 
                 HStack(spacing: 8) {
                     if isRepositioning {
