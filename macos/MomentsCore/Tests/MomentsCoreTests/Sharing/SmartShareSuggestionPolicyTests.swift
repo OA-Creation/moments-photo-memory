@@ -165,11 +165,24 @@ final class SmartShareSuggestionPolicyTests: XCTestCase {
         ))
     }
 
-    func testRequireBothInFrameToggleFlipsMatchingInOnePlace() {
+    func testRequireBothInFrameToggleAndPromptCopyMatching() {
         let partnerOnlyTrip = ShareSuggestionChapterInput(
             id: "ch-p", title: "Portraits", photos: makePhotos(total: 5, partnerOnly: 3, both: 0)
         )
-        XCTAssertNotNil(SmartShareSuggestionEvaluator.evaluate(partnerOnlyTrip, couple: couple))
+        let partnerSuggestion = SmartShareSuggestionEvaluator.evaluate(partnerOnlyTrip, couple: couple)
+        XCTAssertNotNil(partnerSuggestion)
+        XCTAssertEqual(partnerSuggestion?.promptKey, "Your sweetheart is in “%@”. Share this chapter?")
+        XCTAssertEqual(partnerSuggestion?.policy.dismissActionKey, "No Thanks")
+        XCTAssertEqual(
+            partnerSuggestion?.policy.privacyNoteKey,
+            "Matched by on-device face recognition only. Nothing syncs with your partner until you confirm."
+        )
+
+        let togetherTrip = ShareSuggestionChapterInput(
+            id: "ch-b", title: "Kyoto", photos: makePhotos(total: 5, partnerOnly: 1, both: 2)
+        )
+        let togetherSuggestion = SmartShareSuggestionEvaluator.evaluate(togetherTrip, couple: couple)
+        XCTAssertEqual(togetherSuggestion?.promptKey, "You’re both in “%@”. Share this chapter?")
 
         var strict = SmartShareSuggestionPolicy.default
         strict.requireBothInFrame = true

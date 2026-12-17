@@ -5,11 +5,15 @@ import Foundation
 // flipping surfaces, active months, or wording is a one-line edit.
 
 /// Identifiers for "me" and "sweetheart", resolved locally from `PersonRelation`.
-public struct RecapCouplePeople: Equatable, Hashable, Sendable {
-    public var mePersonID, partnerPersonID: String?
+public struct RecapCouplePeople: Hashable, Sendable {
+    public var mePersonID: String?
+    public var partnerPersonID: String?
+
     public init(mePersonID: String? = nil, partnerPersonID: String? = nil) {
-        self.mePersonID = mePersonID; self.partnerPersonID = partnerPersonID
+        self.mePersonID = mePersonID
+        self.partnerPersonID = partnerPersonID
     }
+
     public var hasValidPartner: Bool {
         guard let partner = partnerPersonID, !partner.isEmpty else { return false }
         return partner != mePersonID
@@ -32,7 +36,7 @@ public struct RecapCouplePeople: Equatable, Hashable, Sendable {
 }
 
 /// Plain-value photo or video facts for year recaps and smart collections.
-public struct RecapMomentInput: Equatable, Hashable, Sendable {
+public struct RecapMomentInput: Hashable, Sendable {
     public var id: String
     public var captureDate: Date?
     public var localDayKey, featuredMemoryText, countryKey, cityName, chapterID: String?
@@ -51,28 +55,30 @@ public struct RecapMomentInput: Equatable, Hashable, Sendable {
         cityName: String? = nil, chapterID: String? = nil,
         personIDs: Set<String> = [], isChapterCover: Bool = false, isPortrait: Bool = false
     ) {
-        self.id = id; self.captureDate = captureDate; self.localDayKey = localDayKey
-        self.isVideo = isVideo; self.isScreenshot = isScreenshot; self.isDeleted = isDeleted
-        self.isOwnFavorite = isOwnFavorite; self.isPartnerFavorite = isPartnerFavorite
-        self.hasOwnMemory = hasOwnMemory; self.hasPartnerMemory = hasPartnerMemory
-        self.ownReplyCount = max(0, ownReplyCount); self.partnerReplyCount = max(0, partnerReplyCount)
-        self.featuredMemoryText = featuredMemoryText; self.countryKey = countryKey
-        self.cityName = cityName; self.chapterID = chapterID
-        self.personIDs = personIDs; self.isChapterCover = isChapterCover; self.isPortrait = isPortrait
+        self.id = id
+        self.captureDate = captureDate
+        self.localDayKey = localDayKey
+        self.isVideo = isVideo
+        self.isScreenshot = isScreenshot
+        self.isDeleted = isDeleted
+        self.isOwnFavorite = isOwnFavorite
+        self.isPartnerFavorite = isPartnerFavorite
+        self.hasOwnMemory = hasOwnMemory
+        self.hasPartnerMemory = hasPartnerMemory
+        self.ownReplyCount = max(0, ownReplyCount)
+        self.partnerReplyCount = max(0, partnerReplyCount)
+        self.featuredMemoryText = featuredMemoryText
+        self.countryKey = countryKey
+        self.cityName = cityName
+        self.chapterID = chapterID
+        self.personIDs = personIDs
+        self.isChapterCover = isChapterCover
+        self.isPortrait = isPortrait
     }
 
     public var isEligible: Bool { !isDeleted && !isScreenshot }
     public var memoryCount: Int { (hasOwnMemory ? 1 : 0) + (hasPartnerMemory ? 1 : 0) }
     public var totalReplyCount: Int { ownReplyCount + partnerReplyCount }
-
-    func resolvedDay(in calendar: Calendar) -> (year: Int, month: Int, day: Int)? {
-        if let key = localDayKey, let parsed = Self.parseDayKey(key) { return parsed }
-        guard let captureDate else { return nil }
-        let gregorian = Self.gregorianCalendar(timeZone: calendar.timeZone)
-        let p = gregorian.dateComponents([.year, .month, .day], from: captureDate)
-        guard let y = p.year, let m = p.month, let d = p.day else { return nil }
-        return (y, m, d)
-    }
 
     static func gregorianCalendar(timeZone: TimeZone) -> Calendar {
         var calendar = Calendar(identifier: .gregorian)
@@ -80,21 +86,23 @@ public struct RecapMomentInput: Equatable, Hashable, Sendable {
         return calendar
     }
 
+    func resolvedDay(in calendar: Calendar) -> (year: Int, month: Int, day: Int)? {
+        if let key = localDayKey, let parsed = Self.parseDayKey(key) { return parsed }
+        guard let captureDate else { return nil }
+        let p = Self.gregorianCalendar(timeZone: calendar.timeZone).dateComponents([.year, .month, .day], from: captureDate)
+        guard let y = p.year, let m = p.month, let d = p.day else { return nil }
+        return (y, m, d)
+    }
+
     static func parseDayKey(_ raw: String) -> (year: Int, month: Int, day: Int)? {
         let p = raw.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "-", omittingEmptySubsequences: false)
         guard p.count == 3, p[0].count == 4, p[1].count == 2, p[2].count == 2,
               p.allSatisfy({ $0.allSatisfy { $0.isASCII && $0.isNumber } }),
-              let y = Int(p[0]), let m = Int(p[1]), let d = Int(p[2]),
-              y >= 1, (1...12).contains(m), (1...31).contains(d) else { return nil }
+              let y = Int(p[0]), let m = Int(p[1]), let d = Int(p[2]), y >= 1 else { return nil }
         let utc = gregorianCalendar(timeZone: TimeZone(secondsFromGMT: 0) ?? .current)
-        var components = DateComponents()
-        components.year = y
-        components.month = m
-        components.day = d
-        guard let date = utc.date(from: components) else { return nil }
-        let verified = utc.dateComponents([.year, .month, .day], from: date)
-        guard verified.year == y, verified.month == m, verified.day == d else { return nil }
-        return (y, m, d)
+        guard let date = utc.date(from: DateComponents(year: y, month: m, day: d)) else { return nil }
+        let v = utc.dateComponents([.year, .month, .day], from: date)
+        return (v.year == y && v.month == m && v.day == d) ? (y, m, d) : nil
     }
 
     func formattedDayKey(in calendar: Calendar) -> String? {
@@ -110,33 +118,24 @@ public enum YearRecapHintSurface: String, CaseIterable, Hashable, Sendable {
 
 /// Single policy & warm-copy type for the Dec–Jan recap hint (§5.6).
 /// Lives only on Chapters > Shelf and never on Recent's Today card by default.
-public struct YearRecapHintPolicy: Equatable, Hashable, Sendable {
+public struct YearRecapHintPolicy: Hashable, Sendable {
     public static let dismissalDecisionKey = "moments.recap.dismissedHintYears"
     public static let `default` = YearRecapHintPolicy()
 
-    public var allowedSurfaces: Set<YearRecapHintSurface>
-    public var activeMonths, previousYearMonths: Set<Int>
-    public var stringTable, shelfHintKey, openRecapActionKey, dismissActionKey: String
-    public var yearHeadingKey, saveBookActionKey: String
+    public var allowedSurfaces: Set<YearRecapHintSurface> = [.chaptersShelf]
+    public var activeMonths: Set<Int> = [12, 1]
+    public var previousYearMonths: Set<Int> = [1]
+    public var stringTable = "Review"
+    public var shelfHintKey = "Our %lld recap and collections are ready whenever you want to look back"
+    public var openRecapActionKey = "Open Recap"
+    public var dismissActionKey = "Hide for this year"
+    public var yearHeadingKey = "Our %lld"
+    public var saveBookActionKey = "Save Year as Memory Book PDF…"
 
-    public init(
-        allowedSurfaces: Set<YearRecapHintSurface> = [.chaptersShelf],
-        activeMonths: Set<Int> = [12, 1], previousYearMonths: Set<Int> = [1],
-        stringTable: String = "Review",
-        shelfHintKey: String = "Our %lld recap and collections are ready whenever you want to look back",
-        openRecapActionKey: String = "Open Recap", dismissActionKey: String = "Hide for this year",
-        yearHeadingKey: String = "Our %lld", saveBookActionKey: String = "Save Year as Memory Book PDF…"
-    ) {
-        self.allowedSurfaces = allowedSurfaces; self.activeMonths = activeMonths
-        self.previousYearMonths = previousYearMonths; self.stringTable = stringTable
-        self.shelfHintKey = shelfHintKey; self.openRecapActionKey = openRecapActionKey
-        self.dismissActionKey = dismissActionKey; self.yearHeadingKey = yearHeadingKey
-        self.saveBookActionKey = saveBookActionKey
-    }
+    public init() {}
 
     public func targetYear(for date: Date, calendar: Calendar) -> Int? {
-        let gregorian = RecapMomentInput.gregorianCalendar(timeZone: calendar.timeZone)
-        let p = gregorian.dateComponents([.year, .month], from: date)
+        let p = RecapMomentInput.gregorianCalendar(timeZone: calendar.timeZone).dateComponents([.year, .month], from: date)
         guard let y = p.year, let m = p.month, activeMonths.contains(m) else { return nil }
         return previousYearMonths.contains(m) ? (y - 1) : y
     }
@@ -156,13 +155,13 @@ public struct YearRecapHintPolicy: Equatable, Hashable, Sendable {
     }
 }
 
-public struct YearRecapShelfHint: Equatable, Hashable, Sendable {
+public struct YearRecapShelfHint: Hashable, Sendable {
     public let year: Int
     public let surface: YearRecapHintSurface
     public let policy: YearRecapHintPolicy
 }
 
-public enum YearRecapSeason: String, CaseIterable, Equatable, Hashable, Sendable {
+public enum YearRecapSeason: String, CaseIterable, Hashable, Sendable {
     case winter, spring, summer, autumn
     public static func forMonth(_ month: Int) -> YearRecapSeason {
         switch month {
@@ -174,7 +173,7 @@ public enum YearRecapSeason: String, CaseIterable, Equatable, Hashable, Sendable
     }
 }
 
-public struct YearRecapMonthCard: Equatable, Hashable, Sendable, Identifiable {
+public struct YearRecapMonthCard: Hashable, Sendable, Identifiable {
     public var id: String { "\(year)-\(month)" }
     public let year, month, photoCount, videoCount, memoryCount: Int
     public let season: YearRecapSeason
@@ -182,13 +181,13 @@ public struct YearRecapMonthCard: Equatable, Hashable, Sendable, Identifiable {
     public let highlightSnippet, placeName, chapterID, dayKey: String?
 }
 
-public struct YearRecapSummary: Equatable, Hashable, Sendable {
+public struct YearRecapSummary: Hashable, Sendable {
     public let year, photoCount, videoCount, chapterCount, countryCount, cityCount, memoryCount, replyCount: Int
     public let cities: [String]
     public let firstHighlightCity, lastHighlightCity: String?
 }
 
-public struct YearRecap: Equatable, Hashable, Sendable {
+public struct YearRecap: Hashable, Sendable {
     public let summary: YearRecapSummary
     public let coverPhotoID: String
     public let months, seasonalHighlights: [YearRecapMonthCard]
@@ -216,21 +215,19 @@ public enum YearRecapBuilder {
         let videoCount = scored.reduce(0) { $0 + ($1.moment.isVideo ? 1 : 0) }
         let sortedCities = rankedCities(in: scored)
         let canonicalCity = Dictionary(uniqueKeysWithValues: sortedCities.map { ($0.lowercased(), $0) })
-        let orderedCities = scored
-            .compactMap { item -> (month: Int, day: Int, captureDate: Date?, id: String, city: String)? in
-                cleaned(item.moment.cityName).map {
-                    (item.month, item.day, item.moment.captureDate, item.moment.id, canonicalCity[$0.lowercased()] ?? $0)
-                }
+        let orderedCities = scored.compactMap { item -> (Int, Int, Date?, String, String)? in
+            cleaned(item.moment.cityName).map {
+                (item.month, item.day, item.moment.captureDate, item.moment.id, canonicalCity[$0.lowercased()] ?? $0)
             }
-            .sorted { lhs, rhs in
-                if (lhs.month, lhs.day) != (rhs.month, rhs.day) { return (lhs.month, lhs.day) < (rhs.month, rhs.day) }
-                switch (lhs.captureDate, rhs.captureDate) {
-                case let (l?, r?) where l != r: return l < r
-                case (.some, .none): return true
-                case (.none, .some): return false
-                default: return lhs.id < rhs.id
-                }
+        }.sorted { lhs, rhs in
+            if (lhs.0, lhs.1) != (rhs.0, rhs.1) { return (lhs.0, lhs.1) < (rhs.0, rhs.1) }
+            switch (lhs.2, rhs.2) {
+            case let (l?, r?) where l != r: return l < r
+            case (.some, .none): return true
+            case (.none, .some): return false
+            default: return lhs.3 < rhs.3
             }
+        }
 
         let months: [YearRecapMonthCard] = byMonth.keys.sorted().compactMap { month in
             guard let items = byMonth[month], let rep = pickBest(from: items) else { return nil }
@@ -252,7 +249,7 @@ public enum YearRecapBuilder {
             cityCount: sortedCities.count,
             memoryCount: scored.reduce(0) { $0 + $1.moment.memoryCount },
             replyCount: scored.reduce(0) { $0 + $1.moment.totalReplyCount },
-            cities: sortedCities, firstHighlightCity: orderedCities.first?.city, lastHighlightCity: orderedCities.last?.city
+            cities: sortedCities, firstHighlightCity: orderedCities.first?.4, lastHighlightCity: orderedCities.last?.4
         )
         return YearRecap(
             summary: summary, coverPhotoID: cover.moment.id,
@@ -277,8 +274,7 @@ public enum YearRecapBuilder {
     private static func selectSeasonal(from months: [YearRecapMonthCard], byMonth: [Int: [Scored]]) -> [YearRecapMonthCard] {
         var best: [YearRecapSeason: (card: YearRecapMonthCard, weight: Int)] = [:]
         for card in months {
-            let weight = (byMonth[card.month]?.map(\.score).max() ?? 0) * 10
-                + card.memoryCount * 5 + card.photoCount + card.videoCount
+            let weight = (byMonth[card.month]?.map(\.score).max() ?? 0) * 10 + card.memoryCount * 5 + card.photoCount + card.videoCount
             if let cur = best[card.season], weight < cur.weight || (weight == cur.weight && card.month >= cur.card.month) { continue }
             best[card.season] = (card, weight)
         }
@@ -287,9 +283,7 @@ public enum YearRecapBuilder {
 
     private static func firstSnippet(in primary: RecapMomentInput, fallback items: [Scored]) -> String? {
         if let text = firstLine(primary.featuredMemoryText) { return text }
-        let ordered = items.filter { $0.moment.id != primary.id }
-            .sorted { $0.score != $1.score ? $0.score > $1.score : $0.moment.id < $1.moment.id }
-        for item in ordered {
+        for item in items.filter({ $0.moment.id != primary.id }).sorted(by: { $0.score != $1.score ? $0.score > $1.score : $0.moment.id < $1.moment.id }) {
             if let text = firstLine(item.moment.featuredMemoryText) { return text }
         }
         return nil
@@ -305,22 +299,18 @@ public enum YearRecapBuilder {
     }
 
     private static func rankedCities(in items: [Scored]) -> [String] {
-        var spellingsByKey: [String: [String: Int]] = [:]
-        var totalsByKey: [String: Int] = [:]
+        var spellings: [String: [String: Int]] = [:]
+        var totals: [String: Int] = [:]
         for item in items {
             guard let city = cleaned(item.moment.cityName) else { continue }
             let key = city.lowercased()
-            totalsByKey[key, default: 0] += 1
-            spellingsByKey[key, default: [:]][city, default: 0] += 1
+            totals[key, default: 0] += 1
+            spellings[key, default: [:]][city, default: 0] += 1
         }
-        let entries: [(display: String, total: Int)] = totalsByKey.compactMap { key, total in
-            guard let spellings = spellingsByKey[key],
-                  let display = spellings.max(by: { $0.value != $1.value ? $0.value < $1.value : $0.key > $1.key })?.key else {
-                return nil
-            }
+        return totals.compactMap { key, total -> (display: String, total: Int)? in
+            guard let display = spellings[key]?.max(by: { $0.value != $1.value ? $0.value < $1.value : $0.key > $1.key })?.key else { return nil }
             return (display, total)
-        }
-        return entries.sorted {
+        }.sorted {
             $0.total != $1.total ? $0.total > $1.total : $0.display.localizedStandardCompare($1.display) == .orderedAscending
         }.map(\.display)
     }

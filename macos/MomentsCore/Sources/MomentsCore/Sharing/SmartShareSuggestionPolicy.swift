@@ -2,77 +2,85 @@ import Foundation
 
 // Product #22 (Phase 1): quiet on-device share suggestion for an unshared trip
 // containing the sweetheart / both people (>= 2 matched photos OR >= 15%).
-// Proposes only — never syncs silently; "Not Now" remembers the chapter permanently.
+// Proposes only — never syncs silently; "No Thanks" remembers the chapter permanently.
 
-public struct ShareSuggestionPhotoInput: Equatable, Hashable, Sendable {
+public struct ShareSuggestionPhotoInput: Hashable, Sendable {
     public var id: String
     public var isScreenshot, isDeleted: Bool
     public var personIDs: Set<String>
+
     public init(id: String, isScreenshot: Bool = false, isDeleted: Bool = false, personIDs: Set<String> = []) {
-        self.id = id; self.isScreenshot = isScreenshot; self.isDeleted = isDeleted; self.personIDs = personIDs
+        self.id = id
+        self.isScreenshot = isScreenshot
+        self.isDeleted = isDeleted
+        self.personIDs = personIDs
     }
+
     public var isEligible: Bool { !isDeleted && !isScreenshot }
 }
 
-public struct ShareSuggestionChapterInput: Equatable, Hashable, Sendable {
+public struct ShareSuggestionChapterInput: Hashable, Sendable {
     public var id, title: String
     public var kind: ChapterKind
     public var isShared, isDeleted: Bool
     public var startDate, endDate: Date?
     public var photos: [ShareSuggestionPhotoInput]
+
     public init(
         id: String, title: String, kind: ChapterKind = .trip,
         isShared: Bool = false, isDeleted: Bool = false,
         startDate: Date? = nil, endDate: Date? = nil, photos: [ShareSuggestionPhotoInput]
     ) {
-        self.id = id; self.title = title; self.kind = kind
-        self.isShared = isShared; self.isDeleted = isDeleted
-        self.startDate = startDate; self.endDate = endDate; self.photos = photos
+        self.id = id
+        self.title = title
+        self.kind = kind
+        self.isShared = isShared
+        self.isDeleted = isDeleted
+        self.startDate = startDate
+        self.endDate = endDate
+        self.photos = photos
     }
 }
 
 /// Single policy & warm-copy type for #22 Phase 1 trip share suggestions.
-public struct SmartShareSuggestionPolicy: Equatable, Hashable, Sendable {
+public struct SmartShareSuggestionPolicy: Hashable, Sendable {
     public static let dismissalDecisionKey = "moments.sharing.dismissedTripSuggestions"
     public static let `default` = SmartShareSuggestionPolicy()
 
-    public var minimumMatchedPhotoCount, minimumChapterPhotoCount: Int
-    public var minimumMatchedRatio: Double
-    public var requireBothInFrame: Bool
-    public var eligibleKinds: Set<ChapterKind>
-    public var stringTable, promptKey, privacyNoteKey, confirmActionKey, dismissActionKey: String
+    public var minimumMatchedPhotoCount = 2
+    public var minimumMatchedRatio = 0.15
+    public var minimumChapterPhotoCount = 1
+    public var requireBothInFrame = false
+    public var eligibleKinds: Set<ChapterKind> = [.trip]
+    public var stringTable = "Review"
+    public var bothInFramePromptKey = "You’re both in “%@”. Share this chapter?"
+    public var partnerPromptKey = "Your sweetheart is in “%@”. Share this chapter?"
+    public var privacyNoteKey = "Matched by on-device face recognition only. Nothing syncs with your partner until you confirm."
+    public var confirmActionKey = "Share Chapter"
+    public var dismissActionKey = "No Thanks"
 
-    public init(
-        minimumMatchedPhotoCount: Int = 2, minimumMatchedRatio: Double = 0.15,
-        minimumChapterPhotoCount: Int = 1, requireBothInFrame: Bool = false,
-        eligibleKinds: Set<ChapterKind> = [.trip], stringTable: String = "Review",
-        promptKey: String = "You’re both in “%@”. Share this chapter?",
-        privacyNoteKey: String = "Matched on this Mac only. Nothing syncs until you confirm.",
-        confirmActionKey: String = "Share Chapter", dismissActionKey: String = "Not Now"
-    ) {
-        self.minimumMatchedPhotoCount = max(1, minimumMatchedPhotoCount)
-        self.minimumMatchedRatio = min(max(0, minimumMatchedRatio), 1)
-        self.minimumChapterPhotoCount = max(1, minimumChapterPhotoCount)
-        self.requireBothInFrame = requireBothInFrame; self.eligibleKinds = eligibleKinds
-        self.stringTable = stringTable; self.promptKey = promptKey
-        self.privacyNoteKey = privacyNoteKey; self.confirmActionKey = confirmActionKey
-        self.dismissActionKey = dismissActionKey
+    public init() {}
+
+    public func promptKey(bothInFrameCount: Int) -> String {
+        bothInFrameCount > 0 ? bothInFramePromptKey : partnerPromptKey
     }
 }
 
-public enum SmartShareSuggestionTrigger: Equatable, Hashable, Sendable {
+public enum SmartShareSuggestionTrigger: Hashable, Sendable {
     case countThreshold, ratioThreshold, countAndRatioThreshold
 }
 
-public struct SmartShareSuggestion: Equatable, Hashable, Sendable, Identifiable {
+public struct SmartShareSuggestion: Hashable, Sendable, Identifiable {
     public var id: String { chapterID }
     public let chapterID, chapterTitle: String
     public let matchedPhotoCount, bothInFrameCount, eligiblePhotoCount: Int
     public let matchedRatio: Double
     public let trigger: SmartShareSuggestionTrigger
-    /// Always true: #22 Phase 1 never syncs without explicit confirmation.
-    public let requiresUserConfirmation: Bool
     public let policy: SmartShareSuggestionPolicy
+
+    /// Always true: #22 Phase 1 never syncs without explicit confirmation.
+    public var requiresUserConfirmation: Bool { true }
+    public var promptKey: String { policy.promptKey(bothInFrameCount: bothInFrameCount) }
 }
 
 /// Pure evaluator for #22 trip share suggestions.
@@ -83,13 +91,14 @@ public enum SmartShareSuggestionEvaluator {
         policy: SmartShareSuggestionPolicy = .default
     ) -> SmartShareSuggestion? {
         guard isSharingAvailable, !chapter.isDeleted, !chapter.isShared,
-              policy.eligibleKinds.contains(chapter.kind), !dismissedChapterIDs.contains(chapter.id) else { return nil }
-        guard policy.requireBothInFrame ? couple.hasDistinctCouple : couple.hasValidPartner else { return nil }
+              policy.eligibleKinds.contains(chapter.kind), !dismissedChapterIDs.contains(chapter.id),
+              policy.requireBothInFrame ? couple.hasDistinctCouple : couple.hasValidPartner else { return nil }
 
         let eligible = chapter.photos.filter(\.isEligible)
-        guard eligible.count >= policy.minimumChapterPhotoCount else { return nil }
+        guard eligible.count >= max(1, policy.minimumChapterPhotoCount) else { return nil }
 
-        var matchedCount = 0, bothCount = 0
+        var matchedCount = 0
+        var bothCount = 0
         for photo in eligible {
             let hasBoth = couple.containsBoth(photo.personIDs)
             if hasBoth { bothCount += 1 }
@@ -98,8 +107,9 @@ public enum SmartShareSuggestionEvaluator {
         guard matchedCount > 0 else { return nil }
 
         let ratio = Double(matchedCount) / Double(eligible.count)
-        let meetsCount = matchedCount >= policy.minimumMatchedPhotoCount
-        let meetsRatio = Double(matchedCount) + 1e-9 >= Double(eligible.count) * policy.minimumMatchedRatio
+        let minRatio = min(max(0, policy.minimumMatchedRatio), 1)
+        let meetsCount = matchedCount >= max(1, policy.minimumMatchedPhotoCount)
+        let meetsRatio = Double(matchedCount) + 1e-9 >= Double(eligible.count) * minRatio
         guard meetsCount || meetsRatio else { return nil }
 
         let trigger: SmartShareSuggestionTrigger = (meetsCount && meetsRatio)
@@ -108,7 +118,7 @@ public enum SmartShareSuggestionEvaluator {
             chapterID: chapter.id, chapterTitle: chapter.title,
             matchedPhotoCount: matchedCount, bothInFrameCount: bothCount,
             eligiblePhotoCount: eligible.count, matchedRatio: ratio,
-            trigger: trigger, requiresUserConfirmation: true, policy: policy
+            trigger: trigger, policy: policy
         )
     }
 
@@ -119,11 +129,14 @@ public enum SmartShareSuggestionEvaluator {
         policy: SmartShareSuggestionPolicy = .default
     ) -> SmartShareSuggestion? {
         let candidates = chapters.compactMap { ch -> (ShareSuggestionChapterInput, SmartShareSuggestion)? in
-            evaluate(ch, couple: couple, dismissedChapterIDs: dismissedChapterIDs,
-                     isSharingAvailable: isSharingAvailable, policy: policy).map { (ch, $0) }
+            evaluate(
+                ch, couple: couple, dismissedChapterIDs: dismissedChapterIDs,
+                isSharingAvailable: isSharingAvailable, policy: policy
+            ).map { (ch, $0) }
         }
         return candidates.max { lhs, rhs in
-            let lDate = lhs.0.endDate ?? lhs.0.startDate, rDate = rhs.0.endDate ?? rhs.0.startDate
+            let lDate = lhs.0.endDate ?? lhs.0.startDate
+            let rDate = rhs.0.endDate ?? rhs.0.startDate
             switch (lDate, rDate) {
             case let (l?, r?) where l != r: return l < r
             case (.none, .some): return true

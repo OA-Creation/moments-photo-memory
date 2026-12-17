@@ -95,10 +95,21 @@ final class SmartCollectionsBuilderTests: XCTestCase {
             .bothOfUsInFrame, from: moments, couple: couple, year: nil, calendar: utcCalendar
         )
         XCTAssertEqual(allYears.photoIDs, ["y26", "y25", "undated"])
-        XCTAssertEqual(allYears.yearSections.map(\.year), [2026, 2025])
+        XCTAssertEqual(allYears.yearSections.map(\.year), [2026, 2025, nil])
+        XCTAssertEqual(allYears.yearSections.last?.photoIDs, ["undated"])
+        XCTAssertEqual(allYears.yearSections.flatMap(\.photoIDs), allYears.photoIDs)
+
+        // An all-undated collection still exposes its items through yearSections.
+        let onlyUndated = SmartCollectionsBuilder.build(
+            .bothOfUsInFrame, from: [RecapMomentInput(id: "u1", personIDs: ["me", "partner"])],
+            couple: couple, year: nil, calendar: utcCalendar
+        )
+        XCTAssertFalse(onlyUndated.isEmpty)
+        XCTAssertEqual(onlyUndated.yearSections.map(\.year), [nil])
+        XCTAssertEqual(onlyUndated.yearSections.first?.photoIDs, ["u1"])
     }
 
-    func testMissingOrIdenticalCoupleRelationsReportsCoupleNotSet() {
+    func testMissingOrIdenticalCoupleRelationsUsesSetupCopyDistinctFromNoMatchesCopy() {
         let moments = [RecapMomentInput(id: "p1", localDayKey: "2026-06-01", personIDs: ["me"])]
 
         let missingPartner = SmartCollectionsBuilder.build(
@@ -106,6 +117,10 @@ final class SmartCollectionsBuilderTests: XCTestCase {
         )
         XCTAssertTrue(missingPartner.isEmpty)
         XCTAssertEqual(missingPartner.emptyReason, .coupleRelationsNotSet)
+        XCTAssertEqual(
+            missingPartner.emptyMessageKey,
+            "Once you’re both named in People, photos of the two of you will gather here."
+        )
 
         let samePerson = SmartCollectionsBuilder.build(
             .bothOfUsInFrame, from: moments,
@@ -113,6 +128,19 @@ final class SmartCollectionsBuilderTests: XCTestCase {
         )
         XCTAssertTrue(samePerson.isEmpty)
         XCTAssertEqual(samePerson.emptyReason, .coupleRelationsNotSet)
+
+        // When both relations ARE set, 0 matches reports .noMatchingMoments with its own warm copy.
+        let configuredButEmpty = SmartCollectionsBuilder.build(
+            .bothOfUsInFrame, from: moments,
+            couple: RecapCouplePeople(mePersonID: "me", partnerPersonID: "partner"), calendar: utcCalendar
+        )
+        XCTAssertTrue(configuredButEmpty.isEmpty)
+        XCTAssertEqual(configuredButEmpty.emptyReason, .noMatchingMoments)
+        XCTAssertEqual(
+            configuredButEmpty.emptyMessageKey,
+            "Photos with both of you in frame will gather here on their own."
+        )
+        XCTAssertNotEqual(configuredButEmpty.emptyMessageKey, missingPartner.emptyMessageKey)
     }
 
     func testSingleAuthorMultiReplyPolicyToggle() {
