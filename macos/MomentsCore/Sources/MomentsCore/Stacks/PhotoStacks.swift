@@ -9,6 +9,9 @@ public struct StackPhoto: Identifiable, Equatable, Sendable {
     public let perceptualHash: UInt64?
     /// Vision's image feature print, once the photo has been analysed.
     public let featurePrint: [Float]?
+    /// Compact visual burst identifier derived from `featurePrint` before the
+    /// 8 KB vector is unloaded for historical photos.
+    public let visualClusterID: String?
     public let quality: StackQuality?
 
     public init(
@@ -16,12 +19,14 @@ public struct StackPhoto: Identifiable, Equatable, Sendable {
         captureDate: Date?,
         perceptualHash: UInt64? = nil,
         featurePrint: [Float]? = nil,
+        visualClusterID: String? = nil,
         quality: StackQuality? = nil
     ) {
         self.id = id
         self.captureDate = captureDate
         self.perceptualHash = perceptualHash
         self.featurePrint = featurePrint
+        self.visualClusterID = visualClusterID
         self.quality = quality
     }
 
@@ -365,16 +370,111 @@ public struct PhotoStackDetector: Sendable {
     }
 
     /// Neighbouring shots look alike: by feature print when both have one,
-    /// otherwise by difference hash. Without either they never stack.
+    /// by compacted visual cluster ID once historical vectors are unloaded,
+    /// otherwise by difference hash. Without any of them they never stack.
     public func similar(_ lhs: StackPhoto, _ rhs: StackPhoto) -> Bool {
         if let left = lhs.featurePrint, let right = rhs.featurePrint,
            let distance = Self.cosineDistance(left, right) {
             return distance <= featurePrintDistance
         }
+        if let leftID = lhs.visualClusterID, let rightID = rhs.visualClusterID {
+            return leftID == rightID
+        }
         if let left = lhs.perceptualHash, let right = rhs.perceptualHash {
             return (left ^ right).nonzeroBitCount <= hashDistance
         }
         return false
+    }
+
+    /// Computes compact visual cluster IDs for photos whose `featurePrint`
+    /// vectors are about to be unloaded. Consecutive photos in the same visual
+    /// burst receive the same ID; distinct neighbours receive different IDs.
+    ///
+    /// Does not enforce `maximumSpan` (`detect` still enforces `maximumSpan`),
+    /// so removing a prefix via a `StackDecision` or slicing to a trip keeps
+    /// visual similarity across the 60 s boundary.
+    ///
+    /// When a chain mixes newly measured `featurePrint` photos with already-
+    /// compacted `visualClusterID` photos, newly measured photos inherit the
+    /// run's single existing cluster ID provided adjacent runs stay distinct;
+    /// if a chain bridges two distinct existing cluster IDs or would merge
+    /// separated runs sharing an existing ID, its `featurePrint` photos are
+    /// omitted so compaction leaves them intact instead of changing stacks.
+    public func visualClusterIDs(for photos: [StackPhoto]) -> [String: String] {
+        let ordered = photos
+            .filter { $0.captureDate != nil }
+            .sorted(by: Self.canonicalOrder)
+        var chains: [[StackPhoto]] = []
+        for photo in ordered {
+            if let prevDate = chains.last?.last?.captureDate,
+               let date = photo.captureDate,
+               date.timeIntervalSince(prevDate) <= maximumGap {
+                chains[chains.count - 1].append(photo)
+            } else {
+                chains.append([photo])
+            }
+        }
+
+        var result: [String: String] = [:]
+        for chain in chains {
+            var runs: [[StackPhoto]] = []
+            var currentRun: [StackPhoto] = []
+            func flushRun() {
+                if !currentRun.isEmpty {
+                    runs.append(currentRun)
+                    currentRun.removeAll(keepingCapacity: true)
+                }
+            }
+            for photo in chain {
+                guard photo.featurePrint != nil || photo.visualClusterID != nil else {
+                    flushRun()
+                    continue
+                }
+                if let last = currentRun.last,
+                   let date = photo.captureDate, let lastDate = last.captureDate,
+                   date.timeIntervalSince(lastDate) <= maximumGap,
+                   similar(last, photo) {
+                    currentRun.append(photo)
+                } else {
+                    flushRun()
+                    currentRun = [photo]
+                }
+            }
+            flushRun()
+
+            var clusterIDs: [String] = []
+            clusterIDs.reserveCapacity(runs.count)
+            var canCompactChain = true
+            for run in runs {
+                let existingIDs = Set(run.compactMap(\.visualClusterID))
+                if existingIDs.count > 1 {
+                    canCompactChain = false
+                    break
+                }
+                clusterIDs.append(existingIDs.first ?? "vc-\(run[0].id)")
+            }
+            if canCompactChain, runs.count > 1 {
+                for index in 0..<(runs.count - 1) where clusterIDs[index] == clusterIDs[index + 1] {
+                    canCompactChain = false
+                    break
+                }
+            }
+
+            if canCompactChain {
+                for (run, clusterID) in zip(runs, clusterIDs) {
+                    for member in run {
+                        result[member.id] = clusterID
+                    }
+                }
+            } else {
+                for photo in chain where photo.featurePrint == nil {
+                    if let existing = photo.visualClusterID {
+                        result[photo.id] = existing
+                    }
+                }
+            }
+        }
+        return result
     }
 
     static func cosineDistance(_ lhs: [Float], _ rhs: [Float]) -> Double? {

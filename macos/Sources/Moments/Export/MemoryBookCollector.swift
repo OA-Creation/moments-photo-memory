@@ -146,6 +146,7 @@ enum MemoryBookCollector {
                     captureDate: item.effectiveCaptureDate,
                     perceptualHash: StackPhoto.hash(fromHex: item.perceptualHash),
                     featurePrint: entry?.featurePrint,
+                    visualClusterID: entry?.visualClusterID,
                     quality: entry?.quality
                 )
             }
