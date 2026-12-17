@@ -1551,6 +1551,24 @@ final class MomentsVisualTourUITests: XCTestCase {
         } else {
             missing("02", "小群管理弹窗", "没有找到小群按钮")
         }
+
+        if let promote = find("recent.daily.promote.demo-daily-own-1", timeout: 4) {
+            promote.click()
+            if find("daily.promote.sheet", timeout: 4) != nil {
+                settle(0.6)
+                shot("03", "收进篇章暖纸弹窗")
+                if let cancel = find("daily.promote.cancel", timeout: 3) {
+                    cancel.click()
+                } else {
+                    escape()
+                }
+                waitForNoSheet()
+            } else {
+                missing("03", "收进篇章暖纸弹窗", "点收进篇章没有打开弹窗")
+            }
+        } else {
+            missing("03", "收进篇章暖纸弹窗", "没有找到本人日常收进篇章按钮")
+        }
         finish()
     }
 
