@@ -188,7 +188,7 @@ final class PhoneSession {
         container: ModelContainer, shelf: ChapterShelf, sharing: SharingController?,
         previews: SharedPreviewFiles?, dailyCirclesEnabled: @escaping @MainActor () -> Bool = { DailyCirclesFlag.isEnabled }
     ) -> PhoneDailyStore {
-        PhoneDailyStore(
+        let store = PhoneDailyStore(
             container: container, shelf: shelf, previews: previews,
             sharingScope: { [weak sharing, weak shelf] in
                 if let sharing { return .selectedTrips(sharing.effectiveSharedTripIDs) }
@@ -196,6 +196,12 @@ final class PhoneSession {
             },
             dailyCirclesEnabled: dailyCirclesEnabled
         )
+        store.quickSend = PhoneDailyQuickSend(
+            container: container, sharing: sharing, previews: previews,
+            dailyCirclesEnabled: dailyCirclesEnabled,
+            onMomentsChanged: { [weak store] in store?.refresh() }
+        )
+        return store
     }
 
     /// Opens what this launch asks for.

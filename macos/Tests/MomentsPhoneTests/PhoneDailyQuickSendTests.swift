@@ -1,0 +1,139 @@
+import CoreGraphics
+import Foundation
+import ImageIO
+import MomentsCore
+import SwiftData
+import SwiftUI
+import UIKit
+import XCTest
+@testable import MomentsPhone
+
+/// Tests for S5a-3 `PhoneDailyQuickSend`, `RecipientPickerSheet`, and `CircleManageSheet`.
+/// Uses synthetic in-memory SwiftData stores and temporary directories only.
+@MainActor
+final class PhoneDailyQuickSendTests: XCTestCase {
+    private var tempFolders: [URL] = []
+
+    override func tearDown() async throws {
+        for folder in tempFolders { try? FileManager.default.removeItem(at: folder) }
+        tempFolders = []
+    }
+
+    private func makeInMemoryContainer() throws -> ModelContainer {
+        try MomentsPersistence.makeContainer(inMemory: true)
+    }
+
+    private func makeJPEGData(width: Int = 160, height: Int = 120) throws -> Data {
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: width, height: height))
+        let image = renderer.image { ctx in
+            UIColor(red: 0.7, green: 0.35, blue: 0.2, alpha: 1).setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        }
+        return try XCTUnwrap(image.jpegData(compressionQuality: 0.85))
+    }
+
+    func testFlagOffBlocksCreateSendAndShareCard() async throws {
+        let container = try makeInMemoryContainer()
+        let coordinator = PhoneDailyQuickSend(container: container, dailyCirclesEnabled: { false })
+        coordinator.refreshCircles()
+        XCTAssertTrue(coordinator.circles.isEmpty)
+
+        do {
+            _ = try await coordinator.createCircle(name: "Friends")
+            XCTFail("Expected featureDisabled")
+        } catch let error as CircleSharingError {
+            XCTAssertEqual(error, .featureDisabled)
+        }
+
+        let jpeg = try makeJPEGData()
+        let draft = DailySendDraft(recipients: [.couple], remarkText: "Hello")
+        let result = coordinator.enqueueSend(draft: draft, imageSource: .encodedData(jpeg), recipientNames: ["Us"])
+        if case .failure(let error) = result {
+            XCTAssertEqual(error, .featureDisabled)
+        } else {
+            XCTFail("Expected send refused when flag is off")
+        }
+        XCTAssertNil(coordinator.renderExternalShareCard(imageData: jpeg, content: DailyShareCardContent(remarkText: "Hi")))
+    }
+
+    func testCreateListAndDissolveCircleAndEnqueueWithUndoRestoresDraft() async throws {
+        let container = try makeInMemoryContainer()
+        let folder = FileManager.default.temporaryDirectory.appending(path: "PhoneDailyQuickSendTests-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        tempFolders.append(folder)
+        let previews = SharedPreviewFiles(folder: folder)
+
+        let coordinator = PhoneDailyQuickSend(container: container, previews: previews, dailyCirclesEnabled: { true })
+        let created = try await coordinator.createCircle(name: "Weekend Coffee", ownerDisplayName: "Maple")
+        XCTAssertEqual(created.name, "Weekend Coffee")
+        XCTAssertEqual(coordinator.circles.count, 1)
+
+        // Enqueue within 5-second undo window -> active banner appears, zero DailyMoment rows persisted yet.
+        let jpeg = try makeJPEGData()
+        let draft = DailySendDraft(id: "draft-undo", recipients: [.circle(id: created.id)], remarkText: "Latte art!", placeName: "Old Town")
+        let queued = coordinator.enqueueSend(draft: draft, imageSource: .encodedData(jpeg), recipientNames: [created.name], avatarInitials: ["W"])
+        guard case .success = queued else { return XCTFail("Expected enqueue to succeed") }
+        XCTAssertNotNil(coordinator.activeUndoBanner)
+        XCTAssertEqual(coordinator.activeUndoBanner?.recipientNames, ["Weekend Coffee"])
+        let preUndoMoments = try ModelContext(container).fetch(FetchDescriptor<DailyMoment>())
+        XCTAssertTrue(preUndoMoments.isEmpty, "Zero rows/bytes should commit during 5 s undo countdown")
+
+        // Undo immediately restores exact draft text and clears banner.
+        let restored = coordinator.undoActiveSend()
+        XCTAssertEqual(restored?.remarkText, "Latte art!")
+        XCTAssertNil(coordinator.activeUndoBanner)
+
+        // 30-minute memory remembers the circle on warm session.
+        let state = coordinator.makeQuickSendState(hasPartnerShare: true, now: Date().addingTimeInterval(60))
+        XCTAssertEqual(state.selectedRecipients, [.circle(id: created.id)])
+
+        // External share card renders scrubbed 0-EXIF JPEG.
+        let cardData = try XCTUnwrap(coordinator.renderExternalShareCard(imageData: jpeg, content: DailyShareCardContent(remarkText: "Latte art!", placeName: "Old Town")))
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(cardData as CFData, nil))
+        let props = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
+        XCTAssertNil(props[kCGImagePropertyGPSDictionary])
+        XCTAssertNil(props[kCGImagePropertyExifDictionary])
+
+        // Dissolve removes circle cleanly.
+        try await coordinator.dissolveCircle(id: created.id)
+        XCTAssertTrue(coordinator.circles.isEmpty)
+    }
+
+    func testRecipientPickerAndCircleManageSheetsHostInLightAndDark() {
+        let couple = DailyRecipientOption(recipient: .couple, name: "Us", kind: .couple, memberCount: 2, avatarInitials: ["M", "L"])
+        let circle = PhoneDailyCircleInfo(
+            id: "c1", name: "Close Friends", kind: .group, iconGlyph: "", isOwnedByMe: true,
+            members: [.init(accountID: SyncAccountMap.localAlias, displayName: "Maple"), .init(accountID: "u2", displayName: "Jie")],
+            lastSentAt: Date()
+        )
+        var state = DailyQuickSendState(hasPartnerShare: true, circles: [circle.asOption], coupleOption: couple)
+        let binding = Binding(get: { state }, set: { state = $0 })
+
+        for scheme in [ColorScheme.light, ColorScheme.dark] {
+            let picker = UIHostingController(rootView: RecipientPickerSheet(
+                state: binding, avatarsByRecipient: [:], onCreateCircle: {}, onShareExternalCard: {}, onConfirm: {}, onClose: {}
+            ).environment(\.colorScheme, scheme))
+            picker.view.frame = CGRect(x: 0, y: 0, width: 390, height: 600)
+            picker.view.layoutIfNeeded()
+            XCTAssertGreaterThan(picker.view.bounds.height, 0)
+
+            let createSheet = UIHostingController(rootView: CircleManageSheet(
+                mode: .create(sendAfterCreating: true), circles: [circle],
+                onCreate: { _ in circle }, onInvite: { _ in }, onRemoveMember: { _, _ in },
+                onLeave: { _ in }, onDissolve: { _ in }, onClose: {}
+            ).environment(\.colorScheme, scheme))
+            createSheet.view.frame = CGRect(x: 0, y: 0, width: 390, height: 600)
+            createSheet.view.layoutIfNeeded()
+            XCTAssertGreaterThan(createSheet.view.bounds.height, 0)
+
+            let manageSheet = UIHostingController(rootView: CircleManageSheet(
+                mode: .manage, circles: [circle],
+                onCreate: { _ in circle }, onInvite: { _ in }, onRemoveMember: { _, _ in },
+                onLeave: { _ in }, onDissolve: { _ in }, onClose: {}
+            ).environment(\.colorScheme, scheme))
+            manageSheet.view.frame = CGRect(x: 0, y: 0, width: 390, height: 600)
+            manageSheet.view.layoutIfNeeded()
+            XCTAssertGreaterThan(manageSheet.view.bounds.height, 0)
+        }
+    }
+}

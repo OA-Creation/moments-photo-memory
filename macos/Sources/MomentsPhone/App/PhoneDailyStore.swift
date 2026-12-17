@@ -23,6 +23,8 @@ struct PhoneDailyMoment: Identifiable, Equatable, Hashable, Sendable {
 final class PhoneDailyStore {
     private(set) var moments: [PhoneDailyMoment] = []
     private(set) var revision = 0
+    /// S5a-3 quick-send / circle / face-binding coordinator (additive; does not alter existing members).
+    var quickSend: PhoneDailyQuickSend?
 
     var isDailyCirclesEnabled: Bool { dailyCirclesEnabledProvider() }
 
@@ -80,6 +82,7 @@ final class PhoneDailyStore {
             return lhs.id < rhs.id
         }
         revision &+= 1
+        quickSend?.refreshCircles()
     }
 
     func moment(id: String) -> PhoneDailyMoment? {
