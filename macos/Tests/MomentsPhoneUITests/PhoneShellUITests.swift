@@ -5,12 +5,75 @@ import XCTest
 final class PhoneShellUITests: PhoneUITestCase {
     func testTabsAndSettingsOpen() {
         launch()
+        let windowFrame: CGRect = app.windows.firstMatch.frame
         for tab in Self.tabs {
             XCTAssertTrue(openTab(tab), "the tab bar has no \(tab)")
+            _ = expectRootTitle(for: tab, "native navigation title missing on \(tab)")
+            let settingsButton: XCUIElement = expect("settings.open", "the settings button is missing on \(tab)")
+            XCTAssertLessThan(
+                settingsButton.frame.midX,
+                windowFrame.midX,
+                "Product #4: Settings button must sit at top-left on \(tab) (frame=\(settingsButton.frame), window=\(windowFrame))"
+            )
         }
         XCTAssertTrue(openTab("tab.recent"))
         expect("settings.open", "the settings button is missing").tap()
         expect("settings", "settings did not open")
+    }
+
+    /// Product #17: All 3 root tabs render a native `.large` title at rest that
+    /// collapses to inline in the navigation bar on vertical scroll.
+    func testRootTabsLargeTitleCollapsesToInlineOnScroll() {
+        let shotsDir: String? = ProcessInfo.processInfo.environment["IT1_SHOTS_DIR"]
+        let shotsLang: String = ProcessInfo.processInfo.environment["IT1_SHOTS_LANG"] ?? "en"
+        let shotsAppearance: String = ProcessInfo.processInfo.environment["IT1_SHOTS_APPEARANCE"] ?? "light"
+        if shotsDir != nil {
+            XCUIDevice.shared.appearance = shotsAppearance == "dark" ? .dark : .light
+        }
+        launch(language: shotsLang, more: ["-MomentsPhoneBulkPhotos", "45"])
+        let window: XCUIElement = app.windows.firstMatch
+
+        func saveShot(_ name: String) {
+            guard let shotsDir, !shotsDir.isEmpty else { return }
+            let url = URL(fileURLWithPath: shotsDir, isDirectory: true).appendingPathComponent("\(name).png")
+            try? XCUIScreen.main.screenshot().pngRepresentation.write(to: url)
+        }
+
+        for tab in ["tab.recent", "tab.chapters", "tab.moments"] {
+            XCTAssertTrue(openTab(tab), "the tab bar has no \(tab)")
+            let titleBefore: XCUIElement = expectRootTitle(for: tab, "large title missing on \(tab)")
+            settle(0.6)
+            let shortName: String = tab.replacingOccurrences(of: "tab.", with: "")
+            saveShot("\(shortName)-\(shotsAppearance)-large")
+            let largeFrame: CGRect = titleBefore.frame
+            XCTAssertGreaterThan(
+                largeFrame.height,
+                30,
+                "\(tab) should display a native .large title at rest (frame=\(largeFrame))"
+            )
+
+            let dragStart = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.76))
+            let dragEnd = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.16))
+            dragStart.press(forDuration: 0.02, thenDragTo: dragEnd, withVelocity: .default, thenHoldForDuration: 0)
+            settle(0.6)
+
+            let titleScrolled: XCUIElement = expectRootTitle(for: tab, "inline title missing after scrolling \(tab)")
+            saveShot("\(shortName)-\(shotsAppearance)-scrolled")
+            let scrolledFrame: CGRect = titleScrolled.frame
+
+            if tab != "tab.recent" {
+                XCTAssertTrue(
+                    scrolledFrame.minY < largeFrame.minY - 12 || scrolledFrame.height < largeFrame.height - 4,
+                    "\(tab) native large title did not collapse to inline on scroll (before=\(largeFrame), scrolled=\(scrolledFrame))"
+                )
+                // Scroll gently upward so the minimized Liquid Glass tab bar expands
+                // back to 3 tabs before switching to the next tab.
+                let upStart = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
+                let upEnd = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55))
+                upStart.press(forDuration: 0.02, thenDragTo: upEnd, withVelocity: .slow, thenHoldForDuration: 0)
+                settle(0.5)
+            }
+        }
     }
 
     func testSignedOutOpensOnTheWelcomePage() {

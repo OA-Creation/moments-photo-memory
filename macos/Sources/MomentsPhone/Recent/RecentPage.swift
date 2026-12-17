@@ -105,7 +105,8 @@ struct RecentPage: View {
             livePhotoIDs: livePhotoIDs
         )
         .foregroundStyle(Paper.ink)
-        .navigationBarTitleDisplayMode(.inline)
+        .navigationTitle("Recent")
+        .navigationBarTitleDisplayMode(.large)
         .task {
             await photosController.prepareIfNeeded()
         }
@@ -237,7 +238,6 @@ struct RecentPage: View {
                     if shelfState == .joining {
                         JoiningBanner()
                     }
-                    pageHeader
                     PaperEmptyState(
                         symbol: "clock",
                         title: String(localized: "No chapters yet")
@@ -245,7 +245,7 @@ struct RecentPage: View {
                     .padding(.horizontal, PhoneMetrics.screenInset)
                     .accessibilityIdentifier("recent.empty")
                 }
-                .padding(.top, 12)
+                .padding(.top, 8)
                 .padding(.bottom, 32)
             }
             .scrollDismissesKeyboard(.interactively)
@@ -258,7 +258,6 @@ struct RecentPage: View {
                         if shelfState == .joining {
                             JoiningBanner()
                         }
-                        pageHeader
                         peopleStrip(model: peopleModel)
                         if !feed.updates.isEmpty {
                             whatsNewSection(updates: feed.updates, partnerName: partnerName)
@@ -267,7 +266,7 @@ struct RecentPage: View {
                             unwrittenSection(chapters: feed.unwritten)
                         }
                     }
-                    .padding(.top, 12)
+                    .padding(.top, 8)
                     .padding(.bottom, 32)
                     .id("recent.top")
                 }
@@ -300,10 +299,7 @@ struct RecentPage: View {
                         JoiningBanner()
                     }
 
-                    VStack(alignment: .leading, spacing: 12) {
-                        pageHeader
-                        peopleStrip(model: peopleModel)
-                    }
+                    peopleStrip(model: peopleModel)
 
                     if photosController.authorization.showsLimitedNotice {
                         RecentPhotosLimitedBanner(
@@ -329,7 +325,7 @@ struct RecentPage: View {
                         livePhotoIDs: livePhotoIDs
                     )
                 }
-                .padding(.top, 12)
+                .padding(.top, 8)
                 .padding(.bottom, 32)
                 .id("recent.top")
             }
@@ -423,15 +419,6 @@ struct RecentPage: View {
                 }
             )
         }
-    }
-
-    private var pageHeader: some View {
-        Text("Recent")
-            .font(PaperType.hero)
-            .foregroundStyle(Paper.ink)
-            .padding(.horizontal, PhoneMetrics.textInset)
-            .accessibilityAddTraits(.isHeader)
-            .accessibilityIdentifier("recent.title")
     }
 
     private var recentTranslationGlossary: TranslationGlossary {

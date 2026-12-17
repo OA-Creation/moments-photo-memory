@@ -1700,3 +1700,210 @@ private struct PhoneTabBarScrollTrackingModifier: ViewModifier {
             }
     }
 }
+
+/// Warm-paper serif typography for the three root tabs' native
+/// `NavigationStack` large titles and collapsed inline titles (Product #17).
+enum PhoneLargeTitleAppearance {
+    static func largeTitleFont(for traits: UITraitCollection? = nil) -> UIFont {
+        serifFont(textStyle: .largeTitle, weight: .semibold, traits: traits)
+    }
+
+    static func inlineTitleFont(for traits: UITraitCollection? = nil) -> UIFont {
+        serifFont(textStyle: .headline, weight: .semibold, traits: traits)
+    }
+
+    static func serifFont(
+        textStyle: UIFont.TextStyle,
+        weight: UIFont.Weight,
+        traits: UITraitCollection? = nil
+    ) -> UIFont {
+        let pointSize: CGFloat = UIFontDescriptor.preferredFontDescriptor(
+            withTextStyle: textStyle,
+            compatibleWith: traits
+        ).pointSize
+        let base = UIFont.systemFont(ofSize: pointSize, weight: weight)
+        if let serifDescriptor = base.fontDescriptor.withDesign(.serif) {
+            return UIFont(descriptor: serifDescriptor, size: pointSize)
+        }
+        return base
+    }
+
+    static func makeStandardAppearance(traits: UITraitCollection? = nil) -> UINavigationBarAppearance {
+        let appearance = UINavigationBarAppearance()
+        appearance.configureWithDefaultBackground()
+        applyTitleAttributes(to: appearance, traits: traits)
+        return appearance
+    }
+
+    static func makeScrollEdgeAppearance(traits: UITraitCollection? = nil) -> UINavigationBarAppearance {
+        let appearance = UINavigationBarAppearance()
+        appearance.configureWithTransparentBackground()
+        applyTitleAttributes(to: appearance, traits: traits)
+        return appearance
+    }
+
+    @MainActor
+    static func apply(to navigationBar: UINavigationBar, traits: UITraitCollection? = nil) {
+        let ink = UIColor(Paper.ink)
+        let largeAttributes: [NSAttributedString.Key: Any] = [
+            .font: largeTitleFont(for: traits),
+            .foregroundColor: ink,
+        ]
+        let inlineAttributes: [NSAttributedString.Key: Any] = [
+            .font: inlineTitleFont(for: traits),
+            .foregroundColor: ink,
+        ]
+        let standard = makeStandardAppearance(traits: traits)
+        let scrollEdge = makeScrollEdgeAppearance(traits: traits)
+        navigationBar.standardAppearance = standard
+        navigationBar.compactAppearance = standard
+        navigationBar.scrollEdgeAppearance = scrollEdge
+        navigationBar.compactScrollEdgeAppearance = scrollEdge
+        navigationBar.largeTitleTextAttributes = largeAttributes
+        navigationBar.titleTextAttributes = inlineAttributes
+    }
+
+    private static func applyTitleAttributes(
+        to appearance: UINavigationBarAppearance,
+        traits: UITraitCollection?
+    ) {
+        let ink = UIColor(Paper.ink)
+        appearance.largeTitleTextAttributes = [
+            .font: largeTitleFont(for: traits),
+            .foregroundColor: ink,
+        ]
+        appearance.titleTextAttributes = [
+            .font: inlineTitleFont(for: traits),
+            .foregroundColor: ink,
+        ]
+    }
+}
+
+extension View {
+    /// Applies warm-paper serif typography to the enclosing root tab's
+    /// `UINavigationBar` without touching sheets or pushed pages, and ensures
+    /// embedded `UICollectionView` screens (such as `MomentsGridView`) register
+    /// their scroll view so the native large title collapses to inline on scroll.
+    func phoneLargeTitleNavigationBar() -> some View {
+        background(PhoneLargeTitleBarBridge())
+    }
+}
+
+private struct PhoneLargeTitleBarBridge: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> PhoneLargeTitleBarInstallerController {
+        PhoneLargeTitleBarInstallerController()
+    }
+
+    func updateUIViewController(_ controller: PhoneLargeTitleBarInstallerController, context: Context) {
+        controller.applyIfPossible()
+    }
+}
+
+@MainActor
+final class PhoneLargeTitleBarInstallerController: UIViewController {
+    private weak var lastExpandedScrollView: UIScrollView?
+
+    override func loadView() {
+        let container = UIView(frame: .zero)
+        container.isUserInteractionEnabled = false
+        container.isHidden = true
+        view = container
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (controller: PhoneLargeTitleBarInstallerController, _: UITraitCollection) in
+            controller.applyIfPossible()
+        }
+    }
+
+    override func didMove(toParent parent: UIViewController?) {
+        super.didMove(toParent: parent)
+        applyIfPossible()
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        applyIfPossible()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        applyIfPossible()
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        expandInitialLargeTitleIfNeeded()
+    }
+
+    func applyIfPossible() {
+        guard let nav = navigationController else { return }
+        PhoneLargeTitleAppearance.apply(to: nav.navigationBar, traits: traitCollection)
+        if let rootVC = nav.viewControllers.first {
+            syncEmbeddedCollectionScrollViewIfNeeded(in: rootVC)
+            expandInitialLargeTitleIfNeeded()
+        }
+    }
+
+    /// On iOS 26+, a SwiftUI `NavigationStack` combining `.navigationBarTitleDisplayMode(.large)`
+    /// with `.searchable(placement: .navigationBarDrawer(displayMode: .always))` initially seats
+    /// its scroll view at the collapsed inline offset (`largeTitle` height 0) until pulled.
+    /// Expanding once synchronously at initial resting top shows both the native `.large` title
+    /// and the search bar immediately, and still collapses to inline on scroll.
+    private func expandInitialLargeTitleIfNeeded() {
+        guard let nav = navigationController,
+              nav.navigationBar.prefersLargeTitles,
+              let rootVC = nav.viewControllers.first,
+              rootVC.navigationItem.largeTitleDisplayMode != .never,
+              rootVC.navigationItem.searchController != nil,
+              !rootVC.navigationItem.hidesSearchBarWhenScrolling,
+              let scrollView = rootVC.contentScrollView(for: .top),
+              scrollView !== lastExpandedScrollView,
+              scrollView.window != nil,
+              scrollView.adjustedContentInset.top > 0 else {
+            return
+        }
+        let distanceFromTop: CGFloat = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
+        guard abs(distanceFromTop) < 1 else {
+            lastExpandedScrollView = scrollView
+            return
+        }
+        if nav.navigationBar.bounds.height >= 140 {
+            lastExpandedScrollView = scrollView
+            return
+        }
+        lastExpandedScrollView = scrollView
+        let pullOffsetY: CGFloat = -(scrollView.adjustedContentInset.top + 60)
+        scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: pullOffsetY), animated: false)
+        nav.view.layoutIfNeeded()
+        let restingTopY: CGFloat = -scrollView.adjustedContentInset.top
+        scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: restingTopY), animated: false)
+        nav.view.layoutIfNeeded()
+    }
+
+    /// SwiftUI's `UIHostingController` tracks native SwiftUI `ScrollView`s for
+    /// large-title collapse automatically, but a `UIViewControllerRepresentable`
+    /// hosting a `UICollectionView` (`MomentsGridController`) can need its
+    /// vertical scroll view registered via `setContentScrollView(_:for:)`.
+    private func syncEmbeddedCollectionScrollViewIfNeeded(in rootVC: UIViewController) {
+        guard rootVC.contentScrollView(for: .top) == nil,
+              let collectionView = Self.findVerticalCollectionView(in: rootVC.view) else {
+            return
+        }
+        rootVC.setContentScrollView(collectionView, for: .top)
+    }
+
+    private static func findVerticalCollectionView(in view: UIView?) -> UICollectionView? {
+        guard let view else { return nil }
+        if let collection = view as? UICollectionView, collection.alwaysBounceVertical {
+            return collection
+        }
+        for subview in view.subviews {
+            if let found = findVerticalCollectionView(in: subview) {
+                return found
+            }
+        }
+        return nil
+    }
+}
