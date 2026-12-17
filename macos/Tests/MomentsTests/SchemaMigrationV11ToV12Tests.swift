@@ -46,9 +46,9 @@ final class SchemaMigrationV11ToV12Tests: XCTestCase {
             let v11 = try MomentsPersistence.makeV11Container(url: storeURL)
             let context = v11.mainContext
 
-            let place = Place(id: "v11-place", name: "Synthetic Harbor", latitude: 0.01, longitude: 0.02)
-            let trip = Trip(id: "v11-trip", name: "Synthetic V11 Trip")
-            let item = MediaItem(
+            let place = SchemaV11.Place(id: "v11-place", name: "Synthetic Harbor", latitude: 0.01, longitude: 0.02)
+            let trip = SchemaV11.Trip(id: "v11-trip", name: "Synthetic V11 Trip")
+            let item = SchemaV11.MediaItem(
                 id: "v11-photo-1",
                 captureDate: createdDate,
                 title: "Synthetic V11 Photo",
@@ -57,12 +57,12 @@ final class SchemaMigrationV11ToV12Tests: XCTestCase {
                 trip: trip,
                 localDayKey: "2026-12-15"
             )
-            let memory = Memory(id: "v11-memory-1", text: "Synthetic V11 memory", mediaItem: item)
-            let revision = MemoryRevision(id: "v11-rev-1", text: "Earlier text", baseRevision: 1, memory: memory)
-            let override = PlaceOverride(mediaID: "v11-photo-1", nameOverride: "Synthetic Harbor Pier", mediaItem: item)
-            let tag = Tag(id: "v11-tag-1", displayName: "Synthetic Tag")
-            let mediaTag = MediaTag(id: "v11-photo-1:v11-tag-1", mediaItem: item, tag: tag)
-            let favorite = Favorite(isFavorite: true, mediaItem: item)
+            let memory = SchemaV11.Memory(id: "v11-memory-1", text: "Synthetic V11 memory", mediaItem: item)
+            let revision = SchemaV11.MemoryRevision(id: "v11-rev-1", text: "Earlier text", baseRevision: 1, memory: memory)
+            let override = SchemaV11.PlaceOverride(mediaID: "v11-photo-1", nameOverride: "Synthetic Harbor Pier", mediaItem: item)
+            let tag = SchemaV11.Tag(id: "v11-tag-1", displayName: "Synthetic Tag")
+            let mediaTag = SchemaV11.MediaTag(id: "v11-photo-1:v11-tag-1", mediaItem: item, tag: tag)
+            let favorite = SchemaV11.Favorite(isFavorite: true, mediaItem: item)
             let group = UserGroup(id: "v11-group-1", name: "Synthetic Chapter", kind: .chapter)
             let groupItem = UserGroupItem(id: "v11-group-item-1", groupID: "v11-group-1", mediaID: "v11-photo-1")
             let person = Person(id: "v11-person-1", name: "Synthetic Person")
@@ -280,6 +280,124 @@ final class SchemaMigrationV11ToV12Tests: XCTestCase {
                 )
             }
         }
+    }
+
+    /// Pinned Core Data `NSStoreModelVersionChecksumKey` and per-entity
+    /// `NSStoreModelVersionHashes` recorded from shipped `origin/main` before
+    /// freezing the 9 relationship-graph models in `SchemaV11Frozen.swift`.
+    /// Any drift here means existing on-disk V11 or V12 stores would no longer
+    /// match their schema version checksum.
+    private static let shippedV11Checksum = "xb6i/7DESfpYHFCwN5UkSARxLcFzdJScBiTF7/eR6wE="
+    private static let shippedV12Checksum = "P0ekwc0jtY7gSCR5V6B6IOiIjlHOJ2+lG2yTf3RRLwM="
+
+    private static let shippedV11EntityHashes: [String: String] = [
+        "CollectionMemory": "KZ1+bEW4SKTdv5zy2d0Wpku3CUwRIZeY/hw4OKOSQ4g=",
+        "Comment": "HFxzimhVuNWMIJ+6r5T+cnYQHDWV6zxjyegKXvfGReY=",
+        "FaceObservation": "jar2tW9AfOYXm42Olm7+IVj4VVMSnjC2rUVteweDc1I=",
+        "FaceScanRecord": "BcHuQbFKScZUWRHmqLhqqdOhIFTETT15qBorhuaOZTg=",
+        "Favorite": "kpkywR29v9fJjbD0UdRQgNIlNkkjygvCBQ7bXyIxsWI=",
+        "ImportSource": "LEDnw8nGUm17DmelC7UZ49A7VnjD/peW0IgA7RH1WtQ=",
+        "LocalDecision": "/YI1rPEumxcgc8ql7HzdvE5SegZSyV/1cQZ4hh6nHSA=",
+        "MediaItem": "SL5QZdrzG4l2pHaBPRYVDgXkG6zdZ68qt+rO3Uiw+eM=",
+        "MediaTag": "Q1GVuGVsOImynTlv0TPfVYTpbtynis4NoqgMfhQ/4sg=",
+        "Memory": "ZcqRnv+myISZrlaPYOqGwwSvBCs9PCgLpt4wSlwa63I=",
+        "MemoryRevision": "y8BHXfMr4CWjQbB69DeK6gWMR+R8ODEtrvqAZ7DQDBQ=",
+        "Person": "3uHReFvefjxDkLAqpptaiBB+SG4IPBhvv6eN7thDYcQ=",
+        "PhotoNote": "gj8Z0vl00NIz1pDGvisLo9vjuGzo2DL3ms7nIPoS6vA=",
+        "Place": "SxYF0txZrOgdliaz1+BH2xs9h+vXssdsO/ocrwWyTig=",
+        "PlaceNote": "ml7yTiOFiFxv7zl+d52apGmv8f2K3Ex2JpNLI2T4ghE=",
+        "PlaceOverride": "gceS2mEIiVPc1Qjn/jgc/mZPGEL2Jg0W9SwGM/k04AQ=",
+        "Tag": "UHD6/B/3Saz1SrQMuGjH2b963n5xiOFCupXHv9oJTAE=",
+        "Trip": "mQTqVXMXUDpCeIKIgozL461M7ycEE/MxEJJirQ/vnSQ=",
+        "UserGroup": "tLjQsngHa3AE/GCTki1G/6BpU8Pa4ewCl3Dik5jsRTU=",
+        "UserGroupItem": "+KP2ohQyCxdG7kngJIZ8F9uPUnAl/0ncrmScfbBezTI="
+    ]
+
+    private static let shippedV12DailyEntityHashes: [String: String] = [
+        "DailyCircle": "SjleQh4tZS7ofLmOKzYh0UAEfWkhgFlMAST0AVSjvaQ=",
+        "DailyMoment": "OpCBcxhXnLsD4Rffyt7vua9NGYig4WmCp0CIAPGM5sw=",
+        "DailyReaction": "JTm8jcaFVaBCvm8QbLmrzlDi/QzEET/AWz0ACbAsu80=",
+        "DailyReply": "hJ/HGzVEeRoAPNoNgk4aun1K7Nuib/lB0EJYb9pzdUg="
+    ]
+
+    private static let expectedFrozenV11Indexes: [String: [String]] = [
+        "ZMEDIAITEM": ["ZID", "ZDELETEDAT", "ZTRIPID", "ZLOCALDAYKEY"],
+        "ZMEMORY": ["ZID", "ZMEDIAID"],
+        "ZMEMORYREVISION": ["ZID"],
+        "ZPLACE": ["ZID"],
+        "ZPLACEOVERRIDE": ["ZID", "ZMEDIAID"],
+        "ZTRIP": ["ZID"],
+        "ZTAG": ["ZID"],
+        "ZMEDIATAG": ["ZID", "ZMEDIAID"],
+        "ZFAVORITE": ["ZID", "ZMEDIAID"]
+    ]
+
+    func testFrozenSchemaV11AndSchemaV12ChecksumsMatchShippedBaseline() throws {
+        let v11URL = folder.appending(path: "v11-checksum/Moments.store")
+        let v12URL = folder.appending(path: "v12-checksum/Moments.store")
+
+        do {
+            let v11 = try MomentsPersistence.makeV11Container(url: v11URL)
+            v11.mainContext.insert(SchemaV11.MediaItem(id: "v11-checksum-probe"))
+            try v11.mainContext.save()
+        }
+        do {
+            let v12 = try MomentsPersistence.makeContainer(url: v12URL)
+            v12.mainContext.insert(MediaItem(id: "v12-checksum-probe"))
+            try v12.mainContext.save()
+        }
+
+        let v11Meta = try Self.readStoreMetadata(in: v11URL)
+        let v12Meta = try Self.readStoreMetadata(in: v12URL)
+
+        let v11Checksum = try XCTUnwrap(v11Meta["NSStoreModelVersionChecksumKey"] as? String)
+        let v12Checksum = try XCTUnwrap(v12Meta["NSStoreModelVersionChecksumKey"] as? String)
+        XCTAssertEqual(v11Checksum, Self.shippedV11Checksum, "SchemaV11 version checksum drifted from shipped baseline")
+        XCTAssertEqual(v12Checksum, Self.shippedV12Checksum, "SchemaV12 version checksum drifted from shipped baseline")
+
+        let v11RawHashes = try XCTUnwrap(v11Meta["NSStoreModelVersionHashes"] as? [String: Data])
+        let v12RawHashes = try XCTUnwrap(v12Meta["NSStoreModelVersionHashes"] as? [String: Data])
+        let v11Hashes = v11RawHashes.mapValues { $0.base64EncodedString() }
+        let v12Hashes = v12RawHashes.mapValues { $0.base64EncodedString() }
+
+        XCTAssertEqual(v11Hashes, Self.shippedV11EntityHashes, "SchemaV11 entity hashes drifted from shipped baseline")
+        let expectedV12Hashes = Self.shippedV11EntityHashes.merging(Self.shippedV12DailyEntityHashes) { _, new in new }
+        XCTAssertEqual(v12Hashes, expectedV12Hashes, "SchemaV12 entity hashes drifted from shipped baseline")
+
+        // Every V11 entity (including the 9 frozen relationship-graph models)
+        // must match its live V12 entity hash byte-for-byte.
+        for (entity, v11Hash) in v11Hashes {
+            XCTAssertEqual(v11Hash, v12Hashes[entity], "Entity \(entity) hash mismatch between frozen SchemaV11 and SchemaV12")
+        }
+
+        // Verify all 9 frozen V11 entities create their expected SQLite indexes on disk.
+        let v11Indexed = try Self.indexedColumns(in: v11URL)
+        for (table, columns) in Self.expectedFrozenV11Indexes {
+            for column in columns {
+                XCTAssertTrue(
+                    v11Indexed[table, default: []].contains(column),
+                    "Frozen SchemaV11 store is missing index \(table).\(column)"
+                )
+            }
+        }
+    }
+
+    private static func readStoreMetadata(in url: URL) throws -> [String: Any] {
+        let database = try open(url)
+        defer { sqlite3_close(database) }
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(database, "SELECT Z_PLIST FROM Z_METADATA LIMIT 1", -1, &statement, nil) == SQLITE_OK else {
+            throw CocoaError(.fileReadUnknown)
+        }
+        defer { sqlite3_finalize(statement) }
+        guard sqlite3_step(statement) == SQLITE_ROW,
+              let bytes = sqlite3_column_blob(statement, 0) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        let length = Int(sqlite3_column_bytes(statement, 0))
+        let data = Data(bytes: bytes, count: length)
+        let plist = try PropertyListSerialization.propertyList(from: data, format: nil)
+        return try XCTUnwrap(plist as? [String: Any])
     }
 
     private static func tableNames(in url: URL) throws -> Set<String> {
