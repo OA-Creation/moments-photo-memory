@@ -1,6 +1,7 @@
 import Foundation
 import MomentsCore
 import SwiftData
+import UIKit
 import XCTest
 @testable import MomentsPhone
 
@@ -430,6 +431,45 @@ final class MomentsTabTests: XCTestCase {
             allGridPhotoIDs: { allGridIDs }
         )
         XCTAssertEqual(fallback, allGridIDs)
+    }
+
+    func testDeactivateSearchControllersEndsFocusAndDeactivatesActiveSearch() {
+        let host = UIViewController()
+        let searchController = UISearchController(searchResultsController: nil)
+        host.navigationItem.searchController = searchController
+        host.navigationItem.hidesSearchBarWhenScrolling = false
+        let nav = UINavigationController(rootViewController: host)
+        let window: UIWindow
+        if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
+            window = UIWindow(windowScene: scene)
+        } else {
+            window = UIWindow()
+        }
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        window.rootViewController = nav
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        nav.view.layoutIfNeeded()
+        searchController.isActive = true
+        searchController.searchBar.text = "journeyC"
+        _ = searchController.searchBar.searchTextField.becomeFirstResponder()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+
+        XCTAssertTrue(searchController.isActive)
+
+        MomentsSearchEditing.deactivateSearchControllers(in: window.rootViewController)
+        window.endEditing(true)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+
+        XCTAssertFalse(searchController.isActive, "UISearchController remained active after entering selection")
+        XCTAssertFalse(
+            searchController.searchBar.searchTextField.isFirstResponder,
+            "UISearchTextField kept first responder after entering selection"
+        )
     }
 
     // MARK: Helpers

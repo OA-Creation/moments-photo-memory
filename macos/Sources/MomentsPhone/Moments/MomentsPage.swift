@@ -26,6 +26,7 @@ struct MomentsPage: View {
 
     @State private var searchText = ""
     @State private var isSearchPresented = false
+    @State private var isPreservingSearchForSelection = false
     @State private var filter: ChapterFilter = .none
     @State private var isShowingFilter = false
     @State private var projection = MomentsAsyncProjectionController()
@@ -65,7 +66,7 @@ struct MomentsPage: View {
         Binding(
             get: { searchText },
             set: { (updated: String) in
-                guard !isSelecting else { return }
+                guard !isSelecting, !isPreservingSearchForSelection else { return }
                 searchText = updated
             }
         )
@@ -75,7 +76,10 @@ struct MomentsPage: View {
         Binding(
             get: { isSearchPresented },
             set: { (updated: Bool) in
-                guard !isSelecting else { return }
+                if isSelecting || isPreservingSearchForSelection {
+                    if !updated { isSearchPresented = false }
+                    return
+                }
                 isSearchPresented = updated
             }
         )
@@ -388,6 +392,7 @@ struct MomentsPage: View {
             shareUnavailableNoticeVisible = false
             isSelectionBarVisible = false
             isTabBarHidden = false
+            isPreservingSearchForSelection = false
             if isSelecting {
                 isSelecting = false
                 isSlideDragging = false
@@ -631,14 +636,18 @@ struct MomentsPage: View {
         selectionBarTransitionTask?.cancel()
         selectionBarTransitionTask = nil
         // Preserve the active search query and results while selecting (option B,
-        // aligned with Apple Photos): commit any pending debounced text right away
-        // and guard the `.searchable` binding before resigning search focus so
-        // UIKit's search-controller teardown cannot wipe `searchText`.
+        // aligned with Apple Photos): commit any pending debounced text right away,
+        // guard the `.searchable` text binding, and end search editing plus
+        // deactivate any active `UISearchController` without animation BEFORE
+        // toggling `isSelecting` (which unmounts `.searchable`), so UIKit never
+        // orphans a blinking text cursor or unfinished search-dismissal animation.
         projection.commitSearchTextImmediately(searchText)
+        isPreservingSearchForSelection = true
+        isSearchPresented = false
+        MomentsSearchEditing.endEditingAndDeactivateSearchControllers()
         if effectiveReduceMotion {
             withAnimation(Motion.fadeIn) {
                 isSelecting = true
-                isSearchPresented = false
                 isTabBarHidden = true
                 isSlideDragging = false
                 selectedPhotoIDs = []
@@ -659,7 +668,6 @@ struct MomentsPage: View {
         } else {
             withAnimation(Motion.quick) {
                 isSelecting = true
-                isSearchPresented = false
                 isTabBarHidden = true
                 isSelectionBarVisible = true
                 isSlideDragging = false
@@ -669,7 +677,7 @@ struct MomentsPage: View {
                 router?.isSelectingMoments = true
             }
         }
-        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        isPreservingSearchForSelection = false
     }
 
     private func exitSelectionMode() {
@@ -1135,5 +1143,65 @@ final class MomentsInputsCache {
         }
         buildCount += 1
         return built
+    }
+}
+
+/// Ends active search-bar editing and deactivates any active
+/// `UISearchController` without animation before `.searchable` is unmounted
+/// (entering selection mode from an active search), so UIKit never leaves a
+/// blinking cursor or unfinished search dismissal animation behind.
+@MainActor
+enum MomentsSearchEditing {
+    static func endEditingAndDeactivateSearchControllers() {
+        let scenes = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+        for scene in scenes {
+            for window in scene.windows {
+                deactivateSearchControllers(in: window.rootViewController)
+                window.endEditing(true)
+            }
+        }
+        UIApplication.shared.sendAction(
+            #selector(UIResponder.resignFirstResponder),
+            to: nil,
+            from: nil,
+            for: nil
+        )
+    }
+
+    static func deactivateSearchControllers(in root: UIViewController?) {
+        guard let root else { return }
+        var queue: [UIViewController] = [root]
+        var visited: Set<ObjectIdentifier> = []
+        while !queue.isEmpty {
+            let vc = queue.removeFirst()
+            guard visited.insert(ObjectIdentifier(vc)).inserted else { continue }
+            if let searchController = vc.navigationItem.searchController {
+                endSearchEditing(searchController)
+            }
+            if let searchController = vc as? UISearchController {
+                endSearchEditing(searchController)
+            }
+            queue.append(contentsOf: vc.children)
+            if let nav = vc as? UINavigationController {
+                queue.append(contentsOf: nav.viewControllers)
+            }
+            if let tabs = vc as? UITabBarController, let tabVCs = tabs.viewControllers {
+                queue.append(contentsOf: tabVCs)
+            }
+            if let presented = vc.presentedViewController {
+                queue.append(presented)
+            }
+        }
+    }
+
+    private static func endSearchEditing(_ searchController: UISearchController) {
+        searchController.searchBar.searchTextField.resignFirstResponder()
+        searchController.searchBar.endEditing(true)
+        if searchController.isActive {
+            UIView.performWithoutAnimation {
+                searchController.isActive = false
+            }
+        }
     }
 }
