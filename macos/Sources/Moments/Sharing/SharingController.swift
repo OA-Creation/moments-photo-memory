@@ -2932,16 +2932,11 @@ final class SharingController {
         }
         await runningSync?.value
         if effectiveSyncScaleEnabled {
-            var waitedForStream = false
             if let shared = sharedEngine, await shared.waitForSharedPreviewStream() {
-                waitedForStream = true
+                _ = await shared.syncNow(readZone: false)
             }
             if let priv = privateEngine, await priv.waitForSharedPreviewStream() {
-                waitedForStream = true
-            }
-            if waitedForStream {
-                if let shared = sharedEngine { _ = await shared.syncNow(readZone: false) }
-                if let priv = privateEngine { _ = await priv.syncNow(readZone: false) }
+                _ = await priv.syncNow(readZone: false)
             }
         }
     }

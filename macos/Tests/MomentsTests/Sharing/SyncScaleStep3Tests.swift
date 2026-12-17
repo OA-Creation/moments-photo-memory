@@ -347,7 +347,8 @@ final class SyncScaleStep3Tests: XCTestCase {
         try writeDegradedPreview(mediaID: "k-3", into: previews)
 
         // Reconcile on a restarted engine (fresh verifiedPreviewReadyMediaIDs and previewByMedia).
-        // Also seed one degraded preview with NO cloud base (k-5) to verify Phase 1 does not upload it.
+        // Also seed one degraded preview with NO cloud base (k-5, upgradeable) and one un-upgradeable
+        // degraded preview (k-6, bookmark == nil) to verify Phase 1 strips degraded previews without bases.
         let extraItem = MediaItem(
             id: "k-5",
             captureDate: t0.addingTimeInterval(600),
@@ -360,8 +361,21 @@ final class SyncScaleStep3Tests: XCTestCase {
         extraItem.ownerAccountID = MomentsAccount.localID
         extraItem.originalBookmarkData = original.bookmark
         ctx.insert(extraItem)
+        let unupgradeableDegraded = MediaItem(
+            id: "k-6",
+            captureDate: t0.addingTimeInterval(660),
+            width: 640,
+            height: 480,
+            title: "Keep 6",
+            trip: trip,
+            updatedAt: t0
+        )
+        unupgradeableDegraded.ownerAccountID = MomentsAccount.localID
+        unupgradeableDegraded.originalBookmarkData = nil
+        ctx.insert(unupgradeableDegraded)
         try ctx.save()
         try writeDegradedPreview(mediaID: "k-5", into: previews)
+        try writeDegradedPreview(mediaID: "k-6", into: previews)
 
         let restarted = try CloudSyncEngine.makeForTesting(
             container: container,
@@ -376,10 +390,13 @@ final class SyncScaleStep3Tests: XCTestCase {
 
         let phase1 = await restarted.testPendingKeys(for: sharedZoneID)
         XCTAssertTrue(phase1.deletes.isEmpty, "Phase 1 must NEVER enqueue remote .previewAsset deletes for missing/degraded local previews")
-        // Verify none of the missing/degraded previews with bases were deleted, and wait for Phase 2 to restore all 6.
+        let k6Key = SyncRecordKey(.previewAsset, SharedPreview.recordID(mediaID: "k-6"))
+        XCTAssertFalse(phase1.saves.contains(k6Key), "Phase 1 must not upload a degraded preview without a cloud base")
+        // Verify none of the missing/degraded previews with bases were deleted, and wait for Phase 2 to restore k-0..k-5.
         _ = await restarted.waitForSharedPreviewStream()
         let afterPhase2 = await restarted.testPendingKeys(for: sharedZoneID)
         XCTAssertTrue(afterPhase2.deletes.isEmpty, "Phase 2 must still have zero preview deletes")
+        XCTAssertFalse(afterPhase2.saves.contains(k6Key), "un-upgradeable degraded preview must never be uploaded")
         for i in 0..<6 {
             XCTAssertEqual(
                 SharedPreviewProducer.previewFileStatus(at: previews.url(mediaID: "k-\(i)"), originalWidth: 640, originalHeight: 480),
@@ -1076,6 +1093,264 @@ final class SyncScaleStep3Tests: XCTestCase {
         let cachedClean = await offlineTransport.testHasCleanDesiredCache()
         XCTAssertFalse(cachedClean, "un-upgraded degraded server preview must never mark lastCleanDesiredMediaIDs clean")
     }
+
+    // MARK: - 9. Group 2 Regression Tests (Review Items #3, #4, #5 & Partial Failures)
+
+    @MainActor
+    func testWaitForSharedPreviewStreamSignalsTrailingSendWhenPhase2FinishedBeforeWait() async throws {
+        let sharedZoneID = CKRecordZone.ID(zoneName: SharingController.zoneName, ownerName: CKCurrentUserDefaultName)
+        let accounts = SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount)
+        let original = try writeSyntheticOriginal(name: "sync-wait-photo", seed: 81)
+
+        let container = try makeInMemoryContainer()
+        let ctx = container.mainContext
+        let trip = Trip(id: "t-wait", name: "Send And Leave", updatedAt: t0)
+        ctx.insert(trip)
+        for i in 0..<5 {
+            let item = MediaItem(
+                id: "w-\(i)",
+                captureDate: t0.addingTimeInterval(Double(i * 60)),
+                width: 640,
+                height: 480,
+                title: "Wait \(i)",
+                trip: trip,
+                updatedAt: t0
+            )
+            item.ownerAccountID = MomentsAccount.localID
+            item.originalBookmarkData = original.bookmark
+            ctx.insert(item)
+        }
+        try ctx.save()
+
+        let previews = SharedPreviewFiles(folder: folder.appending(path: "wait-previews", directoryHint: .isDirectory))
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: container,
+            scope: .privateDatabase,
+            zones: [CloudSyncEngine.ZoneRegistration(space: .shared, zoneID: sharedZoneID, stateFolder: folder.appending(path: "wait-state", directoryHint: .isDirectory))],
+            accounts: accounts,
+            previews: previews,
+            scaleEnabled: { true }
+        )
+
+        let doneGate = AsyncStreamGate()
+        await engine.testSetSharedPreviewBatchObserver { _ in
+            doneGate.signalEntered()
+        }
+        _ = await engine.reconcile(sharingScope: .selectedTrips(["t-wait"]))
+        await doneGate.waitEntered()
+        // Wait until the stream task itself clears to nil WITHOUT calling waitForSharedPreviewStream().
+        // This reproduces the window where sharedEngine's Phase 2 finishes while priv.syncNow is running.
+        while await engine.testHasActiveSharedPreviewStream() {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+
+        let needsTrailingSend = await engine.waitForSharedPreviewStream()
+        XCTAssertTrue(needsTrailingSend, "waitForSharedPreviewStream must return true when Phase 2 enqueued previews since the last send pass even if the task already cleared")
+
+        // Once the trailing send pass completes, waitForSharedPreviewStream returns false (no redundant pass).
+        await engine.testMarkSharedPreviewSendPassCompleted()
+        let needsSecondSend = await engine.waitForSharedPreviewStream()
+        XCTAssertFalse(needsSecondSend, "after send pass covers the enqueued sequence, waitForSharedPreviewStream must return false")
+    }
+
+    @MainActor
+    func testPrepareSharedPhase1RefreshesStalePreviewAfterForgotLogOverflowAndPicksUpBrandNewPreview() async throws {
+        let sharedZoneID = CKRecordZone.ID(zoneName: SharingController.zoneName, ownerName: CKCurrentUserDefaultName)
+        let accounts = SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount)
+        let v1Data = try XCTUnwrap(SharedPreview.render(Self.makeSyntheticImage(width: 640, height: 480, seed: 82))).data
+        let v2Data = try XCTUnwrap(SharedPreview.render(Self.makeSyntheticImage(width: 800, height: 600, seed: 83))).data
+        XCTAssertNotEqual(v1Data, v2Data)
+
+        let container = try makeInMemoryContainer()
+        let ctx = container.mainContext
+        let trip = Trip(id: "t-cache", name: "Cache Refresh", updatedAt: t0)
+        ctx.insert(trip)
+        let existingItem = MediaItem(id: "p-existing", captureDate: t0, width: 800, height: 600, title: "Existing", trip: trip, updatedAt: t0)
+        existingItem.ownerAccountID = MomentsAccount.localID
+        ctx.insert(existingItem)
+        let brandNewItem = MediaItem(id: "p-brand-new", captureDate: t0.addingTimeInterval(60), width: 640, height: 480, title: "Brand New", trip: trip, updatedAt: t0)
+        brandNewItem.ownerAccountID = MomentsAccount.localID
+        ctx.insert(brandNewItem)
+        try ctx.save()
+
+        let previews = SharedPreviewFiles(folder: folder.appending(path: "cache-previews", directoryHint: .isDirectory))
+        _ = try previews.write(v1Data, mediaID: "p-existing")
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: container,
+            scope: .privateDatabase,
+            zones: [CloudSyncEngine.ZoneRegistration(space: .shared, zoneID: sharedZoneID, stateFolder: folder.appending(path: "cache-state", directoryHint: .isDirectory))],
+            accounts: accounts,
+            previews: previews,
+            scaleEnabled: { true }
+        )
+
+        // Initial reconcile caches p-existing (v1) in store.previewByMedia and leaves p-brand-new nil (no bookmark).
+        _ = await engine.reconcile(sharingScope: .selectedTrips(["t-cache"]))
+        _ = await engine.waitForSharedPreviewStream()
+
+        // Mark p-existing's v1 preview saved with its exact v1 SyncAssetRef so pending is empty for p-existing.
+        let existingKey = SyncRecordKey(.previewAsset, SharedPreview.recordID(mediaID: "p-existing"))
+        let v1Asset = SyncAssetRef(sha256: SharedPreview.sha256(v1Data), byteCount: v1Data.count, pixelWidth: 0, pixelHeight: 0)
+        let v1Record = SharedPreview.record(mediaID: "p-existing", asset: v1Asset, updatedAt: Date(timeIntervalSince1970: 0))
+        if let coordinator = await engine.testCoordinator(for: .shared),
+           let change = coordinator.pending.pending(existingKey) {
+            coordinator.didSave(change, serverRecord: v1Record, recordName: existingKey.id, systemFields: Data(), recordChangeTag: "tag-v1")
+            try coordinator.flush(force: true)
+        }
+        let pendingBefore = await engine.testPendingKeys(for: sharedZoneID)
+        XCTAssertFalse(pendingBefore.saves.contains(existingKey))
+        let brandNewKey = SyncRecordKey(.previewAsset, SharedPreview.recordID(mediaID: "p-brand-new"))
+        XCTAssertFalse(pendingBefore.saves.contains(brandNewKey))
+
+        // Gap A: overwrite p-existing with v2 AND overflow SharedPreviewFiles.presence.forgotLog (>4,096 entries)
+        // so drainPreviewPresenceForgotLog() receives nil.
+        _ = try previews.write(v2Data, mediaID: "p-existing")
+        for i in 0..<4_200 {
+            SharedPreviewFiles.presence.forget(mediaID: "overflow-synthetic-\(i)")
+        }
+
+        _ = await engine.reconcile(sharingScope: .selectedTrips(["t-cache"]))
+        let pendingAfterOverflow = await engine.testPendingKeys(for: sharedZoneID)
+        XCTAssertTrue(pendingAfterOverflow.saves.contains(existingKey), "Gap A: overwritten preview must be enqueued after forgotLog overflow invalidates stale preview cache")
+
+        // Gap B: write a brand-new valid JPEG for p-brand-new (hasBase == false) directly to disk
+        // bypassing forgotLog (simulating a file written between allRecords() and missingPreviewSources).
+        try v1Data.write(to: previews.url(mediaID: "p-brand-new"), options: .atomic)
+        _ = await engine.reconcile(sharingScope: .selectedTrips(["t-cache"]))
+        let pendingAfterBrandNew = await engine.testPendingKeys(for: sharedZoneID)
+        XCTAssertTrue(pendingAfterBrandNew.saves.contains(brandNewKey), "Gap B: brand-new preview with hasBase == false written after allRecords() must be picked up in Phase 1")
+    }
+
+    @MainActor
+    func testSwappingSharedTripAToTripBMidStreamCancelsTripAAndStreamsTripB() async throws {
+        let sharedZoneID = CKRecordZone.ID(zoneName: SharingController.zoneName, ownerName: CKCurrentUserDefaultName)
+        let accounts = SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount)
+        let original = try writeSyntheticOriginal(name: "swap-photo", seed: 85)
+
+        let container = try makeInMemoryContainer()
+        let ctx = container.mainContext
+        let tripA = Trip(id: "t-swap-a", name: "Swap A", updatedAt: t0)
+        let tripB = Trip(id: "t-swap-b", name: "Swap B", updatedAt: t0)
+        ctx.insert(tripA)
+        ctx.insert(tripB)
+        for i in 0..<50 {
+            let item = MediaItem(
+                id: "sa-\(i)",
+                captureDate: t0.addingTimeInterval(Double(i * 60)),
+                width: 640,
+                height: 480,
+                title: "Swap A \(i)",
+                trip: tripA,
+                updatedAt: t0
+            )
+            item.ownerAccountID = MomentsAccount.localID
+            item.originalBookmarkData = original.bookmark
+            ctx.insert(item)
+        }
+        for i in 0..<5 {
+            let item = MediaItem(
+                id: "sb-\(i)",
+                captureDate: t0.addingTimeInterval(Double((200 + i) * 60)),
+                width: 640,
+                height: 480,
+                title: "Swap B \(i)",
+                trip: tripB,
+                updatedAt: t0
+            )
+            item.ownerAccountID = MomentsAccount.localID
+            item.originalBookmarkData = original.bookmark
+            ctx.insert(item)
+        }
+        try ctx.save()
+
+        let previews = SharedPreviewFiles(folder: folder.appending(path: "swap-previews", directoryHint: .isDirectory))
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: container,
+            scope: .privateDatabase,
+            zones: [CloudSyncEngine.ZoneRegistration(space: .shared, zoneID: sharedZoneID, stateFolder: folder.appending(path: "swap-state", directoryHint: .isDirectory))],
+            accounts: accounts,
+            previews: previews,
+            scaleEnabled: { true }
+        )
+
+        let gate = AsyncStreamGate()
+        let hits = OSAllocatedUnfairLock(initialState: 0)
+        await engine.testSetSharedPreviewBatchObserver { _ in
+            let n = hits.withLock { c -> Int in c += 1; return c }
+            if n == 1 {
+                gate.signalEntered()
+                await gate.waitRelease()
+            }
+        }
+
+        _ = await engine.reconcile(sharingScope: .selectedTrips(["t-swap-a"]))
+        await gate.waitEntered()
+        let genA = await engine.testSharedPreviewStreamGeneration()
+
+        // Swap shared scope completely from Trip A to Trip B while Trip A's stream is mid-flight.
+        _ = await engine.reconcile(sharingScope: .selectedTrips(["t-swap-b"]))
+        let genB = await engine.testSharedPreviewStreamGeneration()
+        XCTAssertGreaterThan(genB, genA, "swapping Trip A -> Trip B must cancel Trip A's stream immediately and start a new generation for Trip B")
+
+        gate.release()
+        _ = await engine.waitForSharedPreviewStream()
+
+        // All 5 Trip B previews must be produced and enqueued, while Trip A stopped early without rendering all 50.
+        let tripAFiles = (0..<50).filter { FileManager.default.fileExists(atPath: previews.url(mediaID: "sa-\($0)").path) }.count
+        XCTAssertLessThan(tripAFiles, 50, "cancelled Trip A stream must not finish rendering all remaining unshared Trip A photos")
+        let finalPending = await engine.testPendingKeys(for: sharedZoneID)
+        for i in 0..<5 {
+            let key = SyncRecordKey(.previewAsset, SharedPreview.recordID(mediaID: "sb-\(i)"))
+            XCTAssertTrue(finalPending.saves.contains(key), "Trip B preview sb-\(i) must be produced and enqueued")
+        }
+    }
+
+    func testOwnPreviewTransportHandlesPerRecordPartialFailuresAndZoneGoneMidStream() async throws {
+        let key = Data(repeating: 0x86, count: 32)
+        let zoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownPreviewsZoneName, ownerName: CKCurrentUserDefaultName)
+        let original = try writeSyntheticOriginal(name: "partial-orig", seed: 86)
+        let sources: [SharedPreviewProducer.Source] = (0..<40).map { i in
+            SharedPreviewProducer.Source(
+                mediaID: "pf-\(i)",
+                photosLocalIdentifier: nil,
+                bookmark: original.bookmark,
+                pixelWidth: 640,
+                pixelHeight: 480
+            )
+        }
+        let desired = Set(sources.map(\.mediaID))
+
+        // 1) Per-record partial failure with .quotaExceeded halts immediately on batch 1.
+        let qPreviews = SharedPreviewFiles(folder: folder.appending(path: "partial-quota", directoryHint: .isDirectory))
+        let qBackend = StreamingMockOwnPreviewBackend(previews: qPreviews)
+        qBackend.setPartialSaveErrorOnBatch(1, CKError(.quotaExceeded))
+        let qTransport = OwnPreviewTransport(backend: qBackend, zoneID: zoneID, nameKey: key, previews: qPreviews, uploadBatchSize: 20, scaleEnabled: { true })
+        await qTransport.syncPreviews(desiredMediaIDs: desired, sources: sources)
+        let qHeld = await qTransport.isStorageHeld
+        XCTAssertTrue(qHeld)
+        XCTAssertEqual(qBackend.snapshotState().batchSizes.count, 1)
+        XCTAssertLessThanOrEqual(previewFileCount(in: qPreviews), 23)
+
+        // 2) Per-record non-halting failure (.networkFailure) continues to batch 2 but keeps pass unclean.
+        let nPreviews = SharedPreviewFiles(folder: folder.appending(path: "partial-net", directoryHint: .isDirectory))
+        let nBackend = StreamingMockOwnPreviewBackend(previews: nPreviews)
+        nBackend.setPartialSaveErrorOnBatch(1, CKError(.networkFailure))
+        let nTransport = OwnPreviewTransport(backend: nBackend, zoneID: zoneID, nameKey: key, previews: nPreviews, uploadBatchSize: 20, scaleEnabled: { true })
+        await nTransport.syncPreviews(desiredMediaIDs: desired, sources: sources)
+        XCTAssertEqual(nBackend.snapshotState().batchSizes, [20, 20, 1], "non-halting per-record error must continue streaming batch 2 and retry the failed item in lateReady")
+        XCTAssertEqual(nBackend.snapshotState().presentNames.count, 40)
+        let nClean = await nTransport.testHasCleanDesiredCache()
+        XCTAssertFalse(nClean)
+
+        // 3) Mid-stream .zoneNotFound halts immediately without generating remaining batches.
+        let zPreviews = SharedPreviewFiles(folder: folder.appending(path: "partial-zone", directoryHint: .isDirectory))
+        let zBackend = StreamingMockOwnPreviewBackend(previews: zPreviews)
+        zBackend.setErrorOnBatch(1, CKError(.zoneNotFound))
+        let zTransport = OwnPreviewTransport(backend: zBackend, zoneID: zoneID, nameKey: key, previews: zPreviews, uploadBatchSize: 20, scaleEnabled: { true })
+        await zTransport.syncPreviews(desiredMediaIDs: desired, sources: sources)
+        XCTAssertEqual(zBackend.snapshotState().batchSizes.count, 1)
+        XCTAssertLessThanOrEqual(previewFileCount(in: zPreviews), 23)
+    }
 }
 
 // MARK: - Test Support
@@ -1140,6 +1415,7 @@ private final class StreamingMockOwnPreviewBackend: OwnPreviewCloudBackend, @unc
         var batchSizes: [Int] = []
         var diskCountAtBatch: [Int] = []
         var errorAtBatch: [Int: any Error] = [:]
+        var partialSaveErrorAtBatch: [Int: any Error] = [:]
         var hookAtBatch: [Int: @Sendable () async -> Void] = [:]
     }
 
@@ -1153,6 +1429,10 @@ private final class StreamingMockOwnPreviewBackend: OwnPreviewCloudBackend, @unc
 
     func setErrorOnBatch(_ batchNumber: Int, _ error: any Error) {
         state.withLock { $0.errorAtBatch[batchNumber] = error }
+    }
+
+    func setPartialSaveErrorOnBatch(_ batchNumber: Int, _ error: any Error) {
+        state.withLock { $0.partialSaveErrorAtBatch[batchNumber] = error }
     }
 
     func setOnBatchHook(_ batchNumber: Int, _ hook: @escaping @Sendable () async -> Void) {
@@ -1181,23 +1461,30 @@ private final class StreamingMockOwnPreviewBackend: OwnPreviewCloudBackend, @unc
         saving: [CKRecord],
         deleting: [CKRecord.ID]
     ) async throws -> OwnPreviewModifyOutcome {
+        var partialError: (any Error)?
         if !saving.isEmpty {
             let diskCount = ((try? FileManager.default.contentsOfDirectory(atPath: previews.folder.path)) ?? [])
                 .filter { $0.hasSuffix(".jpg") }
                 .count
-            let (error, hook): ((any Error)?, (@Sendable () async -> Void)?) = state.withLock { box in
+            let (error, pError, hook): ((any Error)?, (any Error)?, (@Sendable () async -> Void)?) = state.withLock { box in
                 box.batchSizes.append(saving.count)
                 box.diskCountAtBatch.append(diskCount)
                 let index = box.batchSizes.count
-                return (box.errorAtBatch[index], box.hookAtBatch[index])
+                return (box.errorAtBatch[index], box.partialSaveErrorAtBatch[index], box.hookAtBatch[index])
             }
+            partialError = pError
             if let hook { await hook() }
             if let error { throw error }
         }
-        let (saved, deleted): (Set<CKRecord.ID>, Set<CKRecord.ID>) = state.withLock { box in
+        let (saved, deleted, saveErrors): (Set<CKRecord.ID>, Set<CKRecord.ID>, [CKRecord.ID: any Error]) = state.withLock { box in
             var saved = Set<CKRecord.ID>()
             var deleted = Set<CKRecord.ID>()
-            for record in saving {
+            var saveErrors: [CKRecord.ID: any Error] = [:]
+            for (idx, record) in saving.enumerated() {
+                if idx == saving.count - 1, let partialError {
+                    saveErrors[record.recordID] = partialError
+                    continue
+                }
                 box.presentNames.insert(record.recordID.recordName)
                 box.savedRecordNames.append(record.recordID.recordName)
                 saved.insert(record.recordID)
@@ -1206,9 +1493,9 @@ private final class StreamingMockOwnPreviewBackend: OwnPreviewCloudBackend, @unc
                 box.presentNames.remove(id.recordName)
                 deleted.insert(id)
             }
-            return (saved, deleted)
+            return (saved, deleted, saveErrors)
         }
-        return OwnPreviewModifyOutcome(saved: saved, deleted: deleted)
+        return OwnPreviewModifyOutcome(saved: saved, deleted: deleted, saveErrors: saveErrors)
     }
 
     func fetchRecord(with id: CKRecord.ID) async throws -> CKRecord? { nil }
