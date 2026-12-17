@@ -110,7 +110,8 @@ struct SettingsPage: View {
         onOpenAISettings: (() -> Void)? = nil,
         syncFootprintBytes: Int64? = nil,
         translationDefaults: UserDefaults = TranslationSettings.store,
-        cloudAIConfiguredProvider: @escaping () -> Bool = { TranslationSettings.isCloudAIConfigured() }
+        cloudAIConfiguredProvider: @escaping () -> Bool = { TranslationSettings.isCloudAIConfigured() },
+        translationSettings: TranslationSettingsModel? = nil
     ) {
         self.partnerFace = partnerFace
         self.lastSync = lastSync
@@ -123,7 +124,7 @@ struct SettingsPage: View {
         self.onOpenAISettings = onOpenAISettings
         self.syncFootprintBytes = syncFootprintBytes
         self._translationSettings = State(
-            initialValue: TranslationSettingsModel(
+            initialValue: translationSettings ?? TranslationSettingsModel(
                 defaults: translationDefaults,
                 cloudAIConfiguredProvider: cloudAIConfiguredProvider
             )
@@ -227,7 +228,9 @@ struct SettingsPage: View {
         } destination: { (subpage: Subpage) in
             switch subpage {
             case .aiModel:
-                PhoneAIModelSheet(isPushed: true)
+                PhoneAIModelSheet(isPushed: true, onCommit: {
+                    translationSettings.reload()
+                })
             case .diagnostics(let shown):
                 PhoneSendDiagnosticsSheet(report: shown.report, isPushed: true)
             }
@@ -244,6 +247,9 @@ struct SettingsPage: View {
             if oldPath.contains(.aiModel), !newPath.contains(.aiModel) {
                 translationSettings.reload()
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .aiKeySaved)) { (_: Notification) in
+            translationSettings.reload()
         }
         .onChange(of: aiEnabled) { (_: Bool, _: Bool) in
             translationSettings.reload()
