@@ -1,6 +1,28 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Always hide memory text on Lock Screen" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Erinnerungstext im Sperrbildschirm immer ausblenden"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Always hide memory text on Lock Screen"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "锁屏始终隐藏正文"
+          }
+        }
+      }
+    },
     "Apple Account changed" : {
       "localizations" : {
         "de" : {
@@ -63,6 +85,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已备份"
+          }
+        }
+      }
+    },
+    "By default, Lock Screen widgets hide private text while locked and reveal it after unlocking. Turn this on to keep memory text hidden on the Lock Screen even after unlocking." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Standardmäßig blenden Sperrbildschirm-Widgets private Texte im gesperrten Zustand aus und zeigen sie nach dem Entsperren. Wenn diese Option aktiv ist, bleibt der Text auch nach dem Entsperren ausgeblendet."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "By default, Lock Screen widgets hide private text while locked and reveal it after unlocking. Turn this on to keep memory text hidden on the Lock Screen even after unlocking."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "默认情况下，锁屏小组件会在锁屏时隐藏回忆正文，解锁后才显示。开启后，即使解锁也不在锁屏显示正文。"
           }
         }
       }
@@ -679,6 +723,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "天气"
+          }
+        }
+      }
+    },
+    "Widgets" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Widgets"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Widgets"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "小组件"
           }
         }
       }

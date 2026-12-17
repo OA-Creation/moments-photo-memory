@@ -1,0 +1,255 @@
+import MomentsCore
+import SwiftUI
+import WidgetKit
+
+/// Warm-paper palette matching `Paper.swift` (light / night pairs) for widget extensions.
+private enum WidgetPalette {
+    static func canvas(_ s: ColorScheme) -> Color { s == .dark ? Color(red: 0.165, green: 0.137, blue: 0.125) : Color(red: 0.984, green: 0.945, blue: 0.918) }
+    static func printPaper(_ s: ColorScheme) -> Color { s == .dark ? Color(red: 0.902, green: 0.859, blue: 0.812) : Color(red: 0.998, green: 0.996, blue: 0.992) }
+    static func well(_ s: ColorScheme) -> Color { s == .dark ? Color(red: 0.220, green: 0.184, blue: 0.165) : Color(red: 0.953, green: 0.906, blue: 0.871) }
+    static func ink(_ s: ColorScheme) -> Color { s == .dark ? Color(red: 0.941, green: 0.898, blue: 0.855) : Color(red: 0.227, green: 0.165, blue: 0.141) }
+    static func muted(_ s: ColorScheme) -> Color { s == .dark ? Color(red: 0.690, green: 0.604, blue: 0.549) : Color(red: 0.478, green: 0.365, blue: 0.314) }
+    static func accent(_ s: ColorScheme) -> Color { s == .dark ? Color(red: 0.886, green: 0.502, blue: 0.373) : Color(red: 0.690, green: 0.290, blue: 0.184) }
+    static func partner(_ s: ColorScheme) -> Color { s == .dark ? Color(red: 0.780, green: 0.608, blue: 0.788) : Color(red: 0.541, green: 0.353, blue: 0.549) }
+}
+
+/// Signature 4:3 print-paper card with warm border resting on warm paper.
+private struct PrintPhotoCard: View {
+    let image: Image?; let scheme: ColorScheme; var borderPadding: CGFloat = 4
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 8, style: .continuous).fill(WidgetPalette.printPaper(scheme))
+                .shadow(color: .black.opacity(scheme == .dark ? 0.35 : 0.08), radius: 3, y: 1)
+            Group {
+                if let image { image.resizable().scaledToFill() }
+                else {
+                    LinearGradient(colors: [WidgetPalette.well(scheme), WidgetPalette.accent(scheme).opacity(0.22)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing)
+                        .overlay(Image(systemName: "photo").foregroundStyle(WidgetPalette.muted(scheme).opacity(0.6)))
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+            .padding(borderPadding)
+        }
+        .aspectRatio(4.0 / 3.0, contentMode: .fit)
+    }
+}
+
+private struct AuthorBadge: View {
+    let initial: String; let isOwn: Bool; let scheme: ColorScheme
+    var body: some View {
+        Text(verbatim: initial.isEmpty ? "·" : initial).font(.caption2.weight(.semibold)).foregroundStyle(.white)
+            .frame(width: 18, height: 18)
+            .background(isOwn ? WidgetPalette.accent(scheme) : WidgetPalette.partner(scheme), in: Circle())
+    }
+}
+
+// MARK: - On This Day Widget
+
+struct OnThisDayWidgetView: View {
+    @Environment(\.widgetFamily) private var family
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.redactionReasons) private var redactionReasons
+    let entry: MomentsWidgetEntry
+
+    private var item: WidgetOnThisDayItem? { entry.snapshot?.onThisDay.first }
+    private var deepLinkURL: URL? {
+        (item?.deepLinkPath ?? entry.redacted?.onThisDay?.deepLinkPath).flatMap(PageLink.init(path:)).flatMap(WidgetDeepLink.url(for:))
+    }
+
+    var body: some View {
+        Group {
+            #if os(iOS)
+            if family == .accessoryCircular { circularLockView }
+            else if family == .accessoryRectangular { rectangularLockView }
+            else { homeView }
+            #else
+            homeView
+            #endif
+        }
+        .widgetURL(deepLinkURL)
+        .containerBackground(for: .widget) { WidgetPalette.canvas(scheme) }
+    }
+
+    private var homeView: some View {
+        Group {
+            if let item {
+                switch family {
+                case .systemSmall:
+                    VStack(alignment: .leading, spacing: 6) {
+                        PrintPhotoCard(image: entry.thumbnailImage(filename: item.thumbnailFilename), scheme: scheme, borderPadding: 3)
+                        Text(yearsAgoLabel(item.yearsAgo)).font(.caption2.weight(.semibold).monospacedDigit()).foregroundStyle(WidgetPalette.accent(scheme)).lineLimit(1)
+                        Text(verbatim: item.placeTitle).font(.system(.caption, design: .serif, weight: .medium)).foregroundStyle(WidgetPalette.ink(scheme)).lineLimit(1)
+                    }
+                case .systemMedium:
+                    HStack(spacing: 12) {
+                        PrintPhotoCard(image: entry.thumbnailImage(filename: item.thumbnailFilename), scheme: scheme)
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(yearsAgoLabel(item.yearsAgo)).font(.caption.weight(.semibold).monospacedDigit()).foregroundStyle(WidgetPalette.accent(scheme))
+                            if let line = item.ownMemory ?? item.partnerMemory {
+                                Text(verbatim: line.snippet).font(.system(.subheadline, design: .serif)).foregroundStyle(WidgetPalette.ink(scheme)).lineLimit(3)
+                            }
+                            Spacer(minLength: 0)
+                            Text(verbatim: [item.placeTitle, item.dateDisplay].filter { !$0.isEmpty }.joined(separator: " · "))
+                                .font(.caption2).foregroundStyle(WidgetPalette.muted(scheme)).lineLimit(1)
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                default:
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text(yearsAgoLabel(item.yearsAgo)).font(.caption.weight(.semibold).monospacedDigit()).foregroundStyle(WidgetPalette.accent(scheme))
+                            Spacer()
+                            Text(verbatim: item.placeTitle).font(.caption).foregroundStyle(WidgetPalette.muted(scheme)).lineLimit(1)
+                        }
+                        PrintPhotoCard(image: entry.thumbnailImage(filename: item.thumbnailFilename), scheme: scheme, borderPadding: 5).frame(maxWidth: .infinity)
+                        ForEach([item.partnerMemory, item.ownMemory].compactMap { $0 }, id: \.snippet) { line in
+                            HStack(alignment: .top, spacing: 7) {
+                                AuthorBadge(initial: line.authorInitial, isOwn: line.isOwn, scheme: scheme)
+                                Text(verbatim: line.snippet).font(.system(.footnote, design: .serif)).foregroundStyle(WidgetPalette.ink(scheme)).lineLimit(2)
+                            }
+                        }
+                        Spacer(minLength: 0)
+                    }
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("On This Day").font(.caption.weight(.semibold)).foregroundStyle(WidgetPalette.accent(scheme))
+                    Text("Open Moments to see memories from this day").font(.system(.footnote, design: .serif)).foregroundStyle(WidgetPalette.muted(scheme))
+                }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            }
+        }.padding(12)
+    }
+
+    #if os(iOS)
+    private var circularLockView: some View {
+        // Strictly redacted: only years ago + coarse city, zero memory text.
+        let s = entry.redacted?.onThisDay
+        return VStack(spacing: 1) {
+            Text("On This Day").font(.system(size: 8, weight: .medium)).lineLimit(1)
+            if let y = s?.yearsAgo { Text(String(localized: "\(y) yr")).font(.caption.weight(.bold).monospacedDigit()) }
+            if let city = s?.coarseCity, !city.isEmpty { Text(verbatim: city).font(.system(size: 9)).lineLimit(1) }
+        }
+    }
+
+    @ViewBuilder
+    private var rectangularLockView: some View {
+        switch entry.lockScreenDisplay(isSystemRedacted: redactionReasons.contains(.privacy)) {
+        case .redacted(let r):
+            VStack(alignment: .leading, spacing: 2) {
+                Text("On This Day").font(.caption2.weight(.semibold))
+                if let otd = r.onThisDay {
+                    Text(verbatim: [yearsAgoLabel(otd.yearsAgo), otd.coarseCity].compactMap { $0 }.joined(separator: " · "))
+                        .font(.caption.monospacedDigit()).lineLimit(2)
+                } else { Text("Open Moments to see memories from this day").font(.caption2).lineLimit(2) }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        case .unlocked(let otd, _):
+            VStack(alignment: .leading, spacing: 2) {
+                Text(otd.map { yearsAgoLabel($0.yearsAgo) } ?? String(localized: "On This Day")).font(.caption2.weight(.semibold))
+                if let snippet = otd?.ownMemory?.snippet ?? otd?.partnerMemory?.snippet {
+                    Text(verbatim: snippet).font(.caption).lineLimit(2).privacySensitive()
+                } else if let city = otd?.coarseCity { Text(verbatim: city).font(.caption).lineLimit(1) }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+    #endif
+
+    private func yearsAgoLabel(_ years: Int) -> String {
+        let ago = years == 1 ? String(localized: "1 year ago") : String(localized: "\(years) years ago")
+        return "\(String(localized: "On This Day")) · \(ago)"
+    }
+}
+
+// MARK: - Partner Latest Widget
+
+struct PartnerLatestWidgetView: View {
+    @Environment(\.widgetFamily) private var family
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.redactionReasons) private var redactionReasons
+    let entry: MomentsWidgetEntry
+
+    private var partner: WidgetPartnerMomentItem? { entry.snapshot?.latestFromPartner }
+    private var deepLinkURL: URL? {
+        (partner?.deepLinkPath ?? entry.redacted?.latestFromPartner?.deepLinkPath).flatMap(PageLink.init(path:)).flatMap(WidgetDeepLink.url(for:))
+    }
+
+    var body: some View {
+        Group {
+            #if os(iOS)
+            if family == .accessoryCircular || family == .accessoryRectangular { lockScreenView } else { homeView }
+            #else
+            homeView
+            #endif
+        }
+        .widgetURL(deepLinkURL)
+        .containerBackground(for: .widget) { WidgetPalette.canvas(scheme) }
+    }
+
+    private var homeView: some View {
+        Group {
+            if let p = partner {
+                let header = String(localized: "\(p.partnerDisplayName) wrote a line")
+                if family == .systemSmall {
+                    VStack(alignment: .leading, spacing: 6) {
+                        PrintPhotoCard(image: entry.thumbnailImage(filename: p.thumbnailFilename), scheme: scheme, borderPadding: 3)
+                        HStack(spacing: 5) {
+                            AuthorBadge(initial: p.authorInitial, isOwn: false, scheme: scheme)
+                            Text(verbatim: header).font(.caption2.weight(.semibold)).foregroundStyle(WidgetPalette.partner(scheme)).lineLimit(1)
+                        }
+                        if let place = p.placeTitle { Text(verbatim: place).font(.caption2).foregroundStyle(WidgetPalette.muted(scheme)).lineLimit(1) }
+                    }
+                } else {
+                    HStack(spacing: 12) {
+                        PrintPhotoCard(image: entry.thumbnailImage(filename: p.thumbnailFilename), scheme: scheme)
+                        VStack(alignment: .leading, spacing: 5) {
+                            HStack(spacing: 6) {
+                                AuthorBadge(initial: p.authorInitial, isOwn: false, scheme: scheme)
+                                Text(verbatim: header).font(.caption.weight(.semibold)).foregroundStyle(WidgetPalette.partner(scheme)).lineLimit(1)
+                            }
+                            if p.isBlindBoxMasked {
+                                Text("Write yours to open together").font(.system(.subheadline, design: .serif)).foregroundStyle(WidgetPalette.muted(scheme)).lineLimit(3)
+                            } else if let snippet = p.memorySnippet {
+                                Text(verbatim: snippet).font(.system(.subheadline, design: .serif)).foregroundStyle(WidgetPalette.ink(scheme)).lineLimit(family == .systemLarge ? 5 : 3)
+                            }
+                            Spacer(minLength: 0)
+                            if let place = p.placeTitle { Text(verbatim: place).font(.caption2).foregroundStyle(WidgetPalette.muted(scheme)).lineLimit(1) }
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Latest from Your Partner").font(.caption.weight(.semibold)).foregroundStyle(WidgetPalette.partner(scheme))
+                    Text("No new memory from your partner yet").font(.system(.footnote, design: .serif)).foregroundStyle(WidgetPalette.muted(scheme))
+                }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            }
+        }.padding(12)
+    }
+
+    #if os(iOS)
+    @ViewBuilder
+    private var lockScreenView: some View {
+        // Privacy redline: when locked or alwaysHideLockScreen is on, NEVER show partner name or memory prose.
+        switch entry.lockScreenDisplay(isSystemRedacted: redactionReasons.contains(.privacy)) {
+        case .redacted(let r):
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Moments · New").font(.caption2.weight(.semibold)).lineLimit(1)
+                if r.latestFromPartner?.hasNewMemory == true {
+                    Text("A new memory").font(.caption.weight(.medium)).lineLimit(1)
+                    Text("Unlock to read").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                } else { Text("No new memory from your partner yet").font(.caption2).lineLimit(2) }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        case .unlocked(_, let p):
+            VStack(alignment: .leading, spacing: 2) {
+                if let p {
+                    let title = [p.partnerDisplayName, p.placeTitle].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+                    Text(verbatim: title).font(.caption2.weight(.semibold)).lineLimit(1).privacySensitive()
+                    if p.isBlindBoxMasked { Text("Write yours to open together").font(.caption).lineLimit(2) }
+                    else if let snippet = p.memorySnippet { Text(verbatim: snippet).font(.caption).lineLimit(2).privacySensitive() }
+                } else {
+                    Text("Moments · New").font(.caption2.weight(.semibold))
+                    Text("No new memory from your partner yet").font(.caption2).lineLimit(2)
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+    #endif
+}

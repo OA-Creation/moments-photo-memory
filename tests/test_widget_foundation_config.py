@@ -50,6 +50,39 @@ class WidgetFoundationConfigTests(unittest.TestCase):
         self.assertIn("CA92.1", reasons)
         self.assertIn("1C8F.1", reasons)
 
+    def test_widget_extension_entitlements_plists_and_privacy_manifest(self):
+        with open(MACOS / "Config" / "MomentsMacWidgets.entitlements", "rb") as handle:
+            mac_w = plistlib.load(handle)
+        self.assertIs(mac_w["com.apple.security.app-sandbox"], True)
+        self.assertEqual(mac_w["com.apple.security.application-groups"], ["$(MOMENTS_APP_GROUP)"])
+        self.assertNotIn("com.apple.developer.icloud-services", mac_w)
+
+        with open(MACOS / "Config" / "MomentsPhoneWidgets.entitlements", "rb") as handle:
+            phone_w = plistlib.load(handle)
+        self.assertEqual(phone_w["com.apple.security.application-groups"], ["$(MOMENTS_PHONE_APP_GROUP)"])
+        self.assertNotIn("com.apple.developer.icloud-services", phone_w)
+
+        for plist_name in ("MomentsMacWidgets-Info.plist", "MomentsPhoneWidgets-Info.plist"):
+            with open(MACOS / "Config" / plist_name, "rb") as handle:
+                info = plistlib.load(handle)
+            self.assertEqual(info["NSExtension"]["NSExtensionPointIdentifier"], "com.apple.widgetkit-extension")
+
+        with open(MACOS / "Sources" / "MomentsWidgets" / "PrivacyInfo.xcprivacy", "rb") as handle:
+            manifest = plistlib.load(handle)
+        self.assertIs(manifest["NSPrivacyTracking"], False)
+        api_types = {
+            entry["NSPrivacyAccessedAPIType"]: entry["NSPrivacyAccessedAPITypeReasons"]
+            for entry in manifest["NSPrivacyAccessedAPITypes"]
+        }
+        self.assertEqual(api_types["NSPrivacyAccessedAPICategoryUserDefaults"], ["1C8F.1"])
+
+        project = (MACOS / "project.yml").read_text(encoding="utf-8")
+        self.assertIn("target: MomentsMacWidgets", project)
+        self.assertIn("target: MomentsPhoneWidgets", project)
+        self.assertIn("PRODUCT_BUNDLE_IDENTIFIER: $(MOMENTS_BUNDLE_ID).MacWidgets", project)
+        self.assertIn("PRODUCT_BUNDLE_IDENTIFIER: $(MOMENTS_PHONE_BUNDLE_ID).PhoneWidgets", project)
+        self.assertIn("macos/Sources/MomentsWidgets/**", (ROOT / ".github/ci-paths/ios.txt").read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

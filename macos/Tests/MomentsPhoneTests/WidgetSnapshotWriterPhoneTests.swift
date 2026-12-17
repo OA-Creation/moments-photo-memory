@@ -41,5 +41,11 @@ final class WidgetSnapshotWriterPhoneTests: XCTestCase {
         XCTAssertFalse(lockRaw.contains("HiddenPartnerName"))
         XCTAssertFalse(lockRaw.contains("HiddenPrivateMemoryLine"))
         XCTAssertEqual(writer.readLockScreenSnapshot()?.latestFromPartner?.hasNewMemory, true)
+
+        XCTAssertEqual(SettingsPage.widgetLockScreenHideAccessibilityIdentifier, "settings.widgets.alwaysHideLockScreen")
+        XCTAssertFalse(writer.alwaysHideTextOnLockScreen)
+        writer.setAlwaysHideTextOnLockScreen(true)
+        XCTAssertTrue(writer.alwaysHideTextOnLockScreen)
+        XCTAssertTrue(try XCTUnwrap(writer.readSnapshot()).privacyPolicy.alwaysHideTextOnLockScreen)
     }
 }
