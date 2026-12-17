@@ -2,7 +2,6 @@
   "sourceLanguage" : "en",
   "strings" : {
     "%@ · Editable within 24 hours" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -25,7 +24,6 @@
       }
     },
     "%lld days on %@" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -48,7 +46,6 @@
       }
     },
     "%lld days to year %lld" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -71,7 +68,6 @@
       }
     },
     "+ Keep in Chapter" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -94,7 +90,6 @@
       }
     },
     "A time capsule from %@" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -117,7 +112,6 @@
       }
     },
     "Add Day" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -140,7 +134,6 @@
       }
     },
     "Add birthdays, anniversaries, or any date worth keeping." : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -163,7 +156,6 @@
       }
     },
     "All caught up" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -186,7 +178,6 @@
       }
     },
     "Anniversary" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -209,7 +200,6 @@
       }
     },
     "Birthday" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -232,7 +222,6 @@
       }
     },
     "Browse Moments" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -255,7 +244,6 @@
       }
     },
     "Chapter name" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -278,7 +266,6 @@
       }
     },
     "Choose a date after today." : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -301,7 +288,6 @@
       }
     },
     "Choose a date…" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -324,7 +310,6 @@
       }
     },
     "Create a chapter and keep this photo in it" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -413,7 +398,6 @@
       }
     },
     "Day %lld together" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -436,7 +420,6 @@
       }
     },
     "Day title" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -459,7 +442,6 @@
       }
     },
     "Days we remember" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -482,7 +464,6 @@
       }
     },
     "Discard" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -505,7 +486,6 @@
       }
     },
     "Dismiss for today" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -528,7 +508,6 @@
       }
     },
     "Edit Sealed Capsule" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -551,7 +530,6 @@
       }
     },
     "Gentle reminder the day before" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -574,7 +552,6 @@
       }
     },
     "Important Day" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -597,7 +574,6 @@
       }
     },
     "Important Days" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -620,7 +596,6 @@
       }
     },
     "In %lld days" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -643,7 +618,6 @@
       }
     },
     "Keep Writing" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -666,7 +640,6 @@
       }
     },
     "Keep in Chapter" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -689,7 +662,6 @@
       }
     },
     "Keep in “%@”" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -712,7 +684,6 @@
       }
     },
     "Keep this moment for your future selves. Until the day arrives, it stays quietly sealed." : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -735,7 +706,6 @@
       }
     },
     "Keep what you wrote?" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -758,7 +728,6 @@
       }
     },
     "Kept in “%@”" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -781,7 +750,6 @@
       }
     },
     "Letter to the future" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -826,7 +794,6 @@
       }
     },
     "Mark all read" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -849,7 +816,6 @@
       }
     },
     "Neither of you can peek before the open date. Within 24 hours, you can still retract and edit it." : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -872,7 +838,6 @@
       }
     },
     "New Chapter…" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -895,7 +860,6 @@
       }
     },
     "New memories, On This Day highlights, and unwritten photos will appear here." : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -918,7 +882,6 @@
       }
     },
     "Next anniversary" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -941,7 +904,6 @@
       }
     },
     "Next year today" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -986,7 +948,6 @@
       }
     },
     "No recent memories or replies yet." : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -1031,7 +992,6 @@
       }
     },
     "Off by default · Stays on this Mac only" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -1098,7 +1058,6 @@
       }
     },
     "Only you" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -1121,7 +1080,6 @@
       }
     },
     "Open Chapter" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -1144,7 +1102,6 @@
       }
     },
     "Opened · %@" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -1167,7 +1124,6 @@
       }
     },
     "Opens %@ · %lld days left" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -1190,7 +1146,6 @@
       }
     },
     "Other" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -1235,7 +1190,6 @@
       }
     },
     "Quiet reminders" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -1258,7 +1212,6 @@
       }
     },
     "Read" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -1281,7 +1234,6 @@
       }
     },
     "Ready to open today" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -1304,7 +1256,6 @@
       }
     },
     "Ready to open today · Sealed %@" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -1327,7 +1278,6 @@
       }
     },
     "Recent chapters" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -1350,7 +1300,6 @@
       }
     },
     "Repeats every year" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -1373,7 +1322,6 @@
       }
     },
     "Retract & edit" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -1396,7 +1344,6 @@
       }
     },
     "Save Draft" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -1441,7 +1388,6 @@
       }
     },
     "Saved here so you can read it anytime" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -1464,7 +1410,6 @@
       }
     },
     "Seal" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -1487,7 +1432,6 @@
       }
     },
     "Seal Again" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -1510,7 +1454,6 @@
       }
     },
     "Seal in a Time Capsule" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -1533,7 +1476,6 @@
       }
     },
     "Seal in a time capsule…" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -1556,7 +1498,6 @@
       }
     },
     "Sealed in a time capsule" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -1579,7 +1520,6 @@
       }
     },
     "Sealed on %@" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -1624,7 +1564,6 @@
       }
     },
     "Set the day your story began" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -1647,7 +1586,6 @@
       }
     },
     "Shared chapter" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -1670,7 +1608,6 @@
       }
     },
     "Short note (optional)" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -1693,7 +1630,6 @@
       }
     },
     "Short title (optional)" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -1738,7 +1674,6 @@
       }
     },
     "Start date" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -1761,7 +1696,6 @@
       }
     },
     "Suggested by date" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -1784,7 +1718,6 @@
       }
     },
     "Time Capsule" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -1807,7 +1740,6 @@
       }
     },
     "Time Capsules" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -1830,7 +1762,6 @@
       }
     },
     "Today" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -1853,7 +1784,6 @@
       }
     },
     "Today is a day you marked together." : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -1876,7 +1806,6 @@
       }
     },
     "Together since · %@" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -1899,7 +1828,6 @@
       }
     },
     "Tomorrow is a day you marked together." : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -1922,7 +1850,6 @@
       }
     },
     "Type" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -1967,7 +1894,6 @@
       }
     },
     "View My Recent Photos" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -1990,7 +1916,6 @@
       }
     },
     "When did your story begin?" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -2013,7 +1938,6 @@
       }
     },
     "When should it open?" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -2058,7 +1982,6 @@
       }
     },
     "Write a letter to open together later…" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -2103,7 +2026,6 @@
       }
     },
     "Year %lld today" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -2126,7 +2048,6 @@
       }
     },
     "days" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
