@@ -9,6 +9,9 @@
 	     so an unsigned simulator build never reaches CloudKit. -->
 	<key>MomentsCloudKitContainerIdentifier</key>
 	<string>$(MOMENTS_PHONE_ICLOUD_CONTAINER)</string>
+	<!-- Shared App Group identifier used by widgets and the Share Extension inbox. -->
+	<key>MomentsAppGroupIdentifier</key>
+	<string>$(MOMENTS_PHONE_APP_GROUP)</string>
 	<!-- Host of the feedback relay for sending diagnostics; empty in
 	     committed builds, set in Local.xcconfig. -->
 	<key>MomentsFeedbackHost</key>

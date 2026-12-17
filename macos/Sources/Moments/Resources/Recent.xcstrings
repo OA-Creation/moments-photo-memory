@@ -23,6 +23,28 @@
         }
       }
     },
+    "Add to Chapter" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In Kapitel legen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add to Chapter"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "收进篇章"
+          }
+        }
+      }
+    },
     "All caught up" : {
       "localizations" : {
         "de" : {
@@ -89,6 +111,28 @@
         }
       }
     },
+    "Could not save to Moments. Open Moments and try again." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Konnte nicht in Moments gesichert werden. Öffne Moments und versuche es erneut."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Could not save to Moments. Open Moments and try again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暂时没能存进 Moments。请打开 Moments 后再试。"
+          }
+        }
+      }
+    },
     "Create a chapter and keep this photo in it" : {
       "localizations" : {
         "de" : {
@@ -111,6 +155,28 @@
         }
       }
     },
+    "Daily · To us two" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alltag · Für uns zwei"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Daily · To us two"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "日常 · 发给我们俩"
+          }
+        }
+      }
+    },
     "Discard" : {
       "localizations" : {
         "de" : {
@@ -129,6 +195,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "放弃更改"
+          }
+        }
+      }
+    },
+    "Keep" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sichern"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keep"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "存好"
           }
         }
       }
@@ -221,6 +309,28 @@
         }
       }
     },
+    "Keeps capture date and place automatically" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aufnahmezeit und Ort bleiben automatisch erhalten"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keeps capture date and place automatically"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自动保留拍摄时间与地点"
+          }
+        }
+      }
+    },
     "Kept in “%@”" : {
       "localizations" : {
         "de" : {
@@ -309,6 +419,28 @@
         }
       }
     },
+    "No photos found to save." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keine Fotos zum Sichern gefunden."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No photos found to save."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有找到可保存的照片。"
+          }
+        }
+      }
+    },
     "No recent memories or replies yet." : {
       "localizations" : {
         "de" : {
@@ -331,6 +463,50 @@
         }
       }
     },
+    "Only for me" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nur für mich"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Only for me"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅存给自己"
+          }
+        }
+      }
+    },
+    "Only the first 9 photos are included." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Es werden höchstens 9 Fotos auf einmal übernommen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Only the first 9 photos are included."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "每次最多收 9 张照片，已保留前 9 张。"
+          }
+        }
+      }
+    },
     "Only you" : {
       "localizations" : {
         "de" : {
@@ -349,6 +525,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "仅自己"
+          }
+        }
+      }
+    },
+    "Open Moments first to see your chapters here." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Öffne zuerst Moments, damit hier deine Kapitel erscheinen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open Moments first to see your chapters here."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "先打开一次 Moments，这里就会列出你的篇章。"
           }
         }
       }
@@ -393,6 +591,72 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "保存草稿"
+          }
+        }
+      }
+    },
+    "Save to Moments" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In Moments sichern"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save to Moments"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "收到 Moments"
+          }
+        }
+      }
+    },
+    "Saved safely to temporary inbox; merges and syncs when you open Moments." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wird sicher zwischengespeichert und beim Öffnen von Moments einsortiert und synchronisiert."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saved safely to temporary inbox; merges and syncs when you open Moments."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "先轻存入安全暂存区，打开 Moments 时自动归并同步。"
+          }
+        }
+      }
+    },
+    "Saved to Moments" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In Moments gesichert"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saved to Moments"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已收进 Moments"
           }
         }
       }
@@ -485,6 +749,28 @@
         }
       }
     },
+    "Where to put this" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wohin damit"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Where to put this"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "放到哪里"
+          }
+        }
+      }
+    },
     "Write a few lines of memories anytime, and save photos from your partner to your albums. Your originals stay in Apple Photos." : {
       "localizations" : {
         "de" : {
@@ -503,6 +789,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "方便随时写几句回忆，也能把对方发来的照片收进相簿；原图始终留在「照片」App 里。"
+          }
+        }
+      }
+    },
+    "Write a memory (optional)" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eine Erinnerung schreiben (optional)"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Write a memory (optional)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "写一句回忆（选填）"
           }
         }
       }

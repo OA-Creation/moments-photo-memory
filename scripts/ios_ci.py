@@ -47,12 +47,14 @@ MIN_IOS = (26, 0)
 # Paths (prefixes) the iPhone app is built from, beside the shared sources.
 IPHONE_PATHS = (
     'macos/Sources/MomentsPhone/',
+    'macos/Sources/MomentsShareExtension/',
     'macos/Tests/MomentsPhone',
     'macos/MomentsCore/',
     'macos/project.yml',
     'macos/MomentsPhone-shared.yml',
     SHARED_LIST,
     'macos/Config/MomentsPhone',
+    'macos/Config/MomentsShareExtension',
     'macos/Config/Signing.xcconfig',
     'macos/Sources/Moments/Resources/',
     'macos/Sources/Moments/Assets.xcassets/',

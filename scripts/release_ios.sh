@@ -90,9 +90,10 @@ display_name="Moments"
 versions="$(sed -n 's/^[[:space:]]*MARKETING_VERSION:[[:space:]]*"\{0,1\}\([0-9.]*\)"\{0,1\}.*/\1/p' "$macos/project.yml")"
 mac_version="$(head -n 1 <<<"$versions")"
 phone_version="$(awk '/^  MomentsPhone:$/ { inside = 1; next } /^  [A-Za-z]+:$/ { inside = 0 } inside && /MARKETING_VERSION:/ { gsub(/[^0-9.]/, "", $2); print $2; exit }' "$macos/project.yml")"
-[[ -n "$mac_version" && -n "$phone_version" ]] || { echo "release: no MARKETING_VERSION in macos/project.yml" >&2; exit 1; }
-if [[ "$mac_version" != "$phone_version" ]]; then
-  echo "release: the iPhone app is version $phone_version but the Mac app $mac_version; one version for both." >&2
+share_ext_version="$(awk '/^  MomentsShareExtension:$/ { inside = 1; next } /^  [A-Za-z]+:$/ { inside = 0 } inside && /MARKETING_VERSION:/ { gsub(/[^0-9.]/, "", $2); print $2; exit }' "$macos/project.yml")"
+[[ -n "$mac_version" && -n "$phone_version" && -n "$share_ext_version" ]] || { echo "release: no MARKETING_VERSION in macos/project.yml" >&2; exit 1; }
+if [[ "$mac_version" != "$phone_version" || "$phone_version" != "$share_ext_version" ]]; then
+  echo "release: version mismatch in macos/project.yml (Mac=$mac_version, iPhone=$phone_version, ShareExtension=$share_ext_version); one version for all." >&2
   exit 1
 fi
 version="$phone_version"
@@ -164,7 +165,9 @@ run xcodebuild archive \
   "CURRENT_PROJECT_VERSION=$build" \
   "MOMENTS_PHONE_BUNDLE_ID=$bundle_id" \
   "MOMENTS_PHONE_DISPLAY_NAME=$display_name" \
+  "MOMENTS_PHONE_APP_GROUP=group.$bundle_id" \
   MOMENTS_PHONE_ENTITLEMENTS=Config/MomentsPhone.entitlements \
+  MOMENTS_SHARE_EXT_ENTITLEMENTS=Config/MomentsShareExtension.entitlements \
   "MOMENTS_PHONE_ICLOUD_CONTAINER=$container" \
   MOMENTS_PHONE_ICLOUD_ENVIRONMENT=Production \
   MOMENTS_APS_ENVIRONMENT=production
@@ -244,8 +247,30 @@ if [[ $dry_run -eq 0 ]]; then
     || { echo "release: the signed app uses push environment '$signed_aps_env', expected production" >&2; exit 1; }
   [[ "$(entitlement get-task-allow)" != "true" ]] \
     || { echo "release: the signed app allows debugging (a development profile)" >&2; exit 1; }
+  grep -q "<string>group.$bundle_id</string>" "$out/entitlements.plist" \
+    || { echo "release: the signed app does not name App Group group.$bundle_id" >&2; exit 1; }
   [[ -f "$app/PrivacyInfo.xcprivacy" ]] \
     || { echo "release: the app has no privacy manifest" >&2; exit 1; }
+  share_ext="$app/PlugIns/MomentsShareExtension.appex"
+  [[ -d "$share_ext" ]] \
+    || { echo "release: missing embedded MomentsShareExtension.appex" >&2; exit 1; }
+  ext_info="$share_ext/Info.plist"
+  ext_val() { /usr/libexec/PlistBuddy -c "Print :$1" "$ext_info" 2>/dev/null || true; }
+  [[ "$(ext_val CFBundleIdentifier)" == "$bundle_id.ShareExtension" ]] \
+    || { echo "release: share extension bundle id $(ext_val CFBundleIdentifier), expected $bundle_id.ShareExtension" >&2; exit 1; }
+  [[ "$(ext_val CFBundleShortVersionString)" == "$version" && "$(ext_val CFBundleVersion)" == "$build" ]] \
+    || { echo "release: share extension version $(ext_val CFBundleShortVersionString) ($(ext_val CFBundleVersion)), expected $version ($build)" >&2; exit 1; }
+  ! grep -q "TRUEPREDICATE" "$ext_info" \
+    || { echo "release: share extension uses forbidden TRUEPREDICATE activation rule" >&2; exit 1; }
+  [[ -f "$share_ext/PrivacyInfo.xcprivacy" && -f "$share_ext/embedded.mobileprovision" ]] \
+    || { echo "release: share extension missing PrivacyInfo.xcprivacy or embedded.mobileprovision" >&2; exit 1; }
+  codesign -d --entitlements - --xml "$share_ext" > "$out/share-ext-entitlements.plist"
+  grep -q "<string>group.$bundle_id</string>" "$out/share-ext-entitlements.plist" \
+    || { echo "release: share extension missing App Group group.$bundle_id" >&2; exit 1; }
+  ! grep -q "com.apple.developer.icloud-services\|aps-environment" "$out/share-ext-entitlements.plist" \
+    || { echo "release: share extension must not claim iCloud or push entitlements" >&2; exit 1; }
+  [[ "$(/usr/libexec/PlistBuddy -c "Print :get-task-allow" "$out/share-ext-entitlements.plist" 2>/dev/null || true)" != "true" ]] \
+    || { echo "release: share extension allows debugging (get-task-allow=true)" >&2; exit 1; }
 fi
 
 uploaded=no

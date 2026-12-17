@@ -26,5 +26,9 @@ PRODUCT_BUNDLE_IDENTIFIER = $(MOMENTS_PHONE_BUNDLE_ID)
 MOMENTS_PHONE_ICLOUD_CONTAINER =
 MOMENTS_PHONE_ICLOUD_ENVIRONMENT = Development
 MOMENTS_PHONE_ENTITLEMENTS =
+// Shared App Group for widgets and the Share Extension; release builds set
+// group.com.momentsphotomemory.Moments and Config/MomentsShareExtension.entitlements.
+MOMENTS_PHONE_APP_GROUP = group.com.momentsphotomemory.Moments.dev
+MOMENTS_SHARE_EXT_ENTITLEMENTS =
 
 #include? "LocalPhone.xcconfig"

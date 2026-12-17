@@ -151,6 +151,8 @@ targets:
       - path: Sources/Moments/People/SFace.mlpackage
     dependencies:
       - package: MomentsCore
+      - target: MomentsShareExtension
+        embed: true
     settings:
       base:
         TARGETED_DEVICE_FAMILY: "1"
@@ -210,6 +212,38 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
         IPHONEOS_DEPLOYMENT_TARGET: "26.0"
         PRODUCT_BUNDLE_IDENTIFIER: org.example.MomentsPhoneUITests
+  # iOS Share Extension (#44): stages 1–9 images + optional memory into the
+  # shared App Group inbox without opening SwiftData or CloudKit.
+  MomentsShareExtension:
+    type: app-extension
+    platform: iOS
+    configFiles:
+      Debug: Config/MomentsPhone.xcconfig
+      Release: Config/MomentsPhone.xcconfig
+    sources:
+      - path: Sources/MomentsShareExtension
+        excludes:
+          - PrivacyInfo.xcprivacy
+      - path: Sources/MomentsShareExtension/PrivacyInfo.xcprivacy
+        buildPhase: resources
+      - path: Sources/Moments/Design/Paper.swift
+      - path: Sources/Moments/Resources/Localizable.xcstrings
+      - path: Sources/Moments/Resources/Recent.xcstrings
+    dependencies:
+      - package: MomentsCore
+    settings:
+      base:
+        TARGETED_DEVICE_FAMILY: "1"
+        IPHONEOS_DEPLOYMENT_TARGET: "26.0"
+        APPLICATION_EXTENSION_API_ONLY: "YES"
+        PRODUCT_BUNDLE_IDENTIFIER: $(MOMENTS_PHONE_BUNDLE_ID).ShareExtension
+        INFOPLIST_KEY_CFBundleDisplayName: $(MOMENTS_PHONE_DISPLAY_NAME)
+        # One version for app and extensions: keep equal to Moments / MomentsPhone.
+        MARKETING_VERSION: "1.0.2"
+        CURRENT_PROJECT_VERSION: "1"
+        INFOPLIST_FILE: Config/MomentsShareExtension-Info.plist
+        CODE_SIGN_ENTITLEMENTS: $(MOMENTS_SHARE_EXT_ENTITLEMENTS)
+        SKIP_INSTALL: "YES"
 
 schemes:
   Moments:
