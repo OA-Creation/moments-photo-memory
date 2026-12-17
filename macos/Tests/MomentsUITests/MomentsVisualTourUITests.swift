@@ -721,7 +721,6 @@ final class MomentsVisualTourUITests: XCTestCase {
         } else {
             missing("05", "地图：一个地方的照片", "地图上没有地点")
         }
-        back()
         finish()
     }
 
@@ -1166,6 +1165,7 @@ final class MomentsVisualTourUITests: XCTestCase {
         app.terminate()
 
         launch(["-MomentsUITestFailSaveIn", "EditableTripTitle.swift"])
+        find("sidebar.library")?.click()
         if let title = findPrefix("trip.title.", timeout: 20) {
             let tripID = String(title.identifier.dropFirst("trip.title.".count))
             title.doubleClick()

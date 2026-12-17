@@ -110,4 +110,116 @@ final class MacRecentPolicyTests: XCTestCase {
             "Top-level Footprints hosts compactLibraryFilters search field"
         )
     }
+
+    func testQuietEmptyStateSuppressedWhileInitialLoadInProgress() {
+        XCTAssertFalse(
+            MacRecentPolicy.showsQuietEmptyState(
+                hasLoaded: true,
+                isInitialLoadInProgress: true,
+                showsToday: false,
+                showsPartnerFeed: false,
+                showsUnwritten: false
+            ),
+            "Large-library async hydration must never flash the quiet empty state"
+        )
+        XCTAssertFalse(
+            MacRecentPolicy.showsQuietEmptyState(
+                hasLoaded: false,
+                isInitialLoadInProgress: false,
+                showsToday: false,
+                showsPartnerFeed: false,
+                showsUnwritten: false
+            ),
+            "Quiet empty state stays hidden before the first section build finishes"
+        )
+        XCTAssertTrue(
+            MacRecentPolicy.showsQuietEmptyState(
+                hasLoaded: true,
+                isInitialLoadInProgress: false,
+                showsToday: false,
+                showsPartnerFeed: false,
+                showsUnwritten: false
+            ),
+            "Quiet empty state shows once loaded and every section is empty"
+        )
+        XCTAssertFalse(
+            MacRecentPolicy.showsQuietEmptyState(
+                hasLoaded: true,
+                isInitialLoadInProgress: false,
+                showsToday: false,
+                showsPartnerFeed: true,
+                showsUnwritten: false
+            ),
+            "Active partner feed suppresses the quiet empty state"
+        )
+    }
+
+    func testSectionBuilderExcludesUnassignedTripAndBoundsUnwrittenChapters() {
+        let base = Date(timeIntervalSince1970: 1_700_000_000)
+        let photos: [MacRecentSectionBuilder.PhotoSummary] = [
+            // Unassigned photos must never surface as an unwritten chapter.
+            MacRecentSectionBuilder.PhotoSummary(
+                id: "u1", localDayKey: "2024-06-10", tripID: TimelineBuilder.unassignedTripID,
+                effectiveCaptureDate: base.addingTimeInterval(900), isFavorite: false,
+                hasWrittenMemory: false, namedPlace: "Home"
+            ),
+            // Written-only chapter must be skipped so it does not consume the cap.
+            MacRecentSectionBuilder.PhotoSummary(
+                id: "w1", localDayKey: "2024-06-09", tripID: "trip-written",
+                effectiveCaptureDate: base.addingTimeInterval(800), isFavorite: false,
+                hasWrittenMemory: true, namedPlace: "Kyoto"
+            ),
+            // Three unwritten chapters ordered newest -> oldest; cap at 2.
+            MacRecentSectionBuilder.PhotoSummary(
+                id: "c1-a", localDayKey: "2024-06-08", tripID: "trip-newest",
+                effectiveCaptureDate: base.addingTimeInterval(700), isFavorite: false,
+                hasWrittenMemory: false, namedPlace: "Lisbon"
+            ),
+            MacRecentSectionBuilder.PhotoSummary(
+                id: "c2-a", localDayKey: "2023-12-17", tripID: "trip-middle",
+                effectiveCaptureDate: base.addingTimeInterval(500), isFavorite: true,
+                hasWrittenMemory: false, namedPlace: "Porto"
+            ),
+            MacRecentSectionBuilder.PhotoSummary(
+                id: "c3-a", localDayKey: "2022-01-05", tripID: "trip-oldest",
+                effectiveCaptureDate: base.addingTimeInterval(100), isFavorite: false,
+                hasWrittenMemory: false, namedPlace: "Faro"
+            ),
+        ]
+
+        let output = MacRecentSectionBuilder.build(
+            photos: photos,
+            tripNames: [
+                TimelineBuilder.unassignedTripID: "Unsorted memories",
+                "trip-written": "Kyoto",
+                "trip-newest": "Lisbon",
+                "trip-middle": "Porto",
+                "trip-oldest": "Faro",
+            ],
+            dayMemoriesByKey: [:],
+            tripMemoriesByID: [:],
+            onThisDayMemoryByPhotoID: [:],
+            currentYear: 2026,
+            month: 12,
+            day: 17,
+            onThisDayDismissed: false,
+            fallbackChapterName: "Chapter",
+            maxUnwrittenChapters: 2
+        )
+
+        XCTAssertEqual(
+            output.unwrittenChapters.map(\.chapterID),
+            ["trip-newest", "trip-middle"],
+            "Unassigned and fully-written chapters are excluded, and output is bounded newest-first"
+        )
+        XCTAssertFalse(
+            output.unwrittenChapters.contains { $0.chapterID == TimelineBuilder.unassignedTripID },
+            "TimelineBuilder.unassignedTripID must never appear in Recent's unwritten strip"
+        )
+        XCTAssertEqual(
+            output.onThisDayEntries.map(\.photoID),
+            ["c2-a"],
+            "On This Day selects matching month/day photos from earlier years"
+        )
+    }
 }

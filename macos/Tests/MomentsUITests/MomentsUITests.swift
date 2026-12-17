@@ -1829,10 +1829,19 @@ final class MomentsUITests: XCTestCase {
         openLargeMap(app)
         XCTAssertTrue(element(in: app, identifier: "toolbar.filter").waitForExistence(timeout: 30), "The large map has no Filter button")
         capture(app, named: "filters-05-map-evidence")
-        element(in: app, identifier: "window.back").click()
+
+        // Return to Chapters from top-level Footprints via the sidebar.
+        let tripsSidebar = element(in: app, identifier: "sidebar.trips")
+        if !tripsSidebar.waitForExistence(timeout: 3) {
+            app.typeKey("s", modifierFlags: [.command, .control])
+        }
+        XCTAssertTrue(tripsSidebar.waitForExistence(timeout: launchTimeout), "Sidebar has no Chapters row")
+        tripsSidebar.click()
 
         // A face on a card opens that person's photos.
-        element(in: app, identifier: "trips.card.person.Alex").click()
+        let alexFace = element(in: app, identifier: "trips.card.person.Alex")
+        XCTAssertTrue(alexFace.waitForExistence(timeout: launchTimeout), "Alex's face is missing on Chapters after returning from Footprints")
+        alexFace.click()
         XCTAssertTrue(element(in: app, identifier: "library.scope").waitForExistence(timeout: launchTimeout), "A face on the card did not show that person's photos")
         XCTAssertEqual(libraryPhotoCount(app, becomes: 2), 2)
     }
