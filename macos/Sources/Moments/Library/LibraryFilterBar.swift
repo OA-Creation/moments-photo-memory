@@ -53,23 +53,47 @@ struct LibraryFilterChips: View {
         nonmutating set { filters.dateModeRaw = newValue }
     }
     @State private var showingDatePicker = false
+    @State private var showingMorePeople = false
+    /// Face covers and photo counts for inline person chips; hydrated from
+    /// `store.currentPeopleIndex` synchronously when warm, otherwise off-main.
+    @State private var peopleStripEntries: [PeopleStripEntry] = []
     /// The menus' options, rebuilt only when items, trips or places change:
     /// this view's body runs on every Library update, including scrolling.
     @State private var options = LibraryFilterOptionSet()
 
+    private var policy: MacLibraryFilterPolicy { MacLibraryFilterPolicy.current }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            // Over the photos the chips scroll rather than clip when they do
-            // not fit; always a scroll view, so the row's width never depends
-            // on its content. In a popover they take the width they need.
-            if scrolls {
-                ScrollView(.horizontal) { chipRow }
-                    .scrollIndicators(.hidden)
-            } else {
-                chipRow
+        VStack(alignment: .leading, spacing: 12) {
+            if !peoplePartition.all.isEmpty {
+                LibraryFilterPeopleSection(
+                    partition: peoplePartition,
+                    selectedIDs: selectedPersonIDs,
+                    policy: policy,
+                    showingMorePeople: $showingMorePeople,
+                    onToggle: { personID in
+                        filters.togglePerson(personID)
+                    },
+                    onClearPeople: {
+                        personFilterID = ""
+                    },
+                    onOpenMore: {
+                        showingDatePicker = false
+                        showingMorePeople.toggle()
+                    }
+                )
             }
 
+            dateFilterSection
+
+            otherFiltersSection
+
             if hasActiveFilters {
+                Rectangle()
+                    .fill(Paper.line)
+                    .frame(height: 1)
+
+                let personRelations = selectedPeople.isEmpty ? PersonRelations(stored: [:]) : PeopleRelationStore.relations()
                 FlowLayout(spacing: 7) {
                     if selectedType != .all {
                         filterChip(Self.typeLabel(selectedType)) {
@@ -101,7 +125,11 @@ struct LibraryFilterChips: View {
                             .accessibilityIdentifier("filter.memory-chip")
                     }
                     ForEach(selectedPeople, id: \.id) { (person: Person) in
-                        filterChip("\(String(localized: "Person:")) \(person.name ?? String(localized: "Unnamed person"))") {
+                        let isPartner = personRelations.relation(of: person.id)?.role == .partner
+                        filterChip(
+                            "\(String(localized: "Person:")) \(person.name ?? String(localized: "Unnamed person"))",
+                            tint: isPartner ? Paper.partner : LibraryPalette.accent
+                        ) {
                             var remaining: Set<String> = selectedPersonIDs
                             remaining.remove(person.id)
                             personFilterID = LibraryFilterKeys.encodePersonIDs(remaining)
@@ -115,7 +143,17 @@ struct LibraryFilterChips: View {
                 }
             }
         }
+        .frame(width: scrolls ? nil : policy.popoverContentWidth, alignment: .leading)
         .onChange(of: optionsKey, initial: true) { options = buildOptions() }
+        .onChange(of: peopleRevisionKey, initial: true) { hydrateWarmPeopleEntriesIfAvailable() }
+        .task(id: peopleRevisionKey) {
+            guard !visiblePeople.isEmpty else {
+                peopleStripEntries = []
+                return
+            }
+            if store.currentPeopleIndex != nil && !peopleStripEntries.isEmpty { return }
+            peopleStripEntries = await PeopleStrip.row(store: store, people: people)
+        }
         .onChange(of: people.map(\.id), initial: true) { _, ids in
             let validIDs = Set(ids)
             let current = selectedPersonIDs
@@ -170,6 +208,44 @@ struct LibraryFilterChips: View {
         people.filter { !$0.hidden && ($0.name?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false) }
     }
 
+    private var peopleRevisionKey: Int {
+        var hasher = Hasher()
+        hasher.combine(store.photoFaceRevision); hasher.combine(store.keyFaceRevision); hasher.combine(store.relationRevision)
+        for person in visiblePeople { hasher.combine(person.id); hasher.combine(person.name) }
+        return hasher.finalize()
+    }
+
+    private var peoplePartition: LibraryFilterPeoplePartition {
+        let visible = visiblePeople
+        guard !visible.isEmpty else { return LibraryFilterPeoplePartition(inline: [], overflow: [], all: []) }
+        let relations = PeopleRelationStore.relations()
+        let entryByID = Dictionary(peopleStripEntries.compactMap { e in e.personID.map { ($0, e) } }, uniquingKeysWith: { first, _ in first })
+        let chips = visible.map { person in
+            let entry = entryByID[person.id]
+            return LibraryFilterPersonChip(
+                id: person.id,
+                name: person.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
+                photoCount: entry?.photoCount ?? 0,
+                relationRank: relations.rank(of: person.id),
+                isPartner: relations.relation(of: person.id)?.role == .partner,
+                cover: entry?.cover
+            )
+        }
+        return LibraryFilterPeoplePartition.partition(chips, maxInline: policy.maxInlinePeople)
+    }
+
+    private func hydrateWarmPeopleEntriesIfAvailable() {
+        guard !visiblePeople.isEmpty else { peopleStripEntries = []; return }
+        guard let index = store.currentPeopleIndex else { return }
+        let found = index.row(
+            names: PeopleStrip.names(people), keyFaces: PeopleStrip.keyFaces(),
+            minimumGroupFaces: PeopleStoreActions.minimumCardFaces, minimumUnnamedPhotos: PeopleStrip.minimumUnnamedPhotos
+        )
+        peopleStripEntries = found.map { e in
+            PeopleStripEntry(id: e.id, personID: e.personID, clusterID: e.clusterID, name: e.name, cover: e.coverFaceID.flatMap { store.face(id: $0) }, mediaIDs: e.mediaIDs)
+        }
+    }
+
     private var selectedPersonIDs: Set<String> {
         LibraryFilterKeys.decodePersonIDs(personFilterID)
     }
@@ -186,9 +262,9 @@ struct LibraryFilterChips: View {
     }
 
     static func rawDateLabel(from: Double, to: Double, modeRaw: String) -> String? {
-        DateFilterMode.label(
-            from: from == 0 ? nil : Date(timeIntervalSince1970: from),
-            to: to == 0 ? nil : Date(timeIntervalSince1970: to),
+        LibraryFilterDateHelper.displayLabel(
+            fromInterval: from,
+            toInterval: to,
             modeRaw: modeRaw
         )
     }
@@ -292,53 +368,103 @@ struct LibraryFilterChips: View {
         .accessibilityIdentifier("filter.favorites")
     }
 
-    private var chipRow: some View {
+    private var dateFilterSection: some View {
+        let currentSelection = LibraryFilterDateHelper.selection(fromInterval: fromDateInterval, toInterval: toDateInterval, policy: policy.datePresetPolicy)
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(String(localized: "Date")).font(.caption.weight(.semibold)).foregroundStyle(Paper.muted)
+            FlowLayout(spacing: 7) {
+                if policy.datePresetPolicy.showsInlinePresets {
+                    ForEach(policy.datePresetPolicy.orderedPresets) { preset in
+                        let selected = currentSelection == .preset(preset)
+                        Button {
+                            showingDatePicker = false
+                            filters.applyDateQuickPreset(preset, policy: policy.datePresetPolicy)
+                        } label: {
+                            Text(LibraryFilterDateHelper.presetTitle(preset))
+                                .font(.callout)
+                                .fontWeight(selected ? .semibold : .regular)
+                                .foregroundStyle(selected ? Color.white : LibraryPalette.ink)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(selected ? LibraryPalette.accent : Paper.well, in: Capsule())
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .fixedSize()
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                        .accessibilityIdentifier("filter.date.\(preset.rawValue)")
+                    }
+                }
+                customDateButton(isCustomActive: currentSelection == .custom)
+            }
+        }
+    }
+
+    private var otherFiltersSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(String(localized: "Other filters", table: "MainWindow"))
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Paper.muted)
+            if scrolls {
+                ScrollView(.horizontal) { otherChipsRow }
+                    .scrollIndicators(.hidden)
+            } else {
+                FlowLayout(spacing: 7) {
+                    otherChipsContent
+                }
+            }
+        }
+    }
+
+    private var otherChipsRow: some View {
         HStack(spacing: 8) {
-            typeFilterMenu
-
-            filterMenu(label: String(localized: "Place"), systemImage: "mappin.and.ellipse", identifier: "filter.place", selected: selectedPlaceName) {
-                TrailingMenuItem.action(
-                    title: String(localized: "All places"),
-                    isSelected: placeFilterID.isEmpty
-                ) {
-                    placeFilterID = ""
-                }
-                if !places.isEmpty { TrailingMenuItem.divider }
-                places.map { place in
-                    TrailingMenuItem.action(
-                        title: place.name,
-                        isSelected: place.id == placeFilterID
-                    ) {
-                        placeFilterID = place.id
-                    }
-                }
-            }
-
-            filterMenu(label: String(localized: "Chapter"), systemImage: "airplane.departure", identifier: "filter.trip", selected: selectedTripName) {
-                TrailingMenuItem.action(
-                    title: String(localized: "All chapters"),
-                    isSelected: tripFilterKey.isEmpty
-                ) {
-                    tripFilterKey = ""
-                }
-                if !trips.isEmpty { TrailingMenuItem.divider }
-                trips.map { trip in
-                    TrailingMenuItem.action(
-                        title: selectedTripName(for: trip),
-                        isSelected: trip == tripFilterKey
-                    ) {
-                        tripFilterKey = trip
-                    }
-                }
-            }
-
-            dateFilterMenu
-            memoryFilterMenu
-            personFilterMenu
-            favoritesFilterToggle
-
+            otherChipsContent
             Spacer(minLength: 0)
         }
+    }
+
+    @ViewBuilder
+    private var otherChipsContent: some View {
+        typeFilterMenu
+
+        filterMenu(label: String(localized: "Place"), systemImage: "mappin.and.ellipse", identifier: "filter.place", selected: selectedPlaceName) {
+            TrailingMenuItem.action(
+                title: String(localized: "All places"),
+                isSelected: placeFilterID.isEmpty
+            ) {
+                placeFilterID = ""
+            }
+            if !places.isEmpty { TrailingMenuItem.divider }
+            places.map { place in
+                TrailingMenuItem.action(
+                    title: place.name,
+                    isSelected: place.id == placeFilterID
+                ) {
+                    placeFilterID = place.id
+                }
+            }
+        }
+
+        filterMenu(label: String(localized: "Chapter"), systemImage: "airplane.departure", identifier: "filter.trip", selected: selectedTripName) {
+            TrailingMenuItem.action(
+                title: String(localized: "All chapters"),
+                isSelected: tripFilterKey.isEmpty
+            ) {
+                tripFilterKey = ""
+            }
+            if !trips.isEmpty { TrailingMenuItem.divider }
+            trips.map { trip in
+                TrailingMenuItem.action(
+                    title: selectedTripName(for: trip),
+                    isSelected: trip == tripFilterKey
+                ) {
+                    tripFilterKey = trip
+                }
+            }
+        }
+
+        memoryFilterMenu
+        favoritesFilterToggle
     }
 
     private func filterMenu(
@@ -369,17 +495,32 @@ struct LibraryFilterChips: View {
         name.count > 22 ? String(name.prefix(21)) + "…" : name
     }
 
-    /// A calendar in a popover rather than a menu: picking a day must not
-    /// apply anything until a day is actually clicked.
-    private var dateFilterMenu: some View {
+    /// Opens the 5-mode custom date picker popover beside the filter panel;
+    /// picking a day does not apply until clicked.
+    private func customDateButton(isCustomActive: Bool) -> some View {
         Button {
+            showingMorePeople = false
             showingDatePicker.toggle()
         } label: {
-            filterMenuTitle(String(localized: "Date"), systemImage: "calendar", selected: dateFilterLabel != nil)
+            HStack(spacing: 5) {
+                Text(String(localized: "Custom…", table: "MainWindow"))
+                    .font(.callout)
+                    .fontWeight(isCustomActive ? .semibold : .regular)
+                if isCustomActive || showingDatePicker {
+                    Image(systemName: "chevron.down")
+                        .font(.caption2.weight(.semibold))
+                        .accessibilityHidden(true)
+                }
+            }
+            .foregroundStyle(isCustomActive ? Color.white : LibraryPalette.ink)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(isCustomActive ? LibraryPalette.accent : Paper.well, in: Capsule())
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .fixedSize()
-        .paperChip(selected: dateFilterLabel != nil)
+        .accessibilityAddTraits(isCustomActive ? .isSelected : [])
         .accessibilityIdentifier("filter.date")
         .popover(isPresented: $showingDatePicker, arrowEdge: .bottom) {
             DateFilterPicker(
@@ -435,43 +576,6 @@ struct LibraryFilterChips: View {
         }
     }
 
-    private var personFilterMenu: some View {
-        let currentIDs: Set<String> = selectedPersonIDs
-        let selected: Bool = !currentIDs.isEmpty
-        let chipLabel: String
-        if selectedPeople.count == 1, let name = selectedPeople.first?.name {
-            chipLabel = Self.chipTitle(name)
-        } else if currentIDs.count > 1 {
-            chipLabel = String(localized: "\(currentIDs.count) people")
-        } else {
-            chipLabel = String(localized: "Person")
-        }
-        return TrailingMenuButton(
-            identifier: "filter.person",
-            alignment: .leadingClamped,
-            style: .plain
-        ) {
-            TrailingMenuItem.action(
-                title: String(localized: "All people"),
-                isSelected: currentIDs.isEmpty
-            ) {
-                personFilterID = ""
-            }
-            if !visiblePeople.isEmpty { TrailingMenuItem.divider }
-            visiblePeople.map { person in
-                TrailingMenuItem.action(
-                    title: person.name ?? String(localized: "Unnamed person"),
-                    isSelected: currentIDs.contains(person.id)
-                ) {
-                    personFilterID = LibraryFilterKeys.togglingPerson(person.id, in: personFilterID)
-                }
-            }
-        } label: {
-            filterMenuTitle(chipLabel, systemImage: currentIDs.count > 1 ? "person.2" : "person", selected: selected)
-                .paperChip(selected: selected)
-        }
-    }
-
     private func filterMenuTitle(_ label: String, systemImage: String, selected: Bool, showsChevron: Bool = true) -> some View {
         HStack(spacing: 5) {
             Image(systemName: systemImage)
@@ -488,7 +592,7 @@ struct LibraryFilterChips: View {
         .foregroundStyle(selected ? LibraryPalette.accent : LibraryPalette.ink)
     }
 
-    private func filterChip(_ text: String, remove: @escaping () -> Void) -> some View {
+    private func filterChip(_ text: String, tint: Color = LibraryPalette.accent, remove: @escaping () -> Void) -> some View {
         Button(action: remove) {
             HStack(spacing: 5) {
                 Text(text)
@@ -499,7 +603,7 @@ struct LibraryFilterChips: View {
             .foregroundStyle(.white)
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
-            .background(LibraryPalette.accent, in: Capsule())
+            .background(tint, in: Capsule())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(String(localized: "Remove filter: \(text)", table: "MainWindow"))
@@ -1010,7 +1114,7 @@ struct LibraryFilterPopoverOverlay: View {
     var body: some View {
         ClampedPopoverOverlay(state: filterPopover) {
             LibraryFilterChips(scrolls: false)
-                .fixedSize()
+                .fixedSize(horizontal: false, vertical: true)
                 .padding(16)
                 .environment(store)
                 .modelContext(modelContext)
