@@ -18,56 +18,125 @@ final class YearRecapPDFModel {
     var phase = Phase.loading
     var data: YearRecapPDFData?
     var plan: YearRecapPDFPlan?
+    var isPlanning = false
+    private(set) var desiredYear: Int?
+    private(set) var desiredOptions = YearRecapPDFOptions()
+    private(set) var desiredLocale: Locale = .autoupdatingCurrent
+    private(set) var plannedYear: Int?
+    private(set) var plannedOptions: YearRecapPDFOptions?
     private var cache: [Int: YearRecapPDFData] = [:]
     private var planTask: Task<Void, Never>?
     private var exportTask: Task<Void, Never>?
+    private var loadGeneration: UInt64 = 0
+    private var planGeneration: UInt64 = 0
 
     var isExporting: Bool {
         if case .exporting = phase { return true }
         return false
     }
 
+    var canExport: Bool {
+        guard phase != .loading, !isExporting, !isPlanning, let plan else { return false }
+        return plannedYear == desiredYear && plannedOptions == desiredOptions && plan.pageCount > 0
+    }
+
     func load(
         year: Int, options: YearRecapPDFOptions, store: LibraryStore, container: ModelContainer,
         coverIDs: Set<String>, myName: String, partnerName: String, locale: Locale
     ) async {
-        if let cached = cache[year] {
-            data = cached; phase = .ready; replan(options: options, locale: locale); return
-        }
-        phase = .loading
         let relations = store.relations
         let couple = RecapCouplePeople(mePersonID: relations.personID(for: .me), partnerPersonID: relations.personID(for: .partner))
-        let our = ChapterCoverRunner.ourPhotos(index: await store.peopleIndex(), relations: relations)
-        let loaded = await Self.collectYearData(
-            year: year, container: container, couple: couple, myPhotoIDs: our.mine,
-            partnerPhotoIDs: our.theirs, coverIDs: coverIDs, myName: myName, partnerName: partnerName
-        )
-        guard !Task.isCancelled else { return }
+        await load(year: year, options: options, locale: locale) {
+            let our = ChapterCoverRunner.ourPhotos(index: await store.peopleIndex(), relations: relations)
+            return await Self.collectYearData(
+                year: year, container: container, couple: couple, myPhotoIDs: our.mine,
+                partnerPhotoIDs: our.theirs, coverIDs: coverIDs, myName: myName, partnerName: partnerName
+            )
+        }
+    }
+
+    /// Loads one year's recap data using an injectable async loader (used by production and unit tests)
+    /// while always planning with the *latest* `desiredOptions` / `desiredLocale` after `await`.
+    func load(
+        year: Int, options: YearRecapPDFOptions, locale: Locale,
+        loader: @escaping @Sendable () async -> YearRecapPDFData?
+    ) async {
+        desiredYear = year
+        desiredOptions = options
+        desiredLocale = locale
+        planTask?.cancel()
+        plan = nil; plannedYear = nil; plannedOptions = nil; isPlanning = false
+        loadGeneration &+= 1
+        let gen = loadGeneration
+
+        if let cached = cache[year] {
+            data = cached; phase = .ready
+            replan(options: desiredOptions, locale: desiredLocale)
+            return
+        }
+        data = nil
+        phase = .loading
+        let loaded = await loader()
+        guard !Task.isCancelled, loadGeneration == gen, desiredYear == year else { return }
         if let loaded {
             cache[year] = loaded; data = loaded; phase = .ready
-            replan(options: options, locale: locale)
+            replan(options: desiredOptions, locale: desiredLocale)
         } else {
             data = nil; plan = nil
             phase = .failed(String(localized: "The year recap could not be read.", table: "Review"))
         }
     }
 
+    func updateOptions(_ options: YearRecapPDFOptions, locale: Locale) {
+        desiredOptions = options
+        desiredLocale = locale
+        replan(options: options, locale: locale)
+    }
+
     func replan(options: YearRecapPDFOptions, locale: Locale) {
         planTask?.cancel()
-        guard let data else { return }
+        plan = nil; plannedYear = nil; plannedOptions = nil
+        if !isExporting {
+            switch phase {
+            case .saved, .stopped, .failed: phase = .ready
+            case .loading, .ready, .exporting: break
+            }
+        }
+        guard let data, data.year == desiredYear else {
+            isPlanning = false
+            return
+        }
+        isPlanning = true
+        planGeneration &+= 1
+        let gen = planGeneration
+        let snapshotYear = data.year
+        let snapshotOptions = options
+        let snapshotLocale = locale
         planTask = Task { [weak self] in
             let built = await Task.detached(priority: .utility) {
-                MemoryBookPDF.yearRecapPlan(data: data, options: options, locale: locale)
+                MemoryBookPDF.yearRecapPlan(data: data, options: snapshotOptions, locale: snapshotLocale)
             }.value
-            guard !Task.isCancelled else { return }
-            self?.plan = built
+            guard !Task.isCancelled, let self,
+                  self.planGeneration == gen,
+                  self.desiredYear == snapshotYear,
+                  self.desiredOptions == snapshotOptions else { return }
+            self.plan = built
+            self.plannedYear = snapshotYear
+            self.plannedOptions = snapshotOptions
+            self.isPlanning = false
         }
     }
 
-    func export(to url: URL) {
-        guard let data, let plan, !isExporting else { return }
+    func export(to url: URL, revealInFinder: Bool = true) {
+        let snapshotYear = desiredYear
+        let snapshotOptions = desiredOptions
+        let snapshotLocale = desiredLocale
+        guard !isExporting, let data, data.year == snapshotYear else { return }
+        let readyPlan = (plannedYear == snapshotYear && plannedOptions == snapshotOptions) ? plan : nil
         let sources = data.sources
-        phase = .exporting(MemoryBookProgress(done: 0, total: max(plan.pageCount, 1), dayLabel: plan.title))
+        let initialTotal = max(readyPlan?.pageCount ?? 1, 1)
+        let initialTitle = readyPlan?.title ?? String(format: MemoryBookPDF.localizedReview("Our %lld", locale: snapshotLocale), Int64(data.year))
+        phase = .exporting(MemoryBookProgress(done: 0, total: initialTotal, dayLabel: initialTitle))
         let report: @Sendable (MemoryBookProgress) -> Void = { [weak self] progress in
             let model = self
             Task { @MainActor in
@@ -77,19 +146,25 @@ final class YearRecapPDFModel {
         }
         exportTask = Task { [weak self] in
             let work = Task.detached(priority: .userInitiated) {
-                try await MemoryBookPDF.exportYearRecap(plan, sources: sources, to: url, progress: report)
+                let planToExport = readyPlan ?? MemoryBookPDF.yearRecapPlan(data: data, options: snapshotOptions, locale: snapshotLocale)
+                return try await MemoryBookPDF.exportYearRecap(planToExport, sources: sources, to: url, progress: report)
             }
             let outcome = await withTaskCancellationHandler { await work.result } onCancel: { work.cancel() }
             guard let self else { return }
             switch outcome {
             case let .success(result):
                 self.phase = .saved(result.url, thumbnailsUsed: result.thumbnailsUsed)
-                NSWorkspace.shared.activateFileViewerSelecting([result.url])
+                if revealInFinder { NSWorkspace.shared.activateFileViewerSelecting([result.url]) }
             case let .failure(error):
                 self.phase = error is CancellationError ? .stopped
                     : .failed(String(localized: "Couldn’t save the year memory book: \(error.localizedDescription)", table: "Review"))
             }
         }
+    }
+
+    func waitForCurrentTasksForTesting() async {
+        await planTask?.value
+        await exportTask?.value
     }
 
     func stop() { exportTask?.cancel() }
@@ -201,7 +276,7 @@ struct YearRecapPDFSheet: View {
             await model.load(year: selectedYear, options: options, store: store, container: modelContext.container,
                              coverIDs: coverIDs, myName: myName, partnerName: partnerName, locale: locale)
         }
-        .onChange(of: options) { _, updated in model.replan(options: updated, locale: locale) }
+        .onChange(of: options) { _, updated in model.updateOptions(updated, locale: locale) }
         .onDisappear { model.cancelAll() }
     }
 
@@ -354,7 +429,7 @@ struct YearRecapPDFSheet: View {
             Spacer(minLength: 0)
             Button(String(localized: "Cancel", table: "Review")) { dismiss() }.keyboardShortcut(.cancelAction).accessibilityIdentifier("recapPDF.cancel")
             Button(isFailed ? String(localized: "Try Again", table: "Review") : String(localized: "Save PDF…", table: "Review")) { chooseDestination() }
-                .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(model.plan == nil).accessibilityIdentifier("recapPDF.export")
+                .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(!model.canExport).accessibilityIdentifier("recapPDF.export")
         }
     }
 
@@ -378,12 +453,15 @@ struct YearRecapPDFSheet: View {
     }
 
     private func chooseDestination() {
-        guard let plan = model.plan else { return }
+        guard model.canExport, let plan = model.plan else { return }
+        let expectedYear = selectedYear
+        let expectedOptions = options
         let panel = NSSavePanel()
         panel.canCreateDirectories = true; panel.allowedContentTypes = [.pdf]
         panel.nameFieldStringValue = MemoryBookExporter.fileName(plan.title) + ".pdf"
         let finish: (NSApplication.ModalResponse) -> Void = { response in
-            guard response == .OK, let url = panel.url else { return }
+            guard response == .OK, let url = panel.url,
+                  selectedYear == expectedYear, options == expectedOptions, model.canExport else { return }
             model.export(to: url)
         }
         if let window = NSApp.keyWindow { panel.beginSheetModal(for: window, completionHandler: finish) }

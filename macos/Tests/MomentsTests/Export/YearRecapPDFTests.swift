@@ -289,6 +289,157 @@ final class YearRecapPDFTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(plan.pageCount, 2)
     }
 
+    @MainActor
+    func testModelOptionsRaceDuringYearLoadNeverLeaksPartnerWritingAndAllowsReExport() async throws {
+        let pURL = try writeSyntheticPhoto(named: "race-photo.jpg", width: 1200, height: 900)
+        let d2026 = fixedDate(2026, 6, 15, hour: 14)
+        let m2026 = RecapMomentInput(
+            id: "r1", captureDate: d2026, localDayKey: "2026-06-15",
+            hasOwnMemory: true, hasPartnerMemory: true, ownReplyCount: 1, partnerReplyCount: 1,
+            featuredMemoryText: "Own sunrise note.", countryKey: "JP", cityName: "Kyoto"
+        )
+        let photo2026 = MemoryBookPhoto(id: "r1", date: d2026, placeName: "Kyoto", memories: [
+            MemoryBookMemory(text: "Own sunrise note.", isOwn: true, comments: [
+                MemoryBookComment(text: "Partner secret reply.", isOwn: false)
+            ]),
+            MemoryBookMemory(text: "Partner secret memory.", isOwn: false),
+        ])
+        let data2026 = try makeData(year: 2026, moments: [m2026], photosByID: ["r1": photo2026], sources: ["r1": syntheticSource(id: "r1", url: pURL)])
+
+        let d2025 = fixedDate(2025, 3, 10, hour: 12)
+        let m2025 = RecapMomentInput(id: "r25", captureDate: d2025, localDayKey: "2025-03-10", hasOwnMemory: true, cityName: "Nara")
+        let photo2025 = MemoryBookPhoto(id: "r25", date: d2025, placeName: "Nara", memories: [MemoryBookMemory(text: "Old year note.", isOwn: true)])
+        let data2025 = try makeData(year: 2025, moments: [m2025], photosByID: ["r25": photo2025], sources: ["r25": syntheticSource(id: "r25", url: pURL)])
+
+        let model = YearRecapPDFModel()
+        let en = Locale(identifier: "en_US")
+        let initialOptions = YearRecapPDFOptions(scope: .monthlyOnly, includesPartnerWriting: true, includesFootprintsSummary: true, pageSize: .a5)
+
+        // Pause year 2026 load mid-flight while toggling partner writing OFF.
+        var resume2026: CheckedContinuation<YearRecapPDFData?, Never>?
+        let load2026Task = Task { @MainActor in
+            await model.load(year: 2026, options: initialOptions, locale: en) {
+                await withCheckedContinuation { continuation in
+                    Task { @MainActor in resume2026 = continuation }
+                }
+            }
+        }
+        while resume2026 == nil { await Task.yield() }
+        XCTAssertFalse(model.canExport, "Export must be disabled while year data is loading")
+
+        var partnerOff = initialOptions
+        partnerOff.includesPartnerWriting = false
+        model.updateOptions(partnerOff, locale: en)
+        resume2026?.resume(returning: data2026)
+        await load2026Task.value
+        await model.waitForCurrentTasksForTesting()
+
+        XCTAssertTrue(model.canExport)
+        XCTAssertEqual(model.plannedOptions, partnerOff, "Loaded year must plan using latest options, not stale pre-await options")
+
+        let outURL = folder.appending(path: "RaceSafe.pdf")
+        model.export(to: outURL, revealInFinder: false)
+        await model.waitForCurrentTasksForTesting()
+        guard case let .saved(savedURL, _) = model.phase else {
+            return XCTFail("Expected .saved phase, got \(model.phase)")
+        }
+        XCTAssertEqual(savedURL, outURL)
+        let exportedText = try XCTUnwrap(PDFDocument(url: outURL)?.string)
+        XCTAssertTrue(exportedText.contains("Own sunrise note."))
+        XCTAssertFalse(exportedText.contains("Partner secret memory."), "Partner memory must never leak when toggle is OFF")
+        XCTAssertFalse(exportedText.contains("Partner secret reply."), "Partner reply must never leak when toggle is OFF")
+
+        // Changing options after .saved resets phase back to .ready so user can re-export (e.g. A5 -> A4).
+        var a4Options = partnerOff
+        a4Options.pageSize = .a4
+        model.updateOptions(a4Options, locale: en)
+        XCTAssertEqual(model.phase, .ready, "Changing options after .saved must restore ready footer for re-export")
+        await model.waitForCurrentTasksForTesting()
+        XCTAssertTrue(model.canExport)
+        XCTAssertEqual(model.plannedOptions?.pageSize, .a4)
+
+        // Switching year clears stale plan and disables export while new year loads.
+        var resume2025: CheckedContinuation<YearRecapPDFData?, Never>?
+        let load2025Task = Task { @MainActor in
+            await model.load(year: 2025, options: a4Options, locale: en) {
+                await withCheckedContinuation { continuation in
+                    Task { @MainActor in resume2025 = continuation }
+                }
+            }
+        }
+        while resume2025 == nil { await Task.yield() }
+        XCTAssertNil(model.plan, "Switching year must clear previous year's plan immediately")
+        XCTAssertFalse(model.canExport, "Must not allow exporting stale 2026 plan while 2025 is loading")
+        resume2025?.resume(returning: data2025)
+        await load2025Task.value
+        await model.waitForCurrentTasksForTesting()
+        XCTAssertEqual(model.plannedYear, 2025)
+        XCTAssertTrue(model.canExport)
+    }
+
+    func testYearRecapPhotoCaptionsIncludeMonthDayAndRespectLocale() throws {
+        let oct = fixedDate(2026, 10, 18, hour: 10)
+        let m1 = RecapMomentInput(
+            id: "cap-1", captureDate: oct, localDayKey: "2026-10-18",
+            isOwnFavorite: true, isPartnerFavorite: true, hasOwnMemory: true,
+            featuredMemoryText: "River walk.", countryKey: "JP", cityName: "Kyoto",
+            personIDs: ["me", "partner"]
+        )
+        let photo = MemoryBookPhoto(id: "cap-1", date: oct, placeName: "Kyoto", memories: [
+            MemoryBookMemory(text: "River walk.", isOwn: true)
+        ])
+        let data = try makeData(moments: [m1], photosByID: ["cap-1": photo], sources: ["cap-1": syntheticSource(id: "cap-1")])
+
+        let enPlan = MemoryBookPDF.yearRecapPlan(data: data, options: YearRecapPDFOptions(), locale: Locale(identifier: "en_US"), calendar: utcCalendar)
+        let enText = enPlan.pages.map(\.text).joined(separator: "\n")
+        XCTAssertTrue(enText.contains("Oct 18"), "English caption should include month and day: \(enText)")
+        XCTAssertTrue(enText.contains("Memories of Robin and Kai"), "English cover should localize names line")
+
+        let dePlan = MemoryBookPDF.yearRecapPlan(data: data, options: YearRecapPDFOptions(), locale: Locale(identifier: "de_DE"), calendar: utcCalendar)
+        let deText = dePlan.pages.map(\.text).joined(separator: "\n")
+        XCTAssertTrue(deText.contains("Okt") && deText.contains("18"), "German caption should include localized month and day: \(deText)")
+        XCTAssertTrue(deText.contains("Erinnerungen von Robin und Kai"), "German cover should localize names line")
+
+        let zhPlan = MemoryBookPDF.yearRecapPlan(data: data, options: YearRecapPDFOptions(), locale: Locale(identifier: "zh-Hans"), calendar: utcCalendar)
+        let zhText = zhPlan.pages.map(\.text).joined(separator: "\n")
+        XCTAssertTrue(zhText.contains("10月18日"), "Chinese caption should include month and day: \(zhText)")
+        XCTAssertTrue(zhText.contains("Robin和Kai的回忆"), "Chinese cover should localize names line")
+
+        // Fallback caption when date and place are absent respects locale.
+        XCTAssertEqual(MemoryBookPDF.formattedYearBookPhotoCaption(date: nil, timeZone: utcCalendar.timeZone, placeName: nil, locale: Locale(identifier: "de_DE")), "Foto")
+        XCTAssertEqual(MemoryBookPDF.formattedYearBookPhotoCaption(date: nil, timeZone: utcCalendar.timeZone, placeName: nil, locale: Locale(identifier: "zh-Hans")), "照片")
+    }
+
+    func testYearFootprintsOmitsAuthorBylineAndExcludesPartnerCountsWhenPartnerOff() throws {
+        let may = fixedDate(2026, 5, 8, hour: 11)
+        let m1 = RecapMomentInput(
+            id: "fp-1", captureDate: may, localDayKey: "2026-05-08",
+            hasOwnMemory: true, hasPartnerMemory: true, ownReplyCount: 1, partnerReplyCount: 2,
+            featuredMemoryText: "Harbour breeze.", countryKey: "JP", cityName: "Nara"
+        )
+        let photo = MemoryBookPhoto(id: "fp-1", date: may, placeName: "Nara", memories: [
+            MemoryBookMemory(text: "Harbour breeze.", isOwn: true, comments: [
+                MemoryBookComment(text: "My reply.", isOwn: true),
+                MemoryBookComment(text: "Partner reply 1.", isOwn: false),
+                MemoryBookComment(text: "Partner reply 2.", isOwn: false),
+            ]),
+            MemoryBookMemory(text: "Partner memory.", isOwn: false),
+        ])
+        let data = try makeData(moments: [m1], photosByID: ["fp-1": photo], sources: ["fp-1": syntheticSource(id: "fp-1")])
+
+        let withPartner = MemoryBookPDF.yearRecapPlan(data: data, options: YearRecapPDFOptions(), locale: Locale(identifier: "en_US"), calendar: utcCalendar)
+        let footprintsPageWith = try XCTUnwrap(withPartner.pages.first { $0.text.contains("Year Footprints") })
+        XCTAssertFalse(footprintsPageWith.text.contains(" — Robin"), "Year Footprints must never print a spurious author byline: \(footprintsPageWith.text)")
+        XCTAssertTrue(footprintsPageWith.text.contains("Memories: 2 · Replies: 3"), "With partner ON, stats should include both authors: \(footprintsPageWith.text)")
+
+        var partnerOff = YearRecapPDFOptions()
+        partnerOff.includesPartnerWriting = false
+        let withoutPartner = MemoryBookPDF.yearRecapPlan(data: data, options: partnerOff, locale: Locale(identifier: "en_US"), calendar: utcCalendar)
+        let footprintsPageOff = try XCTUnwrap(withoutPartner.pages.first { $0.text.contains("Year Footprints") })
+        XCTAssertFalse(footprintsPageOff.text.contains(" — Robin"), "Year Footprints must never print a spurious author byline")
+        XCTAssertTrue(footprintsPageOff.text.contains("Memories: 1 · Replies: 1"), "With partner OFF, stats must count own memories and replies only: \(footprintsPageOff.text)")
+    }
+
     // MARK: Helpers
 
     private func assertPagesWithinBounds(_ pages: [MemoryBookPage], metrics: MemoryBookLayoutMetrics, file: StaticString = #filePath, line: UInt = #line) {

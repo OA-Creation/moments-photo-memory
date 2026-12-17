@@ -615,7 +615,18 @@ extension MemoryBookPDF {
             }
         }
 
-        let summary = data.recap.summary
+        let summary: YearRecapSummary
+        if options.includesPartnerWriting {
+            summary = data.recap.summary
+        } else {
+            let ownMoments = data.moments.map { m -> RecapMomentInput in
+                var copy = m
+                copy.hasPartnerMemory = false
+                copy.partnerReplyCount = 0
+                return copy
+            }
+            summary = YearRecapBuilder.build(year: year, from: ownMoments, couple: RecapCouplePeople(), calendar: gregorian)?.summary ?? data.recap.summary
+        }
         var chapterMemories: [MemoryBookNote] = []
         if options.includesFootprintsSummary {
             var lines = [
@@ -626,7 +637,7 @@ extension MemoryBookPDF {
                 let places = summary.cities.prefix(12).joined(separator: ", ")
                 lines.append(String(localized: LocalizedStringResource("Places visited: \(places)", table: "Review", locale: locale)))
             }
-            chapterMemories.append(MemoryBookNote(text: lines.joined(separator: "\n\n"), isOwn: true))
+            chapterMemories.append(MemoryBookNote(text: lines.joined(separator: "\n\n"), isOwn: true, showsAuthor: false))
         }
 
         let document = MemoryBookDocument(
@@ -638,13 +649,26 @@ extension MemoryBookPDF {
         )
         let modeZone = ChapterEvidenceBuilder.modeTimeZoneOffset(of: Array(data.photoTimeZoneOffsets.values))
             .flatMap { TimeZone(secondsFromGMT: $0 * 60) } ?? calendar.timeZone
+        let trimmedMy = data.myName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedPartner = options.includesPartnerWriting ? data.partnerName.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        let mine = trimmedMy.isEmpty ? localizedReview("Me", locale: locale) : trimmedMy
+        let theirs = trimmedPartner.isEmpty ? localizedReview("Partner", locale: locale) : trimmedPartner
+        let showsPartnerLine = options.includesPartnerWriting && (!trimmedPartner.isEmpty || document.hasPartnerWriting)
+        let memoriesOf = showsPartnerLine
+            ? String(localized: LocalizedStringResource("Memories of \(mine) and \(theirs)", table: "Review", locale: locale))
+            : mine
         var strings = MemoryBookExporter.strings(
             myName: data.myName, partnerName: options.includesPartnerWriting ? data.partnerName : "",
             timeZone: modeZone, hasPartnerWriting: options.includesPartnerWriting && document.hasPartnerWriting
         )
+        strings.author = { $0 ? mine : theirs }
+        strings.memoriesOf = memoriesOf
         strings.beforeWeBegin = localizedReview("Year Footprints", locale: locale)
         strings.dayHeading = { [sectionTitles] number, _ in sectionTitles[number] ?? "" }
         strings.dateRange = { _, _ in String(year) }
+        strings.photoCaption = { date, place in
+            Self.formattedYearBookPhotoCaption(date: date, timeZone: modeZone, placeName: place, locale: locale)
+        }
 
         let coverID = data.sources[data.recap.coverPhotoID] != nil ? data.recap.coverPhotoID : document.photos.first?.id
         let includesRouteMap = options.includesFootprintsSummary && MemoryBookCollector.hasDistinctRoute(data.routeStops)
@@ -654,7 +678,7 @@ extension MemoryBookPDF {
         } else {
             captionInZone = { date, offset, place in
                 let zone = offset.flatMap { TimeZone(secondsFromGMT: $0 * 60) } ?? modeZone
-                return MemoryBookExporter.formattedPhotoCaption(date: date, timeZone: zone, placeName: place)
+                return Self.formattedYearBookPhotoCaption(date: date, timeZone: zone, placeName: place, locale: locale)
             }
         }
         let metrics = options.pageSize.metrics
@@ -774,6 +798,19 @@ extension MemoryBookPDF {
             if p.count == 3, let mo = Int(p[1]), (1...12).contains(mo) { return mo }
         }
         return m.captureDate.flatMap { calendar.dateComponents([.month], from: $0).month }
+    }
+
+    /// Formats a year-book photo caption with month, day, time (in capture zone), and place in `locale`.
+    static func formattedYearBookPhotoCaption(date: Date?, timeZone: TimeZone, placeName: String?, locale: Locale) -> String {
+        let dateTimeText: String? = date.map { value in
+            var style = Date.FormatStyle.dateTime.month(.abbreviated).day().hour().minute()
+            style.timeZone = timeZone
+            style.locale = locale
+            return value.formatted(style)
+        }
+        let trimmedPlace = placeName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = [dateTimeText, trimmedPlace].compactMap { $0 }.filter { !$0.isEmpty }
+        return parts.isEmpty ? localizedReview("Photo", locale: locale) : parts.joined(separator: " · ")
     }
 
     static func localizedReview(_ key: String, locale: Locale) -> String {
