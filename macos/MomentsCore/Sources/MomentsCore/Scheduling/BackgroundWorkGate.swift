@@ -1,4 +1,7 @@
 import Foundation
+#if os(macOS) || os(iOS)
+import Dispatch
+#endif
 
 /// Platform-independent thermal pressure level mirrored from `ProcessInfo.ThermalState`.
 public enum BackgroundThermalState: Sendable, Equatable {
@@ -16,6 +19,7 @@ public struct BackgroundWorkGate: Sendable {
 
     public static let defaultPollIntervalNanoseconds: UInt64 = 30_000_000_000
     public static let minimumPollIntervalNanoseconds: UInt64 = 1_000_000
+    public static let customCancellationPollIntervalNanoseconds: UInt64 = 100_000_000
 
     #if os(macOS) || os(iOS)
     public static let shared = BackgroundWorkGate(notificationCenter: .default)
@@ -83,13 +87,19 @@ public struct BackgroundWorkGate: Sendable {
 
     /// Waits while paused. Invokes `onPause` once per pause entry.
     /// Returns `true` when work may proceed, or `false` if cancelled.
+    ///
+    /// When `isCancelled` is `nil` (the default) on Apple notification-backed gates,
+    /// paused tasks suspend with zero idle wakeups until a power/thermal notification
+    /// or `Task.cancel()` fires. Supplying a custom `isCancelled` closure adds a light
+    /// cancellation check so flag-based cancellation never hangs while suspended.
     public func waitIfPaused(
-        isCancelled: @Sendable () -> Bool = { Task.isCancelled },
+        isCancelled: (@Sendable () -> Bool)? = nil,
         onPause: @Sendable () -> Void = {}
     ) async -> Bool {
+        let checkCancelled: @Sendable () -> Bool = { (isCancelled?() ?? false) || Task.isCancelled }
         var notifiedPause = false
         while isPaused {
-            if isCancelled() || Task.isCancelled { return false }
+            if checkCancelled() { return false }
             if !notifiedPause {
                 notifiedPause = true
                 onPause()
@@ -101,22 +111,25 @@ public struct BackgroundWorkGate: Sendable {
                 continue
             }
             #endif
+            if checkCancelled() { return false }
             do { try await Task.sleep(nanoseconds: pollIntervalNanoseconds) } catch { return false }
         }
-        return !(isCancelled() || Task.isCancelled)
+        return !checkCancelled()
     }
 
     #if os(macOS) || os(iOS)
     private func waitForSystemWakeup(
         center: NotificationCenter,
-        isCancelled: @Sendable () -> Bool
+        isCancelled: (@Sendable () -> Bool)?
     ) async -> Bool {
         final class WakeBox: @unchecked Sendable {
             private let lock = NSLock()
             private let center: NotificationCenter
             private var continuation: CheckedContinuation<Bool, Never>?
             private var observers: [NSObjectProtocol] = []
+            private var cancelTimer: DispatchSourceTimer?
             private var done = false
+            private var pendingResult: Bool?
 
             init(center: NotificationCenter) { self.center = center }
 
@@ -124,37 +137,65 @@ public struct BackgroundWorkGate: Sendable {
                 continuation: CheckedContinuation<Bool, Never>,
                 observers: [NSObjectProtocol],
                 isOpen: () -> Bool,
-                isCancelled: () -> Bool
+                isCancelled: () -> Bool,
+                customCancellationCheck: (@Sendable () -> Bool)?,
+                cancelPollNanoseconds: Int
             ) {
-                let immediate: Bool? = lock.withLock {
-                    if done { return nil }
+                let immediate: (CheckedContinuation<Bool, Never>, [NSObjectProtocol], Bool)? = lock.withLock {
+                    if done {
+                        return (continuation, observers, pendingResult ?? false)
+                    }
+                    if isCancelled() {
+                        done = true
+                        return (continuation, observers, false)
+                    }
+                    if isOpen() {
+                        done = true
+                        return (continuation, observers, true)
+                    }
                     self.continuation = continuation
                     self.observers = observers
-                    if isCancelled() { return false }
-                    if isOpen() { return true }
+                    if let customCancellationCheck {
+                        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+                        let interval = DispatchTimeInterval.nanoseconds(cancelPollNanoseconds)
+                        timer.schedule(deadline: .now() + interval, repeating: interval, leeway: .milliseconds(10))
+                        timer.setEventHandler { [weak self] in
+                            if customCancellationCheck() {
+                                self?.finish(with: false)
+                            }
+                        }
+                        self.cancelTimer = timer
+                        timer.resume()
+                    }
                     return nil
                 }
-                if let immediate {
-                    finish(with: immediate)
+                if let (cont, tokens, result) = immediate {
+                    for token in tokens { center.removeObserver(token) }
+                    cont.resume(returning: result)
                 }
             }
 
             func finish(with value: Bool) {
-                let (cont, tokens): (CheckedContinuation<Bool, Never>?, [NSObjectProtocol]) = lock.withLock {
-                    guard !done else { return (nil, []) }
+                let (cont, tokens, timer): (CheckedContinuation<Bool, Never>?, [NSObjectProtocol], DispatchSourceTimer?) = lock.withLock {
+                    guard !done else { return (nil, [], nil) }
                     done = true
+                    pendingResult = value
                     let c = continuation
                     continuation = nil
                     let o = observers
                     observers = []
-                    return (c, o)
+                    let t = cancelTimer
+                    cancelTimer = nil
+                    return (c, o, t)
                 }
+                timer?.cancel()
                 for token in tokens { center.removeObserver(token) }
                 cont?.resume(returning: value)
             }
         }
 
         let box = WakeBox(center: center)
+        let cancelPollNs = Int(min(pollIntervalNanoseconds, Self.customCancellationPollIntervalNanoseconds))
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 let wake: @Sendable (Notification) -> Void = { _ in
@@ -176,7 +217,9 @@ public struct BackgroundWorkGate: Sendable {
                     continuation: continuation,
                     observers: [powerObserver, thermalObserver],
                     isOpen: { !self.isPaused },
-                    isCancelled: { isCancelled() || Task.isCancelled }
+                    isCancelled: { (isCancelled?() ?? false) || Task.isCancelled },
+                    customCancellationCheck: isCancelled,
+                    cancelPollNanoseconds: cancelPollNs
                 )
             }
         } onCancel: {

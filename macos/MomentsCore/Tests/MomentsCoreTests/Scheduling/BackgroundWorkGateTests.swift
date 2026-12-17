@@ -50,6 +50,33 @@ private final class AtomicInt: @unchecked Sendable {
     }
 }
 
+#if os(macOS) || os(iOS)
+private final class TrackingNotificationCenter: NotificationCenter, @unchecked Sendable {
+    private let lock = NSLock()
+    private var activeTokens: Set<ObjectIdentifier> = []
+
+    override func addObserver(
+        forName name: NSNotification.Name?,
+        object obj: Any?,
+        queue: OperationQueue?,
+        using block: @escaping @Sendable (Notification) -> Void
+    ) -> any NSObjectProtocol {
+        let token = super.addObserver(forName: name, object: obj, queue: queue, using: block)
+        lock.withLock { _ = activeTokens.insert(ObjectIdentifier(token as AnyObject)) }
+        return token
+    }
+
+    override func removeObserver(_ observer: Any) {
+        lock.withLock { _ = activeTokens.remove(ObjectIdentifier(observer as AnyObject)) }
+        super.removeObserver(observer)
+    }
+
+    var activeObserverCount: Int {
+        lock.withLock { activeTokens.count }
+    }
+}
+#endif
+
 final class BackgroundWorkGateTests: XCTestCase {
     func testShouldPauseOnlyInLowPowerOrSeriousCriticalThermal() {
         XCTAssertFalse(BackgroundWorkGate.shouldPause(lowPowerMode: false, thermalState: .nominal))
@@ -115,7 +142,7 @@ final class BackgroundWorkGateTests: XCTestCase {
 
     #if os(macOS) || os(iOS)
     func testNativeNotificationWakeupResumesImmediatelyWithoutPolling() async {
-        let center = NotificationCenter()
+        let center = TrackingNotificationCenter()
         let box = GateStateBox()
         box.set(lowPower: false, thermal: .critical)
         // Use a long 30 s poll interval so only the notification can wake this test in < 1 s.
@@ -130,7 +157,11 @@ final class BackgroundWorkGateTests: XCTestCase {
             finished.increment()
             return result
         }
-        try? await Task.sleep(nanoseconds: 30_000_000)
+        let installDeadline = Date().addingTimeInterval(2.0)
+        while center.activeObserverCount < 2, Date() < installDeadline {
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTAssertEqual(center.activeObserverCount, 2, "Should install power and thermal observers while suspended")
         XCTAssertEqual(finished.current, 0, "Must remain suspended before recovery notification")
         XCTAssertEqual(box.pauseCount, 1)
 
@@ -139,6 +170,95 @@ final class BackgroundWorkGateTests: XCTestCase {
         let resumed = await waiter.value
         XCTAssertTrue(resumed)
         XCTAssertEqual(finished.current, 1)
+        XCTAssertEqual(center.activeObserverCount, 0, "Observers must be removed on wakeup")
+    }
+
+    func testNotificationBackedWaitDoesNotDeadlockOrLeakWhenCancelledInsideOnPause() async {
+        let center = TrackingNotificationCenter()
+        let box = GateStateBox()
+        box.set(lowPower: true, thermal: .nominal)
+        let gate = BackgroundWorkGate(
+            notificationCenter: center,
+            pollIntervalNanoseconds: 30_000_000_000,
+            stateProvider: { box.snapshot() }
+        )
+
+        // Deterministically triggers finish() before WakeBox.install():
+        // onPause cancels the current task right before withTaskCancellationHandler runs.
+        let waiter = Task {
+            await gate.waitIfPaused(onPause: {
+                box.notePause()
+                withUnsafeCurrentTask { $0?.cancel() }
+            })
+        }
+        let resumed = await waiter.value
+        XCTAssertFalse(resumed, "Pre-install cancellation must return false immediately without deadlocking")
+        XCTAssertEqual(box.pauseCount, 1)
+        XCTAssertEqual(center.activeObserverCount, 0, "Pre-install cancellation must remove observers cleanly")
+    }
+
+    func testNotificationBackedWaitReturnsFalseImmediatelyWhenCancelledMidWait() async {
+        let center = TrackingNotificationCenter()
+        let box = GateStateBox()
+        box.set(lowPower: true, thermal: .nominal)
+        let gate = BackgroundWorkGate(
+            notificationCenter: center,
+            pollIntervalNanoseconds: 30_000_000_000,
+            stateProvider: { box.snapshot() }
+        )
+
+        let startedAt = Date()
+        let waiter = Task {
+            await gate.waitIfPaused(onPause: { box.notePause() })
+        }
+        let installDeadline = Date().addingTimeInterval(2.0)
+        while center.activeObserverCount < 2, Date() < installDeadline {
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTAssertEqual(center.activeObserverCount, 2, "Waiter must be suspended with observers installed")
+
+        waiter.cancel()
+        let resumed = await waiter.value
+        XCTAssertFalse(resumed)
+        XCTAssertLessThan(Date().timeIntervalSince(startedAt), 2.0, "Mid-wait Task.cancel() must wake immediately without waiting 30 s")
+        XCTAssertEqual(center.activeObserverCount, 0, "Observers must be removed on mid-wait cancellation")
+    }
+
+    func testNotificationBackedWaitWakesPromptlyOnCustomIsCancelledClosure() async {
+        let center = TrackingNotificationCenter()
+        let box = GateStateBox()
+        box.set(lowPower: true, thermal: .nominal)
+        // Mirrors BackgroundWorkGate.shared (30 s default pollInterval + NotificationCenter).
+        let gate = BackgroundWorkGate(
+            notificationCenter: center,
+            pollIntervalNanoseconds: BackgroundWorkGate.defaultPollIntervalNanoseconds,
+            stateProvider: { box.snapshot() }
+        )
+        let flag = AtomicInt()
+        let finished = AtomicInt()
+
+        let startedAt = Date()
+        let waiter = Task {
+            let result = await gate.waitIfPaused(
+                isCancelled: { flag.current > 0 },
+                onPause: { box.notePause() }
+            )
+            finished.increment()
+            return result
+        }
+        let installDeadline = Date().addingTimeInterval(2.0)
+        while center.activeObserverCount < 2, Date() < installDeadline {
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTAssertEqual(center.activeObserverCount, 2)
+        XCTAssertEqual(finished.current, 0, "Must stay suspended until custom cancellation flag flips")
+
+        flag.increment()
+        let resumed = await waiter.value
+        XCTAssertFalse(resumed, "Custom isCancelled closure must wake notification-backed gate")
+        XCTAssertEqual(finished.current, 1)
+        XCTAssertLessThan(Date().timeIntervalSince(startedAt), 2.0, "Custom isCancelled must not hang or wait 30 s")
+        XCTAssertEqual(center.activeObserverCount, 0, "Observers must be removed when custom cancellation fires")
     }
     #endif
 
