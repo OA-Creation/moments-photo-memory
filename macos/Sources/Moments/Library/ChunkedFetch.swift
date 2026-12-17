@@ -35,8 +35,10 @@ enum ChunkedFetch {
 
     /// Apple Photos rows by their Photos local identifier, in chunks, so a
     /// change event reads only the matching rows instead of the whole table.
+    /// Pass `onlyPhotosSource: false` to include rebound own-zone synced rows.
     static func photosItemsOrThrow<S: Sequence>(
         withLocalIdentifiers localIdentifiers: S,
+        onlyPhotosSource: Bool = true,
         propertiesToFetch: [PartialKeyPath<MediaItem>] = [],
         context: ModelContext
     ) throws -> [MediaItem] where S.Element == String {
@@ -44,9 +46,9 @@ enum ChunkedFetch {
         var found: [MediaItem] = []
         for rawChunk in chunks(localIdentifiers) {
             let chunk: [String?] = rawChunk.map(Optional.some)
-            let predicate: Predicate<MediaItem> = #Predicate<MediaItem> { item in
-                item.sourceRaw == photos && chunk.contains(item.photosLocalIdentifier)
-            }
+            let predicate: Predicate<MediaItem> = onlyPhotosSource
+                ? #Predicate<MediaItem> { item in item.sourceRaw == photos && chunk.contains(item.photosLocalIdentifier) }
+                : #Predicate<MediaItem> { item in chunk.contains(item.photosLocalIdentifier) }
             var descriptor = FetchDescriptor<MediaItem>(predicate: predicate)
             if !propertiesToFetch.isEmpty {
                 descriptor.propertiesToFetch = propertiesToFetch
