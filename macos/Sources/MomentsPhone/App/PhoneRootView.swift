@@ -152,6 +152,9 @@ private struct PhoneSessionView: View {
         .sheet(isPresented: rootSettingsSheetBinding) {
             SettingsPage(partnerFace: session.people.partnerAvatarImage())
         }
+        .onChange(of: storedPartnerName) { (_: String, _: String) in
+            session.publishShareInboxContext()
+        }
         // Back from Settings, a sign-in made there shows without a relaunch.
         .onChange(of: scenePhase) { (_: ScenePhase, phase: ScenePhase) in
             if phase == .active {

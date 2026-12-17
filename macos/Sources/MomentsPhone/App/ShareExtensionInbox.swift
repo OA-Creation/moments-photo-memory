@@ -4,8 +4,26 @@ import MomentsCore
 import SwiftData
 
 struct ShareExtensionDrainResult: Equatable, Sendable {
-    var importedBatches = 0, importedImages = 0, skippedDuplicates = 0, failedBatches = 0
+    var importedBatches: Int
+    var importedImages: Int
+    var skippedDuplicates: Int
+    var failedBatches: Int
+    var quarantinedBatches: Int
     var didImportAnything: Bool { importedImages > 0 }
+
+    init(
+        importedBatches: Int = 0,
+        importedImages: Int = 0,
+        skippedDuplicates: Int = 0,
+        failedBatches: Int = 0,
+        quarantinedBatches: Int = 0
+    ) {
+        self.importedBatches = importedBatches
+        self.importedImages = importedImages
+        self.skippedDuplicates = skippedDuplicates
+        self.failedBatches = failedBatches
+        self.quarantinedBatches = quarantinedBatches
+    }
 }
 
 /// Bridges the App Group `ShareExtensionQueue` into SwiftData, scrubbed
@@ -13,16 +31,31 @@ struct ShareExtensionDrainResult: Equatable, Sendable {
 @MainActor
 final class ShareExtensionInbox {
     let queue: ShareExtensionQueue
+    private var isDraining = false
+    private var drainWaiters: [CheckedContinuation<Void, Never>] = []
+
     init(rootURL: URL) { self.queue = ShareExtensionQueue(rootURL: rootURL) }
 
-    /// Resolves the live App Group inbox folder; returns `nil` in test processes.
+    /// Resolves the live App Group inbox folder; returns `nil` in test processes
+    /// or whenever `MomentsAppGroupIdentifier` is unset, empty, or unexpanded.
     static func live(bundle: Bundle = .main, fileManager: FileManager = .default) -> ShareExtensionInbox? {
-        guard !TestDataIsolationGuard.isTestProcess else { return nil }
-        let groupID = ShareExtensionAppGroup.resolve(
+        live(
             infoPlistValue: bundle.object(forInfoDictionaryKey: ShareExtensionAppGroup.infoPlistKey) as? String,
-            bundleIdentifier: bundle.bundleIdentifier
+            isTestProcess: TestDataIsolationGuard.isTestProcess,
+            containerURLProvider: { fileManager.containerURL(forSecurityApplicationGroupIdentifier: $0) }
         )
-        guard let containerURL = fileManager.containerURL(forSecurityApplicationGroupIdentifier: groupID) else { return nil }
+    }
+
+    static func live(
+        infoPlistValue: String?,
+        isTestProcess: Bool,
+        containerURLProvider: (String) -> URL?
+    ) -> ShareExtensionInbox? {
+        guard !isTestProcess,
+              let groupID = ShareExtensionAppGroup.configuredIdentifier(infoPlistValue: infoPlistValue),
+              let containerURL = containerURLProvider(groupID) else {
+            return nil
+        }
         return ShareExtensionInbox(rootURL: containerURL.appendingPathComponent(ShareExtensionQueue.inboxFolderName, isDirectory: true))
     }
 
@@ -47,8 +80,24 @@ final class ShareExtensionInbox {
     func drain(
         container: ModelContainer, previews: SharedPreviewFiles, sharing: SharingController?,
         authorDisplayName: String, dailyCirclesEnabled: Bool = DailyCirclesFlag.isEnabled,
-        calendar: Calendar = .current, now: Date = .now
+        calendar: Calendar = .current, now: Date = .now,
+        enqueueDailyMoments: (@MainActor ([String], Bool) async -> Void)? = nil
     ) async -> ShareExtensionDrainResult {
+        if isDraining {
+            await withCheckedContinuation { continuation in
+                drainWaiters.append(continuation)
+            }
+        } else {
+            isDraining = true
+        }
+        defer {
+            if !drainWaiters.isEmpty {
+                drainWaiters.removeFirst().resume()
+            } else {
+                isDraining = false
+            }
+        }
+
         _ = queue.sweepOrphanedStaging(now: now)
         let pending = queue.pendingBatches()
         guard !pending.isEmpty else { return ShareExtensionDrainResult() }
@@ -57,13 +106,21 @@ final class ShareExtensionInbox {
             do {
                 let outcome = try await importBatch(
                     batch, container: container, previews: previews, sharing: sharing,
-                    authorDisplayName: authorDisplayName, dailyCirclesEnabled: dailyCirclesEnabled, calendar: calendar, now: now
+                    authorDisplayName: authorDisplayName, dailyCirclesEnabled: dailyCirclesEnabled,
+                    calendar: calendar, now: now, enqueueDailyMoments: enqueueDailyMoments
                 )
                 try queue.removeBatch(id: batch.id)
-                result.importedBatches += 1; result.importedImages += outcome.imported; result.skippedDuplicates += outcome.skipped
+                result.importedBatches += 1
+                result.importedImages += outcome.imported
+                result.skippedDuplicates += outcome.skipped
             } catch {
                 MomentsLog.error(.sharing, "share-inbox-batch-failed", error: error)
                 result.failedBatches += 1
+                if error is ShareExtensionQueueError {
+                    if queue.recordCorruptAttempt(batchID: batch.id, now: now) {
+                        result.quarantinedBatches += 1
+                    }
+                }
             }
         }
         return result
@@ -72,7 +129,8 @@ final class ShareExtensionInbox {
     private func importBatch(
         _ batch: ShareExtensionBatch, container: ModelContainer, previews: SharedPreviewFiles,
         sharing: SharingController?, authorDisplayName: String, dailyCirclesEnabled: Bool,
-        calendar: Calendar, now: Date
+        calendar: Calendar, now: Date,
+        enqueueDailyMoments: (@MainActor ([String], Bool) async -> Void)?
     ) async throws -> (imported: Int, skipped: Int) {
         let context = ModelContext(container)
         context.autosaveEnabled = false
@@ -89,15 +147,31 @@ final class ShareExtensionInbox {
 
         for (index, entry) in batch.images.enumerated() {
             let itemID = batch.deterministicItemID(at: index)
+            if usesDaily {
+                if (try SyncModelCoding.find(DailyMoment.self, #Predicate { $0.id == itemID }, in: context)) != nil {
+                    dailyIDs.append(itemID)
+                    skipped += 1
+                    continue
+                }
+            } else {
+                if (try SyncModelCoding.find(MediaItem.self, #Predicate { $0.id == itemID }, in: context)) != nil {
+                    skipped += 1
+                    continue
+                }
+            }
+
             guard let fileURL = queue.imageFileURL(batchID: batch.id, fileName: entry.fileName),
-                  let rawData = try? Data(contentsOf: fileURL),
+                  FileManager.default.fileExists(atPath: fileURL.path) else {
+                throw ShareExtensionQueueError.emptyImageData(index: index)
+            }
+            let rawData = try Data(contentsOf: fileURL)
+            guard !rawData.isEmpty,
                   let rendered = SharedPreview.render(imageData: rawData) else {
                 throw ShareExtensionQueueError.emptyImageData(index: index)
             }
             let captureDate = entry.captureDate ?? batch.createdAt
 
             if usesDaily {
-                if (try SyncModelCoding.find(DailyMoment.self, #Predicate { $0.id == itemID }, in: context)) != nil { skipped += 1; continue }
                 let previewKey = SharedPreview.dailyMomentPreviewKey(momentID: itemID)
                 _ = try previews.write(rendered.data, mediaID: previewKey)
                 writtenPreviewKeys.append(previewKey)
@@ -109,7 +183,6 @@ final class ShareExtensionInbox {
                 ))
                 dailyIDs.append(itemID); imported += 1
             } else {
-                if (try SyncModelCoding.find(MediaItem.self, #Predicate { $0.id == itemID }, in: context)) != nil { skipped += 1; continue }
                 _ = try previews.write(rendered.data, mediaID: itemID)
                 writtenPreviewKeys.append(itemID)
                 let item = MediaItem(
@@ -122,10 +195,23 @@ final class ShareExtensionInbox {
                 item.sourceRaw = SyncModelCoding.sharedSourceRaw
                 item.ownerAccountID = MomentsAccount.localID
                 context.insert(item)
+                if let place = entry.placeName?.trimmingCharacters(in: .whitespacesAndNewlines), !place.isEmpty {
+                    context.insert(PlaceOverride(
+                        mediaID: item.id, accountID: MomentsAccount.localID, nameOverride: place,
+                        updatedAt: now, updatedBy: MomentsAccount.localID, mediaItem: item
+                    ))
+                }
                 if let targetTrip {
                     let day = calendar.startOfDay(for: captureDate)
-                    if let s = targetTrip.startDate { if day < s { targetTrip.startDate = day } } else { targetTrip.startDate = day }
-                    if let e = targetTrip.endDate { if e < day { targetTrip.endDate = day } } else { targetTrip.endDate = day }
+                    var tripChanged = false
+                    if let s = targetTrip.startDate { if day < s { targetTrip.startDate = day; tripChanged = true } }
+                    else { targetTrip.startDate = day; tripChanged = true }
+                    if let e = targetTrip.endDate { if e < day { targetTrip.endDate = day; tripChanged = true } }
+                    else { targetTrip.endDate = day; tripChanged = true }
+                    if tripChanged {
+                        targetTrip.updatedAt = now
+                        targetTrip.updatedBy = MomentsAccount.localID
+                    }
                 }
                 if index == 0, !trimmedMemory.isEmpty {
                     let memory = Memory(
@@ -140,13 +226,20 @@ final class ShareExtensionInbox {
         }
         if imported > 0 { try context.save() }
         committed = true
+        // Under `PhoneWriteRule`, `MediaItem` is `.shared` ownership and not
+        // pushed from iPhone yet; `notePhoneSave` pushes the attached `Memory`
+        // once Stage 3 phone photo-push lands.
         if !savedKeys.isEmpty { sharing?.notePhoneSave(saved: savedKeys, deleted: []) }
-        if !dailyIDs.isEmpty, let sharing, await sharing.hasDailySyncSlot(for: .couple, dailyCirclesEnabled: dailyCirclesEnabled) {
-            var any = false
-            for id in dailyIDs {
-                if (try? await sharing.enqueueDailyMoment(id: id, target: .couple, scheduleSync: false, dailyCirclesEnabled: dailyCirclesEnabled)) == true { any = true }
+        if !dailyIDs.isEmpty {
+            if let enqueueDailyMoments {
+                await enqueueDailyMoments(dailyIDs, dailyCirclesEnabled)
+            } else if let sharing, await sharing.hasDailySyncSlot(for: .couple, dailyCirclesEnabled: dailyCirclesEnabled) {
+                var any = false
+                for id in dailyIDs {
+                    if (try? await sharing.enqueueDailyMoment(id: id, target: .couple, scheduleSync: false, dailyCirclesEnabled: dailyCirclesEnabled)) == true { any = true }
+                }
+                if any { _ = sharing.scheduleSync(after: 0, readZone: false) }
             }
-            if any { _ = sharing.scheduleSync(after: 0, readZone: false) }
         }
         return (imported, skipped)
     }
