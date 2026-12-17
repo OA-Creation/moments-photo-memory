@@ -657,6 +657,40 @@ final class PhotosFirstImportSpeedupTests: XCTestCase {
             defaults.data(forKey: "Moments.photosImport.incompleteScope"),
             "importPendingChanges() must never erase an unfinished .all scope checkpoint"
         )
+
+        // Closing the #671 green completion bar for `importPendingChanges()` must preserve the .all checkpoint.
+        controller.dismissResult()
+        XCTAssertNotNil(
+            defaults.data(forKey: "Moments.photosImport.incompleteScope"),
+            "dismissResult() on a finished .identifiers completion bar must preserve an unrelated .all checkpoint"
+        )
+
+        // Dismissing a failed non-scope `.identifiers` import must also preserve the .all checkpoint.
+        source.resetEnrichmentLog()
+        source.failBatchIndex = 0
+        source.assets.append(makeAsset("synthetic-pending-fail", offset: 660))
+        source.emit(PhotosChangeEvent(insertedLocalIdentifiers: ["synthetic-pending-fail"]))
+        try await waitFor(controller) { $0.pendingNewAssetIdentifiers == ["synthetic-pending-fail"] }
+        controller.importPendingChanges()
+        try await waitFor(controller) { if case .failed = $0.state { return true }; return false }
+        controller.dismissResult()
+        XCTAssertNotNil(
+            defaults.data(forKey: "Moments.photosImport.incompleteScope"),
+            "dismissResult() on a failed .identifiers banner must preserve an unrelated .all checkpoint"
+        )
+
+        // Relaunch restores the interrupted .all Resume banner, and dismissing THAT banner clears the checkpoint.
+        source.failBatchIndex = nil
+        let relaunched = PhotosImportController(importer: importer, userDefaults: defaults)
+        relaunched.configure(container: container)
+        guard case .cancelled = relaunched.statusResult else {
+            return XCTFail("relaunched controller should restore .all Resume prompt, got \(String(describing: relaunched.statusResult))")
+        }
+        relaunched.dismissResult()
+        XCTAssertNil(
+            defaults.data(forKey: "Moments.photosImport.incompleteScope"),
+            "dismissResult() directly on the interrupted .all Resume prompt must clear its checkpoint"
+        )
     }
 
     func testMidBatchFailureRetryReusesFirstBatchBoundaryTrip() async throws {

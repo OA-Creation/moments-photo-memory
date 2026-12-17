@@ -129,7 +129,7 @@ public struct PhotosImporter {
 
         // Scope initial fetch, dedupe, ModelContext, and sorting inside a helper so
         // temporary 50k arrays and initialContext are released before batching begins.
-        let prepared = try await prepareImport(
+        var prepared = try await prepareImport(
             selection: selection,
             includesScreenshots: includesScreenshots,
             isIncrementalRefresh: isIncrementalRefresh,
@@ -144,6 +144,8 @@ public struct PhotosImporter {
         var batches: [[PhotosAssetDescriptor]?] = prepared.batches.map(Optional.some)
         var pendingBatchStops: [[PhotoStop]] = prepared.pendingBatchStops
         let totalFreshCount = prepared.totalFreshCount
+        let shouldHashInline = prepared.shouldHashInline
+        let hasUnlinkedOwnSynced = prepared.hasUnlinkedOwnSynced
         let batchCount = batches.count
         var processedCount = 0
         var totalImportedCount = prepared.recoveredCount
@@ -156,6 +158,13 @@ public struct PhotosImporter {
         var allJoined: [SameTripJoin.Joined] = []
         var knownPhotos = prepared.existingPhotos
         var libraryStops = prepared.libraryStops
+        // Release `prepared`'s references before the loop so clearing `batches[i]`
+        // and `pendingBatchStops[i]` actually frees memory between batches.
+        prepared.batches = []
+        prepared.pendingBatchStops = []
+        prepared.existingPhotos = []
+        prepared.libraryStops = []
+        prepared.recoveredItemIDs = []
         var importCreatedTripIDs = Set<String>()
         let geocodeGate = ImportGeocodeGate()
 
@@ -191,8 +200,8 @@ public struct PhotosImporter {
                 isIncrementalRefresh: isIncrementalRefresh,
                 tripReusePolicy: tripReusePolicy,
                 reuseExistingPlaces: isIncrementalRefresh || reusingExistingClusters || batchIndex > 0,
-                shouldHashInline: prepared.shouldHashInline,
-                hasUnlinkedOwnSynced: prepared.hasUnlinkedOwnSynced,
+                shouldHashInline: shouldHashInline,
+                hasUnlinkedOwnSynced: hasUnlinkedOwnSynced,
                 geocodeGate: geocodeGate,
                 contextStops: batchContextStops,
                 knownPhotos: &knownPhotos,
@@ -1270,7 +1279,7 @@ public struct PhotosPerceptualHashBackfill {
         container: ModelContainer,
         shouldPause: @escaping @Sendable () -> Bool = PhotosPerceptualHashBackfill.defaultShouldPause
     ) async throws -> Int {
-        guard source.authorizationStatus.canRead else { return 0 }
+        guard source.authorizationStatus.canRead, !shouldPause() else { return 0 }
         let candidates: [(id: String, localID: String)] = try {
             let context = ModelContext(container)
             let photosRaw = MediaSource.photos.rawValue

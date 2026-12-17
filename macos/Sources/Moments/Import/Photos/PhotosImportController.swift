@@ -1096,7 +1096,14 @@ public final class PhotosImportController {
     }
 
     /// Closes the status rows' line, and "Added N new photos" with it.
+    /// Clears an interrupted scope checkpoint only when the dismissed banner
+    /// belongs to that scope import (never when closing a `.finished` or
+    /// `.identifiers` pending-change banner).
     public func dismissResult() {
+        let clearsScopeCheckpoint: Bool = {
+            guard let attempt = statusResultAttempt else { return false }
+            return StoredPhotosImportScope(selection: attempt.selection) != nil
+        }()
         resultHideTask?.cancel()
         statusResultHideTask?.cancel()
         statusResultIsHovered = false
@@ -1105,8 +1112,10 @@ public final class PhotosImportController {
         statusResultAttempt = nil
         joinedResult = []
         importedItemIDsResult = []
-        resumingInterruptedImport = false
-        clearIncompleteImportSelection()
+        if clearsScopeCheckpoint {
+            resumingInterruptedImport = false
+            clearIncompleteImportSelection()
+        }
     }
 
     /// Undo on the line: the photos the import put into chapters already in
