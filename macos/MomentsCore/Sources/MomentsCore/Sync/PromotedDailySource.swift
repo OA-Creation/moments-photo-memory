@@ -39,6 +39,10 @@ public struct PromotedDailySource: Codable, Equatable, Hashable, Sendable {
     public static let maxEncodedBytes = 32_768
     /// Maximum character length of a single remark or reply snapshot.
     public static let maxTextCharacters = 2_000
+    /// Maximum character length of display names (`authorDisplayName`, `circleName`).
+    public static let maxNameCharacters = 200
+    /// CloudKit's `CKCurrentUserDefaultName` sentinel, never allowed as a display name.
+    public static let cloudKitDefaultOwnerName = "__defaultOwner__"
 
     public let schemaVersion: Int
     public let authorDisplayName: String
@@ -62,7 +66,7 @@ public struct PromotedDailySource: Codable, Equatable, Hashable, Sendable {
     ) {
         self.schemaVersion = max(1, schemaVersion)
         self.authorDisplayName = Self.sanitizedDisplayName(authorDisplayName, forbiddenAccountIDs: forbiddenAccountIDs)
-        self.circleName = circleName.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.circleName = Self.sanitizedDisplayName(circleName, forbiddenAccountIDs: forbiddenAccountIDs)
         self.circleKindRaw = PromotedDailyCircleKind(rawValue: circleKindRaw)?.rawValue ?? PromotedDailyCircleKind.group.rawValue
         self.publishedAtMs = publishedAtMs
         self.remarkText = Self.sanitizedText(remarkText)
@@ -129,6 +133,44 @@ public struct PromotedDailySource: Codable, Equatable, Hashable, Sendable {
                 }
             }
         }
+        if !candidate.circleName.isEmpty {
+            var name = candidate.circleName
+            while !name.isEmpty {
+                name = String(name.prefix(max(0, name.count / 2)))
+                candidate = PromotedDailySource(
+                    schemaVersion: candidate.schemaVersion,
+                    authorDisplayName: candidate.authorDisplayName,
+                    circleName: name,
+                    circleKindRaw: candidate.circleKindRaw,
+                    publishedAtMs: candidate.publishedAtMs,
+                    remarkText: nil,
+                    friendReplies: [],
+                    sourceDailyMomentID: candidate.sourceDailyMomentID
+                )
+                if let data = try? encoder.encode(candidate), data.count <= budget {
+                    return String(decoding: data, as: UTF8.self)
+                }
+            }
+        }
+        if !candidate.authorDisplayName.isEmpty {
+            var name = candidate.authorDisplayName
+            while !name.isEmpty {
+                name = String(name.prefix(max(0, name.count / 2)))
+                candidate = PromotedDailySource(
+                    schemaVersion: candidate.schemaVersion,
+                    authorDisplayName: name,
+                    circleName: candidate.circleName,
+                    circleKindRaw: candidate.circleKindRaw,
+                    publishedAtMs: candidate.publishedAtMs,
+                    remarkText: nil,
+                    friendReplies: [],
+                    sourceDailyMomentID: candidate.sourceDailyMomentID
+                )
+                if let data = try? encoder.encode(candidate), data.count <= budget {
+                    return String(decoding: data, as: UTF8.self)
+                }
+            }
+        }
         return nil
     }
 
@@ -149,14 +191,17 @@ public struct PromotedDailySource: Codable, Equatable, Hashable, Sendable {
         )
     }
 
-    /// Rejects raw CloudKit user record IDs (`_<hex>`), `local-me`, or any caller-known account ID.
-    static func sanitizedDisplayName(_ raw: String, forbiddenAccountIDs: Set<String> = []) -> String {
+    /// Rejects raw CloudKit user record IDs (`_<hex>`), `local-me`,
+    /// `CKCurrentUserDefaultName` (`__defaultOwner__`), or any caller-known account ID,
+    /// and clamps display names to `maxNameCharacters`.
+    public static func sanitizedDisplayName(_ raw: String, forbiddenAccountIDs: Set<String> = []) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
-        if trimmed == SyncAccountMap.localAlias { return "" }
+        if trimmed == SyncAccountMap.localAlias || trimmed == cloudKitDefaultOwnerName { return "" }
         if forbiddenAccountIDs.contains(trimmed) { return "" }
         if looksLikeRawCloudKitAccountID(trimmed) { return "" }
-        return trimmed
+        guard trimmed.count > maxNameCharacters else { return trimmed }
+        return String(trimmed.prefix(maxNameCharacters))
     }
 
     private static func looksLikeRawCloudKitAccountID(_ value: String) -> Bool {

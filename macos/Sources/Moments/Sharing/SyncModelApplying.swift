@@ -313,11 +313,14 @@ struct SyncModelApplier {
     private func applyMedia(_ r: SyncRecord) throws {
         let id = r.id
         let item: MediaItem
+        let wasNewlyInserted: Bool
         if let existing = try find(MediaItem.self, #Predicate { $0.id == id }) {
             item = existing
+            wasNewlyInserted = false
         } else {
             item = insert(MediaItem(id: id, source: .file))
             item.sourceRaw = SyncModelCoding.sharedSourceRaw
+            wasNewlyInserted = true
         }
         item.captureDate = r.date("captureDate")
         item.latitude = r.double("latitude")
@@ -337,8 +340,28 @@ struct SyncModelApplier {
         item.deletedAt = r.date("deletedAt")
         item.deletedBy = r.string("deletedBy")
         item.ownerAccountID = local(r.string("ownerAccountID"))
-        if let incomingSource = r.string("dailySourceJSON"), !incomingSource.isEmpty {
-            item.dailySourceJSON = incomingSource
+        let rawIncomingSource = r.string("dailySourceJSON")
+        let validatedIncomingSource: String? = rawIncomingSource.flatMap {
+            PromotedDailySource.decode(from: $0)?.encodedJSON()
+        }
+        if SyncModelCoding.isOwnPhoto(item) {
+            // Own photo: write-once immutable, and never inject onto a local-original photo.
+            if let validatedIncomingSource,
+               (item.dailySourceJSON?.isEmpty ?? true),
+               (wasNewlyInserted || SyncModelCoding.isFromZone(item)) {
+                item.dailySourceJSON = validatedIncomingSource
+            }
+        } else {
+            // Partner's photo in the zone: follow the owner's authoritative value
+            // (also lets SyncCoordinator.keepingOwnersChoices / putBackMoves revert
+            // local tampering of dailySourceJSON back to base's value or nil).
+            if let validatedIncomingSource {
+                if item.dailySourceJSON != validatedIncomingSource {
+                    item.dailySourceJSON = validatedIncomingSource
+                }
+            } else if rawIncomingSource == nil {
+                item.dailySourceJSON = nil
+            }
         }
         item.updatedAt = r.date("updatedAt") ?? .now
         item.updatedBy = r.string("updatedBy")
