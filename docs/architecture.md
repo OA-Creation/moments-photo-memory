@@ -34,7 +34,7 @@ Paper design layer, motion, and the boundary of `MomentsCore`.
 
 | What | The one way | Where |
 |---|---|---|
-| Stored data | SwiftData models of the current schema version, with every older version kept and a migration stage for each step | `macos/Sources/Moments/Models.swift` (`SchemaV1` … `SchemaV12`, `MomentsMigrationPlan`), frozen older shapes in `SchemaV7Frozen.swift`, `SchemaV10Frozen.swift` and `SchemaV11Frozen.swift` |
+| Stored data | SwiftData models of the current schema version, with every older version kept and a migration stage for each step | `macos/Sources/Moments/Models.swift` (`SchemaV1` … `SchemaV13`, `MomentsMigrationPlan`), frozen older shapes in `SchemaV7Frozen.swift`, `SchemaV10Frozen.swift` and `SchemaV11Frozen.swift` |
 | Saving | `context.saveOrReport()`: a failed save is logged and shown, never dropped | `macos/Sources/Moments/Diagnostics/SaveProblems.swift` |
 | Logging | `MomentsLog`, the app's one logger | `macos/Sources/Moments/Diagnostics/MomentsLog.swift` |
 | Asking a cloud AI model (organizing a memory, judging a chapter, testing the connection, choosing a chapter's cover) | one request and answer reader for every service, and one reading of its failures by what the person has to do (`AIService`, `AIFailure`); every request through the app's one throttle for its service (`AIThrottle.shared`: background work waits in line, a person's request never does), and many questions through `AIBatch`; the words for each failure in the app | `macos/MomentsCore/Sources/MomentsCore/AI/`, `macos/Sources/Moments/Notes/NoteOrganizers.swift`, `AIFailureWords.swift` |
