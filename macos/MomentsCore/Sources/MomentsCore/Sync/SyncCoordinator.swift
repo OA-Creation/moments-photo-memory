@@ -145,6 +145,16 @@ public final class SyncCoordinator {
     /// `local`, never sent, and never deleted from the server even if an
     /// earlier session with the flag on stored a base entry.
     public var ignoresKey: ((SyncRecordKey) -> Bool)?
+    /// Whether V13 couple-ritual records (`.memoryStamp`, `.timeCapsule`, …)
+    /// and the `moments.capsule.openedIDs` decision are active on this
+    /// coordinator. Defaults to `false` (fail-closed) so callers that do not
+    /// opt in never send, fetch, or delete couple-ritual keys.
+    public var coupleRitualsEnabled: () -> Bool = { false }
+
+    private func isIgnored(_ key: SyncRecordKey) -> Bool {
+        if Self.isCoupleRitualKey(key), !coupleRitualsEnabled() { return true }
+        return ignoresKey?(key) == true
+    }
     /// Set by ``PhoneSyncWriter``: refuses ``reconcile(localRecords:)`` and
     /// ``updateSharedKeys(_:)``, treats deletions reaching
     /// ``localRecordDeleted(_:)`` as hand deletions (skipping `letGo`), leaves
@@ -282,13 +292,13 @@ public final class SyncCoordinator {
     /// This device changed a record. Changes the person may not make (a
     /// partner's memory) are never queued.
     public func localRecordChanged(_ key: SyncRecordKey) {
-        guard key.type.spaces.contains(space), ignoresKey?(key) != true else { return }
+        guard key.type.spaces.contains(space), !isIgnored(key) else { return }
         guard let record = local.record(for: key) else { return }
         consider(record)
     }
 
     private func consider(_ record: SyncRecord) {
-        guard record.type.spaces.contains(space), !heldBackKeys.contains(record.key), ignoresKey?(record.key) != true else { return }
+        guard record.type.spaces.contains(space), !heldBackKeys.contains(record.key), !isIgnored(record.key) else { return }
         guard accounts.canEdit(record), pushOnly?(record) ?? true else { return }
         guard !waitsForCatchUp(record.key) else { return }
         guard let record = keepingOwnersChoices(record) else { return }
@@ -446,7 +456,9 @@ public final class SyncCoordinator {
                 return false
             }
         }()
-        guard joinsByDailyMembership || anchors.contains(where: { keys.contains($0) }) else { return false }
+        let joinsAsStandaloneCoupleRitual = space == .shared && coupleRitualsEnabled()
+            && record.type == .timeCapsule && ref(record, "mediaID") == nil
+        guard joinsByDailyMembership || joinsAsStandaloneCoupleRitual || anchors.contains(where: { keys.contains($0) }) else { return false }
         keys.insert(record.key)
         let pulledIn: [SyncRecordType] = [.place, .tag, .userGroup]
         for field in record.type.spec.references {
@@ -492,9 +504,10 @@ public final class SyncCoordinator {
         switch record.type {
         case .mediaItem:
             return record.key
-        case .previewAsset, .memory, .mediaTag, .favorite, .userGroupItem, .photoNote, .placeOverride, .faceObservation:
+        case .previewAsset, .memory, .mediaTag, .favorite, .userGroupItem, .photoNote, .placeOverride, .faceObservation,
+             .timeCapsule:
             return ref(record, "mediaID").map { SyncRecordKey(.mediaItem, $0) }
-        case .comment:
+        case .comment, .memoryStamp:
             return up([.memory], "memoryID")
         case .memoryRevision:
             return up([.memory, .photoNote, .placeNote, .collectionMemory, .comment], "memoryID")
@@ -670,7 +683,7 @@ public final class SyncCoordinator {
 
     /// This device deleted a record it had synced.
     public func localRecordDeleted(_ key: SyncRecordKey) {
-        guard ignoresKey?(key) != true else { return }
+        guard !isIgnored(key) else { return }
         deferred.remove(key)
         guard key.type.spaces.contains(space) else {
             discardPending(key)
@@ -717,9 +730,8 @@ public final class SyncCoordinator {
     /// wedged in `pending`. Returns whether anything was discarded.
     @discardableResult
     public func discardIgnoredPending() -> Bool {
-        guard let ignoresKey else { return false }
         var changed = false
-        for key in pending.keys(for: .save) + pending.keys(for: .delete) where ignoresKey(key) {
+        for key in pending.keys(for: .save) + pending.keys(for: .delete) where isIgnored(key) {
             discardPending(key)
             deferred.remove(key)
             savesInFlight.removeValue(forKey: key)
@@ -732,7 +744,7 @@ public final class SyncCoordinator {
     /// copy as a conflict: the zone's words win on the phone and the phone's
     /// words are kept as an earlier version.
     func resolveOlderLocalCopy(_ mine: SyncRecord, against zoneBase: SyncRecord) {
-        guard ignoresKey?(mine.key) != true else { return }
+        guard !isIgnored(mine.key) else { return }
         let result = SyncMerger.merge(base: nil, local: mine, server: zoneBase)
         local.apply(result.merged)
         keep(result.keptRevisions)
@@ -749,7 +761,7 @@ public final class SyncCoordinator {
     public func reconcile(localRecords: [SyncRecord]) {
         guard !isPhoneMode else { return }
         _ = discardIgnoredPending()
-        let localRecords = localRecords.filter { $0.type.spaces.contains(space) && ignoresKey?($0.key) != true }
+        let localRecords = localRecords.filter { $0.type.spaces.contains(space) && !isIgnored($0.key) }
         if state.isCatchingUpAfterRestore { noteRestoredLibrary(localRecords) }
         var present = Set<SyncRecordKey>()
         present.reserveCapacity(localRecords.count)
@@ -785,7 +797,7 @@ public final class SyncCoordinator {
         // freshly reset or mid-fetch Mac waits until the whole zone is here.
         if space == .own && !zoneIsComplete {
             let hasMissingBase = state.allBaseKeys().contains { key in
-                key.type.spaces.contains(space) && ignoresKey?(key) != true && !present.contains(key) && pending.pending(key) == nil
+                key.type.spaces.contains(space) && !isIgnored(key) && !present.contains(key) && pending.pending(key) == nil
             }
             if hasMissingBase { waitedForWholeZone = true }
             return
@@ -794,7 +806,7 @@ public final class SyncCoordinator {
         var deleting: [SyncRecordKey] = []
         var lettingGo: [SyncRecordKey] = []
         let missingKeys = state.allBaseKeys().filter {
-            $0.type.spaces.contains(space) && ignoresKey?($0) != true && !present.contains($0) && pending.pending($0) == nil
+            $0.type.spaces.contains(space) && !isIgnored($0) && !present.contains($0) && pending.pending($0) == nil
         }
         for key in bucketed(missingKeys, key: { $0 }) {
             guard let base = state.base(for: key), accounts.canEdit(base) else { continue }
@@ -840,7 +852,7 @@ public final class SyncCoordinator {
     /// owner's Mac does not know) are left alone.
     public func updateSharedKeys(_ keys: Set<SyncRecordKey>) {
         guard !isPhoneMode else { return }
-        let keys = Set(keys.filter { $0.type.spaces.contains(space) && !heldBackKeys.contains($0) && ignoresKey?($0) != true })
+        let keys = Set(keys.filter { $0.type.spaces.contains(space) && !heldBackKeys.contains($0) && !isIgnored($0) })
         if state.isCatchingUpAfterRestore {
             // After a restore: the zone is not all here yet, and the restored
             // library may hold what was taken out of it since the backup.
@@ -849,7 +861,7 @@ public final class SyncCoordinator {
             // (``finishCatchingUpAfterRestore(localRecords:sharedKeys:saveLibrary:)``).
             // The scope is then worked out afresh against the whole zone, as
             // at launch, so a trip unshared before the restore still leaves.
-            sharedKeys = keys.union(state.allBaseKeys().filter { $0.type.spaces.contains(space) && ignoresKey?($0) != true })
+            sharedKeys = keys.union(state.allBaseKeys().filter { $0.type.spaces.contains(space) && !isIgnored($0) })
             waitedForWholeZone = true
             return
         }
@@ -858,7 +870,7 @@ public final class SyncCoordinator {
             // after launch), new local records may queue for upload, but
             // nothing leaves the zone and `scopeKeys` stays untouched so the
             // full diff runs once the whole zone is here.
-            let baseKeys = Set(state.allBaseKeys().filter { $0.type.spaces.contains(space) && ignoresKey?($0) != true })
+            let baseKeys = Set(state.allBaseKeys().filter { $0.type.spaces.contains(space) && !isIgnored($0) })
             sharedKeys = keys.union(baseKeys)
             for key in keys where !state.hasBase(for: key) {
                 if let record = local.record(for: key), accounts.canEdit(record) {
@@ -911,9 +923,9 @@ public final class SyncCoordinator {
             // What left the scope, and the other person's photos with what
             // hangs off them, which follow the trip they are in whether or
             // not a scope here placed them.
-            var leaving = Set(diff.removeFromZone).subtracting(stillUsed).filter { ignoresKey?($0) != true }
+            var leaving = Set(diff.removeFromZone).subtracting(stillUsed).filter { !isIgnored($0) }
             if !scaleEnabled || state.hasNonLocalMedia {
-                let outsideCandidates = state.allBaseKeys().filter { !keys.contains($0) && !setAsideKeys.contains($0) && ignoresKey?($0) != true }
+                let outsideCandidates = state.allBaseKeys().filter { !keys.contains($0) && !setAsideKeys.contains($0) && !isIgnored($0) }
                 for key in bucketed(outsideCandidates, key: { $0 }) {
                     if let base = state.base(for: key), photoOwner(of: base).map({ $0 != .me }) ?? false {
                         leaving.insert(key)
@@ -969,7 +981,7 @@ public final class SyncCoordinator {
             // the zone is not all here yet (``zoneIsComplete``).
             let aTripIsMissingHere = state.allBaseKeys().contains { $0.type == .trip && local.record(for: $0) == nil }
             var leaving: [SyncRecordKey] = []
-            let outsideCandidates = state.allBaseKeys().filter { !keys.contains($0) && ignoresKey?($0) != true && pending.pending($0)?.operation != .delete }
+            let outsideCandidates = state.allBaseKeys().filter { !keys.contains($0) && !isIgnored($0) && pending.pending($0)?.operation != .delete }
             for key in bucketed(outsideCandidates, key: { $0 }) {
                 guard let base = state.base(for: key), accounts.canEdit(base) else { continue }
                 if hangsOffOwnPhoto(base) {
@@ -1175,7 +1187,7 @@ public final class SyncCoordinator {
         let before: Set<SyncRecordKey> = deletedHereSinceRestore()
         var noted: Set<SyncRecordKey> = before.filter { (key: SyncRecordKey) -> Bool in !present.contains(key) }
         var gone: [SyncRecord] = []
-        let candidates = state.allBaseKeys().filter { !present.contains($0) && !noted.contains($0) && ignoresKey?($0) != true }
+        let candidates = state.allBaseKeys().filter { !present.contains($0) && !noted.contains($0) && !isIgnored($0) }
         for key in bucketed(candidates, key: { $0 }) {
             guard pending.pending(key) == nil, !setAsideKeys.contains(key), !isOthersPhoto(key),
                   let base = state.base(for: key), accounts.canEdit(base), !wentWithTheZone(base) else { continue }
@@ -1223,7 +1235,11 @@ public final class SyncCoordinator {
             if let trip = ref(record, "tripID") { trips.insert(trip) }
         }
         guard !trips.isEmpty else { return [] }
-        return SharingScopeResolver.includedKeys(scope: .selectedTrips(trips), records: records)
+        return SharingScopeResolver.includedKeys(
+            scope: .selectedTrips(trips),
+            records: records,
+            coupleRitualsEnabled: coupleRitualsEnabled()
+        )
     }
 
     /// The restored copy of a record this Mac has changed since the
@@ -1338,7 +1354,7 @@ public final class SyncCoordinator {
         // zone has taken out what it hung off since: this person's words
         // they deleted on the other person's photo do not wait in the zone
         // for that photo.
-        for key in deletedHereSinceRestore().sorted() where !here.contains(key) && ignoresKey?(key) != true && pending.pending(key) == nil {
+        for key in deletedHereSinceRestore().sorted() where !here.contains(key) && !isIgnored(key) && pending.pending(key) == nil {
             guard let base = state.base(for: key), !wentWithTheZone(base) else { continue }
             enqueuePendingDelete(key)
         }
@@ -1471,6 +1487,14 @@ public final class SyncCoordinator {
         }
     }
 
+    /// Whether `key` belongs to V13 couple rituals gated by ``CoupleRitualsFlag``
+    /// (couple-ritual record types plus the `moments.capsule.openedIDs` decision).
+    public static func isCoupleRitualKey(_ key: SyncRecordKey) -> Bool {
+        if key.type.isCoupleRitualType { return true }
+        if key.type == .peopleGroup, key.id == SyncMerger.capsuleOpenedIDsRecordID { return true }
+        return false
+    }
+
     /// The records a record rests on and goes with: a photo for what is on
     /// it, a memory for its comments and earlier versions, a comment for its
     /// replies, a chapter for its rows. Not a photo's trip or place, and not
@@ -1487,6 +1511,10 @@ public final class SyncCoordinator {
         case .comment:
             if let id = ref(record, "memoryID") { keys.append(SyncRecordKey(.memory, id)) }
             if let id = ref(record, "parentCommentID") { keys.append(SyncRecordKey(.comment, id)) }
+        case .memoryStamp:
+            if let id = ref(record, "memoryID") { keys.append(SyncRecordKey(.memory, id)) }
+        case .timeCapsule:
+            if let id = ref(record, "mediaID") { keys.append(SyncRecordKey(.mediaItem, id)) }
         case .dailyReply:
             if let id = ref(record, "dailyMomentID") { keys.append(SyncRecordKey(.dailyMoment, id)) }
             if let id = ref(record, "parentReplyID") { keys.append(SyncRecordKey(.dailyReply, id)) }
@@ -1526,7 +1554,7 @@ public final class SyncCoordinator {
     private func initialScope(newKeys: Set<SyncRecordKey>) -> Set<SyncRecordKey> {
         guard database == .privateDatabase else { return [] }
         var bases: [SyncRecordKey: SyncRecord] = [:]
-        for key in orderedBaseKeys() where ignoresKey?(key) != true {
+        for key in orderedBaseKeys() where !isIgnored(key) {
             if let base = state.base(for: key) { bases[key] = base }
         }
         var seed = Set<SyncRecordKey>()
@@ -1583,7 +1611,7 @@ public final class SyncCoordinator {
         var result: [PendingRecordRegistration] = []
         result.reserveCapacity(queued.count)
         for change in queued {
-            let valid = change.key.type.spaces.contains(space) && ignoresKey?(change.key) != true
+            let valid = change.key.type.spaces.contains(space) && !isIgnored(change.key)
                 && (change.operation == .delete || !heldBackKeys.contains(change.key))
             guard valid else { discardPending(change.key); continue }
             let name = state.baseRecordName(for: change.key)
@@ -1623,7 +1651,7 @@ public final class SyncCoordinator {
         for change in queued {
             switch change.operation {
             case .save:
-                guard change.key.type.spaces.contains(space), !heldBackKeys.contains(change.key), ignoresKey?(change.key) != true else {
+                guard change.key.type.spaces.contains(space), !heldBackKeys.contains(change.key), !isIgnored(change.key) else {
                     discardPending(change.key)
                     continue
                 }
@@ -1673,7 +1701,7 @@ public final class SyncCoordinator {
                     change: change
                 ))
             case .delete:
-                guard change.key.type.spaces.contains(space), ignoresKey?(change.key) != true else {
+                guard change.key.type.spaces.contains(space), !isIgnored(change.key) else {
                     discardPending(change.key)
                     continue
                 }
@@ -1719,7 +1747,7 @@ public final class SyncCoordinator {
     /// Merge, keep the losing words, and queue the result again.
     @discardableResult
     public func saveConflicted(_ change: SyncPendingChange, serverRecord: SyncRecord, recordName: String, systemFields: Data?, recordChangeTag: String? = nil) -> SyncMergeResult? {
-        if ignoresKey?(change.key) == true {
+        if isIgnored(change.key) {
             if savesInFlight[change.key]?.sequence == change.sequence {
                 savesInFlight.removeValue(forKey: change.key)
             }
@@ -1796,7 +1824,7 @@ public final class SyncCoordinator {
     /// device had unsynced authored text edits on the record, preserve those
     /// words locally as a `MemoryRevision` so offline writing is never lost.
     public func saveFailedBecauseRecordIsGone(_ change: SyncPendingChange) {
-        if ignoresKey?(change.key) == true {
+        if isIgnored(change.key) {
             savesInFlight.removeValue(forKey: change.key)
             discardPending(change.key)
             return
@@ -1843,7 +1871,7 @@ public final class SyncCoordinator {
         // Words this build cannot read yet are announced by the updated one.
         if let formats, SyncFormat.format(of: serverRecord) > formats.reads { return nil }
         let record = accounts.fromWire(decodeID(serverRecord))
-        if ignoresKey?(record.key) == true { return nil }
+        if isIgnored(record.key) { return nil }
         let known = state.hasBase(for: record.key) || local.record(for: record.key) != nil
         return SyncArrivalNotices.arrival(of: record, known: known, accounts: accounts) { key in
             guard let found = self.local.record(for: key) else { return nil }
@@ -1861,7 +1889,7 @@ public final class SyncCoordinator {
         if let formats, !formats.admits(serverRecord) { return nil }
         let server = accounts.fromWire(decodeID(serverRecord))
         let key = server.key
-        if ignoresKey?(key) == true { return nil }
+        if isIgnored(key) { return nil }
         if heldBackKeys.remove(key) != nil { heldBackDirty = true }
         let base = state.base(for: key)
         // The zone sending back what this device already holds as the
@@ -1984,7 +2012,7 @@ public final class SyncCoordinator {
     public func fetchedDeletion(type: SyncRecordType, recordName: String) {
         guard type.spaces.contains(space) else { return }
         guard let key = localKey(type: type, recordName: recordName),
-              ignoresKey?(key) != true,
+              !isIgnored(key),
               state.hasBase(for: key) else { return }
         let base = state.base(for: key)
         let rescuedEdits: [SyncRecord]

@@ -48,7 +48,8 @@ extension SyncRecordType {
         case .previewAsset:
             return [.shared, .ownPreviews]
         case .place, .tag, .trip, .mediaItem, .memory, .memoryRevision, .mediaTag, .favorite, .placeOverride,
-             .userGroup, .userGroupItem, .photoNote, .placeNote, .collectionMemory, .comment:
+             .userGroup, .userGroupItem, .photoNote, .placeNote, .collectionMemory, .comment,
+             .memoryStamp, .timeCapsule:
             return [.shared, .own]
         case .person, .peopleGroup, .knownPlaceBook, .faceObservation:
             return [.own]
@@ -101,10 +102,18 @@ public struct OwnZoneScope: Sendable {
     /// for a complete fetch of the shared zone before working out the
     /// scope, or the other person's trips would look like its own.
     public let othersTrips: Set<String>
+    /// Gates V13 couple ritual record types (`MemoryStamp`, `TimeCapsule`).
+    /// Defaults to `false` so zero V13 records enter `.own` while the flag is off.
+    public let coupleRitualsEnabled: Bool
 
-    public init(accounts: SyncAccountMap, othersTrips: Set<String> = []) {
+    public init(
+        accounts: SyncAccountMap,
+        othersTrips: Set<String> = [],
+        coupleRitualsEnabled: Bool = false
+    ) {
         self.accounts = accounts
         self.othersTrips = othersTrips
+        self.coupleRitualsEnabled = coupleRitualsEnabled
     }
 
     // MARK: The whole library (a Mac)
@@ -199,6 +208,7 @@ public struct OwnZoneScope: Sendable {
 
     private func start(_ record: SyncRecord) -> Start {
         if !record.type.spaces.contains(.own) { return .decided(.excluded) }
+        if record.type.isCoupleRitualType && !coupleRitualsEnabled { return .decided(.excluded) }
         if Self.pulledIn.contains(record.type) { return .decided(.undecided) }
         if !isThisPersons(record) { return .decided(.excluded) }
         guard let anchors = restsOn(record) else { return .decided(.excluded) }
@@ -292,7 +302,8 @@ public struct OwnZoneScope: Sendable {
             // Links: anyone's, decided by what they rest on.
             return true
         case .memory, .memoryRevision, .favorite, .placeOverride, .photoNote, .placeNote, .collectionMemory, .comment,
-             .person, .peopleGroup, .knownPlaceBook, .faceObservation:
+             .person, .peopleGroup, .knownPlaceBook, .faceObservation,
+             .memoryStamp, .timeCapsule:
             return accounts.canEdit(record)
         case .place, .tag, .previewAsset, .circleMeta, .dailyMoment, .dailyReply, .dailyReaction:
             return false
@@ -320,6 +331,11 @@ public struct OwnZoneScope: Sendable {
             guard var anchors = one(.memory, "memoryID") else { return nil }
             if let parent = ref("parentCommentID") { anchors.append([SyncRecordKey(.comment, parent)]) }
             return anchors
+        case .memoryStamp:
+            return one(.memory, "memoryID")
+        case .timeCapsule:
+            // Photo-attached capsule rests on its photo; standalone capsule rests on nothing.
+            return ref("mediaID").map { (id: String) -> [[SyncRecordKey]] in [[SyncRecordKey(.mediaItem, id)]] } ?? []
         case .collectionMemory:
             // Words about a whole trip rest on the trip; words about a day
             // rest on nothing.
