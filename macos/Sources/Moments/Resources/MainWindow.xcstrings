@@ -851,6 +851,28 @@
         }
       }
     },
+    "No photos in this month." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In diesem Monat gibt es keine Fotos."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No photos in this month."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这个月还没有照片。"
+          }
+        }
+      }
+    },
     "No places together yet" : {
       "localizations" : {
         "de" : {
@@ -869,6 +891,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "还没有一起去过的地方"
+          }
+        }
+      }
+    },
+    "No streaks, no pressure; the gentle tones quietly trace the rhythm of the year you captured and wrote together." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keine Serien, kein Druck; die sanften Töne zeichnen still den Rhythmus eures Jahres nach."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No streaks, no pressure; the gentle tones quietly trace the rhythm of the year you captured and wrote together."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有连续天数，也不催着补写；色块深浅只是安静记录你们这一年一起拍下和写下的季节节奏。"
           }
         }
       }
@@ -1158,6 +1202,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "雪"
+          }
+        }
+      }
+    },
+    "Tap any day to browse its photos and memories." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tippe auf einen Tag, um Fotos und Erinnerungen anzusehen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tap any day to browse its photos and memories."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "轻点任意一天，翻看当天照片与回忆。"
           }
         }
       }
