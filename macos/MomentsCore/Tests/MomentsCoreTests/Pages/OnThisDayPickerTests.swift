@@ -128,6 +128,10 @@ final class OnThisDayPickerTests: XCTestCase {
         // 4. Policy flag can disable Feb 28 non-leap fallback cleanly.
         let disabledPolicy = OnThisDayPicker.Policy(includesLeapDayOnFeb28InNonLeapYear: false)
         XCTAssertNil(OnThisDayPicker.selectCard(candidates: [leapPhoto], now: nonLeapFeb28, calendar: utc, policy: disabledPolicy))
+
+        // 5. referenceDate rejects invalid calendar dates such as 2026-02-29 instead of rolling over.
+        XCTAssertNil(OnThisDayPicker.referenceDate(fromDayKey: "2026-02-29", calendar: utc))
+        XCTAssertNotNil(OnThisDayPicker.referenceDate(fromDayKey: "2028-02-29", calendar: utc))
     }
 
     func testDateEdgesAndTimeZonesWithFixedCalendars() {

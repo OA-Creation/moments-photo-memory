@@ -6,6 +6,22 @@ import XCTest
 
 @MainActor
 final class PhoneRecentIT2Tests: XCTestCase {
+    private var tempSuiteNames: [String] = []
+
+    override func tearDown() {
+        for suiteName in tempSuiteNames {
+            UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName)
+        }
+        tempSuiteNames.removeAll()
+        super.tearDown()
+    }
+
+    private func makeTempDefaults() -> UserDefaults {
+        let suiteName = "moments.test.it2.dismiss.\(UUID().uuidString)"
+        tempSuiteNames.append(suiteName)
+        return UserDefaults(suiteName: suiteName)!
+    }
+
     private static func utcCalendar() -> Calendar {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "UTC")!
@@ -13,10 +29,7 @@ final class PhoneRecentIT2Tests: XCTestCase {
     }
 
     func testTodayCardDismissStorePersistsAcrossReloadsAndExpiresNextDay() {
-        let suiteName = "moments.test.it2.dismiss.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-
+        let defaults = makeTempDefaults()
         let utc = Self.utcCalendar()
         let day1 = utc.date(from: DateComponents(year: 2026, month: 12, day: 17, hour: 10))!
         let day2 = utc.date(from: DateComponents(year: 2026, month: 12, day: 18, hour: 9))!
@@ -36,24 +49,32 @@ final class PhoneRecentIT2Tests: XCTestCase {
         XCTAssertFalse(reloaded.isDismissed(on: day2, calendar: utc))
     }
 
-    func testTodayCardDismissStoreStaysInMemoryForSyntheticModes() {
+    func testTodayCardDismissStoreLiveOrInMemoryRespectsModeWithIsolatedDefaults() {
+        let defaults = makeTempDefaults()
         let utc = Self.utcCalendar()
         let day = utc.date(from: DateComponents(year: 2026, month: 12, day: 17, hour: 10))!
         let key = TodayCardPolicy.storageKey(for: .onThisDay)
-        let priorValue = UserDefaults.standard.string(forKey: key)
-        defer {
-            if let priorValue {
-                UserDefaults.standard.set(priorValue, forKey: key)
-            } else {
-                UserDefaults.standard.removeObject(forKey: key)
-            }
-        }
-        UserDefaults.standard.removeObject(forKey: key)
 
-        let store = RecentTodayCardDismissStore.liveOrInMemory(mode: .synthetic(.authorized, limitedCount: 4, includePeople: true))
-        store.dismissToday(now: day, calendar: utc)
-        XCTAssertTrue(store.isDismissed(on: day, calendar: utc))
-        XCTAssertNil(UserDefaults.standard.string(forKey: key))
+        // Synthetic and inactive modes keep dismissals in memory and never write to defaults.
+        let syntheticStore = RecentTodayCardDismissStore.liveOrInMemory(
+            mode: .synthetic(.authorized, limitedCount: 4, includePeople: true),
+            defaults: defaults
+        )
+        syntheticStore.dismissToday(now: day, calendar: utc)
+        XCTAssertTrue(syntheticStore.isDismissed(on: day, calendar: utc))
+        XCTAssertNil(defaults.string(forKey: key))
+
+        let inactiveStore = RecentTodayCardDismissStore.liveOrInMemory(mode: .inactive, defaults: defaults)
+        inactiveStore.dismissToday(now: day, calendar: utc)
+        XCTAssertTrue(inactiveStore.isDismissed(on: day, calendar: utc))
+        XCTAssertNil(defaults.string(forKey: key))
+
+        // Live mode persists into the injected defaults suite and survives reload.
+        let liveStore = RecentTodayCardDismissStore.liveOrInMemory(mode: .live, defaults: defaults)
+        liveStore.dismissToday(now: day, calendar: utc)
+        XCTAssertEqual(defaults.string(forKey: key), "2026-12-17")
+        let reloaded = RecentTodayCardDismissStore.liveOrInMemory(mode: .live, defaults: defaults)
+        XCTAssertTrue(reloaded.isDismissed(on: day, calendar: utc))
     }
 
     func testNotImportedHintPolicyShowsOnlyWhenUnimported() {

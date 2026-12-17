@@ -1258,8 +1258,11 @@ final class RecentTodayCardDismissStore {
         self.dismissedDayKey = defaults?.string(forKey: storageKey)
     }
 
-    static func liveOrInMemory(mode: RecentPhotosLaunchMode = .current) -> RecentTodayCardDismissStore {
-        RecentTodayCardDismissStore(persistsIn: mode == .live ? .standard : nil)
+    static func liveOrInMemory(
+        mode: RecentPhotosLaunchMode = .current,
+        defaults: UserDefaults = .standard
+    ) -> RecentTodayCardDismissStore {
+        RecentTodayCardDismissStore(persistsIn: mode == .live ? defaults : nil)
     }
 
     func dismissToday(now: Date = .now, calendar: Calendar = .autoupdatingCurrent) {
@@ -1360,8 +1363,9 @@ struct RecentOnThisDayCardView: View {
                     }
                     ForEach(Array(highlight.memoryLines.enumerated()), id: \.offset) { (_, line) in
                         let author = line.isOwn ? myName : partnerName
-                        (Text("\(author): ").fontWeight(.medium).foregroundStyle(line.isOwn ? Paper.accent : Paper.partner)
-                         + Text(line.text).foregroundStyle(Paper.muted))
+                        let prefix = Text(verbatim: "\(author): ").fontWeight(.medium).foregroundStyle(line.isOwn ? Paper.accent : Paper.partner)
+                        let snippet = Text(verbatim: line.text).foregroundStyle(Paper.muted)
+                        Text("\(prefix)\(snippet)")
                             .font(PaperType.comment).lineLimit(highlight.memoryLines.count > 1 ? 1 : 2)
                             .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true).truncationMode(.tail)
                     }

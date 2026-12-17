@@ -86,8 +86,10 @@ public enum OnThisDayPicker {
     }
 
     public static func referenceDate(fromDayKey key: String, calendar: Calendar = .autoupdatingCurrent) -> Date? {
-        guard let p = parseDayKey(key) else { return nil }
-        return calendar.date(from: DateComponents(year: p.year, month: p.month, day: p.day, hour: 12))
+        guard let p = parseDayKey(key),
+              let date = calendar.date(from: DateComponents(year: p.year, month: p.month, day: p.day, hour: 12)) else { return nil }
+        let check = calendar.dateComponents([.year, .month, .day], from: date)
+        return check.year == p.year && check.month == p.month && check.day == p.day ? date : nil
     }
 
     public static func highlights(

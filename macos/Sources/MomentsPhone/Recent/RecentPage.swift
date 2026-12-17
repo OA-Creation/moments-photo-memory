@@ -142,6 +142,9 @@ struct RecentPage: View {
                 Task { await photosController.refreshFromForeground() }
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
+            todayClockTick &+= 1
+        }
         .sheet(item: $writingDayGroup) { (group: RecentDayGroup) in
             let syncedDay: String = actions.recentDayMemories()[group.dayKey] ?? ""
             let initialDayText: String = syncedDay.isEmpty
@@ -340,6 +343,7 @@ struct RecentPage: View {
 
                     localPhotosSection(
                         feed: feed,
+                        hasTodayCard: todaySlot != nil,
                         dayGroups: dayGroups,
                         videoPhotoIDs: videoPhotoIDs,
                         videoDurationsByPhotoID: videoDurationsByPhotoID,
@@ -364,6 +368,7 @@ struct RecentPage: View {
     @ViewBuilder
     private func localPhotosSection(
         feed: RecentFeed,
+        hasTodayCard: Bool,
         dayGroups: [RecentDayGroup],
         videoPhotoIDs: Set<String>,
         videoDurationsByPhotoID: [String: Double],
@@ -407,7 +412,7 @@ struct RecentPage: View {
                 Spacer(minLength: 0)
             }
             .padding(.vertical, 24)
-        } else if feed.updates.isEmpty && feed.unwritten.isEmpty {
+        } else if feed.updates.isEmpty && feed.unwritten.isEmpty && !hasTodayCard {
             PaperEmptyState(
                 symbol: "photo",
                 title: String(localized: "No photos yet")
