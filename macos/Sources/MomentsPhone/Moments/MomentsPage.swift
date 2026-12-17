@@ -109,6 +109,7 @@ struct MomentsPage: View {
             recentDayDraftVersion: actions.recentDayDraftVersion,
             mediaIndexVersion: actions.mediaIndexVersion,
             peopleRevision: people?.revision ?? 0,
+            translationRevision: TranslationSearchFeeder.shared.revision,
             noSharedChapters: shelfState == .noSharedChapters,
             calendarKey: calendarKey
         )
@@ -330,6 +331,7 @@ struct MomentsPage: View {
                 actions: actions,
                 people: people?.people ?? [],
                 personIDsByPhoto: people?.personIDsByPhoto ?? [:],
+                translatedTermsBySourceHash: TranslationSearchFeeder.shared.termsBySourceHash,
                 filter: filter,
                 searchQuery: projection.debouncedSearchText,
                 calendar: calendar
@@ -347,6 +349,7 @@ struct MomentsPage: View {
             projection.updateSearchText(updated)
         }
         .onAppear {
+            TranslationSearchFeeder.shared.start()
             projection.syncSearchTextOnAppear(searchText)
             consumePendingFilterRequestIfNeeded(shelfState: shelfState)
         }
@@ -919,6 +922,7 @@ struct MomentsInputsCacheKey: Equatable, Hashable, Sendable {
     let recentDayDraftVersion: RecentActionsDayDraftVersion
     let mediaIndexVersion: RecentMediaIndexVersion
     let peopleRevision: Int
+    var translationRevision: Int = 0
     let noSharedChapters: Bool
     let calendarKey: MomentsGridCalendarKey
 }
@@ -1011,6 +1015,7 @@ final class MomentsAsyncProjectionController {
         actions: PhoneActions,
         people: [PhonePeople.Entry],
         personIDsByPhoto: [String: Set<String>],
+        translatedTermsBySourceHash: [String: [String]] = [:],
         filter: ChapterFilter,
         searchQuery: String,
         calendar: Calendar
@@ -1038,7 +1043,8 @@ final class MomentsAsyncProjectionController {
             actions: actions,
             people: people,
             personIDsByPhoto: personIDsByPhoto,
-            includeComments: true
+            includeComments: true,
+            translatedTermsBySourceHash: translatedTermsBySourceHash
         )
         let normalizedSearch: String = MomentsGridSearchQuery.normalized(from: searchQuery)
         let built = await Task.detached(priority: .userInitiated) {

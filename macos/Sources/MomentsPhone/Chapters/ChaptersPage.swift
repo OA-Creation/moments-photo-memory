@@ -93,6 +93,9 @@ struct ChaptersPage: View {
         .chapterRenameAlert(target: $renamingTarget) { (target: ChapterRenameTarget, updatedName: String) in
             _ = shelf.renameChapter(id: target.id, to: updatedName)
         }
+        .onAppear {
+            TranslationSearchFeeder.shared.start()
+        }
         .task(id: footprintsTaskKey) {
             let input = PhoneFootprintsBuilder.collectInput(shelf: shelf, status: status, people: people)
             let built = await PhoneFootprintsBuilder.buildAsync(input: input)
@@ -266,11 +269,13 @@ struct ChaptersPage: View {
             (people?.people ?? []).map { ($0.id, $0) },
             uniquingKeysWith: { first, _ in first }
         )
+        let translatedTerms = TranslationSearchFeeder.shared.termsBySourceHash
         return afterFilter.filter { (card: ChapterCard) -> Bool in
             let doc: ChapterSearchDocument = makeSearchDocument(
                 for: card,
                 commentsByMemory: commentsByMemory,
-                peopleByID: peopleByID
+                peopleByID: peopleByID,
+                translatedTermsBySourceHash: translatedTerms
             )
             return doc.matches(query: query, calendar: calendar)
         }
@@ -279,7 +284,8 @@ struct ChaptersPage: View {
     private func makeSearchDocument(
         for card: ChapterCard,
         commentsByMemory: [String: [String]],
-        peopleByID: [String: PhonePeople.Entry]
+        peopleByID: [String: PhonePeople.Entry],
+        translatedTermsBySourceHash: [String: [String]] = [:]
     ) -> ChapterSearchDocument {
         var places: [String] = card.cityNames + shelf.offlinePlaceNames(forChapter: card.id)
         var peopleNames: [String] = []
@@ -334,7 +340,8 @@ struct ChaptersPage: View {
             memoryTexts: memories,
             dayKeys: dayKeys,
             startDate: card.startDate,
-            endDate: card.endDate
+            endDate: card.endDate,
+            translatedTermsBySourceHash: translatedTermsBySourceHash
         )
     }
 

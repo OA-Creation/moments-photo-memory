@@ -842,4 +842,260 @@ final class TranslationEnginePhoneTests: XCTestCase {
         XCTAssertEqual(updatedBridgeGlossary.personNames, ["Lina M."])
         XCTAssertEqual(updatedBridgeGlossary.fingerprint, updatedViewGlossary.fingerprint)
     }
+
+    func testChapterSearchDocumentMatchesCachedCrossLanguageTranslationsFromFeeder() {
+        let cache = TranslationCache(
+            directoryURL: tempRoot.appendingPathComponent("ChapterSearchFeederCache", isDirectory: true)
+        )
+        let feeder = TranslationSearchFeeder()
+        feeder.attach(cache: cache, loadSynchronously: true)
+        defer { feeder.detach(clearIndex: false) }
+
+        let initialRevision = feeder.revision
+        let germanMemory = "Heißer Kakao am Kamogawa in Kyoto."
+        let chineseTitle = "京都樱花"
+
+        let docWithoutTranslations = ChapterSearchDocument(
+            chapterID: "trip-1",
+            title: chineseTitle,
+            placeNames: ["Kyoto"],
+            peopleNames: [],
+            relationExactWords: [],
+            memoryTexts: [germanMemory],
+            dayKeys: ["2026-04-02"],
+            startDate: nil,
+            endDate: nil
+        )
+        XCTAssertFalse(docWithoutTranslations.matches(query: "热可可"))
+        XCTAssertFalse(docWithoutTranslations.matches(query: "Kirschblüte"))
+
+        cache.store(
+            result: TranslationResult(
+                id: "m-1",
+                translatedText: "京都鸭川的热可可。",
+                sourceLanguage: .german,
+                targetLanguage: .chineseSimplified,
+                engineTier: .appleHighFidelity,
+                providerDisplayName: "Apple"
+            ),
+            sourceText: germanMemory
+        )
+        cache.store(
+            result: TranslationResult(
+                id: "t-1",
+                translatedText: "Kirschblüte in Kyoto",
+                sourceLanguage: .chineseSimplified,
+                targetLanguage: .german,
+                engineTier: .appleHighFidelity,
+                providerDisplayName: "Apple"
+            ),
+            sourceText: chineseTitle
+        )
+
+        XCTAssertGreaterThan(feeder.revision, initialRevision)
+
+        let docWithTranslations = ChapterSearchDocument(
+            chapterID: "trip-1",
+            title: chineseTitle,
+            placeNames: ["Kyoto"],
+            peopleNames: [],
+            relationExactWords: [],
+            memoryTexts: [germanMemory],
+            dayKeys: ["2026-04-02"],
+            startDate: nil,
+            endDate: nil,
+            translatedTermsBySourceHash: feeder.termsBySourceHash
+        )
+        XCTAssertTrue(docWithTranslations.matches(query: "热可可"), "Chinese query must match German memory via TranslationSearchFeeder")
+        XCTAssertTrue(docWithTranslations.matches(query: "Kirschblüte"), "German query must match Chinese chapter title via TranslationSearchFeeder")
+
+        let revisionBeforeClear = feeder.revision
+        cache.clearAll()
+        XCTAssertGreaterThan(feeder.revision, revisionBeforeClear)
+
+        let docAfterClear = ChapterSearchDocument(
+            chapterID: "trip-1",
+            title: chineseTitle,
+            placeNames: ["Kyoto"],
+            peopleNames: [],
+            relationExactWords: [],
+            memoryTexts: [germanMemory],
+            dayKeys: ["2026-04-02"],
+            startDate: nil,
+            endDate: nil,
+            translatedTermsBySourceHash: feeder.termsBySourceHash
+        )
+        XCTAssertFalse(docAfterClear.matches(query: "热可可"), "Cleared translation cache must no longer match stale translation terms")
+    }
+
+    func testMomentsGridProjectionAndAsyncControllerMatchCachedTranslationsAcrossLanguages() async throws {
+        let wasReplicaEnabled = PhotoReplica.isEnabled
+        PhotoReplica.isEnabled = true
+        defer { PhotoReplica.isEnabled = wasReplicaEnabled }
+
+        let session = try PhoneSession.openInMemory(scenario: nil, startsStore: true)
+        let context = session.container.mainContext
+        let calendar = Calendar(identifier: .gregorian)
+        let captureDate = Date(timeIntervalSince1970: 1_775_000_000)
+
+        let chapterTitle = "Herbst am Kamogawa"
+        let germanMemory = "Wir haben heißen Kakao am Fluss getrunken."
+        let chineseReply = "下次秋天再一起来吃乌冬面"
+
+        let trip = Trip(id: "trip-t5", name: chapterTitle, startDate: captureDate, endDate: captureDate)
+        let item = MediaItem(id: "photo-t5", captureDate: captureDate, tripID: trip.id, trip: trip)
+        item.sourceRaw = SyncModelCoding.sharedSourceRaw
+        item.ownerAccountID = "partner-synthetic"
+        let memory = Memory(
+            id: "mem-t5",
+            text: germanMemory,
+            author: .partner,
+            authorAccountID: "partner-synthetic",
+            updatedBy: "partner-synthetic",
+            mediaItem: item
+        )
+        let comment = Comment(
+            id: "com-t5",
+            memoryID: memory.id,
+            text: chineseReply,
+            authorAccountID: MomentsAccount.localID
+        )
+        context.insert(trip)
+        context.insert(item)
+        context.insert(memory)
+        context.insert(comment)
+        try context.save()
+        session.store.refreshNow()
+
+        let deadline = Date().addingTimeInterval(10)
+        while (!session.shelf.isBuilt || session.shelf.cards.isEmpty) && Date() < deadline {
+            _ = await session.shelf.refresh()
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertFalse(session.shelf.cards.isEmpty)
+
+        let cache = TranslationCache(
+            directoryURL: tempRoot.appendingPathComponent("MomentsSearchFeederCache", isDirectory: true)
+        )
+        let feeder = TranslationSearchFeeder()
+        feeder.attach(cache: cache, loadSynchronously: true)
+        defer { feeder.detach(clearIndex: false) }
+
+        let controller = MomentsAsyncProjectionController()
+        let keyWithoutTranslations = MomentsInputsCacheKey(
+            shelfRevision: session.shelf.revision,
+            collectionMemoriesRevision: session.shelf.collectionMemoriesRevision,
+            cardCount: session.shelf.cards.count,
+            commentsRevision: session.actions.commentsRevision,
+            favoritesRevision: session.actions.favoritesRevision,
+            recentDayDraftVersion: session.actions.recentDayDraftVersion,
+            mediaIndexVersion: session.actions.mediaIndexVersion,
+            peopleRevision: session.people.revision,
+            translationRevision: feeder.revision,
+            noSharedChapters: false,
+            calendarKey: MomentsGridCalendarKey(calendar)
+        )
+        await controller.rebuildInputsIfNeeded(
+            key: keyWithoutTranslations,
+            shelf: session.shelf,
+            actions: session.actions,
+            people: session.people.people,
+            personIDsByPhoto: session.people.personIDsByPhoto,
+            translatedTermsBySourceHash: feeder.termsBySourceHash,
+            filter: .none,
+            searchQuery: "热可可",
+            calendar: calendar
+        )
+        XCTAssertEqual(controller.snapshot.displayedCount, 0, "Without cached translations, Chinese query must not match German memory")
+
+        // Store zh <-> de translations for memory, reply, and chapter title.
+        cache.store(
+            result: TranslationResult(
+                id: "m-t5",
+                translatedText: "我们在河边喝了热可可。",
+                sourceLanguage: .german,
+                targetLanguage: .chineseSimplified,
+                engineTier: .appleHighFidelity,
+                providerDisplayName: "Apple"
+            ),
+            sourceText: germanMemory
+        )
+        cache.store(
+            result: TranslationResult(
+                id: "c-t5",
+                translatedText: "Nächsten Herbst essen wir wieder Udon zusammen.",
+                sourceLanguage: .chineseSimplified,
+                targetLanguage: .german,
+                engineTier: .appleHighFidelity,
+                providerDisplayName: "Apple"
+            ),
+            sourceText: chineseReply
+        )
+        cache.store(
+            result: TranslationResult(
+                id: "t-t5",
+                translatedText: "鸭川秋日",
+                sourceLanguage: .german,
+                targetLanguage: .chineseSimplified,
+                engineTier: .appleHighFidelity,
+                providerDisplayName: "Apple"
+            ),
+            sourceText: chapterTitle
+        )
+
+        let versionBefore = controller.inputsVersion
+        let keyWithTranslations = MomentsInputsCacheKey(
+            shelfRevision: keyWithoutTranslations.shelfRevision,
+            collectionMemoriesRevision: keyWithoutTranslations.collectionMemoriesRevision,
+            cardCount: keyWithoutTranslations.cardCount,
+            commentsRevision: keyWithoutTranslations.commentsRevision,
+            favoritesRevision: keyWithoutTranslations.favoritesRevision,
+            recentDayDraftVersion: keyWithoutTranslations.recentDayDraftVersion,
+            mediaIndexVersion: keyWithoutTranslations.mediaIndexVersion,
+            peopleRevision: keyWithoutTranslations.peopleRevision,
+            translationRevision: feeder.revision,
+            noSharedChapters: false,
+            calendarKey: keyWithoutTranslations.calendarKey
+        )
+        await controller.rebuildInputsIfNeeded(
+            key: keyWithTranslations,
+            shelf: session.shelf,
+            actions: session.actions,
+            people: session.people.people,
+            personIDsByPhoto: session.people.personIDsByPhoto,
+            translatedTermsBySourceHash: feeder.termsBySourceHash,
+            filter: .none,
+            searchQuery: "热可可",
+            calendar: calendar
+        )
+        XCTAssertGreaterThan(controller.inputsVersion, versionBefore, "translationRevision bump must rebuild Moments search index")
+        XCTAssertEqual(controller.snapshot.allVisibleIDs, ["photo-t5"], "Chinese query must match German memory")
+
+        // Verify German query matches Chinese reply and Chinese query matches German chapter title via MomentsGridProjection.
+        let inputs = MomentsGridProjection.inputs(
+            from: session.shelf,
+            actions: session.actions,
+            people: session.people.people,
+            personIDsByPhoto: session.people.personIDsByPhoto,
+            translatedTermsBySourceHash: feeder.termsBySourceHash
+        )
+        let index = MomentsGridProjection.buildSearchIndex(from: inputs, calendar: calendar)
+        let udonMatches = MomentsGridProjection.sections(from: inputs, searchQuery: "Udon", searchIndex: index, calendar: calendar)
+        XCTAssertEqual(udonMatches.flatMap(\.photos).map(\.id), ["photo-t5"], "German query must match Chinese reply")
+        let titleMatches = MomentsGridProjection.sections(from: inputs, searchQuery: "鸭川", searchIndex: index, calendar: calendar)
+        XCTAssertEqual(titleMatches.flatMap(\.photos).map(\.id), ["photo-t5"], "Chinese query must match German chapter title")
+
+        // Clearing TranslationCache invalidates the feeder and removes cross-language hits.
+        cache.clearAll()
+        let clearedInputs = MomentsGridProjection.inputs(
+            from: session.shelf,
+            actions: session.actions,
+            people: session.people.people,
+            personIDsByPhoto: session.people.personIDsByPhoto,
+            translatedTermsBySourceHash: feeder.termsBySourceHash
+        )
+        let clearedIndex = MomentsGridProjection.buildSearchIndex(from: clearedInputs, calendar: calendar)
+        let afterClear = MomentsGridProjection.sections(from: clearedInputs, searchQuery: "热可可", searchIndex: clearedIndex, calendar: calendar)
+        XCTAssertTrue(afterClear.isEmpty)
+    }
 }

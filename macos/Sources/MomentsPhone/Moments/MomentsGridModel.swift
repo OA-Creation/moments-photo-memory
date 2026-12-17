@@ -40,6 +40,7 @@ struct MomentsPhotoEntry: Identifiable, Equatable, Sendable {
     /// day/chapter without marking an unwritten photo as individually written.
     let collectionMemoryTexts: [String]
     let commentTexts: [String]
+    let translatedTexts: [String]
     let personIDs: Set<String>
 
     init(
@@ -60,6 +61,7 @@ struct MomentsPhotoEntry: Identifiable, Equatable, Sendable {
         memoryTexts: [String],
         collectionMemoryTexts: [String] = [],
         commentTexts: [String],
+        translatedTexts: [String] = [],
         personIDs: Set<String> = []
     ) {
         self.id = id
@@ -79,6 +81,7 @@ struct MomentsPhotoEntry: Identifiable, Equatable, Sendable {
         self.memoryTexts = memoryTexts
         self.collectionMemoryTexts = collectionMemoryTexts
         self.commentTexts = commentTexts
+        self.translatedTexts = translatedTexts
         self.personIDs = personIDs
     }
 
@@ -107,7 +110,7 @@ struct MomentsPhotoEntry: Identifiable, Equatable, Sendable {
             peopleNames: peopleNames,
             relationExactWords: relationExactWords,
             memoryTexts: memoryTexts + collectionMemoryTexts,
-            commentTexts: commentTexts,
+            commentTexts: commentTexts + translatedTexts,
             dayKey: dayKey,
             date: date,
             isVideo: isVideo,
@@ -173,6 +176,7 @@ struct MomentsProjectionSourceSnapshot: Sendable {
     let personIDsByPhoto: [String: Set<String>]
     let personTermsByID: [String: PersonSearchTerms]
     let includeComments: Bool
+    let translatedTermsBySourceHash: [String: [String]]
 }
 
 /// Pure grouping, sorting, searching, filtering, and routing helpers for the
@@ -187,7 +191,8 @@ enum MomentsGridProjection {
         actions: PhoneActions,
         people: [PhonePeople.Entry] = [],
         personIDsByPhoto: [String: Set<String>] = [:],
-        includeComments: Bool = true
+        includeComments: Bool = true,
+        translatedTermsBySourceHash: [String: [String]] = [:]
     ) -> MomentsProjectionSourceSnapshot {
         let commentsByMemory: [String: [String]] = includeComments ? actions.commentTextsByMemoryID() : [:]
         let rawFavorites: Set<String> = actions.favoritePhotoIDs()
@@ -274,7 +279,8 @@ enum MomentsGridProjection {
             livePhotoIDs: livePhotoIDs,
             personIDsByPhoto: mergedPersonIDsByPhoto,
             personTermsByID: personTermsByID,
-            includeComments: includeComments
+            includeComments: includeComments,
+            translatedTermsBySourceHash: translatedTermsBySourceHash
         )
     }
 
@@ -397,6 +403,19 @@ enum MomentsGridProjection {
                             }
                         }
 
+                        let translatedTexts: [String]
+                        if snapshot.translatedTermsBySourceHash.isEmpty {
+                            translatedTexts = []
+                        } else {
+                            var sourceTexts: [String] = memoryTexts + combinedCollectionMemories + commentTexts
+                            if !isDailyLife, !sectionTitle.isEmpty { sourceTexts.append(sectionTitle) }
+                            if !item.title.isEmpty { sourceTexts.append(item.title) }
+                            translatedTexts = TranslationSearchFeeder.translatedTerms(
+                                for: sourceTexts,
+                                in: snapshot.translatedTermsBySourceHash
+                            )
+                        }
+
                         entries.append(MomentsPhotoEntry(
                             id: item.id,
                             chapterID: sectionChapterID,
@@ -415,6 +434,7 @@ enum MomentsGridProjection {
                             memoryTexts: memoryTexts,
                             collectionMemoryTexts: combinedCollectionMemories,
                             commentTexts: commentTexts,
+                            translatedTexts: translatedTexts,
                             personIDs: mergedPersonIDs
                         ))
                     }
@@ -459,14 +479,16 @@ enum MomentsGridProjection {
         actions: PhoneActions,
         people: [PhonePeople.Entry] = [],
         personIDsByPhoto: [String: Set<String>] = [:],
-        includeComments: Bool = true
+        includeComments: Bool = true,
+        translatedTermsBySourceHash: [String: [String]] = [:]
     ) -> [MomentsSectionInput] {
         let snapshot = captureSourceSnapshot(
             from: shelf,
             actions: actions,
             people: people,
             personIDsByPhoto: personIDsByPhoto,
-            includeComments: includeComments
+            includeComments: includeComments,
+            translatedTermsBySourceHash: translatedTermsBySourceHash
         )
         return buildInputs(from: snapshot)
     }
