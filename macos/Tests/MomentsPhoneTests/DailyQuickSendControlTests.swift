@@ -1,0 +1,77 @@
+import MomentsCore
+import SwiftUI
+import UIKit
+import XCTest
+@testable import MomentsPhone
+
+@MainActor
+final class DailyQuickSendControlTests: XCTestCase {
+    private func hostSize(of view: some View, colorScheme: ColorScheme = .light, width: CGFloat = 360) -> CGSize {
+        let controller = UIHostingController(rootView: view.environment(\.colorScheme, colorScheme))
+        controller.view.frame = CGRect(x: 0, y: 0, width: width, height: 120)
+        controller.view.setNeedsLayout()
+        controller.view.layoutIfNeeded()
+        return controller.sizeThatFits(in: CGSize(width: width, height: 240))
+    }
+
+    func testRecipientSendControlRendersAllModesInLightAndDark() {
+        let couple = DailyRecipientOption(recipient: .couple, name: "Us", kind: .couple, memberCount: 2, avatarInitials: ["M", "L"])
+        let friends = DailyRecipientOption(recipient: .circle(id: "friends"), name: "Close Friends", kind: .group, memberCount: 3, avatarInitials: ["J", "A"])
+        let modes: [RecipientSendControlMode] = [
+            .onlyMe,
+            .chooseRecipient,
+            .single(couple),
+            .multiple([couple, friends]),
+            .autoPreselectChips([couple, friends])
+        ]
+        for scheme in [ColorScheme.light, ColorScheme.dark] {
+            for mode in modes {
+                let size = hostSize(
+                    of: RecipientSendControl(mode: mode, onOpenPicker: {}, onRemoveAutoChip: { _ in }, onSend: {}),
+                    colorScheme: scheme
+                )
+                XCTAssertGreaterThan(size.width, 44)
+                XCTAssertGreaterThanOrEqual(size.height, 36)
+            }
+        }
+    }
+
+    func testUndoSendBannerRendersActiveAndRejectedStates() {
+        let active = UndoSendBannerState(
+            draftID: "draft-1",
+            recipientNames: ["Us", "Close Friends"],
+            avatarInitials: ["M", "J"],
+            remainingSeconds: 3.4,
+            progress: 0.68
+        )
+        let rejected = UndoSendBannerState(
+            draftID: "draft-1",
+            recipientNames: ["Us"],
+            avatarInitials: ["M", "L"],
+            remainingSeconds: 0,
+            progress: 0,
+            undoRejected: true
+        )
+        for scheme in [ColorScheme.light, ColorScheme.dark] {
+            let activeSize = hostSize(of: UndoSendBanner(state: active, onUndo: {}), colorScheme: scheme)
+            XCTAssertGreaterThan(activeSize.width, 200)
+            XCTAssertGreaterThan(activeSize.height, 44)
+
+            let rejectedSize = hostSize(of: UndoSendBanner(state: rejected, onUndo: {}), colorScheme: scheme)
+            XCTAssertGreaterThan(rejectedSize.width, 200)
+            XCTAssertGreaterThan(rejectedSize.height, 44)
+        }
+    }
+
+    func testQuickSendStringsResolveFromRecentCatalog() {
+        let keys = [
+            "Us", "Only me", "Choose…", "Send to", "Undo Send",
+            "New Daily Circle", "Manage Circles", "Leave Circle", "Dissolve Circle",
+            "Save for Only Me", "Share with Other Friends…", "Includes others · Tap Send"
+        ]
+        for key in keys {
+            let value = L10nTable.recent.localized(key)
+            XCTAssertFalse(value.isEmpty, "Missing Recent catalog entry for \(key)")
+        }
+    }
+}

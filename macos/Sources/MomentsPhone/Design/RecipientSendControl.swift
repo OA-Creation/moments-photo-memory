@@ -1,0 +1,175 @@
+import MomentsCore
+import SwiftUI
+
+/// Compact avatar badge used inside `RecipientSendControl` and `UndoSendBanner`:
+/// draws real person faces when available or warm-paper palette initials.
+struct DailyRecipientBadge: View {
+    let initials: [String]; let avatars: [Image]; var side: CGFloat = 22; var isCouple: Bool = false
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let slots = min(2, max(1, max(avatars.count, initials.count)))
+        let ring = colorScheme == .dark ? Paper.canvas.opacity(0.9) : Color.white.opacity(0.92)
+        HStack(spacing: -side * 0.28) {
+            ForEach(0..<slots, id: \.self) { index in
+                Group {
+                    if index < avatars.count {
+                        avatars[index].resizable().scaledToFill()
+                    } else {
+                        let tone = isCouple ? (index == 0 ? Paper.accent : Paper.partner) : (index == 0 ? Paper.positive : Paper.partner)
+                        ZStack {
+                            tone
+                            Text(verbatim: index < initials.count ? initials[index] : "")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(Color.white)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.6)
+                        }
+                    }
+                }
+                .frame(width: side, height: side)
+                .clipShape(Circle())
+                .overlay(Circle().strokeBorder(ring, lineWidth: 1.5))
+                .zIndex(Double(slots - index))
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// Top-right iOS 26 Liquid Glass quick-send control on `WritingPage`:
+/// left recipient avatar pill (or up to 2 removable auto-preselect chips / `Only me`)
+/// paired with a 44×44 pt `.prominent` terracotta circle (`paperplane.fill` → `checkmark`).
+struct RecipientSendControl: View {
+    let mode: RecipientSendControlMode
+    var avatarsByRecipient: [DailyRecipient: [Image]] = [:]; var isSendEnabled: Bool = true
+    let onOpenPicker: () -> Void; var onRemoveAutoChip: (DailyRecipient) -> Void = { _ in }; let onSend: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var showsCheckmark: Bool { if case .onlyMe = mode { return true }; return false }
+
+    var body: some View {
+        GlassEffectContainer(spacing: 8) {
+            HStack(spacing: 8) {
+                leftPills
+                sendCircle
+            }
+        }
+        .animation(Motion.animation(Motion.quick, reduceMotion: reduceMotion), value: mode)
+    }
+
+    @ViewBuilder
+    private var leftPills: some View {
+        switch mode {
+        case .onlyMe:
+            pillButton(accessibilityID: "writing.recipient.pill", action: onOpenPicker) {
+                HStack(spacing: 5) {
+                    Image(systemName: "lock.fill").font(.caption.weight(.semibold)).accessibilityHidden(true)
+                    Text("Only me", tableName: "Recent").lineLimit(1)
+                }
+            }
+            .accessibilityLabel(Text("Only me", tableName: "Recent"))
+            .accessibilityHint(Text("Choose recipients", tableName: "Recent"))
+
+        case .chooseRecipient:
+            pillButton(accessibilityID: "writing.recipient.pill", action: onOpenPicker) {
+                HStack(spacing: 5) {
+                    Image(systemName: "person.2").font(.caption.weight(.semibold)).accessibilityHidden(true)
+                    Text("Choose…", tableName: "Recent").lineLimit(1)
+                    chevronIcon
+                }
+            }
+            .accessibilityLabel(Text("Choose recipients", tableName: "Recent"))
+
+        case .single(let option):
+            pillButton(accessibilityID: "writing.recipient.pill", action: onOpenPicker) {
+                HStack(spacing: 6) {
+                    DailyRecipientBadge(initials: option.avatarInitials, avatars: avatarsByRecipient[option.recipient] ?? [], side: 22, isCouple: option.kind == .couple)
+                    Text(verbatim: option.name).lineLimit(1).minimumScaleFactor(0.85)
+                    chevronIcon
+                }
+            }
+            .accessibilityLabel(Text(verbatim: option.name))
+            .accessibilityHint(Text("Choose recipients", tableName: "Recent"))
+
+        case .multiple(let options):
+            let faces = options.prefix(2).compactMap { avatarsByRecipient[$0.recipient]?.first }
+            let letters = options.prefix(2).compactMap { $0.avatarInitials.first ?? String($0.name.prefix(1)) }
+            pillButton(accessibilityID: "writing.recipient.pill", action: onOpenPicker) {
+                HStack(spacing: 6) {
+                    DailyRecipientBadge(initials: letters, avatars: faces, side: 22)
+                    Text("\(options.count) circles", tableName: "Recent").lineLimit(1).monospacedDigit()
+                    chevronIcon
+                }
+            }
+            .accessibilityLabel(Text("\(options.count) circles", tableName: "Recent"))
+            .accessibilityHint(Text("Choose recipients", tableName: "Recent"))
+
+        case .autoPreselectChips(let options):
+            ForEach(options) { option in autoChip(for: option) }
+        }
+    }
+
+    private func autoChip(for option: DailyRecipientOption) -> some View {
+        HStack(spacing: 5) {
+            Button(action: onOpenPicker) {
+                HStack(spacing: 5) {
+                    DailyRecipientBadge(initials: Array(option.avatarInitials.prefix(1)), avatars: Array((avatarsByRecipient[option.recipient] ?? []).prefix(1)), side: 20, isCouple: option.kind == .couple)
+                    Text(verbatim: option.name).lineLimit(1).minimumScaleFactor(0.85)
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("writing.recipient.chip.\(option.id)")
+
+            Button { onRemoveAutoChip(option.recipient) } label: {
+                Image(systemName: "xmark").font(.caption2.weight(.bold)).padding(4).contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text("Remove \(option.name)", tableName: "Recent"))
+            .accessibilityIdentifier("writing.recipient.chip.remove.\(option.id)")
+        }
+        .font(.subheadline.weight(.medium))
+        .foregroundStyle(Color.white)
+        .padding(.leading, 6)
+        .padding(.trailing, 8)
+        .frame(minHeight: PhoneMetrics.chip + 4)
+        .glassEffect(PhoneGlass.onPhoto.glass(interactive: true), in: Capsule())
+    }
+
+    private func pillButton<Label: View>(accessibilityID: String, action: @escaping () -> Void, @ViewBuilder label: () -> Label) -> some View {
+        Button(action: action) {
+            label()
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(Color.white)
+                .padding(.horizontal, 10)
+                .frame(minHeight: PhoneMetrics.chip + 4)
+        }
+        .buttonStyle(.glass(PhoneGlass.onPhoto.glass(interactive: true)))
+        .buttonBorderShape(.capsule)
+        .accessibilityIdentifier(accessibilityID)
+    }
+
+    private var sendCircle: some View {
+        Button(action: onSend) {
+            Image(systemName: showsCheckmark ? "checkmark" : "paperplane.fill")
+                .imageScale(.large)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Color.white)
+                .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+                .frame(minWidth: 28, minHeight: 28)
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                .accessibilityHidden(true)
+        }
+        .buttonStyle(.glassProminent)
+        .buttonBorderShape(.circle)
+        .tint(PhoneGlass.accentFill)
+        .disabled(!isSendEnabled)
+        .simultaneousGesture(LongPressGesture(minimumDuration: 0.45).onEnded { _ in onOpenPicker() })
+        .accessibilityLabel(showsCheckmark ? Text("Save for only me", tableName: "Recent") : Text("Send daily photo", tableName: "Recent"))
+        .accessibilityIdentifier("writing.recipient.send")
+    }
+
+    private var chevronIcon: some View {
+        Image(systemName: "chevron.down").font(.caption2.weight(.semibold)).opacity(0.8).accessibilityHidden(true)
+    }
+}
