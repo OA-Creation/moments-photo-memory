@@ -8,6 +8,15 @@ final class ChaptersTourUITests: PhoneTourCase {
         begin("03", "篇章")
         if openTab("tab.chapters") {
             shot("01", "篇章（三个篇章）", when: "chapters.card", else: "「篇章」里没有篇章卡")
+            if let footprintsBar = find("chapters.footprints.bar", timeout: 5) {
+                footprintsBar.tap()
+                shot("06", "足迹世界地图", when: "footprints.map.screen", else: "点足迹条后没有打开全屏世界地图")
+                if let closeMap = find("footprints.map.close", timeout: 5) {
+                    closeMap.tap()
+                }
+            } else {
+                missing("06", "足迹世界地图", "「篇章」顶部没有足迹条")
+            }
             if let filterButton = find("chapters.filter.open") {
                 filterButton.tap()
                 shot("03", "筛选面板", when: "chapters.filter.sheet", else: "点「筛选」后没有弹出筛选面板")
@@ -37,6 +46,7 @@ final class ChaptersTourUITests: PhoneTourCase {
             missing("03", "筛选面板", "底栏没有「篇章」")
             missing("04", "长按篇章卡片", "底栏没有「篇章」")
             missing("05", "筛选面板推入的地点页", "底栏没有「篇章」")
+            missing("06", "足迹世界地图", "底栏没有「篇章」")
         }
         relaunch(scenario: "empty")
         if openTab("tab.chapters") {
