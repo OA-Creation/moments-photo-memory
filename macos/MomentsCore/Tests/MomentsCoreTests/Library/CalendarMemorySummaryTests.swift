@@ -297,4 +297,134 @@ final class CalendarMemorySummaryTests: XCTestCase {
             XCTAssertEqual(slots[3].dayNumber, 1)
         }
     }
+
+    func testMonthAndYearSummaryInitDefendAgainstDuplicatesCrossMonthAndUnsortedInput() throws {
+        let octYM = try XCTUnwrap(CalendarYearMonth(year: 2026, month: 10))
+        let sep14 = try XCTUnwrap(CalendarDayKey(parsing: "2026-09-14"))
+        let oct14 = try XCTUnwrap(CalendarDayKey(parsing: "2026-10-14"))
+
+        let first = CalendarDaySummary(
+            dayKey: oct14, photoIDs: ["a"], coverPhotoID: "a",
+            writtenMemoryCount: 0, writer: .none, primaryPlaceName: nil, seasonTone: .whisper
+        )
+        let replacement = CalendarDaySummary(
+            dayKey: oct14, photoIDs: ["a", "b"], coverPhotoID: "b",
+            writtenMemoryCount: 1, writer: .me, primaryPlaceName: "Kyoto", seasonTone: .soft
+        )
+        let foreign = CalendarDaySummary(
+            dayKey: sep14, photoIDs: ["x"], coverPhotoID: "x",
+            writtenMemoryCount: 2, writer: .both, primaryPlaceName: "Osaka", seasonTone: .warm
+        )
+
+        // Must not fatal-trap on duplicate day 14 and must ignore September's day.
+        let oct = CalendarMonthSummary(yearMonth: octYM, days: [first, foreign, replacement])
+        XCTAssertEqual(oct.activeDayCount, 1)
+        XCTAssertEqual(oct.photoCount, 2)
+        XCTAssertEqual(oct.writtenMemoryCount, 1)
+        XCTAssertEqual(oct.day(number: 14), replacement)
+
+        // CalendarYearSummary looks up by calendar month number even for unsorted subsets and drops other years.
+        let apr2026 = CalendarMonthSummary(yearMonth: try XCTUnwrap(CalendarYearMonth(year: 2026, month: 4)), days: [])
+        let oct2025 = CalendarMonthSummary(yearMonth: try XCTUnwrap(CalendarYearMonth(year: 2025, month: 10)), days: [])
+        let yearSummary = CalendarYearSummary(year: 2026, months: [oct, oct2025, apr2026])
+        XCTAssertEqual(yearSummary.months.map(\.yearMonth.month), [4, 10])
+        XCTAssertEqual(yearSummary.month(10)?.photoCount, 2)
+        XCTAssertEqual(yearSummary.month(4)?.photoCount, 0)
+        XCTAssertNil(yearSummary.month(1))
+    }
+
+    func testEmptyMonthLeapFebAndZeroLeadingBlankGridSlots() throws {
+        let mondayFirst = makeCalendar(identifier: "UTC", firstWeekday: 2)
+        let empty = CalendarMemorySummary.aggregate(photos: [], calendar: mondayFirst)
+
+        // Leap-year February 2024 (29 days; Feb 1, 2024 is Thursday -> 3 leading blanks Monday-first).
+        let feb2024 = try XCTUnwrap(empty.monthSummary(year: 2024, month: 2))
+        let febSlots = feb2024.gridSlots(calendar: mondayFirst)
+        XCTAssertEqual(febSlots.count, 3 + 29)
+        XCTAssertEqual(feb2024.dayTones(), Array(repeating: .empty, count: 29))
+        XCTAssertTrue(febSlots.allSatisfy { !$0.hasPhotos })
+
+        // June 1, 2026 is a Monday -> 0 leading blanks in Monday-first layout.
+        let jun2026 = try XCTUnwrap(empty.monthSummary(year: 2026, month: 6))
+        let junSlots = jun2026.gridSlots(calendar: mondayFirst)
+        XCTAssertEqual(junSlots.count, 30)
+        XCTAssertEqual(junSlots.first?.dayNumber, 1)
+        XCTAssertEqual(junSlots.last?.dayNumber, 30)
+    }
+
+    func testTieBreakingForPrimaryPlaceAndCoverPhotoID() throws {
+        let utc = makeCalendar(identifier: "UTC")
+        let t1 = try makeDate(2026, 10, 14, hour: 9, calendar: utc)
+        let t2 = try makeDate(2026, 10, 14, hour: 10, calendar: utc)
+
+        // Equal frequency places ("Uji" x1 at t1, "Nara" x1 at t2): earliest chronological photo wins.
+        // Equal cover priority (both favorite, no memories): earliest photo ("p-early") wins.
+        let photos = [
+            CalendarPhotoItem(id: "p-late", localDayKey: "2026-10-14", captureDate: t2, isFavorite: true, placeName: "Nara"),
+            CalendarPhotoItem(id: "p-early", localDayKey: "2026-10-14", captureDate: t1, isFavorite: true, placeName: "Uji"),
+        ]
+        let index = CalendarMemorySummary.aggregate(photos: photos, calendar: utc)
+        let day = try XCTUnwrap(index.monthSummary(year: 2026, month: 10)?.day(number: 14))
+        XCTAssertEqual(day.primaryPlaceName, "Uji")
+        XCTAssertEqual(day.coverPhotoID, "p-early")
+
+        // Equal timestamp and equal priority: lexicographically smallest ID wins deterministically.
+        let sameTimePhotos = [
+            CalendarPhotoItem(id: "b-photo", localDayKey: "2026-10-15", captureDate: t1, isFavorite: true),
+            CalendarPhotoItem(id: "a-photo", localDayKey: "2026-10-15", captureDate: t1, isFavorite: true),
+        ]
+        let sameTimeIndex = CalendarMemorySummary.aggregate(photos: sameTimePhotos, calendar: utc)
+        let day15 = try XCTUnwrap(sameTimeIndex.monthSummary(year: 2026, month: 10)?.day(number: 15))
+        XCTAssertEqual(day15.photoIDs, ["a-photo", "b-photo"])
+        XCTAssertEqual(day15.coverPhotoID, "a-photo")
+    }
+
+    func testZeroCountDayMemoryItemIsIgnoredWithoutCreatingDayBucket() throws {
+        let utc = makeCalendar(identifier: "UTC")
+        let index = CalendarMemorySummary.aggregate(
+            photos: [],
+            dayMemories: [CalendarDayMemoryItem(dayKey: "2026-10-14", isOwn: true, count: 0)],
+            calendar: utc
+        )
+        XCTAssertTrue(index.daysByKey.isEmpty)
+        XCTAssertTrue(index.availableMonths.isEmpty)
+        XCTAssertEqual(index.totalWrittenMemoryCount, 0)
+    }
+
+    func testToneLevelMonotonicityAcrossAllBoostsAndColoringModes() {
+        let policies: [CalendarMemoryPolicy] = [
+            CalendarMemoryPolicy(coloringMode: .photosAndMemories, writtenMemoryToneBoost: 0),
+            CalendarMemoryPolicy(coloringMode: .photosAndMemories, writtenMemoryToneBoost: 1),
+            CalendarMemoryPolicy(coloringMode: .photosAndMemories, writtenMemoryToneBoost: 2),
+            CalendarMemoryPolicy(coloringMode: .photosOnly),
+            CalendarMemoryPolicy(coloringMode: .memoriesOnly),
+        ]
+
+        for policy in policies {
+            XCTAssertFalse(policy.showsNumbersOnSeasonTiles)
+            XCTAssertFalse(policy.tracksStreaks)
+
+            for photos in 0...20 {
+                for memories in 0...5 {
+                    let current = policy.toneLevel(photoCount: photos, writtenMemoryCount: memories)
+                    if photos > 0 {
+                        let fewerPhotos = policy.toneLevel(photoCount: photos - 1, writtenMemoryCount: memories)
+                        XCTAssertGreaterThanOrEqual(
+                            current,
+                            fewerPhotos,
+                            "Non-monotonic in photoCount for \(policy) at photos=\(photos), memories=\(memories)"
+                        )
+                    }
+                    if memories > 0 {
+                        let fewerMemories = policy.toneLevel(photoCount: photos, writtenMemoryCount: memories - 1)
+                        XCTAssertGreaterThanOrEqual(
+                            current,
+                            fewerMemories,
+                            "Non-monotonic in writtenMemoryCount for \(policy) at photos=\(photos), memories=\(memories)"
+                        )
+                    }
+                }
+            }
+        }
+    }
 }

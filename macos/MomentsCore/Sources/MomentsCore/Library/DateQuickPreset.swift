@@ -19,17 +19,21 @@ extension Calendar {
 /// Centralized policy for one-tap date filter presets (P-FilterCal Q2).
 public struct DateQuickPresetPolicy: Equatable, Hashable, Sendable {
     public let orderedPresets: [DateQuickPreset]
+    /// Inclusive calendar day count for `.last30Days`.
     public let rollingWindowDays: Int
     /// Whether quick-presets sit inline in the primary filter bar (Q2 A, recommended).
     public let showsInlinePresets: Bool
 
     public init(
         orderedPresets: [DateQuickPreset] = [.last30Days, .thisYear, .lastYear],
-        rollingWindowDays: Int = 30, showsInlinePresets: Bool = true
+        rollingWindowDays: Int = 30,
+        showsInlinePresets: Bool = true
     ) {
-        self.orderedPresets = orderedPresets; self.rollingWindowDays = max(1, rollingWindowDays)
+        self.orderedPresets = orderedPresets
+        self.rollingWindowDays = max(1, rollingWindowDays)
         self.showsInlinePresets = showsInlinePresets
     }
+
     public static let recommended = DateQuickPresetPolicy()
 }
 
@@ -40,9 +44,17 @@ public struct DateQuickRange: Equatable, Hashable, Sendable {
     public let to: Date
 
     public init(from: Date, to: Date) {
-        self.from = to < from ? to : from; self.to = to < from ? from : to
+        if to < from {
+            self.from = to
+            self.to = from
+        } else {
+            self.from = from
+            self.to = to
+        }
     }
 
+    /// Inclusive calendar day count computed from Gregorian YMD components in UTC,
+    /// avoiding 23-hour/25-hour DST step distortions (e.g. midnight spring-forward).
     public func dayCount(in calendar: Calendar = .current) -> Int {
         let gregorian = calendar.momentsGregorian()
         let fromParts = gregorian.dateComponents([.year, .month, .day], from: from)
@@ -73,12 +85,16 @@ public struct DateQuickRange: Equatable, Hashable, Sendable {
 
 /// Which date pill is currently active in the filter bar.
 public enum DateQuickSelection: Equatable, Hashable, Sendable {
-    case none, preset(DateQuickPreset), custom
+    case none
+    case preset(DateQuickPreset)
+    case custom
 }
 
 /// One-tap date filter presets shown beside the 5-mode custom date picker.
 public enum DateQuickPreset: String, CaseIterable, Identifiable, Equatable, Hashable, Sendable {
-    case last30Days, thisYear, lastYear
+    case last30Days
+    case thisYear
+    case lastYear
 
     public var id: String { rawValue }
 
@@ -104,7 +120,7 @@ public enum DateQuickPreset: String, CaseIterable, Identifiable, Equatable, Hash
         }
     }
 
-    /// Returns the matching preset when `(from, to)` equals a configured preset for `referenceDate`.
+    /// Returns the matching preset when `(from, to)` is non-inverted and equals a configured preset.
     public static func match(
         from: Date?,
         to: Date?,
@@ -114,10 +130,10 @@ public enum DateQuickPreset: String, CaseIterable, Identifiable, Equatable, Hash
     ) -> DateQuickPreset? {
         guard let from, let to else { return nil }
         let gregorian = calendar.momentsGregorian()
-        let normalized = DateQuickRange(
-            from: gregorian.startOfDay(for: from),
-            to: gregorian.startOfDay(for: to)
-        )
+        let fromStart = gregorian.startOfDay(for: from)
+        let toStart = gregorian.startOfDay(for: to)
+        guard !(toStart < fromStart) else { return nil }
+        let normalized = DateQuickRange(from: fromStart, to: toStart)
         return policy.orderedPresets.first {
             $0.dateRange(relativeTo: referenceDate, calendar: gregorian, policy: policy) == normalized
         }
@@ -125,21 +141,30 @@ public enum DateQuickPreset: String, CaseIterable, Identifiable, Equatable, Hash
 
     /// Classifies the current filter state into `.none`, `.preset`, or `.custom`.
     public static func selection(
-        from: Date?, to: Date?, relativeTo referenceDate: Date,
-        calendar: Calendar = .current, policy: DateQuickPresetPolicy = .recommended
+        from: Date?,
+        to: Date?,
+        relativeTo referenceDate: Date,
+        calendar: Calendar = .current,
+        policy: DateQuickPresetPolicy = .recommended
     ) -> DateQuickSelection {
         guard from != nil || to != nil else { return .none }
-        return match(from: from, to: to, relativeTo: referenceDate, calendar: calendar, policy: policy).map(DateQuickSelection.preset) ?? .custom
+        return match(from: from, to: to, relativeTo: referenceDate, calendar: calendar, policy: policy)
+            .map(DateQuickSelection.preset) ?? .custom
     }
 
     /// Tapping an active preset clears the date filter; tapping another selects its range.
     public static func toggledRange(
-        for preset: DateQuickPreset, currentFrom: Date?, currentTo: Date?,
-        relativeTo referenceDate: Date, calendar: Calendar = .current, policy: DateQuickPresetPolicy = .recommended
+        for preset: DateQuickPreset,
+        currentFrom: Date?,
+        currentTo: Date?,
+        relativeTo referenceDate: Date,
+        calendar: Calendar = .current,
+        policy: DateQuickPresetPolicy = .recommended
     ) -> DateQuickRange? {
-        match(from: currentFrom, to: currentTo, relativeTo: referenceDate, calendar: calendar, policy: policy) == preset
-            ? nil
-            : preset.dateRange(relativeTo: referenceDate, calendar: calendar, policy: policy)
+        guard match(from: currentFrom, to: currentTo, relativeTo: referenceDate, calendar: calendar, policy: policy) != preset else {
+            return nil
+        }
+        return preset.dateRange(relativeTo: referenceDate, calendar: calendar, policy: policy)
     }
 
     private static func wholeYearRange(year: Int, calendar: Calendar, fallback: Date) -> DateQuickRange {

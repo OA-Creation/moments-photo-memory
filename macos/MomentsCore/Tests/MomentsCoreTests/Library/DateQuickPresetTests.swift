@@ -282,4 +282,40 @@ final class DateQuickPresetTests: XCTestCase {
             XCTAssertEqual(rolling.dayCount(in: nonGregorian), 30)
         }
     }
+
+    func testInvertedRangeDoesNotMatchPresetAndClassifiesAsCustom() throws {
+        let utc = makeCalendar(identifier: "UTC")
+        let ref = try makeDate(2026, 10, 14, calendar: utc)
+        let thisYear = DateQuickPreset.thisYear.dateRange(relativeTo: ref, calendar: utc)
+
+        // Swapped endpoints match 0 photos in LibraryModel and must never match a preset.
+        XCTAssertNil(
+            DateQuickPreset.match(
+                from: thisYear.to,
+                to: thisYear.from,
+                relativeTo: ref,
+                calendar: utc
+            )
+        )
+        XCTAssertEqual(
+            DateQuickPreset.selection(
+                from: thisYear.to,
+                to: thisYear.from,
+                relativeTo: ref,
+                calendar: utc
+            ),
+            .custom
+        )
+        // Tapping .thisYear while an inverted range is active selects the valid .thisYear range.
+        XCTAssertEqual(
+            DateQuickPreset.toggledRange(
+                for: .thisYear,
+                currentFrom: thisYear.to,
+                currentTo: thisYear.from,
+                relativeTo: ref,
+                calendar: utc
+            ),
+            thisYear
+        )
+    }
 }
