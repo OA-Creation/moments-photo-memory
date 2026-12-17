@@ -187,7 +187,7 @@ final class SwiftDataSyncStore: SyncLocalStore {
             return record(for: incoming.key) != nil
         }
         switch incoming.type {
-        case .previewAsset, .peopleGroup, .knownPlaceBook, .circleMeta, .dailyMoment, .dailyReply, .dailyReaction:
+        case .previewAsset, .peopleGroup, .knownPlaceBook, .circleMeta, .dailyMoment, .dailyReply, .dailyReaction, .timeCapsule:
             apply(incoming)
             return record(for: incoming.key) != nil
         default:

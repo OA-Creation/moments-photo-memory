@@ -987,18 +987,32 @@ struct SyncModelApplier {
 
     private func applyTimeCapsule(_ r: SyncRecord) throws {
         let id = r.id
-        let capsule = try find(TimeCapsule.self, #Predicate { $0.id == id })
-            ?? insert(TimeCapsule(id: id, text: "", unlockDayKey: ""))
-        capsule.groupID = r.string("groupID")
-        capsule.mediaID = r.string("mediaID")
-        capsule.tripID = r.string("tripID")
-        capsule.authorAccountID = local(r.string("authorAccountID")) ?? SyncAccountMap.localAlias
-        capsule.title = r.string("title")
-        capsule.text = r.string("text") ?? ""
-        capsule.unlockDayKey = r.string("unlockDayKey") ?? capsule.unlockDayKey
-        capsule.sealedAt = r.date("sealedAt") ?? capsule.sealedAt
-        capsule.createdAt = r.date("createdAt") ?? capsule.createdAt
-        capsule.updatedAt = r.date("updatedAt") ?? .now
+        let validUnlockDayKey: String? = r.string("unlockDayKey")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .flatMap { CalendarDay(isoString: $0)?.isoString }
+        if let capsule = try find(TimeCapsule.self, #Predicate { $0.id == id }) {
+            if let validUnlockDayKey { capsule.unlockDayKey = validUnlockDayKey }
+            capsule.tripID = r.string("tripID")
+            capsule.title = r.string("title")
+            capsule.text = r.string("text") ?? ""
+            capsule.sealedAt = r.date("sealedAt") ?? capsule.sealedAt
+            capsule.updatedAt = r.date("updatedAt") ?? .now
+        } else {
+            guard let unlockDayKey = validUnlockDayKey else { return }
+            _ = insert(TimeCapsule(
+                id: id,
+                groupID: r.string("groupID"),
+                mediaID: r.string("mediaID"),
+                tripID: r.string("tripID"),
+                authorAccountID: local(r.string("authorAccountID")) ?? SyncAccountMap.localAlias,
+                title: r.string("title"),
+                text: r.string("text") ?? "",
+                unlockDayKey: unlockDayKey,
+                sealedAt: r.date("sealedAt") ?? .now,
+                createdAt: r.date("createdAt") ?? .now,
+                updatedAt: r.date("updatedAt") ?? .now
+            ))
+        }
     }
 
     private func deletePerson(_ id: String, _ key: SyncRecordKey) throws -> Set<SyncRecordKey> {

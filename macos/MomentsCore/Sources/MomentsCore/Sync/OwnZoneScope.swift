@@ -208,7 +208,7 @@ public struct OwnZoneScope: Sendable {
 
     private func start(_ record: SyncRecord) -> Start {
         if !record.type.spaces.contains(.own) { return .decided(.excluded) }
-        if record.type.isCoupleRitualType && !coupleRitualsEnabled { return .decided(.excluded) }
+        if SyncCoordinator.isCoupleRitualKey(record.key) && !coupleRitualsEnabled { return .decided(.excluded) }
         if Self.pulledIn.contains(record.type) { return .decided(.undecided) }
         if !isThisPersons(record) { return .decided(.excluded) }
         guard let anchors = restsOn(record) else { return .decided(.excluded) }

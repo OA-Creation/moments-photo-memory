@@ -153,8 +153,11 @@ public struct PhoneWriteRule {
     /// never sends the other person's words as theirs.
     public func maySend(_ record: SyncRecord, in zoneCopy: SyncZoneCopy) -> Bool {
         guard record.type.spaces.contains(zone.syncSpace) else { return false }
-        if record.type.isCoupleRitualType {
-            guard isPhoneCoupleRitualWrite(record) else { return false }
+        if SyncCoordinator.isCoupleRitualKey(record.key) {
+            guard coupleRitualsEnabled else { return false }
+            if record.type.isCoupleRitualType {
+                guard isPhoneCoupleRitualWrite(record) else { return false }
+            }
         }
         guard isOwnWords(record) else { return false }
         if let held = zoneCopy.zoneRecord(for: record.key) { return isOwnWords(held) }
@@ -204,7 +207,7 @@ public struct PhoneWriteRule {
             var result = false
             if depth < 8,
                key.type.spaces.contains(zone.syncSpace),
-               (!key.type.isCoupleRitualType || coupleRitualsEnabled),
+               (!SyncCoordinator.isCoupleRitualKey(key) || coupleRitualsEnabled),
                let base = zoneCopy.zoneRecord(for: key),
                isOwnWords(base) {
                 result = restsOn(base).allSatisfy { (anchor: SyncRecordKey) -> Bool in
@@ -396,7 +399,7 @@ public final class PhoneSyncWriter {
             let ordered = localRecords.sorted { (a: SyncRecord, b: SyncRecord) -> Bool in
                 PhoneWriteRule.wordsFirst(a.key, b.key)
             }
-            for record in ordered where rule.isOwnWords(record) && (!record.type.isCoupleRitualType || rule.coupleRitualsEnabled) {
+            for record in ordered where rule.isOwnWords(record) && (!SyncCoordinator.isCoupleRitualKey(record.key) || rule.coupleRitualsEnabled) {
                 guard coordinator.pending.pending(record.key) == nil else { continue }
                 if let base = coordinator.state.base(for: record.key) {
                     if SyncCoordinator.comparable(record).digest == SyncCoordinator.comparable(base).digest { continue }

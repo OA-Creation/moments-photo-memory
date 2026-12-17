@@ -264,7 +264,7 @@ public final class SyncCoordinator {
     public func settleDroppedAfterFetch(wasDeleted: (SyncRecord) -> Bool) {
         let keys = droppedDuringFetch
         droppedDuringFetch.removeAll()
-        for key in keys {
+        for key in keys where !isIgnored(key) {
             guard let record = local.record(for: key) else { continue }
             if wasDeleted(record) {
                 if heldBackKeys.remove(key) != nil { heldBackDirty = true }
@@ -667,7 +667,7 @@ public final class SyncCoordinator {
         photosBack.removeAll()
         guard !trips.isEmpty || !photos.isEmpty else { return }
         var returning: [SyncRecord] = []
-        for key in orderedBaseKeys() {
+        for key in orderedBaseKeys() where !isIgnored(key) {
             guard let base = state.base(for: key), isOnOthersPhoto(base), let photo = zonePhoto(of: base) else { continue }
             let tripID = ref(photo, "tripID")
             guard photos.contains(photo.key) || tripID.map({ trips.contains($0) }) ?? false else { continue }
@@ -1234,7 +1234,7 @@ public final class SyncCoordinator {
         for record in records where record.type == .mediaItem && isPartners(record.fields["ownerAccountID"]?.stringValue) {
             if let trip = ref(record, "tripID") { trips.insert(trip) }
         }
-        guard !trips.isEmpty else { return [] }
+        guard !trips.isEmpty || coupleRitualsEnabled() else { return [] }
         return SharingScopeResolver.includedKeys(
             scope: .selectedTrips(trips),
             records: records,
@@ -1326,6 +1326,8 @@ public final class SyncCoordinator {
         // the server versions saved below would otherwise be ahead of
         // them, and a relaunch would read them as deleted or changed here.
         try saveLibrary()
+        let localRecords = localRecords.filter { !isIgnored($0.key) }
+        let keys = keys.filter { !isIgnored($0) }
         let sharingSince: Date? = database == .privateDatabase ? state.loadAccountSettings().sharingSince : nil
         var lettingGo = Set<SyncRecordKey>()
         var theirTrips = Set<String>()
@@ -1416,7 +1418,7 @@ public final class SyncCoordinator {
     /// adds the rest of it to `lettingGo`. Returns what was put back.
     private func putBackWhatWentWithTheZone(here: Set<SyncRecordKey>, lettingGo: inout Set<SyncRecordKey>) -> [SyncRecord] {
         var wentWithIt: [SyncRecord] = []
-        for key in takenOut() where !here.contains(key) {
+        for key in takenOut() where !here.contains(key) && !isIgnored(key) {
             if let base = state.base(for: key), wentWithTheZone(base) { wentWithIt.append(base) }
         }
         // What rests on something after the thing itself.

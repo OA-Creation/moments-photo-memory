@@ -302,4 +302,231 @@ final class CoupleRitualSyncSlice1Tests: XCTestCase {
         XCTAssertNotNil(partnerOn.local.record(for: sharedPhotoCap.key))
         XCTAssertNil(partnerOn.local.record(for: privatePhotoCap.key), "private-photo capsule must never reach partner")
     }
+
+    // MARK: - Review PR #714 Must-Fix #1: openedIDs fails closed in OwnZoneScope & PhoneWriteRule
+
+    func testCapsuleOpenedIDsFailsClosedInOwnZoneScopeAndPhoneWriteRuleWhenFlagOff() throws {
+        let openedRecord = SyncRecord(type: .peopleGroup, id: SyncMerger.capsuleOpenedIDsRecordID, fields: [
+            "name": .string(SyncMerger.capsuleOpenedIDsDecisionKey),
+            "memberPersonIDs": .string(#"["cap-1"]"#),
+            "sortOrder": .int(-1),
+            "ownerAccountID": .string(SyncAccountMap.localAlias),
+            "updatedAt": .date(SyncFixtures.at(10)),
+        ])
+        let ownScopeOff = OwnZoneScope(accounts: ownerAccounts, coupleRitualsEnabled: false)
+        XCTAssertFalse(ownScopeOff.includedKeys(records: [openedRecord]).contains(openedRecord.key))
+        XCTAssertEqual(ownScopeOff.verdict(for: openedRecord, lookup: { _ in nil }), .excluded)
+
+        let ownScopeOn = OwnZoneScope(accounts: ownerAccounts, coupleRitualsEnabled: true)
+        XCTAssertTrue(ownScopeOn.includedKeys(records: [openedRecord]).contains(openedRecord.key))
+        XCTAssertEqual(ownScopeOn.verdict(for: openedRecord, lookup: { _ in nil }), .belongs)
+
+        // Seed state.base via an earlier flag-ON session, then test flag-OFF PhoneWriteRule & PhoneSyncWriter.
+        let server = InMemorySyncServer()
+        let folder = SyncFixtures.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let local = InMemorySyncLocalStore()
+        local.write(openedRecord)
+        let coord = SyncCoordinator(accounts: ownerAccounts, state: try SyncStateStore(folder: folder), database: .privateDatabase, space: .own, local: local)
+        let writerOn = PhoneSyncWriter(coordinator: coord, zone: .own(belongs: { ownScopeOn.verdict(for: $0, lookup: local.record(for:)) == .belongs }), coupleRitualsEnabled: true)
+        XCTAssertTrue(writerOn.rule.maySend(openedRecord, in: coord))
+        writerOn.saved([openedRecord.key], deleted: [])
+        XCTAssertEqual(coord.pending.keys(for: .save), [openedRecord.key])
+        InMemorySyncDriver(coordinator: coord, server: server).send()
+        XCTAssertTrue(coord.isInZone(openedRecord.key))
+
+        // Flag OFF: maySend, deletionsToSend, saved, and catchUp all fail closed for openedIDs.
+        let ruleOff = PhoneWriteRule(accounts: ownerAccounts, zone: .own(belongs: { _ in true }), coupleRitualsEnabled: false)
+        XCTAssertFalse(ruleOff.maySend(openedRecord, in: coord))
+        XCTAssertTrue(ruleOff.deletionsToSend([openedRecord.key], in: coord).isEmpty)
+
+        var updated = openedRecord
+        updated["memberPersonIDs"] = .string(#"["cap-1","cap-2"]"#)
+        updated["updatedAt"] = .date(SyncFixtures.at(20))
+        local.write(updated)
+        let writerOff = PhoneSyncWriter(coordinator: coord, zone: .own(belongs: { _ in true }), coupleRitualsEnabled: false)
+        writerOff.saved([openedRecord.key], deleted: [])
+        writerOff.catchUp(localRecords: [updated])
+        writerOff.saved([], deleted: [openedRecord.key])
+        XCTAssertTrue(coord.pending.isEmpty, "flag-off PhoneSyncWriter must queue zero saves or deletes for openedIDs")
+    }
+
+    // MARK: - Review PR #714 Must-Fix #2: ON->OFF & restore/set-aside/dropped + iPhone deletions
+
+    func testFlagOnToOffNeverSendsDeletesOrMutatesLocalCoupleRitualsAcrossRestoreSetAsideAndDropped() throws {
+        let server = InMemorySyncServer()
+        let sharedTrip = SyncFixtures.trip("t1", name: "Shared Trip")
+        let sharedMedia = SyncFixtures.media("m1", trip: "t1")
+        let sharedMem = SyncFixtures.memory("mem1", media: "m1", text: "Shared memory")
+        let stamp = memoryStamp(memoryID: "mem1")
+        let standaloneCap = timeCapsule(id: "cap-standalone", mediaID: nil)
+        let sharedPhotoCap = timeCapsule(id: "cap-shared-photo", mediaID: "m1")
+        let all = [sharedTrip, sharedMedia, sharedMem, stamp, standaloneCap, sharedPhotoCap]
+
+        // 1) Mac ON -> OFF: reconcile, updateSharedKeys, outgoingBatch send zero deletes & discard stale pending.
+        let mac = try SimulatedDevice(account: owner, partner: partner, server: server, database: .privateDatabase, records: all)
+        mac.coordinator.coupleRitualsEnabled = { true }
+        mac.coordinator.updateSharedKeys(
+            SharingScopeResolver.includedKeys(scope: .selectedTrips(["t1"]), records: all, coupleRitualsEnabled: true)
+        )
+        mac.driver.send()
+        XCTAssertTrue(mac.coordinator.isInZone(stamp.key))
+        XCTAssertTrue(mac.coordinator.isInZone(standaloneCap.key))
+        XCTAssertTrue(mac.coordinator.isInZone(sharedPhotoCap.key))
+
+        // Queue pending changes while ON, then flip OFF and remove local rows.
+        _ = mac.local.applyDeletion(stamp.key)
+        mac.coordinator.localRecordDeleted(stamp.key)
+        mac.coordinator.localRecordChanged(standaloneCap.key)
+        XCTAssertFalse(mac.coordinator.pending.isEmpty)
+
+        mac.coordinator.coupleRitualsEnabled = { false }
+        _ = mac.local.applyDeletion(standaloneCap.key)
+        _ = mac.local.applyDeletion(sharedPhotoCap.key)
+        XCTAssertTrue(mac.coordinator.discardIgnoredPending())
+        mac.coordinator.updateSharedKeys(
+            SharingScopeResolver.includedKeys(scope: .selectedTrips(["t1"]), records: [sharedTrip, sharedMedia, sharedMem], coupleRitualsEnabled: false)
+        )
+        mac.coordinator.reconcile(localRecords: [sharedTrip, sharedMedia, sharedMem])
+        XCTAssertTrue(mac.coordinator.pending.isEmpty, "turning flag OFF must never delete existing server couple rituals")
+        XCTAssertTrue(mac.coordinator.outgoingBatch().isEmpty)
+
+        // 2) finishCatchingUpAfterRestore while flag OFF must never locally delete partner MemoryStamp/TimeCapsule.
+        var herMedia = SyncFixtures.media("m-her", trip: "t1")
+        herMedia["ownerAccountID"] = .string(partner)
+        var herMem = SyncFixtures.memory("mem-her", media: "m-her", text: "Her words")
+        herMem["authorAccountID"] = .string(partner)
+        let herStamp = memoryStamp(memoryID: "mem-her", accountID: partner)
+        let herCap = timeCapsule(id: "cap-her", mediaID: "m-her", author: partner)
+        let restoreLocalRecords = [sharedTrip, herMedia, herMem, herStamp, herCap]
+        let restoreRoot = SyncFixtures.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: restoreRoot) }
+        let restoreAccountFolder = SyncStateStore.accountFolder(root: restoreRoot, accountID: owner)
+        try SyncStateStore(folder: restoreAccountFolder).saveSettings(
+            SyncStateStore.Settings(scope: .selectedTrips(["t1"]), partnerAccountID: partner, role: .owner)
+        )
+        let restoreEngineFolder = SyncStateStore.engineFolder(accountFolder: restoreAccountFolder, role: .owner)
+        _ = try SyncStateStore(folder: restoreEngineFolder)
+        try SyncStateStore.forgetProgressAfterRestore(root: restoreRoot, restoredAt: SyncFixtures.at(50))
+        let restoreState = try SyncStateStore(folder: restoreEngineFolder)
+        XCTAssertTrue(restoreState.isCatchingUpAfterRestore)
+        let restoreLocal = InMemorySyncLocalStore()
+        for r in restoreLocalRecords { restoreLocal.write(r) }
+        let restoreCoord = SyncCoordinator(accounts: ownerAccounts, state: restoreState, database: .privateDatabase, space: .shared, local: restoreLocal)
+        restoreCoord.coupleRitualsEnabled = { false }
+        restoreCoord.zoneIsComplete = true
+        let scopeWithPartnerPhoto = SharingScopeResolver.includedKeys(scope: .selectedTrips(["t1"]), records: restoreLocalRecords, coupleRitualsEnabled: true)
+        try restoreCoord.finishCatchingUpAfterRestore(localRecords: restoreLocalRecords, sharedKeys: scopeWithPartnerPhoto)
+        XCTAssertNil(restoreLocal.record(for: herMedia.key), "partner photo gone from zone is let go")
+        XCTAssertNotNil(restoreLocal.record(for: herStamp.key), "flag-off restore must never delete local MemoryStamp")
+        XCTAssertNotNil(restoreLocal.record(for: herCap.key), "flag-off restore must never delete local TimeCapsule")
+
+        // 3) restoreSetAside while flag OFF must never re-apply previously set-aside couple rituals.
+        let setAsideServer = InMemorySyncServer()
+        let ownerMac = try SimulatedDevice(account: owner, partner: partner, server: setAsideServer, database: .privateDatabase, records: [sharedTrip])
+        let partnerMac = try SimulatedDevice(account: partner, partner: owner, server: setAsideServer, database: .sharedDatabase)
+        ownerMac.coordinator.coupleRitualsEnabled = { true }
+        partnerMac.coordinator.coupleRitualsEnabled = { true }
+        ownerMac.coordinator.updateSharedKeys(SharingScopeResolver.includedKeys(scope: .selectedTrips(["t1"]), records: [sharedTrip], coupleRitualsEnabled: true))
+        ownerMac.driver.send()
+        partnerMac.driver.fetch()
+        var pMedia = SyncFixtures.media("m-p", trip: "t1")
+        pMedia["ownerAccountID"] = .string(SyncAccountMap.localAlias)
+        let pMem = SyncFixtures.memory("mem-p", media: "m-p", text: "Partner memory")
+        let pStamp = memoryStamp(memoryID: "mem-p", accountID: SyncAccountMap.localAlias)
+        let pCap = timeCapsule(id: "cap-p", mediaID: "m-p", author: SyncAccountMap.localAlias)
+        for r in [pMedia, pMem, pStamp, pCap] { partnerMac.local.write(r) }
+        partnerMac.coordinator.reconcile(localRecords: Array(partnerMac.local.records.values))
+        partnerMac.driver.send()
+        ownerMac.driver.fetch()
+        let partnerStampOnOwnerKey = SyncRecordKey(.memoryStamp, "mem-p:\(partner)")
+        XCTAssertNotNil(ownerMac.local.record(for: partnerStampOnOwnerKey))
+        XCTAssertNotNil(ownerMac.local.record(for: pCap.key))
+        // Unshare t1 while ON -> partner's photo, stamp, and capsule are set aside (removed from local).
+        ownerMac.coordinator.updateSharedKeys(SharingScopeResolver.includedKeys(scope: .selectedTrips([]), records: Array(ownerMac.local.records.values), coupleRitualsEnabled: true))
+        XCTAssertNil(ownerMac.local.record(for: pMedia.key))
+        XCTAssertNil(ownerMac.local.record(for: partnerStampOnOwnerKey))
+        XCTAssertNil(ownerMac.local.record(for: pCap.key))
+        // Flip OFF and re-share t1 -> partner photo returns, but stamp & capsule must NOT be re-applied while OFF.
+        ownerMac.coordinator.coupleRitualsEnabled = { false }
+        ownerMac.coordinator.updateSharedKeys(SharingScopeResolver.includedKeys(scope: .selectedTrips(["t1"]), records: Array(ownerMac.local.records.values), coupleRitualsEnabled: false))
+        XCTAssertNotNil(ownerMac.local.record(for: pMedia.key))
+        XCTAssertNil(ownerMac.local.record(for: partnerStampOnOwnerKey), "flag-off restoreSetAside must not apply MemoryStamp")
+        XCTAssertNil(ownerMac.local.record(for: pCap.key), "flag-off restoreSetAside must not apply TimeCapsule")
+
+        // 4) settleDroppedAfterFetch while flag OFF must neither delete local row nor mutate heldBackKeys.
+        let dropFolder = SyncFixtures.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: dropFolder) }
+        let dropLocal = InMemorySyncLocalStore()
+        dropLocal.write(sharedPhotoCap)
+        let dropCoord = SyncCoordinator(accounts: ownerAccounts, state: try SyncStateStore(folder: dropFolder), database: .privateDatabase, space: .shared, local: dropLocal)
+        dropCoord.coupleRitualsEnabled = { true }
+        dropCoord.otherZonesHold = { _ in true }
+        let wireCap = ownerAccounts.toWire(sharedPhotoCap)
+        let capRecName = SyncRecordName.make(type: .timeCapsule, id: wireCap.id)
+        _ = dropCoord.fetched(wireCap, recordName: capRecName, systemFields: nil)
+        dropCoord.fetchedDeletion(type: .timeCapsule, recordName: capRecName)
+        dropCoord.coupleRitualsEnabled = { false }
+        dropCoord.settleDroppedAfterFetch(wasDeleted: { _ in true })
+        XCTAssertNotNil(dropLocal.record(for: sharedPhotoCap.key), "flag-off settleDroppedAfterFetch must not delete TimeCapsule")
+        XCTAssertFalse(dropCoord.heldBackKeys.contains(sharedPhotoCap.key))
+    }
+
+    func testPhoneDeletionPathsForCoupleRitualsAndPhotoCascadeProtection() throws {
+        let server = InMemorySyncServer()
+        let sharedTrip = SyncFixtures.trip("t1", name: "Shared Trip")
+        let sharedMedia = SyncFixtures.media("m1", trip: "t1")
+        let sharedMem = SyncFixtures.memory("mem1", media: "m1", text: "Shared memory")
+        let ownStamp = memoryStamp(memoryID: "mem1")
+        let standaloneCap = timeCapsule(id: "cap-retract", mediaID: nil)
+        let sharedPhotoCap = timeCapsule(id: "cap-photo-cascade", mediaID: "m1")
+
+        let mac = try SimulatedDevice(account: owner, partner: partner, server: server, database: .privateDatabase, records: [sharedTrip, sharedMedia, sharedMem, ownStamp, standaloneCap, sharedPhotoCap])
+        mac.coordinator.coupleRitualsEnabled = { true }
+        mac.coordinator.updateSharedKeys(SharingScopeResolver.includedKeys(scope: .selectedTrips(["t1"]), records: Array(mac.local.records.values), coupleRitualsEnabled: true))
+        mac.driver.send()
+
+        let partnerMac = try SimulatedDevice(account: partner, partner: owner, server: server, database: .sharedDatabase)
+        partnerMac.coordinator.coupleRitualsEnabled = { true }
+        partnerMac.driver.fetch()
+        let partnerCap = timeCapsule(id: "cap-from-partner", mediaID: nil, author: SyncAccountMap.localAlias)
+        let partnerStamp = memoryStamp(memoryID: "mem1", accountID: SyncAccountMap.localAlias)
+        partnerMac.local.write(partnerCap)
+        partnerMac.local.write(partnerStamp)
+        partnerMac.coordinator.reconcile(localRecords: Array(partnerMac.local.records.values))
+        partnerMac.driver.send()
+
+        // Owner's phone fetches everything from `.shared`.
+        let phoneFolder = SyncFixtures.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: phoneFolder) }
+        let phoneLocal = InMemorySyncLocalStore()
+        let phoneCoord = SyncCoordinator(accounts: ownerAccounts, state: try SyncStateStore(folder: phoneFolder), database: .privateDatabase, space: .shared, local: phoneLocal)
+        phoneCoord.coupleRitualsEnabled = { true }
+        let phoneDriver = InMemorySyncDriver(coordinator: phoneCoord, server: server)
+        phoneDriver.fetch()
+        let phoneWriter = PhoneSyncWriter(coordinator: phoneCoord, zone: .shared, coupleRitualsEnabled: true)
+
+        // 1) Author's own capsule retraction (24h undo) goes out; partner's capsule & stamp are blocked.
+        let partnerStampOnOwner = SyncRecordKey(.memoryStamp, "mem1:\(partner)")
+        XCTAssertEqual(phoneWriter.rule.deletionsToSend([standaloneCap.key, partnerCap.key, partnerStampOnOwner], in: phoneCoord), [standaloneCap.key])
+        _ = phoneLocal.applyDeletion(standaloneCap.key)
+        phoneWriter.saved([], deleted: [standaloneCap.key, partnerCap.key, partnerStampOnOwner])
+        XCTAssertEqual(phoneCoord.pending.keys(for: .delete), [standaloneCap.key])
+        phoneDriver.send()
+        XCTAssertFalse(phoneCoord.isInZone(standaloneCap.key))
+
+        // 2) Photo-cascade deletion blocks deleting photo-attached capsule and memory stamp when photo does not leave.
+        XCTAssertTrue(phoneWriter.rule.deletionsToSend([sharedMedia.key, sharedPhotoCap.key], in: phoneCoord).isEmpty)
+        XCTAssertTrue(phoneWriter.rule.deletionsToSend([sharedMedia.key, sharedMem.key, ownStamp.key], in: phoneCoord).isEmpty)
+
+        // 3) Deleting an in-flight save leaves a delete tombstone.
+        let inFlightCap = timeCapsule(id: "cap-inflight-undo", mediaID: nil)
+        phoneLocal.write(inFlightCap)
+        phoneWriter.saved([inFlightCap.key], deleted: [])
+        let batch = phoneCoord.outgoingBatch(markInFlight: true)
+        XCTAssertEqual(batch.count, 1)
+        _ = phoneLocal.applyDeletion(inFlightCap.key)
+        phoneWriter.saved([], deleted: [inFlightCap.key])
+        XCTAssertEqual(phoneCoord.pending.pending(inFlightCap.key)?.operation, .delete, "deleting an in-flight capsule save must leave a delete tombstone")
+    }
 }

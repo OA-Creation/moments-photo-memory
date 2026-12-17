@@ -845,4 +845,89 @@ final class SyncModelCodingTests: XCTestCase {
         XCTAssertTrue(try target.fetch(FetchDescriptor<MemoryStamp>()).isEmpty)
         XCTAssertTrue(try target.fetch(FetchDescriptor<TimeCapsule>()).isEmpty)
     }
+
+    func testApplyTimeCapsuleRejectsMalformedUnlockDayKeyAndPreservesImmutableFields() throws {
+        for scale in [false, true] {
+            let context = try makeContext()
+            let receiver = SwiftDataSyncStore(
+                context: context,
+                accounts: SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount),
+                orphans: SyncOrphanLinks(file: nil),
+                coupleRitualsEnabled: { true },
+                scaleEnabled: { scale }
+            )
+
+            // 1) Missing, empty, whitespace, and malformed unlockDayKey must all be rejected on insert.
+            let invalidUnlockKeys: [String?] = [nil, "", "   ", "not-a-date", "2027-13-40", "2027-1-1"]
+            for (index, badKey) in invalidUnlockKeys.enumerated() {
+                var fields: [String: SyncValue] = [
+                    "authorAccountID": .string(partnerAccount),
+                    "text": .string("Should never insert"),
+                    "sealedAt": .date(t0),
+                    "createdAt": .date(t0),
+                    "updatedAt": .date(t0),
+                ]
+                if let badKey { fields["unlockDayKey"] = .string(badKey) }
+                let badRecord = SyncRecord(type: .timeCapsule, id: "cap-bad-\(index)", fields: fields)
+                XCTAssertFalse(receiver.applyCheckingPresence(badRecord), "scale=\(scale) badKey=\(String(describing: badKey))")
+            }
+            try receiver.save()
+            XCTAssertTrue(try context.fetch(FetchDescriptor<TimeCapsule>()).isEmpty)
+
+            // 2) Valid insert populates immutable fields and stays sealed.
+            let validInsert = SyncRecord(type: .timeCapsule, id: "cap-valid", fields: [
+                "groupID": .string("grp-original"),
+                "mediaID": .reference("m-private"),
+                "tripID": .reference("t1"),
+                "authorAccountID": .string(partnerAccount),
+                "title": .string("Original Title"),
+                "text": .string("Sealed letter"),
+                "unlockDayKey": .string("2027-11-14"),
+                "sealedAt": .date(t0),
+                "createdAt": .date(t0),
+                "updatedAt": .date(t0),
+            ])
+            XCTAssertTrue(receiver.applyCheckingPresence(validInsert))
+            try receiver.save()
+
+            // 3) Malformed/empty unlockDayKey update must NOT unseal, and omitted/mutated immutable fields must be preserved.
+            let t1 = t0.addingTimeInterval(300)
+            let hostileUpdate = SyncRecord(type: .timeCapsule, id: "cap-valid", fields: [
+                "tripID": .reference("t2"),
+                "authorAccountID": .string(ownerAccount),
+                "title": .string("Updated Title"),
+                "text": .string("Updated sealed letter"),
+                "unlockDayKey": .string(""),
+                "sealedAt": .date(t1),
+                "createdAt": .date(t1),
+                "updatedAt": .date(t1),
+            ])
+            XCTAssertTrue(receiver.applyCheckingPresence(hostileUpdate))
+            try receiver.save()
+
+            let saved = try XCTUnwrap(try context.fetch(FetchDescriptor<TimeCapsule>()).first)
+            XCTAssertEqual(saved.unlockDayKey, "2027-11-14", "empty unlockDayKey update must not unseal capsule")
+            XCTAssertEqual(saved.mediaID, "m-private", "omitted mediaID on update must not turn private capsule standalone")
+            XCTAssertEqual(saved.groupID, "grp-original", "immutable groupID must be preserved on update")
+            XCTAssertEqual(saved.authorAccountID, partnerAccount, "immutable authorAccountID must be preserved on update")
+            XCTAssertEqual(saved.createdAt, t0, "immutable createdAt must be preserved on update")
+            XCTAssertEqual(saved.title, "Updated Title")
+            XCTAssertEqual(saved.text, "Updated sealed letter")
+            XCTAssertEqual(saved.tripID, "t2")
+            XCTAssertEqual(saved.sealedAt, t1)
+
+            var utc = Calendar(identifier: .gregorian)
+            utc.timeZone = TimeZone(secondsFromGMT: 0)!
+            let sealedState = TimeCapsuleRules.evaluate(
+                unlockDay: CalendarDay(isoString: saved.unlockDayKey),
+                sealedAt: saved.sealedAt,
+                isOpened: false,
+                author: .partner,
+                viewer: .me,
+                now: t1,
+                calendar: utc
+            )
+            XCTAssertFalse(sealedState.isBodyVisible, "capsule must remain sealed after malformed update")
+        }
+    }
 }
