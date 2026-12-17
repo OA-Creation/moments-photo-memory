@@ -995,6 +995,130 @@ final class MomentsGridViewTests: XCTestCase {
         driver.endSlideSelection()
     }
 
+    /// SC1 regression: edge auto-scroll ramps gently over the first 120 ms,
+    /// resets when leaving/reversing hot zones, reaches the very first/last
+    /// photo across header/footer padding without falsely anchoring on empty
+    /// chrome, and cancels cleanly if the anchor photo is deleted mid-drag.
+    func testSlideSelectionSoftStartRampBoundaryReachAndDeletedAnchorCancel() throws {
+        let controller = try makeGrid(sectionSizes: [60], tier: .threeColumns)
+        var next = try XCTUnwrap(controller.inputs)
+        next.isSelecting = true
+        next.bottomSelectionInset = 76
+        controller.update(next)
+        controller.collectionView.layoutIfNeeded()
+
+        let collectionView: UICollectionView = controller.collectionView
+        let driver: MomentsGridSelectionDriver = controller.selectionDriver
+
+        // 1. Starting a drag on empty section-0 header padding must never falsely anchor tile 0.
+        let headerPoint = CGPoint(x: 80, y: 2)
+        driver.beginSlideSelection(atContentPoint: headerPoint, viewportPoint: headerPoint)
+        XCTAssertEqual(controller.selectedPhotoIDs, [], "drag starting on header padding must not anchor s0-0")
+        driver.endSlideSelection()
+
+        // 2. 120 ms soft-start ramp: first frame inside bottom hot zone moves gently (~1.8 pt)
+        //    and later frames accelerate to steady depth speed; leaving the hot zone resets the ramp.
+        let f0: CGRect = controller.layout.geometry.itemFrame(section: 0, item: 0)
+        let p0 = CGPoint(x: f0.midX, y: f0.midY)
+        driver.beginSlideSelection(atContentPoint: p0, viewportPoint: p0)
+        let bottomEdgeY: CGFloat = collectionView.bounds.height - collectionView.adjustedContentInset.bottom - 2
+        let bottomEdgeVP = CGPoint(x: p0.x, y: bottomEdgeY)
+        driver.updateSlideSelection(
+            atContentPoint: CGPoint(x: bottomEdgeVP.x, y: bottomEdgeVP.y + collectionView.contentOffset.y),
+            viewportPoint: bottomEdgeVP
+        )
+        let y0: CGFloat = collectionView.contentOffset.y
+        XCTAssertTrue(driver.stepAutoScroll(deltaTime: 0.02))
+        let firstStepDelta: CGFloat = collectionView.contentOffset.y - y0
+        XCTAssertEqual(firstStepDelta, 1.8, accuracy: 0.25, "first tick must start gently at ~90 pt/s")
+        for _ in 0..<6 {
+            _ = driver.stepAutoScroll(deltaTime: 0.02)
+        }
+        let yWarm: CGFloat = collectionView.contentOffset.y
+        XCTAssertTrue(driver.stepAutoScroll(deltaTime: 0.02))
+        let steadyStepDelta: CGFloat = collectionView.contentOffset.y - yWarm
+        XCTAssertGreaterThan(steadyStepDelta, firstStepDelta * 4, "after 120 ms auto-scroll must accelerate smoothly")
+
+        // Moving back into the middle resets soft-start elapsed time.
+        let middleVP = CGPoint(x: p0.x, y: collectionView.bounds.height * 0.5)
+        driver.updateSlideSelection(
+            atContentPoint: CGPoint(x: middleVP.x, y: middleVP.y + collectionView.contentOffset.y),
+            viewportPoint: middleVP
+        )
+        XCTAssertEqual(driver.edgeHoldElapsed, 0, accuracy: 0.0001)
+        driver.endSlideSelection()
+
+        // 3. Upward auto-scroll to top bound selects s0-0 even though clamped Y lands on section 0 header.
+        let f9: CGRect = controller.layout.geometry.itemFrame(section: 0, item: 9)
+        collectionView.setContentOffset(CGPoint(x: 0, y: 120), animated: false)
+        collectionView.layoutIfNeeded()
+        let p9Content = CGPoint(x: f9.midX, y: f9.midY)
+        let p9VP = CGPoint(x: p9Content.x, y: p9Content.y - collectionView.contentOffset.y)
+        var resetInputs = try XCTUnwrap(controller.inputs)
+        resetInputs.selectedPhotoIDs = []
+        controller.update(resetInputs)
+
+        driver.beginSlideSelection(atContentPoint: p9Content, viewportPoint: p9VP)
+        let topEdgeVP = CGPoint(x: p9VP.x, y: collectionView.adjustedContentInset.top + 1)
+        driver.updateSlideSelection(
+            atContentPoint: CGPoint(x: topEdgeVP.x, y: topEdgeVP.y + collectionView.contentOffset.y),
+            viewportPoint: topEdgeVP
+        )
+        for _ in 0..<40 {
+            if !driver.stepAutoScroll(deltaTime: 0.02) { break }
+        }
+        XCTAssertFalse(driver.isAutoScrolling, "displayLink must stop immediately upon hitting top bound")
+        XCTAssertTrue(controller.selectedPhotoIDs.contains("s0-0"), "upward edge auto-scroll to top bound must include s0-0")
+        driver.endSlideSelection()
+
+        // 4. Downward sweep past the last row into bottom padding selects the very last photo (s0-59).
+        let insets: UIEdgeInsets = collectionView.adjustedContentInset
+        let maxOffsetY: CGFloat = max(-insets.top, collectionView.contentSize.height - collectionView.bounds.height + insets.bottom)
+        collectionView.setContentOffset(CGPoint(x: 0, y: maxOffsetY), animated: false)
+        collectionView.layoutIfNeeded()
+        let f55: CGRect = controller.layout.geometry.itemFrame(section: 0, item: 55)
+        let p55Content = CGPoint(x: f55.midX, y: f55.midY)
+        let p55VP = CGPoint(x: p55Content.x, y: p55Content.y - collectionView.contentOffset.y)
+        var tailInputs = try XCTUnwrap(controller.inputs)
+        tailInputs.selectedPhotoIDs = []
+        controller.update(tailInputs)
+        driver.beginSlideSelection(atContentPoint: p55Content, viewportPoint: p55VP)
+        let belowLastRowContent = CGPoint(x: p55Content.x, y: collectionView.contentSize.height - 1)
+        let belowLastRowVP = CGPoint(x: p55VP.x, y: belowLastRowContent.y - collectionView.contentOffset.y)
+        driver.updateSlideSelection(atContentPoint: belowLastRowContent, viewportPoint: belowLastRowVP)
+        XCTAssertTrue(controller.selectedPhotoIDs.contains("s0-59"), "sweeping into bottom padding must include the last photo")
+        driver.endSlideSelection()
+
+        // 5. Deleting the anchor photo mid-drag cancels the active drag instead of inverting polarity.
+        collectionView.setContentOffset(CGPoint(x: 0, y: -insets.top), animated: false)
+        collectionView.layoutIfNeeded()
+        var anchorInputs = try XCTUnwrap(controller.inputs)
+        anchorInputs.selectedPhotoIDs = ["s0-1"]
+        controller.update(anchorInputs)
+        driver.beginSlideSelection(atContentPoint: p0, viewportPoint: p0)
+        XCTAssertTrue(driver.isDragging)
+        let withoutAnchor: [MomentsPhotoEntry] = try XCTUnwrap(controller.sections.first?.photos).filter { $0.id != "s0-0" }
+        anchorInputs.sections = [
+            MomentsGridSection(
+                id: "s0",
+                chapterID: "s0",
+                title: "Chapter s0",
+                startDate: nil,
+                endDate: nil,
+                isShared: true,
+                photos: withoutAnchor
+            )
+        ]
+        anchorInputs.sectionsVersion += 1
+        anchorInputs.selectedPhotoIDs = ["s0-1"]
+        controller.update(anchorInputs)
+        XCTAssertFalse(driver.isDragging, "deleting the anchor photo mid-drag must cancel the active drag cleanly")
+        let f1After: CGRect = controller.layout.geometry.itemFrame(section: 0, item: 0)
+        let p1After = CGPoint(x: f1After.midX, y: f1After.midY)
+        driver.updateSlideSelection(atContentPoint: p1After, viewportPoint: p1After)
+        XCTAssertEqual(controller.selectedPhotoIDs, ["s0-1"], "further touch events after anchor deletion must not invert s0-1")
+    }
+
     /// M8 regression: batch share exports JPEG files on disk one-by-one and
     /// immediately aborts and removes its staging folder when cancelled.
     func testShareExporterStreamsJPEGFilesAndCleansUpOnCancel() async throws {

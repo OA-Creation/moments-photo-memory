@@ -114,6 +114,11 @@ final class MomentsGridSelectionDriver: NSObject, UIGestureRecognizerDelegate {
     private var lastTouchViewportPoint: CGPoint?
     nonisolated(unsafe) private var displayLink: CADisplayLink?
     private var lastTickTimestamp: CFTimeInterval?
+    /// Seconds spent continuously in the current edge auto-scroll hot zone
+    /// (drives the 120 ms soft-start ramp from 90 to 560 pt/s).
+    private(set) var edgeHoldElapsed: Double = 0
+    /// Current edge auto-scroll direction (`-1` top, `0` idle, `+1` bottom).
+    private var edgeScrollDirection: Int = 0
     /// True while a one-finger slide-selection pan is in flight.
     private(set) var isDragging = false
     /// True briefly after a second finger cancelled slide-selection, blocking
@@ -242,14 +247,15 @@ final class MomentsGridSelectionDriver: NSObject, UIGestureRecognizerDelegate {
     /// Rebases an in-flight drag session when `sections` change mid-drag
     /// (e.g. background iCloud sync inserts or removes photos) so newly arrived
     /// photos can be swept and deleted IDs can never resurrect from baseline.
+    /// If the anchor photo itself was deleted mid-drag, cancels the pass cleanly
+    /// instead of silently re-anchoring and inverting select/deselect polarity.
     func rebaseActiveSession(orderedIDs: [String]) {
         guard let existing = session else { return }
         if let updated = existing.rebased(orderedIDs: orderedIDs) {
             session = updated
             lastAppliedSelection = controller?.selectedPhotoIDs
         } else {
-            session = nil
-            lastAppliedSelection = controller?.selectedPhotoIDs
+            cancelActiveDrag()
         }
     }
 
@@ -299,17 +305,20 @@ final class MomentsGridSelectionDriver: NSObject, UIGestureRecognizerDelegate {
         currentContentPoint: CGPoint? = nil,
         currentViewportPoint: CGPoint? = nil
     ) {
-        guard let controller, isSelecting else { return }
+        guard let controller, isSelecting, !controller.orderedPhotoIDs.isEmpty else { return }
         let liveViewport: CGPoint = currentViewportPoint ?? viewportPoint
         isDragging = true
         interruptedDragBaseline = nil
+        edgeHoldElapsed = 0
+        edgeScrollDirection = 0
         controller.notifySlideDragStateChanged()
         lastTouchViewportPoint = liveViewport
         session = nil
         lastAppliedSelection = controller.selectedPhotoIDs
-        applyDragPoint(contentPoint)
+        applyDragPoint(contentPoint, allowBoundarySnap: false)
         if let currentContentPoint, currentContentPoint != contentPoint {
-            applyDragPoint(currentContentPoint)
+            let clampedCurrent: CGPoint = clampedContentPoint(for: liveViewport, fallback: currentContentPoint)
+            applyDragPoint(clampedCurrent, allowBoundarySnap: session != nil)
         }
         updateAutoScroll(for: liveViewport)
     }
@@ -318,7 +327,10 @@ final class MomentsGridSelectionDriver: NSObject, UIGestureRecognizerDelegate {
     func updateSlideSelection(atContentPoint contentPoint: CGPoint, viewportPoint: CGPoint) {
         guard isSelecting, isDragging else { return }
         lastTouchViewportPoint = viewportPoint
-        applyDragPoint(clampedContentPoint(for: viewportPoint, fallback: contentPoint))
+        applyDragPoint(
+            clampedContentPoint(for: viewportPoint, fallback: contentPoint),
+            allowBoundarySnap: session != nil
+        )
         updateAutoScroll(for: viewportPoint)
     }
 
@@ -347,6 +359,7 @@ final class MomentsGridSelectionDriver: NSObject, UIGestureRecognizerDelegate {
     @discardableResult
     func stepAutoScroll(deltaTime: Double) -> Bool {
         guard isSelecting, isDragging,
+              deltaTime.isFinite, deltaTime > 0,
               let controller,
               let viewportPoint = lastTouchViewportPoint else {
             stopAutoScroll()
@@ -356,15 +369,29 @@ final class MomentsGridSelectionDriver: NSObject, UIGestureRecognizerDelegate {
         let insets: UIEdgeInsets = collectionView.adjustedContentInset
         let visibleMinY = Double(insets.top)
         let visibleMaxY = Double(collectionView.bounds.height - insets.bottom)
-        let speed: Double = MomentsGridAutoScrollPolicy.velocity(
+        let steadySpeed: Double = MomentsGridAutoScrollPolicy.velocity(
             touchY: Double(viewportPoint.y),
             visibleMinY: visibleMinY,
             visibleMaxY: visibleMaxY
         )
-        guard abs(speed) > 0.1 else {
+        guard abs(steadySpeed) > 0.1 else {
             stopAutoScroll()
             return false
         }
+        let direction: Int = steadySpeed > 0 ? 1 : -1
+        if direction != edgeScrollDirection {
+            edgeScrollDirection = direction
+            edgeHoldElapsed = 0
+        }
+        let speed: Double = MomentsGridAutoScrollPolicy.velocity(
+            touchY: Double(viewportPoint.y),
+            visibleMinY: visibleMinY,
+            visibleMaxY: visibleMaxY,
+            elapsedInHotZone: edgeHoldElapsed
+        )
+        let clampedDT: Double = min(deltaTime, MomentsGridAutoScrollPolicy.maximumStepDuration)
+        edgeHoldElapsed = min(edgeHoldElapsed + clampedDT, MomentsGridAutoScrollPolicy.softStartDuration)
+
         let minOffsetY = Double(-insets.top)
         let maxOffsetY = max(
             minOffsetY,
@@ -380,24 +407,44 @@ final class MomentsGridSelectionDriver: NSObject, UIGestureRecognizerDelegate {
         )
         let moved: Bool = abs(nextY - currentY) > 0.01
         guard moved else {
-            // Reached the top or bottom scroll bound: stop the 120Hz timer
-            // instead of spinning idle frames until the finger leaves the edge.
+            // Reached the top or bottom scroll bound: resolve the endpoint tile
+            // (in case clamped Y rests on section 0 header or bottom padding)
+            // and stop the 120Hz timer immediately.
+            applyClampedViewportSelection(for: viewportPoint, in: controller, visibleMinY: visibleMinY, visibleMaxY: visibleMaxY)
             stopAutoScroll()
             return false
         }
         collectionView.setContentOffset(CGPoint(x: collectionView.contentOffset.x, y: CGFloat(nextY)), animated: false)
-        let clampedY: CGFloat = visibleMaxY > visibleMinY + 2
-            ? CGFloat(min(max(Double(viewportPoint.y), visibleMinY + 1), visibleMaxY - 1))
-            : viewportPoint.y
-        let updatedContentPoint: CGPoint = controller.view.convert(
-            CGPoint(x: viewportPoint.x, y: clampedY),
-            to: collectionView
-        )
-        applyDragPoint(updatedContentPoint)
+        applyClampedViewportSelection(for: viewportPoint, in: controller, visibleMinY: visibleMinY, visibleMaxY: visibleMaxY)
+        let reachedBound: Bool = (speed < 0 && nextY <= minOffsetY + 0.01)
+            || (speed > 0 && nextY >= maxOffsetY - 0.01)
+        if reachedBound {
+            stopAutoScroll()
+        }
         return true
     }
 
     // MARK: Internals
+
+    private func applyClampedViewportSelection(
+        for viewportPoint: CGPoint,
+        in controller: MomentsGridController,
+        visibleMinY: Double,
+        visibleMaxY: Double
+    ) {
+        let collectionView: UICollectionView = controller.collectionView
+        let clampedX: CGFloat = collectionView.bounds.width > 2
+            ? min(max(viewportPoint.x, 1), collectionView.bounds.width - 1)
+            : viewportPoint.x
+        let clampedY: CGFloat = visibleMaxY > visibleMinY + 2
+            ? CGFloat(min(max(Double(viewportPoint.y), visibleMinY + 1), visibleMaxY - 1))
+            : viewportPoint.y
+        let updatedContentPoint: CGPoint = controller.view.convert(
+            CGPoint(x: clampedX, y: clampedY),
+            to: collectionView
+        )
+        applyDragPoint(updatedContentPoint, allowBoundarySnap: session != nil)
+    }
 
     private func clampedContentPoint(for viewportPoint: CGPoint, fallback: CGPoint) -> CGPoint {
         guard let controller else { return fallback }
@@ -405,19 +452,27 @@ final class MomentsGridSelectionDriver: NSObject, UIGestureRecognizerDelegate {
         let insets: UIEdgeInsets = collectionView.adjustedContentInset
         let visibleMinY: CGFloat = insets.top
         let visibleMaxY: CGFloat = collectionView.bounds.height - insets.bottom
-        guard visibleMaxY > visibleMinY + 2 else { return fallback }
+        let width: CGFloat = collectionView.bounds.width
+        let outOfY: Bool = visibleMaxY > visibleMinY + 2 && (viewportPoint.y < visibleMinY || viewportPoint.y > visibleMaxY)
+        let outOfX: Bool = width > 2 && (viewportPoint.x < 0 || viewportPoint.x > width)
         // Keep tile hits inside the visible viewport so holding a finger over
-        // the top nav bar or bottom batch bar for peak auto-scroll speed never
-        // selects obscured tiles underneath the chrome.
-        if viewportPoint.y < visibleMinY || viewportPoint.y > visibleMaxY {
-            let clampedY: CGFloat = min(max(viewportPoint.y, visibleMinY + 1), visibleMaxY - 1)
-            return controller.view.convert(CGPoint(x: viewportPoint.x, y: clampedY), to: collectionView)
+        // the top nav bar, bottom batch bar, or screen bezel never selects
+        // obscured tiles underneath the chrome.
+        if outOfY || outOfX {
+            let clampedX: CGFloat = width > 2 ? min(max(viewportPoint.x, 1), width - 1) : viewportPoint.x
+            let clampedY: CGFloat = visibleMaxY > visibleMinY + 2
+                ? min(max(viewportPoint.y, visibleMinY + 1), visibleMaxY - 1)
+                : viewportPoint.y
+            return controller.view.convert(CGPoint(x: clampedX, y: clampedY), to: collectionView)
         }
         return fallback
     }
 
-    private func applyDragPoint(_ contentPoint: CGPoint) {
-        guard let controller, let photoID = photoID(atContentPoint: contentPoint) else { return }
+    private func applyDragPoint(_ contentPoint: CGPoint, allowBoundarySnap: Bool) {
+        guard let controller else { return }
+        let resolvedID: String? = photoID(atContentPoint: contentPoint)
+            ?? (allowBoundarySnap ? boundarySnappedPhotoID(atContentPoint: contentPoint) : nil)
+        guard let photoID = resolvedID else { return }
         if session == nil {
             let ordered: [String] = controller.orderedPhotoIDs
             session = MomentsGridDragSelectionSession(
@@ -430,6 +485,43 @@ final class MomentsGridSelectionDriver: NSObject, UIGestureRecognizerDelegate {
         guard next != lastAppliedSelection else { return }
         lastAppliedSelection = next
         controller.applySelectionFromDriver(next)
+    }
+
+    /// Resolves the first or last photo when an already-anchored drag sweeps
+    /// above the first section's header or below the last section's footer
+    /// padding (for example at the top/bottom auto-scroll bounds). Never snaps
+    /// across inter-section headers or before a drag is anchored.
+    private func boundarySnappedPhotoID(atContentPoint point: CGPoint) -> String? {
+        guard let controller, !controller.orderedPhotoIDs.isEmpty else { return nil }
+        let geometry: MomentsGridGeometry = controller.layout.geometry
+        let columns: Int = geometry.tier.columnCount
+        let spacing: Double = geometry.tier.gridSpacing
+        let side: Double = geometry.tileSide
+        guard columns > 0, side > 0 else { return nil }
+
+        let y = Double(point.y)
+        var firstNonEmptySection: Int?
+        var lastNonEmptySection: Int?
+        for section in 0..<geometry.sectionCount where geometry.photoCount(inSection: section) > 0 {
+            if firstNonEmptySection == nil {
+                firstNonEmptySection = section
+            }
+            lastNonEmptySection = section
+        }
+        if let first = firstNonEmptySection, y < geometry.gridTop(section: first) - spacing {
+            return controller.orderedPhotoIDs.first
+        }
+        if let last = lastNonEmptySection {
+            let count: Int = geometry.photoCount(inSection: last)
+            let rows: Int = (count + columns - 1) / columns
+            let lastBottom: Double = geometry.gridTop(section: last)
+                + Double(rows) * side
+                + Double(max(rows - 1, 0)) * spacing
+            if y > lastBottom + spacing {
+                return controller.orderedPhotoIDs.last
+            }
+        }
+        return nil
     }
 
     /// Resolves the photo under `contentPoint`, bridging the thin gaps between
@@ -477,6 +569,11 @@ final class MomentsGridSelectionDriver: NSObject, UIGestureRecognizerDelegate {
             visibleMaxY: Double(collectionView.bounds.height - insets.bottom)
         )
         if abs(speed) > 0.1 {
+            let direction: Int = speed > 0 ? 1 : -1
+            if direction != edgeScrollDirection {
+                edgeScrollDirection = direction
+                edgeHoldElapsed = 0
+            }
             let minOffsetY = Double(-insets.top)
             let maxOffsetY = max(
                 minOffsetY,
@@ -511,6 +608,8 @@ final class MomentsGridSelectionDriver: NSObject, UIGestureRecognizerDelegate {
         displayLink?.invalidate()
         displayLink = nil
         lastTickTimestamp = nil
+        edgeHoldElapsed = 0
+        edgeScrollDirection = 0
     }
 
     private func tickAutoScroll(_ link: CADisplayLink) {

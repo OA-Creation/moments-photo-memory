@@ -181,22 +181,26 @@ public struct MomentsGridDragSelectionSession: Equatable, Sendable {
 }
 
 /// Edge auto-scrolling velocity rules while one-finger slide-selecting near
-/// the top or bottom of the visible grid (aligns with Apple Photos' ~30 pt
-/// edge hot zone plus a smooth ramp).
+/// the top or bottom of the visible grid (36 pt hot zone, 120 ms soft-start
+/// ramp from 90 pt/s up to 560 pt/s per P-Scrubber spec).
 public enum MomentsGridAutoScrollPolicy {
     /// Distance in points from the visible top or bottom edge where
     /// auto-scrolling activates.
     public static let triggerMargin: Double = 36
-    /// Gentle scroll speed (pt/s) just inside the trigger margin.
+    /// Gentle scroll speed (pt/s) when first entering the trigger margin.
     public static let minSpeed: Double = 90
-    /// Peak scroll speed (pt/s) at or beyond the visible edge.
-    public static let maxSpeed: Double = 680
+    /// Peak steady-state scroll speed (pt/s) at or beyond the visible edge.
+    public static let maxSpeed: Double = 560
+    /// Soft-start duration (seconds) over which auto-scroll ramps smoothly
+    /// from `minSpeed` to the depth-based steady speed so brushing an edge
+    /// never overshoots rows.
+    public static let softStartDuration: Double = 0.12
     /// Cap per-frame delta time so a dropped frame never leaps past rows.
     public static let maximumStepDuration: Double = 0.05
 
-    /// Signed vertical scroll speed in points per second: negative scrolls
-    /// toward the top, positive scrolls toward the bottom, `0` outside the
-    /// edge zones.
+    /// Steady-state signed vertical scroll speed in points per second: negative
+    /// scrolls toward the top, positive scrolls toward the bottom, `0` outside
+    /// the edge zones.
     public static func velocity(
         touchY: Double,
         visibleMinY: Double,
@@ -221,6 +225,26 @@ public enum MomentsGridAutoScrollPolicy {
             return minSpeed + (maxSpeed - minSpeed) * depth
         }
         return 0
+    }
+
+    /// Soft-started signed vertical scroll speed in points per second: eases
+    /// quadratically from `minSpeed` up to the steady-state depth speed over
+    /// `softStartDuration` seconds (`0.12 s`) so brushing an edge never jumps
+    /// straight to peak speed.
+    public static func velocity(
+        touchY: Double,
+        visibleMinY: Double,
+        visibleMaxY: Double,
+        elapsedInHotZone: Double
+    ) -> Double {
+        let steady: Double = velocity(touchY: touchY, visibleMinY: visibleMinY, visibleMaxY: visibleMaxY)
+        guard abs(steady) > 0 else { return 0 }
+        guard softStartDuration > 0 else { return steady }
+        let elapsed: Double = elapsedInHotZone.isFinite ? max(elapsedInHotZone, 0) : 0
+        let progress: Double = min(elapsed / softStartDuration, 1)
+        let ramp: Double = progress * progress
+        let magnitude: Double = minSpeed + (abs(steady) - minSpeed) * ramp
+        return steady < 0 ? -magnitude : magnitude
     }
 
     /// Advances `currentOffsetY` by `velocity * clampedDeltaTime`, staying
