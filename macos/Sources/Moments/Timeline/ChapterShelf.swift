@@ -1442,7 +1442,7 @@ final class ChapterShelf {
         return focuses
     }
 
-    nonisolated private static func buildStackIndex(
+    nonisolated static func buildStackIndex(
         from snapshot: ReplicaSnapshot?,
         analysis: [String: PhotoStackAnalysis],
         decisions: [StackDecision],

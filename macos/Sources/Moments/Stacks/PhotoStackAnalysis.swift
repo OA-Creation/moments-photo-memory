@@ -81,6 +81,9 @@ final class PhotoStackAnalysisStore {
     @ObservationIgnored private let legacyFileURL: URL?
     @ObservationIgnored private let writer = Writer()
     @ObservationIgnored private var loading: Task<Void, Never>?
+    @ObservationIgnored private var compactionTask: Task<Int, Never>?
+    @ObservationIgnored private var compactionID = 0
+    @ObservationIgnored private var resetGeneration = 0
     /// The file has been read (or there is none).
     @ObservationIgnored private(set) var isLoaded = true
     @ObservationIgnored private var hasUnpublished = false
@@ -95,9 +98,14 @@ final class PhotoStackAnalysisStore {
         guard let fileURL else { return }
         isLoaded = false
         loading = Task { [weak self] in
-            let loaded = await Task.detached(priority: .utility) {
+            let readTask = Task.detached(priority: .utility) {
                 Self.read(from: fileURL, legacyFileURL: legacyFileURL)
-            }.value
+            }
+            let loaded = await withTaskCancellationHandler(operation: {
+                await readTask.value
+            }, onCancel: {
+                readTask.cancel()
+            })
             // `forgetAll` cancelled this read: what it found is no longer wanted.
             guard !Task.isCancelled else { return }
             self?.isLoaded = true
@@ -147,10 +155,10 @@ final class PhotoStackAnalysisStore {
 
     /// Maximum number of recent burst-candidate photos whose 8 KB Vision
     /// `featurePrint` vectors remain resident in memory (~2 MB cap).
-    static let defaultRetainedVectorLimit = 256
+    nonisolated static let defaultRetainedVectorLimit = 256
     /// Photos older than this age have their `featurePrint` vectors compacted
     /// into lightweight `visualClusterID` tags once their burst chain is complete.
-    static let defaultHistoricalAge: TimeInterval = 7 * 86_400
+    nonisolated static let defaultHistoricalAge: TimeInterval = 7 * 86_400
 
     /// Number of entries currently holding an 8 KB `featurePrint` vector in RAM.
     var retainedFeaturePrintCount: Int {
@@ -198,7 +206,8 @@ final class PhotoStackAnalysisStore {
                 chains.append([photo])
             }
         }
-        for chain in chains {
+        for (index, chain) in chains.enumerated() {
+            if index & 0xFF == 0, Task.isCancelled { return [:] }
             guard chain.contains(where: { entries[$0.id]?.featurePrint != nil }),
                   !chain.contains(where: { keepVectorIDs.contains($0.id) }) else { continue }
             if chain.count > 1, !chain.allSatisfy({ entries[$0.id].map { $0.failedTries == nil } ?? false }) {
@@ -219,8 +228,9 @@ final class PhotoStackAnalysisStore {
         return plan
     }
 
-    /// Replaces historical `featurePrint` vectors with their compact
-    /// `visualClusterID` tags and saves the shrunk file once.
+    /// Computes which historical `featurePrint` vectors can be compacted off
+    /// the main thread, replaces them with compact `visualClusterID` tags on
+    /// `@MainActor`, saves once, and relieves freed heap pages off-main.
     @discardableResult
     func compactHistoricalFeaturePrints(
         photos: [StackPhoto],
@@ -228,16 +238,24 @@ final class PhotoStackAnalysisStore {
         now: Date = Date(),
         historicalAge: TimeInterval = defaultHistoricalAge,
         maxRetainedVectors: Int = defaultRetainedVectorLimit
-    ) -> Int {
-        guard retainedFeaturePrintCount > 0 else { return 0 }
-        return applyCompactionPlan(Self.compactionPlan(
-            entries: entries, photos: photos, detector: detector,
-            now: now, historicalAge: historicalAge, maxRetainedVectors: maxRetainedVectors
-        ))
+    ) async -> Int {
+        guard let task = startCompactionTask(
+            photos: photos,
+            detector: detector,
+            now: now,
+            historicalAge: historicalAge,
+            maxRetainedVectors: maxRetainedVectors
+        ) else { return 0 }
+        return await withTaskCancellationHandler(operation: {
+            await task.value
+        }, onCancel: {
+            task.cancel()
+        })
     }
 
-    /// Off-main variant used after full-library detection so large libraries
-    /// compact historical vectors without blocking the main thread.
+    /// Fire-and-forget off-main compaction used after full-library detection.
+    /// Coalesced through the store's single tracked `compactionTask` so rapid
+    /// detections never overlap and `forgetAll()` always cancels/ignores stale runs.
     func compactHistoricalFeaturePrintsInBackground(
         photos: [StackPhoto],
         detector: PhotoStackDetector = PhotoStackDetector(),
@@ -245,18 +263,69 @@ final class PhotoStackAnalysisStore {
         historicalAge: TimeInterval = defaultHistoricalAge,
         maxRetainedVectors: Int = defaultRetainedVectorLimit
     ) {
-        guard retainedFeaturePrintCount > 0 else { return }
+        _ = startCompactionTask(
+            photos: photos,
+            detector: detector,
+            now: now,
+            historicalAge: historicalAge,
+            maxRetainedVectors: maxRetainedVectors
+        )
+    }
+
+    private func startCompactionTask(
+        photos: [StackPhoto],
+        detector: PhotoStackDetector,
+        now: Date,
+        historicalAge: TimeInterval,
+        maxRetainedVectors: Int
+    ) -> Task<Int, Never>? {
+        guard retainedFeaturePrintCount > 0 else { return nil }
+        compactionTask?.cancel()
+        compactionID += 1
+        let id = compactionID
+        let capturedResetGeneration = resetGeneration
         let snapshot = entries
-        Task { [weak self] in
-            let plan = await Task.detached(priority: .utility) {
-                Self.compactionPlan(
-                    entries: snapshot, photos: photos, detector: detector,
-                    now: now, historicalAge: historicalAge, maxRetainedVectors: maxRetainedVectors
+        let task = Task<Int, Never> { [weak self] in
+            let planTask = Task.detached(priority: .utility) { () -> [String: String] in
+                guard !Task.isCancelled else { return [:] }
+                return Self.compactionPlan(
+                    entries: snapshot,
+                    photos: photos,
+                    detector: detector,
+                    now: now,
+                    historicalAge: historicalAge,
+                    maxRetainedVectors: maxRetainedVectors
                 )
-            }.value
-            guard !Task.isCancelled, let self, !plan.isEmpty else { return }
-            _ = self.applyCompactionPlan(plan)
+            }
+            let plan = await withTaskCancellationHandler(operation: {
+                await planTask.value
+            }, onCancel: {
+                planTask.cancel()
+            })
+            guard let self else { return 0 }
+            defer {
+                if self.compactionID == id {
+                    self.compactionTask = nil
+                }
+            }
+            guard !Task.isCancelled, self.resetGeneration == capturedResetGeneration, !plan.isEmpty else { return 0 }
+            let unloaded = self.applyCompactionPlan(plan)
+            #if canImport(Darwin)
+            if unloaded >= Self.defaultRetainedVectorLimit {
+                let reliefTask = Task.detached(priority: .utility) {
+                    _ = malloc_zone_pressure_relief(nil, 0)
+                }
+                await withTaskCancellationHandler(operation: {
+                    await reliefTask.value
+                }, onCancel: {
+                    reliefTask.cancel()
+                })
+            }
+            #endif
+            return unloaded
         }
+        compactionTask = task
+        return task
     }
 
     @discardableResult
@@ -273,11 +342,6 @@ final class PhotoStackAnalysisStore {
         if unloaded > 0 {
             hasUnsaved = true
             save()
-            #if canImport(Darwin)
-            if unloaded >= Self.defaultRetainedVectorLimit {
-                malloc_zone_pressure_relief(nil, 0)
-            }
-            #endif
         }
         return unloaded
     }
@@ -348,9 +412,12 @@ final class PhotoStackAnalysisStore {
     /// are not touched.
     func forgetAll() {
         // Nothing is known any more, so a run must not wait for (or trust) a
-        // file read still in flight from launch.
+        // file read or background compaction still in flight.
         loading?.cancel()
         loading = nil
+        compactionTask?.cancel()
+        compactionTask = nil
+        resetGeneration += 1
         isLoaded = true
         entries.removeAll()
         hasUnpublished = false
@@ -464,48 +531,61 @@ final class PhotoStackAnalyzer {
         let measure = measureOverride ?? { Self.measure($0) }
         task = Task { @MainActor [weak self] in
             await store.loaded()
-            let known = store.measuredIDs
-            let (pending, allStackPhotos, allIDs) = await Task.detached(priority: .utility) {
-                Self.scanPlan(container: container, known: known, maximumGap: gap)
-            }.value
-            var measuredSinceCompact = 0
-            for batch in stride(from: 0, to: pending.count, by: 12) {
-                guard !Task.isCancelled else { break }
-                guard await Self.waitWhilePaused(isPaused: isPaused, pollNanoseconds: pollNanoseconds) else { break }
-                let slice = Array(pending[batch..<min(batch + 12, pending.count)])
-                let (results, failed) = await Task.detached(priority: .utility) { () async -> ([String: PhotoStackAnalysis], [String: PhotoStackAnalysis]) in
-                    var results: [String: PhotoStackAnalysis] = [:]
-                    var failed: [String: PhotoStackAnalysis] = [:]
-                    for photo in slice {
-                        guard !Task.isCancelled else { break }
-                        guard await Self.waitWhilePaused(isPaused: isPaused, pollNanoseconds: pollNanoseconds) else { break }
-                        if let image = await load(photo) {
-                            // Vision on its lane: the wait holds no task's thread.
-                            let measured = await VisionLane.run { measure(image) }
-                            if measured.failed {
-                                failed[photo.id] = measured.analysis
-                            } else {
-                                results[photo.id] = measured.analysis
+            if !Task.isCancelled {
+                let known = store.measuredIDs
+                let planTask = Task.detached(priority: .utility) {
+                    Self.scanPlan(container: container, known: known, maximumGap: gap)
+                }
+                let (pending, allStackPhotos, allIDs) = await withTaskCancellationHandler(operation: {
+                    await planTask.value
+                }, onCancel: {
+                    planTask.cancel()
+                })
+                var measuredSinceCompact = 0
+                for batch in stride(from: 0, to: pending.count, by: 12) {
+                    guard !Task.isCancelled else { break }
+                    guard await Self.waitWhilePaused(isPaused: isPaused, pollNanoseconds: pollNanoseconds) else { break }
+                    let slice = Array(pending[batch..<min(batch + 12, pending.count)])
+                    let batchTask = Task.detached(priority: .utility) { () async -> ([String: PhotoStackAnalysis], [String: PhotoStackAnalysis]) in
+                        var results: [String: PhotoStackAnalysis] = [:]
+                        var failed: [String: PhotoStackAnalysis] = [:]
+                        for photo in slice {
+                            guard !Task.isCancelled else { break }
+                            guard await Self.waitWhilePaused(isPaused: isPaused, pollNanoseconds: pollNanoseconds) else { break }
+                            if let image = await load(photo) {
+                                guard !Task.isCancelled else { break }
+                                // Vision on its lane: the wait holds no task's thread.
+                                let measured = await VisionLane.run { measure(image) }
+                                if measured.failed {
+                                    failed[photo.id] = measured.analysis
+                                } else {
+                                    results[photo.id] = measured.analysis
+                                }
                             }
                         }
+                        return (results, failed)
                     }
-                    return (results, failed)
-                }.value
-                // A `forgetAll` while this batch ran means its results are
-                // exactly what was thrown away; the fresh pass measures them.
-                guard !Task.isCancelled else { break }
-                store.merge(results, interval: 30)
-                store.recordFailures(failed, interval: 30)
-                measuredSinceCompact += results.count
-                if measuredSinceCompact >= PhotoStackAnalysisStore.defaultRetainedVectorLimit {
-                    measuredSinceCompact = 0
-                    store.compactHistoricalFeaturePrints(photos: allStackPhotos, detector: detector)
+                    let (results, failed) = await withTaskCancellationHandler(operation: {
+                        await batchTask.value
+                    }, onCancel: {
+                        batchTask.cancel()
+                    })
+                    // A `forgetAll` while this batch ran means its results are
+                    // exactly what was thrown away; the fresh pass measures them.
+                    guard !Task.isCancelled else { break }
+                    store.merge(results, interval: 30)
+                    store.recordFailures(failed, interval: 30)
+                    measuredSinceCompact += results.count
+                    if measuredSinceCompact >= PhotoStackAnalysisStore.defaultRetainedVectorLimit {
+                        measuredSinceCompact = 0
+                        await store.compactHistoricalFeaturePrints(photos: allStackPhotos, detector: detector)
+                    }
                 }
+                if !Task.isCancelled, !allStackPhotos.isEmpty {
+                    await store.compactHistoricalFeaturePrints(photos: allStackPhotos, detector: detector)
+                }
+                store.finish(keeping: Task.isCancelled ? nil : allIDs)
             }
-            if !Task.isCancelled, !allStackPhotos.isEmpty {
-                store.compactHistoricalFeaturePrints(photos: allStackPhotos, detector: detector)
-            }
-            store.finish(keeping: Task.isCancelled ? nil : allIDs)
             guard let self else { return }
             self.task = nil
             self.isRunning = false

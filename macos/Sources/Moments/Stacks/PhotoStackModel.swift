@@ -305,6 +305,9 @@ final class PhotoStackModel {
                 detector: detector
             )
             apply(result.index, duplicates: result.duplicates)
+            if hasFullLibraryPhotos {
+                analysis.compactHistoricalFeaturePrintsInBackground(photos: result.burstPhotos, detector: detector)
+            }
             return
         }
         let known: [StackPhoto] = photos
@@ -312,6 +315,7 @@ final class PhotoStackModel {
         let knownDupes: [CrossPartnerDuplicateCandidate] = duplicateCandidates
         let pendingDupes: (@Sendable () -> [CrossPartnerDuplicateCandidate])? = pendingDuplicateCandidates
         let version: Int = photosVersion
+        let isFullLibrary: Bool = hasFullLibraryPhotos
         detection = Task { [weak self] in
             var current: [StackPhoto] = known
             var currentDupes: [CrossPartnerDuplicateCandidate] = knownDupes
@@ -343,7 +347,7 @@ final class PhotoStackModel {
             }.value
             guard !Task.isCancelled else { return }
             self?.apply(next.index, duplicates: next.duplicates)
-            if let model = self, model.hasFullLibraryPhotos {
+            if isFullLibrary {
                 analysis.compactHistoricalFeaturePrintsInBackground(photos: next.burstPhotos, detector: detector)
             }
         }
