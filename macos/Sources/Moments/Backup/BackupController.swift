@@ -129,6 +129,31 @@ final class BackupController {
         refresh()
     }
 
+    /// Makes a library backup immediately, even if today's automatic backup
+    /// already ran. Returns `true` when the backup succeeded.
+    @discardableResult
+    func backUpNow(defaultsSuiteName: String? = nil) async -> Bool {
+        guard let location, !isRunning, !LibraryBackup.hasPendingRestore(location: location) else { return false }
+        isRunning = true
+        let outcome: Result<URL, Error> = await Task.detached(priority: .utility) {
+            let targetDefaults: UserDefaults = defaultsSuiteName.flatMap { UserDefaults(suiteName: $0) } ?? .standard
+            return Result { try LibraryBackup.makeBackup(.daily, location: location, defaults: targetDefaults) }
+        }.value
+        isRunning = false
+        let succeeded: Bool
+        switch outcome {
+        case .success:
+            failure = nil
+            succeeded = true
+        case .failure(let error):
+            failure = error.localizedDescription
+            MomentsLog.error(.backup, "manual-backup-failed", error: error)
+            succeeded = false
+        }
+        refresh()
+        return succeeded
+    }
+
     #if DEBUG
     /// UI tests (`-MomentsUITestBackupFailure <reason>`): the row as after a
     /// backup that failed for this reason, without breaking a backup.

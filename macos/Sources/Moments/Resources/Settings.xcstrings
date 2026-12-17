@@ -23,6 +23,50 @@
         }
       }
     },
+    "Back Up Now" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jetzt sichern"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Back Up Now"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "立即备份"
+          }
+        }
+      }
+    },
+    "Backup saved" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sicherung gespeichert"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Backup saved"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已备份"
+          }
+        }
+      }
+    },
     "Check your connection and try again." : {
       "localizations" : {
         "de" : {
@@ -41,6 +85,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "请检查网络连接后重试。"
+          }
+        }
+      }
+    },
+    "Click “Show in Finder” above to copy a backup folder to your new Mac, then choose Restore from Backup… › Restore from Another Location… there. Original photos stay in Apple Photos or their own folders." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Klicke oben auf „Im Finder zeigen“, kopiere einen Sicherungsordner auf den neuen Mac und wähle dort „Aus Sicherung wiederherstellen …“ › „Von anderem Ort wiederherstellen …“. Originalfotos bleiben in Apple Fotos oder ihren Ordnern."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Click “Show in Finder” above to copy a backup folder to your new Mac, then choose Restore from Backup… › Restore from Another Location… there. Original photos stay in Apple Photos or their own folders."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "点上面的「在访达中显示」，把备份文件夹拷贝到新 Mac，再在新 Mac 上点「从备份恢复…」›「从其他位置恢复…」。原图留在「照片」App 或原本的文件夹里。"
           }
         }
       }
@@ -243,6 +309,28 @@
         }
       }
     },
+    "Moving to a new Mac" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auf einen neuen Mac umziehen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moving to a new Mac"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "换新 Mac 指引"
+          }
+        }
+      }
+    },
     "No matching cities" : {
       "localizations" : {
         "de" : {
@@ -261,6 +349,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "没有匹配的城市"
+          }
+        }
+      }
+    },
+    "Offline with a backup" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Offline mit einer Sicherung"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Offline with a backup"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "离线拷贝备份"
           }
         }
       }
@@ -309,6 +419,50 @@
         }
       }
     },
+    "Selected: %@" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ausgewählt: %@"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Selected: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已选：%@"
+          }
+        }
+      }
+    },
+    "Shown next to what you each write. Filled in automatically from People marked “Me” and “Sweetheart”, or type any name here." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wird neben dem angezeigt, was ihr schreibt. Automatisch aus „Ich“ und „Partner/in“ bei Personen übernommen – oder hier direkt eingeben."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shown next to what you each write. Filled in automatically from People marked “Me” and “Sweetheart”, or type any name here."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "会显示在各自写下的回忆旁边。如果已在「人物」里标过「我」和「恋人」会自动带出，也可以直接在这里填写。"
+          }
+        }
+      }
+    },
     "Sign in to iCloud in Settings, then try opening the invitation link again." : {
       "localizations" : {
         "de" : {
@@ -327,6 +481,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "请先在「设置」中登录 iCloud，再重新打开邀请链接。"
+          }
+        }
+      }
+    },
+    "Sign in to the same Apple Account on your new Mac and open Moments. Your memories and shared chapters sync automatically." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Melde dich auf dem neuen Mac mit demselben Apple Account an und öffne Moments. Deine Erinnerungen und gemeinsamen Kapitel werden automatisch synchronisiert."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sign in to the same Apple Account on your new Mac and open Moments. Your memories and shared chapters sync automatically."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在新 Mac 上登录同一个 Apple 账号并打开 Moments，你的回忆和结伴的篇章会自动同步回来。"
           }
         }
       }
@@ -371,6 +547,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "这个邀请链接已失效，请让对方重新发送后再试。"
+          }
+        }
+      }
+    },
+    "With iCloud" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mit iCloud"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "With iCloud"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用 iCloud"
           }
         }
       }

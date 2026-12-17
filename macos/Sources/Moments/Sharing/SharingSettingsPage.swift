@@ -160,6 +160,8 @@ private struct SharingLibrarySections: View {
     @Environment(\.locale) private var locale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Query(sort: \Trip.startDate, order: .reverse) private var trips: [Trip]
+    @AppStorage(AuthorNames.myNameKey) private var myName = ""
+    @AppStorage(AuthorNames.partnerNameKey) private var storedPartnerName = ""
     @State private var chosen: Set<String> = []
     @State private var isInviting = false
     @State private var showingAddTrips = false
@@ -203,6 +205,9 @@ private struct SharingLibrarySections: View {
                 chosen.formUnion(sharing.preselectedTripIDs)
                 mediaCacheBudget = MediaCacheBudget.current()
                 partnerAutoSave.refreshFromStore()
+            }
+            .onChange(of: sharing.preselectedTripIDs) { _, preselected in
+                chosen.formUnion(preselected)
             }
             .task(id: footprintRefreshKey) {
                 let bytes: Int64 = await SharingCloudFootprintNote.measureBytes()
@@ -263,14 +268,23 @@ private struct SharingLibrarySections: View {
             }
             Section {
                 if SharingChaptersCollapsePolicy.shouldCollapse(count: ownTrips.count) {
-                    collapsedChaptersRow(count: ownTrips.count) {
-                        showingAddTrips = true
+                    if let directTrip = directInviteTrip {
+                        directSingleChapterRow(directTrip) {
+                            showingAddTrips = true
+                        }
+                    } else {
+                        collapsedChaptersRow(count: ownTrips.count) {
+                            showingAddTrips = true
+                        }
                     }
                 } else {
+                    if ownTrips.count > 1 {
+                        chapterSelectionControls(showCount: false)
+                    }
                     tripChecklist
                 }
             } header: {
-                Text(String(localized: "Chapters to share")) + Text(verbatim: " · ") + Text(String(localized: "\(chosen.count) chosen"))
+                Text(String(localized: "Chapters to share")) + Text(verbatim: " · ") + Text(String(localized: "\(chosenOwnTripIDs.count) chosen"))
             } footer: {
                 HStack {
                     Text(String(localized: "You can add more from a chapter later."))
@@ -278,9 +292,10 @@ private struct SharingLibrarySections: View {
                         .foregroundStyle(Paper.muted)
                     Spacer()
                     inviteButton(title: String(localized: "Invite your partner…"))
-                        .disabled(chosen.isEmpty || isInviting)
+                        .disabled(chosenOwnTripIDs.isEmpty || isInviting)
                 }
             }
+            authorNamesSection
             cacheBudgetSection
             errorSection
         }
@@ -343,6 +358,7 @@ private struct SharingLibrarySections: View {
                             chosen = sharing.sharedTripIDs
                             showingAddTrips = true
                         }
+                        .accessibilityIdentifier("sharing.chapters.add")
                     }
                     Spacer()
                     Button(String(localized: "Stop sharing"), role: .destructive) { confirmStop = true }
@@ -351,6 +367,7 @@ private struct SharingLibrarySections: View {
                         .disabled(sharing.isExiting)
                 }
             }
+            authorNamesSection
             cacheBudgetSection
             errorSection
         }
@@ -402,6 +419,7 @@ private struct SharingLibrarySections: View {
                         .accessibilityIdentifier("sharing.leave")
                 }
             }
+            authorNamesSection
             cacheBudgetSection
             errorSection
         }
@@ -533,6 +551,30 @@ private struct SharingLibrarySections: View {
         }
     }
 
+    private var authorNamesSection: some View {
+        Section {
+            LabeledContent(String(localized: "Your name")) {
+                TextField(String(localized: "Me"), text: $myName)
+                    .textFieldStyle(.paper)
+                    .frame(width: 220)
+                    .accessibilityIdentifier("sharing.author.my-name")
+            }
+            LabeledContent(String(localized: "Your partner's name")) {
+                TextField(String(localized: "Partner"), text: $storedPartnerName)
+                    .textFieldStyle(.paper)
+                    .frame(width: 220)
+                    .accessibilityIdentifier("sharing.author.partner-name")
+            }
+        } header: {
+            Text(String(localized: "Names"))
+        } footer: {
+            Text(String(localized: "Shown next to what you each write. Filled in automatically from People marked “Me” and “Sweetheart”, or type any name here.", table: "Settings"))
+                .font(.caption)
+                .foregroundStyle(Paper.muted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
     private func collapsedChaptersRow(count: Int, action: @escaping () -> Void) -> some View {
         HStack(spacing: 8) {
             Text(String(localized: "\(count) chapters"))
@@ -543,6 +585,51 @@ private struct SharingLibrarySections: View {
                 .accessibilityIdentifier("sharing.chapters.manage")
         }
         .accessibilityIdentifier("sharing.chapters.summary")
+    }
+
+    private func directSingleChapterRow(_ trip: Trip, action: @escaping () -> Void) -> some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(String(localized: "Selected: \(trip.effectiveName)", table: "Settings"))
+                    .foregroundStyle(Paper.ink)
+                    .accessibilityIdentifier("sharing.chapters.direct-selected")
+                Text(tripDateLine(trip))
+                    .font(.caption)
+                    .foregroundStyle(Paper.muted)
+            }
+            Spacer()
+            Button(String(localized: "Change…"), action: action)
+                .accessibilityIdentifier("sharing.chapters.manage")
+        }
+        .accessibilityIdentifier("sharing.chapters.summary")
+    }
+
+    private func chapterSelectionControls(showCount: Bool) -> some View {
+        HStack(spacing: 12) {
+            if showCount {
+                Text(String(localized: "\(chosenOwnTripIDs.count) chosen"))
+                    .font(.callout)
+                    .foregroundStyle(Paper.muted)
+                    .monospacedDigit()
+                    .accessibilityIdentifier("sharing.chapters.chosen-count")
+            }
+            Spacer()
+            Button(String(localized: "Select All")) {
+                chosen = SharingChapterSelectionPresentation.selectAll(ownTripIDs: ownTripIDs)
+            }
+            .buttonStyle(.link)
+            .foregroundStyle(Paper.accent)
+            .disabled(!SharingChapterSelectionPresentation.canSelectAll(ownTripIDs: ownTripIDs, chosen: chosen))
+            .accessibilityIdentifier("sharing.chapters.select-all")
+
+            Button(String(localized: "Clear")) {
+                chosen = SharingChapterSelectionPresentation.clearSelection()
+            }
+            .buttonStyle(.link)
+            .foregroundStyle(Paper.accent)
+            .disabled(!SharingChapterSelectionPresentation.canClear(ownTripIDs: ownTripIDs, chosen: chosen))
+            .accessibilityIdentifier("sharing.chapters.clear")
+        }
     }
 
     @ViewBuilder
@@ -571,22 +658,36 @@ private struct SharingLibrarySections: View {
                 .frame(minHeight: 240, maxHeight: 360)
             } footer: {
                 Button(String(localized: "Done")) { showingAddTrips = false }
+                    .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
             }
             .frame(width: 460)
         case .notShared:
             PaperSheet(String(localized: "Chapters to share")) {
-                ScrollView { tripChecklist.padding(.vertical, 4) }
-                    .frame(minHeight: 240, maxHeight: 360)
+                VStack(alignment: .leading, spacing: 10) {
+                    if !ownTrips.isEmpty {
+                        chapterSelectionControls(showCount: true)
+                        Divider()
+                    }
+                    ScrollView { tripChecklist.padding(.vertical, 4) }
+                        .frame(minHeight: 240, maxHeight: 360)
+                }
             } footer: {
                 Button(String(localized: "Done")) { showingAddTrips = false }
+                    .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
             }
             .frame(width: 460)
         default:
             PaperSheet(String(localized: "Chapters to share")) {
-                ScrollView { tripChecklist.padding(.vertical, 4) }
-                    .frame(minHeight: 240, maxHeight: 360)
+                VStack(alignment: .leading, spacing: 10) {
+                    if !ownTrips.isEmpty {
+                        chapterSelectionControls(showCount: true)
+                        Divider()
+                    }
+                    ScrollView { tripChecklist.padding(.vertical, 4) }
+                        .frame(minHeight: 240, maxHeight: 360)
+                }
             } footer: {
                 Button(String(localized: "Cancel")) { showingAddTrips = false }
                     .keyboardShortcut(.cancelAction)
@@ -596,6 +697,7 @@ private struct SharingLibrarySections: View {
                     }
                     showingAddTrips = false
                 }
+                .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
             }
             .frame(width: 460)
@@ -762,7 +864,7 @@ private struct SharingLibrarySections: View {
             Task {
                 defer { isInviting = false }
                 // Sending the invitation again keeps the trips as they are now.
-                let trips = sharing.phase == .notShared ? chosen : sharing.sharedTripIDs
+                let trips = sharing.phase == .notShared ? chosenOwnTripIDs : sharing.sharedTripIDs
                 guard let share = await sharing.shareForInvitation(tripIDs: trips),
                       let item = sharing.invitationItem(for: share),
                       let view = anchor.view else { return }
@@ -799,6 +901,21 @@ private struct SharingLibrarySections: View {
         trips.filter { trip in !trip.isSuggestion && !trip.items.isEmpty && trip.items.contains(where: SyncModelCoding.isOwnPhoto) }
     }
 
+    private var ownTripIDs: [String] {
+        ownTrips.map(\.id)
+    }
+
+    private var chosenOwnTripIDs: Set<String> {
+        SharingChapterSelectionPresentation.chosenOwnIDs(ownTripIDs: ownTripIDs, chosen: chosen)
+    }
+
+    private var directInviteTrip: Trip? {
+        guard let tripID = SharingChapterSelectionPresentation.directSingleTripID(ownTripIDs: ownTripIDs, chosen: chosen) else {
+            return nil
+        }
+        return ownTrips.first { $0.id == tripID }
+    }
+
     private var sharedTrips: [Trip] {
         trips.filter { sharing.isShared(tripID: $0.id) }
     }
@@ -808,8 +925,10 @@ private struct SharingLibrarySections: View {
     }
 
     private var partnerName: String {
-        let saved = UserDefaults.standard.string(forKey: AuthorNames.partnerNameKey)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        return saved?.isEmpty == false ? saved! : String(localized: "Your partner")
+        SharingChapterSelectionPresentation.resolvedPartnerDisplayName(
+            stored: storedPartnerName,
+            fallback: String(localized: "Your partner")
+        )
     }
 
     private var joinedDetail: String {
@@ -970,6 +1089,46 @@ enum SharingChaptersCollapsePolicy {
 
     static func shouldCollapse(count: Int) -> Bool {
         count > inlineLimit
+    }
+}
+
+/// Pure selection and display-name helpers for Mac Sharing Settings:
+/// Select All / Clear enablement, direct single-chapter invite detection
+/// when collapsed, and live partner display-name resolution.
+enum SharingChapterSelectionPresentation {
+    static func chosenOwnIDs(ownTripIDs: [String], chosen: Set<String>) -> Set<String> {
+        chosen.intersection(ownTripIDs)
+    }
+
+    static func canSelectAll(ownTripIDs: [String], chosen: Set<String>) -> Bool {
+        guard !ownTripIDs.isEmpty else { return false }
+        return chosenOwnIDs(ownTripIDs: ownTripIDs, chosen: chosen).count < Set(ownTripIDs).count
+    }
+
+    static func canClear(ownTripIDs: [String], chosen: Set<String>) -> Bool {
+        !chosenOwnIDs(ownTripIDs: ownTripIDs, chosen: chosen).isEmpty
+    }
+
+    static func selectAll(ownTripIDs: [String]) -> Set<String> {
+        Set(ownTripIDs)
+    }
+
+    static func clearSelection() -> Set<String> {
+        []
+    }
+
+    /// Returns the single chosen own chapter ID when exactly one own chapter is
+    /// selected, allowing a direct single-chapter invite without opening the
+    /// collapsed chapter picker sheet.
+    static func directSingleTripID(ownTripIDs: [String], chosen: Set<String>) -> String? {
+        let selected = chosenOwnIDs(ownTripIDs: ownTripIDs, chosen: chosen)
+        guard selected.count == 1 else { return nil }
+        return ownTripIDs.first { selected.contains($0) }
+    }
+
+    static func resolvedPartnerDisplayName(stored: String, fallback: String) -> String {
+        let trimmed = stored.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? fallback : trimmed
     }
 }
 
