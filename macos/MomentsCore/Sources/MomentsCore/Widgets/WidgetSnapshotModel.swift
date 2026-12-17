@@ -15,9 +15,17 @@ public enum WidgetAppGroupChannel {
     public static let snapshotUpdatedAtKey = "moments.widgets.snapshotUpdatedAt"
     public static let snapshotRevisionKey = "moments.widgets.snapshotRevision"
 
+    /// Strictly parses an explicit `MomentsAppGroupIdentifier` Info.plist value
+    /// without falling back to `bundleIdentifier` (used on iOS so unsigned/CI/.dev
+    /// builds with an empty value degrade cleanly to a no-op).
+    public static func configuredIdentifier(fromInfoPlist value: String?) -> String? {
+        guard let raw = value?.trimmingCharacters(in: .whitespacesAndNewlines),
+              raw.hasPrefix("group."), !raw.contains("$(") else { return nil }
+        return raw
+    }
+
     public static func identifier(forBundleIdentifier bundleIdentifier: String?, infoPlistOverride: String? = nil) -> String? {
-        if let raw = infoPlistOverride?.trimmingCharacters(in: .whitespacesAndNewlines),
-           raw.hasPrefix("group."), !raw.contains("$(") { return raw }
+        if let configured = configuredIdentifier(fromInfoPlist: infoPlistOverride) { return configured }
         guard let id = bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty else { return nil }
         if id == devBundlePrefix || id.hasPrefix(devBundlePrefix + ".") { return devGroupID }
         if id == productionBundlePrefix || id.hasPrefix(productionBundlePrefix + ".") { return productionGroupID }

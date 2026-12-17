@@ -26,9 +26,17 @@ class WidgetFoundationConfigTests(unittest.TestCase):
         self.assertEqual(mac_cfg["MOMENTS_MAC_WIDGET_ENTITLEMENTS"], "")
 
         phone_cfg = parse_xcconfig(MACOS / "Config" / "MomentsPhone.xcconfig")
-        self.assertEqual(phone_cfg["MOMENTS_PHONE_APP_GROUP"], "group.com.momentsphotomemory.Moments.dev")
+        self.assertEqual(phone_cfg["MOMENTS_PHONE_APP_GROUP"], "")
         self.assertEqual(phone_cfg["MOMENTS_PHONE_WIDGET_ENTITLEMENTS"], "")
         self.assertEqual(phone_cfg["MOMENTS_SHARE_EXT_ENTITLEMENTS"], "")
+
+        with open(MACOS / "Config" / "Moments-Info.plist", "rb") as handle:
+            mac_info = plistlib.load(handle)
+        self.assertEqual(mac_info["MomentsAppGroupIdentifier"], "$(MOMENTS_APP_GROUP)")
+
+        with open(MACOS / "Config" / "MomentsPhone-Info.plist", "rb") as handle:
+            phone_info = plistlib.load(handle)
+        self.assertEqual(phone_info["MomentsAppGroupIdentifier"], "$(MOMENTS_PHONE_APP_GROUP)")
 
     def test_both_entitlements_declare_application_groups(self):
         with open(MACOS / "Config" / "Moments.entitlements", "rb") as handle:

@@ -41,5 +41,15 @@ final class WidgetSnapshotWriterPhoneTests: XCTestCase {
         XCTAssertFalse(lockRaw.contains("HiddenPartnerName"))
         XCTAssertFalse(lockRaw.contains("HiddenPrivateMemoryLine"))
         XCTAssertEqual(writer.readLockScreenSnapshot()?.latestFromPartner?.hasNewMemory, true)
+
+        // Unsigned iOS build (empty MomentsAppGroupIdentifier) degrades to nil with zero reloads.
+        XCTAssertNil(WidgetSnapshotWriter.resolveAppGroupID(
+            infoPlistValue: "", bundleIdentifier: "com.momentsphotomemory.Moments.dev", isMacOS: false, entitlementCheck: { _ in true }
+        ))
+        var reloads = 0
+        let unavailable = WidgetSnapshotWriter(containerURL: nil, defaults: nil, reloadTimelines: { reloads += 1 })
+        unavailable.setAlwaysHideTextOnLockScreen(true)
+        unavailable.clearSnapshot()
+        XCTAssertEqual(reloads, 0)
     }
 }
