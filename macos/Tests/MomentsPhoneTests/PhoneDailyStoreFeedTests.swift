@@ -87,12 +87,201 @@ final class PhoneDailyStoreFeedTests: XCTestCase {
         XCTAssertFalse(try XCTUnwrap(session.daily.moment(id: "dm-partner")).isUnread)
         XCTAssertEqual(defaults.stringArray(forKey: PhoneDailyStore.readMomentIDsKey), ["dm-partner"])
 
-        // Marking the friend circle read updates circle.lastReadAt and clears remaining unread.
+        // Marking the friend circle read updates in-memory circles and SwiftData without refresh().
         session.daily.markFilterRead(.circle(id: "circle-friends"), now: t2)
         XCTAssertEqual(session.daily.preview.unreadCount, 0)
         XCTAssertFalse(try XCTUnwrap(session.daily.moment(id: "dm-friend")).isUnread)
+        XCTAssertEqual(session.daily.circles.first(where: { $0.id == "circle-friends" })?.lastReadAt, t2)
         let savedCircle = try SyncModelCoding.find(DailyCircle.self, #Predicate { $0.id == "circle-friends" }, in: ModelContext(session.container))
         XCTAssertEqual(savedCircle?.lastReadAt, t2)
+
+        // Calling markFilterRead with an earlier timestamp never regresses lastReadAt backwards.
+        session.daily.markFilterRead(.circle(id: "circle-friends"), now: t1)
+        XCTAssertEqual(session.daily.circles.first(where: { $0.id == "circle-friends" })?.lastReadAt, t2)
+        let afterEarlier = try SyncModelCoding.find(DailyCircle.self, #Predicate { $0.id == "circle-friends" }, in: ModelContext(session.container))
+        XCTAssertEqual(afterEarlier?.lastReadAt, t2)
+    }
+
+    func testRefreshAndPreviewMomentsDeduplicateDuplicateIDRows() throws {
+        let session = try PhoneSession.openInMemory(
+            scenario: .threeChapters,
+            dailyDefaults: makeIsolatedDefaults(),
+            dailyCirclesEnabled: { true }
+        )
+        let context = session.container.mainContext
+        let t1 = Date(timeIntervalSince1970: 1_700_000_000)
+        let t2 = Date(timeIntervalSince1970: 1_700_003_600)
+        let t3 = Date(timeIntervalSince1970: 1_700_007_200)
+
+        // Duplicate circle rows with same id; keep newest metadata and max lastReadAt.
+        context.insert(DailyCircle(
+            id: "circle-dup", zoneName: "moments-circle-dup", name: "Old Circle",
+            kind: .group, ownerAccountID: MomentsAccount.localID, createdAt: t1, updatedAt: t1, lastReadAt: t2
+        ))
+        context.insert(DailyCircle(
+            id: "circle-dup", zoneName: "moments-circle-dup", name: "Fresh Circle",
+            kind: .group, ownerAccountID: MomentsAccount.localID, createdAt: t1, updatedAt: t3, lastReadAt: t1
+        ))
+
+        // Duplicate DailyMoment rows with same id (older and newer updatedAt).
+        context.insert(DailyMoment(
+            id: "dm-dup", circleID: "circle-dup", authorAccountID: "friend-ajie",
+            authorDisplayName: "Ajie", captureDate: t3, createdAt: t3, updatedAt: t2,
+            remarkText: "Stale text"
+        ))
+        context.insert(DailyMoment(
+            id: "dm-dup", circleID: "circle-dup", authorAccountID: "friend-ajie",
+            authorDisplayName: "Ajie", captureDate: t3, createdAt: t3, updatedAt: t3,
+            remarkText: "Latest text"
+        ))
+
+        // Duplicate DailyReply rows with same id.
+        context.insert(DailyReply(
+            id: "reply-dup", dailyMomentID: "dm-dup", authorAccountID: "friend-ajie",
+            authorDisplayName: "Ajie", text: "Old reply", createdAt: t2, updatedAt: t2
+        ))
+        context.insert(DailyReply(
+            id: "reply-dup", dailyMomentID: "dm-dup", authorAccountID: "friend-ajie",
+            authorDisplayName: "Ajie", text: "Updated reply", createdAt: t2, updatedAt: t3
+        ))
+
+        // Duplicate DailyReaction rows for local user (older liked, newer unliked) and partner (duplicate liked).
+        context.insert(DailyReaction(
+            id: DailyReaction.recordID(dailyMomentID: "dm-dup", accountID: MomentsAccount.localID),
+            dailyMomentID: "dm-dup", accountID: MomentsAccount.localID, isLiked: true, changedAt: t2
+        ))
+        context.insert(DailyReaction(
+            id: DailyReaction.recordID(dailyMomentID: "dm-dup", accountID: MomentsAccount.localID),
+            dailyMomentID: "dm-dup", accountID: MomentsAccount.localID, isLiked: false, changedAt: t3
+        ))
+        context.insert(DailyReaction(
+            id: DailyReaction.recordID(dailyMomentID: "dm-dup", accountID: DemoSeeder.demoPartnerAccountID),
+            dailyMomentID: "dm-dup", accountID: DemoSeeder.demoPartnerAccountID, isLiked: true, changedAt: t2
+        ))
+        context.insert(DailyReaction(
+            id: DailyReaction.recordID(dailyMomentID: "dm-dup", accountID: DemoSeeder.demoPartnerAccountID),
+            dailyMomentID: "dm-dup", accountID: DemoSeeder.demoPartnerAccountID, isLiked: true, changedAt: t3
+        ))
+        try context.save()
+
+        session.daily.refresh()
+
+        let matchingMoments = session.daily.moments.filter { $0.id == "dm-dup" }
+        XCTAssertEqual(matchingMoments.count, 1)
+        let projected = try XCTUnwrap(matchingMoments.first)
+        XCTAssertEqual(projected.remarkText, "Latest text")
+        XCTAssertEqual(projected.circleName, "Fresh Circle")
+        XCTAssertEqual(projected.replies.count, 1)
+        XCTAssertEqual(projected.replies.first?.text, "Updated reply")
+        XCTAssertEqual(projected.likeCount, 1)
+        XCTAssertFalse(projected.isLikedByMe)
+        XCTAssertEqual(session.daily.preview.unreadCount, 1)
+        XCTAssertEqual(session.daily.previewMoments().first?.id, "dm-dup")
+        XCTAssertEqual(session.daily.circles.filter { $0.id == "circle-dup" }.count, 1)
+        XCTAssertEqual(session.daily.circles.first(where: { $0.id == "circle-dup" })?.lastReadAt, t2)
+    }
+
+    func testMarkFilterReadCoversCoupleAllAndHandlesSaveFailure() throws {
+        defer { SaveProblems.guard.injectFailure = nil }
+        let session = try PhoneSession.openInMemory(
+            scenario: .threeChapters,
+            dailyDefaults: makeIsolatedDefaults(),
+            dailyCirclesEnabled: { true }
+        )
+        let context = session.container.mainContext
+        let t1 = Date(timeIntervalSince1970: 1_700_000_000)
+        let t2 = Date(timeIntervalSince1970: 1_700_003_600)
+        let t3 = Date(timeIntervalSince1970: 1_700_007_200)
+
+        context.insert(DailyCircle(
+            id: SyncModelCoding.coupleCircleID, zoneName: SyncSpace.shared.defaultZoneName, name: "Us",
+            kind: .direct, ownerAccountID: MomentsAccount.localID, createdAt: t1, updatedAt: t1
+        ))
+        context.insert(DailyCircle(
+            id: "circle-family", zoneName: "moments-circle-family", name: "Family",
+            kind: .group, ownerAccountID: MomentsAccount.localID, createdAt: t1, updatedAt: t1
+        ))
+        context.insert(DailyMoment(
+            id: "dm-couple-1", circleID: SyncModelCoding.coupleCircleID, authorAccountID: DemoSeeder.demoPartnerAccountID,
+            authorDisplayName: "Lina", captureDate: t1, createdAt: t1, updatedAt: t1, remarkText: "Morning tea"
+        ))
+        context.insert(DailyMoment(
+            id: "dm-family-1", circleID: "circle-family", authorAccountID: "member-mom",
+            authorDisplayName: "Mom", captureDate: t1, createdAt: t1, updatedAt: t1, remarkText: "Garden blooms"
+        ))
+        try context.save()
+        session.daily.refresh()
+
+        // 1. Save failure must not mutate in-memory circles, SwiftData, unread flags, or revision.
+        let revisionBeforeFailure = session.daily.revision
+        SaveProblems.guard.injectFailure = { _ in NSError(domain: "PhoneDailyStoreFeedTests", code: 42) }
+        session.daily.markFilterRead(.couple, now: t2)
+        SaveProblems.guard.injectFailure = nil
+
+        XCTAssertNil(session.daily.circles.first(where: { $0.isCouple })?.lastReadAt)
+        XCTAssertTrue(try XCTUnwrap(session.daily.moment(id: "dm-couple-1")).isUnread)
+        XCTAssertEqual(session.daily.revision, revisionBeforeFailure)
+        let coupleID = SyncModelCoding.coupleCircleID
+        let persistedAfterFailure = try SyncModelCoding.find(
+            DailyCircle.self,
+            #Predicate { $0.id == coupleID },
+            in: ModelContext(session.container)
+        )
+        XCTAssertNil(persistedAfterFailure?.lastReadAt)
+
+        // 2. Marking .couple read advances couple circle only, immediately in memory and in SwiftData.
+        session.daily.markFilterRead(.couple, now: t2)
+        XCTAssertEqual(session.daily.circles.first(where: { $0.isCouple })?.lastReadAt, t2)
+        XCTAssertNil(session.daily.circles.first(where: { $0.id == "circle-family" })?.lastReadAt)
+        XCTAssertFalse(try XCTUnwrap(session.daily.moment(id: "dm-couple-1")).isUnread)
+        XCTAssertTrue(try XCTUnwrap(session.daily.moment(id: "dm-family-1")).isUnread)
+
+        // Historical couple moment arriving later via sync (createdAt <= t2) is already read.
+        context.insert(DailyMoment(
+            id: "dm-couple-historical", circleID: SyncModelCoding.coupleCircleID, authorAccountID: DemoSeeder.demoPartnerAccountID,
+            authorDisplayName: "Lina", captureDate: t1, createdAt: t1, updatedAt: t1, remarkText: "Backfilled note"
+        ))
+        try context.save()
+        session.daily.refresh()
+        XCTAssertFalse(try XCTUnwrap(session.daily.moment(id: "dm-couple-historical")).isUnread)
+
+        // 3. Marking .all read advances every circle monotonically to t3.
+        session.daily.markFilterRead(.all, now: t3)
+        XCTAssertEqual(session.daily.circles.first(where: { $0.isCouple })?.lastReadAt, t3)
+        XCTAssertEqual(session.daily.circles.first(where: { $0.id == "circle-family" })?.lastReadAt, t3)
+        XCTAssertEqual(session.daily.preview.unreadCount, 0)
+    }
+
+    func testPreviewMomentsAndFilteredMomentsShareCreatedAtDescendingOrder() throws {
+        let session = try PhoneSession.openInMemory(
+            scenario: .threeChapters,
+            dailyDefaults: makeIsolatedDefaults(),
+            dailyCirclesEnabled: { true }
+        )
+        let context = session.container.mainContext
+        let t1 = Date(timeIntervalSince1970: 1_800_000_000)
+        let t2 = Date(timeIntervalSince1970: 1_800_003_600)
+        let t3 = Date(timeIntervalSince1970: 1_800_007_200)
+
+        // Shared earlier (t2) with a newer capture date (t2).
+        context.insert(DailyMoment(
+            id: "dm-older-share", circleID: SyncModelCoding.coupleCircleID, authorAccountID: DemoSeeder.demoPartnerAccountID,
+            authorDisplayName: "Lina", captureDate: t2, createdAt: t2, updatedAt: t2, remarkText: "Earlier share"
+        ))
+        // Shared most recently (t3) with an older capture date (t1).
+        context.insert(DailyMoment(
+            id: "dm-newer-share-old-photo", circleID: SyncModelCoding.coupleCircleID, authorAccountID: DemoSeeder.demoPartnerAccountID,
+            authorDisplayName: "Lina", captureDate: t1, createdAt: t3, updatedAt: t3, remarkText: "Throwback shared now"
+        ))
+        try context.save()
+        session.daily.refresh()
+
+        XCTAssertEqual(session.daily.preview.itemIDs, ["dm-newer-share-old-photo", "dm-older-share"])
+        XCTAssertEqual(session.daily.previewMoments().map(\.id), ["dm-newer-share-old-photo", "dm-older-share"])
+        XCTAssertEqual(
+            Array(session.daily.filteredMoments(for: .all).prefix(2).map(\.id)),
+            ["dm-newer-share-old-photo", "dm-older-share"]
+        )
     }
 
     func testToggleLikeAndAddReplyPersistAndNotifySync() throws {
@@ -154,6 +343,7 @@ final class PhoneDailyStoreFeedTests: XCTestCase {
         XCTAssertFalse(session.daily.toggleLike(momentID: id))
         XCTAssertNil(session.daily.addReply(momentID: id, text: "Blocked"))
         XCTAssertTrue(session.daily.preview.isEmpty)
+        XCTAssertTrue(session.daily.previewMoments().isEmpty)
         XCTAssertTrue(session.daily.filterChips.isEmpty)
     }
 }

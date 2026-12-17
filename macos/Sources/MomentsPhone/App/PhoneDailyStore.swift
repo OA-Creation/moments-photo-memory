@@ -87,7 +87,8 @@ final class PhoneDailyStore {
     }
 
     func previewMoments() -> [PhoneDailyMoment] {
-        let byID = Dictionary(uniqueKeysWithValues: moments.map { ($0.id, $0) })
+        guard isDailyCirclesEnabled else { return [] }
+        let byID = Dictionary(moments.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return preview.itemIDs.compactMap { byID[$0] }
     }
 
@@ -103,16 +104,43 @@ final class PhoneDailyStore {
             return
         }
         let readContext = ModelContext(container)
-        let fetched = (try? readContext.fetch(FetchDescriptor<DailyMoment>(predicate: #Predicate { $0.deletedAt == nil }))) ?? []
-        let fetchedCircles = (try? readContext.fetch(FetchDescriptor<DailyCircle>())) ?? []
-        let fetchedReplies = (try? readContext.fetch(FetchDescriptor<DailyReply>())) ?? []
-        let fetchedReactions = (try? readContext.fetch(FetchDescriptor<DailyReaction>())) ?? []
+        let rawMoments: [DailyMoment] = (try? readContext.fetch(FetchDescriptor<DailyMoment>(predicate: #Predicate { $0.deletedAt == nil }))) ?? []
+        let rawCircles: [DailyCircle] = (try? readContext.fetch(FetchDescriptor<DailyCircle>())) ?? []
+        let rawReplies: [DailyReply] = (try? readContext.fetch(FetchDescriptor<DailyReply>())) ?? []
+        let rawReactions: [DailyReaction] = (try? readContext.fetch(FetchDescriptor<DailyReaction>())) ?? []
 
-        circles = fetchedCircles.map { c in
-            PhoneDailyCircle(
+        let fetched = Self.deduplicated(rawMoments, id: \.id) { lhs, rhs in
+            if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
+            return lhs.createdAt > rhs.createdAt
+        }
+        let fetchedReplies = Self.deduplicated(rawReplies, id: \.id) { lhs, rhs in
+            if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
+            return lhs.createdAt > rhs.createdAt
+        }
+        let fetchedReactions = Self.deduplicated(
+            rawReactions,
+            id: { DailyReaction.recordID(dailyMomentID: $0.dailyMomentID, accountID: $0.accountID) },
+            isNewer: { $0.changedAt > $1.changedAt }
+        )
+
+        var circleRowsByID: [String: (row: DailyCircle, lastReadAt: Date?)] = [:]
+        var circleOrder: [String] = []
+        for row in rawCircles {
+            if let existing = circleRowsByID[row.id] {
+                let chosen = row.updatedAt > existing.row.updatedAt ? row : existing.row
+                circleRowsByID[row.id] = (chosen, Self.newerDate(existing.lastReadAt, row.lastReadAt))
+            } else {
+                circleRowsByID[row.id] = (row, row.lastReadAt)
+                circleOrder.append(row.id)
+            }
+        }
+        circles = circleOrder.compactMap { id in
+            guard let entry = circleRowsByID[id] else { return nil }
+            let c = entry.row
+            return PhoneDailyCircle(
                 id: c.id, name: c.name, iconGlyph: c.iconGlyph,
-                isCouple: c.id == SyncModelCoding.coupleCircleID || c.zoneName == SyncSpace.shared.defaultZoneName,
-                lastReadAt: c.lastReadAt
+                isCouple: Self.isCoupleCircle(c),
+                lastReadAt: entry.lastReadAt
             )
         }
         let circleByID = Dictionary(circles.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -133,7 +161,7 @@ final class PhoneDailyStore {
         if !missingTripIDs.isEmpty, let trips = try? readContext.fetch(FetchDescriptor<Trip>()) {
             for trip in trips where missingTripIDs.contains(trip.id) { fallbackTripNames[trip.id] = trip.effectiveName }
         }
-        moments = fetched.map { m in
+        let projected: [PhoneDailyMoment] = fetched.map { m in
             let promotedName = m.promotedTripID.flatMap { shelfNames[$0] ?? shelf.chapter(id: $0)?.name ?? fallbackTripNames[$0] }
             let recipient = DailyPromotionService.sourceRecipient(for: m), isOwn = DailyPromotionService.canPromote(moment: m)
             let isCouple = recipient == .couple
@@ -151,11 +179,8 @@ final class PhoneDailyStore {
                 isLikedByMe: likes.contains { $0.accountID == MomentsAccount.localID },
                 isUnread: DailyFeedModel.isUnread(summary, lastReadByCircleID: lastReadMap, readMomentIDs: readMomentIDs)
             )
-        }.sorted { lhs, rhs in
-            if lhs.displayDate != rhs.displayDate { return rhs.displayDate < lhs.displayDate }
-            if lhs.createdAt != rhs.createdAt { return rhs.createdAt < lhs.createdAt }
-            return lhs.id < rhs.id
         }
+        moments = DailyFeedModel.orderedNewestFirst(projected) { $0.feedSummary }
         revision &+= 1
     }
 
@@ -173,20 +198,49 @@ final class PhoneDailyStore {
 
     func markFilterRead(_ filter: DailyFeedFilter, now: Date = .now) {
         guard isDailyCirclesEnabled else { return }
-        var changed = false
-        for item in filteredMoments(for: filter) where item.isUnread {
-            if readMomentIDs.insert(item.id).inserted { changed = true }
-        }
-        if case .circle(let circleID) = filter {
-            let writeContext = ModelContext(container)
-            if let circle = try? SyncModelCoding.find(DailyCircle.self, #Predicate { $0.id == circleID }, in: writeContext) {
+        let writeContext = ModelContext(container)
+        writeContext.autosaveEnabled = false
+        let storedCircles = (try? writeContext.fetch(FetchDescriptor<DailyCircle>())) ?? []
+        var updatedCircleIDs: Set<String> = []
+        for circle in storedCircles {
+            let isCouple = Self.isCoupleCircle(circle)
+            let matches: Bool = switch filter {
+            case .all: true
+            case .couple: isCouple
+            case .circle(let circleID): !isCouple && circle.id == circleID
+            }
+            guard matches else { continue }
+            if circle.lastReadAt.map({ $0 < now }) ?? true {
                 circle.lastReadAt = now
-                writeContext.saveOrReport()
-                changed = true
+                updatedCircleIDs.insert(circle.id)
             }
         }
-        if changed {
+        var circlesChanged = false
+        if !updatedCircleIDs.isEmpty {
+            guard writeContext.saveOrReport() else {
+                writeContext.rollback()
+                return
+            }
+            for i in circles.indices where updatedCircleIDs.contains(circles[i].id) {
+                let c = circles[i]
+                if c.lastReadAt.map({ $0 < now }) ?? true {
+                    circles[i] = PhoneDailyCircle(
+                        id: c.id, name: c.name, iconGlyph: c.iconGlyph,
+                        isCouple: c.isCouple, lastReadAt: now
+                    )
+                }
+            }
+            circlesChanged = true
+        }
+        let updatedLastRead = lastReadByCircleID()
+        var readIDsChanged = false
+        for item in filteredMoments(for: filter) where DailyFeedModel.isUnread(item.feedSummary, lastReadByCircleID: updatedLastRead, readMomentIDs: readMomentIDs) {
+            if readMomentIDs.insert(item.id).inserted { readIDsChanged = true }
+        }
+        if readIDsChanged {
             defaults.set(Array(readMomentIDs).sorted(), forKey: Self.readMomentIDsKey)
+        }
+        if circlesChanged || readIDsChanged {
             updateUnreadFlags()
         }
     }
@@ -296,7 +350,15 @@ final class PhoneDailyStore {
 
     private func lastReadByCircleID() -> [String: Date] {
         var map: [String: Date] = [:]
-        for c in circles { if let t = c.lastReadAt { map[c.isCouple ? DailyFeedModel.coupleCircleID : c.id] = t } }
+        for c in circles {
+            guard let t = c.lastReadAt else { continue }
+            let key = c.isCouple ? DailyFeedModel.coupleCircleID : c.id
+            if let existing = map[key] {
+                if t > existing { map[key] = t }
+            } else {
+                map[key] = t
+            }
+        }
         return map
     }
 
@@ -304,6 +366,34 @@ final class PhoneDailyStore {
         let map = lastReadByCircleID()
         for i in moments.indices { moments[i].isUnread = DailyFeedModel.isUnread(moments[i].feedSummary, lastReadByCircleID: map, readMomentIDs: readMomentIDs) }
         revision &+= 1
+    }
+
+    private static func isCoupleCircle(_ circle: DailyCircle) -> Bool {
+        circle.id == SyncModelCoding.coupleCircleID || circle.zoneName == SyncSpace.shared.defaultZoneName
+    }
+
+    private static func newerDate(_ lhs: Date?, _ rhs: Date?) -> Date? {
+        switch (lhs, rhs) {
+        case let (l?, r?): l > r ? l : r
+        case let (l?, nil): l
+        case let (nil, r?): r
+        case (nil, nil): nil
+        }
+    }
+
+    private static func deduplicated<T>(_ items: [T], id: (T) -> String, isNewer: (T, T) -> Bool) -> [T] {
+        var chosen: [String: T] = [:]
+        var order: [String] = []
+        for item in items {
+            let key = id(item)
+            if let existing = chosen[key] {
+                if isNewer(item, existing) { chosen[key] = item }
+            } else {
+                chosen[key] = item
+                order.append(key)
+            }
+        }
+        return order.compactMap { chosen[$0] }
     }
 
     private static func trimmedNonEmpty(_ raw: String?) -> String? {
