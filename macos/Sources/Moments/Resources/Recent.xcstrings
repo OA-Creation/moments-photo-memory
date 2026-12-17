@@ -45,6 +45,28 @@
         }
       }
     },
+    "Already written — yours and theirs open together" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Schon geschrieben – ihr öffnet beide zusammen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Already written — yours and theirs open together"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "对方已经写好了，等你也写完再一起打开"
+          }
+        }
+      }
+    },
     "Browse Moments" : {
       "localizations" : {
         "de" : {

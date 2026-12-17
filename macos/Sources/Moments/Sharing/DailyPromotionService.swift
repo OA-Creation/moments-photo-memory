@@ -42,9 +42,20 @@ enum DailyPromotionService {
         return trimmed.isEmpty ? .onlyMe : .circle(id: trimmed)
     }
 
-    /// Only the user's own daily moments are eligible in S4-1a; others' moments wait for S4-1b.
-    static func canPromote(moment: DailyMoment) -> Bool {
+    /// Whether `moment` was authored by this device's person.
+    static func isOwnMoment(_ moment: DailyMoment) -> Bool {
         moment.authorAccountID == MomentsAccount.localID
+    }
+
+    /// Own daily moments are always eligible; friend/partner daily moments
+    /// (S4-1b) are eligible when `allowOthers` is `true` and the moment
+    /// belongs to the couple stream or a circle (never `.onlyMe`).
+    static func canPromote(moment: DailyMoment, allowOthers: Bool = false) -> Bool {
+        if isOwnMoment(moment) { return true }
+        guard allowOthers else { return false }
+        let author = moment.authorAccountID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !author.isEmpty, sourceRecipient(for: moment) != .onlyMe else { return false }
+        return true
     }
 
     @MainActor
@@ -53,9 +64,10 @@ enum DailyPromotionService {
         sharingScope: SharingScope = .selectedTrips([]),
         in context: ModelContext,
         calendar: Calendar = .current,
-        dailyCirclesEnabled: Bool = DailyCirclesFlag.isEnabled
+        dailyCirclesEnabled: Bool = DailyCirclesFlag.isEnabled,
+        allowOthers: Bool = false
     ) throws -> [DailyPromotionRecommendation] {
-        guard dailyCirclesEnabled, moment.deletedAt == nil, canPromote(moment: moment) else { return [] }
+        guard dailyCirclesEnabled, moment.deletedAt == nil, canPromote(moment: moment, allowOthers: allowOthers) else { return [] }
         let anchorDay = calendar.startOfDay(for: moment.captureDate ?? moment.createdAt)
         return try context.fetch(FetchDescriptor<Trip>())
             .filter { $0.mergeOverrideID == nil }
@@ -87,6 +99,7 @@ enum DailyPromotionService {
         calendar: Calendar = .current,
         now: Date = .now,
         dailyCirclesEnabled: Bool = DailyCirclesFlag.isEnabled,
+        allowOthers: Bool = false,
         saveWorkContext: (ModelContext) throws -> Void = { try $0.save() }
     ) throws -> DailyPromotionResult {
         guard dailyCirclesEnabled else {
@@ -104,7 +117,7 @@ enum DailyPromotionService {
             throw DailyPromotionError.momentNotFound
         }
         guard moment.deletedAt == nil else { throw DailyPromotionError.momentDeleted }
-        guard canPromote(moment: moment) else {
+        guard canPromote(moment: moment, allowOthers: allowOthers) else {
             MomentsLog.notice(.sharing, "daily-promote-blocked-not-own-moment")
             throw DailyPromotionError.notOwnMoment
         }
@@ -132,8 +145,13 @@ enum DailyPromotionService {
         let (trip, createdNew) = try resolveTrip(
             target: target, captureDay: calendar.startOfDay(for: captureDate), now: now, in: workContext
         )
+        let isOwn = isOwnMoment(moment)
+        let dailySourceJSON: String? = isOwn
+            ? nil
+            : try buildDailySourceJSON(for: moment, includeReplies: includeReplies, in: workContext)
         let (mediaItem, linkedExisting, writtenPreviewID) = try resolveMediaItem(
-            for: moment, in: trip, previews: previews,
+            for: moment, isOwn: isOwn, dailySourceJSON: dailySourceJSON,
+            in: trip, previews: previews,
             captureDate: captureDate, calendar: calendar, now: now, in: workContext
         )
         var saved = false
@@ -186,10 +204,11 @@ enum DailyPromotionService {
     }
 
     private static func resolveMediaItem(
-        for moment: DailyMoment, in trip: Trip, previews: SharedPreviewFiles?,
+        for moment: DailyMoment, isOwn: Bool, dailySourceJSON: String?,
+        in trip: Trip, previews: SharedPreviewFiles?,
         captureDate: Date, calendar: Calendar, now: Date, in context: ModelContext
     ) throws -> (item: MediaItem, linkedExisting: Bool, writtenPreviewID: String?) {
-        if let existing = try findReusableLocalMedia(for: moment, targetTripID: trip.id, in: context) {
+        if isOwn, let existing = try findReusableLocalMedia(for: moment, targetTripID: trip.id, in: context) {
             if existing.trip?.id != trip.id || existing.tripID != trip.id {
                 existing.trip = trip; existing.tripID = trip.id
                 existing.updatedAt = now; existing.updatedBy = MomentsAccount.localID
@@ -197,20 +216,37 @@ enum DailyPromotionService {
             return (existing, true, nil)
         }
         let previewData = previews?.data(mediaID: SharedPreview.dailyMomentPreviewKey(momentID: moment.id))
-        let size = previewData.flatMap(pixelDimensions(of:)) ?? (0, 0)
+        let scrubbedPreviewData: Data?
+        if let previewData {
+            if isOwn {
+                scrubbedPreviewData = previewData
+            } else if let stripped = SharedPreview.stripMetadataSegments(from: previewData) {
+                scrubbedPreviewData = stripped
+            } else if let rendered = SharedPreview.render(imageData: previewData)?.data {
+                scrubbedPreviewData = rendered
+            } else {
+                MomentsLog.error(.sharing, "daily-promote-preview-copy-failed")
+                throw DailyPromotionError.previewCopyFailed
+            }
+        } else {
+            scrubbedPreviewData = nil
+        }
+        let size = scrubbedPreviewData.flatMap(pixelDimensions(of:)) ?? (0, 0)
         let newItem = MediaItem(
             id: UUID().uuidString, captureDate: captureDate, kind: moment.mediaKind,
             width: size.0, height: size.1, source: .file, trip: trip,
-            updatedAt: now, updatedBy: MomentsAccount.localID, originalContentHash: moment.originalContentHash,
+            updatedAt: now, updatedBy: MomentsAccount.localID,
+            originalContentHash: isOwn ? moment.originalContentHash : nil,
             localDayKey: PhotoNoteDay.key(for: captureDate, calendar: calendar),
-            photosLocalIdentifier: moment.photosLocalIdentifier
+            photosLocalIdentifier: isOwn ? moment.photosLocalIdentifier : nil,
+            dailySourceJSON: dailySourceJSON
         )
         newItem.sourceRaw = SyncModelCoding.sharedSourceRaw
         newItem.ownerAccountID = MomentsAccount.localID
 
         var writtenPreviewID: String?
-        if let previewData, let previews {
-            do { _ = try previews.write(previewData, mediaID: newItem.id); writtenPreviewID = newItem.id }
+        if let scrubbedPreviewData, let previews {
+            do { _ = try previews.write(scrubbedPreviewData, mediaID: newItem.id); writtenPreviewID = newItem.id }
             catch {
                 MomentsLog.error(.sharing, "daily-promote-preview-copy-failed", error: error)
                 throw DailyPromotionError.previewCopyFailed
@@ -228,7 +264,7 @@ enum DailyPromotionService {
         for moment: DailyMoment, targetTripID: String, in context: ModelContext
     ) throws -> MediaItem? {
         func isReusableOwnMedia(_ item: MediaItem) -> Bool {
-            guard item.deletedAt == nil, SyncModelCoding.isOwnPhoto(item) else { return false }
+            guard item.deletedAt == nil, item.dailySourceJSON == nil, SyncModelCoding.isOwnPhoto(item) else { return false }
             let existingTripID = item.trip?.id ?? item.tripID
             return existingTripID == nil || existingTripID == targetTripID
         }
@@ -239,13 +275,107 @@ enum DailyPromotionService {
         return nil
     }
 
+    private static func buildDailySourceJSON(
+        for moment: DailyMoment,
+        includeReplies: Bool,
+        in context: ModelContext
+    ) throws -> String? {
+        let recipient = sourceRecipient(for: moment)
+        let circleName: String
+        let circleKindRaw: String
+        var memberNames: [String: String] = [:]
+
+        switch recipient {
+        case .couple:
+            circleKindRaw = PromotedDailyCircleKind.couple.rawValue
+            let coupleID = SyncModelCoding.coupleCircleID
+            if let circle = try SyncModelCoding.find(DailyCircle.self, #Predicate { $0.id == coupleID }, in: context) {
+                circleName = circle.name
+                memberNames = decodeMemberNames(circle.memberNamesJSON)
+            } else {
+                circleName = ""
+            }
+        case .circle(let circleID):
+            if let circle = try SyncModelCoding.find(DailyCircle.self, #Predicate { $0.id == circleID }, in: context) {
+                circleName = circle.name
+                circleKindRaw = (circle.kind == .direct)
+                    ? PromotedDailyCircleKind.direct.rawValue
+                    : PromotedDailyCircleKind.group.rawValue
+                memberNames = decodeMemberNames(circle.memberNamesJSON)
+            } else {
+                circleName = ""
+                circleKindRaw = PromotedDailyCircleKind.group.rawValue
+            }
+        case .onlyMe:
+            return nil
+        }
+
+        let targetMomentID = moment.id
+        let allReplies = try context.fetch(FetchDescriptor<DailyReply>(predicate: #Predicate {
+            $0.dailyMomentID == targetMomentID
+        }))
+
+        var forbiddenAccountIDs: Set<String> = [MomentsAccount.localID]
+        let momentAuthorID = moment.authorAccountID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !momentAuthorID.isEmpty { forbiddenAccountIDs.insert(momentAuthorID) }
+        for reply in allReplies {
+            let replyAuthorID = reply.authorAccountID.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !replyAuthorID.isEmpty { forbiddenAccountIDs.insert(replyAuthorID) }
+        }
+
+        func displayName(explicit: String, accountID: String) -> String {
+            let trimmed = explicit.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+            if let mapped = memberNames[accountID]?.trimmingCharacters(in: .whitespacesAndNewlines), !mapped.isEmpty {
+                return mapped
+            }
+            return ""
+        }
+
+        let friendReplies: [PromotedDailyReplySnapshot] = includeReplies
+            ? allReplies.compactMap { reply in
+                guard reply.authorAccountID != MomentsAccount.localID else { return nil }
+                let text = reply.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty else { return nil }
+                return PromotedDailyReplySnapshot(
+                    id: reply.id,
+                    authorDisplayName: displayName(explicit: reply.authorDisplayName, accountID: reply.authorAccountID),
+                    text: text,
+                    createdAtMs: PromotedDailySource.timestampMs(reply.createdAt)
+                )
+            }
+            : []
+
+        let source = PromotedDailySource(
+            authorDisplayName: displayName(explicit: moment.authorDisplayName, accountID: moment.authorAccountID),
+            circleName: circleName,
+            circleKindRaw: circleKindRaw,
+            publishedAtMs: PromotedDailySource.timestampMs(moment.createdAt),
+            remarkText: moment.remarkText,
+            friendReplies: friendReplies,
+            sourceDailyMomentID: moment.id,
+            forbiddenAccountIDs: forbiddenAccountIDs
+        )
+        return source.encodedJSON()
+    }
+
+    private static func decodeMemberNames(_ json: String) -> [String: String] {
+        guard let data = json.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode([String: String].self, from: data) else {
+            return [:]
+        }
+        return decoded
+    }
+
     private static func ownWords(
         for moment: DailyMoment, includeReplies: Bool, in context: ModelContext
     ) throws -> [(text: String, createdAt: Date, updatedAt: Date)] {
         var words: [(text: String, createdAt: Date, updatedAt: Date)] = []
-        let remark = moment.remarkText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !remark.isEmpty {
-            words.append((text: remark, createdAt: moment.createdAt, updatedAt: moment.updatedAt))
+        if isOwnMoment(moment) {
+            let remark = moment.remarkText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !remark.isEmpty {
+                words.append((text: remark, createdAt: moment.createdAt, updatedAt: moment.updatedAt))
+            }
         }
         if includeReplies {
             let targetMomentID = moment.id

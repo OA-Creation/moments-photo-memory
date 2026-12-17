@@ -337,6 +337,9 @@ struct SyncModelApplier {
         item.deletedAt = r.date("deletedAt")
         item.deletedBy = r.string("deletedBy")
         item.ownerAccountID = local(r.string("ownerAccountID"))
+        if let incomingSource = r.string("dailySourceJSON"), !incomingSource.isEmpty {
+            item.dailySourceJSON = incomingSource
+        }
         item.updatedAt = r.date("updatedAt") ?? .now
         item.updatedBy = r.string("updatedBy")
 
@@ -441,6 +444,7 @@ struct SyncModelApplier {
         memory.author = accounts.role(of: memory.authorAccountID) == .me ? .me : .partner
         memory.createdAt = r.date("createdAt") ?? memory.createdAt
         memory.revision = r.int("revision") ?? memory.revision
+        memory.sealedUntilBothWritten = (r.bool("sealedUntilBothWritten") == true) ? true : nil
         memory.updatedAt = r.date("updatedAt") ?? .now
         memory.updatedBy = r.string("updatedBy")
         let mediaID = r.string("mediaID")

@@ -627,4 +627,113 @@ final class SyncModelCodingTests: XCTestCase {
         XCTAssertTrue(try context.fetch(FetchDescriptor<DailyReply>()).isEmpty)
         XCTAssertTrue(try context.fetch(FetchDescriptor<DailyReaction>()).isEmpty)
     }
+
+    func testDefaultMediaAndMemoryOmitV13OptionalFieldsOnWire() throws {
+        let context = try makeContext()
+        try seedLibrary(context)
+        let records = try store(context, account: ownerAccount, partner: partnerAccount).allRecords()
+
+        let media = try XCTUnwrap(records.first { $0.key == SyncRecordKey(.mediaItem, "m1") })
+        XCTAssertNil(media.fields["dailySourceJSON"], "ordinary MediaItem must omit dailySourceJSON to stay byte-identical to format1")
+
+        let memory = try XCTUnwrap(records.first { $0.key == SyncRecordKey(.memory, "mem1") })
+        XCTAssertNil(memory.fields["sealedUntilBothWritten"], "ordinary Memory must omit sealedUntilBothWritten to stay byte-identical to format1")
+
+        let explicitlyFalse = Memory(
+            id: "mem-unsealed-false",
+            text: "Plain words",
+            authorAccountID: SyncAccountMap.localAlias,
+            createdAt: t0,
+            updatedAt: t0,
+            sealedUntilBothWritten: false
+        )
+        XCTAssertNil(SyncModelCoding.record(explicitlyFalse).fields["sealedUntilBothWritten"])
+    }
+
+    func testV13ExtendedFieldsRoundTripAndUnsealThroughStoreAndCloudKit() throws {
+        let source = try makeContext()
+        let promotedSource = PromotedDailySource(
+            authorDisplayName: "A-Jie",
+            circleName: "Coffee Friends",
+            circleKindRaw: "group",
+            publishedAtMs: PromotedDailySource.timestampMs(t0),
+            remarkText: "Morning espresso",
+            friendReplies: [
+                PromotedDailyReplySnapshot(id: "r1", authorDisplayName: "Lin", text: "Looks great", createdAtMs: PromotedDailySource.timestampMs(t0) + 1_000)
+            ],
+            sourceDailyMomentID: "dm-origin"
+        )
+        let expectedJSON = try XCTUnwrap(promotedSource.encodedJSON())
+
+        let item = MediaItem(
+            id: "m-promoted",
+            captureDate: t0,
+            width: 800,
+            height: 600,
+            updatedAt: t0,
+            dailySourceJSON: expectedJSON
+        )
+        let sealed = Memory(
+            id: "mem-sealed",
+            text: "Blind box words",
+            authorAccountID: SyncAccountMap.localAlias,
+            createdAt: t0,
+            updatedAt: t0,
+            mediaItem: item,
+            sealedUntilBothWritten: true
+        )
+        source.insert(item)
+        source.insert(sealed)
+        try source.save()
+
+        let sender = store(source, account: ownerAccount, partner: partnerAccount)
+        let mediaRecord = try XCTUnwrap(sender.record(for: SyncRecordKey(.mediaItem, "m-promoted")))
+        let memoryRecord = try XCTUnwrap(sender.record(for: SyncRecordKey(.memory, "mem-sealed")))
+        XCTAssertEqual(mediaRecord.string("dailySourceJSON"), expectedJSON)
+        XCTAssertEqual(memoryRecord.bool("sealedUntilBothWritten"), true)
+        XCTAssertEqual(SyncSchema.unknownFields(in: mediaRecord), [])
+        XCTAssertEqual(SyncSchema.unknownFields(in: memoryRecord), [])
+
+        // Verify CloudKit coding in both `.shared` (plaintext) and `.own` (encrypted).
+        let sharedZone = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: CKCurrentUserDefaultName)
+        let ownZone = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+        for (space, zoneID) in [(SyncSpace.shared, sharedZone), (SyncSpace.own, ownZone)] {
+            let ckMedia = try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+                from: mediaRecord, space: space, recordName: "m-promoted", zoneID: zoneID, systemFields: nil, assetFile: { _ in nil }
+            ))
+            let decodedMedia = try XCTUnwrap(CloudKitRecordCoding.syncRecord(from: ckMedia, expectedSpace: space, storeAsset: { _, _, _ in nil }))
+            XCTAssertEqual(decodedMedia.string("dailySourceJSON"), expectedJSON)
+
+            let ckMemory = try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+                from: memoryRecord, space: space, recordName: "mem-sealed", zoneID: zoneID, systemFields: nil, assetFile: { _ in nil }
+            ))
+            let decodedMemory = try XCTUnwrap(CloudKitRecordCoding.syncRecord(from: ckMemory, expectedSpace: space, storeAsset: { _, _, _ in nil }))
+            XCTAssertEqual(decodedMemory.bool("sealedUntilBothWritten"), true)
+        }
+
+        // Apply onto receiver store and verify round-trip + unseal.
+        let target = try makeContext()
+        let receiver = store(target, account: partnerAccount, partner: ownerAccount)
+        receiver.apply(mediaRecord)
+        receiver.apply(memoryRecord)
+        try receiver.save()
+
+        let receivedItem = try XCTUnwrap(try target.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.id == "m-promoted" })).first)
+        XCTAssertEqual(receivedItem.dailySourceJSON, expectedJSON)
+        let receivedMemory = try XCTUnwrap(try target.fetch(FetchDescriptor<Memory>(predicate: #Predicate { $0.id == "mem-sealed" })).first)
+        XCTAssertEqual(receivedMemory.sealedUntilBothWritten, true)
+        XCTAssertTrue(receivedMemory.isSealedUntilBothWritten)
+
+        // Unsealing clears `sealedUntilBothWritten` back to nil on receiver.
+        sealed.sealedUntilBothWritten = false
+        sealed.updatedAt = t0.addingTimeInterval(60)
+        try source.save()
+        let unsealedRecord = try XCTUnwrap(sender.record(for: SyncRecordKey(.memory, "mem-sealed")))
+        XCTAssertNil(unsealedRecord.fields["sealedUntilBothWritten"])
+        receiver.apply(unsealedRecord)
+        try receiver.save()
+        let updatedMemory = try XCTUnwrap(try target.fetch(FetchDescriptor<Memory>(predicate: #Predicate { $0.id == "mem-sealed" })).first)
+        XCTAssertNil(updatedMemory.sealedUntilBothWritten)
+        XCTAssertFalse(updatedMemory.isSealedUntilBothWritten)
+    }
 }

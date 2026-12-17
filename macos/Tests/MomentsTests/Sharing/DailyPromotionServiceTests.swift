@@ -658,4 +658,206 @@ final class DailyPromotionServiceTests: XCTestCase {
         let expandedPending = await engine.testPendingKeys(for: sharedZoneID)
         XCTAssertTrue(expandedPending.saves.contains(SyncRecordKey(.mediaItem, privateRes.mediaItemID)))
     }
+
+    // MARK: - 7. S4-1b Friend & Partner Daily Promotion With Sanitized Provenance Copy
+
+    @MainActor
+    func testS41bPromotesFriendAndPartnerMomentsWithSanitizedDailySourceJSON() throws {
+        let container = try makeContainer()
+        let context = container.mainContext
+        let previews = SharedPreviewFiles(folder: dir("previews-s41b"))
+        let cleanJPEG = try makePreviewJPEG(width: 640, height: 480)
+        // Inject a synthetic APP1 EXIF segment right after SOI (FF D8) to verify EXIF stripping.
+        var exifPayload = Data([0xFF, 0xE1, 0x00, 0x10])
+        exifPayload.append(Data("Exif\0\0FAKEEXIF".utf8))
+        var dirtyJPEG = Data(cleanJPEG.prefix(2))
+        dirtyJPEG.append(exifPayload)
+        dirtyJPEG.append(cleanJPEG.dropFirst(2))
+        XCTAssertTrue(dirtyJPEG.range(of: Data("FAKEEXIF".utf8)) != nil)
+
+        let sharedTrip = Trip(id: "trip-shared", name: "December Walk", startDate: t0, endDate: t0, updatedAt: t0)
+        let friendCircle = DailyCircle(
+            id: "c-friends",
+            zoneName: SyncStateStore.circleZoneName(for: "c-friends"),
+            name: "Coffee Friends",
+            kind: .group,
+            memberNamesJSON: #"{"_friend-ajie":"A-Jie","_friend-lin":"Lin"}"#
+        )
+        context.insert(sharedTrip)
+        context.insert(friendCircle)
+
+        let friendMoment = DailyMoment(
+            id: "dm-friend-s41b",
+            circleID: "c-friends",
+            authorAccountID: "_friend-ajie",
+            authorDisplayName: "",
+            captureDate: t0,
+            createdAt: t0,
+            updatedAt: t0,
+            originalContentHash: "friend-hash-must-not-copy",
+            photosLocalIdentifier: "friend-local-id-must-not-copy",
+            placeName: "Corner Bakery",
+            remarkText: "  Fresh croissants right out of the oven  "
+        )
+        let partnerMoment = DailyMoment(
+            id: "dm-partner-s41b",
+            circleID: SyncModelCoding.coupleCircleID,
+            authorAccountID: "_partner",
+            authorDisplayName: "Sam",
+            captureDate: t0,
+            createdAt: t0.addingTimeInterval(30),
+            updatedAt: t0.addingTimeInterval(30),
+            remarkText: "Sunset by the harbor"
+        )
+        let foreignOnlyMe = DailyMoment(
+            id: "dm-foreign-onlyme",
+            circleID: "",
+            authorAccountID: "_other",
+            authorDisplayName: "Other",
+            captureDate: t0,
+            createdAt: t0,
+            updatedAt: t0
+        )
+        context.insert(friendMoment)
+        context.insert(partnerMoment)
+        context.insert(foreignOnlyMe)
+
+        // Replies under friendMoment: 2 friend replies (out of order) + 2 promoter own replies + 1 blank reply.
+        context.insert(DailyReply(id: "fr-2", dailyMomentID: friendMoment.id, authorAccountID: "_friend-lin", authorDisplayName: "", text: "Save me one!", createdAt: t0.addingTimeInterval(40), updatedAt: t0.addingTimeInterval(40)))
+        context.insert(DailyReply(id: "fr-1", dailyMomentID: friendMoment.id, authorAccountID: "_friend-ajie", authorDisplayName: "A-Jie", text: "Still warm", createdAt: t0.addingTimeInterval(10), updatedAt: t0.addingTimeInterval(10)))
+        context.insert(DailyReply(id: "own-2", dailyMomentID: friendMoment.id, authorAccountID: MomentsAccount.localID, authorDisplayName: "Me", text: "Let's go again next Sunday", createdAt: t0.addingTimeInterval(50), updatedAt: t0.addingTimeInterval(50)))
+        context.insert(DailyReply(id: "own-1", dailyMomentID: friendMoment.id, authorAccountID: MomentsAccount.localID, authorDisplayName: "Me", text: "My favorite bakery in town", createdAt: t0.addingTimeInterval(20), updatedAt: t0.addingTimeInterval(20)))
+        context.insert(DailyReply(id: "fr-blank", dailyMomentID: friendMoment.id, authorAccountID: "_friend-lin", authorDisplayName: "Lin", text: "   ", createdAt: t0.addingTimeInterval(25), updatedAt: t0.addingTimeInterval(25)))
+
+        _ = try previews.write(dirtyJPEG, mediaID: SharedPreview.dailyMomentPreviewKey(momentID: friendMoment.id))
+        _ = try previews.write(cleanJPEG, mediaID: SharedPreview.dailyMomentPreviewKey(momentID: partnerMoment.id))
+        try context.save()
+
+        XCTAssertTrue(DailyPromotionService.canPromote(moment: friendMoment, allowOthers: true))
+        XCTAssertTrue(DailyPromotionService.canPromote(moment: partnerMoment, allowOthers: true))
+        XCTAssertFalse(DailyPromotionService.canPromote(moment: foreignOnlyMe, allowOthers: true))
+
+        XCTAssertThrowsError(try DailyPromotionService.promote(
+            momentID: foreignOnlyMe.id, to: .existingChapter(tripID: sharedTrip.id),
+            in: context, previews: previews, dailyCirclesEnabled: true, allowOthers: true
+        )) { XCTAssertEqual($0 as? DailyPromotionError, .notOwnMoment) }
+
+        // 1. Promote friend moment into sharedTrip.
+        let friendResult = try DailyPromotionService.promote(
+            momentID: friendMoment.id, to: .existingChapter(tripID: sharedTrip.id),
+            in: context, previews: previews, includeReplies: true, now: t0.addingTimeInterval(100),
+            dailyCirclesEnabled: true, allowOthers: true
+        )
+        XCTAssertFalse(friendResult.linkedExistingMedia)
+        XCTAssertFalse(friendResult.alreadyPromoted)
+
+        let read1 = ModelContext(container)
+        let friendMediaID = friendResult.mediaItemID
+        let copiedMedia = try XCTUnwrap(try SyncModelCoding.find(MediaItem.self, #Predicate { $0.id == friendMediaID }, in: read1))
+        XCTAssertEqual(copiedMedia.ownerAccountID, MomentsAccount.localID)
+        XCTAssertEqual(copiedMedia.sourceRaw, SyncModelCoding.sharedSourceRaw)
+        XCTAssertNil(copiedMedia.latitude)
+        XCTAssertNil(copiedMedia.longitude)
+        XCTAssertNil(copiedMedia.photosLocalIdentifier)
+        XCTAssertNil(copiedMedia.originalContentHash)
+
+        // Copied preview must be EXIF-stripped.
+        let copiedPreview = try XCTUnwrap(previews.data(mediaID: copiedMedia.id))
+        XCTAssertNil(copiedPreview.range(of: Data("FAKEEXIF".utf8)), "EXIF must be stripped from S4-1b promoted preview")
+
+        // Verify dailySourceJSON provenance and zero raw accountID leaks.
+        let rawJSON = try XCTUnwrap(copiedMedia.dailySourceJSON)
+        XCTAssertFalse(rawJSON.contains("_friend-ajie"))
+        XCTAssertFalse(rawJSON.contains("_friend-lin"))
+        XCTAssertFalse(rawJSON.contains(MomentsAccount.localID))
+        let decodedSource = try XCTUnwrap(PromotedDailySource.decode(from: rawJSON))
+        XCTAssertEqual(decodedSource.schemaVersion, 1)
+        XCTAssertEqual(decodedSource.authorDisplayName, "A-Jie")
+        XCTAssertEqual(decodedSource.circleName, "Coffee Friends")
+        XCTAssertEqual(decodedSource.circleKind, .group)
+        XCTAssertEqual(decodedSource.remarkText, "Fresh croissants right out of the oven")
+        XCTAssertEqual(decodedSource.sourceDailyMomentID, friendMoment.id)
+        XCTAssertEqual(decodedSource.friendReplies.map(\.id), ["fr-1", "fr-2"])
+        XCTAssertEqual(decodedSource.friendReplies.map(\.authorDisplayName), ["A-Jie", "Lin"])
+        XCTAssertEqual(decodedSource.friendReplies.map(\.text), ["Still warm", "Save me one!"])
+
+        // Promoter's own replies became normal own Memory + own Comment; friend's remark did NOT become Memory.
+        let ownMemID = try XCTUnwrap(friendResult.memoryID)
+        let ownMem = try XCTUnwrap(try SyncModelCoding.find(Memory.self, #Predicate { $0.id == ownMemID }, in: read1))
+        XCTAssertEqual(ownMem.text, "My favorite bakery in town")
+        XCTAssertEqual(ownMem.author, .me)
+        XCTAssertEqual(ownMem.authorAccountID, MomentsAccount.localID)
+        let ownComments = try read1.fetch(FetchDescriptor<Comment>(predicate: #Predicate { $0.memoryID == ownMemID }))
+        XCTAssertEqual(ownComments.map(\.text), ["Let's go again next Sunday"])
+        XCTAssertTrue(ownComments.allSatisfy { $0.authorAccountID == MomentsAccount.localID })
+
+        // 2. Promote partner moment (no own replies -> memoryID == nil, provenance stays in dailySourceJSON).
+        let partnerResult = try DailyPromotionService.promote(
+            momentID: partnerMoment.id, to: .existingChapter(tripID: sharedTrip.id),
+            in: context, previews: previews, includeReplies: true, dailyCirclesEnabled: true, allowOthers: true
+        )
+        XCTAssertNil(partnerResult.memoryID)
+        let read2 = ModelContext(container)
+        let partnerMediaID = partnerResult.mediaItemID
+        let partnerCopy = try XCTUnwrap(try SyncModelCoding.find(MediaItem.self, #Predicate { $0.id == partnerMediaID }, in: read2))
+        XCTAssertTrue(partnerCopy.memories.isEmpty)
+        let partnerSource = try XCTUnwrap(PromotedDailySource.decode(from: partnerCopy.dailySourceJSON))
+        XCTAssertEqual(partnerSource.authorDisplayName, "Sam")
+        XCTAssertEqual(partnerSource.circleKind, .couple)
+        XCTAssertEqual(partnerSource.remarkText, "Sunset by the harbor")
+        XCTAssertTrue(partnerSource.friendReplies.isEmpty)
+    }
+
+    @MainActor
+    func testS41bPromotedCopySurvivesOriginalDeletionEditAndCircleLeave() throws {
+        let container = try makeContainer()
+        let context = container.mainContext
+        let previews = SharedPreviewFiles(folder: dir("previews-s41b-survive"))
+        let previewJPEG = try makePreviewJPEG()
+
+        let sharedTrip = Trip(id: "trip-keep", name: "Keep Forever", startDate: t0, endDate: t0, updatedAt: t0)
+        let circle = DailyCircle(id: "c-leave", zoneName: SyncStateStore.circleZoneName(for: "c-leave"), name: "Weekend Crew", kind: .direct)
+        let moment = DailyMoment(
+            id: "dm-leave", circleID: "c-leave", authorAccountID: "_friend-sam", authorDisplayName: "Sam",
+            captureDate: t0, createdAt: t0, updatedAt: t0, remarkText: "Original moment words"
+        )
+        let reply = DailyReply(id: "r-leave", dailyMomentID: moment.id, authorAccountID: "_friend-sam", authorDisplayName: "Sam", text: "Friend reply", createdAt: t0.addingTimeInterval(5), updatedAt: t0.addingTimeInterval(5))
+        let ownReply = DailyReply(id: "r-own", dailyMomentID: moment.id, authorAccountID: MomentsAccount.localID, text: "My memory of that day", createdAt: t0.addingTimeInterval(10), updatedAt: t0.addingTimeInterval(10))
+        context.insert(sharedTrip); context.insert(circle); context.insert(moment); context.insert(reply); context.insert(ownReply)
+        _ = try previews.write(previewJPEG, mediaID: SharedPreview.dailyMomentPreviewKey(momentID: moment.id))
+        try context.save()
+
+        let result = try DailyPromotionService.promote(
+            momentID: moment.id, to: .existingChapter(tripID: sharedTrip.id),
+            in: context, previews: previews, dailyCirclesEnabled: true, allowOthers: true
+        )
+
+        // Mutate, delete original moment/replies/circle, and remove original daily preview file.
+        moment.remarkText = "Edited after promotion"
+        context.delete(reply)
+        context.delete(ownReply)
+        context.delete(moment)
+        context.delete(circle)
+        try context.save()
+        previews.remove(mediaID: SharedPreview.dailyMomentPreviewKey(momentID: "dm-leave"))
+
+        // Promoted copy, dailySourceJSON, preview file, and own Memory stay 100% intact.
+        let verifyContext = ModelContext(container)
+        let mediaID = result.mediaItemID
+        let copy = try XCTUnwrap(try SyncModelCoding.find(MediaItem.self, #Predicate { $0.id == mediaID }, in: verifyContext))
+        let source = try XCTUnwrap(PromotedDailySource.decode(from: copy.dailySourceJSON))
+        XCTAssertEqual(source.authorDisplayName, "Sam")
+        XCTAssertEqual(source.circleName, "Weekend Crew")
+        XCTAssertEqual(source.circleKind, .direct)
+        XCTAssertEqual(source.remarkText, "Original moment words")
+        XCTAssertEqual(source.friendReplies.map(\.text), ["Friend reply"])
+        XCTAssertNotNil(previews.data(mediaID: copy.id))
+        XCTAssertEqual(copy.memories.map(\.text), ["My memory of that day"])
+
+        // Promoted copy follows its chapter into SharingScopeResolver.
+        let syncStore = SwiftDataSyncStore(context: verifyContext, accounts: accounts, orphans: SyncOrphanLinks(file: nil), previews: previews)
+        let records = try syncStore.allRecords()
+        let included = SharingScopeResolver.includedKeys(scope: .selectedTrips([sharedTrip.id]), records: records)
+        XCTAssertTrue(included.contains(SyncRecordKey(.mediaItem, copy.id)))
+    }
 }
