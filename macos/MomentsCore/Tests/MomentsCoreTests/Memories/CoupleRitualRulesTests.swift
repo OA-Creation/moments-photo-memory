@@ -29,8 +29,11 @@ final class CoupleRitualRulesTests: XCTestCase {
         XCTAssertEqual(policy.maxStampsPerAuthorPerMemory, 1)
         XCTAssertFalse(policy.stampsSendPushNotification)
         XCTAssertFalse(policy.blindBoxEnabledByDefault)
-        XCTAssertTrue(policy.hideSealedPartnerTextInPreviews)
-        XCTAssertEqual(policy.blindBoxMaskedPreviewSurfaces, Set(MemoryDisplaySurface.allCases))
+        XCTAssertEqual(
+            policy.blindBoxMaskedPreviewSurfaces,
+            [.gridPreview, .recentFeed, .chapterRead]
+        )
+        XCTAssertFalse(policy.blindBoxMaskedPreviewSurfaces.contains(.detail))
         XCTAssertTrue(policy.daysTogetherStartsAtOne)
         XCTAssertEqual(policy.anniversaryApproachingDays, 7)
         XCTAssertFalse(policy.milestoneRemindersEnabledByDefault)
@@ -38,7 +41,24 @@ final class CoupleRitualRulesTests: XCTestCase {
         XCTAssertEqual(policy.timeCapsuleUndoWindow, 86_400)
         XCTAssertFalse(policy.timeCapsuleAuthorCanPeekWhileSealed)
         XCTAssertFalse(policy.timeCapsulePartnerCanPeekWhileSealed)
-        XCTAssertFalse(policy.copyKeys.sealedPartnerPreview.isEmpty)
+
+        // Approved English copy keys verbatim from P-Couple-A trilingual table.
+        XCTAssertEqual(
+            policy.copyKeys.sealedPartnerPreview,
+            "Already written — yours and theirs open together"
+        )
+        XCTAssertEqual(
+            policy.copyKeys.timeCapsuleSealedPreview,
+            "Sealed in a time capsule until it’s ready"
+        )
+        XCTAssertEqual(
+            policy.copyKeys.timeCapsuleReadyToOpenPreview,
+            "Ready to open today"
+        )
+        XCTAssertEqual(
+            MemoryStampKind.allCases.map { $0.labelKey(in: policy) },
+            ["Loved", "Made me smile", "Warm hug", "I remember too", "Let’s go back"]
+        )
     }
 
     // MARK: - 5 Heart Stamps
@@ -47,11 +67,15 @@ final class CoupleRitualRulesTests: XCTestCase {
         XCTAssertEqual(MemoryStampKind.allCases.count, 5)
         XCTAssertFalse(MemoryStampRules.shouldSendPushNotification())
 
+        var customPolicy = CoupleRitualPolicy.default
+        customPolicy.copyKeys.stampLove = "Adored"
+        XCTAssertEqual(MemoryStampKind.love.labelKey(in: customPolicy), "Adored")
+
         let rawValues = Set(MemoryStampKind.allCases.map(\.rawValue))
         XCTAssertEqual(rawValues.count, 5)
         for kind in MemoryStampKind.allCases {
             XCTAssertFalse(kind.defaultSymbolName.isEmpty)
-            XCTAssertFalse(kind.copyKey.isEmpty)
+            XCTAssertFalse(kind.labelKey().isEmpty)
             let data = try JSONEncoder().encode(kind)
             let decoded = try JSONDecoder().decode(MemoryStampKind.self, from: data)
             XCTAssertEqual(decoded, kind)
@@ -203,7 +227,7 @@ final class CoupleRitualRulesTests: XCTestCase {
             XCTAssertTrue(BlindBoxRules.shouldMaskPartnerText(state: state, surface: surface))
             XCTAssertEqual(
                 BlindBoxRules.partnerDisplayText(for: waitingInput, surface: surface),
-                .masked(copyKey: expectedPlaceholder)
+                .masked(reason: .blindBoxWaitingForViewer, copyKey: expectedPlaceholder)
             )
         }
 
@@ -236,12 +260,12 @@ final class CoupleRitualRulesTests: XCTestCase {
         )
 
         var customPolicy = CoupleRitualPolicy.default
-        customPolicy.hideSealedPartnerTextInPreviews = false
+        customPolicy.blindBoxMaskedPreviewSurfaces = []
         customPolicy.copyKeys.sealedPartnerPreview = "Custom gentle line"
 
         XCTAssertEqual(
             BlindBoxRules.partnerDisplayText(for: input, surface: .detail, policy: customPolicy),
-            .masked(copyKey: "Custom gentle line")
+            .masked(reason: .blindBoxWaitingForViewer, copyKey: "Custom gentle line")
         )
         XCTAssertEqual(
             BlindBoxRules.partnerDisplayText(for: input, surface: .gridPreview, policy: customPolicy),
@@ -253,14 +277,18 @@ final class CoupleRitualRulesTests: XCTestCase {
         )
 
         var recentOnlyPolicy = CoupleRitualPolicy.default
-        recentOnlyPolicy.blindBoxMaskedPreviewSurfaces = [.detail, .recentFeed]
+        recentOnlyPolicy.blindBoxMaskedPreviewSurfaces = [.recentFeed]
         XCTAssertEqual(
             BlindBoxRules.partnerDisplayText(for: input, surface: .recentFeed, policy: recentOnlyPolicy),
-            .masked(copyKey: recentOnlyPolicy.copyKeys.sealedPartnerPreview)
+            .masked(reason: .blindBoxWaitingForViewer, copyKey: recentOnlyPolicy.copyKeys.sealedPartnerPreview)
         )
         XCTAssertEqual(
             BlindBoxRules.partnerDisplayText(for: input, surface: .gridPreview, policy: recentOnlyPolicy),
             .visible(secret)
+        )
+        XCTAssertEqual(
+            BlindBoxRules.partnerDisplayText(for: input, surface: .detail, policy: recentOnlyPolicy),
+            .masked(reason: .blindBoxWaitingForViewer, copyKey: recentOnlyPolicy.copyKeys.sealedPartnerPreview)
         )
     }
 
@@ -873,7 +901,7 @@ final class CoupleRitualRulesTests: XCTestCase {
                 capsuleState: sealedCapsule,
                 surface: .gridPreview
             ),
-            .masked(copyKey: policy.copyKeys.timeCapsuleSealedHint)
+            .masked(reason: .timeCapsuleSealed, copyKey: policy.copyKeys.timeCapsuleSealedPreview)
         )
 
         let readyCapsule = TimeCapsuleState.readyToOpen(unlockDay: unlockDay)
@@ -883,7 +911,7 @@ final class CoupleRitualRulesTests: XCTestCase {
                 capsuleState: readyCapsule,
                 surface: .recentFeed
             ),
-            .masked(copyKey: policy.copyKeys.timeCapsuleOpenAction)
+            .masked(reason: .timeCapsuleReadyToOpen, copyKey: policy.copyKeys.timeCapsuleReadyToOpenPreview)
         )
 
         let openedCapsule = TimeCapsuleState.opened(unlockDay: unlockDay)
@@ -899,7 +927,7 @@ final class CoupleRitualRulesTests: XCTestCase {
                 capsuleState: openedCapsule,
                 surface: .recentFeed
             ),
-            .masked(copyKey: policy.copyKeys.sealedPartnerPreview)
+            .masked(reason: .blindBoxWaitingForViewer, copyKey: policy.copyKeys.sealedPartnerPreview)
         )
 
         XCTAssertEqual(
