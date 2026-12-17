@@ -8,7 +8,7 @@ import XCTest
 final class MacDailyPromoteViewModelTests: XCTestCase {
     private func makeContainer() throws -> ModelContainer {
         let config = ModelConfiguration(isStoredInMemoryOnly: true)
-        return try ModelContainer(for: Schema(versionedSchema: SchemaV12.self), configurations: [config])
+        return try ModelContainer(for: Schema(versionedSchema: SchemaV13.self), configurations: [config])
     }
 
     func testLoadGroupsDateSuggestedChaptersResolvesFavoriteCoversAndBuildsSubtitle() throws {
