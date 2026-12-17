@@ -23,6 +23,28 @@
         }
       }
     },
+    "All footprints" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alle Spuren"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "All footprints"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全部足迹"
+          }
+        }
+      }
+    },
     "Both wrote" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -243,6 +265,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "足迹"
+          }
+        }
+      }
+    },
+    "Footprints scope" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Spuren-Ansicht"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Footprints scope"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "足迹范围"
           }
         }
       }
@@ -579,6 +623,28 @@
         }
       }
     },
+    "No places together yet" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Noch keine gemeinsamen Orte"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No places together yet"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "还没有一起去过的地方"
+          }
+        }
+      }
+    },
     "Other filters" : {
       "localizations" : {
         "de" : {
@@ -668,6 +734,28 @@
         }
       }
     },
+    "Places from shared chapters or days you both photographed appear here." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Orte aus gemeinsamen Kapiteln oder Tagen, an denen ihr beide fotografiert habt, erscheinen hier."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Places from shared chapters or days you both photographed appear here."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "结伴的篇章，或同一天同一座城市里两人都拍过照的地方会出现在这里。"
+          }
+        }
+      }
+    },
     "Rain" : {
       "localizations" : {
         "de" : {
@@ -731,6 +819,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "搜索人物"
+          }
+        }
+      }
+    },
+    "Show all footprints" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alle Spuren anzeigen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show all footprints"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "查看全部足迹"
           }
         }
       }
@@ -820,6 +930,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "雷雨"
+          }
+        }
+      }
+    },
+    "Together" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gemeinsam"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Together"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "一起去过"
           }
         }
       }

@@ -14,8 +14,10 @@ struct MapScreen: View {
     @Environment(SelectionModel.self) private var selection
     @Environment(PhotoStackModel.self) private var stacks
     @Environment(LibraryStore.self) private var store
+    @Environment(SharingController.self) private var sharing: SharingController?
     @Environment(\.modelContext) private var modelContext
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @SceneStorage(MacFootprintsScopePolicy.sceneStorageKey) private var storedScopeRaw = FootprintsScope.all.rawValue
     // The map's places and photos are read off `@MainActor` (via `PhotoReplica`'s
     // `PlaceTable` / `MapPhotoSource` with background `ModelContext` fallback);
     // screenshots imported before they were skipped on import stay off the map.
@@ -71,8 +73,10 @@ struct MapScreen: View {
     /// "near|id" so the two lists never overwrite each other's entries.
     @State private var mergedNames: [String: String] = [:]
     @State private var mergedCounts: [String: Int] = [:]
-    /// The visited-countries input, rebuilt with the snapshot, not in `body`.
-    @State private var worldInput: FootprintsInput?
+    /// The visited-countries input for the full (unscoped by Together/year)
+    /// footprint set, so toggling `All footprints | Together` never re-geocodes.
+    @State private var baseWorldInput: FootprintsInput?
+    @State private var baseWorld = MapWorldState()
     @State private var itemsByID: [String: MediaItem] = [:]
     @State private var itemsByIDKey: (serial: Int, revision: Int)?
     /// Cached nearest-place index built off `@MainActor` and reused across
@@ -91,6 +95,10 @@ struct MapScreen: View {
     @State private var manualGeneration = 0
     @State private var manualRefreshTask: Task<Void, Never>?
     @State private var world = MapWorldState()
+    @State private var togetherEvaluation: MapTogetherEvaluation = .empty
+    @State private var togetherContext: MapTogetherContext = .empty
+    @State private var togetherVisiblePhotoIDs: Set<String>?
+    @State private var togetherGeocodeRevision = 0
     /// Created once per screen; it reads its cache file from disk.
     @State private var geocodeResolver: FootprintsGeocodeResolver?
     /// Active year filter from the bottom scrubber (`nil` = all years).
@@ -110,17 +118,33 @@ struct MapScreen: View {
         cachedSnapshot ?? PlacesViewModel.Snapshot(level: .city, stops: [], clusters: [], routeSegments: [], coordinateByID: [:])
     }
 
+    private var requestedScope: FootprintsScope {
+        FootprintsScope(rawValue: storedScopeRaw) ?? .all
+    }
+
+    private var footprintsScopeBinding: Binding<FootprintsScope> {
+        Binding(
+            get: { togetherEvaluation.effectiveScope },
+            set: { storedScopeRaw = $0.rawValue }
+        )
+    }
+
     private var snapshotKey: Int {
         var hasher = Hasher()
         // The store bumps `revision` when anything the pins are built from
         // changes: a photo's time or place, a place's name or its rename.
         hasher.combine(store.revision)
+        hasher.combine(store.relationRevision)
         hasher.combine(manualGeneration)
         // The photos this map was opened for, and the Library filters.
         hasher.combine(selection.mapScopeGeneration)
         hasher.combine(selection.libraryFiltersActive)
         if selection.libraryFiltersActive { hasher.combine(selection.visibleGeneration) }
+        hasher.combine(MapTogetherFootprints.isSharingActive(sharing?.phase))
+        hasher.combine(MapTogetherFootprints.sharedTripIDs(from: sharing))
+        hasher.combine(storedScopeRaw)
         hasher.combine(selectedYear)
+        hasher.combine(togetherGeocodeRevision)
         hasher.combine(viewModel.level(for: latitudeDelta))
         return hasher.finalize()
     }
@@ -255,12 +279,28 @@ struct MapScreen: View {
             let probeToken = PageProbe.phaseToken
             #endif
             let scopeGeneration: Int = selection.mapScopeGeneration
+            let isTopLevelFootprints: Bool = selection.mapScope == nil
             let scopedIDs: Set<String>? = Self.shownIDs(scope: selection.mapScope?.itemIDs, filtered: selection.filteredItemIDs)
             let container = modelContext.container
             // Wait for `MapPhotoSource.facts` first so `photoReplica` can catch
             // up before we snapshot store versions and read `placeTable()`.
             guard let facts = await MapPhotoSource.facts(from: store) else { return }
+            guard let signals = await MapTogetherFootprints.loadSignals(from: store) else { return }
             guard !Task.isCancelled else { return }
+            let relations = store.relations
+            let mePersonID = relations.personID(for: .me)
+            let partnerPersonID = relations.personID(for: .partner)
+            let faceIndex: PeopleFaceIndex? = (mePersonID != nil || partnerPersonID != nil) ? await store.peopleIndex() : nil
+            guard !Task.isCancelled else { return }
+            let myFacePhotoIDs: Set<String> = mePersonID.flatMap { faceIndex?.photoIDs(personID: $0) } ?? []
+            let partnerFacePhotoIDs: Set<String> = partnerPersonID.flatMap { faceIndex?.photoIDs(personID: $0) } ?? []
+            let sharedTripIDs = MapTogetherFootprints.sharedTripIDs(from: sharing)
+            let hasPartnerOrSharing = MapTogetherFootprints.hasPartnerOrSharing(
+                sharingPhase: sharing?.phase,
+                sharedTripIDs: sharedTripIDs,
+                partnerPersonID: partnerPersonID,
+                signalsByID: signals
+            )
             let capturedVersion = currentStoreVersion
             let cachedManualPoints: [String: GeoPoint]? = {
                 guard let cached = manualCoordinates,
@@ -279,31 +319,66 @@ struct MapScreen: View {
             let delta = latitudeDelta
             let model = viewModel
             let requestedYear = selectedYear
+            let requestedScope = self.requestedScope
             let calendar = Calendar.current
+            let existingBaseSignature = baseWorldInput?.signature
+            let existingBaseSnapshot = baseWorld.snapshot
+            let currentGeocoding = baseWorld.geocoding
+            let currentOffline = baseWorld.offline
+            let currentNothingFound = baseWorld.nothingFound
             let built = await Task.detached(priority: .userInitiated) {
                 let manual: [String: GeoPoint] = cachedManualPoints ?? ManualLocationIndex.coordinates(in: container)
                 let entries: NearestPlaceIndex = reusedPlaceIndex
                     ?? placeTable.map(NearestPlaceIndex.init(placeTable:))
                     ?? Self.buildPlaceIndex(in: container)
                 let allOrdered: [MapPhotoFacts] = MapPhotoStops.ordered(facts, visibleIDs: scopedIDs)
-                let years: [Int] = FootprintsYearFilter.years(in: allOrdered, calendar: calendar)
+                let allFootprintStops: [PhotoStop] = MapPhotoStops.footprintStops(allOrdered, manualCoordinates: manual)
+                let baseInput = FootprintsInput(stops: allFootprintStops)
+                let baseSnapshot: FootprintsSnapshot = existingBaseSignature == baseInput.signature
+                    ? existingBaseSnapshot
+                    : FootprintsCalculator.snapshot(for: baseInput)
+                let factsByID = Dictionary(allOrdered.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                let context = MapTogetherContext(
+                    signalsByID: signals, factsByID: factsByID,
+                    mePersonID: mePersonID, partnerPersonID: partnerPersonID,
+                    myFacePhotoIDs: myFacePhotoIDs, partnerFacePhotoIDs: partnerFacePhotoIDs,
+                    sharedTripIDs: sharedTripIDs, hasPartnerOrSharing: hasPartnerOrSharing,
+                    isTopLevelFootprints: isTopLevelFootprints
+                )
+                let baseEval = MapTogetherFootprints.evaluate(
+                    snapshot: baseSnapshot, geocoding: currentGeocoding,
+                    offline: currentOffline, nothingFound: currentNothingFound,
+                    context: context, requestedScope: requestedScope
+                )
+                let scopeOrdered: [MapPhotoFacts] = baseEval.effectiveScope == .together
+                    ? allOrdered.filter { baseEval.result.togetherPhotoIDs.contains($0.id) }
+                    : allOrdered
+                let years: [Int] = FootprintsYearFilter.years(in: scopeOrdered, calendar: calendar)
                 let effectiveYear: Int? = requestedYear.flatMap { years.contains($0) ? $0 : nil }
-                let ordered: [MapPhotoFacts] = FootprintsYearFilter.filtering(allOrdered, year: effectiveYear, calendar: calendar)
+                let ordered: [MapPhotoFacts] = FootprintsYearFilter.filtering(scopeOrdered, year: effectiveYear, calendar: calendar)
+                let orderedIDs = Set(ordered.map(\.id))
+                let displayedEval = effectiveYear == nil ? baseEval : MapTogetherFootprints.evaluate(
+                    snapshot: baseSnapshot, geocoding: currentGeocoding,
+                    offline: currentOffline, nothingFound: currentNothingFound,
+                    context: context, requestedScope: requestedScope, visiblePhotoIDs: orderedIDs
+                )
+                let displayedWorldSnapshot: FootprintsSnapshot = (baseEval.effectiveScope == .all && effectiveYear == nil)
+                    ? baseSnapshot
+                    : MapTogetherFootprints.filteredSnapshot(
+                        from: baseSnapshot, keepingPhotoIDs: orderedIDs,
+                        orderedStops: allFootprintStops, scope: baseEval.effectiveScope
+                    )
                 let stops: [PhotoStop] = MapPhotoStops.stops(ordered, manualCoordinates: manual)
-                let footprints = FootprintsInput(stops: MapPhotoStops.footprintStops(ordered, manualCoordinates: manual))
                 let snapshot = model.snapshot(stops: stops, latitudeDelta: delta)
                 var names: [String: String] = [:]
                 for cluster in snapshot.clusters {
                     names[cluster.id] = Self.displayName(of: cluster, index: entries)
                 }
                 return (
-                    snapshot: snapshot,
-                    names: names,
-                    footprints: footprints,
-                    years: years,
-                    effectiveYear: effectiveYear,
-                    manual: manual,
-                    placeIndex: entries
+                    snapshot: snapshot, names: names, baseInput: baseInput, baseSnapshot: baseSnapshot,
+                    displayedWorldSnapshot: displayedWorldSnapshot, displayedEval: displayedEval,
+                    context: context, orderedIDs: orderedIDs, years: years,
+                    effectiveYear: effectiveYear, manual: manual, placeIndex: entries
                 )
             }.value
             guard !Task.isCancelled else { return }
@@ -331,14 +406,45 @@ struct MapScreen: View {
                 itemsByID = store.itemsByID
                 itemsByIDKey = (capturedVersion.serial, capturedVersion.revision)
             }
+            let previousTarget = world.snapshot.cameraTarget
+            togetherContext = built.context
+            togetherVisiblePhotoIDs = built.effectiveYear == nil ? nil : built.orderedIDs
+            baseWorld.snapshot = built.baseSnapshot
+            world = MapWorldState(
+                snapshot: built.displayedWorldSnapshot,
+                geocoding: baseWorld.geocoding,
+                nothingFound: baseWorld.nothingFound,
+                offline: baseWorld.offline,
+                isGeocoding: baseWorld.isGeocoding,
+                didEncounterGeocodingError: baseWorld.didEncounterGeocodingError
+            )
+            if baseWorld.geocoding != currentGeocoding
+                || baseWorld.offline != currentOffline
+                || baseWorld.nothingFound != currentNothingFound {
+                recomputeTogetherEvaluationOnMain()
+                if MapTogetherFootprints.needsPinRebuildAfterGeocoding(
+                    previous: built.displayedEval,
+                    updated: togetherEvaluation
+                ) {
+                    togetherGeocodeRevision &+= 1
+                }
+            } else {
+                togetherEvaluation = built.displayedEval
+            }
             manualIDs = Set(built.manual.keys)
             clusterNames = built.names
             cachedSnapshot = built.snapshot
             keepSelectedCluster(in: built.snapshot)
             // Also clears the world grid and rebuilds both pin layers.
             refreshPinCounts()
-            let input: FootprintsInput = built.footprints
-            if worldInput?.signature != input.signature { worldInput = input }
+            if isShowingGlobeOverview,
+               !built.displayedWorldSnapshot.cityClusters.isEmpty,
+               previousTarget != built.displayedWorldSnapshot.cameraTarget {
+                moveCamera(to: globePosition(built.displayedWorldSnapshot.cameraTarget), isGlobe: true, animated: false)
+            }
+            if baseWorldInput?.signature != built.baseInput.signature {
+                baseWorldInput = built.baseInput
+            }
             if writeback.shouldScheduleManualRefresh {
                 refreshManualCoordinates(baselinePoints: built.manual)
             }
@@ -361,9 +467,14 @@ struct MapScreen: View {
                 moveCamera(to: .region(viewModel.initialRegion(for: built.snapshot.stops)), isGlobe: false, animated: false)
             }
         }
-        .task(id: worldInput?.signature) {
-            guard let worldInput else { return }
-            await refreshWorld(for: worldInput)
+        .task(id: baseWorldInput?.signature) {
+            guard baseWorldInput != nil else { return }
+            await resolveBaseWorldGeocoding()
+        }
+        .onChange(of: storedScopeRaw) { _, _ in
+            selectedClusterID = nil
+            showingCountries = false
+            showingCities = false
         }
         .onChange(of: selection.focusedItemID) { _, focusedItemID in
             focus(on: focusedItemID)
@@ -659,25 +770,87 @@ struct MapScreen: View {
         }
     }
 
-    /// The countries card and the map controls share one row, so they can
-    /// never overlap: when the window is narrow the buttons drop their words
-    /// first, then the map style becomes a small menu.
+    private var showsWorldSummary: Bool {
+        isWorldView && !world.snapshot.cityClusters.isEmpty
+    }
+
+    /// The countries card and the map controls share one row when they fit, so
+    /// they can never overlap: as the window narrows the buttons drop their
+    /// words first, then the map style becomes a small menu, and finally the
+    /// stats card stacks above the right-aligned controls (for example in
+    /// German `Together` + geocoding states at 900×600).
     private var topBar: some View {
-        HStack(alignment: .top, spacing: 10) {
-            if isWorldView, !world.snapshot.cityClusters.isEmpty {
-                worldSummary.fixedSize()
-            }
-            Spacer(minLength: 0)
-            ViewThatFits(in: .horizontal) {
-                mapToolbar(.full)
-                mapToolbar(.iconButtons)
-                mapToolbar(.compact)
-            }
+        ViewThatFits(in: .horizontal) {
+            topBarRow(.full)
+            topBarRow(.iconButtons)
+            topBarRow(.compact)
+            topBarStacked
         }
         .padding(14)
     }
 
     private enum ToolbarFit { case full, iconButtons, compact }
+
+    private func topBarRow(_ fit: ToolbarFit) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            if showsWorldSummary {
+                worldSummary.fixedSize()
+            }
+            Spacer(minLength: 0)
+            HStack(alignment: .top, spacing: 8) {
+                if togetherEvaluation.showsToggle {
+                    scopeSwitch
+                }
+                mapToolbar(fit)
+            }
+        }
+    }
+
+    private var topBarStacked: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if showsWorldSummary {
+                HStack(spacing: 0) {
+                    worldSummary.fixedSize()
+                    Spacer(minLength: 0)
+                }
+            }
+            HStack(spacing: 0) {
+                Spacer(minLength: 0)
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .top, spacing: 8) {
+                        if togetherEvaluation.showsToggle { scopeSwitch }
+                        mapToolbar(.iconButtons)
+                    }
+                    HStack(alignment: .top, spacing: 8) {
+                        if togetherEvaluation.showsToggle { scopeSwitch }
+                        mapToolbar(.compact)
+                    }
+                    VStack(alignment: .trailing, spacing: 8) {
+                        if togetherEvaluation.showsToggle { scopeSwitch }
+                        mapToolbar(.compact)
+                    }
+                }
+            }
+        }
+    }
+
+    private var scopeSwitch: some View {
+        Picker(
+            String(localized: "Footprints scope", table: "MainWindow"),
+            selection: footprintsScopeBinding
+        ) {
+            ForEach(FootprintsScope.allCases, id: \.self) { scope in
+                Text(scope.macSegmentTitle).tag(scope)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .fixedSize()
+        .padding(8)
+        .paperFloatingPanel()
+        .accessibilityLabel(String(localized: "Footprints scope", table: "MainWindow"))
+        .accessibilityIdentifier("map.scope")
+    }
 
     private func mapToolbar(_ fit: ToolbarFit) -> some View {
         HStack(spacing: 8) {
@@ -746,9 +919,23 @@ struct MapScreen: View {
     /// instead of taking room beside the globe.
     private var worldSummary: some View {
         let statistics = world.statistics
+        let summary = togetherEvaluation.displayedSummary
         return HStack(alignment: .firstTextBaseline, spacing: 10) {
+            if togetherEvaluation.effectiveScope == .together {
+                HStack(spacing: 4) {
+                    Image(systemName: "person.2.fill")
+                        .font(.caption)
+                        .accessibilityHidden(true)
+                    Text("Together", tableName: "MainWindow")
+                        .font(.caption.weight(.medium))
+                }
+                .foregroundStyle(Paper.accent)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("map.stats.togetherBadge")
+            }
+
             MapStatDisclosureButton(
-                count: statistics.countryCount,
+                count: summary.countryCount,
                 title: "Countries",
                 helpText: "Visited countries",
                 identifier: "map.stats.countries",
@@ -762,7 +949,7 @@ struct MapScreen: View {
             }
 
             MapStatDisclosureButton(
-                count: statistics.cityCount,
+                count: summary.cityCount,
                 title: "Cities",
                 helpText: "Visited cities",
                 identifier: "map.stats.cities",
@@ -1030,13 +1217,20 @@ struct MapScreen: View {
     /// the active year/Library filters match no geotagged photos.
     private var emptyState: some View {
         let filtered = Self.hasFilteredEmptyState(selectedYear: selectedYear, libraryFiltersActive: selection.libraryFiltersActive)
+        let togetherEmpty = !filtered && togetherEvaluation.effectiveScope == .together
         return VStack(spacing: 12) {
             PaperEmptyState(
-                symbol: "mappin.slash",
-                title: filtered ? String(localized: "No matching photos") : String(localized: "No geotagged photos"),
+                symbol: togetherEmpty ? "person.2" : "mappin.slash",
+                title: filtered
+                    ? String(localized: "No matching photos")
+                    : togetherEmpty
+                        ? String(localized: "No places together yet", table: "MainWindow")
+                        : String(localized: "No geotagged photos"),
                 message: filtered
                     ? String(localized: "Try changing your filters.")
-                    : String(localized: "Add a location to see places and routes.")
+                    : togetherEmpty
+                        ? String(localized: "Places from shared chapters or days you both photographed appear here.", table: "MainWindow")
+                        : String(localized: "Add a location to see places and routes.")
             )
             if filtered {
                 Button(String(localized: "Clear filters")) {
@@ -1044,9 +1238,15 @@ struct MapScreen: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .accessibilityIdentifier("map.empty.clearFilters")
+            } else if togetherEmpty {
+                Button(String(localized: "Show all footprints", table: "MainWindow")) {
+                    storedScopeRaw = FootprintsScope.all.rawValue
+                }
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("map.empty.showAll")
             }
         }
-        .padding(.bottom, filtered ? 14 : 0)
+        .padding(.bottom, (filtered || togetherEmpty) ? 14 : 0)
         .frame(maxWidth: 320)
         .fixedSize(horizontal: false, vertical: true)
         .paperFloatingPanel()
@@ -1443,44 +1643,49 @@ struct MapScreen: View {
     }
 
     @MainActor
-    private func refreshWorld(for input: FootprintsInput) async {
-        // A full city-level clustering plus a route pass: never on the main thread.
-        let snapshot = await Task.detached(priority: .userInitiated) {
-            FootprintsCalculator.snapshot(for: input)
-        }.value
-        guard !Task.isCancelled else { return }
-        let previousTarget = world.snapshot.cameraTarget
-        world = MapWorldState(
-            snapshot: snapshot,
-            geocoding: world.geocoding,
-            nothingFound: world.nothingFound,
-            offline: world.offline,
-            isGeocoding: !snapshot.cityClusters.isEmpty,
-            didEncounterGeocodingError: false
-        )
-        if isShowingGlobeOverview, previousTarget != snapshot.cameraTarget {
-            moveCamera(to: globePosition(snapshot.cameraTarget), isGlobe: true, animated: false)
-        }
+    private func resolveBaseWorldGeocoding() async {
+        let snapshot = baseWorld.snapshot
         guard !snapshot.cityClusters.isEmpty else {
-            world.isGeocoding = false
+            baseWorld.setGeocodingStatus(isGeocoding: false, didEncounterError: false)
+            world.setGeocodingStatus(isGeocoding: false, didEncounterError: false)
             return
         }
+        baseWorld.setGeocodingStatus(isGeocoding: true, didEncounterError: false)
+        world.setGeocodingStatus(isGeocoding: true, didEncounterError: false)
         let resolver = geocodeResolver ?? FootprintsGeocodeResolver.forThisLaunch()
         geocodeResolver = resolver
         // Names arrive as they are found: at the shared pace of about 40
         // lookups a minute, a large library takes minutes to name in full.
         let batch = await resolver.resolve(clusters: snapshot.cityClusters, probes: snapshot.probes) { partial in
             guard !Task.isCancelled else { return }
-            world.geocoding = partial.results
-            world.nothingFound = partial.nothingFound
-            world.offline = partial.offline
+            applyGeocodingUpdate(partial, isGeocoding: true, didEncounterError: false)
         }
         guard !Task.isCancelled else { return }
-        world.geocoding = batch.results
-        world.nothingFound = batch.nothingFound
-        world.offline = batch.offline
-        world.isGeocoding = false
-        world.didEncounterGeocodingError = batch.didEncounterError
+        applyGeocodingUpdate(batch, isGeocoding: false, didEncounterError: batch.didEncounterError)
+    }
+
+    @MainActor
+    private func applyGeocodingUpdate(_ batch: FootprintsGeocodeBatch, isGeocoding: Bool, didEncounterError: Bool) {
+        baseWorld.apply(batch, isGeocoding: isGeocoding, didEncounterError: didEncounterError)
+        world.apply(batch, isGeocoding: isGeocoding, didEncounterError: didEncounterError)
+        let previousEvaluation = togetherEvaluation
+        recomputeTogetherEvaluationOnMain()
+        if MapTogetherFootprints.needsPinRebuildAfterGeocoding(
+            previous: previousEvaluation,
+            updated: togetherEvaluation
+        ) {
+            togetherGeocodeRevision &+= 1
+        }
+    }
+
+    @MainActor
+    private func recomputeTogetherEvaluationOnMain() {
+        togetherEvaluation = MapTogetherFootprints.evaluate(
+            snapshot: baseWorld.snapshot, geocoding: baseWorld.geocoding,
+            offline: baseWorld.offline, nothingFound: baseWorld.nothingFound,
+            context: togetherContext, requestedScope: requestedScope,
+            visiblePhotoIDs: togetherVisiblePhotoIDs
+        )
     }
 
     private func itemIDs(clusterIDs: [String]) -> [String] {
@@ -1518,6 +1723,19 @@ private struct MapWorldState {
     var offline: [String: OfflinePlace] = [:]
     var isGeocoding = false
     var didEncounterGeocodingError = false
+
+    mutating func setGeocodingStatus(isGeocoding: Bool, didEncounterError: Bool) {
+        self.isGeocoding = isGeocoding
+        self.didEncounterGeocodingError = didEncounterError
+    }
+
+    mutating func apply(_ batch: FootprintsGeocodeBatch, isGeocoding: Bool, didEncounterError: Bool) {
+        geocoding = batch.results
+        nothingFound = batch.nothingFound
+        offline = batch.offline
+        self.isGeocoding = isGeocoding
+        self.didEncounterGeocodingError = didEncounterError
+    }
 
     var statistics: FootprintsStatistics {
         FootprintsCalculator.statistics(for: snapshot, geocoding: geocoding, offline: offline, nothingFound: nothingFound)
