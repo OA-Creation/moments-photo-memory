@@ -257,7 +257,7 @@ enum LibraryBackup {
                 suffix += 1
             }
             try fileManager.moveItem(at: incoming, to: destination)
-            prune(location: location, protecting: protected)
+            prune(location: location, protecting: protected, preferKeeping: destination.lastPathComponent)
             return destination
         } catch {
             // Only our own unfinished copy is removed; nothing of the library.
@@ -330,8 +330,8 @@ enum LibraryBackup {
         return try? BackupManifest.decode(data)
     }
 
-    static func prune(location: LibraryLocation, protecting protected: Set<String> = []) {
-        for name in BackupPolicy.foldersToPrune(list(location: location), protected: protected) {
+    static func prune(location: LibraryLocation, protecting protected: Set<String> = [], preferKeeping: String? = nil) {
+        for name in BackupPolicy.foldersToPrune(list(location: location), protected: protected, preferKeeping: preferKeeping) {
             do {
                 try FileManager.default.removeItem(at: location.backupsFolder.appending(path: name, directoryHint: .isDirectory))
             } catch {

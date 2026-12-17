@@ -142,12 +142,46 @@ public enum BackupPolicy {
     /// copies. Folders without a manifest are not entries and never removed,
     /// nor are `protected` ones (a backup about to be restored), which also
     /// don't count against their kind's limit.
-    public static func foldersToPrune(_ entries: [BackupEntry], protected: Set<String> = []) -> [String] {
+    ///
+    /// For `.daily` backups, at most one newest copy per calendar day is kept
+    /// across up to `dailyKeep` distinct days, so repeated same-day "Back Up Now"
+    /// backups replace only that day's earlier copy and never evict older days.
+    /// When `preferKeeping` names a folder written during the same whole second
+    /// as an earlier copy, it wins same-second ties so the freshly written backup
+    /// is never pruned.
+    public static func foldersToPrune(
+        _ entries: [BackupEntry],
+        protected: Set<String> = [],
+        calendar: Calendar = .current,
+        preferKeeping: String? = nil
+    ) -> [String] {
         var doomed: [String] = []
         for kind in BackupKind.allCases {
             let keep = keepCount(for: kind)
-            let ofKind = sortedNewestFirst(entries.filter { $0.manifest.kind == kind && !protected.contains($0.folderName) })
-            if ofKind.count > keep {
+            let ofKind = entries
+                .filter { $0.manifest.kind == kind && !protected.contains($0.folderName) }
+                .sorted { lhs, rhs in
+                    if lhs.manifest.createdAt != rhs.manifest.createdAt {
+                        return lhs.manifest.createdAt > rhs.manifest.createdAt
+                    }
+                    if let preferKeeping, lhs.folderName != rhs.folderName {
+                        if lhs.folderName == preferKeeping { return true }
+                        if rhs.folderName == preferKeeping { return false }
+                    }
+                    return lhs.folderName > rhs.folderName
+                }
+            if kind == .daily {
+                var seenDays: Set<Date> = []
+                var keptDays = 0
+                for entry in ofKind {
+                    let day = calendar.startOfDay(for: entry.manifest.createdAt)
+                    if seenDays.insert(day).inserted, keptDays < keep {
+                        keptDays += 1
+                    } else {
+                        doomed.append(entry.folderName)
+                    }
+                }
+            } else if ofKind.count > keep {
                 doomed.append(contentsOf: ofKind[keep...].map(\.folderName))
             }
         }

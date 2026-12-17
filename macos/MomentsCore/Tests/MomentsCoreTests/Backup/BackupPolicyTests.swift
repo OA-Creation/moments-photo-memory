@@ -88,6 +88,36 @@ final class BackupPolicyTests: XCTestCase {
         XCTAssertEqual(kept.filter { $0.manifest.kind == .beforeRestore }.count, 2)
     }
 
+    func testSameDayDailyBackupsReplaceEarlierCopyWithoutEvictingOlderDays() {
+        let dayStart = utc.startOfDay(for: origin).addingTimeInterval(9 * 3_600)
+        var entries: [BackupEntry] = []
+        for offset in 0..<BackupPolicy.dailyKeep {
+            entries.append(entry(String(format: "day-%02d", offset), .daily, at: dayStart.addingTimeInterval(Double(offset) * day)))
+        }
+        // Simulate 14 repeated "Back Up Now" clicks on the newest day (day 13).
+        let latestDayBase = dayStart.addingTimeInterval(Double(BackupPolicy.dailyKeep - 1) * day)
+        for press in 1...BackupPolicy.dailyKeep {
+            entries.append(entry(
+                String(format: "day-13-manual-%02d", press),
+                .daily,
+                at: latestDayBase.addingTimeInterval(Double(press) * 60)
+            ))
+            let doomed = Set(BackupPolicy.foldersToPrune(entries, calendar: utc))
+            entries.removeAll { doomed.contains($0.folderName) }
+            XCTAssertEqual(entries.count, BackupPolicy.dailyKeep)
+            let survivingDays = Set(entries.map { utc.startOfDay(for: $0.manifest.createdAt) })
+            XCTAssertEqual(survivingDays.count, BackupPolicy.dailyKeep, "press \(press) must preserve all 14 distinct calendar days")
+        }
+
+        // All 13 prior days survive untouched, and day 13 holds the latest manual backup.
+        let survivingNames = Set(entries.map(\.folderName))
+        for offset in 0..<(BackupPolicy.dailyKeep - 1) {
+            XCTAssertTrue(survivingNames.contains(String(format: "day-%02d", offset)))
+        }
+        XCTAssertTrue(survivingNames.contains("day-13-manual-14"))
+        XCTAssertFalse(survivingNames.contains("day-13"))
+    }
+
     func testUpgradeBackupWhenTheSchemaChangedOrWasNeverRecorded() {
         XCTAssertTrue(BackupPolicy.needsUpgradeBackup(lastOpenedSchema: nil, currentSchema: "9.0.0", storeExists: true))
         XCTAssertTrue(BackupPolicy.needsUpgradeBackup(lastOpenedSchema: "8.0.0", currentSchema: "9.0.0", storeExists: true))
