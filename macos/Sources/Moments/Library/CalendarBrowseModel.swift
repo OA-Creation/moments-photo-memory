@@ -272,6 +272,27 @@ enum CalendarBrowseBuilder {
         key.startOfDay(in: calendar)?.formatted(formatStyle(.dateTime.month(.abbreviated).day(), calendar: calendar, locale: locale)) ?? key.keyString
     }
 
+    static func dayCellAccessibilityLabel(
+        for cell: CalendarDayCellModel,
+        calendar: Calendar = .current,
+        locale: Locale? = nil,
+        bundle: Bundle = .main
+    ) -> String {
+        guard let dayKey = cell.dayKey else { return "" }
+        let heading = dayHeading(for: dayKey, calendar: calendar, locale: locale)
+        guard cell.hasPhotos else { return heading }
+        let resolvedLocale = locale ?? calendar.locale ?? .autoupdatingCurrent
+        var parts = [heading, String(localized: "\(cell.photoCount) photos", bundle: bundle, locale: resolvedLocale)]
+        if let place = cell.primaryPlaceName, !place.isEmpty { parts.append(place) }
+        switch cell.dotStyle {
+        case .me: parts.append(String(localized: "Written by me", table: "MainWindow", bundle: bundle, locale: resolvedLocale))
+        case .partner: parts.append(String(localized: "Written by partner", table: "MainWindow", bundle: bundle, locale: resolvedLocale))
+        case .both: parts.append(String(localized: "Both wrote", table: "MainWindow", bundle: bundle, locale: resolvedLocale))
+        case .none: break
+        }
+        return parts.joined(separator: ", ")
+    }
+
     static func seasonToneColor(for level: SeasonToneLevel) -> Color {
         switch level {
         case .empty: return Paper.well

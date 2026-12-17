@@ -23,18 +23,13 @@ struct CalendarBrowseView: View {
     @State private var selectedDayKey: CalendarDayKey?
     @State private var showingYearOverview = false
 
-    private var activeMonth: CalendarYearMonth {
-        shownMonth ?? snapshot.index.initialMonth(today: .now, calendar: calendar)
-    }
+    private var activeMonth: CalendarYearMonth { shownMonth ?? snapshot.index.initialMonth(today: .now, calendar: calendar) }
     private var monthSummary: CalendarMonthSummary { snapshot.index.monthSummary(for: activeMonth) }
+    private var taskRebuildKey: Int { CalendarRebuildIdentity.taskKey(baseKey: rebuildKey, calendar: calendar) }
     private var selectedDay: CalendarDaySummary? {
         if let key = selectedDayKey, let exact = monthSummary.day(for: key) { return exact }
         let fallback = monthSummary.defaultSelectedDayKey(today: CalendarDayKey(date: .now, calendar: calendar))
         return fallback.flatMap { monthSummary.day(for: $0) }
-    }
-
-    private var taskRebuildKey: Int {
-        CalendarRebuildIdentity.taskKey(baseKey: rebuildKey, calendar: calendar)
     }
 
     var body: some View {
@@ -79,27 +74,7 @@ struct CalendarBrowseView: View {
         return HStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    HStack(spacing: 6) {
-                        Text(CalendarBrowseBuilder.monthTitle(for: activeMonth, calendar: calendar))
-                            .font(PaperType.title).foregroundStyle(Paper.ink)
-                            .lineLimit(1).minimumScaleFactor(0.85)
-                            .accessibilityIdentifier("calendar.month.title")
-                        Spacer(minLength: 8)
-                        iconPill("chevron.left", label: String(localized: "Previous month"), id: "calendar.month.prev") {
-                            if let next = activeMonth.shifted(byMonths: -1) { jumpToMonth(next) }
-                        }
-                        navPill(String(localized: "Today", table: "MainWindow"), icon: nil, leading: true, id: "calendar.month.today") {
-                            jumpToMonth(CalendarYearMonth(date: .now, calendar: calendar))
-                        }
-                        iconPill("chevron.right", label: String(localized: "Next month"), id: "calendar.month.next") {
-                            if let next = activeMonth.shifted(byMonths: 1) { jumpToMonth(next) }
-                        }
-                        if policy.showsYearOverview {
-                            accentPill(String(localized: "Through the Year", table: "MainWindow"), trailingChevron: true, id: "calendar.year.open") {
-                                withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) { showingYearOverview = true }
-                            }
-                        }
-                    }
+                    monthHeaderBar
 
                     LazyVGrid(columns: columns, spacing: 0) {
                         ForEach(Array(symbols.enumerated()), id: \.offset) { _, symbol in
@@ -113,7 +88,8 @@ struct CalendarBrowseView: View {
                                 CalendarDayTile(
                                     cell: cell,
                                     coverItem: cell.coverPhotoID.flatMap { itemByID[$0] ?? store.liveItem(id: $0) },
-                                    isSelected: dayKey == activeKey
+                                    isSelected: dayKey == activeKey,
+                                    accessibilityLabel: CalendarBrowseBuilder.dayCellAccessibilityLabel(for: cell, calendar: calendar)
                                 ) { selectedDayKey = dayKey }
                             } else {
                                 Color.clear.aspectRatio(1.08, contentMode: .fit)
@@ -123,16 +99,7 @@ struct CalendarBrowseView: View {
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("calendar.month.grid")
 
-                    HStack(spacing: 10) {
-                        legendItem(.me, String(localized: "Written by me", table: "MainWindow"))
-                        legendItem(.partner, String(localized: "Written by partner", table: "MainWindow"))
-                        legendItem(.both, String(localized: "Both wrote", table: "MainWindow"))
-                        Spacer(minLength: 4)
-                        Text(String(localized: "Click any day to browse its photos and memories.", table: "MainWindow"))
-                            .font(.caption).foregroundStyle(Paper.muted).lineLimit(1)
-                    }
-                    .padding(.top, 10)
-                    .overlay(alignment: .top) { Rectangle().fill(Paper.line).frame(height: 1) }
+                    monthLegendBar
                 }
                 .padding(.horizontal, 20).padding(.vertical, 16)
             }
@@ -145,10 +112,64 @@ struct CalendarBrowseView: View {
         .accessibilityIdentifier("calendar.month")
     }
 
+    private var monthHeaderBar: some View {
+        let title = Text(CalendarBrowseBuilder.monthTitle(for: activeMonth, calendar: calendar))
+            .font(PaperType.title).foregroundStyle(Paper.ink)
+            .accessibilityIdentifier("calendar.month.title")
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 6) {
+                title.lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: 8)
+                monthHeaderControls
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                title.lineLimit(1).minimumScaleFactor(0.85)
+                HStack(spacing: 6) { monthHeaderControls }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private var monthHeaderControls: some View {
+        iconPill("chevron.left", label: String(localized: "Previous month"), id: "calendar.month.prev") {
+            if let next = activeMonth.shifted(byMonths: -1) { jumpToMonth(next) }
+        }
+        navPill(String(localized: "Today", table: "MainWindow"), icon: nil, leading: true, id: "calendar.month.today") {
+            jumpToMonth(CalendarYearMonth(date: .now, calendar: calendar))
+        }
+        iconPill("chevron.right", label: String(localized: "Next month"), id: "calendar.month.next") {
+            if let next = activeMonth.shifted(byMonths: 1) { jumpToMonth(next) }
+        }
+        if policy.showsYearOverview {
+            accentPill(String(localized: "Through the Year", table: "MainWindow"), trailingChevron: true, id: "calendar.year.open") {
+                withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) { showingYearOverview = true }
+            }
+        }
+    }
+
+    private var monthLegendBar: some View {
+        let me = legendItem(.me, String(localized: "Written by me", table: "MainWindow"))
+        let partner = legendItem(.partner, String(localized: "Written by partner", table: "MainWindow"))
+        let both = legendItem(.both, String(localized: "Both wrote", table: "MainWindow"))
+        let hint = Text(String(localized: "Click any day to browse its photos and memories.", table: "MainWindow"))
+            .font(.caption).foregroundStyle(Paper.muted)
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) { me; partner; both; Spacer(minLength: 4); hint.lineLimit(1).fixedSize(horizontal: true, vertical: false) }
+            VStack(alignment: .leading, spacing: 6) { HStack(spacing: 10) { me; partner; both }; hint.fixedSize(horizontal: false, vertical: true) }
+            VStack(alignment: .leading, spacing: 6) { HStack(spacing: 10) { me; partner }; both; hint.fixedSize(horizontal: false, vertical: true) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.top, 10)
+        .overlay(alignment: .top) { Rectangle().fill(Paper.line).frame(height: 1) }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("calendar.month.legend")
+    }
+
     private func legendItem(_ dot: CalendarDayDotStyle, _ label: String) -> some View {
         HStack(spacing: 5) {
             CalendarDotBadge(style: dot, size: 9, ringed: false)
-            Text(label).font(.caption).foregroundStyle(Paper.muted)
+            Text(label).font(.caption).foregroundStyle(Paper.muted).lineLimit(1).fixedSize(horizontal: true, vertical: false)
         }
     }
 
@@ -171,13 +192,14 @@ struct CalendarBrowseView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         LazyVGrid(columns: [GridItem(.flexible(), spacing: 7), GridItem(.flexible(), spacing: 7)], spacing: 7) {
-                            ForEach(Array(day.photoIDs.prefix(policy.maxDrawerPreviewPhotos)), id: \.self) { photoID in
+                            ForEach(Array(day.photoIDs.prefix(policy.maxDrawerPreviewPhotos).enumerated()), id: \.element) { index, photoID in
                                 if let item = itemByID[photoID] ?? store.liveItem(id: photoID) {
                                     Button { onOpenViewer(photoID, day.photoIDs) } label: {
                                         ThumbnailView(item: item, width: 240, height: 180, preferBestCached: true)
                                             .aspectRatio(4 / 3, contentMode: .fit)
                                     }
                                     .buttonStyle(.plain)
+                                    .accessibilityLabel(String(localized: "Photo \(index + 1) of \(day.photoCount)"))
                                     .accessibilityIdentifier("calendar.drawer.photo.\(photoID)")
                                 }
                             }
@@ -205,7 +227,7 @@ struct CalendarBrowseView: View {
 
                 if let firstID = day.photoIDs.first {
                     Button { onOpenViewer(firstID, day.photoIDs) } label: {
-                        Text(String(format: String(localized: "Browse %lld photos from this day", table: "MainWindow"), day.photoCount))
+                        Text(String(localized: "Browse \(day.photoCount) photos from this day", table: "MainWindow"))
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent).controlSize(.large)
@@ -235,7 +257,7 @@ struct CalendarBrowseView: View {
                         Text("\(String(activeMonth.year)) \(String(localized: "Through the Year", table: "MainWindow"))")
                             .font(PaperType.title).foregroundStyle(Paper.ink)
                             .accessibilityIdentifier("calendar.year.title")
-                        Text(String(format: String(localized: "%lld photos · %lld memories", table: "MainWindow"), yearSummary.photoCount, yearSummary.writtenMemoryCount))
+                        Text("\(String(localized: "\(yearSummary.photoCount) photos")) · \(String(localized: "\(yearSummary.writtenMemoryCount) memories"))")
                             .font(.caption.monospacedDigit()).foregroundStyle(Paper.muted)
                     }
                     Spacer(minLength: 8)
@@ -243,7 +265,7 @@ struct CalendarBrowseView: View {
                         if let next = CalendarYearMonth(year: activeMonth.year - 1, month: activeMonth.month) { jumpToMonth(next) }
                     }
                     accentPill(
-                        String(format: String(localized: "Back to %@", table: "MainWindow"), CalendarBrowseBuilder.shortMonthTitle(for: activeMonth, calendar: calendar)),
+                        String(localized: "Back to \(CalendarBrowseBuilder.shortMonthTitle(for: activeMonth, calendar: calendar))", table: "MainWindow"),
                         trailingChevron: false, id: "calendar.year.back"
                     ) {
                         withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) { showingYearOverview = false }
@@ -273,6 +295,7 @@ struct CalendarBrowseView: View {
                                             .aspectRatio(1, contentMode: .fit)
                                     }
                                 }
+                                .accessibilityHidden(true)
                             }
                             .paperCard(selected: month.yearMonth == activeMonth)
                             .contentShape(RoundedRectangle(cornerRadius: PaperRadius.card, style: .continuous))
@@ -283,7 +306,7 @@ struct CalendarBrowseView: View {
                 }
 
                 HStack(spacing: 12) {
-                    Text(String(localized: "Tap any month to look back.", table: "MainWindow")).font(.caption).foregroundStyle(Paper.muted)
+                    Text(String(localized: "Click any month to look back.", table: "MainWindow")).font(.caption).foregroundStyle(Paper.muted)
                     Spacer(minLength: 8)
                     HStack(spacing: 4) {
                         Text(String(localized: "Light", table: "MainWindow")).font(.caption).foregroundStyle(Paper.muted)
@@ -294,6 +317,8 @@ struct CalendarBrowseView: View {
                         }
                         Text(String(localized: "Rich", table: "MainWindow")).font(.caption).foregroundStyle(Paper.muted)
                     }
+                    .fixedSize(horizontal: true, vertical: false)
+                    .accessibilityHidden(true)
                 }
                 .padding(.horizontal, 14).padding(.vertical, 10)
                 .background(Paper.raised, in: RoundedRectangle(cornerRadius: PaperRadius.card, style: .continuous))
@@ -307,18 +332,11 @@ struct CalendarBrowseView: View {
     private func iconPill(_ icon: String, label: String, id: String, action: @escaping () -> Void) -> some View {
         let shape = RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous)
         return Button(action: action) {
-            Image(systemName: icon)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(Paper.ink)
-                .frame(width: 28, height: 28)
-                .background(Paper.raised, in: shape)
-                .shadow(color: Paper.shadow.opacity(0.06), radius: 2, y: 1)
-                .contentShape(shape)
+            Image(systemName: icon).font(.caption.weight(.semibold)).foregroundStyle(Paper.ink)
+                .frame(width: 28, height: 28).background(Paper.raised, in: shape)
+                .shadow(color: Paper.shadow.opacity(0.06), radius: 2, y: 1).contentShape(shape)
         }
-        .buttonStyle(.plain)
-        .help(label)
-        .accessibilityLabel(label)
-        .accessibilityIdentifier(id)
+        .buttonStyle(.plain).help(label).accessibilityLabel(label).accessibilityIdentifier(id)
     }
 
     private func navPill(_ title: String, icon: String?, leading: Bool, id: String, action: @escaping () -> Void) -> some View {
@@ -326,33 +344,27 @@ struct CalendarBrowseView: View {
         return Button(action: action) {
             HStack(spacing: 4) {
                 if let icon, leading { Image(systemName: icon).font(.caption2.weight(.semibold)).accessibilityHidden(true) }
-                Text(title).font(.callout)
+                Text(title).font(.callout).lineLimit(1).fixedSize(horizontal: true, vertical: false)
                 if let icon, !leading { Image(systemName: icon).font(.caption2.weight(.semibold)).accessibilityHidden(true) }
             }
-            .foregroundStyle(Paper.ink)
-            .padding(.horizontal, 10).padding(.vertical, 6)
-            .background(Paper.raised, in: shape)
-            .shadow(color: Paper.shadow.opacity(0.06), radius: 2, y: 1)
-            .contentShape(shape)
+            .foregroundStyle(Paper.ink).padding(.horizontal, 10).padding(.vertical, 6)
+            .background(Paper.raised, in: shape).shadow(color: Paper.shadow.opacity(0.06), radius: 2, y: 1).contentShape(shape)
         }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier(id)
+        .buttonStyle(.plain).accessibilityIdentifier(id)
     }
 
     private func accentPill(_ title: String, trailingChevron: Bool, id: String, action: @escaping () -> Void) -> some View {
         let shape = RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous)
         return Button(action: action) {
             HStack(spacing: 4) {
-                Text(title)
+                Text(title).lineLimit(1).fixedSize(horizontal: true, vertical: false)
                 if trailingChevron { Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).accessibilityHidden(true) }
             }
             .font(.callout.weight(.semibold)).foregroundStyle(Paper.accent)
             .padding(.horizontal, 10).padding(.vertical, 6)
-            .background(Paper.accent.opacity(0.10), in: shape)
-            .contentShape(shape)
+            .background(Paper.accent.opacity(0.10), in: shape).contentShape(shape)
         }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier(id)
+        .buttonStyle(.plain).accessibilityIdentifier(id)
     }
 
     private func jumpToMonth(_ target: CalendarYearMonth) {
@@ -365,6 +377,7 @@ private struct CalendarDayTile: View {
     let cell: CalendarDayCellModel
     let coverItem: MediaItem?
     let isSelected: Bool
+    let accessibilityLabel: String
     let action: () -> Void
 
     var body: some View {
@@ -406,9 +419,8 @@ private struct CalendarDayTile: View {
             .shadow(color: Paper.shadow.opacity(isSelected ? 0.16 : (cell.hasPhotos ? 0.08 : 0)), radius: isSelected ? 8 : 4, y: 2)
             .contentShape(shape)
         }
-        .buttonStyle(.plain)
-        .disabled(!cell.hasPhotos)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .buttonStyle(.plain).disabled(!cell.hasPhotos)
+        .accessibilityLabel(accessibilityLabel).accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityIdentifier("calendar.day.\(cell.id)")
     }
 }

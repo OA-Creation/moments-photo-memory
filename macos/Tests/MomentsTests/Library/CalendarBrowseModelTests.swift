@@ -163,14 +163,12 @@ final class CalendarBrowseModelTests: XCTestCase {
             ("Written by me", "我写了回忆", "Von mir geschrieben"),
             ("Written by partner", "对方写了回忆", "Vom Partner geschrieben"),
             ("Click any day to browse its photos and memories.", "点任意一天翻看当天照片与回忆。", "Klicke auf einen Tag, um Fotos und Erinnerungen anzusehen."),
-            ("Browse %lld photos from this day", "翻看这一天的 %lld 张照片", "%lld Fotos dieses Tages ansehen"),
             ("No memories written for this day yet.", "这一天还没有写回忆。", "Für diesen Tag wurden noch keine Erinnerungen geschrieben."),
             ("Back to %@", "回到%@", "Zurück zu %@"),
-            ("Tap any month to look back.", "点任意月份，翻回那段日子。", "Tippe auf einen Monat, um zurückzublättern."),
+            ("Click any month to look back.", "点任意月份，翻回那段日子。", "Klicke auf einen Monat, um zurückzublättern."),
             ("Light", "浅", "Hell"),
             ("Rich", "深", "Intensiv"),
             ("View mode", "浏览方式", "Ansichtsmodus"),
-            ("%lld photos · %lld memories", "%lld 张照片 · %lld 段回忆", "%lld Fotos · %lld Erinnerungen"),
         ]
         for (lang, pick): (String, ((key: String, zh: String, de: String)) -> String) in [
             ("en", { $0.key }),
@@ -311,5 +309,42 @@ final class CalendarBrowseModelTests: XCTestCase {
         XCTAssertTrue(MomentsBrowseMode.grid.effectiveMode(hasLibraryScope: false).showsZoomControl)
         XCTAssertFalse(MomentsBrowseMode.calendar.effectiveMode(hasLibraryScope: false).showsZoomControl)
         XCTAssertTrue(MomentsBrowseMode.calendar.effectiveMode(hasLibraryScope: true).showsZoomControl)
+    }
+
+    // MARK: - Review part 2: plurals & VoiceOver
+
+    func testSingularAndPluralCalendarStringsInThreeLanguages() throws {
+        let appBundle = Bundle.main
+        let cases: [(lang: String, localeID: String, oneCTA: String, multiCTA: String, onePhoto: String, oneMemory: String)] = [
+            ("en", "en_US", "Browse 1 photo from this day", "Browse 3 photos from this day", "1 photo", "1 memory"),
+            ("de", "de_DE", "1 Foto dieses Tages ansehen", "3 Fotos dieses Tages ansehen", "1 Foto", "1 Erinnerung"),
+            ("zh-Hans", "zh_CN", "翻看这一天的 1 张照片", "翻看这一天的 3 张照片", "1 张照片", "1 条回忆"),
+        ]
+        for c in cases {
+            let lprojPath = try XCTUnwrap(appBundle.path(forResource: c.lang, ofType: "lproj"), "Missing \(c.lang).lproj")
+            let langBundle = try XCTUnwrap(Bundle(path: lprojPath))
+            let loc = Locale(identifier: c.localeID)
+            XCTAssertEqual(String(localized: "Browse \(1) photos from this day", table: "MainWindow", bundle: langBundle, locale: loc), c.oneCTA)
+            XCTAssertEqual(String(localized: "Browse \(3) photos from this day", table: "MainWindow", bundle: langBundle, locale: loc), c.multiCTA)
+            XCTAssertEqual(String(localized: "\(1) photos", bundle: langBundle, locale: loc), c.onePhoto)
+            XCTAssertEqual(String(localized: "\(1) memories", bundle: langBundle, locale: loc), c.oneMemory)
+        }
+    }
+
+    func testDayCellAccessibilityLabelComposesDateCountPlaceAndWriterStatus() throws {
+        let cal = fixedCalendar(timeZoneID: "UTC")
+        let enBundle = try XCTUnwrap(Bundle.main.path(forResource: "en", ofType: "lproj").flatMap(Bundle.init(path:)))
+        let enLocale = Locale(identifier: "en_US")
+        let oct1 = try XCTUnwrap(CalendarDayKey(year: 2026, month: 10, day: 1))
+        let oct14 = try XCTUnwrap(CalendarDayKey(year: 2026, month: 10, day: 14))
+
+        let emptyCell = CalendarDayCellModel(id: oct1.id, dayKey: oct1, dayNumber: 1, coverPhotoID: nil, photoCount: 0, dotStyle: .none, primaryPlaceName: nil, seasonTone: .empty)
+        XCTAssertEqual(CalendarBrowseBuilder.dayCellAccessibilityLabel(for: emptyCell, calendar: cal, locale: enLocale, bundle: enBundle), "Oct 1")
+
+        let populatedCell = CalendarDayCellModel(id: oct14.id, dayKey: oct14, dayNumber: 14, coverPhotoID: "p1", photoCount: 1, dotStyle: .both, primaryPlaceName: "Kyoto", seasonTone: .soft)
+        XCTAssertEqual(
+            CalendarBrowseBuilder.dayCellAccessibilityLabel(for: populatedCell, calendar: cal, locale: enLocale, bundle: enBundle),
+            "Oct 14, 1 photo, Kyoto, Both wrote"
+        )
     }
 }

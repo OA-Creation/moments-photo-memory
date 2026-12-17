@@ -1,28 +1,6 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
-    "%lld photos · %lld memories" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%lld Fotos · %lld Erinnerungen"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%lld photos · %lld memories"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%lld 张照片 · %lld 段回忆"
-          }
-        }
-      }
-    },
     "%lld selected (together)" : {
       "localizations" : {
         "de" : {
@@ -93,21 +71,51 @@
     "Browse %lld photos from this day" : {
       "localizations" : {
         "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%lld Fotos dieses Tages ansehen"
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Foto dieses Tages ansehen"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Fotos dieses Tages ansehen"
+                }
+              }
+            }
           }
         },
         "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Browse %lld photos from this day"
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Browse %lld photo from this day"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Browse %lld photos from this day"
+                }
+              }
+            }
           }
         },
         "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "翻看这一天的 %lld 张照片"
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "翻看这一天的 %lld 张照片"
+                }
+              }
+            }
           }
         }
       }
@@ -174,6 +182,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "点任意一天翻看当天照片与回忆。"
+          }
+        }
+      }
+    },
+    "Click any month to look back." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Klicke auf einen Monat, um zurückzublättern."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Click any month to look back."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "点任意月份，翻回那段日子。"
           }
         }
       }
@@ -1018,28 +1048,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "雪"
-          }
-        }
-      }
-    },
-    "Tap any month to look back." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tippe auf einen Monat, um zurückzublättern."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tap any month to look back."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "点任意月份，翻回那段日子。"
           }
         }
       }

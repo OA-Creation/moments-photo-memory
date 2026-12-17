@@ -13,8 +13,13 @@ final class MomentsLibraryCalendarUITests: XCTestCase {
         continueAfterFailure = false
     }
 
-    private func launchMoments(language: String = "en") -> XCUIApplication {
-        let locale = language == "zh-Hans" ? "zh_CN" : "en_US"
+    private func launchMoments(language: String = "en", smallWindow: Bool = false) -> XCUIApplication {
+        let locale: String
+        switch language {
+        case "zh-Hans": locale = "zh_CN"
+        case "de": locale = "de_DE"
+        default: locale = "en_US"
+        }
         let app = XCUIApplication()
         app.launchArguments = [
             "-MomentsUITesting",
@@ -22,6 +27,7 @@ final class MomentsLibraryCalendarUITests: XCTestCase {
             "-AppleLanguages", "(\(language))",
             "-AppleLocale", locale,
         ]
+        if smallWindow { app.launchArguments += ["-MomentsUITestSmallWindow"] }
         app.launch()
         app.activate()
         app.assertForeground()
@@ -146,5 +152,52 @@ final class MomentsLibraryCalendarUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "calendar.year").firstMatch.waitForExistence(timeout: timeout))
         Thread.sleep(forTimeInterval: 0.8)
         attachScreenshot(app, name: "fc3-year-zh-light")
+    }
+
+    func testCalendarSmallWindowEnglishAndGermanHaveNoOverlaps() {
+        let cases: [(lang: String, segment: String, photoWord: String, previewPrefix: String, shot: String)] = [
+            ("en", "Calendar", "photo", "Photo 1 of ", "fc3-month-en-small"),
+            ("de", "Kalender", "Foto", "Foto 1 von ", "fc3-month-de-small"),
+        ]
+        for c in cases {
+            let app = launchMoments(language: c.lang, smallWindow: true)
+            defer { app.terminate() }
+
+            switchBrowseMode(app, to: c.segment)
+            let grid = app.descendants(matching: .any).matching(identifier: "calendar.month.grid").firstMatch
+            XCTAssertTrue(grid.waitForExistence(timeout: timeout), "Calendar grid missing in \(c.lang)")
+
+            let windowFrame = app.windows.firstMatch.frame
+            let drawer = app.descendants(matching: .any).matching(identifier: "calendar.drawer").firstMatch
+            XCTAssertTrue(drawer.waitForExistence(timeout: timeout), "Drawer missing in \(c.lang)")
+            let drawerFrame = drawer.frame
+
+            let title = app.descendants(matching: .any).matching(identifier: "calendar.month.title").firstMatch
+            let prev = app.descendants(matching: .any).matching(identifier: "calendar.month.prev").firstMatch
+            let today = app.descendants(matching: .any).matching(identifier: "calendar.month.today").firstMatch
+            let next = app.descendants(matching: .any).matching(identifier: "calendar.month.next").firstMatch
+            let yearOpen = app.descendants(matching: .any).matching(identifier: "calendar.year.open").firstMatch
+            let legend = app.descendants(matching: .any).matching(identifier: "calendar.month.legend").firstMatch
+            for el in [title, prev, today, next, yearOpen, legend] {
+                XCTAssertTrue(el.waitForExistence(timeout: timeout), "Element \(el.identifier) missing in \(c.lang)")
+                XCTAssertTrue(windowFrame.contains(el.frame), "\(el.identifier) \(el.frame) spills outside \(windowFrame) in \(c.lang)")
+                XCTAssertFalse(el.frame.intersects(drawerFrame), "\(el.identifier) \(el.frame) overlaps drawer \(drawerFrame) in \(c.lang)")
+            }
+            XCTAssertFalse(title.frame.intersects(prev.frame), "Month title overlaps prev pill in \(c.lang)")
+            XCTAssertFalse(title.frame.intersects(yearOpen.frame), "Month title overlaps year button in \(c.lang)")
+            XCTAssertLessThan(yearOpen.frame.height, 44, "Through the Year pill wrapped onto multiple lines in \(c.lang): \(yearOpen.frame)")
+
+            // VoiceOver labels on day tile and drawer preview thumbnail.
+            let day1 = app.descendants(matching: .any).matching(identifier: "calendar.day.2000-02-01").firstMatch
+            XCTAssertTrue(day1.waitForExistence(timeout: timeout))
+            XCTAssertTrue(day1.label.contains(c.photoWord), "Day tile VoiceOver label '\(day1.label)' missing '\(c.photoWord)' in \(c.lang)")
+            day1.click()
+            let preview = drawer.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'calendar.drawer.photo.'")).firstMatch
+            XCTAssertTrue(preview.waitForExistence(timeout: timeout), "Drawer preview thumbnail missing in \(c.lang)")
+            XCTAssertTrue(preview.label.hasPrefix(c.previewPrefix), "Drawer preview VoiceOver label '\(preview.label)' missing '\(c.previewPrefix)' in \(c.lang)")
+
+            Thread.sleep(forTimeInterval: 0.6)
+            attachScreenshot(app, name: c.shot)
+        }
     }
 }
