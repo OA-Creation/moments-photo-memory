@@ -590,6 +590,19 @@ final class MomentsVisualTourUITests: XCTestCase {
             missing("10", "这不是旅行", "篇章没有「更多」")
         }
         back()
+        if let mode = find("trips.mode", timeout: 4),
+           mode.radioButtons["回顾"].waitForExistence(timeout: 3) {
+            mode.radioButtons["回顾"].click()
+            if find("recap.heading", timeout: 8) != nil {
+                settle(0.8)
+                shot("11", "年度回顾")
+            } else {
+                missing("11", "年度回顾", "切到「回顾」没有显示年度回顾")
+            }
+            if mode.radioButtons["书架"].exists { mode.radioButtons["书架"].click() }
+        } else {
+            missing("11", "年度回顾", "篇章顶栏没有「书架 | 回顾」切换")
+        }
         finish()
     }
 

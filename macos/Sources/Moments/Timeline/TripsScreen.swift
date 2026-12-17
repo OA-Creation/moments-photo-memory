@@ -154,6 +154,10 @@ struct TripsScreen: View {
     /// Shares `TripShelfView`'s already-computed companions per chapter with
     /// `TripDetailView` so Frame 0 of `ChapterPeopleRow` shows faces with zero delay.
     @State private var companionsCache = ShelfCompanionsCache()
+    @State private var chaptersMode: ChaptersMode = .shelf
+    @State private var selectedRecapYear: Int?
+    @State private var availableRecapYears: [Int] = []
+    @State private var dismissedRecapHintYears: Set<Int> = YearRecapHintStore.dismissedYears()
 
     private final class ShelfCompanionsCache {
         var byTripID: [String: [PeopleStripEntry]] = [:]
@@ -180,6 +184,7 @@ struct TripsScreen: View {
             let joinOffersHash: Int
             let newPhotoOffersHash: Int
             let showsManualAIControls: Bool
+            let recapHintYear: Int?
         }
 
         struct Snapshot {
@@ -507,10 +512,12 @@ struct TripsScreen: View {
     /// warm shelf completely while any real chapter/cover/memory edit refreshes it.
     private func shelfRenderToken(
         chapters: [TimelineTrip],
-        covers: [String: String]
+        covers: [String: String],
+        recapHintYear: Int?
     ) -> Int {
         var hasher = Hasher()
         hasher.combine(documentKey)
+        hasher.combine(recapHintYear)
         hasher.combine(coverStore)
         hasher.combine(coverFocusStore)
         hasher.combine(store.writtenTextRevision)
@@ -642,14 +649,20 @@ struct TripsScreen: View {
                 // Built on appear; until then show the bare page, not "0 trips".
                 Paper.canvas
             } else {
-                let shelf = resolvedShelfSnapshot()
+                let docYears = YearRecapHintStore.availableYears(in: document)
+                let recapYears = availableRecapYears.isEmpty ? docYears : availableRecapYears
+                let recapHint = YearRecapHintStore.activeHint(
+                    availableYears: Set(docYears),
+                    dismissedYears: dismissedRecapHintYears
+                )
+                let shelf = resolvedShelfSnapshot(recapHintYear: recapHint?.year)
                 let tripsByID: [String: Trip] = shelf.tripsByID
                 let chapters: [TimelineTrip] = shelf.chapters
                 let resolvedCovers: [String: String] = shelf.resolvedCovers
                 let staysByID: [String: LongStayChapter] = shelf.staysByID
                 let frequentByID: [String: FrequentPlaceChapter] = shelf.frequentByID
                 let renderToken: Int = shelf.renderToken
-                let isShelfVisible: Bool = currentOpenTrip == nil
+                let isShelfVisible: Bool = currentOpenTrip == nil && chaptersMode == .shelf
 
                 // Keep the shelf warm behind the open chapter so returning has
                 // zero cold-mount, zero `@Query` rebuild, zero scroll jump, and
@@ -669,6 +682,18 @@ struct TripsScreen: View {
                     frequent: frequentByID,
                     frequentLabel: { (place: FrequentPlaceChapter) -> String? in
                         frequentBook.label(near: place.centre, radiusMeters: TripSegmenter().frequentPlaceRadiusMeters)
+                    },
+                    recapHint: recapHint,
+                    onOpenRecap: { year in
+                        selectedRecapYear = year
+                        withAnimation(Motion.animation(Motion.quick, reduceMotion: motionReduced)) {
+                            chaptersMode = .recap
+                        }
+                    },
+                    onDismissRecapHint: { year in
+                        withAnimation(Motion.animation(Motion.quick, reduceMotion: motionReduced)) {
+                            dismissedRecapHintYears = YearRecapHintStore.dismiss(year: year)
+                        }
                     },
                     onCompanionsResolved: { resolved in
                         companionsCache.byTripID = resolved
@@ -713,7 +738,18 @@ struct TripsScreen: View {
                     )
                     .transition(motionReduced ? ChapterMotion.fade : (flight?.isEntering(trip.id) == true ? ChapterMotion.pageUnderCover : ChapterMotion.page))
                 } else {
+                    if chaptersMode == .recap {
+                        YearRecapView(
+                            coverIDs: Set(resolvedCovers.values),
+                            itemByID: itemByID,
+                            selectedYear: $selectedRecapYear,
+                            availableYears: $availableRecapYears
+                        )
+                    }
                     TripShelfChrome(
+                        mode: $chaptersMode,
+                        selectedRecapYear: $selectedRecapYear,
+                        recapYears: recapYears,
                         chapterCount: chapters.filter { !$0.isUnsorted }.count,
                         onNew: { isCreatingTrip = true },
                         onOrganizeWithAI: showsManualAIControls ? {
@@ -728,7 +764,7 @@ struct TripsScreen: View {
         // opening/closing a chapter never tears down and re-runs SwiftData `@Query`s.
         .background {
             if !items.isEmpty {
-                LibraryFilterPublisher(ignoresSearch: currentOpenTrip != nil)
+                LibraryFilterPublisher(ignoresSearch: currentOpenTrip != nil || chaptersMode == .recap)
             }
         }
         // A chapter's prints growing into its cover, and back.
@@ -880,6 +916,8 @@ struct TripsScreen: View {
             case TripCoverFocusChoice.defaultsKey:
                 coverFocusStore = TripAssignmentLocks.store.string(forKey: TripCoverFocusChoice.defaultsKey) ?? ""
             case SameTripImport.offersKey, SameTripImport.datesByHandKey: refreshNewPhotoOffers()
+            case YearRecapHintPolicy.dismissalDecisionKey:
+                dismissedRecapHintYears = YearRecapHintStore.dismissedYears()
             default: break
             }
         }
@@ -1649,7 +1687,7 @@ struct TripsScreen: View {
     /// Returns cached shelf collections and render token when no data input
     /// changed (e.g. toggling `selection.openTripID` on open/close), bypassing
     /// O(N) sorting and hashing on Frame 0.
-    private func resolvedShelfSnapshot() -> ShelfMemo.Snapshot {
+    private func resolvedShelfSnapshot(recapHintYear: Int?) -> ShelfMemo.Snapshot {
         var pickedHasher = Hasher()
         for key in pickedCovers.keys.sorted() {
             pickedHasher.combine(key)
@@ -1690,7 +1728,8 @@ struct TripsScreen: View {
             frequentLabelsHash: frequentHasher.finalize(),
             joinOffersHash: joinHasher.finalize(),
             newPhotoOffersHash: newOffersHasher.finalize(),
-            showsManualAIControls: showsManualAIControls
+            showsManualAIControls: showsManualAIControls,
+            recapHintYear: recapHintYear
         )
         if !store.hasUnsavedEdits, shelfMemo.key == memoKey, let cached = shelfMemo.snapshot {
             return cached
@@ -1712,7 +1751,8 @@ struct TripsScreen: View {
         )
         let renderToken: Int = shelfRenderToken(
             chapters: chapters,
-            covers: resolvedCovers
+            covers: resolvedCovers,
+            recapHintYear: recapHintYear
         )
         let built = ShelfMemo.Snapshot(
             tripsByID: tripsByID,
@@ -3009,20 +3049,41 @@ enum ChapterShelfFilter {
 /// mounted only while the shelf is active so `TripShelfView` can stay warm
 /// underneath `TripDetailView` without duplicating toolbar or search controls.
 private struct TripShelfChrome: View {
+    @Binding var mode: ChaptersMode
+    @Binding var selectedRecapYear: Int?
+    let recapYears: [Int]
     let chapterCount: Int
     let onNew: () -> Void
     var onOrganizeWithAI: (() -> Void)? = nil
     var isOrganizingWithAI: Bool = false
     @AppStorage(LibraryFilterKeys.query) private var query = ""
 
+    private var recapYearBinding: Binding<Int> {
+        Binding(get: { selectedRecapYear ?? recapYears.first ?? 0 }, set: { selectedRecapYear = $0 })
+    }
+
     var body: some View {
-        Color.clear
-            .frame(width: 0, height: 0)
-            .allowsHitTesting(false)
-            .modifier(LibrarySearchField(query: $query))
-            .navigationTitle(String(localized: "Chapters"))
-            .navigationSubtitle(String(localized: "\(chapterCount) chapters"))
-            .toolbar {
+        Group {
+            if mode == .shelf {
+                Color.clear.frame(width: 0, height: 0).allowsHitTesting(false)
+                    .modifier(LibrarySearchField(query: $query))
+                    .navigationSubtitle(String(localized: "\(chapterCount) chapters"))
+            } else {
+                Color.clear.frame(width: 0, height: 0).allowsHitTesting(false)
+                    .navigationSubtitle("")
+            }
+        }
+        .navigationTitle(String(localized: "Chapters"))
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                Picker(String(localized: "Chapters view", table: "Review"), selection: $mode) {
+                    ForEach(ChaptersMode.allCases) { item in Text(item.label).tag(item) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .accessibilityIdentifier("trips.mode")
+            }
+            if mode == .shelf {
                 if let onOrganizeWithAI {
                     ToolbarItem(placement: .primaryAction) {
                         Button(action: onOrganizeWithAI) {
@@ -3044,15 +3105,20 @@ private struct TripShelfChrome: View {
                 ToolbarItem(placement: .primaryAction) {
                     LibraryFilterToolbarButton()
                 }
+            } else if recapYears.count > 1 {
+                ToolbarItem(placement: .primaryAction) {
+                    YearRecapYearPicker(years: recapYears, selection: recapYearBinding)
+                }
             }
-            #if DEBUG
-            .onAppear {
-                // The shelf only shows once its cards are built, so coming
-                // back from a chapter shows content as soon as it appears.
-                PageProbe.shellReady(token: PageProbe.phaseToken)
-                PageProbe.contentReady(token: PageProbe.phaseToken)
-            }
-            #endif
+        }
+        #if DEBUG
+        .onAppear {
+            // The shelf only shows once its cards are built, so coming
+            // back from a chapter shows content as soon as it appears.
+            PageProbe.shellReady(token: PageProbe.phaseToken)
+            PageProbe.contentReady(token: PageProbe.phaseToken)
+        }
+        #endif
     }
 }
 
@@ -3091,6 +3157,9 @@ private struct TripShelfView: View, Equatable {
     /// The frequent places among `trips`, by id, and the names they go by.
     let frequent: [String: FrequentPlaceChapter]
     let frequentLabel: (FrequentPlaceChapter) -> String?
+    var recapHint: YearRecapShelfHint? = nil
+    var onOpenRecap: (Int) -> Void = { _ in }
+    var onDismissRecapHint: (Int) -> Void = { _ in }
     var onCompanionsResolved: ([String: [PeopleStripEntry]]) -> Void = { _ in }
     let onOpen: (TimelineTrip) -> Void
     /// Opens a chapter by its id: a trip listed under a long stay.
@@ -3164,6 +3233,14 @@ private struct TripShelfView: View, Equatable {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .center, spacing: 20) {
+                    if let recapHint, selection.filteredItemIDs == nil, !shownTrips.isEmpty {
+                        YearRecapShelfHintBar(
+                            hint: recapHint,
+                            onOpen: onOpenRecap,
+                            onDismiss: onDismissRecapHint
+                        )
+                        .transition(.opacity)
+                    }
                     if shownTrips.isEmpty && selection.filteredItemIDs != nil {
                         PaperEmptyState(
                             symbol: "line.3.horizontal.decrease",
