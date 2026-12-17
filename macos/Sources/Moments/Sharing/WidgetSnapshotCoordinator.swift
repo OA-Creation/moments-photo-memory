@@ -1,0 +1,209 @@
+// high-risk: builds and schedules shared App Group widget snapshots from library data
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
+import CoreGraphics
+import Foundation
+import MomentsCore
+import SwiftData
+
+/// Shared Mac & iPhone coordinator that builds widget snapshots from SwiftData
+/// off the main thread, debounces refreshes (~30 s coalesced), encodes stripped
+/// 4:3 thumbnails off the main thread, and writes via ``WidgetSnapshotWriter``.
+/// Unsigned or unavailable writers degrade to a complete no-op.
+@MainActor
+final class WidgetSnapshotCoordinator {
+    static let shared = WidgetSnapshotCoordinator()
+
+    private static let watchedEntities: Set<String> = [
+        String(describing: Memory.self), String(describing: Favorite.self),
+        String(describing: MediaItem.self), String(describing: Trip.self),
+        String(describing: Place.self), String(describing: PlaceOverride.self),
+    ]
+
+    private let writer: WidgetSnapshotWriter; private var authorNamesDefaults: UserDefaults
+    private let minimumInterval: TimeInterval
+    private let now: @Sendable () -> Date; private let calendar: @Sendable () -> Calendar
+    private let thumbnailLoader: @Sendable (ThumbnailSource) async -> CGImage?
+    private var container: ModelContainer?; private var debouncer: WidgetRefreshDebouncer?
+    private var observers: [NSObjectProtocol] = []
+
+    init(
+        writer: WidgetSnapshotWriter = .shared, authorNamesDefaults: UserDefaults = .standard,
+        minimumInterval: TimeInterval = WidgetRefreshDebouncer.defaultMinimumInterval,
+        now: @escaping @Sendable () -> Date = { Date() },
+        calendar: @escaping @Sendable () -> Calendar = { .autoupdatingCurrent },
+        thumbnailLoader: (@Sendable (ThumbnailSource) async -> CGImage?)? = nil
+    ) {
+        self.writer = writer; self.authorNamesDefaults = authorNamesDefaults
+        self.minimumInterval = minimumInterval; self.now = now; self.calendar = calendar
+        self.thumbnailLoader = thumbnailLoader ?? Self.defaultThumbnailLoader
+    }
+
+    func configure(container: ModelContainer, authorNamesDefaults: UserDefaults? = nil, triggerInitialRefresh: Bool = true) {
+        if let authorNamesDefaults { self.authorNamesDefaults = authorNamesDefaults }
+        self.container = container; stop()
+        guard writer.isAvailable else { return }
+        debouncer = WidgetRefreshDebouncer(minimumInterval: minimumInterval, now: now) { [weak self] in
+            if let self { _ = await self.refreshNow() }
+        }
+        installObservers(for: container)
+        if triggerInitialRefresh { requestRefresh() }
+    }
+
+    func requestRefresh() {
+        guard writer.isAvailable, container != nil, let debouncer else { return }
+        Task { await debouncer.request() }
+    }
+
+    func stop() {
+        for observer in observers { NotificationCenter.default.removeObserver(observer) }
+        observers.removeAll()
+        if let debouncer { self.debouncer = nil; Task { await debouncer.cancel() } }
+    }
+
+    @discardableResult
+    func refreshNow() async -> Bool {
+        guard writer.isAvailable, let container else { return false }
+        let myRaw = authorNamesDefaults.string(forKey: AuthorNames.myNameKey) ?? ""
+        let partnerRaw = authorNamesDefaults.string(forKey: AuthorNames.partnerNameKey) ?? ""
+        let defaultMy = AuthorNames.label(isOwn: true, myName: "", partnerName: "")
+        let defaultPartner = AuthorNames.label(isOwn: false, myName: "", partnerName: "")
+        let policy = WidgetPrivacyPolicy(hidePrivateTextOnLockScreen: true, alwaysHideTextOnLockScreen: writer.alwaysHideTextOnLockScreen)
+        let currentNow = now(), currentCalendar = calendar(), writer = self.writer, loader = self.thumbnailLoader
+
+        let built = await Task.detached(priority: .utility) {
+            Self.buildSnapshotInputs(container: container, myName: myRaw, partnerName: partnerRaw,
+                                     defaultMy: defaultMy, defaultPartner: defaultPartner,
+                                     now: currentNow, calendar: currentCalendar, policy: policy)
+        }.value
+        guard !Task.isCancelled else { return false }
+        var loadedImages: [String: CGImage] = [:]
+        for (pid, src) in built.sourcesByPhotoID {
+            guard !Task.isCancelled else { return false }
+            if let cg = await loader(src) { loadedImages[pid] = cg }
+        }
+        // Re-encode stripped 4:3 JPEGs and write App Group files strictly off main thread.
+        return await Task.detached(priority: .utility) {
+            var thumbs: [String: Data] = [:]
+            for (pid, cg) in loadedImages {
+                if let name = WidgetSnapshotBuilder.thumbnailFilename(forPhotoID: pid),
+                   let jpeg = WidgetSnapshotWriter.prepareThumbnailJPEGData(from: cg) { thumbs[name] = jpeg }
+            }
+            let available = Set(thumbs.keys)
+            let snapshot = WidgetSnapshotBuilder.build(
+                photos: built.selectedInputs, myDisplayName: myRaw, partnerDisplayName: partnerRaw,
+                defaultMyName: defaultMy, defaultPartnerName: defaultPartner,
+                now: currentNow, calendar: currentCalendar, privacyPolicy: policy,
+                thumbnailFilenameForPhotoID: { id in WidgetSnapshotBuilder.thumbnailFilename(forPhotoID: id).flatMap { available.contains($0) ? $0 : nil } }
+            )
+            return writer.write(snapshot: snapshot, thumbnailDataByFilename: thumbs)
+        }.value
+    }
+
+    private func installObservers(for container: ModelContainer) {
+        let center = NotificationCenter.default, targetID = ObjectIdentifier(container)
+        observers.append(center.addObserver(forName: ModelContext.didSave, object: nil, queue: nil) { [weak self] note in
+            if let saved = note.object as? ModelContext, ObjectIdentifier(saved.container) != targetID { return }
+            let changes = LibraryStore.changes(in: note.userInfo)
+            guard !changes.isKnown || !changes.touchedEntities.isDisjoint(with: Self.watchedEntities) else { return }
+            Task { @MainActor [weak self] in self?.requestRefresh() }
+        })
+        let wakeNames: [Notification.Name]
+        #if os(macOS)
+        wakeNames = [.NSCalendarDayChanged, NSApplication.didBecomeActiveNotification]
+        #else
+        wakeNames = [.NSCalendarDayChanged, UIApplication.significantTimeChangeNotification]
+        #endif
+        for name in wakeNames {
+            observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.requestRefresh() }
+            })
+        }
+    }
+
+    private struct BuiltInputs: Sendable {
+        let selectedInputs: [WidgetSnapshotBuilder.PhotoInput]; let sourcesByPhotoID: [String: ThumbnailSource]
+    }
+
+    private nonisolated static func buildSnapshotInputs(
+        container: ModelContainer, myName: String, partnerName: String,
+        defaultMy: String, defaultPartner: String, now: Date, calendar: Calendar, policy: WidgetPrivacyPolicy
+    ) -> BuiltInputs {
+        let context = ModelContext(container)
+        let memories = (try? context.fetch(FetchDescriptor<Memory>())) ?? []
+        let favorites = (try? context.fetch(FetchDescriptor<Favorite>(predicate: #Predicate { $0.isFavorite }))) ?? []
+        let trips = (try? context.fetch(FetchDescriptor<Trip>())) ?? []
+        let tripNames: [String: String] = Dictionary(uniqueKeysWithValues: trips.compactMap { t in
+            guard t.id != TimelineBuilder.unassignedTripID else { return nil }
+            let n = t.effectiveName.trimmingCharacters(in: .whitespacesAndNewlines)
+            return n.isEmpty ? nil : (t.id, n)
+        })
+        var favoriteIDs: Set<String> = []; var itemsByID: [String: MediaItem] = [:]
+        for fav in favorites {
+            if let item = fav.mediaItem, item.deletedAt == nil {
+                if fav.accountID == MomentsAccount.localID { favoriteIDs.insert(item.id) }
+                itemsByID[item.id] = item
+            } else if fav.accountID == MomentsAccount.localID, let mid = fav.mediaID { favoriteIDs.insert(mid) }
+        }
+        var memoriesByPhoto: [String: [WidgetSnapshotBuilder.MemoryInput]] = [:]; var missingIDs: Set<String> = []
+        for mem in memories {
+            let text = mem.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { continue }
+            let pid: String?
+            if let item = mem.mediaItem { guard item.deletedAt == nil else { continue }; itemsByID[item.id] = item; pid = item.id }
+            else if let mid = mem.mediaID, !mid.isEmpty { if itemsByID[mid] == nil { missingIDs.insert(mid) }; pid = mid }
+            else { continue }
+            guard let pid else { continue }
+            memoriesByPhoto[pid, default: []].append(.init(id: mem.id, text: text, isOwn: mem.isOwn, createdAt: mem.createdAt,
+                                                           updatedAt: mem.updatedAt, isSealedUntilBothWritten: mem.isSealedUntilBothWritten))
+        }
+        for mid in missingIDs where itemsByID[mid] == nil {
+            var d = FetchDescriptor<MediaItem>(predicate: #Predicate { $0.id == mid && $0.deletedAt == nil }); d.fetchLimit = 1
+            if let item = try? context.fetch(d).first { itemsByID[item.id] = item }
+        }
+        let inputByID: [String: WidgetSnapshotBuilder.PhotoInput] = Dictionary(uniqueKeysWithValues: itemsByID.values.compactMap { item in
+            guard item.deletedAt == nil else { return nil }
+            let tripName = item.trip.flatMap { $0.id == TimelineBuilder.unassignedTripID ? nil : $0.effectiveName.trimmingCharacters(in: .whitespacesAndNewlines) }
+            let chapter = (tripName?.isEmpty == false ? tripName : nil) ?? item.tripID.flatMap { tripNames[$0] }
+            return (item.id, .init(
+                photoID: item.id, tripID: item.tripID, chapterName: chapter, placeName: item.namedPlace,
+                coarseCity: strictCoarseCity(of: item.place), captureDate: item.effectiveCaptureDate,
+                localDayKey: item.localDayKey, isFavorite: favoriteIDs.contains(item.id),
+                isScreenshot: item.isScreenshot, memories: memoriesByPhoto[item.id] ?? []
+            ))
+        })
+        let preview = WidgetSnapshotBuilder.build(
+            photos: Array(inputByID.values), myDisplayName: myName, partnerDisplayName: partnerName,
+            defaultMyName: defaultMy, defaultPartnerName: defaultPartner, now: now, calendar: calendar, privacyPolicy: policy
+        )
+        var selectedIDs = Set(preview.onThisDay.map(\.photoID))
+        if let pid = preview.latestFromPartner?.photoID { selectedIDs.insert(pid) }
+        let sources = Dictionary(uniqueKeysWithValues: selectedIDs.compactMap { pid in itemsByID[pid].map { (pid, ThumbnailSource(item: $0)) } })
+        return BuiltInputs(selectedInputs: selectedIDs.compactMap { inputByID[$0] }, sourcesByPhotoID: sources)
+    }
+
+    /// City-level name only (`PlaceKind.city`) so lock-screen summaries never leak spot/street names.
+    private nonisolated static func strictCoarseCity(of place: Place?) -> String? {
+        var current = place; var depth = 0
+        while let candidate = current, depth < 4 {
+            if candidate.kind == .city, let name = PlaceDisplayName.ownName(of: candidate) { return name }
+            current = candidate.parent; depth += 1
+        }
+        return nil
+    }
+
+    private static func defaultThumbnailLoader(_ source: ThumbnailSource) async -> CGImage? {
+        guard let image = await ThumbnailCache.shared.image(
+            for: source, width: WidgetSnapshotWriter.maxThumbnailDimension,
+            height: (WidgetSnapshotWriter.maxThumbnailDimension * 3) / 4, allowNetworkAccess: false, priority: .utility
+        ) else { return nil }
+        #if os(macOS)
+        return image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        #else
+        return image.cgImage
+        #endif
+    }
+}

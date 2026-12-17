@@ -370,6 +370,11 @@ final class PhoneSession {
         }
     }
 
+    /// Starts the shared widget snapshot coordinator for this session's store.
+    func configureWidgetSnapshots() {
+        WidgetSnapshotCoordinator.shared.configure(container: container, authorNamesDefaults: defaults)
+    }
+
     /// Asks iCloud again while sharing is not connected: the account
     /// changing, the network returning, or the app coming back to the
     /// front, where a sign-in made in Settings meanwhile may not have
@@ -1181,6 +1186,9 @@ final class PhoneApp {
             do {
                 let session: PhoneSession = try await opener(launch)
                 self?.state = .open(session)
+                if !launch.isUnitTestHost {
+                    session.configureWidgetSnapshots()
+                }
                 if let invitation = self?.pendingInvitation {
                     self?.pendingInvitation = nil
                     session.acceptInvitation(invitation)
@@ -1231,6 +1239,9 @@ final class PhoneApp {
     func cameToFront() async {
         await reopenIfFailed()
         await session?.sharing?.appBecameActive()
+        if !launch.isUnitTestHost, session != nil {
+            WidgetSnapshotCoordinator.shared.requestRefresh()
+        }
     }
 
     /// A background refresh the system grants now and then: books the
@@ -1241,6 +1252,9 @@ final class PhoneApp {
         await reopenIfFailed()
         await start()
         await session?.syncOnce(within: PhoneBackground.refreshBudget, readsZone: true)
+        if !launch.isUnitTestHost, session != nil {
+            WidgetSnapshotCoordinator.shared.requestRefresh()
+        }
     }
 
     /// Opens a link from a notification: now if the chapters hold it, else
@@ -1251,5 +1265,13 @@ final class PhoneApp {
             return
         }
         router.open(link, in: session.shelf)
+    }
+
+    /// Parses a `moments://open/<PageLink path>` widget deep link and routes it.
+    @discardableResult
+    func handleDeepLinkURL(_ url: URL) -> Bool {
+        guard let link = WidgetDeepLink.pageLink(from: url) else { return false }
+        open(link)
+        return true
     }
 }

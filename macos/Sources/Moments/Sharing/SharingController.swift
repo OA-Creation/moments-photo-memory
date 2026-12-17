@@ -2683,7 +2683,10 @@ final class SharingController {
             }
         }
         let arrivals: @Sendable ([SyncArrival]) -> Void = { arrivals in
-            Task { @MainActor in PartnerNotifier.post(arrivals) }
+            Task { @MainActor in
+                PartnerNotifier.post(arrivals)
+                WidgetSnapshotCoordinator.shared.requestRefresh()
+            }
         }
         let settled: @Sendable () -> Void = { [weak self] in
             Task { @MainActor in self?.scheduleSync(after: 2) }
@@ -3035,6 +3038,7 @@ final class SharingController {
                 let ownDeletionsAfter = await capturedPrivate?.ownZoneDeletionCount ?? 0
                 self.lastSyncPassRan = ranAny
                 self.syncPassesEnded += 1
+                if ranAny { WidgetSnapshotCoordinator.shared.requestRefresh() }
                 #if os(macOS)
                 ThumbnailCache.shared.retryMissingSyncedPreviews()
                 if privateFetchedAfter > privateFetchedBefore {

@@ -1,5 +1,6 @@
 import Foundation
 import MomentsCore
+import SwiftData
 import XCTest
 @testable import MomentsPhone
 
@@ -51,5 +52,102 @@ final class WidgetSnapshotWriterPhoneTests: XCTestCase {
         unavailable.setAlwaysHideTextOnLockScreen(true)
         unavailable.clearSnapshot()
         XCTAssertEqual(reloads, 0)
+    }
+
+    @MainActor
+    func testPhoneAppHandleDeepLinkURLRoutesPhotoMemoryAndRejectsInvalidURLs() async throws {
+        let wasReplicaEnabled = PhotoReplica.isEnabled
+        PhotoReplica.isEnabled = true
+        defer {
+            WidgetSnapshotCoordinator.shared.stop()
+            PhotoReplica.isEnabled = wasReplicaEnabled
+        }
+
+        let launch = PhoneLaunch(library: .inMemory, scenario: .threeChapters, link: nil, isUnitTestHost: false)
+        let app = PhoneApp(launch: launch)
+
+        // Cold-launch URL before session opens is held as pending.
+        let coldURL = try XCTUnwrap(URL(string: "moments://open/photo/pending-photo"))
+        XCTAssertTrue(app.handleDeepLinkURL(coldURL))
+        XCTAssertEqual(app.router.pending, .photo("pending-photo"))
+
+        // Invalid URL is rejected and leaves pending intact.
+        XCTAssertFalse(app.handleDeepLinkURL(try XCTUnwrap(URL(string: "https://example.com/photo/p-1"))))
+        XCTAssertEqual(app.router.pending, .photo("pending-photo"))
+
+        // Once session & shelf open, photo and memory deep links route directly to Chapters stack.
+        await app.start()
+        let session = try XCTUnwrap(app.session)
+        let deadline = Date().addingTimeInterval(10)
+        while Date() < deadline {
+            if await session.shelf.refresh(), session.shelf.isBuilt, !session.shelf.cards.isEmpty { break }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        let card = try XCTUnwrap(session.shelf.cards.first)
+        let chapter = try XCTUnwrap(session.shelf.chapter(id: card.id))
+        let photo = try XCTUnwrap(chapter.orderedItems.first)
+
+        let photoURL = try XCTUnwrap(WidgetDeepLink.url(for: .photo(photo.id)))
+        XCTAssertTrue(app.handleDeepLinkURL(photoURL))
+        XCTAssertEqual(app.router.tab, .chapters)
+        XCTAssertEqual(app.router.chaptersPath, [.chapter(chapter.id), .photo(photo.id, memoryID: nil)])
+
+        if let memory = chapter.orderedItems.flatMap(\.memories).first(where: { !$0.memoryID.isEmpty }),
+           let photoID = session.shelf.photoID(ofMemory: memory.memoryID) {
+            let memURL = try XCTUnwrap(WidgetDeepLink.url(for: .memory(memory.memoryID)))
+            XCTAssertTrue(app.handleDeepLinkURL(memURL))
+            XCTAssertEqual(app.router.chaptersPath, [.chapter(chapter.id), .photo(photoID, memoryID: memory.memoryID)])
+        }
+    }
+
+    @MainActor
+    func testPhoneCoordinatorWritesSanitizedSnapshotAndDegradesWhenUnavailable() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let context = container.mainContext
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let now = cal.date(from: DateComponents(year: 2026, month: 12, day: 17, hour: 12))!
+        let photo = MediaItem(id: "ios-photo-1", captureDate: now, title: "Cafe", localDayKey: "2026-12-17")
+        context.insert(photo)
+        context.insert(Memory(
+            id: "ios-mem-sealed", text: "IOS_SEALED_SECRET_LINE", author: .partner,
+            authorAccountID: "partner-ios", createdAt: now, updatedAt: now,
+            mediaItem: photo, sealedUntilBothWritten: true
+        ))
+        try context.save()
+
+        // Unavailable writer: complete no-op with zero reloads.
+        final class Counter: @unchecked Sendable {
+            private let lock = NSLock(); private(set) var reloads = 0
+            func inc() { lock.lock(); reloads += 1; lock.unlock() }
+        }
+        let counter = Counter()
+        let unavailable = WidgetSnapshotWriter(containerURL: nil, defaults: nil, reloadTimelines: { counter.inc() })
+        let noopCoord = WidgetSnapshotCoordinator(writer: unavailable, now: { now }, calendar: { cal }, thumbnailLoader: { _ in nil })
+        noopCoord.configure(container: container, triggerInitialRefresh: true)
+        let wroteNoop = await noopCoord.refreshNow()
+        XCTAssertFalse(wroteNoop)
+        noopCoord.stop()
+        XCTAssertEqual(counter.reloads, 0)
+
+        // Temp writer: writes masked partner moment with zero sealed text.
+        let tempRoot = FileManager.default.temporaryDirectory.appendingPathComponent("moments-phone-coord-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+        let suiteName = "moments-phone-coord-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let writer = WidgetSnapshotWriter(containerURL: tempRoot, defaults: defaults, defaultsSuiteName: suiteName, reloadTimelines: { counter.inc() })
+        let coord = WidgetSnapshotCoordinator(writer: writer, authorNamesDefaults: defaults, now: { now }, calendar: { cal }, thumbnailLoader: { _ in nil })
+        coord.configure(container: container, triggerInitialRefresh: false)
+        defer { coord.stop() }
+        let wroteLive = await coord.refreshNow()
+        XCTAssertTrue(wroteLive)
+        XCTAssertEqual(counter.reloads, 1)
+
+        let snap = try XCTUnwrap(writer.readSnapshot())
+        XCTAssertEqual(snap.latestFromPartner?.isBlindBoxMasked, true)
+        XCTAssertNil(snap.latestFromPartner?.memorySnippet)
+        XCTAssertEqual(snap.latestFromPartner?.deepLinkPath, "memory/ios-mem-sealed")
     }
 }
