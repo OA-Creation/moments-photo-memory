@@ -127,25 +127,25 @@ struct MemoryArchiveSheet: View {
     @ViewBuilder
     private var footer: some View {
         if let savedURL {
-            Label(String(localized: "Saved to “\(FileManager.default.displayName(atPath: savedURL.deletingLastPathComponent().path))”"), systemImage: "checkmark")
+            PaperStatus(.done, String(localized: "Saved to “\(FileManager.default.displayName(atPath: savedURL.deletingLastPathComponent().path))”"))
                 .font(.callout.weight(.semibold))
-                .foregroundStyle(Paper.accent)
                 .accessibilityIdentifier("memoryArchive.saved")
             Button(String(localized: "Show in Finder")) { NSWorkspace.shared.activateFileViewerSelecting([savedURL]) }
             Button(String(localized: "Done")) { dismiss() }
+                .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
                 .accessibilityIdentifier("memoryArchive.done")
         } else {
             if let errorText {
-                Text(errorText)
+                PaperStatus(.problem, errorText)
                     .font(.callout)
-                    .foregroundStyle(Paper.accent)
                     .lineLimit(2)
             }
             Button(String(localized: "Cancel")) { dismiss() }
                 .keyboardShortcut(.cancelAction)
                 .accessibilityIdentifier("memoryArchive.cancel")
             Button(String(localized: "Save…")) { export() }
+                .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
                 .disabled(input == nil || isSaving)
                 .accessibilityIdentifier("memoryArchive.export")
