@@ -13,9 +13,17 @@ struct PhoneAIModelSheet: View {
     /// trailing `Done` submit button.
     static let showsTrailingDoneButton = false
 
+    /// `true` when pushed inside `SettingsPage`'s `NavigationStack`; `false`
+    /// when presented directly as a standalone sheet.
+    var isPushed: Bool = false
+    /// Called after `commitEdits()` finishes (e.g. during `onDisappear` after
+    /// popping back to `SettingsPage`) so callers can reload dependent state.
+    var onCommit: (() -> Void)? = nil
+
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var standalonePath: [Int] = []
     @AppStorage(AISettings.engineKey, store: AISettings.store) private var engineRaw = AISettings.defaultEngine.rawValue
     @AppStorage(AISettings.modelKey, store: AISettings.store) private var model = ""
     @AppStorage(AISettings.baseURLKey, store: AISettings.store) private var baseURL = ""
@@ -85,48 +93,65 @@ struct PhoneAIModelSheet: View {
     }
 
     var body: some View {
-        PhoneSheet("Model") {
-            VStack(alignment: .leading, spacing: 20) {
-                enginePicker
-
-                switch engine {
-                case .onDevice:
-                    onDeviceSection
-                case .cloud:
-                    customFieldsSection
-                    connectionTestSection
-                }
-
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Only the words you write, dates and place names are sent, never photos. Your words are never changed.")
-                        .font(.footnote)
-                        .foregroundStyle(Paper.muted)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    if engine == .cloud {
-                        Text("Refining a translation with AI runs only when you choose it, sending only that text, the language and how you address each other, surrounding replies on the same photo, a general place name and any kept names that appear in it — never photos, GPS coordinates or your people list.")
-                            .font(.footnote)
-                            .foregroundStyle(Paper.muted)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityIdentifier("settings.ai-translation-privacy")
+        if isPushed {
+            modelContent
+        } else {
+            PhoneNavigationSheet(path: $standalonePath) {
+                modelContent
+                    .toolbar {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button(role: .close) {
+                                commitAndDismiss()
+                            }
+                            .accessibilityIdentifier("settings.ai-model.close")
+                        }
                     }
-                }
-                .padding(.horizontal, 4)
+            } destination: { (_: Int) in
+                EmptyView()
             }
-        } leading: {
-            ZStack {
-                PhoneGlassButton("Close", symbol: "xmark", iconOnly: true) {
-                    commitAndDismiss()
-                }
-                .accessibilityIdentifier("settings.ai-model.close")
-            }
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("settings.ai-model.done")
-        } trailing: {
-            EmptyView()
+            .phoneSheetFillsScreen()
         }
-        .phoneSheetFillsScreen()
-        .accessibilityElement(children: .contain)
+    }
+
+    private var modelContent: some View {
+        List {
+            Section {
+                enginePicker
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+            }
+
+            switch engine {
+            case .onDevice:
+                Section {
+                    onDeviceStatusRow
+                        .listRowBackground(Paper.well)
+                        .listRowSeparatorTint(Paper.line)
+                } footer: {
+                    privacyFooter
+                }
+            case .cloud:
+                Section {
+                    customFieldRows
+                        .listRowBackground(Paper.well)
+                        .listRowSeparatorTint(Paper.line)
+                }
+
+                Section {
+                    connectionTestSection
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                } footer: {
+                    privacyFooter
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .scrollDismissesKeyboard(.interactively)
+        .background(Paper.raised.ignoresSafeArea())
+        .navigationTitle("Model")
+        .navigationBarTitleDisplayMode(.inline)
         .accessibilityIdentifier("settings.ai-model-sheet")
         .onAppear {
             loadFromKeychain()
@@ -134,11 +159,42 @@ struct PhoneAIModelSheet: View {
         .onDisappear {
             stopModelFetch()
             commitEdits()
+            apiKey = ""
+            keyEdited = false
             stopTest()
         }
     }
 
+    private var privacyFooter: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Only the words you write, dates and place names are sent, never photos. Your words are never changed.")
+                .font(.footnote)
+                .foregroundStyle(Paper.muted)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if engine == .cloud {
+                Text("Refining a translation with AI runs only when you choose it, sending only that text, the language and how you address each other, surrounding replies on the same photo, a general place name and any kept names that appear in it — never photos, GPS coordinates or your people list.")
+                    .font(.footnote)
+                    .foregroundStyle(Paper.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("settings.ai-translation-privacy")
+            }
+        }
+        .textCase(nil)
+    }
+
     // MARK: - Sections
+
+    private var engineBinding: Binding<AIEngine> {
+        Binding(
+            get: { engine },
+            set: { next in
+                withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                    engineRaw = next.rawValue
+                }
+            }
+        )
+    }
 
     private var enginePicker: some View {
         let isAccessibility: Bool = dynamicTypeSize.isAccessibilitySize
@@ -149,16 +205,17 @@ struct PhoneAIModelSheet: View {
         return Group {
             if isAccessibility {
                 VStack(spacing: 4) {
-                    engineSegmentButtons(options: options, isAccessibility: true)
+                    engineSegmentButtons(options: options)
                 }
                 .padding(4)
                 .background(Paper.well, in: RoundedRectangle(cornerRadius: PhoneRadius.field, style: .continuous))
             } else {
-                HStack(spacing: 4) {
-                    engineSegmentButtons(options: options, isAccessibility: false)
+                Picker(String(localized: "Model"), selection: engineBinding) {
+                    Text("On-device model").tag(AIEngine.onDevice)
+                    Text("Custom").tag(AIEngine.cloud)
                 }
-                .padding(4)
-                .background(Paper.well, in: Capsule())
+                .pickerStyle(.segmented)
+                .labelsHidden()
             }
         }
         .onChange(of: engineRaw) {
@@ -174,8 +231,7 @@ struct PhoneAIModelSheet: View {
 
     @ViewBuilder
     private func engineSegmentButtons(
-        options: [(engine: AIEngine, label: LocalizedStringKey)],
-        isAccessibility: Bool
+        options: [(engine: AIEngine, label: LocalizedStringKey)]
     ) -> some View {
         ForEach(options, id: \.engine) { (option: (engine: AIEngine, label: LocalizedStringKey)) in
             let selected: Bool = engine == option.engine
@@ -187,57 +243,45 @@ struct PhoneAIModelSheet: View {
                 Text(option.label)
                     .font(.subheadline.weight(selected ? .semibold : .regular))
                     .foregroundStyle(selected ? Paper.ink : Paper.muted)
-                    .lineLimit(isAccessibility ? nil : 2)
                     .multilineTextAlignment(.center)
-                    .minimumScaleFactor(0.8)
-                    .fixedSize(horizontal: false, vertical: isAccessibility)
+                    .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, minHeight: PhoneMetrics.control)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
                     .background {
                         if selected {
-                            if isAccessibility {
-                                RoundedRectangle(cornerRadius: PhoneRadius.thumbnail, style: .continuous)
-                                    .fill(Paper.raised)
-                                    .shadow(color: Paper.shadow.opacity(0.10), radius: 3, y: 1)
-                            } else {
-                                Capsule()
-                                    .fill(Paper.raised)
-                                    .shadow(color: Paper.shadow.opacity(0.10), radius: 3, y: 1)
-                            }
+                            RoundedRectangle(cornerRadius: PhoneRadius.thumbnail, style: .continuous)
+                                .fill(Paper.raised)
+                                .shadow(color: Paper.shadow.opacity(0.10), radius: 3, y: 1)
                         }
                     }
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.borderless)
             .accessibilityAddTraits(selected ? .isSelected : [])
         }
     }
 
-    private var onDeviceSection: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) {
-                    Text("Status")
-                        .font(.body)
-                        .foregroundStyle(Paper.ink)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                    Spacer(minLength: 8)
-                    onDeviceStatusValue(singleLine: true)
-                }
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Status")
-                        .font(.body)
-                        .foregroundStyle(Paper.ink)
-                    onDeviceStatusValue(singleLine: false)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
+    private var onDeviceStatusRow: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                Text("Status")
+                    .font(.body)
+                    .foregroundStyle(Paper.ink)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: 8)
+                onDeviceStatusValue(singleLine: true)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 14)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Status")
+                    .font(.body)
+                    .foregroundStyle(Paper.ink)
+                onDeviceStatusValue(singleLine: false)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .phoneGroup()
+        .padding(.vertical, 2)
     }
 
     @ViewBuilder
@@ -256,80 +300,71 @@ struct PhoneAIModelSheet: View {
         }
     }
 
-    private var customFieldsSection: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            providerRow
+    @ViewBuilder
+    private var customFieldRows: some View {
+        providerRow
 
-            rowDivider
+        fieldRow("Address") {
+            TextField("Address", text: edited($baseURL, as: .address), prompt: Text(verbatim: "https://example.com/v1"))
+                .textFieldStyle(.plain)
+                .textContentType(.URL)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.URL)
+                .font(.body)
+                .foregroundStyle(Paper.ink)
+                .accessibilityIdentifier("settings.ai-address")
+        }
 
-            fieldRow("Address") {
-                TextField("Address", text: edited($baseURL, as: .address), prompt: Text(verbatim: "https://example.com/v1"))
-                    .textFieldStyle(.plain)
-                    .textContentType(.URL)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .keyboardType(.URL)
-                    .font(.body)
-                    .foregroundStyle(Paper.ink)
-                    .accessibilityIdentifier("settings.ai-address")
-            }
-
-            rowDivider
-
-            fieldRow("API key") {
-                HStack(spacing: 8) {
-                    SecureField("API key", text: Binding(
-                        get: { apiKey },
-                        set: { (typed: String) in
-                            guard typed != apiKey else { return }
-                            stopModelFetch()
-                            pendingSharedPrefixMatch = nil
-                            pendingSharedPrefixKey = nil
-                            apiKey = typed
-                            keyEdited = true
-                            markEdited()
-                        }
-                    ))
-                    .textFieldStyle(.plain)
-                    // Prevent iOS AutoFill from treating an API key as a login
-                    // password and showing a "Save Password?" prompt on dismiss.
-                    .textContentType(.oneTimeCode)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .font(.body)
-                    .foregroundStyle(Paper.ink)
-                    .onSubmit {
-                        storeKey()
-                        if canFetchModels, model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            startModelFetch()
-                        }
+        fieldRow("API key") {
+            HStack(spacing: 8) {
+                SecureField("API key", text: Binding(
+                    get: { apiKey },
+                    set: { (typed: String) in
+                        guard typed != apiKey else { return }
+                        stopModelFetch()
+                        pendingSharedPrefixMatch = nil
+                        pendingSharedPrefixKey = nil
+                        apiKey = typed
+                        keyEdited = true
+                        markEdited()
                     }
-                    .accessibilityIdentifier("settings.ai-key")
-
-                    PasteButton(payloadType: String.self) { items in
-                        handlePastedKey(items)
+                ))
+                .textFieldStyle(.plain)
+                // Prevent iOS AutoFill from treating an API key as a login
+                // password and showing a "Save Password?" prompt on dismiss.
+                .textContentType(.oneTimeCode)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .font(.body)
+                .foregroundStyle(Paper.ink)
+                .onSubmit {
+                    storeKey()
+                    if canFetchModels, model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        startModelFetch()
                     }
-                    .labelStyle(.titleOnly)
-                    .tint(Paper.accent)
-                    .accessibilityIdentifier("settings.ai-paste-key")
                 }
-            }
+                .accessibilityIdentifier("settings.ai-key")
 
-            if let pendingMatch = pendingSharedPrefixMatch {
-                rowDivider
-                sharedPrefixConfirmRow(pendingMatch)
-            }
-
-            rowDivider
-
-            modelNameRow
-
-            if reasoningCapability.supported, !reasoningCapability.options.isEmpty {
-                rowDivider
-                reasoningEffortRow(capability: reasoningCapability)
+                PasteButton(payloadType: String.self) { items in
+                    handlePastedKey(items)
+                }
+                .labelStyle(.titleOnly)
+                .tint(Paper.accent)
+                .buttonStyle(.borderless)
+                .accessibilityIdentifier("settings.ai-paste-key")
             }
         }
-        .phoneGroup()
+
+        if let pendingMatch = pendingSharedPrefixMatch {
+            sharedPrefixConfirmRow(pendingMatch)
+        }
+
+        modelNameRow
+
+        if reasoningCapability.supported, !reasoningCapability.options.isEmpty {
+            reasoningEffortRow(capability: reasoningCapability)
+        }
     }
 
     private var providerRow: some View {
@@ -358,6 +393,7 @@ struct PhoneAIModelSheet: View {
                     Link(String(localized: "Open API console"), destination: preset.consoleURL)
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(Paper.accent)
+                        .buttonStyle(.borderless)
                         .accessibilityIdentifier("settings.ai-console")
 
                     if let notice = preset.termsNotice {
@@ -395,12 +431,11 @@ struct PhoneAIModelSheet: View {
                         .frame(maxWidth: .infinity, minHeight: PhoneMetrics.control, alignment: .leading)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.borderless)
                 .accessibilityIdentifier("settings.ai-confirm-preset.\(candidate.id)")
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
+        .padding(.vertical, 2)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("settings.ai-shared-prefix-confirm")
     }
@@ -431,14 +466,14 @@ struct PhoneAIModelSheet: View {
                                 .font(.footnote)
                         } else {
                             Button("Refresh models") { startModelFetch() }
-                                .buttonStyle(.plain)
+                                .buttonStyle(.borderless)
                                 .font(.footnote.weight(.medium))
                                 .foregroundStyle(Paper.accent)
                                 .disabled(!canFetchModels)
                                 .accessibilityIdentifier("settings.ai-fetch-models")
                         }
                         Button("Enter manually") { manualModelEntry = true }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.borderless)
                             .font(.footnote.weight(.medium))
                             .foregroundStyle(Paper.muted)
                             .accessibilityIdentifier("settings.ai-manual-model")
@@ -467,14 +502,14 @@ struct PhoneAIModelSheet: View {
                                     .font(.footnote)
                             } else if canFetchModels {
                                 Button("Fetch models") { startModelFetch() }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(.borderless)
                                     .font(.footnote.weight(.medium))
                                     .foregroundStyle(Paper.accent)
                                     .accessibilityIdentifier("settings.ai-fetch-models")
                             }
                             if !fetchedModels.isEmpty {
                                 Button("Choose from list") { manualModelEntry = false }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(.borderless)
                                     .font(.footnote.weight(.medium))
                                     .foregroundStyle(Paper.accent)
                             }
@@ -546,7 +581,7 @@ struct PhoneAIModelSheet: View {
                             .frame(minHeight: PhoneMetrics.control)
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.borderless)
                     .accessibilityIdentifier("settings.ai-details-toggle")
 
                     if showsDetails {
@@ -572,8 +607,7 @@ struct PhoneAIModelSheet: View {
             field()
                 .frame(minHeight: PhoneMetrics.control, alignment: .leading)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
+        .padding(.vertical, 2)
     }
 
     private func reasoningEffortRow(capability: AIReasoningCapability) -> some View {
@@ -616,13 +650,6 @@ struct PhoneAIModelSheet: View {
                 )
             }
         )
-    }
-
-    private var rowDivider: some View {
-        Rectangle()
-            .fill(Paper.line)
-            .frame(height: 0.5)
-            .padding(.leading, 16)
     }
 
     // MARK: - Keychain & Item 25 Guard
@@ -934,6 +961,7 @@ struct PhoneAIModelSheet: View {
             presetID: presetID
         )
         if !throttleHeard { tellTheThrottle() }
+        onCommit?()
     }
 
     private func commitAndDismiss() {

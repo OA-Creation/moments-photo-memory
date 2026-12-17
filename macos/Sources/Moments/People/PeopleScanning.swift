@@ -287,6 +287,126 @@ final class PeopleScanController {
         }
     }
 
+    private final class WeakControllerBox: @unchecked Sendable {
+        weak var value: PeopleScanController?
+        init(_ value: PeopleScanController) { self.value = value }
+    }
+
+    private final class PauseFlagBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var sawPause = false
+        func markPaused() { lock.withLock { sawPause = true } }
+        func consumePaused() -> Bool {
+            lock.withLock {
+                let current = sawPause
+                sawPause = false
+                return current
+            }
+        }
+    }
+
+    /// Number of scanned photos buffered between SwiftData commits (reduces
+    /// `ModelContext.didSave` notifications by ~8× on large first-time imports).
+    nonisolated static let defaultSaveBatchSize = 128
+    /// Maximum wall time before a partial batch is committed so slow scans
+    /// still checkpoint progress regularly.
+    nonisolated static let defaultSaveMaxInterval: TimeInterval = 5
+
+    @discardableResult
+    nonisolated static func runScanLoop(
+        descriptors: [PeopleMediaDescriptor],
+        pipeline: PeopleScanPipeline,
+        saveBatchSize: Int = defaultSaveBatchSize,
+        saveMaxInterval: TimeInterval = defaultSaveMaxInterval,
+        loadImage: @escaping @Sendable (PeopleMediaDescriptor) async -> CGImage? = {
+            await PeopleImageLoader.load($0, allowDownload: false)
+        },
+        saveBatch: @escaping @Sendable (_ results: [PeopleScanResult], _ scannedIDs: [String], _ failedIDs: [String]) async throws -> Void,
+        onProgress: @escaping @Sendable (PeopleScanDisplayProgress) -> Void = { _ in }
+    ) async throws -> PeopleScanDisplayProgress {
+        let total = descriptors.count
+        let effectiveBatchSize = max(1, saveBatchSize)
+        var batchResults: [PeopleScanResult] = []
+        var batchScannedIDs: [String] = []
+        var batchFailedIDs: [String] = []
+        var completed = 0
+        var skippedUnavailable = 0
+        var lastSaveAt = Date()
+        var lastProgressAt = Date.distantPast
+        var lastPaused = false
+        let pauseFlag = PauseFlagBox()
+
+        func publishProgress(completed count: Int, skipped: Int, isPaused: Bool, force: Bool) {
+            let now = Date()
+            if force || isPaused != lastPaused || now.timeIntervalSince(lastProgressAt) >= 0.2 {
+                lastProgressAt = now
+                lastPaused = isPaused
+                onProgress(PeopleScanDisplayProgress(completed: count, total: total, skippedUnavailable: skipped, isPaused: isPaused))
+            }
+        }
+
+        func flushPending() async throws {
+            guard !batchResults.isEmpty || !batchScannedIDs.isEmpty || !batchFailedIDs.isEmpty else { return }
+            let results = batchResults
+            let scanned = batchScannedIDs
+            let failed = batchFailedIDs
+            batchResults.removeAll(keepingCapacity: true)
+            batchScannedIDs.removeAll(keepingCapacity: true)
+            batchFailedIDs.removeAll(keepingCapacity: true)
+            try await saveBatch(results, scanned, failed)
+            lastSaveAt = Date()
+        }
+
+        for descriptor in descriptors {
+            try Task.checkCancellation()
+            if let image = await loadImage(descriptor) {
+                try Task.checkCancellation()
+                let completedBefore = completed
+                let skippedBefore = skippedUnavailable
+                let results = await pipeline.scanDetailed([PeopleScanItem(id: descriptor.id, image: image)]) { scanProgress in
+                    if scanProgress.isPaused {
+                        pauseFlag.markPaused()
+                        onProgress(PeopleScanDisplayProgress(
+                            completed: completedBefore + scanProgress.completed,
+                            total: total,
+                            skippedUnavailable: skippedBefore,
+                            isPaused: true
+                        ))
+                    }
+                }
+                if pauseFlag.consumePaused() {
+                    lastPaused = true
+                    lastProgressAt = Date()
+                }
+                guard let result = results.first else { break }
+                batchResults.append(result)
+                if result.failed {
+                    batchFailedIDs.append(descriptor.id)
+                } else {
+                    batchScannedIDs.append(descriptor.id)
+                }
+            } else {
+                skippedUnavailable += 1
+            }
+            completed += 1
+            let pendingCount = batchScannedIDs.count + batchFailedIDs.count
+            let shouldFlush = pendingCount >= effectiveBatchSize
+                || (pendingCount > 0 && Date().timeIntervalSince(lastSaveAt) >= saveMaxInterval)
+            if shouldFlush {
+                try Task.checkCancellation()
+                try await flushPending()
+                publishProgress(completed: completed, skipped: skippedUnavailable, isPaused: false, force: true)
+            } else {
+                publishProgress(completed: completed, skipped: skippedUnavailable, isPaused: false, force: false)
+            }
+        }
+        try Task.checkCancellation()
+        try await flushPending()
+        let finalProgress = PeopleScanDisplayProgress(completed: completed, total: total, skippedUnavailable: skippedUnavailable, isPaused: false)
+        publishProgress(completed: completed, skipped: skippedUnavailable, isPaused: false, force: true)
+        return finalProgress
+    }
+
     private func runScan(container: ModelContainer, embedder: any FaceEmbedder, scanID: UUID) async {
         do {
             guard activeScanID == scanID else { return }
@@ -298,45 +418,38 @@ final class PeopleScanController {
             progress = PeopleScanDisplayProgress(completed: 0, total: total, skippedUnavailable: 0, isPaused: false)
             let pipeline = PeopleScanPipeline(embedder: embedder)
             activePipeline = pipeline
-            var completed = 0
-            var skippedUnavailable = 0
-            for batch in stride(from: 0, to: descriptors.count, by: 16) {
-                try Task.checkCancellation()
-                let end = min(batch + 16, descriptors.count)
-                var batchResults: [PeopleScanResult] = []
-                var batchScannedIDs: [String] = []
-                var batchFailedIDs: [String] = []
-                for (offset, descriptor) in descriptors[batch..<end].enumerated() {
-                    try Task.checkCancellation()
-                    if let image = await PeopleImageLoader.load(descriptor, allowDownload: false) {
-                        try Task.checkCancellation()
-                        let batchBase = completed + offset
-                        let skippedBeforeImage = skippedUnavailable
-                        let results = await pipeline.scanDetailed([PeopleScanItem(id: descriptor.id, image: image)]) { [weak self] scanProgress in
-                            Task { @MainActor [weak self] in
-                                guard let self, self.activeScanID == scanID, self.state == .scanning else { return }
-                                self.progress = PeopleScanDisplayProgress(completed: batchBase + scanProgress.completed, total: total, skippedUnavailable: skippedBeforeImage, isPaused: scanProgress.isPaused)
-                            }
-                        }
-                        // No result: the pass was stopped before this photo.
-                        guard let result = results.first else { continue }
-                        batchResults.append(result)
-                        if result.failed {
-                            batchFailedIDs.append(descriptor.id)
-                        } else {
-                            batchScannedIDs.append(descriptor.id)
-                        }
-                    } else {
-                        skippedUnavailable += 1
-                        progress = PeopleScanDisplayProgress(completed: completed + offset + 1, total: total, skippedUnavailable: skippedUnavailable, isPaused: false)
+            let weakController = WeakControllerBox(self)
+            let onProgress: @Sendable (PeopleScanDisplayProgress) -> Void = { next in
+                Task { @MainActor in
+                    guard let controller = weakController.value,
+                          controller.activeScanID == scanID,
+                          controller.state == .scanning else { return }
+                    guard next.completed > controller.progress.completed
+                        || (next.completed == controller.progress.completed && next.isPaused != controller.progress.isPaused) else {
+                        return
                     }
+                    controller.progress = next
                 }
-                try Task.checkCancellation()
-                try await Self.save(container: container, results: batchResults, scannedIDs: batchScannedIDs, failedIDs: batchFailedIDs)
-                completed += end - batch
-                progress = PeopleScanDisplayProgress(completed: completed, total: total, skippedUnavailable: skippedUnavailable, isPaused: false)
             }
+            let scanTask = Task.detached(priority: .utility) {
+                try await Self.runScanLoop(
+                    descriptors: descriptors,
+                    pipeline: pipeline,
+                    saveBatch: { results, scannedIDs, failedIDs in
+                        try await Self.save(container: container, results: results, scannedIDs: scannedIDs, failedIDs: failedIDs)
+                    },
+                    onProgress: onProgress
+                )
+            }
+            let finalProgress = try await withTaskCancellationHandler(operation: {
+                try await scanTask.value
+            }, onCancel: {
+                scanTask.cancel()
+            })
             guard !Task.isCancelled else { throw CancellationError() }
+            if activeScanID == scanID, state == .scanning {
+                progress = finalProgress
+            }
             var snapshot: PeopleStoreAssignmentSnapshot
             var assignments: PeopleAssignmentResult
             #if DEBUG
@@ -594,10 +707,17 @@ actor PeopleScanStore {
         // keeps the failed tries as a negative version, and what a failed
         // try found is kept only from its last try, which records it as
         // scanned.
+        let allRecordIDs = Set(failedIDs).union(scannedIDs)
+        var recordsByID: [String: FaceScanRecord] = [:]
+        for chunk in ChunkedFetch.chunks(allRecordIDs) {
+            let fetched = try modelContext.fetch(FetchDescriptor<FaceScanRecord>(predicate: #Predicate { chunk.contains($0.id) }))
+            for record in fetched where recordsByID[record.id] == nil {
+                recordsByID[record.id] = record
+            }
+        }
         var tryAgain = Set<String>()
         for mediaID in failedIDs {
-            let predicate = #Predicate<FaceScanRecord> { $0.id == mediaID }
-            let record: FaceScanRecord? = try modelContext.fetch(FetchDescriptor<FaceScanRecord>(predicate: predicate)).first
+            let record = recordsByID[mediaID]
             if let record, record.version > 0 { continue }
             let earlierFailures: Int = record.map { (record: FaceScanRecord) -> Int in -record.version } ?? 0
             let recorded: Int
@@ -611,14 +731,16 @@ actor PeopleScanStore {
                 record.version = recorded
                 record.scannedAt = .now
             } else {
-                modelContext.insert(FaceScanRecord(id: mediaID, scannedAt: .now, version: recorded))
+                let inserted = FaceScanRecord(id: mediaID, scannedAt: .now, version: recorded)
+                modelContext.insert(inserted)
+                recordsByID[mediaID] = inserted
             }
         }
         let kept: [PeopleScanResult] = results.filter { (result: PeopleScanResult) -> Bool in !tryAgain.contains(result.mediaID) }
         var keys = Set<String>()
-        for mediaID in Set(kept.map(\.mediaID)) {
-            let predicate = #Predicate<FaceObservation> { $0.mediaID == mediaID }
-            var descriptor = FetchDescriptor<FaceObservation>(predicate: predicate)
+        let keptMediaIDs = Set(kept.filter { !$0.faces.isEmpty }.map(\.mediaID))
+        for chunk in ChunkedFetch.chunks(keptMediaIDs) {
+            var descriptor = FetchDescriptor<FaceObservation>(predicate: #Predicate { chunk.contains($0.mediaID) })
             descriptor.propertiesToFetch = [\.mediaID, \.rectX, \.rectY, \.rectWidth, \.rectHeight]
             keys.formUnion(try modelContext.fetch(descriptor).map { Self.key(mediaID: $0.mediaID, rect: ($0.rectX, $0.rectY, $0.rectWidth, $0.rectHeight)) })
         }
@@ -639,18 +761,19 @@ actor PeopleScanStore {
             }
         }
         for mediaID in scannedIDs {
-            let predicate = #Predicate<FaceScanRecord> { $0.id == mediaID }
-            if let record = try modelContext.fetch(FetchDescriptor<FaceScanRecord>(predicate: predicate)).first {
+            if let record = recordsByID[mediaID] {
                 // Read this time after failing before.
                 if record.version <= 0 {
                     record.version = version
                     record.scannedAt = .now
                 }
             } else {
-                modelContext.insert(FaceScanRecord(id: mediaID, scannedAt: .now, version: version))
+                let inserted = FaceScanRecord(id: mediaID, scannedAt: .now, version: version)
+                modelContext.insert(inserted)
+                recordsByID[mediaID] = inserted
             }
         }
-        try modelContext.save()
+        if modelContext.hasChanges { try modelContext.save() }
     }
 
     func assignmentSnapshot() throws -> PeopleStoreAssignmentSnapshot {

@@ -243,6 +243,28 @@
         }
       }
     },
+    "iCloud sync cache: %@ · Managed automatically; full-resolution originals stay in Apple Photos." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iCloud-Synchronisierungscache: %@ · Automatisch verwaltet; Originale in voller Auflösung bleiben in Apple Fotos."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iCloud sync cache: %@ · Managed automatically; full-resolution originals stay in Apple Photos."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iCloud 同步缓存：%@ · 自动管理，高清原图保留在「照片」App 中。"
+          }
+        }
+      }
+    },
     "Let AI organize chapters" : {
       "localizations" : {
         "de" : {
@@ -353,6 +375,28 @@
         }
       }
     },
+    "Number copied" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nummer kopiert"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Number copied"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已复制编号"
+          }
+        }
+      }
+    },
     "Offline with a backup" : {
       "localizations" : {
         "de" : {
@@ -437,6 +481,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已选：%@"
+          }
+        }
+      }
+    },
+    "Sharing sends clear previews and manages cache automatically so it stays light on storage. Turn on auto-save to keep your partner’s shared photos in Apple Photos too. Invite your partner and choose chapters to share on your Mac." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Beim Teilen werden klare Vorschauen gesendet und der Zwischenspeicher automatisch verwaltet, damit wenig Speicher belegt wird. Mit automatischem Sichern landen geteilte Fotos deines Partners auch in Apple Fotos. Lade deinen Partner auf dem Mac ein und wähle gemeinsame Kapitel aus."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sharing sends clear previews and manages cache automatically so it stays light on storage. Turn on auto-save to keep your partner’s shared photos in Apple Photos too. Invite your partner and choose chapters to share on your Mac."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "共享只传清晰预览图，缓存自动管理，不占大空间。开启自动保存后，对方共享的照片也会自动存进你的「照片」App。在 Mac 上邀请对方并选择结伴的篇章。"
           }
         }
       }
@@ -569,6 +635,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "使用 iCloud"
+          }
+        }
+      }
+    },
+    "Your memories are saved automatically in your iCloud. If you get a new iPhone or reinstall Moments, they come back on their own." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deine Erinnerungen werden automatisch in deiner iCloud gesichert. Auf einem neuen iPhone oder nach einer Neuinstallation kommen sie von selbst zurück."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your memories are saved automatically in your iCloud. If you get a new iPhone or reinstall Moments, they come back on their own."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你写下的回忆都自动保存在你的 iCloud 里，换新手机或重装后会自动回来。"
           }
         }
       }
