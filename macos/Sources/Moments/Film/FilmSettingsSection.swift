@@ -61,6 +61,7 @@ struct FilmSettingsSection: View {
     @State private var codeInput = ""
     @State private var clipboardHasInvite = false
     @State private var isAdvancedExpanded: Bool
+    @State private var isAdvancedHovered = false
 
     @State private var importing = false
     @State private var inviteProblem: String?
@@ -305,17 +306,25 @@ struct FilmSettingsSection: View {
             HStack(spacing: 6) {
                 Image(systemName: "chevron.right")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(Paper.muted)
+                    .foregroundStyle(isAdvancedHovered ? Paper.ink : Paper.muted)
                     .rotationEffect(.degrees(isAdvancedExpanded ? 90 : 0))
                     .frame(width: 12)
                 Text(String(localized: "Advanced"))
                     .font(.callout)
-                    .foregroundStyle(Paper.muted)
+                    .foregroundStyle(isAdvancedHovered ? Paper.ink : Paper.muted)
                 Spacer(minLength: 0)
             }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
+            .background(
+                isAdvancedHovered ? Paper.wellHover : Color.clear,
+                in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous)
+            )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onHover { isAdvancedHovered = $0 }
+        .animation(Motion.animation(Motion.settle, reduceMotion: reduceMotion), value: isAdvancedHovered)
         .accessibilityLabel(String(localized: "Advanced"))
         .accessibilityValue(isAdvancedExpanded ? String(localized: "Expanded") : String(localized: "Collapsed"))
         .accessibilityIdentifier("settings.film.advanced-toggle")
@@ -347,7 +356,7 @@ struct FilmSettingsSection: View {
                 .popover(isPresented: $showingRelayInfo, arrowEdge: .bottom) {
                     relayPrivacyPopover
                 }
-                if studio.isBusy { WaitingIndicator() }
+                if studio.isBusy { WaitingLine() }
                 Button(String(localized: "Import Invite…")) {
                     inviteProblem = nil
                     importing = true
@@ -501,7 +510,7 @@ struct FilmSettingsSection: View {
                     .fixedSize()
                     .accessibilityIdentifier("settings.film.send-invite")
                 } else {
-                    if makingInvite { WaitingIndicator() }
+                    if makingInvite { WaitingLine() }
                     Button(String(localized: "Invite Partner…")) { choosingInvite = true }
                         .disabled(makingInvite)
                         .accessibilityIdentifier("settings.film.invite")
@@ -539,6 +548,7 @@ struct FilmSettingsSection: View {
                     choosingInvite = false
                     Task { await makeInvite() }
                 }
+                .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
                 .accessibilityIdentifier("settings.film.invite.make")
             }

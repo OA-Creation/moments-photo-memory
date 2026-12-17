@@ -587,7 +587,7 @@ final class MomentsImportUITests: XCTestCase {
 
         guard panel.waitForExistence(timeout: timeout) else { return false }
         // The app's own button title, in English or Chinese.
-        let titled: NSPredicate = NSPredicate(format: "title IN %@ OR label IN %@", ["Import Folder…", "导入文件夹…"], ["Import Folder…", "导入文件夹…"])
+        let titled: NSPredicate = NSPredicate(format: "title IN %@ OR label IN %@", ["Import", "导入"], ["Import", "导入"])
         let chooseButton = panel.buttons.matching(titled).firstMatch
         guard chooseButton.waitForExistence(timeout: timeout) else { return false }
         beforeChoosing?(panel)

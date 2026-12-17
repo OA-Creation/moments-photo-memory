@@ -251,6 +251,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         var directReadGate = ZoneDirectReadGate()
         var troubles = SyncTroubleState()
         var status = Status()
+        /// Cached trip IDs holding partner photos for push-only partner `.own`
+        /// slots when `SyncScaleFlag` is enabled.
+        var cachedPartnerOthersTrips: Set<String>?
+        var cachedPartnerOthersTripsEpoch: UInt64 = 0
 
         init(
             registration: ZoneRegistration,
@@ -260,9 +264,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             store: SwiftDataSyncStore,
             deviceID: String?,
             appVersion: String,
-            dailyCirclesEnabled: @escaping @Sendable () -> Bool
+            dailyCirclesEnabled: @escaping @Sendable () -> Bool,
+            scaleEnabled: @escaping @Sendable () -> Bool
         ) throws {
-            let state = try SyncStateStore(folder: registration.stateFolder)
+            let state = try SyncStateStore(folder: registration.stateFolder, scaleEnabled: scaleEnabled())
             let recordNameBuilder: ((SyncRecordType, String) -> String)?
             if kind == .own {
                 guard let key = registration.recordNameKey, !key.isEmpty else {
@@ -280,7 +285,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 database: scope,
                 space: kind.space,
                 local: store,
-                recordNameBuilder: recordNameBuilder
+                recordNameBuilder: recordNameBuilder,
+                scaleEnabled: scaleEnabled()
             )
             let resolvedDailyBelongs: ((SyncRecord) -> Bool)?
             if let custom = registration.dailyBelongs {
@@ -373,6 +379,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private let extraAssetFile: (@Sendable (SyncRecord, SyncAssetRef) -> URL?)?
     private let storeExtraAsset: (@Sendable (URL, SyncRecordType, String) -> SyncAssetRef?)?
     private let dailyCirclesEnabledProvider: @Sendable () -> Bool
+    private let scaleEnabledProvider: @Sendable () -> Bool
     private var slots: [ZoneSlot]
     private var slotsByZoneID: [CKRecordZone.ID: ZoneSlot]
     private var zoneIDByKind: [ZoneSlotKind: CKRecordZone.ID]
@@ -393,6 +400,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private var onTroubleRetry: (@Sendable () -> Void)?
     private var onStorageRetry: (@Sendable () -> Void)?
     private var onOwnZoneRecreated: (@Sendable () -> Void)?
+    private var onPartnerTripsChanged: (@Sendable () -> Void)?
+    private var partnerTripsEpochProvider: (@Sendable () -> UInt64)?
+    private var lastObservedPartnerTripsEpoch: UInt64 = 0
+    private var owesPartnerTripsInvalidation = false
     private let externalOtherZoneHolds = OSAllocatedUnfairLock<(@Sendable (SyncSpace, SyncRecordKey) -> Bool)?>(initialState: nil)
     private let externalOtherZoneHoldsByZoneID = OSAllocatedUnfairLock<(@Sendable (CKRecordZone.ID, SyncRecordKey) -> Bool)?>(initialState: nil)
     private var onZoneMembershipChanged: (@Sendable (SyncSpace, Set<SyncRecordKey>) -> Void)?
@@ -409,6 +420,18 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// on disk). Evicted incrementally on local MediaItem edits or preview writes.
     private var verifiedPreviewReadyMediaIDs: Set<String> = []
     private var previewPresenceToken: Int?
+    private var previewOverflowMidReconcile = false
+    private var sharedPreviewStreamTask: Task<Void, Never>?
+    private var sharedPreviewStreamGeneration: UInt64 = 0
+    private var sharedPreviewEnqueueSequence: UInt64 = 0
+    private var lastSentSharedPreviewSequence: UInt64 = 0
+    private var sharedPreviewStreamRemaining: Set<String> = []
+    private var pendingSharedPreviewSources: [String: SharedPreviewProducer.Source] = [:]
+    private var pendingSharedPreviewOrder: [String] = []
+    private var latestSharedMediaIDs: Set<String> = []
+    #if DEBUG
+    private var testSharedPreviewBatchObserver: (@Sendable ([String]) async -> Void)?
+    #endif
     /// Preview media IDs written during the current `applyFetched` batch so
     /// thumbnail invalidation and store preview refreshes coalesce to one call per batch.
     private var batchWrittenPreviewMediaIDs: Set<String> = []
@@ -432,6 +455,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private var testDirectReadHandler: ((CKRecordZone.ID, Int) async -> Error?)?
     private var testDirectReadSleep: ((TimeInterval) async -> Void)?
     private var testDirectReadNow: (() -> Date)?
+    private var partnerOthersTripsFetchCount = 0
     #endif
     private var startedFromSavedState = false
     private var engineFetching = false
@@ -454,7 +478,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         appVersion: String = CloudSyncEngine.appVersion,
         extraAssetFile: (@Sendable (SyncRecord, SyncAssetRef) -> URL?)? = nil,
         storeExtraAsset: (@Sendable (URL, SyncRecordType, String) -> SyncAssetRef?)? = nil,
-        dailyCirclesEnabled: (@Sendable () -> Bool)? = nil
+        dailyCirclesEnabled: (@Sendable () -> Bool)? = nil,
+        scaleEnabled: (@Sendable () -> Bool)? = nil,
+        partnerTripsEpochProvider: (@Sendable () -> UInt64)? = nil,
+        onPartnerTripsChanged: (@Sendable () -> Void)? = nil
     ) throws {
         try self.init(
             container: container,
@@ -471,6 +498,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             extraAssetFile: extraAssetFile,
             storeExtraAsset: storeExtraAsset,
             dailyCirclesEnabled: dailyCirclesEnabled ?? { DailyCirclesFlag.isEnabled },
+            scaleEnabled: scaleEnabled ?? { SyncScaleFlag.isEnabled },
+            partnerTripsEpochProvider: partnerTripsEpochProvider,
+            onPartnerTripsChanged: onPartnerTripsChanged,
             enforceFlagOnInitZones: true
         )
     }
@@ -490,7 +520,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         deviceID: String? = nil,
         extraAssetFile: (@Sendable (SyncRecord, SyncAssetRef) -> URL?)? = nil,
         storeExtraAsset: (@Sendable (URL, SyncRecordType, String) -> SyncAssetRef?)? = nil,
-        dailyCirclesEnabled: (@Sendable () -> Bool)? = nil
+        dailyCirclesEnabled: (@Sendable () -> Bool)? = nil,
+        scaleEnabled: (@Sendable () -> Bool)? = nil,
+        partnerTripsEpochProvider: (@Sendable () -> UInt64)? = nil,
+        onPartnerTripsChanged: (@Sendable () -> Void)? = nil
     ) throws -> CloudSyncEngine {
         try CloudSyncEngine(
             container: container,
@@ -507,6 +540,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             extraAssetFile: extraAssetFile,
             storeExtraAsset: storeExtraAsset,
             dailyCirclesEnabled: dailyCirclesEnabled ?? { DailyCirclesFlag.isEnabled },
+            scaleEnabled: scaleEnabled ?? { SyncScaleFlag.isEnabled },
+            partnerTripsEpochProvider: partnerTripsEpochProvider,
+            onPartnerTripsChanged: onPartnerTripsChanged,
             enforceFlagOnInitZones: dailyCirclesEnabled != nil
         )
     }
@@ -527,6 +563,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         extraAssetFile: (@Sendable (SyncRecord, SyncAssetRef) -> URL?)?,
         storeExtraAsset: (@Sendable (URL, SyncRecordType, String) -> SyncAssetRef?)?,
         dailyCirclesEnabled: @escaping @Sendable () -> Bool,
+        scaleEnabled: @escaping @Sendable () -> Bool,
+        partnerTripsEpochProvider: (@Sendable () -> UInt64)?,
+        onPartnerTripsChanged: (@Sendable () -> Void)?,
         enforceFlagOnInitZones: Bool
     ) throws {
         let database = optionalDatabase
@@ -560,7 +599,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             orphans: SyncOrphanLinks(file: orphanFolder.appending(path: "orphans.json")),
             previews: previews,
             avatars: ownAvatars,
-            dailyCirclesEnabled: dailyCirclesEnabled
+            dailyCirclesEnabled: dailyCirclesEnabled,
+            scaleEnabled: scaleEnabled
         )
 
         var builtSlots: [ZoneSlot] = []
@@ -575,7 +615,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 store: store,
                 deviceID: deviceID,
                 appVersion: appVersion,
-                dailyCirclesEnabled: dailyCirclesEnabled
+                dailyCirclesEnabled: dailyCirclesEnabled,
+                scaleEnabled: scaleEnabled
             )
             if slot.kind == .own {
                 slot.coordinator.ignoresKey = { key in
@@ -610,6 +651,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         self.extraAssetFile = resolvedExtraAssetFile
         self.storeExtraAsset = resolvedStoreExtraAsset
         self.dailyCirclesEnabledProvider = dailyCirclesEnabled
+        self.scaleEnabledProvider = scaleEnabled
+        self.partnerTripsEpochProvider = partnerTripsEpochProvider
+        self.onPartnerTripsChanged = onPartnerTripsChanged
         self.slots = builtSlots
         self.slotsByZoneID = Dictionary(uniqueKeysWithValues: builtSlots.map { ($0.zoneID, $0) })
         self.zoneIDByKind = Dictionary(uniqueKeysWithValues: builtSlots.map { ($0.kind, $0.zoneID) })
@@ -692,6 +736,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
     private var isDailyCirclesEnabled: Bool {
         dailyCirclesEnabledProvider()
+    }
+
+    private var isScaleEnabled: Bool {
+        scaleEnabledProvider()
     }
 
     private var primarySlot: ZoneSlot? {
@@ -781,7 +829,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         let slot = try ZoneSlot(
             registration: registration, kind: kind, scope: scope,
             accounts: accounts, store: store, deviceID: deviceID, appVersion: appVersion,
-            dailyCirclesEnabled: dailyCirclesEnabledProvider
+            dailyCirclesEnabled: dailyCirclesEnabledProvider,
+            scaleEnabled: scaleEnabledProvider
         )
         slots.append(slot)
         slotsByZoneID[slot.zoneID] = slot
@@ -822,7 +871,12 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             if let engine { removePendingChanges(for: slot.zoneID, from: engine) }
             slot.inFlight.removeAll()
             slot.registrationInFlight = nil
-            try? slot.coordinator.flush()
+            if isScaleEnabled {
+                if libraryOwesASave { _ = saveLocal() }
+                if !libraryOwesASave { try? slot.coordinator.flush(force: true) }
+            } else {
+                try? slot.coordinator.flush()
+            }
         }
         slots.removeAll { $0.zoneID == zoneID }
         slotsByZoneID.removeValue(forKey: zoneID)
@@ -1095,6 +1149,14 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         onOwnZoneRecreated = handler
     }
 
+    func setPartnerTripsChangedHandler(_ handler: (@Sendable () -> Void)?) {
+        onPartnerTripsChanged = handler
+    }
+
+    func setPartnerTripsEpochProvider(_ provider: (@Sendable () -> UInt64)?) {
+        partnerTripsEpochProvider = provider
+    }
+
     /// Surfaces a `quotaExceeded` failure from a companion transport (such as
     /// ``OwnPreviewTransport``) into this engine's `SyncStorageHold` and status.
     func noteExternalStorageFull(_ error: any Error, zoneID: CKRecordZone.ID) {
@@ -1306,35 +1368,60 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         guard !macSlots.isEmpty else { return ReconcileOutput() }
         store.noteLocalChanges(localChanges)
         updateVerifiedPreviewCache(for: localChanges)
+        if isScaleEnabled && Self.localChangesTouchPartnerTrips(localChanges) {
+            clearLocalPartnerOthersTripsCache()
+        }
         guard !forgotten else { return ReconcileOutput() }
         reconciles += 1
         let this = reconciles
         var output = ReconcileOutput()
+        var phase1SharedPlan: (sharedMediaIDs: Set<String>, missingSources: [SharedPreviewProducer.Source])?
         do {
+            previewOverflowMidReconcile = false
             var records = try allRecords()
             var sharedKeysValue: Set<SyncRecordKey> = []
 
             if let sharedSlot, !sharedSlot.phonePushOnly {
                 sharedKeysValue = try sharedKeys(for: sharedSlot, sharingScope: sharingScope, records: records)
-                let batches = fetchedBatches
-                let made = await producePreviews(for: sharedKeysValue)
-                guard this == reconciles, !forgotten else { return ReconcileOutput() }
-                var retake = made > 0 || batches != fetchedBatches
-                if retake { records = try allRecords() }
-                if sharedSlot.coordinator.putBackMoves(in: records) {
-                    try saveLibrary()
-                    records = try allRecords()
-                    retake = true
+                var sharedRecords = records
+                if !isScaleEnabled {
+                    let batches = fetchedBatches
+                    let made = await producePreviews(for: sharedKeysValue)
+                    guard this == reconciles, !forgotten else { return ReconcileOutput() }
+                    var retake = made > 0 || batches != fetchedBatches
+                    if retake { records = try allRecords() }
+                    if sharedSlot.coordinator.putBackMoves(in: records) {
+                        try saveLibrary()
+                        records = try allRecords()
+                        retake = true
+                    }
+                    if retake { sharedKeysValue = try sharedKeys(for: sharedSlot, sharingScope: sharingScope, records: records) }
+                    sharedRecords = records
+                } else {
+                    if sharedSlot.coordinator.putBackMoves(in: records) {
+                        try saveLibrary()
+                        records = try allRecords()
+                        sharedKeysValue = try sharedKeys(for: sharedSlot, sharingScope: sharingScope, records: records)
+                    }
+                    let phase1 = prepareSharedPhase1Records(records: records, sharedKeys: &sharedKeysValue, slot: sharedSlot)
+                    sharedRecords = phase1.records
+                    phase1SharedPlan = (phase1.sharedMediaIDs, phase1.missingSources)
                 }
-                if retake { sharedKeysValue = try sharedKeys(for: sharedSlot, sharingScope: sharingScope, records: records) }
                 if sharedSlot.state.isCatchingUpAfterRestore {
                     if try sharedSlot.coordinator.finishCatchingUpAfterRestore(
-                        localRecords: records,
+                        localRecords: sharedRecords,
                         sharedKeys: sharedKeysValue,
                         saveLibrary: { try self.saveLibrary() }
                     ) {
                         records = try allRecords()
                         sharedKeysValue = try sharedKeys(for: sharedSlot, sharingScope: sharingScope, records: records)
+                        if isScaleEnabled {
+                            let phase1 = prepareSharedPhase1Records(records: records, sharedKeys: &sharedKeysValue, slot: sharedSlot)
+                            sharedRecords = phase1.records
+                            phase1SharedPlan = (phase1.sharedMediaIDs, phase1.missingSources)
+                        } else {
+                            sharedRecords = records
+                        }
                     }
                     if !sharedSlot.state.isCatchingUpAfterRestore {
                         sharedSlot.status.catchingUp = false
@@ -1344,7 +1431,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 }
                 sharedSlot.coordinator.releaseHolds(outside: sharedKeysValue)
                 sharedSlot.coordinator.updateSharedKeys(sharedKeysValue)
-                sharedSlot.coordinator.reconcile(localRecords: records)
+                sharedSlot.coordinator.reconcile(localRecords: sharedRecords)
             }
 
             if let ownSlot, !ownSlot.phonePushOnly {
@@ -1411,9 +1498,13 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 notifyZoneMembership(for: slot)
             }
         } catch {
+            phase1SharedPlan = nil
             noteLocalFailure(error)
         }
         mirrorPendingIntoEngine()
+        if isScaleEnabled, let plan = phase1SharedPlan {
+            updateSharedPreviewStream(sharedMediaIDs: plan.sharedMediaIDs, missingSources: plan.missingSources)
+        }
         return output
     }
 
@@ -1442,6 +1533,13 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     needsCatchUp = true
                 }
             }
+            if isScaleEnabled {
+                let keysTouchPartnerTrips = allSaved.contains { $0.type == .mediaItem || $0.type == .trip }
+                    || allDeleted.contains { $0.type == .mediaItem || $0.type == .trip }
+                if keysTouchPartnerTrips || (!localChanges.isEmpty && Self.localChangesTouchPartnerTrips(localChanges)) || needsCatchUp {
+                    clearLocalPartnerOthersTripsCache()
+                }
+            }
             if !allSaved.isEmpty || !allDeleted.isEmpty {
                 for slot in phoneSlots {
                     refreshPartnerOthersTrips(for: slot)
@@ -1451,9 +1549,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 }
             }
             if needsCatchUp {
-                let records = try store.allRecordsWithoutPreviews()
+                let (records, epochBeforeRead) = try allRecordsWithoutPreviewsForPhoneCatchUp()
                 for slot in phoneSlots {
-                    refreshPartnerOthersTrips(for: slot, preloadedRecords: records)
+                    refreshPartnerOthersTrips(for: slot, preloadedRecords: records, preloadedEpoch: epochBeforeRead)
                     store.withApplyCircleID(dailyCircleID(for: slot)) {
                         slot.phoneWriter?.catchUp(localRecords: records)
                     }
@@ -1474,8 +1572,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private func phoneCatchUp(for slot: ZoneSlot) {
         guard !forgotten, let phoneWriter = slot.phoneWriter else { return }
         do {
-            let records = try store.allRecordsWithoutPreviews()
-            refreshPartnerOthersTrips(for: slot, preloadedRecords: records)
+            let (records, epochBeforeRead) = try allRecordsWithoutPreviewsForPhoneCatchUp()
+            refreshPartnerOthersTrips(for: slot, preloadedRecords: records, preloadedEpoch: epochBeforeRead)
             store.withApplyCircleID(dailyCircleID(for: slot)) {
                 phoneWriter.catchUp(localRecords: records)
             }
@@ -1489,13 +1587,62 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         mirrorPendingIntoEngine()
     }
 
-    private func refreshPartnerOthersTrips(for slot: ZoneSlot, preloadedRecords: [SyncRecord]? = nil) {
+    private func allRecordsWithoutPreviewsForPhoneCatchUp() throws -> (records: [SyncRecord], epoch: UInt64) {
+        let epochBeforeRead: UInt64
+        if isScaleEnabled, let provider = partnerTripsEpochProvider {
+            let epoch = provider()
+            if epoch != lastObservedPartnerTripsEpoch {
+                lastObservedPartnerTripsEpoch = epoch
+                store.snapshot.invalidate()
+            }
+            epochBeforeRead = epoch
+        } else {
+            epochBeforeRead = 0
+        }
+        let records = try store.allRecordsWithoutPreviews()
+        return (records, epochBeforeRead)
+    }
+
+    private func refreshPartnerOthersTrips(
+        for slot: ZoneSlot,
+        preloadedRecords: [SyncRecord]? = nil,
+        preloadedEpoch: UInt64? = nil
+    ) {
         guard slot.kind == .own, slot.phonePushOnly else { return }
         var trips = slot.othersTripsProvider?() ?? []
         if slot.isPartner {
             if let preloadedRecords {
-                trips.formUnion(OwnZoneScope.receivedTrips(records: preloadedRecords, accounts: accounts))
+                let received = OwnZoneScope.receivedTrips(records: preloadedRecords, accounts: accounts)
+                if isScaleEnabled {
+                    let epochBefore = preloadedEpoch ?? (partnerTripsEpochProvider?() ?? 0)
+                    let epochAfter = partnerTripsEpochProvider?() ?? epochBefore
+                    if epochBefore == epochAfter {
+                        slot.cachedPartnerOthersTrips = received
+                        slot.cachedPartnerOthersTripsEpoch = epochBefore
+                    } else {
+                        slot.cachedPartnerOthersTrips = nil
+                    }
+                }
+                trips.formUnion(received)
+            } else if isScaleEnabled {
+                let epochBefore = partnerTripsEpochProvider?() ?? 0
+                if let cached = slot.cachedPartnerOthersTrips, slot.cachedPartnerOthersTripsEpoch == epochBefore {
+                    trips.formUnion(cached)
+                } else {
+                    let fetched = fetchPartnerOthersTripsFromStore()
+                    let epochAfter = partnerTripsEpochProvider?() ?? epochBefore
+                    if epochBefore == epochAfter {
+                        slot.cachedPartnerOthersTrips = fetched
+                        slot.cachedPartnerOthersTripsEpoch = epochBefore
+                    } else {
+                        slot.cachedPartnerOthersTrips = nil
+                    }
+                    trips.formUnion(fetched)
+                }
             } else {
+                #if DEBUG
+                partnerOthersTripsFetchCount += 1
+                #endif
                 let items = (try? context.fetch(FetchDescriptor<MediaItem>())) ?? []
                 for item in items where accounts.role(of: item.ownerAccountID) == .partner {
                     if let tripID = item.tripID ?? item.trip?.id {
@@ -1505,6 +1652,55 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             }
         }
         slot.partnerTripsBox.othersTrips = trips
+    }
+
+    private func fetchPartnerOthersTripsFromStore() -> Set<String> {
+        #if DEBUG
+        partnerOthersTripsFetchCount += 1
+        #endif
+        var descriptor: FetchDescriptor<MediaItem>
+        if let partnerID = accounts.partnerAccountID {
+            let partnerOpt: String? = partnerID
+            descriptor = FetchDescriptor<MediaItem>(
+                predicate: #Predicate<MediaItem> { $0.ownerAccountID == partnerOpt }
+            )
+        } else {
+            let localAlias: String? = SyncAccountMap.localAlias
+            let currentID: String? = accounts.currentAccountID
+            descriptor = FetchDescriptor<MediaItem>(
+                predicate: #Predicate<MediaItem> {
+                    $0.ownerAccountID != nil && $0.ownerAccountID != localAlias && $0.ownerAccountID != currentID
+                }
+            )
+        }
+        descriptor.propertiesToFetch = [\.ownerAccountID, \.tripID]
+        let items = (try? context.fetch(descriptor)) ?? []
+        var found = Set<String>()
+        for item in items where accounts.role(of: item.ownerAccountID) == .partner {
+            if let tripID = item.tripID ?? item.trip?.id {
+                found.insert(tripID)
+            }
+        }
+        return found
+    }
+
+    private static func localChangesTouchPartnerTrips(_ changes: SyncLocalChanges) -> Bool {
+        guard changes.isKnown else { return true }
+        let mediaName = String(describing: MediaItem.self)
+        let tripName = String(describing: Trip.self)
+        return changes.saved.contains { $0.entityName == mediaName || $0.entityName == tripName }
+            || changes.deleted.contains { $0.entityName == mediaName || $0.entityName == tripName }
+    }
+
+    private func clearLocalPartnerOthersTripsCache() {
+        for slot in slots {
+            slot.cachedPartnerOthersTrips = nil
+        }
+    }
+
+    func invalidatePartnerOthersTripsCache() {
+        clearLocalPartnerOthersTripsCache()
+        onPartnerTripsChanged?()
     }
 
     /// The library plus every preview in the shared zone whose file is here.
@@ -1643,9 +1839,14 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         if let forgotten = SharedPreviewFiles.presence.forgottenMediaIDs(since: &previewPresenceToken) {
             if !forgotten.isEmpty {
                 verifiedPreviewReadyMediaIDs.subtract(forgotten)
+                if isScaleEnabled { store.refreshPreviews(mediaIDs: forgotten) }
             }
         } else {
             verifiedPreviewReadyMediaIDs.removeAll(keepingCapacity: true)
+            if isScaleEnabled {
+                store.invalidatePreviewCache()
+                previewOverflowMidReconcile = true
+            }
         }
     }
 
@@ -1681,7 +1882,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
     }
 
-    private func missingPreviewSources(for mediaIDs: Set<String>) -> [SharedPreviewProducer.Source] {
+    private func missingPreviewSources(
+        for mediaIDs: Set<String>,
+        prioritized: Bool = false
+    ) -> [SharedPreviewProducer.Source] {
         guard !mediaIDs.isEmpty else { return [] }
         // Drain forgotLog again in case a preview was evicted across an `await`
         // suspension (such as `producePreviews` earlier in the same reconcile).
@@ -1695,6 +1899,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         guard !unchecked.isEmpty else { return [] }
         let shared = SyncModelCoding.sharedSourceRaw
         var sources: [SharedPreviewProducer.Source] = []
+        var sortMeta: [String: (isCover: Bool, captureDate: Date)] = [:]
+        let coverIDs: Set<String> = prioritized ? Set(((try? CrossDeviceCoverSync.coverChoices(in: context)) ?? [:]).values) : []
         for item in ChunkedFetch.items(withIDs: unchecked, context: context) {
             if item.sourceRaw == shared {
                 verifiedPreviewReadyMediaIDs.insert(item.id)
@@ -1718,9 +1924,238 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                         pixelHeight: item.height
                     )
                 )
+                if prioritized { sortMeta[item.id] = (coverIDs.contains(item.id), item.captureDate ?? .distantPast) }
+            }
+        }
+        if prioritized {
+            sources.sort { lhs, rhs in
+                let lm = sortMeta[lhs.mediaID] ?? (false, .distantPast)
+                let rm = sortMeta[rhs.mediaID] ?? (false, .distantPast)
+                if lm.isCover != rm.isCover { return lm.isCover }
+                if lm.captureDate < rm.captureDate { return false }
+                if rm.captureDate < lm.captureDate { return true }
+                return lhs.mediaID < rhs.mediaID
             }
         }
         return sources
+    }
+
+    private func prepareSharedPhase1Records(
+        records: [SyncRecord],
+        sharedKeys: inout Set<SyncRecordKey>,
+        slot: ZoneSlot
+    ) -> (records: [SyncRecord], sharedMediaIDs: Set<String>, missingSources: [SharedPreviewProducer.Source]) {
+        let sharedMediaIDs = Set(sharedKeys.lazy.filter { $0.type == .mediaItem }.map(\.id))
+        var missingSources = missingPreviewSources(for: sharedMediaIDs, prioritized: true)
+        let missingKeys = Set(missingSources.map { SyncRecordKey(.previewAsset, SharedPreview.recordID(mediaID: $0.mediaID)) })
+
+        var sharedRecords = records
+        var presentPreviewKeys = Set<SyncRecordKey>()
+        var hasDegraded = false
+        for record in sharedRecords where record.type == .previewAsset {
+            if missingKeys.contains(record.key) {
+                hasDegraded = true
+            } else {
+                presentPreviewKeys.insert(record.key)
+            }
+        }
+        if hasDegraded {
+            sharedRecords.removeAll { $0.type == .previewAsset && missingKeys.contains($0.key) }
+            sharedKeys.subtract(missingKeys)
+        }
+        if previewOverflowMidReconcile {
+            previewOverflowMidReconcile = false
+            // A forgotLog overflow occurred after `allRecords()` ran: replace any stale
+            // preview records in-place with fresh on-disk metadata.
+            for index in sharedRecords.indices where sharedRecords[index].type == .previewAsset {
+                let key = sharedRecords[index].key
+                if let fresh = store.previewRecord(id: key.id) {
+                    sharedRecords[index] = fresh
+                }
+            }
+        }
+
+        // Preserve cloud PreviewAsset bases when local files are missing/degraded so
+        // Phase 1 never emits remote preview deletes, and pick up any valid previews
+        // written concurrently between `allRecords()` and `missingPreviewSources`
+        // (even for brand-new first-share photos with `hasBase == false`).
+        var needBase: [SyncRecordKey] = []
+        var checkDiskMediaIDs: [String] = []
+        for mediaID in sharedMediaIDs {
+            let key = SyncRecordKey(.previewAsset, SharedPreview.recordID(mediaID: mediaID))
+            guard !presentPreviewKeys.contains(key) else { continue }
+            if missingKeys.contains(key) {
+                if slot.state.hasBase(for: key) {
+                    needBase.append(key)
+                }
+            } else {
+                checkDiskMediaIDs.append(mediaID)
+            }
+        }
+        if !checkDiskMediaIDs.isEmpty {
+            store.refreshPreviews(mediaIDs: Set(checkDiskMediaIDs))
+            var recoveredMissing = Set<String>()
+            for mediaID in checkDiskMediaIDs {
+                let key = SyncRecordKey(.previewAsset, SharedPreview.recordID(mediaID: mediaID))
+                if let fresh = store.previewRecord(id: key.id) {
+                    sharedRecords.append(fresh)
+                    sharedKeys.insert(key)
+                    presentPreviewKeys.insert(key)
+                } else {
+                    verifiedPreviewReadyMediaIDs.remove(mediaID)
+                    recoveredMissing.insert(mediaID)
+                    if slot.state.hasBase(for: key) {
+                        needBase.append(key)
+                    }
+                }
+            }
+            if !recoveredMissing.isEmpty {
+                missingSources.append(contentsOf: missingPreviewSources(for: recoveredMissing, prioritized: true))
+            }
+        }
+        for key in needBase.sorted(by: { SyncStateStore.shardIndex($0) < SyncStateStore.shardIndex($1) }) {
+            if let base = slot.state.base(for: key) {
+                sharedRecords.append(base)
+                sharedKeys.insert(key)
+            }
+        }
+        return (sharedRecords, sharedMediaIDs, missingSources)
+    }
+
+    private func updateSharedPreviewStream(
+        sharedMediaIDs: Set<String>,
+        missingSources: [SharedPreviewProducer.Source]
+    ) {
+        latestSharedMediaIDs = sharedMediaIDs
+        guard !forgotten else {
+            cancelSharedPreviewStream()
+            return
+        }
+        if sharedPreviewStreamTask != nil {
+            if sharedMediaIDs.isEmpty {
+                cancelSharedPreviewStream()
+                return
+            }
+            if sharedPreviewStreamRemaining.isDisjoint(with: sharedMediaIDs) {
+                // Every remaining in-flight target left the shared scope (e.g. Trip A swapped
+                // for Trip B): cancel the stale stream immediately and fall through to start
+                // streaming the new shared trip's missing previews.
+                cancelSharedPreviewStream()
+            } else {
+                for source in missingSources where !sharedPreviewStreamRemaining.contains(source.mediaID) {
+                    if pendingSharedPreviewSources[source.mediaID] == nil {
+                        pendingSharedPreviewOrder.append(source.mediaID)
+                    }
+                    pendingSharedPreviewSources[source.mediaID] = source
+                }
+                return
+            }
+        }
+        guard !missingSources.isEmpty else { return }
+        sharedPreviewStreamGeneration &+= 1
+        let generation = sharedPreviewStreamGeneration
+        sharedPreviewStreamRemaining = Set(missingSources.map(\.mediaID))
+        let previews = self.previews
+        sharedPreviewStreamTask = Task { [weak self] in
+            var batchSources = missingSources
+            while !Task.isCancelled, !batchSources.isEmpty {
+                _ = await SharedPreviewProducer.produceStreaming(
+                    batchSources,
+                    into: previews,
+                    reportExistingValid: true
+                ) { [weak self] producedIDs in
+                    guard let self else { return false }
+                    return await self.enqueueProducedSharedPreviews(producedIDs, generation: generation)
+                }
+                guard let self, !Task.isCancelled else { break }
+                batchSources = await self.nextSharedPreviewBatchOrFinish(generation: generation)
+            }
+            if Task.isCancelled {
+                await self?.clearSharedPreviewStreamIfMatching(generation: generation)
+            }
+        }
+    }
+
+    private func enqueueProducedSharedPreviews(_ mediaIDs: [String], generation: UInt64) async -> Bool {
+        guard !forgotten, generation == sharedPreviewStreamGeneration, let sharedSlot, !sharedSlot.phonePushOnly else { return false }
+        let relevant = mediaIDs.filter { latestSharedMediaIDs.contains($0) }
+        sharedPreviewStreamRemaining.subtract(mediaIDs)
+        if !relevant.isEmpty {
+            store.refreshPreviews(mediaIDs: Set(relevant))
+            var enqueuedAny = false
+            for mediaID in relevant {
+                let key = SyncRecordKey(.previewAsset, SharedPreview.recordID(mediaID: mediaID))
+                if sharedSlot.state.hasBase(for: key),
+                   let base = sharedSlot.state.base(for: key),
+                   let current = store.previewRecord(id: key.id),
+                   base.fields["preview"] == current.fields["preview"] {
+                    continue
+                }
+                sharedSlot.coordinator.localRecordChanged(key)
+                enqueuedAny = true
+            }
+            if enqueuedAny {
+                sharedPreviewEnqueueSequence &+= 1
+                if libraryOwesASave {
+                    _ = saveLocal()
+                } else {
+                    do {
+                        try sharedSlot.coordinator.flush()
+                        sharedSlot.troubles.savedHere(applied: false)
+                    } catch {
+                        noteLocalFailure(error)
+                    }
+                }
+                publish(slot: sharedSlot)
+                mirrorPendingIntoEngine(for: sharedSlot)
+            }
+            #if DEBUG
+            if let observer = testSharedPreviewBatchObserver {
+                await observer(relevant)
+            }
+            #endif
+        }
+        return !forgotten && generation == sharedPreviewStreamGeneration && !latestSharedMediaIDs.isEmpty
+    }
+
+    private func nextSharedPreviewBatchOrFinish(generation: UInt64) -> [SharedPreviewProducer.Source] {
+        guard !forgotten, generation == sharedPreviewStreamGeneration else { return [] }
+        let next = pendingSharedPreviewOrder.compactMap { id -> SharedPreviewProducer.Source? in
+            latestSharedMediaIDs.contains(id) ? pendingSharedPreviewSources[id] : nil
+        }
+        pendingSharedPreviewSources.removeAll(keepingCapacity: false)
+        pendingSharedPreviewOrder.removeAll(keepingCapacity: false)
+        if next.isEmpty {
+            sharedPreviewStreamTask = nil
+            sharedPreviewStreamRemaining.removeAll(keepingCapacity: false)
+            return []
+        }
+        sharedPreviewStreamRemaining = Set(next.map(\.mediaID))
+        return next
+    }
+
+    private func clearSharedPreviewStreamIfMatching(generation: UInt64) {
+        guard generation == sharedPreviewStreamGeneration else { return }
+        sharedPreviewStreamTask = nil
+        sharedPreviewStreamRemaining.removeAll(keepingCapacity: false)
+        pendingSharedPreviewSources.removeAll(keepingCapacity: false)
+        pendingSharedPreviewOrder.removeAll(keepingCapacity: false)
+    }
+
+    private func cancelSharedPreviewStream() {
+        sharedPreviewStreamGeneration &+= 1
+        sharedPreviewStreamTask?.cancel()
+        clearSharedPreviewStreamIfMatching(generation: sharedPreviewStreamGeneration)
+    }
+
+    @discardableResult
+    func waitForSharedPreviewStream() async -> Bool {
+        var waited = false
+        while let task = sharedPreviewStreamTask {
+            waited = true
+            await task.value
+        }
+        return waited || (sharedPreviewEnqueueSequence != lastSentSharedPreviewSequence)
     }
 
     /// Previews for shared photos whose original is on this Mac.
@@ -1763,9 +2198,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 return false
             }
         }
+        let previewSeqBeforePass = sharedPreviewEnqueueSequence
         do {
             try await Self.runPass(on: engine)
             if self.engine === engine {
+                lastSentSharedPreviewSequence = previewSeqBeforePass
                 let now = Date.now
                 for slot in slots where slot.formats?.needsUpdate != true {
                     slot.status.lastSync = now
@@ -1835,6 +2272,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
     /// Stops syncing and keeps every zone's sync state on disk.
     func stop() {
+        cancelSharedPreviewStream()
         if let engine {
             let ownedZones = Set(slotsByZoneID.keys)
             let zoneSaves = engine.state.pendingDatabaseChanges.filter { change in
@@ -1846,11 +2284,22 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         engine = nil
         engineGeneration &+= 1
         directReadSharedGate.reset()
+        if isScaleEnabled && libraryOwesASave { _ = saveLocal() }
         for slot in slots {
             slot.inFlight.removeAll()
             slot.registrationInFlight = nil
+            if isScaleEnabled, !libraryOwesASave { try? slot.coordinator.flush(force: true) }
         }
         cancelTroubleRetry()
+    }
+
+    /// Evicts clean cached `SyncStateStore` shards across all slots under
+    /// memory pressure while keeping dirty shards pinned until flushed.
+    func evictColdSyncShards() {
+        guard isScaleEnabled else { return }
+        for slot in slots {
+            slot.state.evictCleanShards()
+        }
     }
 
     /// Stops syncing when the iCloud account signs out or switches. Clears
@@ -1859,12 +2308,14 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// `pending.json` (including offline delete tombstones) and `bases/` so
     /// signing back into the same account resumes without losing offline work.
     func stopForAccountChange() throws {
+        if isScaleEnabled && libraryOwesASave { _ = saveLocal() }
         letGoOfEngine()
         clearStorageHold()
         cancelTroubleRetry()
         verifiedPreviewReadyMediaIDs.removeAll(keepingCapacity: false)
         previewPresenceToken = nil
         for slot in slots {
+            if isScaleEnabled, !libraryOwesASave { try? slot.coordinator.flush(force: true) }
             slot.troubles.signedOut()
             try slot.state.clearEngineState(for: scope)
         }
@@ -1879,8 +2330,12 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         verifiedPreviewReadyMediaIDs.removeAll(keepingCapacity: false)
         previewPresenceToken = nil
         for slot in slots {
+            slot.cachedPartnerOthersTrips = nil
             slot.status.catchingUp = false
             slot.troubles.reset()
+        }
+        if isScaleEnabled, slots.contains(where: { $0.kind == .partnerShared }) {
+            onPartnerTripsChanged?()
         }
         publishAll()
         for slot in slots {
@@ -1923,6 +2378,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             return false
         }
         if !zoneSaves.isEmpty { engine.state.remove(pendingDatabaseChanges: zoneSaves) }
+        removePendingRecordZoneChanges(for: zoneID, from: engine)
+    }
+
+    private func removePendingRecordZoneChanges(for zoneID: CKRecordZone.ID, from engine: CKSyncEngine) {
         let recordChanges = engine.state.pendingRecordZoneChanges.filter { change in
             switch change {
             case .saveRecord(let id), .deleteRecord(let id): return id.zoneID == zoneID
@@ -1933,6 +2392,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     }
 
     private func clearSlotRuntimeAndState(_ slot: ZoneSlot) throws {
+        if slot.space == .shared {
+            cancelSharedPreviewStream()
+            latestSharedMediaIDs.removeAll(keepingCapacity: false)
+            lastSentSharedPreviewSequence = sharedPreviewEnqueueSequence
+        }
         if let engine { removePendingChanges(for: slot.zoneID, from: engine) }
         slot.inFlight.removeAll()
         slot.registrationInFlight = nil
@@ -1942,6 +2406,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     slot.coordinator.sendRefused(change)
                 }
             }
+        }
+        slot.cachedPartnerOthersTrips = nil
+        if isScaleEnabled, slot.kind == .partnerShared {
+            onPartnerTripsChanged?()
         }
         slot.status.catchingUp = false
         slot.troubles.reset()
@@ -1960,6 +2428,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     }
 
     private func letGoOfEngine() {
+        cancelSharedPreviewStream()
+        latestSharedMediaIDs.removeAll(keepingCapacity: false)
+        lastSentSharedPreviewSequence = sharedPreviewEnqueueSequence
         if let engine {
             engine.state.remove(pendingDatabaseChanges: engine.state.pendingDatabaseChanges)
             engine.state.remove(pendingRecordZoneChanges: engine.state.pendingRecordZoneChanges)
@@ -2065,7 +2536,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     change,
                     serverRecord: server,
                     recordName: name,
-                    systemFields: CloudKitRecordCoding.encodeSystemFields(ckRecord)
+                    systemFields: CloudKitRecordCoding.encodeSystemFields(ckRecord),
+                    recordChangeTag: isScaleEnabled ? ckRecord.recordChangeTag : nil
                 )
             }
             var limitExceededZones = Set<CKRecordZone.ID>()
@@ -2105,14 +2577,21 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                                 change,
                                 serverRecord: record,
                                 recordName: name,
-                                systemFields: CloudKitRecordCoding.encodeSystemFields(serverRecord)
+                                systemFields: CloudKitRecordCoding.encodeSystemFields(serverRecord),
+                                recordChangeTag: isScaleEnabled ? serverRecord.recordChangeTag : nil
                             )
+                        }
+                        if isScaleEnabled, record.type == .mediaItem || record.type == .trip {
+                            owesPartnerTripsInvalidation = true
                         }
                     } else {
                         slot.coordinator.sendRefused(change)
                     }
                 case .unknownItem:
                     slot.coordinator.saveFailedBecauseRecordIsGone(change)
+                    if isScaleEnabled, change.key.type == .mediaItem || change.key.type == .trip {
+                        owesPartnerTripsInvalidation = true
+                    }
                 case .zoneNotFound, .userDeletedZone:
                     await handleZoneNotFound(
                         in: slot,
@@ -2308,7 +2787,13 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         if !deletesOnly, let registration = registrationToSend(for: slot, now: now, engine: syncEngine) {
             toSave.append(registration)
         }
-        let outgoing = slot.coordinator.outgoingBatch(limit: slot.sendBatchLimit, now: now, deletesOnly: deletesOnly)
+        let outgoing = drainOutgoingBatch(
+            for: slot,
+            now: now,
+            deletesOnly: deletesOnly,
+            syncEngine: syncEngine,
+            hasRegistration: !toSave.isEmpty
+        )
         guard !outgoing.isEmpty || !toSave.isEmpty else { return nil }
         #if DEBUG
         var labRefused: [(pending: CKSyncEngine.PendingRecordZoneChange, change: SyncPendingChange, error: CKError)] = []
@@ -2365,6 +2850,48 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         #endif
         if toSave.isEmpty, toDelete.isEmpty { return nil }
         return CKSyncEngine.RecordZoneChangeBatch(recordsToSave: toSave, recordIDsToDelete: toDelete, atomicByZone: false)
+    }
+
+    /// Drains discarded stale/missing/`pushOnly`-disallowed pending entries in
+    /// bounded iterations when `SyncScaleFlag` is enabled so valid records
+    /// behind them never stall a send pass, and persists/publishes discards
+    /// even when `context.hasChanges == false`.
+    private func drainOutgoingBatch(
+        for slot: ZoneSlot,
+        now: Date,
+        deletesOnly: Bool,
+        syncEngine: CKSyncEngine?,
+        hasRegistration: Bool
+    ) -> [SyncOutgoing] {
+        guard isScaleEnabled else {
+            return slot.coordinator.outgoingBatch(limit: slot.sendBatchLimit, now: now, deletesOnly: deletesOnly)
+        }
+        let pendingBefore = slot.coordinator.pending.count
+        var currentPending = pendingBefore
+        var outgoing = slot.coordinator.outgoingBatch(limit: slot.sendBatchLimit, now: now, deletesOnly: deletesOnly)
+        while outgoing.isEmpty {
+            let after = slot.coordinator.pending.count
+            if after == 0 || after >= currentPending { break }
+            currentPending = after
+            outgoing = slot.coordinator.outgoingBatch(limit: slot.sendBatchLimit, now: now, deletesOnly: deletesOnly)
+        }
+        let discarded = slot.coordinator.pending.count != pendingBefore
+        if slot.kind == .partnerShared && context.hasChanges {
+            owesPartnerTripsInvalidation = true
+        }
+        if context.hasChanges || discarded {
+            saveLocal()
+        }
+        if discarded {
+            publish(slot: slot)
+            if outgoing.isEmpty && !hasRegistration,
+               let syncEngine,
+               slot.coordinator.pending.isEmpty,
+               slot.formats?.registrationToSend(now: now) == nil {
+                removePendingRecordZoneChanges(for: slot.zoneID, from: syncEngine)
+            }
+        }
+        return outgoing
     }
 
     private func handleZoneNotFound(
@@ -2518,6 +3045,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         batchPartnerMediaIDs.removeAll(keepingCapacity: true)
         var arrivals: [SyncArrival] = []
         var touchedZoneIDs = Set<CKRecordZone.ID>()
+        var touchedPartnerTrips = false
         store.performRemoteBatch {
             for ckRecord in modifications {
                 guard let slot = slotsByZoneID[ckRecord.recordID.zoneID] else { continue }
@@ -2571,8 +3099,12 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     slot.coordinator.fetched(
                         record,
                         recordName: ckRecord.recordID.recordName,
-                        systemFields: CloudKitRecordCoding.encodeSystemFields(ckRecord)
+                        systemFields: CloudKitRecordCoding.encodeSystemFields(ckRecord),
+                        recordChangeTag: isScaleEnabled ? ckRecord.recordChangeTag : nil
                     )
+                }
+                if record.type == .mediaItem || record.type == .trip {
+                    touchedPartnerTrips = true
                 }
                 if record.type == .mediaItem {
                     verifiedPreviewReadyMediaIDs.remove(record.id)
@@ -2608,8 +3140,14 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             store.withApplyCircleID(dailyCircleID(for: slot)) {
                 slot.coordinator.fetchedDeletion(type: type, recordName: deletion.id.recordName)
             }
+            if type == .mediaItem || type == .trip {
+                touchedPartnerTrips = true
+            }
             slot.fetchBroughtDeletions = true
             touchedZoneIDs.insert(slot.zoneID)
+        }
+        if isScaleEnabled && touchedPartnerTrips {
+            owesPartnerTripsInvalidation = true
         }
         fetchedBatches += 1
         let saved = saveLocal()
@@ -2660,6 +3198,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             slot.coordinator.settleDroppedAfterFetch { _ in false }
         }
         if context.hasChanges {
+            if isScaleEnabled, slot.kind == .partnerShared {
+                owesPartnerTripsInvalidation = true
+            }
             saveLocal()
         }
         if slot.phoneWriter != nil {
@@ -3199,8 +3740,14 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
         if record.recordType == SyncSchema.deviceRecordType { return slot.formats == nil }
         guard let type = SyncWireNames.decode(recordTypeName: record.recordType, in: slot.space) else { return true }
-        guard let key = slot.coordinator.localKey(type: type, recordName: record.recordID.recordName),
-              let fields = slot.state.baseEntry(for: key)?.systemFields,
+        guard let key = slot.coordinator.localKey(type: type, recordName: record.recordID.recordName) else { return false }
+        if isScaleEnabled {
+            guard slot.state.hasBase(for: key) else { return false }
+            if let cachedTag = slot.state.baseChangeTag(for: key) {
+                return cachedTag == record.recordChangeTag
+            }
+        }
+        guard let fields = slot.state.baseEntry(for: key)?.systemFields,
               let tag = CloudKitRecordCoding.decodeSystemFields(fields)?.recordChangeTag else { return false }
         return tag == record.recordChangeTag
     }
@@ -3319,20 +3866,32 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 }
             }
             guard !slot.coordinator.pending.isEmpty else { continue }
-            let outgoing = slot.coordinator.outgoingBatch(limit: 500, markInFlight: false, deletesOnly: deletesOnly)
-            if context.hasChanges { saveLocal() }
-            for item in outgoing {
+            for item in pendingRecordRegistrations(for: slot, deletesOnly: deletesOnly) {
                 switch item {
-                case .save(_, let name, _, _):
+                case .save(let name):
                     let id = CKRecord.ID(recordName: name, zoneID: slot.zoneID)
                     if !known.contains(id) { additions.append(.saveRecord(id)) }
-                case .delete(_, let name, _):
+                case .delete(let name):
                     let id = CKRecord.ID(recordName: name, zoneID: slot.zoneID)
                     if !known.contains(id) { additions.append(.deleteRecord(id)) }
                 }
             }
         }
         if !additions.isEmpty { engine.state.add(pendingRecordZoneChanges: additions) }
+    }
+
+    private func pendingRecordRegistrations(for slot: ZoneSlot, deletesOnly: Bool) -> [PendingRecordRegistration] {
+        if isScaleEnabled {
+            return slot.coordinator.pendingRecordNames(limit: 500, deletesOnly: deletesOnly)
+        }
+        let outgoing = slot.coordinator.outgoingBatch(limit: 500, markInFlight: false, deletesOnly: deletesOnly)
+        if context.hasChanges { saveLocal() }
+        return outgoing.map { item in
+            switch item {
+            case .save(_, let name, _, _): return .save(recordName: name)
+            case .delete(_, let name, _): return .delete(recordName: name)
+            }
+        }
     }
 
     private func handleFailure(
@@ -3605,7 +4164,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 change,
                 serverRecord: record,
                 recordName: name,
-                systemFields: CloudKitRecordCoding.encodeSystemFields(ckRecord)
+                systemFields: CloudKitRecordCoding.encodeSystemFields(ckRecord),
+                recordChangeTag: isScaleEnabled ? ckRecord.recordChangeTag : nil
             )
         }
         saveLocal()
@@ -3737,6 +4297,84 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// Test-only helper: reads whether `zoneID`'s direct-read gate is ready at `now`.
     func testIsDirectReadGateReady(forZoneID zoneID: CKRecordZone.ID, now: Date) -> Bool {
         slotsByZoneID[zoneID]?.directReadGate.isReady(now: now) ?? false
+    }
+
+    /// Test-only helper: runs `pendingRecordRegistrations` (the mirror hotpath)
+    /// without a live `CKSyncEngine`.
+    func testMirrorPendingRegistrations(for space: SyncSpace, deletesOnly: Bool = false) -> [PendingRecordRegistration] {
+        guard let slot = slot(space: space) else { return [] }
+        return pendingRecordRegistrations(for: slot, deletesOnly: deletesOnly)
+    }
+
+    /// Test-only helper: runs `isKnownAsIs` against `slot` for `space`.
+    func testIsKnownAsIs(_ record: CKRecord, in space: SyncSpace) -> Bool {
+        guard let slot = slot(space: space) else { return false }
+        return isKnownAsIs(record, in: slot)
+    }
+
+    /// Test-only helper: counts `isKnownAsIs` hits inside the actor for a batch.
+    func testCountKnownAsIs(_ records: [CKRecord], in space: SyncSpace) -> Int {
+        guard let slot = slot(space: space) else { return 0 }
+        var matched = 0
+        for record in records where isKnownAsIs(record, in: slot) { matched += 1 }
+        return matched
+    }
+
+    /// Test-only helper: exposes `store.recordLookupCount` for zero-fetch assertions.
+    func testStoreRecordLookupCount() -> Int {
+        store.recordLookupCount
+    }
+
+    /// Test-only helper: exposes `partnerOthersTripsFetchCount` for cache assertions.
+    func testPartnerOthersTripsFetchCount() -> Int {
+        partnerOthersTripsFetchCount
+    }
+
+    /// Test-only helper: exposes the current partner others-trips set for `space`.
+    func testPartnerOthersTrips(for space: SyncSpace) -> Set<String> {
+        slot(space: space)?.partnerTripsBox.othersTrips ?? []
+    }
+
+    /// Test-only helper: exposes the underlying `SyncStateStore` for `space`.
+    func testStateStore(for space: SyncSpace) -> SyncStateStore? {
+        slot(space: space)?.state
+    }
+
+    /// Test-only helper: exposes the underlying `SyncCoordinator` for `space`.
+    func testCoordinator(for space: SyncSpace) -> SyncCoordinator? {
+        slot(space: space)?.coordinator
+    }
+
+    /// Test-only helper: simulates the `buildBatch` `drainOutgoingBatch` path
+    /// without a live `CKSyncEngine`.
+    func testBuildBatchOutgoing(for space: SyncSpace, now: Date = .now, deletesOnly: Bool = false) -> [SyncOutgoing] {
+        guard let slot = slot(space: space) else { return [] }
+        return drainOutgoingBatch(for: slot, now: now, deletesOnly: deletesOnly, syncEngine: engine, hasRegistration: false)
+    }
+
+    /// Test-only helper: injects a SwiftData save error into the engine's store.
+    func testSetInjectSaveError(_ handler: (@Sendable () -> Error?)?) {
+        store.injectSaveError = handler
+    }
+
+    /// Test-only helper: exposes current published `Status` for `space`.
+    func testStatus(for space: SyncSpace) -> Status? {
+        slot(space: space)?.status
+    }
+
+    /// Test-only helper: runs `phoneCatchUp(for:)` for `space`.
+    func testPhoneCatchUp(for space: SyncSpace) {
+        guard let slot = slot(space: space) else { return }
+        phoneCatchUp(for: slot)
+    }
+
+    func testHasActiveSharedPreviewStream() -> Bool { sharedPreviewStreamTask != nil }
+    func testSharedPreviewStreamGeneration() -> UInt64 { sharedPreviewStreamGeneration }
+    func testSetSharedPreviewBatchObserver(_ observer: (@Sendable ([String]) async -> Void)?) {
+        testSharedPreviewBatchObserver = observer
+    }
+    func testMarkSharedPreviewSendPassCompleted(upToSequence seq: UInt64? = nil) {
+        lastSentSharedPreviewSequence = seq ?? sharedPreviewEnqueueSequence
     }
     #endif
 
@@ -3870,6 +4508,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
         try store.save()
         libraryOwesASave = false
+        if isScaleEnabled && owesPartnerTripsInvalidation {
+            owesPartnerTripsInvalidation = false
+            invalidatePartnerOthersTripsCache()
+        }
     }
 
     private func noteFailure(

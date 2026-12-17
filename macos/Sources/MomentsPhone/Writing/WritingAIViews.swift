@@ -30,6 +30,7 @@ extension EnvironmentValues {
 struct WritingPlaceMetadataRow: View {
     let placeState: WritingPlaceBannerState
     let dateText: String
+    var dayWeather: DayWeatherSnapshot? = nil
     let isShowingDescription: Bool
     let skipPlaceAnimation: Bool
     let badgeNamespace: Namespace.ID
@@ -37,24 +38,14 @@ struct WritingPlaceMetadataRow: View {
     let onUndoPlaceFix: (String) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .footnote) private var metadataLineMinHeight: CGFloat = 22
 
     var body: some View {
         let place: String = placeState.displayedPlace ?? ""
-        if !place.isEmpty || !dateText.isEmpty || placeState.isAICorrected || placeState.description != nil {
+        if !place.isEmpty || !dateText.isEmpty || dayWeather != nil || placeState.isAICorrected || placeState.description != nil {
             VStack(alignment: .leading, spacing: 6) {
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .center, spacing: 8) {
-                        if !place.isEmpty {
-                            placeNameView(place, lineLimit: 1)
-                        }
-                        if !dateText.isEmpty {
-                            dateView(lineLimit: 1)
-                        }
-                        if placeState.description != nil {
-                            aboutToggleButton
-                        }
-                    }
-
+                if dynamicTypeSize.isAccessibilitySize {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(alignment: .center, spacing: 8) {
                             if !place.isEmpty {
@@ -67,7 +58,33 @@ struct WritingPlaceMetadataRow: View {
                         if !dateText.isEmpty {
                             dateView(lineLimit: nil)
                         }
+                        if let dayWeather {
+                            WeatherBadge(snapshot: dayWeather, font: .footnote, accessibilityID: "writing.weather")
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
+                    .animation(Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion), value: dayWeather)
+                } else {
+                    HStack(alignment: .center, spacing: 8) {
+                        if !place.isEmpty {
+                            placeNameView(place, lineLimit: 1)
+                                .layoutPriority(1)
+                        }
+                        if !dateText.isEmpty {
+                            dateView(lineLimit: 1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        if let dayWeather {
+                            WeatherBadge(snapshot: dayWeather, font: .footnote, accessibilityID: "writing.weather")
+                                .lineLimit(1)
+                                .transition(.opacity)
+                        }
+                        if placeState.description != nil {
+                            aboutToggleButton
+                        }
+                    }
+                    .frame(minHeight: metadataLineMinHeight, alignment: .leading)
+                    .animation(Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion), value: dayWeather)
                 }
 
                 if let noteID = placeState.fixNoteID {

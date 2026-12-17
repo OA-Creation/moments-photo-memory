@@ -114,6 +114,38 @@ final class MomentsGridSelectionPolicyTests: XCTestCase {
         XCTAssertEqual(fastUp, -MomentsGridAutoScrollPolicy.maxSpeed, accuracy: 0.01)
     }
 
+    func testAutoScrollSoftStartRampsSmoothlyOver120msInBothDirections() {
+        let minY: Double = 100
+        let maxY: Double = 700
+        XCTAssertEqual(MomentsGridAutoScrollPolicy.maxSpeed, 560, accuracy: 0.01)
+        XCTAssertEqual(MomentsGridAutoScrollPolicy.softStartDuration, 0.12, accuracy: 0.001)
+
+        // Outside the hot zone always returns 0 regardless of elapsed time.
+        XCTAssertEqual(
+            MomentsGridAutoScrollPolicy.velocity(touchY: 400, visibleMinY: minY, visibleMaxY: maxY, elapsedInHotZone: 0.2),
+            0
+        )
+
+        // Bottom edge starts gently at minSpeed (90 pt/s) and reaches maxSpeed (560 pt/s) at 120 ms.
+        let startDown: Double = MomentsGridAutoScrollPolicy.velocity(touchY: maxY, visibleMinY: minY, visibleMaxY: maxY, elapsedInHotZone: 0)
+        let midDown: Double = MomentsGridAutoScrollPolicy.velocity(touchY: maxY, visibleMinY: minY, visibleMaxY: maxY, elapsedInHotZone: 0.06)
+        let fullDown: Double = MomentsGridAutoScrollPolicy.velocity(touchY: maxY, visibleMinY: minY, visibleMaxY: maxY, elapsedInHotZone: 0.12)
+        let clampedDown: Double = MomentsGridAutoScrollPolicy.velocity(touchY: maxY, visibleMinY: minY, visibleMaxY: maxY, elapsedInHotZone: 0.5)
+        XCTAssertEqual(startDown, MomentsGridAutoScrollPolicy.minSpeed, accuracy: 0.01)
+        XCTAssertGreaterThan(midDown, startDown)
+        XCTAssertLessThan(midDown, fullDown)
+        XCTAssertEqual(fullDown, MomentsGridAutoScrollPolicy.maxSpeed, accuracy: 0.01)
+        XCTAssertEqual(clampedDown, MomentsGridAutoScrollPolicy.maxSpeed, accuracy: 0.01)
+
+        // Top edge mirrors the soft-start curve with negative sign; negative/NaN elapsed clamp safely to 0.
+        let startUp: Double = MomentsGridAutoScrollPolicy.velocity(touchY: minY, visibleMinY: minY, visibleMaxY: maxY, elapsedInHotZone: -0.5)
+        let nanUp: Double = MomentsGridAutoScrollPolicy.velocity(touchY: minY, visibleMinY: minY, visibleMaxY: maxY, elapsedInHotZone: .nan)
+        let fullUp: Double = MomentsGridAutoScrollPolicy.velocity(touchY: minY, visibleMinY: minY, visibleMaxY: maxY, elapsedInHotZone: 0.12)
+        XCTAssertEqual(startUp, -MomentsGridAutoScrollPolicy.minSpeed, accuracy: 0.01)
+        XCTAssertEqual(nanUp, -MomentsGridAutoScrollPolicy.minSpeed, accuracy: 0.01)
+        XCTAssertEqual(fullUp, -MomentsGridAutoScrollPolicy.maxSpeed, accuracy: 0.01)
+    }
+
     func testAutoScrollNextOffsetClampsBoundsAndFrameStep() {
         let moved: Double = MomentsGridAutoScrollPolicy.nextOffsetY(
             currentOffsetY: 100,

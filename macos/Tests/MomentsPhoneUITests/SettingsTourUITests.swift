@@ -8,19 +8,17 @@ final class SettingsTourUITests: PhoneTourCase {
         if let button = find("settings.open") {
             button.tap()
             shot("01", "设置", when: "settings", else: "点设置按钮没打开设置")
-            if let diagnostics = find("settings.sendDiagnostics") {
-                if !diagnostics.isHittable { app.swipeUp() }
+            if let diagnostics = scrollToFind("settings.sendDiagnostics", swipeUp: true) {
                 diagnostics.tap()
-                shot("02", "发送诊断", when: "diagnostics.send-sheet", else: "点发送诊断没打开预览弹窗")
-                find("diagnostics.close", timeout: 5)?.tap()
+                shot("02", "发送诊断", when: "diagnostics.send-sheet", else: "点发送诊断没打开预览页")
+                app.navigationBars.firstMatch.buttons.firstMatch.tap()
             } else {
                 missing("02", "发送诊断", "设置里没有发送诊断按钮")
             }
-            if let aiModel = find("settings.ai-model") {
-                if !aiModel.isHittable { app.swipeDown() }
+            if let aiModel = scrollToFind("settings.ai-model", swipeUp: false) {
                 aiModel.tap()
-                shot("03", "AI 模型", when: "settings.ai-model-sheet", else: "点模型行没打开 AI 模型弹窗")
-                find("settings.ai-model.close", timeout: 5)?.tap()
+                shot("03", "AI 模型", when: "settings.ai-model-sheet", else: "点模型行没打开 AI 模型页")
+                app.navigationBars.firstMatch.buttons.firstMatch.tap()
             } else {
                 missing("03", "AI 模型", "设置里没有 AI 模型入口")
             }
@@ -31,5 +29,20 @@ final class SettingsTourUITests: PhoneTourCase {
             missing("03", "AI 模型", "工具栏没有设置按钮")
         }
         finish()
+    }
+
+    private func scrollToFind(_ identifier: String, swipeUp: Bool) -> XCUIElement? {
+        if let found = find(identifier, timeout: 1.5), found.isHittable {
+            return found
+        }
+        let list: XCUIElement = app.collectionViews["settings"].firstMatch
+        let scrollTarget: XCUIElement = list.exists ? list : app
+        for _ in 0..<5 {
+            if swipeUp { scrollTarget.swipeUp() } else { scrollTarget.swipeDown() }
+            if let found = find(identifier, timeout: 1.0), found.isHittable {
+                return found
+            }
+        }
+        return find(identifier, timeout: 1.0)
     }
 }

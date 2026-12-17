@@ -39,6 +39,14 @@ public enum DemoSeeder {
     }()
 
     public static func seedIfNeeded(context: ModelContext, data: Data) throws {
+        #if DEBUG
+        try seedIfNeeded(context: context, data: data, dailyCirclesEnabled: DailyCirclesFlag.isEnabled)
+        #else
+        try seedIfNeeded(context: context, data: data, dailyCirclesEnabled: false)
+        #endif
+    }
+
+    static func seedIfNeeded(context: ModelContext, data: Data, dailyCirclesEnabled: Bool) throws {
         let existing = try context.fetch(FetchDescriptor<MediaItem>())
         guard existing.isEmpty else { return }
         let payload = try JSONDecoder().decode(DemoPayload.self, from: data)
@@ -95,6 +103,9 @@ public enum DemoSeeder {
             context.insert(memory)
         }
         try context.save()
+        #if DEBUG
+        try seedSyntheticDailyMomentsIfEnabled(context: context, dailyCirclesEnabled: dailyCirclesEnabled)
+        #endif
     }
 
     #if DEBUG
@@ -428,6 +439,36 @@ public enum DemoSeeder {
             context.fill(CGRect(x: 0, y: 0, width: 64, height: 64))
         }
         #endif
+    }
+    #endif
+
+    #if DEBUG
+    public static let demoOwnDailyMomentID = "demo-daily-own-1"
+    public static let demoOwnDailyReplyID = "demo-daily-reply-own-1"
+
+    /// Seeds a deterministic synthetic own `DailyMoment` (+ own `DailyReply`) when `DailyCirclesFlag` is on.
+    @discardableResult
+    static func seedSyntheticDailyMomentsIfEnabled(
+        context: ModelContext,
+        dailyCirclesEnabled: Bool = DailyCirclesFlag.isEnabled
+    ) throws -> [String] {
+        guard dailyCirclesEnabled else { return [] }
+        let existingIDs = Set(try context.fetch(FetchDescriptor<DailyMoment>()).map(\.id))
+        guard !existingIDs.contains(demoOwnDailyMomentID) else { return [] }
+        let captureDate = Date(timeIntervalSince1970: 949_590_000) // 2000-02-03 15:00 UTC (inside journeyB)
+        let createdAt = Date(timeIntervalSince1970: 949_593_600)
+        context.insert(DailyMoment(
+            id: demoOwnDailyMomentID, circleID: SyncModelCoding.coupleCircleID, authorAccountID: MomentsAccount.localID,
+            captureDate: captureDate, createdAt: createdAt, updatedAt: createdAt, mediaKind: .photo,
+            placeName: "Demo harbor", remarkText: "Synthetic daily moment: warm afternoon tea by the water."
+        ))
+        let replyTime = Date(timeIntervalSince1970: 949_594_200)
+        context.insert(DailyReply(
+            id: demoOwnDailyReplyID, dailyMomentID: demoOwnDailyMomentID, authorAccountID: MomentsAccount.localID,
+            text: "Synthetic daily reply: stayed until sunset.", createdAt: replyTime, updatedAt: replyTime
+        ))
+        try context.save()
+        return [demoOwnDailyMomentID]
     }
     #endif
 

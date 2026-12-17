@@ -1,6 +1,50 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Change Access…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zugriff ändern …"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Change Access…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "更改权限…"
+          }
+        }
+      }
+    },
+    "Counting photos…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fotos werden gezählt …"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Counting photos…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在统计照片…"
+          }
+        }
+      }
+    },
     "Import from Apple Photos…" : {
       "localizations" : {
         "de" : { "stringUnit" : { "state" : "translated", "value" : "Aus Apple Fotos importieren …" } },
@@ -20,6 +64,28 @@
         "de" : { "stringUnit" : { "state" : "translated", "value" : "Der Zugriff auf Apple Fotos ist eingeschränkt" } },
         "en" : { "stringUnit" : { "state" : "translated", "value" : "Apple Photos access is limited" } },
         "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "Apple Photos 访问受限" } }
+      }
+    },
+    "Importing the rest of your photos…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Weitere Fotos werden importiert …"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Importing the rest of your photos…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在继续导入其余照片…"
+          }
+        }
       }
     },
     "Open System Settings" : {

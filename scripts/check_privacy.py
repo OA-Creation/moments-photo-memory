@@ -12,7 +12,7 @@ IGNORED={'.git','dist','private-data','local-data','exports','backups','research
          '__pycache__','node_modules','.venv','.derivedData','DerivedData','build','.build'}
 EXACT={'.gitignore','.agents/rules/coordinator.md','README.md','AGENTS.md','.github/dependabot.yml','demo/sample-data.json','docs/archive/design-notes.html','docs/ui-quality-principles.md',
        'scripts/check_date_symbols.sh','scripts/check_date_operators.sh','scripts/check_date_operators.py','scripts/check_app_archs.sh','scripts/release_mac.sh','scripts/release_ios.sh','scripts/asc_testflight.mjs','scripts/iphone_selfcheck.sh','scripts/iphone_selfcheck_mac.swift','scripts/run_page_probe_local.sh','scripts/sharing_lab_helper.sh','scripts/make_synthetic_import_fixtures.swift','scripts/make_synthetic_photo_folder.swift','scripts/make_synthetic_trip_folders.swift','scripts/ui_core_tests.txt','scripts/tour-requirements.txt',
-       'docs/archive/sharing-design.md','docs/archive/README.md','docs/sharing-lab.md','docs/architecture.md',
+       'docs/archive/sharing-design.md','docs/archive/README.md','docs/sharing-lab.md','docs/architecture.md','docs/third-party-notices.md',
        # The prototype-era UI principles, superseded by docs/design/ui.md.
        'docs/archive/ui-quality-principles.md',
        # Cases that broke a design rule before scripts/check_design.py existed.

@@ -323,30 +323,14 @@ struct MemoryBookSheet: View {
     }
 
     private func formatCard(_ value: MemoryBookFormat, title: String, detail: String) -> some View {
-        let selected = format == value
-        return Button {
+        MemoryBookFormatCard(
+            value: value,
+            title: title,
+            detail: detail,
+            selected: format == value
+        ) {
             format = value
-        } label: {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title)
-                    .font(.callout.weight(.semibold))
-                Text(detail)
-                    .font(.caption)
-                    .foregroundStyle(Paper.muted)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .frame(maxWidth: .infinity, alignment: .topLeading)
-            .foregroundStyle(selected ? Paper.accent : Paper.ink)
-            .background(selected ? Paper.accent.opacity(0.10) : Paper.well, in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous).strokeBorder(Paper.accent.opacity(selected ? 0.35 : 0), lineWidth: 1))
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(title)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .accessibilityIdentifier("memoryBook.format.\(value.rawValue)")
     }
 
     @ViewBuilder
@@ -426,9 +410,8 @@ struct MemoryBookSheet: View {
                 .accessibilityIdentifier("memoryBook.stop")
         case let .saved(url, thumbnails):
             VStack(alignment: .trailing, spacing: 2) {
-                Label(String(localized: "Saved to “\(FileManager.default.displayName(atPath: url.deletingLastPathComponent().path))”"), systemImage: "checkmark")
+                PaperStatus(.done, String(localized: "Saved to “\(FileManager.default.displayName(atPath: url.deletingLastPathComponent().path))”"))
                     .font(.callout.weight(.semibold))
-                    .foregroundStyle(Paper.accent)
                     .accessibilityIdentifier("memoryBook.saved")
                 if thumbnails > 0 {
                     Text(String(localized: "\(thumbnails) photos couldn’t be read in full, so thumbnails were used"))
@@ -439,6 +422,7 @@ struct MemoryBookSheet: View {
             }
             Button(String(localized: "Show in Finder")) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
             Button(String(localized: "Done")) { dismiss() }
+                .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
                 .accessibilityIdentifier("memoryBook.done")
         default:
@@ -447,6 +431,7 @@ struct MemoryBookSheet: View {
                 .keyboardShortcut(.cancelAction)
                 .accessibilityIdentifier("memoryBook.cancel")
             Button(isFailed ? String(localized: "Try Again") : String(localized: "Save…")) { chooseDestination() }
+                .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
                 .disabled(model.book == nil)
                 .accessibilityIdentifier("memoryBook.export")
@@ -467,9 +452,8 @@ struct MemoryBookSheet: View {
                 .foregroundStyle(Paper.muted)
                 .accessibilityIdentifier("memoryBook.stopped")
         case let .failed(text):
-            Text(text)
+            PaperStatus(.problem, text)
                 .font(.callout)
-                .foregroundStyle(Paper.accent)
                 .lineLimit(2)
                 .accessibilityIdentifier("memoryBook.error")
         default:
@@ -503,5 +487,45 @@ struct MemoryBookSheet: View {
         } else {
             finish(panel.runModal())
         }
+    }
+}
+
+private struct MemoryBookFormatCard: View {
+    let value: MemoryBookFormat
+    let title: String
+    let detail: String
+    let selected: Bool
+    let action: () -> Void
+    @State private var isHovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous)
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(.callout.weight(.semibold))
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(Paper.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .foregroundStyle(selected ? Paper.accent : Paper.ink)
+            .background(
+                selected ? Paper.accent.opacity(0.10) : (isHovered ? Paper.wellHover : Paper.well),
+                in: shape
+            )
+            .overlay(shape.strokeBorder(Paper.accent.opacity(selected ? 0.35 : 0), lineWidth: 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .animation(Motion.animation(Motion.settle, reduceMotion: reduceMotion), value: isHovered)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("memoryBook.format.\(value.rawValue)")
     }
 }

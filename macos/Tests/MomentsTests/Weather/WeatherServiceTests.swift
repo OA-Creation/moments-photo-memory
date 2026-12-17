@@ -57,12 +57,32 @@ final class WeatherServiceTests: XCTestCase {
         try super.tearDownWithError()
     }
 
-    func testFeatureFlagDefaultsOffInW1() {
-        XCTAssertFalse(WeatherSettings.defaultEnabled)
-        XCTAssertFalse(WeatherSettings.isEnabled(in: defaults))
+    func testFeatureFlagDefaultsOnAndKillSwitchDisables() {
+        XCTAssertTrue(WeatherSettings.defaultEnabled)
+        XCTAssertTrue(WeatherSettings.isEnabled(in: defaults, arguments: []))
+
+        // Explicit per-device off switch disables weather.
+        WeatherSettings.setEnabled(false, in: defaults)
+        XCTAssertFalse(WeatherSettings.isEnabled(in: defaults, arguments: []))
+
+        // Explicit per-device on switch re-enables weather.
+        WeatherSettings.setEnabled(true, in: defaults)
+        XCTAssertTrue(WeatherSettings.isEnabled(in: defaults, arguments: []))
+
+        // Kill-switch launch argument (-MomentsWeather NO) forces off even when defaults are true or unset.
+        XCTAssertFalse(WeatherSettings.isEnabled(in: defaults, arguments: ["Moments", "-MomentsWeather", "NO"]))
+        XCTAssertFalse(WeatherSettings.isEnabled(in: defaults, arguments: ["Moments", "-MomentsWeather", "false"]))
+        defaults.removeObject(forKey: WeatherSettings.enabledKey)
+        XCTAssertFalse(WeatherSettings.isEnabled(in: defaults, arguments: ["Moments", "-MomentsWeather", "NO"]))
+
+        // -MomentsWeather YES starts on and still lets the user turn it off in defaults.
+        XCTAssertTrue(WeatherSettings.isEnabled(in: defaults, arguments: ["Moments", "-MomentsWeather", "YES"]))
+        WeatherSettings.setEnabled(false, in: defaults)
+        XCTAssertFalse(WeatherSettings.isEnabled(in: defaults, arguments: ["Moments", "-MomentsWeather", "YES"]))
     }
 
     func testFlagOffMeansZeroNetworkCalls() async throws {
+        WeatherSettings.setEnabled(false, in: defaults)
         let cache = WeatherCache(directoryURL: tempDir)
         let fetcher = FakeWeatherFetcher { request in
             DayWeatherSnapshot(
@@ -77,7 +97,7 @@ final class WeatherServiceTests: XCTestCase {
         let service = WeatherKitService(
             fetcher: fetcher,
             cache: cache,
-            isEnabled: { WeatherSettings.isEnabled(in: testDefaults) }
+            isEnabled: { WeatherSettings.isEnabled(in: testDefaults, arguments: []) }
         )
 
         let request = try XCTUnwrap(
@@ -94,6 +114,39 @@ final class WeatherServiceTests: XCTestCase {
         XCTAssertNil(result)
         XCTAssertEqual(fetcher.callCount, 0, "Flag OFF must produce zero weather network calls")
         XCTAssertEqual(cache.count, 0)
+    }
+
+    func testKillSwitchLaunchArgumentMakesZeroNetworkCalls() async throws {
+        let cache = WeatherCache(directoryURL: tempDir)
+        let fetcher = FakeWeatherFetcher { request in
+            DayWeatherSnapshot(
+                key: request.key,
+                conditionKind: .clear,
+                symbolName: "sun.max",
+                highCelsius: 25,
+                lowCelsius: 17
+            )
+        }
+        let testDefaults = try XCTUnwrap(defaults)
+        let service = WeatherKitService(
+            fetcher: fetcher,
+            cache: cache,
+            isEnabled: { WeatherSettings.isEnabled(in: testDefaults, arguments: ["Moments", "-MomentsWeather", "NO"]) }
+        )
+
+        let request = try XCTUnwrap(
+            WeatherRequest.make(
+                latitude: 35.6762193,
+                longitude: 139.6503421,
+                captureDate: Date(timeIntervalSince1970: 1_718_462_262),
+                timeZone: try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+            )
+        )
+
+        XCTAssertNil(service.cachedWeather(for: request))
+        let result = await service.weather(for: request)
+        XCTAssertNil(result)
+        XCTAssertEqual(fetcher.callCount, 0, "Kill switch -MomentsWeather NO must produce zero weather network calls")
     }
 
     func testFlagOnFetchesOnceWithCoarseRequestAndPermanentCacheHitNeverRefetches() async throws {
@@ -113,7 +166,7 @@ final class WeatherServiceTests: XCTestCase {
         let service = WeatherKitService(
             fetcher: fetcher,
             cache: cache,
-            isEnabled: { WeatherSettings.isEnabled(in: testDefaults) }
+            isEnabled: { WeatherSettings.isEnabled(in: testDefaults, arguments: []) }
         )
 
         let utc = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
@@ -162,7 +215,7 @@ final class WeatherServiceTests: XCTestCase {
         let reloadedService = WeatherKitService(
             fetcher: reloadedFetcher,
             cache: reloadedCache,
-            isEnabled: { WeatherSettings.isEnabled(in: testDefaults) }
+            isEnabled: { WeatherSettings.isEnabled(in: testDefaults, arguments: []) }
         )
 
         XCTAssertEqual(reloadedService.cachedWeather(for: secondPhotoSameCell), firstResult)
@@ -189,7 +242,7 @@ final class WeatherServiceTests: XCTestCase {
         let service = WeatherKitService(
             fetcher: fetcher,
             cache: cache,
-            isEnabled: { WeatherSettings.isEnabled(in: testDefaults) }
+            isEnabled: { WeatherSettings.isEnabled(in: testDefaults, arguments: []) }
         )
 
         let request = try XCTUnwrap(
@@ -292,6 +345,148 @@ final class WeatherServiceTests: XCTestCase {
         XCTAssertEqual(fetcher.callCount, 1)
     }
 
+    func testTurningOffMidFetchCancelsInFlightTaskLogsNothingAndBlocksFollowUp() async throws {
+        WeatherSettings.setEnabled(true, in: defaults)
+        let testDefaults = try XCTUnwrap(defaults)
+        let center = NotificationCenter()
+        let cache = WeatherCache(directoryURL: tempDir)
+
+        final class FetchProbe: @unchecked Sendable {
+            private let lock = NSLock()
+            private var startedContinuation: CheckedContinuation<Void, Never>?
+            private var hasStarted = false
+            private var _wasCancelled = false
+
+            var wasCancelled: Bool {
+                lock.lock()
+                defer { lock.unlock() }
+                return _wasCancelled
+            }
+
+            func markStarted() {
+                lock.lock()
+                hasStarted = true
+                let cont = startedContinuation
+                startedContinuation = nil
+                lock.unlock()
+                cont?.resume()
+            }
+
+            func markCancelled() {
+                lock.lock()
+                _wasCancelled = true
+                lock.unlock()
+            }
+
+            func waitUntilStarted() async {
+                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                    lock.lock()
+                    if hasStarted {
+                        lock.unlock()
+                        continuation.resume()
+                    } else {
+                        startedContinuation = continuation
+                        lock.unlock()
+                    }
+                }
+            }
+        }
+
+        let probe = FetchProbe()
+        let fetcher = FakeWeatherFetcher { _ in
+            probe.markStarted()
+            return try await withTaskCancellationHandler {
+                try await Task.sleep(for: .seconds(10))
+                return nil
+            } onCancel: {
+                probe.markCancelled()
+            }
+        }
+
+        let service = WeatherKitService(
+            fetcher: fetcher,
+            cache: cache,
+            isEnabled: { WeatherSettings.isEnabled(in: testDefaults, arguments: []) },
+            notificationCenter: center
+        )
+        let request = try XCTUnwrap(
+            WeatherRequest.make(
+                latitude: 35.6762,
+                longitude: 139.6503,
+                captureDate: Date(timeIntervalSince1970: 1_718_462_262),
+                timeZone: try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+            )
+        )
+
+        let errorCountBefore = MomentsLog.journal.recent.filter { $0.name == "weather-fetch-failed" }.count
+        let pending = Task { await service.weather(for: request) }
+        await probe.waitUntilStarted()
+
+        // Flip Weather OFF mid-fetch and broadcast .weatherSettingsDidChange.
+        WeatherSettings.setEnabled(false, in: testDefaults)
+        center.post(name: .weatherSettingsDidChange, object: nil)
+
+        let result = await pending.value
+        XCTAssertTrue(probe.wasCancelled, "Turning Weather OFF mid-fetch must cancel the in-flight task")
+        XCTAssertNil(result)
+        XCTAssertEqual(cache.count, 0, "Cancelled mid-fetch request must not write to WeatherCache")
+        let errorCountAfter = MomentsLog.journal.recent.filter { $0.name == "weather-fetch-failed" }.count
+        XCTAssertEqual(errorCountAfter, errorCountBefore, "Turning Weather OFF mid-fetch must not log weather-fetch-failed")
+
+        // Follow-up request while OFF must start 0 new fetches.
+        let followUp = await service.weather(for: request)
+        XCTAssertNil(followUp)
+        XCTAssertEqual(fetcher.callCount, 1, "No new weather request may start after Weather is turned OFF")
+    }
+
+    func testMidFetchNonCancellationErrorAfterDisableLogsNothing() async throws {
+        enum SampleError: Error { case timedOut }
+        WeatherSettings.setEnabled(true, in: defaults)
+        let testDefaults = try XCTUnwrap(defaults)
+        let center = NotificationCenter()
+        let cache = WeatherCache(directoryURL: tempDir)
+
+        let fetcher = FakeWeatherFetcher { _ in
+            WeatherSettings.setEnabled(false, in: testDefaults)
+            center.post(name: .weatherSettingsDidChange, object: nil)
+            throw SampleError.timedOut
+        }
+        let service = WeatherKitService(
+            fetcher: fetcher,
+            cache: cache,
+            isEnabled: { WeatherSettings.isEnabled(in: testDefaults, arguments: []) },
+            notificationCenter: center
+        )
+        let request = try XCTUnwrap(
+            WeatherRequest.make(
+                latitude: 48.8566,
+                longitude: 2.3522,
+                captureDate: Date(timeIntervalSince1970: 1_718_462_262),
+                timeZone: try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+            )
+        )
+
+        let errorCountBefore = MomentsLog.journal.recent.filter { $0.name == "weather-fetch-failed" }.count
+        let result = await service.weather(for: request)
+        XCTAssertNil(result)
+        let errorCountAfter = MomentsLog.journal.recent.filter { $0.name == "weather-fetch-failed" }.count
+        XCTAssertEqual(errorCountAfter, errorCountBefore, "Errors arriving after Weather is turned OFF must not log")
+    }
+
+    func testAppleWeatherKitFetcherNeverCallsLiveServiceInTestProcess() async throws {
+        XCTAssertTrue(TestDataIsolationGuard.isTestProcess)
+        let request = try XCTUnwrap(
+            WeatherRequest.make(
+                latitude: 35.6762,
+                longitude: 139.6503,
+                captureDate: Date(timeIntervalSince1970: 1_718_462_262),
+                timeZone: try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+            )
+        )
+        let result = try await AppleWeatherKitFetcher().fetchDayWeather(for: request)
+        XCTAssertNil(result, "AppleWeatherKitFetcher must return nil without invoking live WeatherKit in a test process")
+    }
+
     func testTestDataIsolationForSettingsAndCache() {
         XCTAssertTrue(WeatherSettings.store !== UserDefaults.standard)
         XCTAssertFalse(TestDataIsolationGuard.isRealUserDataURL(WeatherCache.liveDirectoryURL()))
@@ -331,6 +526,29 @@ final class WeatherServiceTests: XCTestCase {
             for langBundle in [enBundle, zhBundle, deBundle] {
                 XCTAssertFalse(WeatherBadge.localizedCondition(kind, bundle: langBundle).isEmpty)
             }
+        }
+    }
+
+    func testWeatherSettingsStringsLocalizedInSettingsTable() throws {
+        let appBundle = Bundle(for: LibraryStore.self)
+        let zhBundle = try XCTUnwrap(appBundle.path(forResource: "zh-Hans", ofType: "lproj").flatMap(Bundle.init(path:)))
+        let deBundle = try XCTUnwrap(appBundle.path(forResource: "de", ofType: "lproj").flatMap(Bundle.init(path:)))
+        let enBundle = try XCTUnwrap(appBundle.path(forResource: "en", ofType: "lproj").flatMap(Bundle.init(path:)))
+
+        let expected: [(key: String, zhHans: String, de: String)] = [
+            ("Weather", "天气", "Wetter"),
+            ("Show weather for the day", "显示拍摄当天天气", "Wetter des Tages anzeigen"),
+            (
+                "To show the weather, Moments sends a rough location (about 10 km) to Apple.",
+                "为了显示天气，会把粗略位置（约 10 公里）发给 Apple。",
+                "Um das Wetter anzuzeigen, sendet Moments einen ungefähren Ort (etwa 10 km) an Apple."
+            ),
+        ]
+
+        for entry in expected {
+            XCTAssertEqual(enBundle.localizedString(forKey: entry.key, value: nil, table: "Settings"), entry.key)
+            XCTAssertEqual(zhBundle.localizedString(forKey: entry.key, value: nil, table: "Settings"), entry.zhHans)
+            XCTAssertEqual(deBundle.localizedString(forKey: entry.key, value: nil, table: "Settings"), entry.de)
         }
     }
 }

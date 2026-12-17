@@ -6,6 +6,8 @@ import SwiftUI
 struct WeatherBadge: View {
     @Environment(\.locale) private var locale
     let snapshot: DayWeatherSnapshot
+    var font: Font = .callout
+    var accessibilityID: String = "viewer.weather"
 
     var body: some View {
         HStack(spacing: 5) {
@@ -15,10 +17,10 @@ struct WeatherBadge: View {
             Text(Self.displayText(for: snapshot, locale: locale))
                 .monospacedDigit()
         }
-        .font(.callout)
+        .font(font)
         .foregroundStyle(Paper.muted)
         .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("viewer.weather")
+        .accessibilityIdentifier(accessibilityID)
     }
 
     static func displayText(

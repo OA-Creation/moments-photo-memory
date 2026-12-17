@@ -66,6 +66,8 @@ final class SwiftDataSyncStore: SyncLocalStore {
     /// Gates `DailyCirclesFlag`-guarded synced decisions so flag-off devices
     /// perform zero reads, writes, or deletions for them.
     let dailyCirclesEnabled: @Sendable () -> Bool
+    /// Gates `SyncScaleFlag`-guarded scale hotpath optimizations.
+    let scaleEnabled: @Sendable () -> Bool
     private(set) var accounts: SyncAccountMap
     private(set) var isApplyingRemoteChanges = false
     /// Errors while applying are kept for the status line, not thrown into
@@ -76,6 +78,8 @@ final class SwiftDataSyncStore: SyncLocalStore {
     var injectSaveError: (() -> Error?)?
     /// Fault injection for tests verifying recovery when `apply`/`applyDeletion` throws.
     var injectApplyError: (() -> Error?)?
+    /// Counts `record(for:)` lookups in tests to verify zero-fetch hotpaths.
+    private(set) var recordLookupCount = 0
     #endif
 
     init(
@@ -84,7 +88,8 @@ final class SwiftDataSyncStore: SyncLocalStore {
         orphans: SyncOrphanLinks,
         previews: SharedPreviewFiles? = nil,
         avatars: PersonAvatarFiles? = nil,
-        dailyCirclesEnabled: @escaping @Sendable () -> Bool = { DailyCirclesFlag.isEnabled }
+        dailyCirclesEnabled: @escaping @Sendable () -> Bool = { DailyCirclesFlag.isEnabled },
+        scaleEnabled: @escaping @Sendable () -> Bool = { SyncScaleFlag.isEnabled }
     ) {
         self.context = context
         self.accounts = accounts
@@ -92,7 +97,11 @@ final class SwiftDataSyncStore: SyncLocalStore {
         self.previews = previews
         self.avatars = avatars
         self.dailyCirclesEnabled = dailyCirclesEnabled
-        self.snapshot = SyncLibrarySnapshot(dailyCirclesEnabled: dailyCirclesEnabled)
+        self.scaleEnabled = scaleEnabled
+        self.snapshot = SyncLibrarySnapshot(
+            dailyCirclesEnabled: dailyCirclesEnabled,
+            scaleEnabled: scaleEnabled
+        )
     }
 
     func updateAccounts(_ accounts: SyncAccountMap) {
@@ -100,6 +109,9 @@ final class SwiftDataSyncStore: SyncLocalStore {
     }
 
     func record(for key: SyncRecordKey) -> SyncRecord? {
+        #if DEBUG
+        recordLookupCount += 1
+        #endif
         if key.type == .previewAsset { return previewRecord(id: key.id) }
         guard let record = try? SyncModelCoding.record(
             for: key,
@@ -161,6 +173,26 @@ final class SwiftDataSyncStore: SyncLocalStore {
     func apply(_ record: SyncRecord) {
         hasUnflushedSyncWrites = true
         perform { try applier.apply(record) }
+    }
+
+    func applyCheckingPresence(_ incoming: SyncRecord) -> Bool {
+        guard scaleEnabled() else {
+            apply(incoming)
+            return record(for: incoming.key) != nil
+        }
+        switch incoming.type {
+        case .previewAsset, .peopleGroup, .knownPlaceBook, .circleMeta, .dailyMoment, .dailyReply, .dailyReaction:
+            apply(incoming)
+            return record(for: incoming.key) != nil
+        default:
+            hasUnflushedSyncWrites = true
+            var succeeded = false
+            perform {
+                try applier.apply(incoming)
+                succeeded = true
+            }
+            return succeeded
+        }
     }
 
     @discardableResult
@@ -248,6 +280,12 @@ final class SwiftDataSyncStore: SyncLocalStore {
         for mediaID in mediaIDs {
             previewByMedia?[mediaID] = previewRecord(id: SharedPreview.recordID(mediaID: mediaID))
         }
+    }
+
+    /// Drops the in-memory preview record map so the next `allRecords()`
+    /// re-stats preview files on disk (used when `forgotLog` overflows or resets).
+    func invalidatePreviewCache() {
+        previewByMedia = nil
     }
 
     /// A preview is described by its file: checksum and size. Pixel sizes and

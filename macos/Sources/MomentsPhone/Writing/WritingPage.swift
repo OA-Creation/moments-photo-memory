@@ -113,6 +113,76 @@ enum PhoneWritingTranslationSupport {
     }
 }
 
+/// Pure weather request & visibility helpers for `WritingPage`.
+/// Builds the ~10 km coarse `WeatherRequest` from a photo's `TimelineItemSnapshot`
+/// and resolves the visible `DayWeatherSnapshot` only when weather is enabled.
+enum WritingWeatherSupport {
+    static func request(
+        for photo: TimelineItemSnapshot,
+        timeZone: TimeZone = .autoupdatingCurrent
+    ) -> WeatherRequest? {
+        guard let latitude = photo.latitude, let longitude = photo.longitude else {
+            return nil
+        }
+        if let dayKey = photo.dayKey,
+           let coordinate = CoarseGeoCoordinate(latitude: latitude, longitude: longitude),
+           let key = WeatherQueryKey(coordinate: coordinate, dayKey: dayKey)
+        {
+            return WeatherRequest(key: key)
+        }
+        return WeatherRequest.make(
+            latitude: latitude,
+            longitude: longitude,
+            captureDate: photo.date,
+            timeZone: timeZone
+        )
+    }
+
+    static func visibleSnapshot(
+        for photo: TimelineItemSnapshot,
+        request: WeatherRequest?,
+        isEnabled: Bool,
+        cachedLookup: (WeatherRequest) -> DayWeatherSnapshot?,
+        loadedByPhotoID: [String: DayWeatherSnapshot]
+    ) -> DayWeatherSnapshot? {
+        guard isEnabled, let request else {
+            return nil
+        }
+        if let cached = cachedLookup(request) {
+            return cached
+        }
+        if let loaded = loadedByPhotoID[photo.id], loaded.key == request.key {
+            return loaded
+        }
+        return nil
+    }
+
+    static func visibleSnapshot(
+        for photo: TimelineItemSnapshot,
+        isEnabled: Bool,
+        cachedLookup: (WeatherRequest) -> DayWeatherSnapshot?,
+        loadedByPhotoID: [String: DayWeatherSnapshot],
+        timeZone: TimeZone = .autoupdatingCurrent
+    ) -> DayWeatherSnapshot? {
+        visibleSnapshot(
+            for: photo,
+            request: request(for: photo, timeZone: timeZone),
+            isEnabled: isEnabled,
+            cachedLookup: cachedLookup,
+            loadedByPhotoID: loadedByPhotoID
+        )
+    }
+
+    /// Updates or clears the loaded snapshot entry for `photoID` after a fetch completes.
+    static func applyFetchedResult(
+        _ fetched: DayWeatherSnapshot?,
+        for photoID: String,
+        in loadedByPhotoID: inout [String: DayWeatherSnapshot]
+    ) {
+        loadedByPhotoID[photoID] = fetched
+    }
+}
+
 /// Leaf view isolating `@Environment(\.translationCoordinator)` and
 /// `statesByLookupKey` observation strictly to the memories list inside
 /// `WritingPage` so translation state updates never rebuild `WritingPage.body`,
@@ -158,6 +228,7 @@ struct WritingPage: View {
     let memoryID: String?
     let opensForWriting: Bool
     let zoomSession: PhonePhotoZoomSession?
+    private let weatherService: WeatherKitService?
 
     @Environment(ChapterShelf.self) private var shelf
     @Environment(PhoneStatus.self) private var status
@@ -207,6 +278,8 @@ struct WritingPage: View {
     @State private var activeCommentTarget: CommentsComposerTarget?
     @State private var focusedNotificationKey: String?
     @State private var supplementaryByPhotoID: [String: WritingSupplementaryData] = [:]
+    @State private var dayWeatherByPhotoID: [String: DayWeatherSnapshot] = [:]
+    @State private var weatherSettingsToken = 0
 
     @State private var backShown = false
     @State private var trailingShown = false
@@ -245,12 +318,28 @@ struct WritingPage: View {
         photoID: String,
         memoryID: String?,
         opensForWriting: Bool = false,
-        zoomSession: PhonePhotoZoomSession? = nil
+        zoomSession: PhonePhotoZoomSession? = nil,
+        weatherService: WeatherKitService? = nil
     ) {
         self.photoID = photoID
         self.memoryID = memoryID
         self.opensForWriting = opensForWriting
         self.zoomSession = zoomSession
+        self.weatherService = weatherService
+    }
+
+    private struct WeatherTaskKey: Equatable {
+        let photoID: String
+        let request: WeatherRequest?
+        let settingsToken: Int
+    }
+
+    private var resolvedWeatherService: WeatherKitService {
+        weatherService ?? .shared
+    }
+
+    private var isWeatherEnabled: Bool {
+        weatherService?.isFeatureEnabled ?? WeatherSettings.isEnabled()
     }
 
     private var isUsingSystemZoom: Bool {
@@ -1167,6 +1256,17 @@ struct WritingPage: View {
             failure: aiFailure
         )
         let dateText: String = photo.date?.formatted(.dateTime.month(.abbreviated).day().hour().minute()) ?? ""
+        let activeWeatherRequest: WeatherRequest? = WritingWeatherSupport.request(for: photo)
+        let activeDayWeather: DayWeatherSnapshot? = {
+            _ = weatherSettingsToken
+            return WritingWeatherSupport.visibleSnapshot(
+                for: photo,
+                request: activeWeatherRequest,
+                isEnabled: isWeatherEnabled,
+                cachedLookup: { resolvedWeatherService.cachedWeather(for: $0) },
+                loadedByPhotoID: dayWeatherByPhotoID
+            )
+        }()
         let arrival: CommentsNotificationArrival? = mode == .reading
             ? CommentsArrivalResolver.notificationArrival(
                 photo: photo,
@@ -1190,6 +1290,7 @@ struct WritingPage: View {
                 floatingReadingCard(
                     placeState: placeState,
                     dateText: dateText,
+                    dayWeather: activeDayWeather,
                     memories: memories,
                     arrival: arrival,
                     aiStatusMark: aiStatusMark,
@@ -1201,6 +1302,36 @@ struct WritingPage: View {
         }
         .task(id: CommentsArrivalResolver.taskKey(photoID: currentID, arrival: arrival)) {
             await focusNotificationArrivalIfNeeded(arrival)
+        }
+        .task(id: WeatherTaskKey(photoID: currentID, request: activeWeatherRequest, settingsToken: weatherSettingsToken)) {
+            guard isWeatherEnabled else {
+                if !dayWeatherByPhotoID.isEmpty {
+                    dayWeatherByPhotoID.removeAll()
+                }
+                return
+            }
+            guard let request = activeWeatherRequest else {
+                WritingWeatherSupport.applyFetchedResult(nil, for: currentID, in: &dayWeatherByPhotoID)
+                return
+            }
+            let service = resolvedWeatherService
+            if let cached = service.cachedWeather(for: request) {
+                if dayWeatherByPhotoID[currentID] != cached {
+                    dayWeatherByPhotoID[currentID] = cached
+                }
+                return
+            }
+            await TransitionFreezeGate.shared.waitUntilSettled()
+            guard !Task.isCancelled, isWeatherEnabled else { return }
+            let fetched = await service.weather(for: request)
+            guard !Task.isCancelled, isWeatherEnabled else { return }
+            WritingWeatherSupport.applyFetchedResult(fetched, for: currentID, in: &dayWeatherByPhotoID)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .weatherSettingsDidChange)) { _ in
+            weatherSettingsToken &+= 1
+            if !isWeatherEnabled {
+                dayWeatherByPhotoID.removeAll()
+            }
         }
         .animation(skipNextPlaceAnimation ? nil : Motion.fadeIn, value: aiStatusMark)
         .animation(skipNextPlaceAnimation ? nil : Motion.fadeIn, value: placeState.displayedPlace)
@@ -1394,6 +1525,7 @@ struct WritingPage: View {
     private func floatingReadingCard(
         placeState: WritingPlaceBannerState,
         dateText: String,
+        dayWeather: DayWeatherSnapshot?,
         memories: [WritingMemoryItem],
         arrival: CommentsNotificationArrival?,
         aiStatusMark: WritingAIStatusMarkState,
@@ -1412,6 +1544,7 @@ struct WritingPage: View {
             WritingPlaceMetadataRow(
                 placeState: placeState,
                 dateText: dateText,
+                dayWeather: dayWeather,
                 isShowingDescription: isShowingPlaceDescription,
                 skipPlaceAnimation: skipNextPlaceAnimation,
                 badgeNamespace: aiBadgeNamespace,
