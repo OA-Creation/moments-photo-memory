@@ -7,9 +7,9 @@ import SwiftData
 
 enum DailyPromotionError: Error, Equatable, Sendable {
     case featureDisabled, momentNotFound, momentDeleted, targetChapterNotFound, emptyChapterName
-    /// Only the user's own daily moments (`authorAccountID == MomentsAccount.localID`) can be promoted in S4-1a.
+    /// Blocked when promoting another person's moment without `allowOthers`, or a foreign `.onlyMe` moment.
     case notOwnMoment
-    case previewCopyFailed, saveFailed
+    case previewCopyFailed, sourceEncodingFailed, saveFailed
 }
 
 enum DailyPromotionTarget: Equatable, Sendable {
@@ -28,7 +28,9 @@ struct DailyPromotionResult: Equatable, Sendable {
     let createdNewChapter: Bool, linkedExistingMedia: Bool, alreadyPromoted: Bool
 }
 
-/// Promotes the user's own `DailyMoment` into a chapter (`Trip`) behind ``DailyCirclesFlag``.
+/// Promotes a `DailyMoment` into a chapter (`Trip`) behind ``DailyCirclesFlag``:
+/// own moments directly (S4-1a), and friend/partner moments as independent sanitized
+/// copies with immutable `dailySourceJSON` provenance when `allowOthers` is `true` (S4-1b).
 /// A promoted photo simply follows the chapter the user chooses: if the chapter is shared,
 /// it syncs like any other own photo in that chapter; if not, it stays private.
 enum DailyPromotionService {
@@ -279,7 +281,7 @@ enum DailyPromotionService {
         for moment: DailyMoment,
         includeReplies: Bool,
         in context: ModelContext
-    ) throws -> String? {
+    ) throws -> String {
         let recipient = sourceRecipient(for: moment)
         let circleName: String
         let circleKindRaw: String
@@ -307,7 +309,7 @@ enum DailyPromotionService {
                 circleKindRaw = PromotedDailyCircleKind.group.rawValue
             }
         case .onlyMe:
-            return nil
+            throw DailyPromotionError.notOwnMoment
         }
 
         let targetMomentID = moment.id
@@ -318,16 +320,25 @@ enum DailyPromotionService {
         var forbiddenAccountIDs: Set<String> = [MomentsAccount.localID]
         let momentAuthorID = moment.authorAccountID.trimmingCharacters(in: .whitespacesAndNewlines)
         if !momentAuthorID.isEmpty { forbiddenAccountIDs.insert(momentAuthorID) }
+        for memberKey in memberNames.keys {
+            let trimmedKey = memberKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedKey.isEmpty { forbiddenAccountIDs.insert(trimmedKey) }
+        }
         for reply in allReplies {
             let replyAuthorID = reply.authorAccountID.trimmingCharacters(in: .whitespacesAndNewlines)
             if !replyAuthorID.isEmpty { forbiddenAccountIDs.insert(replyAuthorID) }
         }
 
         func displayName(explicit: String, accountID: String) -> String {
-            let trimmed = explicit.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty { return trimmed }
-            if let mapped = memberNames[accountID]?.trimmingCharacters(in: .whitespacesAndNewlines), !mapped.isEmpty {
-                return mapped
+            let sanitizedExplicit = PromotedDailySource.sanitizedDisplayName(
+                explicit, forbiddenAccountIDs: forbiddenAccountIDs
+            )
+            if !sanitizedExplicit.isEmpty { return sanitizedExplicit }
+            if let mapped = memberNames[accountID] {
+                let sanitizedMapped = PromotedDailySource.sanitizedDisplayName(
+                    mapped, forbiddenAccountIDs: forbiddenAccountIDs
+                )
+                if !sanitizedMapped.isEmpty { return sanitizedMapped }
             }
             return ""
         }
@@ -356,7 +367,11 @@ enum DailyPromotionService {
             sourceDailyMomentID: moment.id,
             forbiddenAccountIDs: forbiddenAccountIDs
         )
-        return source.encodedJSON()
+        guard let encoded = source.encodedJSON() else {
+            MomentsLog.error(.sharing, "daily-promote-source-encoding-failed")
+            throw DailyPromotionError.sourceEncodingFailed
+        }
+        return encoded
     }
 
     private static func decodeMemberNames(_ json: String) -> [String: String] {

@@ -242,14 +242,39 @@ struct ChaptersPage: View {
         commentsByMemory: [String: [String]],
         peopleByID: [String: PhonePeople.Entry]
     ) -> ChapterSearchDocument {
-        var places: [String] = card.cityNames + shelf.offlinePlaceNames(forChapter: card.id)
+        let chapter: TimelineTrip? = shelf.chapter(id: card.id)
+        let dayKeys: Set<String> = Set(chapter?.days.compactMap(\.memoryKey) ?? [])
+        let collectionMems: [ChapterReadCollectionMemory] = chapter.map {
+            actions.collectionMemories(forChapter: $0.id, dayKeys: dayKeys)
+        } ?? []
+        return Self.makeSearchDocument(
+            for: card,
+            chapter: chapter,
+            offlinePlaces: shelf.offlinePlaceNames(forChapter: card.id),
+            commentsByMemory: commentsByMemory,
+            collectionMemories: collectionMems,
+            personIDsForPhoto: { photoID in people?.personIDs(forPhoto: photoID) },
+            peopleByID: peopleByID
+        )
+    }
+
+    static func makeSearchDocument(
+        for card: ChapterCard,
+        chapter: TimelineTrip?,
+        offlinePlaces: [String] = [],
+        commentsByMemory: [String: [String]] = [:],
+        collectionMemories: [ChapterReadCollectionMemory] = [],
+        personIDsForPhoto: (String) -> Set<String>? = { _ in nil },
+        peopleByID: [String: PhonePeople.Entry] = [:]
+    ) -> ChapterSearchDocument {
+        var places: [String] = card.cityNames + offlinePlaces
         var peopleNames: [String] = []
         var relationWords: [String] = []
         var memories: [String] = []
         var dayKeys: [String] = []
         var seenPersonIDs = Set<String>()
 
-        if let chapter: TimelineTrip = shelf.chapter(id: card.id) {
+        if let chapter {
             var dayKeySet = Set<String>()
             for day in chapter.days {
                 if let key = day.memoryKey, dayKeySet.insert(key).inserted {
@@ -260,13 +285,13 @@ struct ChaptersPage: View {
                     if let name = place.name, !name.isEmpty { places.append(name) }
                     for item in place.items {
                         if let hint = item.placeHint, !hint.isEmpty { places.append(hint) }
-                        for memory in item.memories {
-                            if !memory.text.isEmpty { memories.append(memory.text) }
+                        for memory in item.searchableMemories {
+                            memories.append(memory.text)
                             if !memory.memoryID.isEmpty, let comments = commentsByMemory[memory.memoryID] {
                                 memories.append(contentsOf: comments)
                             }
                         }
-                        if let photoPeople = people?.personIDs(forPhoto: item.id) {
+                        if let photoPeople = personIDsForPhoto(item.id) {
                             for personID in photoPeople where seenPersonIDs.insert(personID).inserted {
                                 if let entry = peopleByID[personID] {
                                     peopleNames.append(entry.name)
@@ -280,8 +305,7 @@ struct ChaptersPage: View {
                     }
                 }
             }
-            let collectionMems = actions.collectionMemories(forChapter: chapter.id, dayKeys: dayKeySet)
-            for mem in collectionMems {
+            for mem in collectionMemories {
                 memories.append(mem.text)
             }
         }

@@ -337,8 +337,8 @@ public final class SyncCoordinator {
     }
 
     /// Fields of a photo that only the person who added it decides: which
-    /// trip it is in, and whether it is deleted.
-    static let ownerOnlyMediaFields = ["tripID", "deletedAt", "deletedBy"]
+    /// trip it is in, whether it is deleted, and its immutable daily provenance.
+    static let ownerOnlyMediaFields = ["tripID", "deletedAt", "deletedBy", "dailySourceJSON"]
 
     /// An edit on this Mac that moves the other person's photo out of its
     /// shared trip or into Recently Deleted (new dates, a day taken out, a
@@ -1803,7 +1803,14 @@ public final class SyncCoordinator {
     private func merged(base: SyncRecord?, local mine: SyncRecord, server: SyncRecord) -> SyncMergeResult {
         var result = SyncMerger.merge(base: base, local: mine, server: server)
         let restored = base == nil && state.isCatchingUpAfterRestore
-        let kept = ownersChoices(result.merged, keptFrom: server, followingItsTrip: !restored)
+        var kept = ownersChoices(result.merged, keptFrom: server, followingItsTrip: !restored)
+        // On the owner's own photo, existing immutable provenance wins over any
+        // conflicting server value (a partner may never overwrite it).
+        if mine.type == .mediaItem,
+           accounts.role(of: mine.fields["ownerAccountID"]?.stringValue) == .me,
+           let ownSource = mine.fields["dailySourceJSON"] {
+            kept.fields["dailySourceJSON"] = ownSource
+        }
         if kept != result.merged {
             result.merged = Self.sameApartFromStamp(kept, server) ? server : kept
             result.needsUpload = Self.comparable(result.merged).digest != Self.comparable(server).digest
