@@ -160,11 +160,16 @@ final class YearRecapBuilderTests: XCTestCase {
             availableYears: [2025], dismissedYears: [], calendar: utcCalendar
         ))
 
-        // Dismissing 2026 hides it for 2026, but 2027 appears the next December.
+        // Dismissing 2026 in Dec 2026 hides it in both Dec 2026 and Jan 2027,
+        // while 2027 still appears the next December.
         let dismissed = YearRecapHintPolicy.recordDismissal(year: 2026, into: [])
         XCTAssertNil(policy.hint(
             for: .chaptersShelf, on: dec2026,
             availableYears: [2026], dismissedYears: dismissed, calendar: utcCalendar
+        ))
+        XCTAssertNil(policy.hint(
+            for: .chaptersShelf, on: jan2027,
+            availableYears: [2026, 2027], dismissedYears: dismissed, calendar: utcCalendar
         ))
         XCTAssertEqual(
             policy.hint(
@@ -173,6 +178,109 @@ final class YearRecapBuilderTests: XCTestCase {
             )?.year,
             2027
         )
+    }
+
+    func testNonGregorianCalendarsAndNonUTCTimeZonesResolveGregorianYearAndHintWindow() {
+        let tokyoTZ = TimeZone(identifier: "Asia/Tokyo")!
+        let laTZ = TimeZone(identifier: "America/Los_Angeles")!
+
+        var buddhist = Calendar(identifier: .buddhist)
+        buddhist.timeZone = tokyoTZ
+        var japanese = Calendar(identifier: .japanese)
+        japanese.timeZone = laTZ
+
+        // 2026-12-31 20:00 UTC is 2027-01-01 05:00 in Tokyo and 2026-12-31 12:00 in LA.
+        let dec31LateUTC = makeDate(2026, 12, 31, hour: 20)
+        let moments = [
+            RecapMomentInput(id: "with-key", localDayKey: "2026-06-15"),
+            RecapMomentInput(id: "date-only", captureDate: dec31LateUTC),
+        ]
+
+        XCTAssertEqual(YearRecapBuilder.availableYears(from: moments, calendar: buddhist), [2027, 2026])
+        XCTAssertEqual(YearRecapBuilder.availableYears(from: moments, calendar: japanese), [2026])
+        XCTAssertEqual(YearRecapBuilder.build(year: 2026, from: moments, calendar: japanese)?.summary.photoCount, 2)
+
+        // Hint policy under non-Gregorian calendars and non-UTC boundaries.
+        let policy = YearRecapHintPolicy.default
+        let nov30LateUTC = utcCalendar.date(from: DateComponents(year: 2026, month: 11, day: 30, hour: 23, minute: 30))!
+        XCTAssertEqual(
+            policy.hint(for: .chaptersShelf, on: nov30LateUTC, availableYears: [2026], dismissedYears: [], calendar: buddhist)?.year,
+            2026
+        )
+        XCTAssertNil(
+            policy.hint(for: .chaptersShelf, on: nov30LateUTC, availableYears: [2026], dismissedYears: [], calendar: japanese)
+        )
+
+        let jan31LateUTC = utcCalendar.date(from: DateComponents(year: 2027, month: 1, day: 31, hour: 23, minute: 30))!
+        XCTAssertNil(
+            policy.hint(for: .chaptersShelf, on: jan31LateUTC, availableYears: [2026], dismissedYears: [], calendar: buddhist)
+        )
+        XCTAssertEqual(
+            policy.hint(for: .chaptersShelf, on: jan31LateUTC, availableYears: [2026], dismissedYears: [], calendar: japanese)?.year,
+            2026
+        )
+    }
+
+    func testInvalidLocalDayKeysAreRejectedWhileValidLeapDayIsAccepted() {
+        let moments = [
+            RecapMomentInput(id: "neg", localDayKey: "-001-01-01"),
+            RecapMomentInput(id: "feb31", localDayKey: "2026-02-31"),
+            RecapMomentInput(id: "non-leap", localDayKey: "2025-02-29"),
+            RecapMomentInput(id: "leap", localDayKey: "2024-02-29"),
+            RecapMomentInput(id: "fallback", captureDate: makeDate(2026, 3, 10), localDayKey: "2026-02-31"),
+        ]
+        XCTAssertEqual(YearRecapBuilder.availableYears(from: moments, calendar: utcCalendar), [2026, 2024])
+    }
+
+    func testCityCanonicalizationAndSameDayOrderingAreInputOrderIndependent() {
+        let couple = RecapCouplePeople(mePersonID: "me", partnerPersonID: "partner")
+        let morning = makeDate(2026, 10, 14, hour: 9)
+        let evening = makeDate(2026, 10, 14, hour: 18)
+        let longMemory = String(repeating: "a", count: 95)
+
+        let forward: [RecapMomentInput] = [
+            RecapMomentInput(
+                id: "z-morning", captureDate: morning, localDayKey: "2026-10-14",
+                cityName: "Nara", chapterID: "ch1"
+            ),
+            RecapMomentInput(
+                id: "a-evening-lower", captureDate: evening, localDayKey: "2026-10-14",
+                featuredMemoryText: longMemory, cityName: "kyoto", chapterID: "ch1"
+            ),
+            RecapMomentInput(
+                id: "b-evening-upper", captureDate: evening, localDayKey: "2026-10-14",
+                isOwnFavorite: true, isPartnerFavorite: true,
+                cityName: "Kyoto", chapterID: "ch1"
+            ),
+            // Competing autumn month (September vs October)
+            RecapMomentInput(
+                id: "sep-1", localDayKey: "2026-09-02",
+                cityName: "Osaka", chapterID: "ch0"
+            ),
+        ]
+
+        let recapForward = YearRecapBuilder.build(year: 2026, from: forward, couple: couple, calendar: utcCalendar)
+        let recapReversed = YearRecapBuilder.build(year: 2026, from: forward.reversed(), couple: couple, calendar: utcCalendar)
+        XCTAssertEqual(recapForward, recapReversed)
+        guard let recap = recapForward else { return XCTFail("Expected recap") }
+
+        XCTAssertEqual(recap.summary.cities.first, "Kyoto")
+        XCTAssertEqual(recap.summary.firstHighlightCity, "Osaka")
+        XCTAssertEqual(recap.summary.lastHighlightCity, "Kyoto")
+
+        // Same-day check without September: Nara (09:00, id "z-morning") precedes Kyoto (18:00, id "a-evening-lower").
+        let sameDay = YearRecapBuilder.build(year: 2026, from: Array(forward.prefix(3)).reversed(), couple: couple, calendar: utcCalendar)
+        XCTAssertEqual(sameDay?.summary.firstHighlightCity, "Nara")
+        XCTAssertEqual(sameDay?.summary.lastHighlightCity, "Kyoto")
+
+        // Representative photo in October (b-evening-upper) has no memory, so snippet falls back and truncates at 80 chars + ellipsis.
+        let octCard = recap.months.first { $0.month == 10 }
+        XCTAssertEqual(octCard?.representativePhotoID, "b-evening-upper")
+        XCTAssertEqual(octCard?.placeName, "Kyoto")
+        XCTAssertEqual(octCard?.highlightSnippet, String(repeating: "a", count: 80) + "…")
+
+        // October beats September for the autumn seasonal highlight.
+        XCTAssertEqual(recap.seasonalHighlights.map(\.month), [10])
     }
 
     func testShelfHintPolicyIsCheapToFlipInOnePlace() {

@@ -90,6 +90,56 @@ final class SmartShareSuggestionPolicyTests: XCTestCase {
             ShareSuggestionChapterInput(id: "trip", title: "Trip", photos: basePhotos),
             couple: RecapCouplePeople(mePersonID: "me", partnerPersonID: nil)
         ))
+        // Empty or all-screenshot chapters yield 0 eligible photos -> nil.
+        XCTAssertNil(SmartShareSuggestionEvaluator.evaluate(
+            ShareSuggestionChapterInput(id: "empty", title: "Empty", photos: []),
+            couple: couple
+        ))
+        XCTAssertNil(SmartShareSuggestionEvaluator.evaluate(
+            ShareSuggestionChapterInput(
+                id: "all-shots", title: "Shots",
+                photos: [ShareSuggestionPhotoInput(id: "s1", isScreenshot: true, personIDs: ["me", "partner"])]
+            ),
+            couple: couple
+        ))
+    }
+
+    func testIdenticalMeAndPartnerIDsNeverTriggerShareSuggestionOrPartnerMatch() {
+        let corrupted = RecapCouplePeople(mePersonID: "same", partnerPersonID: "same")
+        XCTAssertFalse(corrupted.hasValidPartner)
+        XCTAssertFalse(corrupted.containsPartner(["same"]))
+
+        let soloTrip = ShareSuggestionChapterInput(
+            id: "solo", title: "Solo Walk",
+            photos: [
+                ShareSuggestionPhotoInput(id: "p1", personIDs: ["same"]),
+                ShareSuggestionPhotoInput(id: "p2", personIDs: ["same"]),
+            ]
+        )
+        XCTAssertNil(SmartShareSuggestionEvaluator.evaluate(soloTrip, couple: corrupted))
+
+        var strict = SmartShareSuggestionPolicy.default
+        strict.requireBothInFrame = true
+        XCTAssertNil(SmartShareSuggestionEvaluator.evaluate(soloTrip, couple: corrupted, policy: strict))
+    }
+
+    func testSelectSuggestionTieBreakersAndStartDateFallback() {
+        let oct = Date(timeIntervalSince1970: 1_792_000_000)
+        let sep = Date(timeIntervalSince1970: 1_789_000_000)
+
+        // Falls back to startDate when endDate is nil.
+        let withStartOnly = ShareSuggestionChapterInput(id: "c-oct", title: "Oct", startDate: oct, photos: makePhotos(total: 4, both: 2))
+        let olderEnd = ShareSuggestionChapterInput(id: "c-sep", title: "Sep", endDate: sep, photos: makePhotos(total: 4, both: 4))
+        XCTAssertEqual(SmartShareSuggestionEvaluator.selectSuggestion(from: [olderEnd, withStartOnly], couple: couple)?.chapterID, "c-oct")
+
+        // Same date: higher bothInFrameCount wins, then matchedPhotoCount, then lexicographical id.
+        let moreBoth = ShareSuggestionChapterInput(id: "z-both", title: "A", endDate: oct, photos: makePhotos(total: 6, both: 3))
+        let fewerBoth = ShareSuggestionChapterInput(id: "a-partner", title: "B", endDate: oct, photos: makePhotos(total: 6, partnerOnly: 4, both: 1))
+        XCTAssertEqual(SmartShareSuggestionEvaluator.selectSuggestion(from: [fewerBoth, moreBoth], couple: couple)?.chapterID, "z-both")
+
+        let idA = ShareSuggestionChapterInput(id: "a-id", title: "A", endDate: oct, photos: makePhotos(total: 6, both: 2))
+        let idB = ShareSuggestionChapterInput(id: "b-id", title: "B", endDate: oct, photos: makePhotos(total: 6, both: 2))
+        XCTAssertEqual(SmartShareSuggestionEvaluator.selectSuggestion(from: [idB, idA], couple: couple)?.chapterID, "a-id")
     }
 
     func testPermanentDismissalAndSingleSlotSelectionOrder() {

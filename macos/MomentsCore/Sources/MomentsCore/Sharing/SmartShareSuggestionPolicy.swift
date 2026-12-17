@@ -84,7 +84,7 @@ public enum SmartShareSuggestionEvaluator {
     ) -> SmartShareSuggestion? {
         guard isSharingAvailable, !chapter.isDeleted, !chapter.isShared,
               policy.eligibleKinds.contains(chapter.kind), !dismissedChapterIDs.contains(chapter.id) else { return nil }
-        guard policy.requireBothInFrame ? couple.hasDistinctCouple : !(couple.partnerPersonID ?? "").isEmpty else { return nil }
+        guard policy.requireBothInFrame ? couple.hasDistinctCouple : couple.hasValidPartner else { return nil }
 
         let eligible = chapter.photos.filter(\.isEligible)
         guard eligible.count >= policy.minimumChapterPhotoCount else { return nil }
