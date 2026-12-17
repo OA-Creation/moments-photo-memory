@@ -7,11 +7,11 @@ import Foundation
 /// Pass `-MomentsSyncScale YES` / `-MomentsSyncScale NO` as a launch argument
 /// (or set ``defaultsKey`` in `UserDefaults`) to override ``defaultEnabled``.
 public enum SyncScaleFlag {
-    /// `UserDefaults` key and launch-argument name (`-MomentsSyncScale YES`).
+    /// `UserDefaults` key and launch-argument name (`-MomentsSyncScale NO` kill switch).
     public static let defaultsKey = "MomentsSyncScale"
 
     /// Default state when no explicit `UserDefaults` override is present.
-    public static let defaultEnabled = false
+    public static let defaultEnabled = true
 
     /// Whether 2-A sync scale optimizations are enabled in `UserDefaults.standard`.
     public static var isEnabled: Bool {

@@ -92,6 +92,112 @@ final class SyncScaleBenchmarkTests: XCTestCase {
         XCTAssertLessThanOrEqual(on.warmReconcileSeconds, max(off.warmReconcileSeconds * 1.15, off.warmReconcileSeconds + 0.015), "flag-on warm reconcile must not regress vs flag-off")
     }
 
+    /// Upgrade benchmark (1.0.2-format `names.json`, no shards, no `recordChangeTag`):
+    /// compares staying OFF vs upgrading to ON (`names/<00..ff>.json` migration + cold reopen +
+    /// steady-state incremental write), reporting time, RSS delta, and disk writes for both.
+    func testUpgradeFrom102FormatBenchmark() throws {
+        let count = itemCount
+        let records = makeOwnZoneRecords(totalItems: count)
+        let folderOff = SyncFixtures.temporaryFolder()
+        let folderOn = SyncFixtures.temporaryFolder()
+        defer {
+            try? FileManager.default.removeItem(at: folderOff)
+            try? FileManager.default.removeItem(at: folderOn)
+        }
+
+        // Seed identical 1.0.2-format stores (flag OFF: single names.json, no names/, no recordChangeTag) + pending items.
+        func seedLegacyStore(at folder: URL) throws -> [(SyncRecord, String)] {
+            let store = try SyncStateStore(folder: folder, scaleEnabled: false)
+            var pairs: [(SyncRecord, String)] = []
+            pairs.reserveCapacity(records.count)
+            for rec in records {
+                let name = OwnZoneRecordName.make(type: rec.type, wireID: rec.id, key: hmacKey)
+                pairs.append((rec, name))
+                store.setBase(rec, recordName: name, systemFields: sampleSystemFields, recordChangeTag: nil)
+            }
+            var pending = SyncPendingQueue()
+            for i in 0..<20 {
+                pending.enqueueSave(SyncRecordKey(.memory, "upgrade-pending-\(i)"))
+            }
+            try store.savePending(pending)
+            try store.flushBases()
+            return pairs
+        }
+
+        let pairsOff = try seedLegacyStore(at: folderOff)
+        let pairsOn = try seedLegacyStore(at: folderOn)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folderOn.appendingPathComponent("names.json").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folderOn.appendingPathComponent("names").path))
+
+        // OFF baseline: cold open + allBaseKeys + 20 incremental writes on 1.0.2 store.
+        let offRSSBefore = residentMegabytes()
+        let offStart = Date()
+        let offStore = try SyncStateStore(folder: folderOff, scaleEnabled: false)
+        XCTAssertEqual(offStore.allBaseKeys().count, records.count)
+        XCTAssertEqual(offStore.loadPending().count, 20)
+        for sampleIdx in stride(from: 0, to: pairsOff.count, by: max(1, pairsOff.count / 100)) {
+            let (rec, name) = pairsOff[sampleIdx]
+            XCTAssertEqual(offStore.key(type: rec.type, hashedRecordName: name), rec.key)
+        }
+        let offOpenSeconds = Date().timeIntervalSince(offStart)
+        let offIncStart = Date()
+        for j in 0..<20 {
+            let rec = SyncFixtures.trip("upg-off-inc-\(j)")
+            let name = OwnZoneRecordName.make(type: .trip, wireID: rec.id, key: hmacKey)
+            offStore.setBase(rec, recordName: name, systemFields: sampleSystemFields)
+            try offStore.flushBases()
+        }
+        let offIncSeconds = Date().timeIntervalSince(offIncStart)
+        let offRSSAfter = residentMegabytes()
+        let offNamesBytes = offStore.bytesWrittenToNames
+        let offRSSDelta = (offRSSBefore != nil && offRSSAfter != nil) ? (offRSSAfter! - offRSSBefore!) : nil
+
+        // ON upgrade: cold open + 1.0.2 names.json -> names/<00..ff>.json migration + allBaseKeys + 20 incremental writes.
+        let onRSSBefore = residentMegabytes()
+        let onMigStart = Date()
+        let onStore = try SyncStateStore(folder: folderOn, scaleEnabled: true)
+        XCTAssertEqual(onStore.allBaseKeys().count, records.count)
+        XCTAssertEqual(onStore.loadPending().count, 20)
+        try onStore.flushBases() // triggers full two-phase migration & deletes names.json
+        let onMigSeconds = Date().timeIntervalSince(onMigStart)
+        let onMigBytes = onStore.bytesWrittenToNames
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folderOn.appendingPathComponent("names.json").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folderOn.appendingPathComponent("names").path))
+        for sampleIdx in stride(from: 0, to: pairsOn.count, by: max(1, pairsOn.count / 100)) {
+            let (rec, name) = pairsOn[sampleIdx]
+            XCTAssertEqual(onStore.key(type: rec.type, hashedRecordName: name), rec.key)
+        }
+        let onIncStart = Date()
+        let bytesBeforeOnInc = onStore.bytesWrittenToNames
+        for j in 0..<20 {
+            let rec = SyncFixtures.trip("upg-on-inc-\(j)")
+            let name = OwnZoneRecordName.make(type: .trip, wireID: rec.id, key: hmacKey)
+            onStore.setBase(rec, recordName: name, systemFields: sampleSystemFields, recordChangeTag: "etag-inc-\(j)")
+            try onStore.flushBases()
+        }
+        let onIncSeconds = Date().timeIntervalSince(onIncStart)
+        let onIncBytes = onStore.bytesWrittenToNames - bytesBeforeOnInc
+        let onRSSAfter = residentMegabytes()
+        let onRSSDelta = (onRSSBefore != nil && onRSSAfter != nil) ? (onRSSAfter! - onRSSBefore!) : nil
+        let onResidentShards = onStore.residentBaseShardCount
+
+        report("upgrade-102-migration", String(
+            format: "items=%d: OFF coldOpen=%.3fs vs ON migrate+open=%.3fs (migDisk=%.2f MB, residentShards=%d)",
+            records.count, offOpenSeconds, onMigSeconds, mb(onMigBytes), onResidentShards
+        ))
+        report("upgrade-102-post-inc", String(
+            format: "20x1 edits: OFF=%.3fs (%.2f MB) vs ON=%.3fs (%.2f MB, reduction=%.1f%%)",
+            offIncSeconds, mb(offNamesBytes), onIncSeconds, mb(onIncBytes),
+            Double(offNamesBytes - onIncBytes) / Double(max(1, offNamesBytes)) * 100
+        ))
+        if let offRSSDelta, let onRSSDelta {
+            report("upgrade-102-rss-delta", String(format: "OFF=+%.1f MB vs ON=+%.1f MB", offRSSDelta, onRSSDelta))
+        }
+
+        XCTAssertLessThanOrEqual(onResidentShards, SyncStateStore.defaultMaxResidentShards)
+        XCTAssertGreaterThanOrEqual(Double(offNamesBytes - onIncBytes) / Double(max(1, offNamesBytes)), 0.90)
+    }
+
     private func makeOwnZoneRecords(totalItems: Int) -> [SyncRecord] {
         var records: [SyncRecord] = []
         records.reserveCapacity(totalItems)
