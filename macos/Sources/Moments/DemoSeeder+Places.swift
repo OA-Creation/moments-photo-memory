@@ -24,8 +24,9 @@ extension DemoSeeder {
             (name: "kyoto-1", hours: 58, latitude: 35.0, longitude: 135.76),
             (name: "kyoto-2", hours: 58.5, latitude: 35.002, longitude: 135.764)
         ]
+        let markKyotoTogether = ProcessInfo.processInfo.arguments.contains("-MomentsUITestTogetherPlaceSamples")
         for (index, sample) in samples.enumerated() {
-            context.insert(MediaItem(
+            let item = MediaItem(
                 id: "demo-place-\(sample.name)",
                 captureDate: day.addingTimeInterval(sample.hours * 3_600),
                 latitude: sample.latitude,
@@ -35,7 +36,9 @@ extension DemoSeeder {
                 height: 1_200,
                 source: .demo,
                 title: "Synthetic place sample \(index + 1)"
-            ))
+            )
+            if markKyotoTogether && sample.name == "kyoto-2" { item.ownerAccountID = "demo-partner" }
+            context.insert(item)
         }
         try context.save()
     }
