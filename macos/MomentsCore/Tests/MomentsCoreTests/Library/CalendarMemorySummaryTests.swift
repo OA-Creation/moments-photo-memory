@@ -231,4 +231,70 @@ final class CalendarMemorySummaryTests: XCTestCase {
         let empty = CalendarMemorySummary.aggregate(photos: [], calendar: utc)
         XCTAssertEqual(empty.initialMonth(today: try makeDate(2026, 12, 16, calendar: utc), calendar: utc).keyString, "2026-12")
     }
+
+    func testDateWasCorrectedOverridesStaleLocalDayKeyLikePhotoNoteDay() throws {
+        let utc = makeCalendar(identifier: "UTC")
+        let correctedDate = try makeDate(2026, 10, 20, hour: 14, calendar: utc)
+        let originalDate = try makeDate(2026, 10, 13, hour: 23, minute: 30, calendar: utc)
+
+        let photos = [
+            // User corrected the date: stale localDayKey ("2026-10-14") must be ignored.
+            CalendarPhotoItem(
+                id: "corrected",
+                localDayKey: "2026-10-14",
+                dateWasCorrected: true,
+                captureDate: correctedDate
+            ),
+            // Uncorrected travel photo: localDayKey ("2026-10-14") stays authoritative.
+            CalendarPhotoItem(
+                id: "uncorrected",
+                localDayKey: "2026-10-14",
+                dateWasCorrected: false,
+                captureDate: originalDate
+            ),
+        ]
+
+        let index = CalendarMemorySummary.aggregate(photos: photos, calendar: utc)
+        let oct = try XCTUnwrap(index.monthSummary(year: 2026, month: 10))
+        XCTAssertEqual(oct.day(number: 14)?.photoIDs, ["uncorrected"])
+        XCTAssertEqual(oct.day(number: 20)?.photoIDs, ["corrected"])
+    }
+
+    func testNonGregorianCalendarsKeepGregorianDayKeysAndGridAlignment() throws {
+        let utc = makeCalendar(identifier: "UTC", firstWeekday: 2)
+        let oct14 = try makeDate(2026, 10, 14, hour: 15, calendar: utc)
+        let oct1Start = try makeDate(2026, 10, 1, hour: 0, calendar: utc)
+
+        for identifier in [Calendar.Identifier.buddhist, Calendar.Identifier.japanese] {
+            var nonGregorian = Calendar(identifier: identifier)
+            nonGregorian.timeZone = utc.timeZone
+            nonGregorian.firstWeekday = 2
+
+            XCTAssertEqual(CalendarDayKey(date: oct14, calendar: nonGregorian)?.keyString, "2026-10-14")
+            XCTAssertEqual(CalendarYearMonth(date: oct14, calendar: nonGregorian).keyString, "2026-10")
+            XCTAssertEqual(CalendarDayKey(parsing: "2026-10-01")?.startOfDay(in: nonGregorian), oct1Start)
+
+            let octYM = try XCTUnwrap(CalendarYearMonth(year: 2026, month: 10))
+            let range = try XCTUnwrap(octYM.dateRange(in: nonGregorian))
+            XCTAssertEqual(range.from, oct1Start)
+            XCTAssertEqual(range.dayCount(in: nonGregorian), 31)
+
+            // Aggregate mixes a localDayKey photo and a captureDate-only photo; both land on 2026-10-14.
+            let index = CalendarMemorySummary.aggregate(
+                photos: [
+                    CalendarPhotoItem(id: "local", localDayKey: "2026-10-14"),
+                    CalendarPhotoItem(id: "fallback", captureDate: oct14),
+                ],
+                calendar: nonGregorian
+            )
+            let oct = try XCTUnwrap(index.monthSummary(year: 2026, month: 10))
+            XCTAssertEqual(oct.day(number: 14)?.photoCount, 2)
+
+            // Oct 1, 2026 is Thursday -> 3 leading blanks in Monday-first layout even under Buddhist/Japanese calendars.
+            let slots = oct.gridSlots(calendar: nonGregorian)
+            XCTAssertEqual(slots.count, 3 + 31)
+            XCTAssertEqual(slots.prefix(3).compactMap(\.dayNumber), [])
+            XCTAssertEqual(slots[3].dayNumber, 1)
+        }
+    }
 }

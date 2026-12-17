@@ -1,5 +1,21 @@
 import Foundation
 
+extension Calendar {
+    /// Returns a Gregorian calendar preserving this calendar's time zone and week layout,
+    /// keeping Gregorian `YYYY-MM-DD` keys and year presets consistent when `Calendar.current`
+    /// is non-Gregorian (e.g. `.buddhist` or `.japanese`).
+    func momentsGregorian() -> Calendar {
+        if identifier == .gregorian {
+            return self
+        }
+        var gregorian = Calendar(identifier: .gregorian)
+        gregorian.timeZone = timeZone
+        gregorian.firstWeekday = firstWeekday
+        gregorian.minimumDaysInFirstWeek = minimumDaysInFirstWeek
+        return gregorian
+    }
+}
+
 /// Centralized policy for one-tap date filter presets (P-FilterCal Q2).
 public struct DateQuickPresetPolicy: Equatable, Hashable, Sendable {
     public let orderedPresets: [DateQuickPreset]
@@ -28,17 +44,30 @@ public struct DateQuickRange: Equatable, Hashable, Sendable {
     }
 
     public func dayCount(in calendar: Calendar = .current) -> Int {
-        let start = calendar.startOfDay(for: from), end = calendar.startOfDay(for: to)
-        return max(1, (calendar.dateComponents([.day], from: start, to: end).day ?? 0) + 1)
+        let gregorian = calendar.momentsGregorian()
+        let fromParts = gregorian.dateComponents([.year, .month, .day], from: from)
+        let toParts = gregorian.dateComponents([.year, .month, .day], from: to)
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(secondsFromGMT: 0)!
+        guard let utcFrom = utc.date(from: DateComponents(year: fromParts.year, month: fromParts.month, day: fromParts.day)),
+              let utcTo = utc.date(from: DateComponents(year: toParts.year, month: toParts.month, day: toParts.day)) else {
+            return 1
+        }
+        let delta = utc.dateComponents([.day], from: utcFrom, to: utcTo).day ?? 0
+        return max(1, delta + 1)
     }
 
     /// Matches `LibraryModel` date-filtering semantics using `<` only (no `Date.>=` / `Date.<=`).
     public func contains(_ date: Date, calendar: Calendar = .current) -> Bool {
-        let start = calendar.startOfDay(for: from)
+        let gregorian = calendar.momentsGregorian()
+        let start = gregorian.startOfDay(for: from)
         guard !(date < start) else { return false }
-        let endStart = calendar.startOfDay(for: to)
-        if let endExclusive = calendar.date(byAdding: .day, value: 1, to: endStart) { return date < endExclusive }
-        return !(endStart < calendar.startOfDay(for: date))
+        let endStart = gregorian.startOfDay(for: to)
+        if let nextDay = gregorian.date(byAdding: .day, value: 1, to: endStart) {
+            let endExclusive = gregorian.startOfDay(for: nextDay)
+            return date < endExclusive
+        }
+        return !(endStart < gregorian.startOfDay(for: date))
     }
 }
 
@@ -55,28 +84,43 @@ public enum DateQuickPreset: String, CaseIterable, Identifiable, Equatable, Hash
 
     /// Resolves the inclusive start-of-day range relative to `referenceDate`.
     public func dateRange(
-        relativeTo referenceDate: Date, calendar: Calendar = .current, policy: DateQuickPresetPolicy = .recommended
+        relativeTo referenceDate: Date,
+        calendar: Calendar = .current,
+        policy: DateQuickPresetPolicy = .recommended
     ) -> DateQuickRange {
-        let todayStart = calendar.startOfDay(for: referenceDate)
+        let gregorian = calendar.momentsGregorian()
+        let todayStart = gregorian.startOfDay(for: referenceDate)
         switch self {
         case .last30Days:
-            let start = calendar.date(byAdding: .day, value: -(max(1, policy.rollingWindowDays) - 1), to: todayStart) ?? todayStart
-            return DateQuickRange(from: calendar.startOfDay(for: start), to: todayStart)
+            let lookback = -(max(1, policy.rollingWindowDays) - 1)
+            let start = gregorian.date(byAdding: .day, value: lookback, to: todayStart) ?? todayStart
+            return DateQuickRange(from: gregorian.startOfDay(for: start), to: todayStart)
         case .thisYear:
-            return Self.wholeYearRange(year: calendar.component(.year, from: todayStart), calendar: calendar, fallback: todayStart)
+            let year = gregorian.component(.year, from: todayStart)
+            return Self.wholeYearRange(year: year, calendar: gregorian, fallback: todayStart)
         case .lastYear:
-            return Self.wholeYearRange(year: calendar.component(.year, from: todayStart) - 1, calendar: calendar, fallback: todayStart)
+            let year = gregorian.component(.year, from: todayStart) - 1
+            return Self.wholeYearRange(year: year, calendar: gregorian, fallback: todayStart)
         }
     }
 
     /// Returns the matching preset when `(from, to)` equals a configured preset for `referenceDate`.
     public static func match(
-        from: Date?, to: Date?, relativeTo referenceDate: Date,
-        calendar: Calendar = .current, policy: DateQuickPresetPolicy = .recommended
+        from: Date?,
+        to: Date?,
+        relativeTo referenceDate: Date,
+        calendar: Calendar = .current,
+        policy: DateQuickPresetPolicy = .recommended
     ) -> DateQuickPreset? {
         guard let from, let to else { return nil }
-        let normalized = DateQuickRange(from: calendar.startOfDay(for: from), to: calendar.startOfDay(for: to))
-        return policy.orderedPresets.first { $0.dateRange(relativeTo: referenceDate, calendar: calendar, policy: policy) == normalized }
+        let gregorian = calendar.momentsGregorian()
+        let normalized = DateQuickRange(
+            from: gregorian.startOfDay(for: from),
+            to: gregorian.startOfDay(for: to)
+        )
+        return policy.orderedPresets.first {
+            $0.dateRange(relativeTo: referenceDate, calendar: gregorian, policy: policy) == normalized
+        }
     }
 
     /// Classifies the current filter state into `.none`, `.preset`, or `.custom`.

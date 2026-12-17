@@ -87,8 +87,10 @@ public struct CalendarYearMonth: Identifiable, Equatable, Hashable, Comparable, 
     }
 
     public init(date: Date, calendar: Calendar = .current) {
-        let p = calendar.dateComponents([.year, .month], from: date)
-        self.year = min(9999, max(1, p.year ?? 1970)); self.month = min(12, max(1, p.month ?? 1))
+        let gregorian = calendar.momentsGregorian()
+        let parts = gregorian.dateComponents([.year, .month], from: date)
+        self.year = min(9999, max(1, parts.year ?? 1970))
+        self.month = min(12, max(1, parts.month ?? 1))
     }
 
     public func shifted(byMonths delta: Int) -> CalendarYearMonth? {
@@ -97,7 +99,11 @@ public struct CalendarYearMonth: Identifiable, Equatable, Hashable, Comparable, 
     }
 
     public func dateRange(in calendar: Calendar = .current) -> DateQuickRange? {
-        guard let start = firstDay.startOfDay(in: calendar), let end = lastDay.startOfDay(in: calendar) else { return nil }
+        let gregorian = calendar.momentsGregorian()
+        guard let start = firstDay.startOfDay(in: gregorian),
+              let end = lastDay.startOfDay(in: gregorian) else {
+            return nil
+        }
         return DateQuickRange(from: start, to: end)
     }
 
@@ -142,13 +148,17 @@ public struct CalendarDayKey: Identifiable, Equatable, Hashable, Comparable, Sen
     }
 
     public init?(date: Date, calendar: Calendar = .current) {
-        let p = calendar.dateComponents([.year, .month, .day], from: date)
-        guard let y = p.year, let m = p.month, let d = p.day else { return nil }
+        let gregorian = calendar.momentsGregorian()
+        let parts = gregorian.dateComponents([.year, .month, .day], from: date)
+        guard let y = parts.year, let m = parts.month, let d = parts.day else { return nil }
         self.init(year: y, month: m, day: d)
     }
 
     public func startOfDay(in calendar: Calendar = .current) -> Date? {
-        calendar.date(from: DateComponents(year: year, month: month, day: day)).map(calendar.startOfDay(for:))
+        let gregorian = calendar.momentsGregorian()
+        return gregorian
+            .date(from: DateComponents(year: year, month: month, day: day))
+            .map(gregorian.startOfDay(for:))
     }
 
     public static func < (lhs: CalendarDayKey, rhs: CalendarDayKey) -> Bool {
@@ -168,18 +178,37 @@ public struct CalendarDayKey: Identifiable, Equatable, Hashable, Comparable, Sen
 /// Pure-value projection of one photo fed into calendar aggregation.
 public struct CalendarPhotoItem: Equatable, Hashable, Sendable {
     public let id: String
+    /// Capture-local day (`YYYY-MM-DD`). Ignored when `dateWasCorrected` is `true`,
+    /// matching `PhotoNoteDay`.
     public let localDayKey: String?
+    /// `true` when the user corrected the capture date (`userCorrectedCaptureDateUTC != nil`),
+    /// so `captureDate` takes precedence over any stale `localDayKey`.
+    public let dateWasCorrected: Bool
     public let captureDate: Date?
-    public let isFavorite, hasOwnMemory, hasPartnerMemory: Bool
+    public let isFavorite: Bool
+    public let hasOwnMemory: Bool
+    public let hasPartnerMemory: Bool
     public let writtenMemoryCount: Int
     public let placeName: String?
 
     public init(
-        id: String, localDayKey: String? = nil, captureDate: Date? = nil, isFavorite: Bool = false,
-        hasOwnMemory: Bool = false, hasPartnerMemory: Bool = false, writtenMemoryCount: Int? = nil, placeName: String? = nil
+        id: String,
+        localDayKey: String? = nil,
+        dateWasCorrected: Bool = false,
+        captureDate: Date? = nil,
+        isFavorite: Bool = false,
+        hasOwnMemory: Bool = false,
+        hasPartnerMemory: Bool = false,
+        writtenMemoryCount: Int? = nil,
+        placeName: String? = nil
     ) {
-        self.id = id; self.localDayKey = localDayKey; self.captureDate = captureDate
-        self.isFavorite = isFavorite; self.hasOwnMemory = hasOwnMemory; self.hasPartnerMemory = hasPartnerMemory
+        self.id = id
+        self.localDayKey = localDayKey
+        self.dateWasCorrected = dateWasCorrected
+        self.captureDate = captureDate
+        self.isFavorite = isFavorite
+        self.hasOwnMemory = hasOwnMemory
+        self.hasPartnerMemory = hasPartnerMemory
         let inferred = (hasOwnMemory ? 1 : 0) + (hasPartnerMemory ? 1 : 0)
         self.writtenMemoryCount = max(inferred, writtenMemoryCount ?? inferred)
         let trimmed = placeName?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -251,10 +280,13 @@ public struct CalendarMonthSummary: Identifiable, Equatable, Hashable, Sendable 
 
     /// Seven-column grid slots padded with leading blanks according to `calendar.firstWeekday`.
     public func gridSlots(calendar: Calendar = .current) -> [CalendarMonthSlot] {
-        let leading = yearMonth.firstDay.startOfDay(in: calendar).map {
-            (calendar.component(.weekday, from: $0) - calendar.firstWeekday + 7) % 7
+        let gregorian = calendar.momentsGregorian()
+        let leading = yearMonth.firstDay.startOfDay(in: gregorian).map {
+            (gregorian.component(.weekday, from: $0) - gregorian.firstWeekday + 7) % 7
         } ?? 0
-        var slots = (0..<leading).map { CalendarMonthSlot(id: "blank-\(yearMonth.keyString)-\($0)", dayKey: nil, summary: nil) }
+        var slots = (0..<leading).map {
+            CalendarMonthSlot(id: "blank-\(yearMonth.keyString)-\($0)", dayKey: nil, summary: nil)
+        }
         slots.reserveCapacity(leading + daysInMonth)
         for dayNumber in 1...daysInMonth {
             let key = CalendarDayKey(uncheckedYear: yearMonth.year, month: yearMonth.month, day: dayNumber)
@@ -321,7 +353,8 @@ public struct CalendarMemoryIndex: Equatable, Sendable {
 
     /// Opens `today`'s month if it has photos, else the newest month with photos, else `today`'s month.
     public func initialMonth(today: Date, calendar: Calendar = .current) -> CalendarYearMonth {
-        let current = CalendarYearMonth(date: today, calendar: calendar)
+        let gregorian = calendar.momentsGregorian()
+        let current = CalendarYearMonth(date: today, calendar: gregorian)
         if daysByMonth[current]?.contains(where: { $0.photoCount > 0 }) == true { return current }
         if let newest = availableMonths.first(where: { daysByMonth[$0]?.contains(where: { $0.photoCount > 0 }) == true }) { return newest }
         return availableMonths.first ?? current
@@ -338,9 +371,10 @@ public enum CalendarMemorySummary {
             var photos: [CalendarPhotoItem] = []
             var ownDay = false, partnerDay = false, dayMemories = 0
         }
+        let gregorian = calendar.momentsGregorian()
         var buckets: [CalendarDayKey: Bucket] = [:]
         for photo in photos {
-            guard let key = resolveDayKey(for: photo, calendar: calendar) else { continue }
+            guard let key = resolveDayKey(for: photo, calendar: gregorian) else { continue }
             buckets[key, default: Bucket()].photos.append(photo)
         }
         for mem in dayMemories where mem.count > 0 {
@@ -373,7 +407,9 @@ public enum CalendarMemorySummary {
     }
 
     private static func resolveDayKey(for photo: CalendarPhotoItem, calendar: Calendar) -> CalendarDayKey? {
-        if let raw = photo.localDayKey, let parsed = CalendarDayKey(parsing: raw) { return parsed }
+        if !photo.dateWasCorrected, let raw = photo.localDayKey, let parsed = CalendarDayKey(parsing: raw) {
+            return parsed
+        }
         return photo.captureDate.flatMap { CalendarDayKey(date: $0, calendar: calendar) }
     }
 
