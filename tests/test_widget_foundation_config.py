@@ -279,6 +279,243 @@ class WidgetFoundationConfigTests(unittest.TestCase):
                     else:
                         self.assertNotEqual(res.returncode, 0, f"{label}/{case_name} unexpectedly passed")
 
+    def test_release_mac_workflow_keychain_step_validates_weatherkit_and_widget_profile(self):
+        import base64
+        import os
+        import stat
+        import subprocess
+        import sys
+        import tempfile
+        import textwrap
+
+        wf_text = (ROOT / ".github" / "workflows" / "release-mac.yml").read_text(encoding="utf-8")
+        marker = "      - name: Configure temporary keychain, Developer ID certificate and provisioning profile\n"
+        self.assertIn(marker, wf_text)
+        rest = wf_text.split(marker, 1)[1]
+        run_block = rest.split("        run: |\n", 1)[1].split("\n      - name: ", 1)[0]
+        step_script = textwrap.dedent(run_block)
+
+        def b64_plist(payload: dict) -> str:
+            return base64.b64encode(plistlib.dumps(payload)).decode("ascii")
+
+        def make_main_profile(*, include_weatherkit: bool = True, is_xcode_managed: bool = False) -> dict:
+            ent = {
+                "com.apple.application-identifier": "ABCDE12345.com.momentsphotomemory.Moments",
+                "com.apple.developer.aps-environment": "production",
+                "com.apple.developer.icloud-container-identifiers": ["iCloud.com.momentsphotomemory.Moments"],
+                "com.apple.security.application-groups": ["group.com.momentsphotomemory.Moments"],
+            }
+            if include_weatherkit:
+                ent["com.apple.developer.weatherkit"] = True
+            return {
+                "UUID": "11111111-2222-3333-4444-555555555555",
+                "IsXcodeManaged": is_xcode_managed,
+                "Entitlements": ent,
+            }
+
+        def make_widget_profile(*, get_task_allow: bool = False, provisioned_devices: list[str] | None = None, is_xcode_managed: bool = False) -> dict:
+            ent = {
+                "com.apple.application-identifier": "ABCDE12345.com.momentsphotomemory.Moments.MacWidgets",
+                "com.apple.security.application-groups": ["group.com.momentsphotomemory.Moments"],
+            }
+            if get_task_allow:
+                ent["get-task-allow"] = True
+            payload: dict = {
+                "UUID": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+                "IsXcodeManaged": is_xcode_managed,
+                "Entitlements": ent,
+            }
+            if provisioned_devices is not None:
+                payload["ProvisionedDevices"] = provisioned_devices
+            return payload
+
+        def run_case(main_profile: dict, widget_profile_b64: str) -> tuple[subprocess.CompletedProcess[str], str]:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                stub_bin = root / "bin"
+                stub_bin.mkdir()
+                runner_temp = root / "runner-temp"
+                runner_temp.mkdir()
+                fake_home = root / "home"
+                fake_home.mkdir()
+                github_env = root / "github.env"
+                github_env.write_text("", encoding="utf-8")
+
+                def write_exec(path: Path, body: str) -> None:
+                    path.write_text(body, encoding="utf-8")
+                    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+
+                write_exec(stub_bin / "uuidgen", "#!/bin/sh\necho 00000000-0000-0000-0000-000000000000\n")
+                write_exec(
+                    stub_bin / "base64",
+                    f"#!{sys.executable}\n"
+                    "import base64, sys\n"
+                    "sys.stdout.buffer.write(base64.b64decode(sys.stdin.buffer.read()))\n",
+                )
+                write_exec(
+                    stub_bin / "security",
+                    "#!/bin/sh\n"
+                    "case \"$1\" in\n"
+                    "  find-identity) echo '  1) DEADBEEF \"Developer ID Application: Synthetic (ABCDE12345)\"' ;;\n"
+                    "  list-keychains) echo '    \"/tmp/login.keychain-db\"' ;;\n"
+                    "  cms) cat \"$4\" ;;\n"
+                    "  *) exit 0 ;;\n"
+                    "esac\n",
+                )
+                plist_buddy = stub_bin / "PlistBuddy"
+                write_exec(
+                    plist_buddy,
+                    f"#!{sys.executable}\n"
+                    "import plistlib, sys\n"
+                    "cmd, plist_path = sys.argv[2], sys.argv[3]\n"
+                    "key_path = [p for p in cmd.split(' ', 1)[1].split(':') if p]\n"
+                    "with open(plist_path, 'rb') as h: cur = plistlib.load(h)\n"
+                    "for k in key_path:\n"
+                    "    if isinstance(cur, dict) and k in cur: cur = cur[k]\n"
+                    "    else: sys.exit(1)\n"
+                    "if isinstance(cur, bool): print('true' if cur else 'false')\n"
+                    "else: print(cur)\n",
+                )
+
+                patched = step_script.replace("/usr/libexec/PlistBuddy", str(plist_buddy))
+                env = dict(os.environ)
+                env.update({
+                    "PATH": f"{stub_bin}:{env.get('PATH', '')}",
+                    "HOME": str(fake_home),
+                    "RUNNER_TEMP": str(runner_temp),
+                    "GITHUB_ENV": str(github_env),
+                    "GITHUB_RUN_ID": "12345",
+                    "NOTARIZE": "false",
+                    "APPLE_TEAM_ID": "ABCDE12345",
+                    "APPLE_CERTIFICATE": base64.b64encode(b"fake-p12").decode("ascii"),
+                    "APPLE_CERTIFICATE_PASSWORD": "pw",
+                    "APPLE_PROVISIONING_PROFILE": b64_plist(main_profile),
+                    "APPLE_MAC_WIDGET_PROVISIONING_PROFILE": widget_profile_b64,
+                    "APPLE_ID": "",
+                    "APPLE_PASSWORD": "",
+                })
+                res = subprocess.run(["/bin/bash", "-c", patched], cwd=ROOT, env=env, capture_output=True, text=True)
+                return res, github_env.read_text(encoding="utf-8")
+
+        # Valid main + valid Developer ID widget profile succeeds and exports WIDGET_PROFILE_UUID.
+        ok, gh_env = run_case(make_main_profile(), b64_plist(make_widget_profile()))
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+        self.assertIn("WIDGET_PROFILE_UUID=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", gh_env)
+
+        # Main profile missing WeatherKit fails early.
+        no_wk, _ = run_case(make_main_profile(include_weatherkit=False), b64_plist(make_widget_profile()))
+        self.assertNotEqual(no_wk.returncode, 0)
+        self.assertIn("WeatherKit", no_wk.stdout + no_wk.stderr)
+
+        # Empty or whitespace-only widget profile fails when MomentsMacWidgets is present.
+        for blank in ("", "   \n\t "):
+            empty_w, _ = run_case(make_main_profile(), blank)
+            self.assertNotEqual(empty_w.returncode, 0)
+            self.assertIn("APPLE_MAC_WIDGET_PROVISIONING_PROFILE", empty_w.stdout + empty_w.stderr)
+
+        # Development widget profile with ProvisionedDevices fails.
+        dev_devices, _ = run_case(make_main_profile(), b64_plist(make_widget_profile(provisioned_devices=["UDID-1"])))
+        self.assertNotEqual(dev_devices.returncode, 0)
+        self.assertIn("ProvisionedDevices", dev_devices.stdout + dev_devices.stderr)
+
+        # Debuggable widget profile (get-task-allow=true) fails.
+        dev_debug, _ = run_case(make_main_profile(), b64_plist(make_widget_profile(get_task_allow=True)))
+        self.assertNotEqual(dev_debug.returncode, 0)
+        self.assertIn("get-task-allow", dev_debug.stdout + dev_debug.stderr)
+
+        # Mismatched IsXcodeManaged between main and widget profile fails.
+        mismatch, _ = run_case(
+            make_main_profile(is_xcode_managed=False),
+            b64_plist(make_widget_profile(is_xcode_managed=True)),
+        )
+        self.assertNotEqual(mismatch.returncode, 0)
+        self.assertIn("IsXcodeManaged", mismatch.stdout + mismatch.stderr)
+
+    def test_release_scripts_reject_bad_app_group_and_mismatched_extension_versions(self):
+        import os
+        import shutil
+        import subprocess
+        import tempfile
+
+        def make_temp_repo(tmp: Path, signing_text: str, project_text: str) -> Path:
+            repo = tmp / "repo"
+            (repo / "scripts").mkdir(parents=True)
+            (repo / "macos" / "Config").mkdir(parents=True)
+            shutil.copy2(ROOT / "scripts" / "release_mac.sh", repo / "scripts" / "release_mac.sh")
+            shutil.copy2(ROOT / "scripts" / "release_ios.sh", repo / "scripts" / "release_ios.sh")
+            (repo / "macos" / "Config" / "Signing.xcconfig").write_text(signing_text, encoding="utf-8")
+            (repo / "macos" / "project.yml").write_text(project_text, encoding="utf-8")
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.email", "test@example.invalid"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+            subprocess.run(["git", "add", "."], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, check=True)
+            return repo
+
+        base_signing = (MACOS / "Config" / "Signing.xcconfig").read_text(encoding="utf-8")
+        base_project = (MACOS / "project.yml").read_text(encoding="utf-8")
+
+        def run_dry(repo: Path, script_name: str, out_dir: Path) -> subprocess.CompletedProcess[str]:
+            env = {k: v for k, v in os.environ.items() if not k.startswith(("MOMENTS_TEAM_ID", "MOMENTS_ASC_"))}
+            env["MOMENTS_TEAM_ID"] = "ABCDE12345"
+            return subprocess.run(
+                ["bash", str(repo / "scripts" / script_name), "--dry-run", "--out", str(out_dir)],
+                cwd=repo, env=env, capture_output=True, text=True,
+            )
+
+        # Bad App Group values must fail before archiving in both release_mac.sh and release_ios.sh.
+        for bad_group in ("", "group.com.momentsphotomemory.Moments.dev", "com.invalid.group"):
+            with tempfile.TemporaryDirectory() as tmp:
+                tmp_path = Path(tmp)
+                mutated_signing = base_signing.replace(
+                    "MOMENTS_APP_GROUP = group.com.momentsphotomemory.Moments",
+                    f"MOMENTS_APP_GROUP = {bad_group}",
+                )
+                repo = make_temp_repo(tmp_path, mutated_signing, base_project)
+                for script_name in ("release_mac.sh", "release_ios.sh"):
+                    res = run_dry(repo, script_name, tmp_path / "out.noindex" / script_name)
+                    self.assertNotEqual(res.returncode, 0, f"{script_name} accepted bad App Group {bad_group!r}")
+                    self.assertNotIn("xcodebuild archive", res.stdout)
+
+        # Mismatched MomentsMacWidgets MARKETING_VERSION fails release_mac.sh before archiving.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            head, tail = base_project.split("  MomentsMacWidgets:\n", 1)
+            mutated_project = head + "  MomentsMacWidgets:\n" + tail.replace('MARKETING_VERSION: "1.0.2"', 'MARKETING_VERSION: "9.9.9"', 1)
+            repo = make_temp_repo(tmp_path, base_signing, mutated_project)
+            res = run_dry(repo, "release_mac.sh", tmp_path / "out.noindex" / "mac")
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("MomentsMacWidgets MARKETING_VERSION", res.stderr)
+            self.assertNotIn("xcodebuild archive", res.stdout)
+
+        # Mismatched MomentsPhoneWidgets MARKETING_VERSION fails release_ios.sh before archiving.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            head, tail = base_project.split("  MomentsPhoneWidgets:\n", 1)
+            mutated_project = head + "  MomentsPhoneWidgets:\n" + tail.replace('MARKETING_VERSION: "1.0.2"', 'MARKETING_VERSION: "9.9.9"', 1)
+            repo = make_temp_repo(tmp_path, base_signing, mutated_project)
+            res = run_dry(repo, "release_ios.sh", tmp_path / "out.noindex" / "ios")
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("MomentsPhoneWidgets MARKETING_VERSION", res.stderr)
+            self.assertNotIn("xcodebuild archive", res.stdout)
+
+        # Present MomentsShareExtension with mismatched MARKETING_VERSION fails release_ios.sh before archiving.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            share_stub = (
+                "\n  MomentsShareExtension:\n"
+                "    type: app-extension\n"
+                "    settings:\n"
+                "      base:\n"
+                '        MARKETING_VERSION: "9.9.9"\n'
+            )
+            mutated_project = base_project.replace("\nschemes:\n", share_stub + "\nschemes:\n", 1)
+            repo = make_temp_repo(tmp_path, base_signing, mutated_project)
+            res = run_dry(repo, "release_ios.sh", tmp_path / "out.noindex" / "ios-share")
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("MomentsShareExtension MARKETING_VERSION", res.stderr)
+            self.assertNotIn("xcodebuild archive", res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

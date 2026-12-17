@@ -84,19 +84,45 @@ case "$bundle_id" in
     echo "release: bundle identifier '$bundle_id' is not the final one." >&2
     exit 1 ;;
 esac
+case "$app_group" in
+  ""|*.dev)
+    echo "release: App Group '$app_group' is missing or a dev group; release builds use the production App Group." >&2
+    exit 1 ;;
+  group.*) ;;
+  *)
+    echo "release: App Group '$app_group' must start with 'group.'." >&2
+    exit 1 ;;
+esac
 display_name="Moments"
 
-# One version for both apps: the iPhone target's MARKETING_VERSION must
-# equal the Mac app's (the first one in project.yml).
+target_version() {
+  awk -v target="$1" '
+    $0 ~ "^  " target ":$" { inside = 1; next }
+    /^  [A-Za-z][A-Za-z0-9_]*:$/ { inside = 0 }
+    inside && /MARKETING_VERSION:/ { gsub(/[^0-9.]/, "", $2); print $2; exit }
+  ' "$macos/project.yml"
+}
+
+# One version for both apps and embedded extensions: every target's
+# MARKETING_VERSION must equal the Mac app's.
 versions="$(sed -n 's/^[[:space:]]*MARKETING_VERSION:[[:space:]]*"\{0,1\}\([0-9.]*\)"\{0,1\}.*/\1/p' "$macos/project.yml")"
 mac_version="$(head -n 1 <<<"$versions")"
-phone_version="$(awk '/^  MomentsPhone:$/ { inside = 1; next } /^  [A-Za-z]+:$/ { inside = 0 } inside && /MARKETING_VERSION:/ { gsub(/[^0-9.]/, "", $2); print $2; exit }' "$macos/project.yml")"
+phone_version="$(target_version MomentsPhone)"
 [[ -n "$mac_version" && -n "$phone_version" ]] || { echo "release: no MARKETING_VERSION in macos/project.yml" >&2; exit 1; }
 if [[ "$mac_version" != "$phone_version" ]]; then
   echo "release: the iPhone app is version $phone_version but the Mac app $mac_version; one version for both." >&2
   exit 1
 fi
 version="$phone_version"
+for ext_target in MomentsPhoneWidgets MomentsShareExtension; do
+  if grep -q "^  ${ext_target}:$" "$macos/project.yml"; then
+    ext_version="$(target_version "$ext_target")"
+    if [[ -z "$ext_version" || "$ext_version" != "$version" ]]; then
+      echo "release: $ext_target MARKETING_VERSION is '${ext_version:-missing}', expected '$version'." >&2
+      exit 1
+    fi
+  fi
+done
 if [[ "$(git -C "$root" rev-parse --is-shallow-repository)" == "true" ]]; then
   echo "release: this clone is shallow; run 'git fetch --unshallow' first so the build number is right." >&2
   [[ $dry_run -eq 1 ]] || exit 1
@@ -279,6 +305,7 @@ if [[ $dry_run -eq 0 ]]; then
       || { echo "release: $appex_name has no embedded.mobileprovision" >&2; exit 1; }
     [[ -f "$appex/PrivacyInfo.xcprivacy" ]] \
       || { echo "release: $appex_name has no PrivacyInfo.xcprivacy" >&2; exit 1; }
+    plutil -lint "$appex/PrivacyInfo.xcprivacy"
     codesign --verify --strict --verbose=2 "$appex"
     appex_sig="$(codesign -dvv "$appex" 2>&1)"
     grep -q '^Authority=Apple Distribution' <<<"$appex_sig" \

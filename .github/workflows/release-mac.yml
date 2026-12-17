@@ -10,7 +10,13 @@ name: Release Mac
 #   APPLE_CERTIFICATE_PASSWORD   Password used to export that .p12
 #   APPLE_PROVISIONING_PROFILE   Base64-encoded Developer ID .provisionprofile
 #                                for com.momentsphotomemory.Moments (CloudKit
-#                                Production + aps-environment=production)
+#                                Production, aps-environment=production,
+#                                WeatherKit, App Group)
+#   APPLE_MAC_WIDGET_PROVISIONING_PROFILE
+#                                Base64-encoded Developer ID .provisionprofile
+#                                for com.momentsphotomemory.Moments.MacWidgets
+#                                (App Group; required when MomentsMacWidgets
+#                                target is present in macos/project.yml)
 #   APPLE_TEAM_ID                Apple Developer Team ID
 #   APPLE_ID                     Apple Developer account email (for notarytool)
 #   APPLE_PASSWORD               App-specific password (for notarytool)
@@ -308,6 +314,8 @@ jobs:
             || { echo "::error::Provisioning profile does not include iCloud.com.momentsphotomemory.Moments."; exit 1; }
           grep -q "<string>group.com.momentsphotomemory.Moments</string>" "$profile_plist" \
             || { echo "::error::Provisioning profile does not include App Group group.com.momentsphotomemory.Moments."; exit 1; }
+          grep -q "<key>com.apple.developer.weatherkit</key>" "$profile_plist" \
+            || { echo "::error::Provisioning profile does not include WeatherKit entitlement."; exit 1; }
 
           xcode_profiles="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
           legacy_profiles="$HOME/Library/MobileDevice/Provisioning Profiles"
@@ -317,7 +325,13 @@ jobs:
           echo "Installed Developer ID provisioning profile ($profile_uuid, xcode_managed=$profile_is_xcode_managed)."
 
           widget_profile_uuid=""
-          if [[ -n "${APPLE_MAC_WIDGET_PROVISIONING_PROFILE:-}" ]]; then
+          trimmed_widget_profile="${APPLE_MAC_WIDGET_PROVISIONING_PROFILE:-}"
+          trimmed_widget_profile="${trimmed_widget_profile//[[:space:]]/}"
+          if grep -q '^  MomentsMacWidgets:$' macos/project.yml && [[ -z "$trimmed_widget_profile" ]]; then
+            echo "::error::APPLE_MAC_WIDGET_PROVISIONING_PROFILE secret is required when MomentsMacWidgets is present."
+            exit 1
+          fi
+          if [[ -n "$trimmed_widget_profile" ]]; then
             widget_profile_file="$RUNNER_TEMP/moments-mac-widgets-developer-id.provisionprofile"
             widget_profile_plist="$RUNNER_TEMP/moments-mac-widgets-profile.plist"
             printf '%s' "$APPLE_MAC_WIDGET_PROVISIONING_PROFILE" | base64 -D > "$widget_profile_file"
@@ -331,9 +345,26 @@ jobs:
             fi
             grep -q "<string>group.com.momentsphotomemory.Moments</string>" "$widget_profile_plist" \
               || { echo "::error::Mac widget provisioning profile does not include App Group group.com.momentsphotomemory.Moments."; exit 1; }
+            widget_get_task_allow="$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:get-task-allow' "$widget_profile_plist" 2>/dev/null || echo "false")"
+            if [[ "$widget_get_task_allow" == "true" ]]; then
+              echo "::error::Mac widget provisioning profile allows debugging (get-task-allow=true; Development profile?)."
+              exit 1
+            fi
+            if /usr/libexec/PlistBuddy -c 'Print :ProvisionedDevices' "$widget_profile_plist" >/dev/null 2>&1; then
+              echo "::error::Mac widget provisioning profile lists ProvisionedDevices (Development profile instead of Developer ID)."
+              exit 1
+            fi
+            widget_is_xcode_managed="$(/usr/libexec/PlistBuddy -c 'Print :IsXcodeManaged' "$widget_profile_plist" 2>/dev/null || echo "false")"
+            if [[ "$widget_is_xcode_managed" != "true" ]]; then
+              widget_is_xcode_managed="false"
+            fi
+            if [[ "$widget_is_xcode_managed" != "$profile_is_xcode_managed" ]]; then
+              echo "::error::Mac widget provisioning profile IsXcodeManaged='$widget_is_xcode_managed' does not match main profile IsXcodeManaged='$profile_is_xcode_managed'."
+              exit 1
+            fi
             cp "$widget_profile_file" "$xcode_profiles/${widget_profile_uuid}.provisionprofile"
             cp "$widget_profile_file" "$legacy_profiles/${widget_profile_uuid}.provisionprofile"
-            echo "Installed Mac widget Developer ID provisioning profile ($widget_profile_uuid)."
+            echo "Installed Mac widget Developer ID provisioning profile ($widget_profile_uuid, xcode_managed=$widget_is_xcode_managed)."
           fi
 
           notary_profile=""

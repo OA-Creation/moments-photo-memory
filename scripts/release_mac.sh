@@ -124,9 +124,33 @@ case "$bundle_id" in
     fi
     exit 1 ;;
 esac
+case "$app_group" in
+  ""|*.dev)
+    echo "release: App Group '$app_group' is missing or a dev group; release builds use the production App Group." >&2
+    exit 1 ;;
+  group.*) ;;
+  *)
+    echo "release: App Group '$app_group' must start with 'group.'." >&2
+    exit 1 ;;
+esac
+
+target_version() {
+  awk -v target="$1" '
+    $0 ~ "^  " target ":$" { inside = 1; next }
+    /^  [A-Za-z][A-Za-z0-9_]*:$/ { inside = 0 }
+    inside && /MARKETING_VERSION:/ { gsub(/[^0-9.]/, "", $2); print $2; exit }
+  ' "$macos/project.yml"
+}
 
 version="$(sed -n 's/^[[:space:]]*MARKETING_VERSION:[[:space:]]*"\{0,1\}\([0-9.]*\)"\{0,1\}.*/\1/p' "$macos/project.yml" | head -n 1)"
 [[ -n "$version" ]] || { echo "release: no MARKETING_VERSION in macos/project.yml" >&2; exit 1; }
+if grep -q '^  MomentsMacWidgets:$' "$macos/project.yml"; then
+  mac_widget_version="$(target_version MomentsMacWidgets)"
+  if [[ -z "$mac_widget_version" || "$mac_widget_version" != "$version" ]]; then
+    echo "release: MomentsMacWidgets MARKETING_VERSION is '${mac_widget_version:-missing}', expected '$version'." >&2
+    exit 1
+  fi
+fi
 # The build number only ever goes up: it is the number of commits on HEAD,
 # which a shallow clone would get wrong.
 if [[ "$(git -C "$root" rev-parse --is-shallow-repository)" == "true" ]]; then
