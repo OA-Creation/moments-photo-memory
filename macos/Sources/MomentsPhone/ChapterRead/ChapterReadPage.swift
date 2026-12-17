@@ -481,11 +481,8 @@ struct ChapterReadPage: View {
             }
             .presentationDetents([.medium, .large])
         }
-        .sheet(item: $renamingTarget) { (target: ChapterRenameTarget) in
-            ChapterRenameSheet(initialName: target.currentName) { (updatedName: String) in
-                _ = shelf.renameChapter(id: target.id, to: updatedName)
-            }
-            .presentationDetents([.fraction(0.32), .medium])
+        .chapterRenameAlert(target: $renamingTarget) { (target: ChapterRenameTarget, updatedName: String) in
+            _ = shelf.renameChapter(id: target.id, to: updatedName)
         }
         .fullScreenCover(item: $playingFilm) { (item: ChapterFilmPlaybackItem) in
             ChapterFilmPlayerView(url: item.url)

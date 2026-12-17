@@ -142,7 +142,43 @@ final class ChaptersUITests: PhoneUITestCase {
         XCTAssertTrue(rename.waitForExistence(timeout: timeout), "a long press on a card did not open its menu")
         expect("chapters.card.preview", "the chapter was not lifted above its menu")
         rename.tap()
-        expect("chapter.rename.field", "Rename from the card menu did not open the rename sheet")
+        let renameAlert: XCUIElement = app.alerts.firstMatch
+        XCTAssertTrue(renameAlert.waitForExistence(timeout: timeout), "Rename from the card menu did not open the native rename alert")
+        XCTAssertTrue(renameAlert.textFields.firstMatch.waitForExistence(timeout: timeout), "Native rename alert did not contain a text field")
+    }
+
+    func testChapterRenameUsesNativeAlertAndSavesNewName() {
+        launch()
+        XCTAssertTrue(openTab("tab.chapters"), "the tab bar has no Chapters tab")
+        let card: XCUIElement = expect("chapters.card", "Chapters did not show any chapter card")
+        card.press(forDuration: 1.2)
+
+        let rename: XCUIElement = app.buttons["Rename"].firstMatch
+        XCTAssertTrue(rename.waitForExistence(timeout: timeout), "a long press on a card did not open its menu")
+        rename.tap()
+
+        let alert: XCUIElement = app.alerts.firstMatch
+        XCTAssertTrue(alert.waitForExistence(timeout: timeout), "Rename should present a native system alert")
+        let field: XCUIElement = alert.textFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: timeout), "Rename alert should contain a TextField")
+
+        // Clear existing name and enter a fresh title.
+        field.tap()
+        if let existing = field.value as? String, !existing.isEmpty {
+            let deleteAll = String(repeating: XCUIKeyboardKey.delete.rawValue, count: existing.count)
+            field.typeText(deleteAll)
+        }
+        field.typeText("Golden Coast")
+
+        let saveButton: XCUIElement = alert.buttons["Save"].firstMatch
+        XCTAssertTrue(saveButton.waitForExistence(timeout: timeout), "Rename alert should have a Save button")
+        saveButton.tap()
+
+        XCTAssertTrue(alert.waitForNonExistence(timeout: timeout), "Rename alert should dismiss after Save")
+        XCTAssertTrue(
+            app.staticTexts["Golden Coast"].firstMatch.waitForExistence(timeout: timeout),
+            "renamed chapter title should appear on the chapter card"
+        )
     }
 
     func testNotSharedAndJoiningStates() {

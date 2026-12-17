@@ -30,43 +30,47 @@ struct EarlierVersionsSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        PhoneSheet(sheetTitle) {
-            VStack(alignment: .leading, spacing: 12) {
-                versionCard(
-                    itemID: EarlierVersionsTranslationRule.currentItemID(memoryID: history.memoryID),
-                    label: String(localized: "Now · \(Self.formatTimestamp(history.currentUpdatedAt))"),
-                    text: history.currentText,
-                    identifier: "writing.earlierVersions.current"
-                )
-
-                ForEach(history.earlier) { (version: WritingEarlierVersion) in
+        PhoneNavigationSheet {
+            PhoneSheetPage {
+                VStack(alignment: .leading, spacing: 12) {
                     versionCard(
-                        itemID: EarlierVersionsTranslationRule.revisionItemID(versionID: version.id),
-                        label: Self.earlierLabel(for: version),
-                        text: version.text,
-                        identifier: "writing.earlierVersions.item.\(version.id)"
+                        itemID: EarlierVersionsTranslationRule.currentItemID(memoryID: history.memoryID),
+                        label: String(localized: "Now · \(Self.formatTimestamp(history.currentUpdatedAt))"),
+                        text: history.currentText,
+                        identifier: "writing.earlierVersions.current"
                     )
-                }
 
-                Text("The same memory was changed on two devices at once, and the newer one was kept. The other one is saved here and won’t be lost. Touch and hold to copy.")
-                    .font(.footnote)
-                    .foregroundStyle(Paper.muted)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 4)
-                    .padding(.top, 4)
-                    .accessibilityIdentifier("writing.earlierVersions.note")
+                    ForEach(history.earlier) { (version: WritingEarlierVersion) in
+                        versionCard(
+                            itemID: EarlierVersionsTranslationRule.revisionItemID(versionID: version.id),
+                            label: Self.earlierLabel(for: version),
+                            text: version.text,
+                            identifier: "writing.earlierVersions.item.\(version.id)"
+                        )
+                    }
+
+                    Text("The same memory was changed on two devices at once, and the newer one was kept. The other one is saved here and won’t be lost. Touch and hold to copy.")
+                        .font(.footnote)
+                        .foregroundStyle(Paper.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 4)
+                        .padding(.top, 4)
+                        .accessibilityIdentifier("writing.earlierVersions.note")
+                }
             }
-        } leading: {
-            PhoneGlassButton("Close", symbol: "xmark", glass: .regular, iconOnly: true) {
-                dismiss()
+            .navigationTitle(sheetTitle)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(role: .close) {
+                        dismiss()
+                    }
+                    .accessibilityIdentifier("writing.earlierVersions.close")
+                }
             }
-            .accessibilityIdentifier("writing.earlierVersions.close")
-        } trailing: {
-            EmptyView()
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("writing.earlierVersions.sheet")
         }
         .presentationDetents([.medium, .large])
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("writing.earlierVersions.sheet")
     }
 
     private var sheetTitle: String {
