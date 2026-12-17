@@ -1094,6 +1094,187 @@ final class MacUnifiedHeroCompositorM1Tests: XCTestCase {
         XCTAssertGreaterThan(widthAfter, widthBeforeRetargets + 20, "Hero must continue growing during rapid retargets")
     }
 
+    /// Regression test for `#16 chapter open` mid-flight snap-back: when a
+    /// retarget arrives after the first frame (`>= 16 ms`) while Core Animation's
+    /// `presentation()` is nil, `animateHero` must continue from the current
+    /// model frame rather than falling back to `activeLegStart` (`fromRect`).
+    func testMidFlightRetargetWithNilPresentationContinuesFromModelFrameInsteadOfSnappingBack() throws {
+        let img = makeThreeBandImage(width: 600, height: 800)
+        let fromRect = CGRect(x: 84, y: 469, width: 149, height: 118)
+        let predictedTo = CGRect(x: 0, y: 0, width: 695, height: 261)
+        let retargetedTo = CGRect(x: 0, y: 0, width: 710, height: 261)
+
+        func makeSpec(to target: CGRect) -> MacHeroCardSpec {
+            MacHeroCardSpec(
+                id: "chapter-nil-presentation-retarget",
+                image: img,
+                solidFill: nil,
+                fromRect: fromRect,
+                fromRotation: -2,
+                fromBorder: 6,
+                fromCornerRadius: 0,
+                fromFocus: CoverFocus(x: 0.5, y: 0.5),
+                toRect: target,
+                toRotation: 0,
+                toBorder: 0,
+                toCornerRadius: 0,
+                toFocus: CoverFocus(x: 0.5, y: 0.5),
+                step: .open,
+                showsShadow: false,
+                shadowOpacity: 0,
+                shadowRadius: 0,
+                shadowOffset: .zero,
+                backs: [],
+                backsStepAsideOnStart: false,
+                backsReturnDelay: 0.08,
+                fadeOutOnArrival: false,
+                isFadingOut: false
+            )
+        }
+
+        let view = MacHeroCompositorView(frame: NSRect(x: 0, y: 0, width: 710, height: 652))
+        view.apply(spec: makeSpec(to: predictedTo))
+
+        let win = NSWindow(
+            contentRect: NSRect(x: -5000, y: -5000, width: 710, height: 652),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        win.alphaValue = 0
+        win.contentView = view
+        // Wait past the 16 ms same-frame window without flushing CA so `presentation()`
+        // is still nil when the mid-flight retarget arrives.
+        Thread.sleep(forTimeInterval: 0.025)
+        XCTAssertFalse(view.hasActiveHeroPresentationLayer, "Precondition: presentation() must be nil before flush")
+
+        view.apply(spec: makeSpec(to: retargetedTo))
+        win.layoutIfNeeded()
+        win.displayIfNeeded()
+        CATransaction.flush()
+
+        let widthAfterRetarget = view.currentHeroPresentationBoundingFrame.width
+        XCTAssertGreaterThan(
+            widthAfterRetarget,
+            predictedTo.width - 10,
+            "Mid-flight retarget with nil presentation() must continue from the model frame (\(predictedTo.width)), not snap back to fromRect (\(fromRect.width)); got \(widthAfterRetarget)"
+        )
+
+        // Every spring animation (including zero-delay takeoff springs) must clamp
+        // backwards to `fromValue` so Frame 0 never renders the model-layer target.
+        let immediateSpring = MacHeroCompositorView.springRect(
+            keyPath: "bounds",
+            from: fromRect,
+            to: predictedTo,
+            step: .open,
+            delay: 0
+        )
+        XCTAssertEqual(immediateSpring.fillMode, .backwards)
+    }
+
+    /// Regression test for `#16 chapter open` under legacy vs. overlay scrollbars:
+    /// a transient unscrolled cover width (`695 -> 710 -> 695`) while `ScrollView`
+    /// mounts its legacy scroller must not mutate `ChapterFlight.shot.to` or start
+    /// a second `animateHero` leg, while genuine layout changes still retarget.
+    func testChapterFlightIgnoresTransientLegacyScrollerWidthBounceAcrossScrollbarModes() throws {
+        let pageBounds = CGRect(x: 190, y: 0, width: 710, height: 652)
+        let legacyPredicted = try XCTUnwrap(
+            MacHeroLayout.predictedCoverFrame(
+                pageBounds: pageBounds,
+                coverHeight: 261,
+                scrollerStyle: .legacy,
+                legacyScrollerWidth: 15
+            )
+        )
+        let transientUnscrolled = CGRect(x: 190, y: 0, width: 710, height: 261)
+        let resizedCover = CGRect(x: 190, y: 0, width: 640, height: 261)
+        let shiftedCover = CGRect(x: 190, y: 24, width: 710, height: 261)
+
+        // Legacy scrollbars ("Show scroll bars: Always"): ignore the 695 -> 710 transient bounce.
+        XCTAssertTrue(
+            ChapterFlight.isTransientLegacyScrollerWidthMismatch(
+                currentTarget: legacyPredicted,
+                reported: transientUnscrolled,
+                pageBounds: pageBounds,
+                scrollerStyle: .legacy,
+                legacyScrollerWidth: 15
+            )
+        )
+        // Genuine width or origin changes under legacy scrollbars still retarget.
+        XCTAssertFalse(
+            ChapterFlight.isTransientLegacyScrollerWidthMismatch(
+                currentTarget: legacyPredicted,
+                reported: resizedCover,
+                pageBounds: pageBounds,
+                scrollerStyle: .legacy,
+                legacyScrollerWidth: 15
+            )
+        )
+        XCTAssertFalse(
+            ChapterFlight.isTransientLegacyScrollerWidthMismatch(
+                currentTarget: legacyPredicted,
+                reported: shiftedCover,
+                pageBounds: pageBounds,
+                scrollerStyle: .legacy,
+                legacyScrollerWidth: 15
+            )
+        )
+        // Automatic / overlay scrollbars never ignore width differences.
+        let overlayPredicted = try XCTUnwrap(
+            MacHeroLayout.predictedCoverFrame(
+                pageBounds: pageBounds,
+                coverHeight: 261,
+                scrollerStyle: .overlay,
+                legacyScrollerWidth: 15
+            )
+        )
+        XCTAssertEqual(overlayPredicted, transientUnscrolled)
+        XCTAssertFalse(
+            ChapterFlight.isTransientLegacyScrollerWidthMismatch(
+                currentTarget: legacyPredicted,
+                reported: transientUnscrolled,
+                pageBounds: pageBounds,
+                scrollerStyle: .overlay,
+                legacyScrollerWidth: 15
+            )
+        )
+
+        // End-to-end check on ChapterFlight.record(cover:of:item:) under the host's live scroller style.
+        let flight = ChapterFlight()
+        flight.record(page: pageBounds, titleBar: 52)
+        let item = MediaItem(id: "chapter-scroller-item", kind: .photo, width: 1200, height: 900)
+        flight.record(
+            prints: CGRect(x: 240, y: 120, width: 180, height: 140),
+            of: "trip-scroller",
+            covers: [item],
+            lifted: false,
+            scale: 1
+        )
+        XCTAssertTrue(flight.beginOpen("trip-scroller", reduceMotion: false))
+        let initialTarget = try XCTUnwrap(flight.shot?.to)
+        let unscrolledReport = CGRect(
+            x: pageBounds.minX,
+            y: pageBounds.minY,
+            width: pageBounds.width,
+            height: initialTarget.height
+        )
+        flight.record(cover: unscrolledReport, of: "trip-scroller", item: item)
+        XCTAssertEqual(
+            flight.shot?.to,
+            initialTarget,
+            "Transient unscrolled cover report must keep ChapterFlight.shot.to locked on predictedCoverFrame"
+        )
+        // A genuine resize still retargets cleanly.
+        let genuineResize = CGRect(
+            x: pageBounds.minX,
+            y: pageBounds.minY,
+            width: pageBounds.width - 80,
+            height: initialTarget.height
+        )
+        flight.record(cover: genuineResize, of: "trip-scroller", item: item)
+        XCTAssertEqual(flight.shot?.to, genuineResize)
+    }
+
     func testWorldOutlineBinaryParseAndPrewarm() {
         WorldOutline.prewarm()
         let outline = WorldOutline.shared

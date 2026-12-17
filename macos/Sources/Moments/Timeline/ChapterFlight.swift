@@ -1,3 +1,4 @@
+import AppKit
 import MomentsCore
 import SwiftUI
 
@@ -200,13 +201,51 @@ final class ChapterFlight {
             Self.note(under == nil ? "bar:paper" : "bar:cover")
         }
         // The cover the open flight is waiting for has been laid out, or
-        // has settled somewhere else since (the page's scroller came in
-        // once its days were laid out): the photo heads there instead.
-        if var shot, shot.direction == .open, shot.tripID == tripID,
-           shot.to.map({ (to: CGRect) -> Bool in !Self.isClose(to, frame) }) ?? true {
-            shot.to = frame
-            self.shot = shot
+        // has settled somewhere else since: retarget unless the report is only
+        // a transient legacy-scroller width bounce (`695 -> 710 -> 695`) while
+        // `ScrollView` is mounting its vertical scroller.
+        if var shot, shot.direction == .open, shot.tripID == tripID {
+            let needsRetarget: Bool = {
+                guard let to = shot.to else { return true }
+                if Self.isClose(to, frame) { return false }
+                if Self.isTransientLegacyScrollerWidthMismatch(
+                    currentTarget: to,
+                    reported: frame,
+                    pageBounds: bounds
+                ) {
+                    return false
+                }
+                return true
+            }()
+            if needsRetarget {
+                shot.to = frame
+                self.shot = shot
+            }
         }
+    }
+
+    /// True when `reported` differs from `currentTarget` solely by the legacy
+    /// vertical scrollbar width (matching `pageBounds.width` before the
+    /// `ScrollView` lays out its scroller), so an open flight already aimed at
+    /// `predictedCoverFrame` does not start a redundant mid-flight leg.
+    static func isTransientLegacyScrollerWidthMismatch(
+        currentTarget: CGRect,
+        reported: CGRect,
+        pageBounds: CGRect,
+        scrollerStyle: NSScroller.Style = NSScroller.preferredScrollerStyle,
+        legacyScrollerWidth: CGFloat = NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
+    ) -> Bool {
+        guard scrollerStyle == .legacy, legacyScrollerWidth > 0, pageBounds.width >= 1 else {
+            return false
+        }
+        let sameOriginAndHeight =
+            abs(currentTarget.minX - reported.minX) < 0.5
+            && abs(currentTarget.minY - reported.minY) < 0.5
+            && abs(currentTarget.height - reported.height) < 0.5
+        guard sameOriginAndHeight else { return false }
+        let widthDelta = reported.width - currentTarget.width
+        let matchesUnscrolledPageWidth = abs(reported.width - pageBounds.width) < 1.0
+        return matchesUnscrolledPageWidth && abs(widthDelta - legacyScrollerWidth) < 2.0
     }
 
     /// The open chapter switched to a different cover photo in place, so
