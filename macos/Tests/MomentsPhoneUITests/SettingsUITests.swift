@@ -33,6 +33,17 @@ final class SettingsUITests: PhoneUITestCase {
         _ = expect("settings.ai-enabled", "the AI organize toggle is missing")
         _ = expect("settings.ai-model", "the AI model row is missing")
 
+        // Product #33 iOS: manual media cache picker moved off the main screen into automatic management.
+        XCTAssertNil(
+            find("sharing.cache-budget-picker", timeout: 0.5),
+            "media cache limit picker should no longer appear on the main Settings screen"
+        )
+
+        // Product #38: calm iCloud backup note and one-tap Save Memories as Text action.
+        let exportRow: XCUIElement = scrollToElement("settings.export-memories", message: "Save Memories as Text row is missing")
+        XCTAssertTrue(exportRow.exists, "Save Memories as Text row should exist")
+        _ = scrollToElement("settings.icloud-backup-note", message: "calm iCloud automatic backup note is missing")
+
         _ = scrollToElement("settings.version", message: "the version row is missing")
         _ = scrollToElement("settings.sendDiagnostics", message: "the Send Diagnostics row is missing")
 
