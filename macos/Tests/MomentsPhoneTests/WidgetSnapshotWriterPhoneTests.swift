@@ -43,13 +43,23 @@ final class WidgetSnapshotWriterPhoneTests: XCTestCase {
         XCTAssertFalse(lockRaw.contains("HiddenPrivateMemoryLine"))
         XCTAssertEqual(writer.readLockScreenSnapshot()?.latestFromPartner?.hasNewMemory, true)
 
-        // Unsigned iOS build (empty MomentsAppGroupIdentifier) degrades to nil with zero reloads.
+        XCTAssertEqual(SettingsPage.widgetLockScreenHideAccessibilityIdentifier, "settings.widgets.alwaysHideLockScreen")
+        XCTAssertTrue(SettingsPage.isWidgetLockScreenToggleEnabled(for: writer))
+        XCTAssertFalse(writer.alwaysHideTextOnLockScreen)
+        writer.setAlwaysHideTextOnLockScreen(true)
+        XCTAssertTrue(writer.alwaysHideTextOnLockScreen)
+        XCTAssertTrue(try XCTUnwrap(writer.readSnapshot()).privacyPolicy.alwaysHideTextOnLockScreen)
+
+        // Unsigned/dev iOS build (empty MomentsAppGroupIdentifier) degrades to nil, disables the Settings toggle, and triggers zero reloads.
         XCTAssertNil(WidgetSnapshotWriter.resolveAppGroupID(
             infoPlistValue: "", bundleIdentifier: "com.momentsphotomemory.Moments.dev", isMacOS: false, entitlementCheck: { _ in true }
         ))
         var reloads = 0
         let unavailable = WidgetSnapshotWriter(containerURL: nil, defaults: nil, reloadTimelines: { reloads += 1 })
+        XCTAssertFalse(unavailable.isAvailable)
+        XCTAssertFalse(SettingsPage.isWidgetLockScreenToggleEnabled(for: unavailable))
         unavailable.setAlwaysHideTextOnLockScreen(true)
+        XCTAssertFalse(unavailable.alwaysHideTextOnLockScreen)
         unavailable.clearSnapshot()
         XCTAssertEqual(reloads, 0)
     }
