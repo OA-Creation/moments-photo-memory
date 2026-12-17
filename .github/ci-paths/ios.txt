@@ -7,6 +7,7 @@
 .github/ci-paths/ios.txt
 macos/Sources/MomentsPhone/**
 macos/Sources/MomentsShareExtension/**
+macos/Sources/MomentsWidgets/**
 macos/Tests/MomentsPhone*
 macos/MomentsCore/**
 macos/project.yml

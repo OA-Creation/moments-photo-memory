@@ -48,6 +48,7 @@ MIN_IOS = (26, 0)
 IPHONE_PATHS = (
     'macos/Sources/MomentsPhone/',
     'macos/Sources/MomentsShareExtension/',
+    'macos/Sources/MomentsWidgets/',
     'macos/Tests/MomentsPhone',
     'macos/MomentsCore/',
     'macos/project.yml',

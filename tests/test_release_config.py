@@ -82,14 +82,15 @@ class ReleaseConfigurationTests(unittest.TestCase):
         ):
             self.assertIn(setting, app_block)
         self.assertRegex(app_block, r'MARKETING_VERSION: "\d+\.\d+\.\d+"')
-        # Each app carries its own entitlements. The UI test runner has its
-        # own, which may only let it listen (a fake AI service on 127.0.0.1).
+        # Each app and widget extension carries its own entitlements. The UI test
+        # runner has its own, which may only let it listen (a fake AI service on 127.0.0.1).
         self.assertEqual(project.count("CODE_SIGN_ENTITLEMENTS: $(MOMENTS_ENTITLEMENTS)"), 1)
         phone_block = project.split("  MomentsPhone:\n", 1)[1].split("\n  MomentsPhoneTests:\n", 1)[0]
         self.assertIn("CODE_SIGN_ENTITLEMENTS: $(MOMENTS_PHONE_ENTITLEMENTS)", phone_block)
-        share_ext_block = project.split("  MomentsShareExtension:\n", 1)[1].split("\nschemes:\n", 1)[0]
-        self.assertIn("CODE_SIGN_ENTITLEMENTS: $(MOMENTS_SHARE_EXT_ENTITLEMENTS)", share_ext_block)
-        self.assertEqual(project.count("CODE_SIGN_ENTITLEMENTS"), 4)
+        self.assertEqual(project.count("CODE_SIGN_ENTITLEMENTS: $(MOMENTS_MAC_WIDGET_ENTITLEMENTS)"), 1)
+        self.assertEqual(project.count("CODE_SIGN_ENTITLEMENTS: $(MOMENTS_PHONE_WIDGET_ENTITLEMENTS)"), 1)
+        self.assertEqual(project.count("CODE_SIGN_ENTITLEMENTS: $(MOMENTS_SHARE_EXT_ENTITLEMENTS)"), 1)
+        self.assertEqual(project.count("CODE_SIGN_ENTITLEMENTS"), 6)
         ui_tests_block = project.split("\n  MomentsUITests:\n", 1)[1].split("\nschemes:\n", 1)[0]
         self.assertIn("CODE_SIGN_ENTITLEMENTS: Tests/MomentsUITests/MomentsUITests.entitlements", ui_tests_block)
         with open(MACOS / "Tests/MomentsUITests/MomentsUITests.entitlements", "rb") as handle:

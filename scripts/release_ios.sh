@@ -84,20 +84,45 @@ case "$bundle_id" in
     echo "release: bundle identifier '$bundle_id' is not the final one." >&2
     exit 1 ;;
 esac
+case "$app_group" in
+  ""|*.dev)
+    echo "release: App Group '$app_group' is missing or a dev group; release builds use the production App Group." >&2
+    exit 1 ;;
+  group.*) ;;
+  *)
+    echo "release: App Group '$app_group' must start with 'group.'." >&2
+    exit 1 ;;
+esac
 display_name="Moments"
 
-# One version for both apps: the iPhone target's MARKETING_VERSION must
-# equal the Mac app's (the first one in project.yml).
+target_version() {
+  awk -v target="$1" '
+    $0 ~ "^  " target ":$" { inside = 1; next }
+    /^  [A-Za-z][A-Za-z0-9_]*:$/ { inside = 0 }
+    inside && /MARKETING_VERSION:/ { gsub(/[^0-9.]/, "", $2); print $2; exit }
+  ' "$macos/project.yml"
+}
+
+# One version for both apps and embedded extensions: every target's
+# MARKETING_VERSION must equal the Mac app's.
 versions="$(sed -n 's/^[[:space:]]*MARKETING_VERSION:[[:space:]]*"\{0,1\}\([0-9.]*\)"\{0,1\}.*/\1/p' "$macos/project.yml")"
 mac_version="$(head -n 1 <<<"$versions")"
-phone_version="$(awk '/^  MomentsPhone:$/ { inside = 1; next } /^  [A-Za-z]+:$/ { inside = 0 } inside && /MARKETING_VERSION:/ { gsub(/[^0-9.]/, "", $2); print $2; exit }' "$macos/project.yml")"
-share_ext_version="$(awk '/^  MomentsShareExtension:$/ { inside = 1; next } /^  [A-Za-z]+:$/ { inside = 0 } inside && /MARKETING_VERSION:/ { gsub(/[^0-9.]/, "", $2); print $2; exit }' "$macos/project.yml")"
-[[ -n "$mac_version" && -n "$phone_version" && -n "$share_ext_version" ]] || { echo "release: no MARKETING_VERSION in macos/project.yml" >&2; exit 1; }
-if [[ "$mac_version" != "$phone_version" || "$phone_version" != "$share_ext_version" ]]; then
-  echo "release: version mismatch in macos/project.yml (Mac=$mac_version, iPhone=$phone_version, ShareExtension=$share_ext_version); one version for all." >&2
+phone_version="$(target_version MomentsPhone)"
+[[ -n "$mac_version" && -n "$phone_version" ]] || { echo "release: no MARKETING_VERSION in macos/project.yml" >&2; exit 1; }
+if [[ "$mac_version" != "$phone_version" ]]; then
+  echo "release: the iPhone app is version $phone_version but the Mac app $mac_version; one version for both." >&2
   exit 1
 fi
 version="$phone_version"
+for ext_target in MomentsPhoneWidgets MomentsShareExtension; do
+  if grep -q "^  ${ext_target}:$" "$macos/project.yml"; then
+    ext_version="$(target_version "$ext_target")"
+    if [[ -z "$ext_version" || "$ext_version" != "$version" ]]; then
+      echo "release: $ext_target MARKETING_VERSION is '${ext_version:-missing}', expected '$version'." >&2
+      exit 1
+    fi
+  fi
+done
 if [[ "$(git -C "$root" rev-parse --is-shallow-repository)" == "true" ]]; then
   echo "release: this clone is shallow; run 'git fetch --unshallow' first so the build number is right." >&2
   [[ $dry_run -eq 1 ]] || exit 1
@@ -150,6 +175,11 @@ fi
 
 run xcodegen generate --spec "$macos/project.yml"
 
+share_ext_arg=()
+if [[ -f "$macos/Config/MomentsShareExtension.entitlements" ]]; then
+  share_ext_arg=(MOMENTS_SHARE_EXT_ENTITLEMENTS=Config/MomentsShareExtension.entitlements)
+fi
+
 # The real identity, iCloud and push for Production; the export below signs
 # it for App Store Connect.
 run xcodebuild archive \
@@ -168,7 +198,8 @@ run xcodebuild archive \
   "MOMENTS_PHONE_DISPLAY_NAME=$display_name" \
   "MOMENTS_PHONE_APP_GROUP=$app_group" \
   MOMENTS_PHONE_ENTITLEMENTS=Config/MomentsPhone.entitlements \
-  MOMENTS_SHARE_EXT_ENTITLEMENTS=Config/MomentsShareExtension.entitlements \
+  MOMENTS_PHONE_WIDGET_ENTITLEMENTS=Config/MomentsPhoneWidgets.entitlements \
+  ${share_ext_arg[@]+"${share_ext_arg[@]}"} \
   "MOMENTS_PHONE_ICLOUD_CONTAINER=$container" \
   MOMENTS_PHONE_ICLOUD_ENVIRONMENT=Production \
   MOMENTS_APS_ENVIRONMENT=production
@@ -244,6 +275,8 @@ if [[ $dry_run -eq 0 ]]; then
     || { echo "release: the signed app does not name the container $container" >&2; exit 1; }
   grep -q "<string>$app_group</string>" "$out/entitlements.plist" \
     || { echo "release: the signed app does not name the App Group $app_group" >&2; exit 1; }
+  [[ "$(entitlement com.apple.developer.weatherkit)" == "true" ]] \
+    || { echo "release: the signed app has no WeatherKit entitlement" >&2; exit 1; }
   signed_container_env="$(entitlement com.apple.developer.icloud-container-environment)"
   signed_aps_env="$(entitlement aps-environment)"
   [[ "${signed_container_env:-Production}" == "Production" ]] \
@@ -256,26 +289,50 @@ if [[ $dry_run -eq 0 ]]; then
     || { echo "release: the signed app does not name App Group group.$bundle_id" >&2; exit 1; }
   [[ -f "$app/PrivacyInfo.xcprivacy" ]] \
     || { echo "release: the app has no privacy manifest" >&2; exit 1; }
-  share_ext="$app/PlugIns/MomentsShareExtension.appex"
-  [[ -d "$share_ext" ]] \
-    || { echo "release: missing embedded MomentsShareExtension.appex" >&2; exit 1; }
-  ext_info="$share_ext/Info.plist"
-  ext_val() { /usr/libexec/PlistBuddy -c "Print :$1" "$ext_info" 2>/dev/null || true; }
-  [[ "$(ext_val CFBundleIdentifier)" == "$bundle_id.ShareExtension" ]] \
-    || { echo "release: share extension bundle id $(ext_val CFBundleIdentifier), expected $bundle_id.ShareExtension" >&2; exit 1; }
-  [[ "$(ext_val CFBundleShortVersionString)" == "$version" && "$(ext_val CFBundleVersion)" == "$build" ]] \
-    || { echo "release: share extension version $(ext_val CFBundleShortVersionString) ($(ext_val CFBundleVersion)), expected $version ($build)" >&2; exit 1; }
-  ! grep -q "TRUEPREDICATE" "$ext_info" \
-    || { echo "release: share extension uses forbidden TRUEPREDICATE activation rule" >&2; exit 1; }
-  [[ -f "$share_ext/PrivacyInfo.xcprivacy" && -f "$share_ext/embedded.mobileprovision" ]] \
-    || { echo "release: share extension missing PrivacyInfo.xcprivacy or embedded.mobileprovision" >&2; exit 1; }
-  codesign -d --entitlements - --xml "$share_ext" > "$out/share-ext-entitlements.plist"
-  grep -q "<string>group.$bundle_id</string>" "$out/share-ext-entitlements.plist" \
-    || { echo "release: share extension missing App Group group.$bundle_id" >&2; exit 1; }
-  ! grep -q "com.apple.developer.icloud-services\|aps-environment" "$out/share-ext-entitlements.plist" \
-    || { echo "release: share extension must not claim iCloud or push entitlements" >&2; exit 1; }
-  [[ "$(/usr/libexec/PlistBuddy -c "Print :get-task-allow" "$out/share-ext-entitlements.plist" 2>/dev/null || true)" != "true" ]] \
-    || { echo "release: share extension allows debugging (get-task-allow=true)" >&2; exit 1; }
+  # Embedded iOS extensions (MomentsPhoneWidgets.appex and MomentsShareExtension.appex).
+  phone_widget_appex="$app/PlugIns/MomentsPhoneWidgets.appex"
+  [[ -d "$phone_widget_appex" ]] \
+    || { echo "release: missing embedded widget extension at $phone_widget_appex" >&2; exit 1; }
+  share_ext_appex="$app/PlugIns/MomentsShareExtension.appex"
+  [[ -d "$share_ext_appex" ]] \
+    || { echo "release: missing embedded Share Extension at $share_ext_appex" >&2; exit 1; }
+  while IFS= read -r appex; do
+    appex_name="$(basename "$appex")"
+    appex_info="$appex/Info.plist"
+    appex_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$appex_info" 2>/dev/null || true)"
+    appex_ver="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$appex_info" 2>/dev/null || true)"
+    appex_bld="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$appex_info" 2>/dev/null || true)"
+    [[ "$appex_id" == "${bundle_id}."* ]] \
+      || { echo "release: $appex_name bundle id $appex_id must start with ${bundle_id}." >&2; exit 1; }
+    [[ "$appex_ver" == "$version" && "$appex_bld" == "$build" ]] \
+      || { echo "release: $appex_name version $appex_ver ($appex_bld), expected $version ($build)" >&2; exit 1; }
+    [[ -f "$appex/embedded.mobileprovision" ]] \
+      || { echo "release: $appex_name has no embedded.mobileprovision" >&2; exit 1; }
+    [[ -f "$appex/PrivacyInfo.xcprivacy" ]] \
+      || { echo "release: $appex_name has no PrivacyInfo.xcprivacy" >&2; exit 1; }
+    plutil -lint "$appex/PrivacyInfo.xcprivacy"
+    codesign --verify --strict --verbose=2 "$appex"
+    appex_sig="$(codesign -dvv "$appex" 2>&1)"
+    grep -q '^Authority=Apple Distribution' <<<"$appex_sig" \
+      || { echo "release: $appex_name is not signed for distribution" >&2; exit 1; }
+    appex_ent="$out/${appex_name}.entitlements.plist"
+    codesign -d --entitlements - --xml "$appex" > "$appex_ent"
+    grep -q "<string>$app_group</string>" "$appex_ent" \
+      || { echo "release: $appex_name does not name App Group $app_group" >&2; exit 1; }
+    [[ "$(/usr/libexec/PlistBuddy -c 'Print :get-task-allow' "$appex_ent" 2>/dev/null || true)" != "true" ]] \
+      || { echo "release: $appex_name allows debugging (get-task-allow=true)" >&2; exit 1; }
+    ! grep -q 'com.apple.developer.icloud-services' "$appex_ent" \
+      || { echo "release: $appex_name must not carry CloudKit entitlements" >&2; exit 1; }
+    ! grep -q 'aps-environment' "$appex_ent" \
+      || { echo "release: $appex_name must not carry push entitlements" >&2; exit 1; }
+    if [[ "$appex_name" == *ShareExtension.appex ]]; then
+      rule="$(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionAttributes:NSExtensionActivationRule' "$appex_info" 2>/dev/null || true)"
+      [[ -n "${rule//[[:space:]]/}" ]] \
+        || { echo "release: $appex_name is missing NSExtensionActivationRule" >&2; exit 1; }
+      ! grep -qi 'TRUEPREDICATE' <<<"$rule" \
+        || { echo "release: $appex_name must not use TRUEPREDICATE activation rule" >&2; exit 1; }
+    fi
+  done < <(find "$app/PlugIns" -maxdepth 1 -type d -name '*.appex' | sort)
 fi
 
 uploaded=no
