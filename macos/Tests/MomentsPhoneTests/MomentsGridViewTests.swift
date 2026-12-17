@@ -1119,6 +1119,199 @@ final class MomentsGridViewTests: XCTestCase {
         XCTAssertEqual(controller.selectedPhotoIDs, ["s0-1"], "further touch events after anchor deletion must not invert s0-1")
     }
 
+    /// SC1 review regression: falsifiable single-tick CADisplayLink stop at
+    /// both top and bottom scroll bounds, direct bottom->top hot-zone reversal
+    /// resetting soft-start ramp, X-axis and `.began` currentContentPoint
+    /// clamping, multi-section inter-section header non-snapping, and empty-grid
+    /// rebase cancellation before anchoring.
+    func testSlideSelectionSingleTickBoundStopDirectionReversalClampingAndMultiSectionHeaders() throws {
+        // 1. Single-tick CADisplayLink immediate stop at both top and bottom bounds.
+        let controller = try makeGrid(sectionSizes: [60], tier: .threeColumns)
+        var next = try XCTUnwrap(controller.inputs)
+        next.isSelecting = true
+        next.bottomSelectionInset = 76
+        controller.update(next)
+        controller.collectionView.layoutIfNeeded()
+
+        let collectionView: UICollectionView = controller.collectionView
+        let driver: MomentsGridSelectionDriver = controller.selectionDriver
+        let insets: UIEdgeInsets = collectionView.adjustedContentInset
+        let minOffsetY: CGFloat = -insets.top
+        let maxOffsetY: CGFloat = max(minOffsetY, collectionView.contentSize.height - collectionView.bounds.height + insets.bottom)
+
+        // Start 1 pt below top bound: displayLink starts, ONE tick moves 1 pt to minOffsetY
+        // and stops displayLink on that exact same tick (fails if `if reachedBound { stopAutoScroll() }` is removed).
+        collectionView.setContentOffset(CGPoint(x: 0, y: minOffsetY + 1.0), animated: false)
+        collectionView.layoutIfNeeded()
+        let f3: CGRect = controller.layout.geometry.itemFrame(section: 0, item: 3)
+        let p3Content = CGPoint(x: f3.midX, y: f3.midY)
+        let p3VP = CGPoint(x: p3Content.x, y: p3Content.y - collectionView.contentOffset.y)
+        driver.beginSlideSelection(atContentPoint: p3Content, viewportPoint: p3VP)
+        let topEdgeVP = CGPoint(x: p3VP.x, y: insets.top + 1)
+        driver.updateSlideSelection(
+            atContentPoint: CGPoint(x: topEdgeVP.x, y: topEdgeVP.y + collectionView.contentOffset.y),
+            viewportPoint: topEdgeVP
+        )
+        XCTAssertTrue(driver.isAutoScrolling, "displayLink must start when 1 pt from top bound")
+        let movedTop: Bool = driver.stepAutoScroll(deltaTime: 0.02)
+        XCTAssertTrue(movedTop, "single tick must move the final 1 pt to top bound")
+        XCTAssertEqual(collectionView.contentOffset.y, minOffsetY, accuracy: 0.01)
+        XCTAssertFalse(driver.isAutoScrolling, "displayLink must stop on the same tick that reaches top bound")
+        driver.endSlideSelection()
+
+        // Start 1 pt above bottom bound: displayLink starts, ONE tick moves 1 pt to maxOffsetY
+        // and stops displayLink immediately on that exact tick.
+        collectionView.setContentOffset(CGPoint(x: 0, y: maxOffsetY - 1.0), animated: false)
+        collectionView.layoutIfNeeded()
+        let f54: CGRect = controller.layout.geometry.itemFrame(section: 0, item: 54)
+        let p54Content = CGPoint(x: f54.midX, y: f54.midY)
+        let p54VP = CGPoint(x: p54Content.x, y: p54Content.y - collectionView.contentOffset.y)
+        driver.beginSlideSelection(atContentPoint: p54Content, viewportPoint: p54VP)
+        let bottomEdgeVP = CGPoint(x: p54VP.x, y: collectionView.bounds.height - insets.bottom - 1)
+        driver.updateSlideSelection(
+            atContentPoint: CGPoint(x: bottomEdgeVP.x, y: bottomEdgeVP.y + collectionView.contentOffset.y),
+            viewportPoint: bottomEdgeVP
+        )
+        XCTAssertTrue(driver.isAutoScrolling, "displayLink must start when 1 pt from bottom bound")
+        let movedBottom: Bool = driver.stepAutoScroll(deltaTime: 0.02)
+        XCTAssertTrue(movedBottom, "single tick must move the final 1 pt to bottom bound")
+        XCTAssertEqual(collectionView.contentOffset.y, maxOffsetY, accuracy: 0.01)
+        XCTAssertFalse(driver.isAutoScrolling, "displayLink must stop on the same tick that reaches bottom bound")
+        driver.endSlideSelection()
+
+        // 2. Direct bottom -> top hot-zone direction reversal (without passing through middle)
+        //    must reset edgeHoldElapsed to 0 and restart upward scroll gently at ~90 pt/s.
+        collectionView.setContentOffset(CGPoint(x: 0, y: 260), animated: false)
+        collectionView.layoutIfNeeded()
+        let f9: CGRect = controller.layout.geometry.itemFrame(section: 0, item: 9)
+        let p9Content = CGPoint(x: f9.midX, y: f9.midY)
+        let p9VP = CGPoint(x: p9Content.x, y: p9Content.y - collectionView.contentOffset.y)
+        driver.beginSlideSelection(atContentPoint: p9Content, viewportPoint: p9VP)
+        let downVP = CGPoint(x: p9VP.x, y: collectionView.bounds.height - insets.bottom - 1)
+        driver.updateSlideSelection(
+            atContentPoint: CGPoint(x: downVP.x, y: downVP.y + collectionView.contentOffset.y),
+            viewportPoint: downVP
+        )
+        for _ in 0..<7 {
+            _ = driver.stepAutoScroll(deltaTime: 0.02)
+        }
+        XCTAssertEqual(driver.edgeHoldElapsed, MomentsGridAutoScrollPolicy.softStartDuration, accuracy: 0.001)
+        let directUpVP = CGPoint(x: p9VP.x, y: insets.top + 1)
+        driver.updateSlideSelection(
+            atContentPoint: CGPoint(x: directUpVP.x, y: directUpVP.y + collectionView.contentOffset.y),
+            viewportPoint: directUpVP
+        )
+        XCTAssertEqual(driver.edgeHoldElapsed, 0, accuracy: 0.0001, "direct bottom->top reversal must reset soft-start ramp")
+        let yBeforeReverseTick: CGFloat = collectionView.contentOffset.y
+        XCTAssertTrue(driver.stepAutoScroll(deltaTime: 0.02))
+        let reverseTickDelta: CGFloat = yBeforeReverseTick - collectionView.contentOffset.y
+        XCTAssertEqual(reverseTickDelta, 1.8, accuracy: 0.25, "first upward tick after reversal must start gently at ~90 pt/s")
+        driver.endSlideSelection()
+
+        // 3. X-axis clamping & `.began` currentContentPoint clamping over bottom bar.
+        collectionView.setContentOffset(CGPoint(x: 0, y: minOffsetY), animated: false)
+        collectionView.layoutIfNeeded()
+        var cleanInputs = try XCTUnwrap(controller.inputs)
+        cleanInputs.selectedPhotoIDs = []
+        controller.update(cleanInputs)
+
+        let f0: CGRect = controller.layout.geometry.itemFrame(section: 0, item: 0)
+        let p0 = CGPoint(x: f0.midX, y: f0.midY)
+        let p0VP = CGPoint(x: p0.x, y: p0.y - collectionView.contentOffset.y)
+        driver.beginSlideSelection(atContentPoint: p0, viewportPoint: p0VP)
+        // Drive viewportPoint.x past right edge with fallback contentPoint stuck in column 0:
+        // X-clamping must convert (bounds.width - 1, p0VP.y) and select through s0-2.
+        let pastRightVP = CGPoint(x: collectionView.bounds.width + 80, y: p0VP.y)
+        driver.updateSlideSelection(atContentPoint: p0, viewportPoint: pastRightVP)
+        XCTAssertEqual(controller.selectedPhotoIDs, ["s0-0", "s0-1", "s0-2"], "out-of-bounds X viewport point must clamp to right edge")
+        driver.endSlideSelection()
+
+        // `.began` with currentViewportPoint over the bottom 76pt bar and currentContentPoint
+        // pointing at an obscured tile below visibleMaxY must clamp instead of selecting it.
+        cleanInputs.selectedPhotoIDs = []
+        controller.update(cleanInputs)
+        let visibleMaxY: CGFloat = collectionView.bounds.height - insets.bottom
+        var obscuredItemIndex: Int?
+        for idx in 0..<60 {
+            let f: CGRect = controller.layout.geometry.itemFrame(section: 0, item: idx)
+            let vpMinY: CGFloat = f.minY - collectionView.contentOffset.y
+            if vpMinY > visibleMaxY + 10 {
+                obscuredItemIndex = idx
+                break
+            }
+        }
+        let obscuredIdx: Int = try XCTUnwrap(obscuredItemIndex, "expected a tile obscured underneath the bottom bar")
+        let obscuredFrame: CGRect = controller.layout.geometry.itemFrame(section: 0, item: obscuredIdx)
+        let obscuredContent = CGPoint(x: obscuredFrame.midX, y: obscuredFrame.midY)
+        let obscuredVP = CGPoint(x: obscuredContent.x, y: obscuredContent.y - collectionView.contentOffset.y)
+        driver.beginSlideSelection(
+            atContentPoint: p0,
+            viewportPoint: p0VP,
+            currentContentPoint: obscuredContent,
+            currentViewportPoint: obscuredVP
+        )
+        XCTAssertFalse(
+            controller.selectedPhotoIDs.contains("s0-\(obscuredIdx)"),
+            "beginSlideSelection must clamp currentContentPoint so tiles under the bottom bar are never selected"
+        )
+        driver.endSlideSelection()
+
+        // 4. Multi-section grid: inter-section header must NOT snap to first/last,
+        //    while top section-0 header and bottom last-section padding still snap cleanly.
+        let multi = try makeGrid(sectionSizes: [6, 6], tier: .threeColumns)
+        var multiInputs = try XCTUnwrap(multi.inputs)
+        multiInputs.isSelecting = true
+        multi.update(multiInputs)
+        multi.collectionView.layoutIfNeeded()
+        let multiDriver: MomentsGridSelectionDriver = multi.selectionDriver
+        let multiOffset: CGPoint = multi.collectionView.contentOffset
+
+        let ms02: CGRect = multi.layout.geometry.itemFrame(section: 0, item: 2)
+        let ms04: CGRect = multi.layout.geometry.itemFrame(section: 0, item: 4)
+        let p02 = CGPoint(x: ms02.midX, y: ms02.midY)
+        let p04 = CGPoint(x: ms04.midX, y: ms04.midY)
+        multiDriver.beginSlideSelection(atContentPoint: p02, viewportPoint: CGPoint(x: p02.x, y: p02.y - multiOffset.y))
+        multiDriver.updateSlideSelection(atContentPoint: p04, viewportPoint: CGPoint(x: p04.x, y: p04.y - multiOffset.y))
+        XCTAssertEqual(multi.selectedPhotoIDs, ["s0-2", "s0-3", "s0-4"])
+
+        // Sweep directly onto section 1's inter-section header: selection must hold steady.
+        let s1Header: CGRect = multi.layout.geometry.headerFrame(section: 1)
+        XCTAssertGreaterThan(s1Header.height, 0, "section 1 header must have positive height")
+        let headerMid = CGPoint(x: s1Header.midX, y: s1Header.midY)
+        multiDriver.updateSlideSelection(
+            atContentPoint: headerMid,
+            viewportPoint: CGPoint(x: headerMid.x, y: headerMid.y - multiOffset.y)
+        )
+        XCTAssertEqual(multi.selectedPhotoIDs, ["s0-2", "s0-3", "s0-4"], "inter-section header must never snap to first/last photo")
+
+        // Above section 0's grid snaps to s0-0.
+        let aboveFirst = CGPoint(x: p02.x, y: 1)
+        multiDriver.updateSlideSelection(
+            atContentPoint: aboveFirst,
+            viewportPoint: CGPoint(x: aboveFirst.x, y: max(multi.collectionView.adjustedContentInset.top + 1, aboveFirst.y - multiOffset.y))
+        )
+        // Drive directly with contentPoint above gridTop(0) via visible viewport point when contentOffset is at top.
+        XCTAssertEqual(multi.selectedPhotoIDs, ["s0-0", "s0-1", "s0-2"], "sweeping above section 0 must snap to first photo")
+
+        // Below section 1's last row snaps to s1-5 (s0-2..s0-5 + s1-0..s1-5 = 10 photos).
+        let belowLast = CGPoint(x: p02.x, y: multi.collectionView.contentSize.height - 1)
+        multiDriver.updateSlideSelection(
+            atContentPoint: belowLast,
+            viewportPoint: CGPoint(x: belowLast.x, y: belowLast.y - multiOffset.y)
+        )
+        XCTAssertTrue(multi.selectedPhotoIDs.contains("s1-5"), "sweeping below last section must snap to last photo")
+        XCTAssertEqual(multi.selectedPhotoIDs.count, 10)
+        multiDriver.endSlideSelection()
+
+        // 5. Unanchored drag (started on empty header padding) cancels cleanly if grid becomes empty.
+        multiDriver.beginSlideSelection(atContentPoint: CGPoint(x: 40, y: 2), viewportPoint: CGPoint(x: 40, y: 2))
+        XCTAssertTrue(multiDriver.isDragging)
+        multiInputs.sections = []
+        multiInputs.sectionsVersion += 1
+        multi.update(multiInputs)
+        XCTAssertFalse(multiDriver.isDragging, "emptying grid during unanchored drag must cancel active drag")
+    }
+
     /// M8 regression: batch share exports JPEG files on disk one-by-one and
     /// immediately aborts and removes its staging folder when cancelled.
     func testShareExporterStreamsJPEGFilesAndCleansUpOnCancel() async throws {

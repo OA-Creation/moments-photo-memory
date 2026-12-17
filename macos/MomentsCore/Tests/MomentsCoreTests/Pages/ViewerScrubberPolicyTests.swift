@@ -175,9 +175,14 @@ final class ViewerScrubberPolicyTests: XCTestCase {
         XCTAssertNil(ViewerScrubberPolicy.steppedIndex(from: 0, delta: 1, count: 0))
     }
 
-    func testScrubSessionDeduplicatesSelectionAndThrottlesHaptics() throws {
+    func testScrubSessionDisablesHapticsUnderApprovedConfiguration() throws {
+        XCTAssertFalse(
+            ViewerScrubberPolicy.Configuration.approved.enablesSelectionHaptics,
+            "filmstrip scrubbing haptics must stay off by default per docs/design/motion.md 6.7"
+        )
         let ids: [String] = ["p0", "p1", "p2", "p3", "p4"]
-        var session = ViewerScrubberPolicy.ScrubSession(initialPhotoID: "p1", minimumHapticInterval: 0.05)
+        var session = ViewerScrubberPolicy.ScrubSession(initialPhotoID: "p1")
+        XCTAssertFalse(session.enablesSelectionHaptics)
 
         // Hitting the already-active photo emits nothing and plays no haptic.
         let same = try XCTUnwrap(session.step(toIndex: 1, in: ids, timestamp: 1.00))
@@ -185,10 +190,39 @@ final class ViewerScrubberPolicyTests: XCTestCase {
         XCTAssertFalse(same.shouldEmitSelection)
         XCTAssertFalse(same.shouldPlaySelectionHaptic)
 
-        // First move to p2 emits selection and plays haptic.
+        // Moving across distinct photos emits selection but never triggers haptics under approved config.
         let move1 = try XCTUnwrap(session.step(toIndex: 2, in: ids, timestamp: 1.02))
         XCTAssertEqual(move1.index, 2)
         XCTAssertEqual(move1.photoID, "p2")
+        XCTAssertTrue(move1.shouldEmitSelection)
+        XCTAssertFalse(move1.shouldPlaySelectionHaptic)
+        XCTAssertNil(session.lastHapticTimestamp)
+
+        let move2 = try XCTUnwrap(session.step(toIndex: 99, in: ids, timestamp: 1.20))
+        XCTAssertEqual(move2.index, 4, "out-of-range index must clamp safely")
+        XCTAssertEqual(move2.photoID, "p4")
+        XCTAssertTrue(move2.shouldEmitSelection)
+        XCTAssertFalse(move2.shouldPlaySelectionHaptic)
+        XCTAssertNil(session.lastHapticTimestamp)
+
+        // Empty list returns nil safely; reset keeps haptics disabled.
+        XCTAssertNil(session.step(toIndex: 0, in: [], timestamp: 2.0))
+        session.reset(currentPhotoID: "p4")
+        let afterReset = try XCTUnwrap(session.step(toIndex: 0, in: ids, timestamp: 2.50))
+        XCTAssertTrue(afterReset.shouldEmitSelection)
+        XCTAssertFalse(afterReset.shouldPlaySelectionHaptic)
+    }
+
+    func testScrubSessionThrottlesHapticsWhenOptedInThroughConfiguration() throws {
+        let ids: [String] = ["p0", "p1", "p2", "p3", "p4"]
+        var hapticConfig = ViewerScrubberPolicy.Configuration.approved
+        hapticConfig.enablesSelectionHaptics = true
+        hapticConfig.minimumHapticIntervalSeconds = 0.05
+        var session = ViewerScrubberPolicy.ScrubSession(initialPhotoID: "p1", configuration: hapticConfig)
+        XCTAssertTrue(session.enablesSelectionHaptics)
+
+        // First move emits selection and plays haptic.
+        let move1 = try XCTUnwrap(session.step(toIndex: 2, in: ids, timestamp: 1.02))
         XCTAssertTrue(move1.shouldEmitSelection)
         XCTAssertTrue(move1.shouldPlaySelectionHaptic)
 
@@ -198,18 +232,15 @@ final class ViewerScrubberPolicyTests: XCTestCase {
         XCTAssertTrue(move2.shouldEmitSelection)
         XCTAssertFalse(move2.shouldPlaySelectionHaptic)
 
-        // Move >= 50 ms after the last haptic emits selection and plays haptic again.
-        let move3 = try XCTUnwrap(session.step(toIndex: 99, in: ids, timestamp: 1.075))
-        XCTAssertEqual(move3.index, 4, "out-of-range index must clamp safely")
-        XCTAssertEqual(move3.photoID, "p4")
+        // Move >= 50 ms after the last haptic plays haptic again.
+        let move3 = try XCTUnwrap(session.step(toIndex: 4, in: ids, timestamp: 1.075))
         XCTAssertTrue(move3.shouldEmitSelection)
         XCTAssertTrue(move3.shouldPlaySelectionHaptic)
 
-        // Empty list returns nil safely; reset clears last haptic timestamp.
-        XCTAssertNil(session.step(toIndex: 0, in: [], timestamp: 2.0))
+        // Reset clears last haptic timestamp so the next scrub triggers cleanly.
         session.reset(currentPhotoID: "p4")
         XCTAssertNil(session.lastHapticTimestamp)
-        let afterReset = try XCTUnwrap(session.step(toIndex: 0, in: ids, timestamp: 2.01))
+        let afterReset = try XCTUnwrap(session.step(toIndex: 0, in: ids, timestamp: 1.08))
         XCTAssertTrue(afterReset.shouldEmitSelection)
         XCTAssertTrue(afterReset.shouldPlaySelectionHaptic)
     }

@@ -37,6 +37,7 @@ public enum ViewerScrubberPolicy {
         public var metrics: PhotoFilmstripLayout.Metrics
         public var hidesWhenPlaceDescriptionExpanded: Bool
         public var hidesDuringVerticalDismissDrag: Bool
+        public var enablesSelectionHaptics: Bool
         public var minimumHapticIntervalSeconds: Double
 
         public init(
@@ -47,6 +48,7 @@ public enum ViewerScrubberPolicy {
             metrics: PhotoFilmstripLayout.Metrics = .phone,
             hidesWhenPlaceDescriptionExpanded: Bool = true,
             hidesDuringVerticalDismissDrag: Bool = false,
+            enablesSelectionHaptics: Bool = false,
             minimumHapticIntervalSeconds: Double = 0.045
         ) {
             self.presentationMode = presentationMode
@@ -56,12 +58,14 @@ public enum ViewerScrubberPolicy {
             self.metrics = metrics
             self.hidesWhenPlaceDescriptionExpanded = hidesWhenPlaceDescriptionExpanded
             self.hidesDuringVerticalDismissDrag = hidesDuringVerticalDismissDrag
+            self.enablesSelectionHaptics = enablesSelectionHaptics
             self.minimumHapticIntervalSeconds = minimumHapticIntervalSeconds.isFinite
                 ? max(minimumHapticIntervalSeconds, 0)
                 : 0
         }
 
-        /// Maple 12-16 approved defaults (Q1 Option A, Q2 Option A).
+        /// Maple 12-16 approved defaults (Q1 Option A, Q2 Option A; haptics off
+        /// per `docs/design/motion.md` 6.7).
         public static let approved = Configuration()
     }
 
@@ -244,12 +248,14 @@ public enum ViewerScrubberPolicy {
         guard count > 0, delta != 0, currentIndex >= 0, currentIndex < count else {
             return nil
         }
-        let target: Int = min(max(currentIndex + delta, 0), count - 1)
+        let sum = currentIndex.addingReportingOverflow(delta)
+        let target: Int = sum.overflow ? (delta > 0 ? count - 1 : 0) : min(max(sum.partialValue, 0), count - 1)
         return target == currentIndex ? nil : target
     }
 
-    /// Deduplicates rapid hit-tests and throttles selection haptics during a
-    /// continuous finger scrub across the filmstrip.
+    /// Deduplicates rapid hit-tests and gates selection haptics from
+    /// `Configuration` (off by default per `docs/design/motion.md` 6.7) during
+    /// a continuous finger scrub across the filmstrip.
     public struct ScrubSession: Equatable, Sendable {
         public struct StepOutcome: Equatable, Sendable {
             public let index: Int
@@ -270,17 +276,19 @@ public enum ViewerScrubberPolicy {
             }
         }
 
+        public let enablesSelectionHaptics: Bool
         public let minimumHapticInterval: Double
         public private(set) var lastEmittedPhotoID: String?
         public private(set) var lastHapticTimestamp: Double?
 
         public init(
             initialPhotoID: String? = nil,
-            minimumHapticInterval: Double = Configuration.approved.minimumHapticIntervalSeconds
+            configuration: Configuration = .approved
         ) {
             self.lastEmittedPhotoID = initialPhotoID
             self.lastHapticTimestamp = nil
-            self.minimumHapticInterval = minimumHapticInterval.isFinite ? max(minimumHapticInterval, 0) : 0
+            self.enablesSelectionHaptics = configuration.enablesSelectionHaptics
+            self.minimumHapticInterval = configuration.minimumHapticIntervalSeconds
         }
 
         /// Processes a hit at `rawIndex` inside `orderedPhotoIDs` at monotonic
@@ -303,7 +311,7 @@ public enum ViewerScrubberPolicy {
             }
             lastEmittedPhotoID = photoID
             let playHaptic: Bool
-            if timestamp.isFinite {
+            if enablesSelectionHaptics, timestamp.isFinite {
                 if let lastHaptic = lastHapticTimestamp {
                     playHaptic = (timestamp - lastHaptic) >= minimumHapticInterval
                 } else {

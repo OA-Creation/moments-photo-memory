@@ -250,6 +250,10 @@ final class MomentsGridSelectionDriver: NSObject, UIGestureRecognizerDelegate {
     /// If the anchor photo itself was deleted mid-drag, cancels the pass cleanly
     /// instead of silently re-anchoring and inverting select/deselect polarity.
     func rebaseActiveSession(orderedIDs: [String]) {
+        guard !orderedIDs.isEmpty else {
+            cancelActiveDrag()
+            return
+        }
         guard let existing = session else { return }
         if let updated = existing.rebased(orderedIDs: orderedIDs) {
             session = updated

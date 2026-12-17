@@ -240,7 +240,7 @@ public enum MomentsGridAutoScrollPolicy {
         let steady: Double = velocity(touchY: touchY, visibleMinY: visibleMinY, visibleMaxY: visibleMaxY)
         guard abs(steady) > 0 else { return 0 }
         guard softStartDuration > 0 else { return steady }
-        let elapsed: Double = elapsedInHotZone.isFinite ? max(elapsedInHotZone, 0) : 0
+        let elapsed: Double = elapsedInHotZone.isNaN ? 0 : max(elapsedInHotZone, 0)
         let progress: Double = min(elapsed / softStartDuration, 1)
         let ramp: Double = progress * progress
         let magnitude: Double = minSpeed + (abs(steady) - minSpeed) * ramp
