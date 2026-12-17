@@ -1837,6 +1837,7 @@ final class MomentsUITests: XCTestCase {
         }
         XCTAssertTrue(tripsSidebar.waitForExistence(timeout: launchTimeout), "Sidebar has no Chapters row")
         tripsSidebar.click()
+        XCTAssertTrue(element(in: app, identifier: "trips.card.journeyA").waitForExistence(timeout: launchTimeout), "Returning to Chapters from Footprints did not show journeyA")
 
         // A face on a card opens that person's photos.
         let alexFace = element(in: app, identifier: "trips.card.person.Alex")

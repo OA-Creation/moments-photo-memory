@@ -191,7 +191,7 @@ enum DeleteShortcutMonitor {
                   event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
                   let window = event.window, window.isKeyWindow, window.attachedSheet == nil,
                   !(window.firstResponder is NSText),
-                  !(window.identifier?.rawValue.contains("Settings") ?? false) else { return event }
+                  !LibraryGridFocus.isSettingsWindowIdentifier(window.identifier?.rawValue) else { return event }
             NotificationCenter.default.post(name: .momentsDeleteWithoutAsking, object: nil)
             return nil
         }

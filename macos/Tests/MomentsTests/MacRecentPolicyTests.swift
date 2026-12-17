@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 @testable import Moments
 
@@ -221,5 +222,90 @@ final class MacRecentPolicyTests: XCTestCase {
             ["c2-a"],
             "On This Day selects matching month/day photos from earlier years"
         )
+    }
+
+    func testLibraryGridFocusResignsSidebarOutlineViewAndTextView() {
+        XCTAssertTrue(
+            LibraryGridFocus.shouldResignFirstResponder(NSOutlineView()),
+            "Sidebar NSOutlineView must resign firstResponder when a grid photo is focused"
+        )
+        XCTAssertTrue(
+            LibraryGridFocus.shouldResignFirstResponder(NSTableView()),
+            "Table views must resign firstResponder when a grid photo is focused"
+        )
+        XCTAssertTrue(
+            LibraryGridFocus.shouldResignFirstResponder(NSTextView()),
+            "Text views must resign firstResponder when a grid photo is focused"
+        )
+        XCTAssertFalse(
+            LibraryGridFocus.shouldResignFirstResponder(NSView()),
+            "Generic views do not need explicit firstResponder resignation"
+        )
+        XCTAssertFalse(
+            LibraryGridFocus.shouldResignFirstResponder(nil)
+        )
+
+        XCTAssertEqual(
+            LibraryGridFocus.gridKeyAction(
+                keyCode: 51, modifiers: [], page: .library,
+                hasSelection: true, isViewerOpen: false, hasPendingDeletion: false,
+                isEditingText: false, hasSheetOrPopover: false
+            ),
+            .deleteWithConfirmation
+        )
+        XCTAssertEqual(
+            LibraryGridFocus.gridKeyAction(
+                keyCode: 51, modifiers: .function, page: .library,
+                hasSelection: true, isViewerOpen: false, hasPendingDeletion: false,
+                isEditingText: false, hasSheetOrPopover: false
+            ),
+            .deleteWithConfirmation,
+            "Non-command flags like .function on Delete/Forward Delete still trigger grid delete"
+        )
+        XCTAssertEqual(
+            LibraryGridFocus.gridKeyAction(
+                keyCode: 53, modifiers: [], page: .library,
+                hasSelection: true, isViewerOpen: false, hasPendingDeletion: false,
+                isEditingText: false, hasSheetOrPopover: false
+            ),
+            .clearSelection
+        )
+        XCTAssertNil(
+            LibraryGridFocus.gridKeyAction(
+                keyCode: 51, modifiers: .command, page: .library,
+                hasSelection: true, isViewerOpen: false, hasPendingDeletion: false,
+                isEditingText: false, hasSheetOrPopover: false
+            ),
+            "⌘⌫ is handled by DeleteShortcutMonitor, not plain grid Delete"
+        )
+        XCTAssertNil(
+            LibraryGridFocus.gridKeyAction(
+                keyCode: 53, modifiers: [], page: .library,
+                hasSelection: true, isViewerOpen: false, hasPendingDeletion: false,
+                isEditingText: true, hasSheetOrPopover: false
+            ),
+            "Text editors keep Escape and Delete"
+        )
+        XCTAssertNil(
+            LibraryGridFocus.gridKeyAction(
+                keyCode: 53, modifiers: [], page: .library,
+                hasSelection: true, isViewerOpen: false, hasPendingDeletion: false,
+                isEditingText: false, hasSheetOrPopover: true
+            ),
+            "Open sheets or popovers keep Escape"
+        )
+    }
+
+    func testIsSettingsWindowIdentifierIgnoresWindowGroupGenericNames() {
+        let mainWindowID = "SwiftUI.WindowGroup<SwiftUI._ConditionalContent<Moments.UnitTestHostWindowHider, SwiftUI.ModifiedContent<Moments.ContentView, Moments.TranslationSettingsOpenerModifier>>>"
+        XCTAssertFalse(
+            LibraryGridFocus.isSettingsWindowIdentifier(mainWindowID),
+            "Main WindowGroup containing TranslationSettingsOpenerModifier must not be treated as Settings"
+        )
+        XCTAssertTrue(
+            LibraryGridFocus.isSettingsWindowIdentifier("com_apple_SwiftUI_Settings_window-1"),
+            "SwiftUI Settings scene window must still be recognized as Settings"
+        )
+        XCTAssertFalse(LibraryGridFocus.isSettingsWindowIdentifier(nil))
     }
 }

@@ -3104,7 +3104,17 @@ private struct TripShelfView: View, Equatable {
     @Query(sort: \Person.name) private var people: [Person]
     /// Who was on each chapter, by its id, worked out once per change to the
     /// chapters, the faces or the names, not by each card.
-    @State private var companions: [String: [PeopleStripEntry]] = [:]
+    @State private var companions: [String: [PeopleStripEntry]]?
+    /// Last finished companion lookup, kept across sidebar visits like
+    /// `TripsScreen.lastBuild` so returning from Footprints/Moments shows
+    /// chapter faces on frame 0 without waiting for a fresh async task.
+    @MainActor private static var lastCompanions: (serial: Int, key: Int, byTripID: [String: [PeopleStripEntry]])?
+
+    @MainActor
+    private static func cachedCompanions(serial: Int, key: Int) -> [String: [PeopleStripEntry]]? {
+        guard let lastCompanions, lastCompanions.serial == serial, lastCompanions.key == key else { return nil }
+        return lastCompanions.byTripID
+    }
 
     static func == (lhs: TripShelfView, rhs: TripShelfView) -> Bool {
         lhs.renderToken == rhs.renderToken
@@ -3141,6 +3151,9 @@ private struct TripShelfView: View, Equatable {
 
     var body: some View {
         let shownTrips: [TimelineTrip] = self.shownTrips
+        let resolvedCompanions: [String: [PeopleStripEntry]] = companions
+            ?? Self.cachedCompanions(serial: store.serial, key: companionsKey)
+            ?? [:]
         let tripMemoryByID: [String: String] = {
             var map: [String: String] = [:]
             for memory in memories where memory.scope == .trip && map[memory.scopeKey] == nil {
@@ -3173,7 +3186,7 @@ private struct TripShelfView: View, Equatable {
                                 stay: stay,
                                 covers: covers(for: trip),
                                 outingCover: { outing in outingCover(for: outing, in: stay) },
-                                companions: companions[trip.id] ?? [],
+                                companions: resolvedCompanions[trip.id] ?? [],
                                 asksAboutTravel: asksAboutTravel,
                                 onOpen: { onOpen(trip) },
                                 onOpenOuting: onOpenID,
@@ -3186,7 +3199,7 @@ private struct TripShelfView: View, Equatable {
                                 place: place,
                                 label: frequentLabel(place),
                                 covers: covers(for: trip),
-                                companions: companions[trip.id] ?? [],
+                                companions: resolvedCompanions[trip.id] ?? [],
                                 onOpen: { onOpen(trip) },
                                 onOpenVisit: onOpenID,
                                 onOwnChapter: onOwnChapter,
@@ -3202,7 +3215,7 @@ private struct TripShelfView: View, Equatable {
                                 hasPhotosToPick: trip.hasAtLeastTwoItems(in: itemByID),
                                 photos: { [itemByID] () -> [MediaItem] in trip.orderedItems.compactMap { itemByID[$0.id] } },
                                 memory: tripMemoryByID[trip.id],
-                                companions: companions[trip.id] ?? [],
+                                companions: resolvedCompanions[trip.id] ?? [],
                                 joinOffer: joinOffers[trip.id],
                                 newPhotoOffer: newPhotoOffers[trip.id],
                                 actions: actions,
@@ -3239,6 +3252,13 @@ private struct TripShelfView: View, Equatable {
                 }
             }
             .task(id: companionsKey) {
+                let serial = store.serial
+                let key = companionsKey
+                if let cached = Self.cachedCompanions(serial: serial, key: key) {
+                    companions = cached
+                    onCompanionsResolved(cached)
+                    return
+                }
                 var sets: [String: Set<String>] = [:]
                 for trip in trips where !trip.isUnsorted {
                     sets[trip.id] = trip.itemIDSet
@@ -3251,6 +3271,7 @@ private struct TripShelfView: View, Equatable {
                     limit: Self.companionLimit
                 )
                 guard !Task.isCancelled else { return }
+                Self.lastCompanions = (serial: serial, key: key, byTripID: found)
                 companions = found
                 onCompanionsResolved(found)
             }

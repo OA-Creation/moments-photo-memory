@@ -1,6 +1,73 @@
 import AppKit
 import SwiftUI
 
+/// Coordinates AppKit `firstResponder` handoff and key routing into the
+/// SwiftUI photo grid so clicking a photo after navigating via the sidebar
+/// `NSOutlineView` lets `Delete`, `Esc`, and arrow keys reach
+/// `LibraryGridInteraction`.
+enum LibraryGridFocus {
+    @MainActor
+    static func shouldResignFirstResponder(_ responder: NSResponder?) -> Bool {
+        responder is NSTextView || responder is NSTableView
+    }
+
+    @MainActor
+    static func resignCompetingFirstResponder(in window: NSWindow?) {
+        guard let window, shouldResignFirstResponder(window.firstResponder) else { return }
+        window.makeFirstResponder(nil)
+    }
+
+    /// Returns `true` only for macOS SwiftUI Settings scenes (for example
+    /// `com_apple_SwiftUI_Settings_window-1`), never for a `WindowGroup` whose
+    /// Swift generic type signature happens to include a modifier named
+    /// `*Settings*` (such as `TranslationSettingsOpenerModifier`).
+    static func isSettingsWindowIdentifier(_ rawValue: String?) -> Bool {
+        guard let rawValue else { return false }
+        if rawValue.hasPrefix("SwiftUI.WindowGroup<") { return false }
+        return rawValue.contains("Settings")
+    }
+
+    enum GridKeyAction: Equatable {
+        case clearSelection
+        case deleteWithConfirmation
+    }
+
+    /// Classifies plain `Esc` (53) and plain `Delete`/`Forward Delete` (51/117)
+    /// when the Moments grid has selected photos and no text editor, sheet,
+    /// viewer, or popover owns keyboard input.
+    ///
+    /// Note: unlike arrow keys, plain `Esc` and `Delete` have no action in the
+    /// sidebar `List`, so they act on selected grid photos even when AppKit's
+    /// `NavigationSplitView` sidebar `NSOutlineView` still holds focus after
+    /// switching to Moments (matching `DeleteShortcutMonitor` for `⌘⌫`).
+    static func gridKeyAction(
+        keyCode: UInt16,
+        modifiers: NSEvent.ModifierFlags,
+        page: SidebarDestination,
+        hasSelection: Bool,
+        isViewerOpen: Bool,
+        hasPendingDeletion: Bool,
+        isEditingText: Bool,
+        hasSheetOrPopover: Bool
+    ) -> GridKeyAction? {
+        guard page == .library,
+              hasSelection,
+              !isViewerOpen,
+              !hasPendingDeletion,
+              !isEditingText,
+              !hasSheetOrPopover,
+              modifiers.intersection([.command, .option, .control, .shift]).isEmpty else { return nil }
+        switch keyCode {
+        case 53:
+            return .clearSelection
+        case 51, 117:
+            return .deleteWithConfirmation
+        default:
+            return nil
+        }
+    }
+}
+
 extension View {
     /// Keyboard for a Library-style photo grid: arrow keys move the
     /// selection, Space or Return opens the photo, Esc clears the selection,
@@ -61,6 +128,7 @@ private struct LibraryGridColumnsObserver: View {
 
 private struct LibraryGridInteraction: ViewModifier {
     @Environment(SelectionModel.self) private var selection
+    @Environment(ClampedPopoverState.self) private var filterPopover: ClampedPopoverState?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.modelContext) private var modelContext
     @Environment(\.undoManager) private var undoManager
@@ -68,6 +136,20 @@ private struct LibraryGridInteraction: ViewModifier {
     let state: LibraryViewState
     let proxy: ScrollViewProxy
     @FocusState private var isFocused: Bool
+    @State private var keyMonitor = KeyMonitorBox()
+
+    private final class KeyMonitorBox {
+        var token: Any?
+        func remove() {
+            if let token {
+                NSEvent.removeMonitor(token)
+                self.token = nil
+            }
+        }
+        deinit {
+            if let token { NSEvent.removeMonitor(token) }
+        }
+    }
 
     func body(content: Content) -> some View {
         content
@@ -113,14 +195,77 @@ private struct LibraryGridInteraction: ViewModifier {
                 selection.select(state.orderedItemIDs, focus: selection.focusedItemID)
             }
             // A click on a photo makes the grid the keyboard target; the
-            // viewer keeps the keys while it is open.
+            // viewer keeps the keys while it is open. Resigning a sidebar
+            // outline view first ensures SwiftUI's `@FocusState` actually
+            // receives AppKit key events (`Delete`, `Esc`, arrows) after
+            // switching to Moments from the sidebar.
             .onChange(of: selection.focusedItemID) { _, focused in
                 guard focused != nil, selection.viewerRequest == nil, !Self.isEditingText else { return }
-                isFocused = true
+                focusGrid()
+            }
+            .onAppear {
+                installKeyMonitor()
+                guard selection.focusedItemID != nil, selection.viewerRequest == nil, !Self.isEditingText else { return }
+                focusGrid()
+            }
+            .onDisappear {
+                keyMonitor.remove()
             }
             .background {
                 LibraryViewerReturnObserver(proxy: proxy, isFocused: $isFocused)
             }
+    }
+
+    private func installKeyMonitor() {
+        guard keyMonitor.token == nil else { return }
+        keyMonitor.token = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            MainActor.assumeIsolated {
+                handleGridKey(event)
+            }
+        }
+    }
+
+    private func handleGridKey(_ event: NSEvent) -> NSEvent? {
+        guard let window = event.window, window.isKeyWindow,
+              !LibraryGridFocus.isSettingsWindowIdentifier(window.identifier?.rawValue) else { return event }
+        let hasVisibleChildPopover = (window.childWindows ?? []).contains { child in
+            child.isVisible && child.className.contains("Popover")
+        }
+        let hasSheetOrPopover = window.attachedSheet != nil
+            || filterPopover?.isPresented == true
+            || hasVisibleChildPopover
+        guard let action = LibraryGridFocus.gridKeyAction(
+            keyCode: event.keyCode,
+            modifiers: event.modifierFlags,
+            page: selection.page,
+            hasSelection: !selection.selectedItemIDs.isEmpty,
+            isViewerOpen: selection.viewerRequest != nil,
+            hasPendingDeletion: selection.pendingDeletion != nil,
+            isEditingText: window.firstResponder is NSText,
+            hasSheetOrPopover: hasSheetOrPopover
+        ) else { return event }
+
+        #if DEBUG
+        FlashProbe.noteEventIfNeeded(event)
+        #endif
+        state.onCancelPinchForInteraction?()
+        switch action {
+        case .clearSelection:
+            selection.clear()
+            return nil
+        case .deleteWithConfirmation:
+            return deleteSelection(confirm: true) == .handled ? nil : event
+        }
+    }
+
+    private func focusGrid() {
+        LibraryGridFocus.resignCompetingFirstResponder(in: NSApp.keyWindow)
+        isFocused = true
+        DispatchQueue.main.async {
+            guard selection.focusedItemID != nil, selection.viewerRequest == nil, !Self.isEditingText else { return }
+            LibraryGridFocus.resignCompetingFirstResponder(in: NSApp.keyWindow)
+            isFocused = true
+        }
     }
 
     private static var isEditingText: Bool {
