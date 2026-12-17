@@ -284,11 +284,11 @@ final class WritingUITests: PhoneUITestCase {
         launch()
 
         // 1. Root-tab horizontal swipe (2A): Recent -> Chapters -> Moments
-        _ = expect("recent.title", "app should launch on Recent tab")
+        _ = expectRootTitle(for: "tab.recent", "app should launch on Recent tab")
         app.swipeLeft()
-        _ = expect("chapters.count", "swiping left on Recent root should switch to Chapters tab")
+        _ = expectRootTitle(for: "tab.chapters", "swiping left on Recent root should switch to Chapters tab")
         app.swipeLeft()
-        _ = expect("moments.title", "swiping left on Chapters root should switch to Moments tab")
+        _ = expectRootTitle(for: "tab.moments", "swiping left on Chapters root should switch to Moments tab")
 
         // 2. Real photo tile tap in Moments tab opens WritingPage, then Back pops cleanly
         let momentsPhoto: XCUIElement = expect("moments.photo", "Moments tab should show photo tiles")
@@ -299,11 +299,11 @@ final class WritingUITests: PhoneUITestCase {
             "WritingPage should render either typing editor or reading panel"
         )
         writingBackFromMoments.tap()
-        _ = expect("moments.title", "tapping Back should return to Moments tab")
+        _ = expectRootTitle(for: "tab.moments", "tapping Back should return to Moments tab")
 
         // 3. Root-tab horizontal swipe right: Moments -> Chapters, then open chapter & tap photo tile
         app.swipeRight()
-        _ = expect("chapters.count", "swiping right on Moments root should return to Chapters tab")
+        _ = expectRootTitle(for: "tab.chapters", "swiping right on Moments root should return to Chapters tab")
         let chapterCard: XCUIElement = expect("chapters.card", "Chapters tab should show chapter cards")
         chapterCard.tap()
         let chapterPhoto: XCUIElement = expect("chapter.photo", "ChapterReadPage should show photo tiles")
@@ -399,7 +399,7 @@ final class WritingUITests: PhoneUITestCase {
     func testContinuousHorizontalPagerDragSlidesPagesAndBottomPillInSync() {
         launch()
 
-        _ = expect("recent.title", "app should launch on Recent tab")
+        _ = expectRootTitle(for: "tab.recent", "app should launch on Recent tab")
         XCTAssertTrue(
             app.tabBars.firstMatch.waitForExistence(timeout: 5),
             "genuine native TabView should render a system UITabBar"
@@ -420,17 +420,17 @@ final class WritingUITests: PhoneUITestCase {
         dragStart.press(forDuration: 0.02, thenDragTo: dragMidpoint, withVelocity: .slow, thenHoldForDuration: 2.5)
 
         // Complete transition onto Chapters (either settled past midpoint or gentle swipe left).
-        if find("chapters.count", timeout: 1.5) == nil {
+        if findRootTitle(for: "tab.chapters", timeout: 1.5) == nil {
             app.swipeLeft()
         }
-        _ = expect("chapters.count", "Chapters page should be visible after horizontal swipe")
+        _ = expectRootTitle(for: "tab.chapters", "Chapters page should be visible after horizontal swipe")
         _ = expect("chapters.filter.open", "Chapters tab should show its own Filter toolbar item")
         settle(0.4)
         captureVerificationScreenshot(named: "sim-4a-swipe-3")
 
         // Tapping native tab bar items switches cleanly across Moments, Recent, and Chapters.
         XCTAssertTrue(openTab("tab.moments"), "tapping Moments tab should succeed")
-        _ = expect("moments.title", "Moments page should be visible after tapping tab.moments")
+        _ = expectRootTitle(for: "tab.moments", "Moments page should be visible after tapping tab.moments")
         _ = expect("moments.filter.open", "Moments tab should show its own Filter toolbar item")
         let scrollUpStart = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72))
         let scrollUpEnd = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.22))
@@ -441,7 +441,7 @@ final class WritingUITests: PhoneUITestCase {
         scrollDownStart.press(forDuration: 0.02, thenDragTo: scrollDownEnd, withVelocity: .slow, thenHoldForDuration: 0)
 
         XCTAssertTrue(openTab("tab.recent"), "tapping Recent tab should succeed")
-        _ = expect("recent.title", "Recent page should be visible after tapping tab.recent")
+        _ = expectRootTitle(for: "tab.recent", "Recent page should be visible after tapping tab.recent")
 
         // Verify Chapters renders cleanly with its inline warm-paper search capsule
         // (and without navigation-bar .searchable interfering with iOS 26 minimize orb).
@@ -802,7 +802,7 @@ final class WritingUITests: PhoneUITestCase {
     func testMomentsZoomTransitionCornerAspectDiagonalPullDownPagingScrollAndInterrupt() {
         launch(more: ["-MomentsPhoneBulkPhotos", "60"])
         XCTAssertTrue(openTab("tab.moments"), "Moments tab should open")
-        _ = expect("moments.title", "Moments title should show")
+        _ = expectRootTitle(for: "tab.moments", "Moments title should show")
         _ = expect("moments.photo", "Moments grid should show photos")
         settle(0.6)
 
@@ -857,7 +857,7 @@ final class WritingUITests: PhoneUITestCase {
         _ = expect("writing.zoom", "WritingPage should present zoom scroll view")
         back1.tap()
         XCTAssertTrue(back1.waitForNonExistence(timeout: timeout), "Back button should zoom-close back to Moments")
-        _ = expect("moments.title", "Moments should be visible after Back close")
+        _ = expectRootTitle(for: "tab.moments", "Moments should be visible after Back close")
 
         // 2. Open corner 4:3 tile again, perform slow diagonal pull-down (dx=+12%, dy=+30%)
         // with a 0.6s hold before zero-velocity release so the grid & empty corner slot show.

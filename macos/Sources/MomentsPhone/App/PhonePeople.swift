@@ -144,6 +144,38 @@ final class PhonePeople {
         avatarImage(for: personID).map(Image.init(uiImage:))
     }
 
+    /// Pure selection of the person marked as `.me` (Product #4 top-left
+    /// Settings avatar button).
+    nonisolated static func selfEntry(in entries: [Entry]) -> Entry? {
+        entries.first(where: { $0.relation?.role == .me })
+    }
+
+    /// Presentation choice for the top-left Settings toolbar button: the
+    /// user's own synced face avatar when present, or the `person.crop.circle`
+    /// fallback symbol otherwise.
+    enum SettingsAvatarPresentation: Equatable, Sendable {
+        case avatar(personID: String, url: URL)
+        case fallbackSymbol(String)
+
+        static let fallbackSymbolName = "person.crop.circle"
+    }
+
+    nonisolated static func settingsAvatarPresentation(in entries: [Entry]) -> SettingsAvatarPresentation {
+        if let me = selfEntry(in: entries), let url = me.avatarFileURL {
+            return .avatar(personID: me.id, url: url)
+        }
+        return .fallbackSymbol(SettingsAvatarPresentation.fallbackSymbolName)
+    }
+
+    /// SwiftUI `Image` for the person marked with relation `.kind(.me)`, if
+    /// they have a synced avatar on disk.
+    func selfAvatarImage() -> Image? {
+        guard case .avatar(let personID, _) = Self.settingsAvatarPresentation(in: people) else {
+            return nil
+        }
+        return avatarSwiftUIImage(for: personID)
+    }
+
     /// SwiftUI `Image` for the person marked with relation `.kind(.partner)`, if
     /// they have a synced avatar on disk.
     func partnerAvatarImage() -> Image? {

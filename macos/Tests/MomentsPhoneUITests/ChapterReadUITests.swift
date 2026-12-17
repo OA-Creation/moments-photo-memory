@@ -289,7 +289,7 @@ final class ChapterReadUITests: PhoneUITestCase {
         let photoEnd = window.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: photoY))
         photoStart.press(forDuration: 0.02, thenDragTo: photoEnd, withVelocity: .default, thenHoldForDuration: 0)
 
-        expect("moments.title", "left-edge swipe over a photo did not pop back to Moments")
+        expectRootTitle(for: "tab.moments", "left-edge swipe over a photo did not pop back to Moments")
         XCTAssertNil(find("writing.back", timeout: 1), "left-edge swipe over a photo accidentally opened WritingPage")
     }
 
