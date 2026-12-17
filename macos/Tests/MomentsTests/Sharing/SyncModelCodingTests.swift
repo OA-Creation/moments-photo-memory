@@ -152,6 +152,25 @@ final class SyncModelCodingTests: XCTestCase {
             isLiked: true,
             changedAt: t0
         )
+        let memoryStamp = MemoryStamp(
+            memoryID: "mem1",
+            accountID: SyncAccountMap.localAlias,
+            stampKindRaw: MemoryStampKind.love.rawValue,
+            changedAt: t0
+        )
+        let timeCapsule = TimeCapsule(
+            id: "cap-1",
+            groupID: "cap-group-1",
+            mediaID: "m1",
+            tripID: "t1",
+            authorAccountID: SyncAccountMap.localAlias,
+            title: "For next year",
+            text: "Synthetic sealed capsule words",
+            unlockDayKey: "2027-11-14",
+            sealedAt: t0,
+            createdAt: t0,
+            updatedAt: t0
+        )
         context.insert(city)
         context.insert(spot)
         context.insert(trip)
@@ -180,6 +199,8 @@ final class SyncModelCodingTests: XCTestCase {
         context.insert(dailyMoment)
         context.insert(dailyReply)
         context.insert(dailyReaction)
+        context.insert(memoryStamp)
+        context.insert(timeCapsule)
         try context.save()
     }
 
@@ -735,6 +756,179 @@ final class SyncModelCodingTests: XCTestCase {
         let updatedMemory = try XCTUnwrap(try target.fetch(FetchDescriptor<Memory>(predicate: #Predicate { $0.id == "mem-sealed" })).first)
         XCTAssertNil(updatedMemory.sealedUntilBothWritten)
         XCTAssertFalse(updatedMemory.isSealedUntilBothWritten)
+    }
+
+    func testCapsuleOpenedIDsDecisionSyncsInOwnPeopleGroupWithMonotonicUnionAndFlagGate() throws {
+        let source = try makeContext()
+        let encodedA = try XCTUnwrap(CrossDeviceSyncKeys.encodeStringSet(["cap-a"]))
+        source.insert(LocalDecision(
+            key: CrossDeviceSyncKeys.capsuleOpenedIDsKey,
+            value: try XCTUnwrap(LibraryDecisions.encode(encodedA)),
+            updatedAt: t0
+        ))
+        // Unrelated decision must coexist without interference.
+        source.insert(LocalDecision(
+            key: CrossDeviceSyncKeys.recentReadActivityIDs,
+            value: try XCTUnwrap(LibraryDecisions.encode(try XCTUnwrap(CrossDeviceSyncKeys.encodeStringSet(["act-1"])))),
+            updatedAt: t0
+        ))
+        try source.save()
+
+        // Flag OFF: zero openedIDs record emitted; unrelated decision still emitted.
+        let storeOff = SwiftDataSyncStore(
+            context: source,
+            accounts: SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount),
+            orphans: SyncOrphanLinks(file: nil),
+            coupleRitualsEnabled: { false }
+        )
+        XCTAssertNil(storeOff.record(for: SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.capsuleOpenedIDsRecordID)))
+        XCTAssertNotNil(storeOff.record(for: SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.syncedDecisionRecordID(forKey: CrossDeviceSyncKeys.recentReadActivityIDs))))
+
+        // Flag ON: encoded as encrypted OwnPeopleGroup decision envelope.
+        let storeOn = SwiftDataSyncStore(
+            context: source,
+            accounts: SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount),
+            orphans: SyncOrphanLinks(file: nil),
+            coupleRitualsEnabled: { true }
+        )
+        let openedRecord = try XCTUnwrap(storeOn.record(for: SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.capsuleOpenedIDsRecordID)))
+        XCTAssertEqual(openedRecord.string("memberPersonIDs"), #"["cap-a"]"#)
+
+        // Target device already opened `cap-b`.
+        let target = try makeContext()
+        let encodedB = try XCTUnwrap(CrossDeviceSyncKeys.encodeStringSet(["cap-b"]))
+        target.insert(LocalDecision(
+            key: CrossDeviceSyncKeys.capsuleOpenedIDsKey,
+            value: try XCTUnwrap(LibraryDecisions.encode(encodedB)),
+            updatedAt: t0
+        ))
+        try target.save()
+
+        // Flag OFF receiver ignores incoming openedIDs envelope and deletions.
+        let receiverOff = SwiftDataSyncStore(
+            context: target,
+            accounts: SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount),
+            orphans: SyncOrphanLinks(file: nil),
+            coupleRitualsEnabled: { false }
+        )
+        receiverOff.apply(openedRecord)
+        try receiverOff.save()
+        let decisionKey = CrossDeviceSyncKeys.capsuleOpenedIDsKey
+        let rowWhileOff = try XCTUnwrap(try target.fetch(FetchDescriptor<LocalDecision>(predicate: #Predicate { $0.key == decisionKey })).first)
+        XCTAssertEqual(CrossDeviceSyncKeys.decodeStringSet(LibraryDecisions.decode(rowWhileOff.value)), ["cap-b"])
+        XCTAssertTrue(receiverOff.applyDeletion(SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.capsuleOpenedIDsRecordID)).isEmpty)
+
+        // Flag ON receiver monotonically unions `cap-a` + `cap-b` -> `["cap-a", "cap-b"]`.
+        let receiverOn = SwiftDataSyncStore(
+            context: target,
+            accounts: SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount),
+            orphans: SyncOrphanLinks(file: nil),
+            coupleRitualsEnabled: { true }
+        )
+        receiverOn.apply(openedRecord)
+        try receiverOn.save()
+        let rowWhileOn = try XCTUnwrap(try target.fetch(FetchDescriptor<LocalDecision>(predicate: #Predicate { $0.key == decisionKey })).first)
+        XCTAssertEqual(CrossDeviceSyncKeys.decodeStringSet(LibraryDecisions.decode(rowWhileOn.value)), ["cap-a", "cap-b"])
+
+        // MemoryStamp & TimeCapsule incremental SyncLibrarySnapshot reread + deletion work cleanly.
+        let stamp = MemoryStamp(memoryID: "mem1", accountID: SyncAccountMap.localAlias, stampKindRaw: MemoryStampKind.hug.rawValue, changedAt: t0)
+        let capsule = TimeCapsule(id: "cap-snap", text: "Later", unlockDayKey: "2027-05-01", sealedAt: t0, createdAt: t0, updatedAt: t0)
+        target.insert(stamp)
+        target.insert(capsule)
+        try target.save()
+        let allAfter = try receiverOn.allRecords()
+        XCTAssertTrue(allAfter.contains { $0.key == SyncRecordKey(.memoryStamp, stamp.id) })
+        XCTAssertTrue(allAfter.contains { $0.key == SyncRecordKey(.timeCapsule, capsule.id) })
+        XCTAssertEqual(receiverOn.applyDeletion(SyncRecordKey(.memoryStamp, stamp.id)), [SyncRecordKey(.memoryStamp, stamp.id)])
+        XCTAssertEqual(receiverOn.applyDeletion(SyncRecordKey(.timeCapsule, capsule.id)), [SyncRecordKey(.timeCapsule, capsule.id)])
+        try receiverOn.save()
+        XCTAssertTrue(try target.fetch(FetchDescriptor<MemoryStamp>()).isEmpty)
+        XCTAssertTrue(try target.fetch(FetchDescriptor<TimeCapsule>()).isEmpty)
+    }
+
+    func testApplyTimeCapsuleRejectsMalformedUnlockDayKeyAndPreservesImmutableFields() throws {
+        for scale in [false, true] {
+            let context = try makeContext()
+            let receiver = SwiftDataSyncStore(
+                context: context,
+                accounts: SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount),
+                orphans: SyncOrphanLinks(file: nil),
+                coupleRitualsEnabled: { true },
+                scaleEnabled: { scale }
+            )
+
+            // 1) Missing, empty, whitespace, and malformed unlockDayKey must all be rejected on insert.
+            let invalidUnlockKeys: [String?] = [nil, "", "   ", "not-a-date", "2027-13-40", "2027-1-1"]
+            for (index, badKey) in invalidUnlockKeys.enumerated() {
+                var fields: [String: SyncValue] = [
+                    "authorAccountID": .string(partnerAccount),
+                    "text": .string("Should never insert"),
+                    "sealedAt": .date(t0),
+                    "createdAt": .date(t0),
+                    "updatedAt": .date(t0),
+                ]
+                if let badKey { fields["unlockDayKey"] = .string(badKey) }
+                let badRecord = SyncRecord(type: .timeCapsule, id: "cap-bad-\(index)", fields: fields)
+                XCTAssertFalse(receiver.applyCheckingPresence(badRecord), "scale=\(scale) badKey=\(String(describing: badKey))")
+            }
+            try receiver.save()
+            XCTAssertTrue(try context.fetch(FetchDescriptor<TimeCapsule>()).isEmpty)
+
+            // 2) Valid insert populates immutable fields and stays sealed.
+            let validInsert = SyncRecord(type: .timeCapsule, id: "cap-valid", fields: [
+                "groupID": .string("grp-original"),
+                "mediaID": .reference("m-private"),
+                "tripID": .reference("t1"),
+                "authorAccountID": .string(partnerAccount),
+                "title": .string("Original Title"),
+                "text": .string("Sealed letter"),
+                "unlockDayKey": .string("2027-11-14"),
+                "sealedAt": .date(t0),
+                "createdAt": .date(t0),
+                "updatedAt": .date(t0),
+            ])
+            XCTAssertTrue(receiver.applyCheckingPresence(validInsert))
+            try receiver.save()
+
+            // 3) Malformed/empty unlockDayKey update must NOT unseal, and omitted/mutated immutable fields must be preserved.
+            let t1 = t0.addingTimeInterval(300)
+            let hostileUpdate = SyncRecord(type: .timeCapsule, id: "cap-valid", fields: [
+                "tripID": .reference("t2"),
+                "authorAccountID": .string(ownerAccount),
+                "title": .string("Updated Title"),
+                "text": .string("Updated sealed letter"),
+                "unlockDayKey": .string(""),
+                "sealedAt": .date(t1),
+                "createdAt": .date(t1),
+                "updatedAt": .date(t1),
+            ])
+            XCTAssertTrue(receiver.applyCheckingPresence(hostileUpdate))
+            try receiver.save()
+
+            let saved = try XCTUnwrap(try context.fetch(FetchDescriptor<TimeCapsule>()).first)
+            XCTAssertEqual(saved.unlockDayKey, "2027-11-14", "empty unlockDayKey update must not unseal capsule")
+            XCTAssertEqual(saved.mediaID, "m-private", "omitted mediaID on update must not turn private capsule standalone")
+            XCTAssertEqual(saved.groupID, "grp-original", "immutable groupID must be preserved on update")
+            XCTAssertEqual(saved.authorAccountID, partnerAccount, "immutable authorAccountID must be preserved on update")
+            XCTAssertEqual(saved.createdAt, t0, "immutable createdAt must be preserved on update")
+            XCTAssertEqual(saved.title, "Updated Title")
+            XCTAssertEqual(saved.text, "Updated sealed letter")
+            XCTAssertEqual(saved.tripID, "t2")
+            XCTAssertEqual(saved.sealedAt, t1)
+
+            var utc = Calendar(identifier: .gregorian)
+            utc.timeZone = TimeZone(secondsFromGMT: 0)!
+            let sealedState = TimeCapsuleRules.evaluate(
+                unlockDay: CalendarDay(isoString: saved.unlockDayKey),
+                sealedAt: saved.sealedAt,
+                isOpened: false,
+                author: .partner,
+                viewer: .me,
+                now: t1,
+                calendar: utc
+            )
+            XCTAssertFalse(sealedState.isBodyVisible, "capsule must remain sealed after malformed update")
+        }
     }
 
     func testUnsealingMemoryClearsCloudKitChangedKeysInSharedAndOwnAndConcurrentMerge() throws {
