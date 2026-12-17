@@ -21,6 +21,7 @@ final class PhoneSession {
     let thumbnails: PhoneThumbnails
     let actions: PhoneActions
     let people: PhonePeople
+    let daily: PhoneDailyStore
     let translationSessionHost: TranslationSessionHostController
     let translationCoordinator: TranslationCoordinator
     /// Sharing and sync; nil for an in-memory library, which never reaches
@@ -76,6 +77,8 @@ final class PhoneSession {
         commentDraftsDefaults: UserDefaults? = nil,
         autosaveDelay: Duration = PhoneActions.defaultAutosaveDelay,
         onLocalSave: ((Set<SyncRecordKey>, Set<SyncRecordKey>) -> Void)? = nil,
+        dailyPreviews: SharedPreviewFiles? = nil,
+        dailyCirclesEnabled: @escaping @MainActor () -> Bool = { DailyCirclesFlag.isEnabled },
         translationSessionHost: TranslationSessionHostController,
         translationCoordinator: TranslationCoordinator,
         demo: DemoSeeder.SharedChapters?
@@ -118,6 +121,7 @@ final class PhoneSession {
             commentDraftsDefaults: commentDraftsDefaults,
             onLocalSave: reportSave
         )
+        daily = Self.makeDailyStore(container: container, shelf: shelf, sharing: sharing, previews: dailyPreviews, dailyCirclesEnabled: dailyCirclesEnabled)
         status.onRetryJoining = { [weak self] in
             await self?.retryJoining()
         }
@@ -134,6 +138,7 @@ final class PhoneSession {
         authorNamesDefaults: UserDefaults? = nil,
         commentDraftsDefaults: UserDefaults? = nil,
         autosaveDelay: Duration = PhoneActions.defaultAutosaveDelay,
+        dailyPreviews: SharedPreviewFiles? = nil,
         translationSessionHost: TranslationSessionHostController,
         translationCoordinator: TranslationCoordinator
     ) {
@@ -172,11 +177,26 @@ final class PhoneSession {
         ) { [weak sharing] (saved: Set<SyncRecordKey>, deleted: Set<SyncRecordKey>) in
             sharing?.notePhoneSave(saved: saved, deleted: deleted)
         }
+        daily = Self.makeDailyStore(container: container, shelf: shelf, sharing: sharing, previews: dailyPreviews)
         status.onRetryJoining = { [weak self] in
             await self?.retryJoining()
         }
     }
     #endif
+
+    private static func makeDailyStore(
+        container: ModelContainer, shelf: ChapterShelf, sharing: SharingController?,
+        previews: SharedPreviewFiles?, dailyCirclesEnabled: @escaping @MainActor () -> Bool = { DailyCirclesFlag.isEnabled }
+    ) -> PhoneDailyStore {
+        PhoneDailyStore(
+            container: container, shelf: shelf, previews: previews,
+            sharingScope: { [weak sharing, weak shelf] in
+                if let sharing { return .selectedTrips(sharing.effectiveSharedTripIDs) }
+                return shelf?.sharedChapterIDs.map(SharingScope.selectedTrips) ?? .wholeLibrary
+            },
+            dailyCirclesEnabled: dailyCirclesEnabled
+        )
+    }
 
     /// Opens what this launch asks for.
     static func open(_ launch: PhoneLaunch) async throws -> PhoneSession {
@@ -271,6 +291,7 @@ final class PhoneSession {
             avatars: avatarFiles,
             authorNamesDefaults: defaults,
             commentDraftsDefaults: defaults,
+            dailyPreviews: SharedPreviewFiles.standard,
             translationSessionHost: translationSessionHost,
             translationCoordinator: translationCoordinator,
             demo: nil
@@ -286,6 +307,7 @@ final class PhoneSession {
             avatars: avatarFiles,
             authorNamesDefaults: defaults,
             commentDraftsDefaults: defaults,
+            dailyPreviews: SharedPreviewFiles.standard,
             translationSessionHost: translationSessionHost,
             translationCoordinator: translationCoordinator
         )
@@ -305,6 +327,7 @@ final class PhoneSession {
         if !store.isInitialLoadInProgress {
             session.people.refresh()
         }
+        session.daily.refresh()
         session.connectSharing(after: lookup)
         return session
     }
@@ -755,13 +778,20 @@ final class PhoneSession {
         startsStore: Bool = true,
         notes: PhotoNoteService? = nil,
         autosaveDelay: Duration = PhoneActions.defaultAutosaveDelay,
-        onLocalSave: ((Set<SyncRecordKey>, Set<SyncRecordKey>) -> Void)? = nil
+        onLocalSave: ((Set<SyncRecordKey>, Set<SyncRecordKey>) -> Void)? = nil,
+        dailyPreviews: SharedPreviewFiles? = nil,
+        dailyCirclesEnabled: (@MainActor () -> Bool)? = nil
     ) throws -> PhoneSession {
         let container: ModelContainer = try MomentsPersistence.makeContainer(inMemory: true)
         LibraryDecisions.shared.configure(container: container, importingFrom: nil)
+        let isDailyEnabled: @MainActor () -> Bool = dailyCirclesEnabled ?? { DailyCirclesFlag.isEnabled }
         var demo: DemoSeeder.SharedChapters?
         if let scenario, scenario.hasChapters {
-            demo = try DemoSeeder.seedSharedChapters(context: container.mainContext, unsent: scenario.unsentMemories)
+            demo = try DemoSeeder.seedSharedChapters(
+                context: container.mainContext,
+                unsent: scenario.unsentMemories,
+                dailyCirclesEnabled: isDailyEnabled()
+            )
             if let bulk = DemoSeeder.requestedBulkPhotos(in: ProcessInfo.processInfo.arguments) {
                 try DemoSeeder.seedBulkPhotos(context: container.mainContext, count: bulk)
             }
@@ -815,7 +845,7 @@ final class PhoneSession {
                 transitionGate: nil
             )
         }
-        return PhoneSession(
+        let session = PhoneSession(
             container: container,
             store: store,
             notes: noteService,
@@ -824,10 +854,16 @@ final class PhoneSession {
             thumbnailCache: cache,
             autosaveDelay: autosaveDelay,
             onLocalSave: onLocalSave,
+            dailyPreviews: dailyPreviews,
+            dailyCirclesEnabled: isDailyEnabled,
             translationSessionHost: translationSessionHost,
             translationCoordinator: translationCoordinator,
             demo: demo
         )
+        if startsStore {
+            session.daily.refresh()
+        }
+        return session
     }
 
     private static func seedTranslationSamples(context: ModelContext) throws {
