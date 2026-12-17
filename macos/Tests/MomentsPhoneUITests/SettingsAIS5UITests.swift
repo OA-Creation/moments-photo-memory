@@ -19,11 +19,15 @@ final class SettingsAIS5UITests: PhoneUITestCase {
             "expected Model / Custom row matching A7, got: \(modelRow.label)"
         )
 
-        // Open the AI Model configuration sheet and enter a synthetic custom setup.
+        // Open the pushed AI Model subpage and enter a synthetic custom setup.
         if !modelRow.isHittable { app.swipeUp() }
         modelRow.tap()
 
-        let sheet: XCUIElement = expect("settings.ai-model-sheet", "AI Model sheet did not open")
+        let sheet: XCUIElement = expect("settings.ai-model-sheet", "AI Model page did not push")
+        XCTAssertTrue(
+            app.navigationBars["Model"].waitForExistence(timeout: timeout),
+            "AI Model should push as a second-level page with a system navigation bar"
+        )
         let addressField: XCUIElement = expect("settings.ai-address", "address field is missing")
         let modelField: XCUIElement = expect("settings.ai-model-name", "model name field is missing")
         let keyField: XCUIElement = expect("settings.ai-key", "API key field is missing")
@@ -37,12 +41,12 @@ final class SettingsAIS5UITests: PhoneUITestCase {
         keyField.tap()
         keyField.typeText("fake-ui-key-1111")
 
-        expect("settings.ai-model.done", "Done button is missing").tap()
-        XCTAssertTrue(sheet.waitForNonExistence(timeout: timeout), "Done did not dismiss AI Model sheet")
+        app.navigationBars["Model"].buttons.firstMatch.tap()
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: timeout), "Back button did not pop AI Model page")
 
         // Reopen: the saved setup is restored and changing to another host empties the key (item 25).
         modelRow.tap()
-        let reopenedSheet: XCUIElement = expect("settings.ai-model-sheet", "AI Model sheet did not reopen")
+        let reopenedSheet: XCUIElement = expect("settings.ai-model-sheet", "AI Model page did not push again")
         let reopenedAddress: XCUIElement = expect("settings.ai-address", "address field missing on reopen")
         let reopenedKey: XCUIElement = expect("settings.ai-key", "key field missing on reopen")
 
@@ -63,8 +67,8 @@ final class SettingsAIS5UITests: PhoneUITestCase {
             "expected incomplete status after host change cleared key box, got: \(statusLine.label)"
         )
 
-        expect("settings.ai-model.close", "Close button is missing").tap()
-        XCTAssertTrue(reopenedSheet.waitForNonExistence(timeout: timeout), "Close did not dismiss AI Model sheet")
+        app.navigationBars["Model"].buttons.firstMatch.tap()
+        XCTAssertTrue(reopenedSheet.waitForNonExistence(timeout: timeout), "Back button did not pop AI Model page")
 
         // Turning AI off hides the Model row; turning it back on restores it.
         let toggleSwitch: XCUIElement = toggle.switches.firstMatch.exists ? toggle.switches.firstMatch : toggle
@@ -151,8 +155,8 @@ final class SettingsAIS5UITests: PhoneUITestCase {
         replaceText(in: manualField, with: "my-custom-model")
         XCTAssertEqual(manualField.value as? String, "my-custom-model")
 
-        expect("settings.ai-model.close", "Close button is missing").tap()
-        XCTAssertTrue(sheet.waitForNonExistence(timeout: timeout), "Close did not dismiss AI Model sheet")
+        app.navigationBars["Model"].buttons.firstMatch.tap()
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: timeout), "Back button did not pop AI Model page")
     }
 
     private func replaceText(in field: XCUIElement, with text: String) {

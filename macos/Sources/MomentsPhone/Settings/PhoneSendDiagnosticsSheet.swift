@@ -11,9 +11,15 @@ import UniformTypeIdentifiers
 struct PhoneSendDiagnosticsSheet: View {
     /// Taken once when the sheet opens, so what is shown is what is sent.
     let report: DiagnosticsReport
+    /// `true` when pushed inside `SettingsPage`'s `NavigationStack`; `false`
+    /// when presented as a standalone sheet (e.g. from the store-failure view).
+    var isPushed: Bool = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var state: SendState = .preview
+    @State private var standalonePath: [Int] = []
+    @State private var copiedNumber = false
+    @State private var copiedResetTask: Task<Void, Never>?
 
     enum SendState: Equatable {
         case preview
@@ -23,7 +29,28 @@ struct PhoneSendDiagnosticsSheet: View {
     }
 
     var body: some View {
-        PhoneSheet("Send Diagnostics") {
+        if isPushed {
+            diagnosticsContent
+        } else {
+            PhoneNavigationSheet(path: $standalonePath) {
+                diagnosticsContent
+                    .toolbar {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button(role: .close) {
+                                dismiss()
+                            }
+                            .accessibilityIdentifier("diagnostics.close")
+                        }
+                    }
+            } destination: { (_: Int) in
+                EmptyView()
+            }
+            .phoneSheetFillsScreen()
+        }
+    }
+
+    private var diagnosticsContent: some View {
+        ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 switch state {
                 case .sent(let number):
@@ -44,17 +71,21 @@ struct PhoneSendDiagnosticsSheet: View {
                     previewActions
                 }
             }
-        } leading: {
-            PhoneGlassButton("Close", symbol: "xmark", iconOnly: true) {
-                dismiss()
-            }
-            .accessibilityIdentifier("diagnostics.close")
-        } trailing: {
-            EmptyView()
+            .padding(.horizontal, PhoneMetrics.screenInset)
+            .padding(.top, 12)
+            .padding(.bottom, 20)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .phoneSheetFillsScreen()
+        .scrollDismissesKeyboard(.interactively)
+        .background(Paper.raised.ignoresSafeArea())
+        .navigationTitle("Send Diagnostics")
+        .navigationBarTitleDisplayMode(.inline)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("diagnostics.send-sheet")
+        .onDisappear {
+            copiedResetTask?.cancel()
+            copiedResetTask = nil
+        }
     }
 
     private var explanationText: some View {
@@ -147,10 +178,17 @@ struct PhoneSendDiagnosticsSheet: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             VStack(spacing: 10) {
-                PhoneActionButton("Copy Number", kind: .plain, size: .large) {
-                    UIPasteboard.general.string = number
+                if copiedNumber {
+                    PaperStatus(.done, String(localized: "Copied", table: "Settings"))
+                        .font(.callout.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: PhoneMetrics.control)
+                        .accessibilityIdentifier("diagnostics.copy-number")
+                } else {
+                    PhoneActionButton("Copy Number", kind: .plain, size: .large) {
+                        copyReferenceNumber(number)
+                    }
+                    .accessibilityIdentifier("diagnostics.copy-number")
                 }
-                .accessibilityIdentifier("diagnostics.copy-number")
 
                 PhoneActionButton("OK", kind: .prominent, size: .large) {
                     dismiss()
@@ -161,6 +199,25 @@ struct PhoneSendDiagnosticsSheet: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.top, 24)
+    }
+
+    private func copyReferenceNumber(_ number: String) {
+        UIPasteboard.general.string = number
+        withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+            copiedNumber = true
+        }
+        UIAccessibility.post(
+            notification: .announcement,
+            argument: String(localized: "Number copied", table: "Settings")
+        )
+        copiedResetTask?.cancel()
+        copiedResetTask = Task {
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                copiedNumber = false
+            }
+        }
     }
 
     private var sendTitle: String {

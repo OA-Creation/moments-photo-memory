@@ -41,30 +41,75 @@ enum PhoneLanguageTranslationPresentation {
     }
 }
 
+/// Automatic media cache budget selection for iPhone Settings (product #33).
+/// Replaces the manual cache-limit dropdown with automatic disk-aware sizing.
+enum PhoneSettingsCachePolicy {
+    /// Available-capacity threshold below which automatic caching trims to 500 MB.
+    static let lowDiskThresholdBytes: Int64 = 4 * 1_024 * 1_024 * 1_024
+
+    static func automaticBudget(availableCapacityBytes: Int64?) -> MediaCacheBudget {
+        if let available = availableCapacityBytes, available < lowDiskThresholdBytes {
+            return .mb500
+        }
+        return MediaCacheBudget.default
+    }
+
+    static func currentAvailableCapacityBytes() -> Int64? {
+        let homeURL = URL(fileURLWithPath: NSHomeDirectory())
+        let values = try? homeURL.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])
+        if let important = values?.volumeAvailableCapacityForImportantUsage {
+            return important
+        }
+        return values?.volumeAvailableCapacity.map(Int64.init)
+    }
+
+    @MainActor
+    @discardableResult
+    static func syncAutomaticBudget(
+        defaults: UserDefaults = .standard,
+        availableCapacityBytes: Int64? = currentAvailableCapacityBytes(),
+        apply: (@MainActor (MediaCacheBudget) -> Void)? = nil
+    ) -> MediaCacheBudget {
+        let target: MediaCacheBudget = automaticBudget(availableCapacityBytes: availableCapacityBytes)
+        if MediaCacheBudget.current(in: defaults) != target {
+            if let apply {
+                apply(target)
+            } else {
+                PartnerPhotosAutoSaveController.applyCacheBudget(target, defaults: defaults)
+            }
+        }
+        return target
+    }
+}
+
 /// Settings, opened from the avatar at the top right of every tab (mock-up A7,
-/// packages U7 and S5). Sections: recording together & sync status, AI
-/// organizing (toggle + model configuration sheet synced via iCloud Keychain),
-/// language & automatic translation, and about & diagnostics. Reads only from
-/// the shared environment (`PhoneStatus`, `ChapterShelf`) and shared
-/// `AISettings` / `TranslationSettingsModel`; presentation rules live in
-/// `PhoneSettingsRule`.
+/// packages U7, S5 and 2-C1). Uses a native `List(.insetGrouped)` inside
+/// `PhoneNavigationSheet` so AI Model and Send Diagnostics push in as
+/// second-level pages instead of stacking modal sheets. Reads only from the
+/// shared environment (`PhoneStatus`, `ChapterShelf`, `PhoneActions`,
+/// `PhonePeople`) and shared `AISettings` / `TranslationSettingsModel`;
+/// presentation rules live in `PhoneSettingsRule`.
 struct SettingsPage: View {
+    private enum Subpage: Hashable {
+        case aiModel
+        case diagnostics(ShownDiagnosticsReport)
+    }
+
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(PhoneStatus.self) private var status
     @Environment(ChapterShelf.self) private var shelf
+    @Environment(PhoneActions.self) private var actions: PhoneActions?
     @Environment(PhonePeople.self) private var people: PhonePeople?
     @AppStorage(AISettings.enabledKey, store: AISettings.store) private var aiEnabled = true
     @AppStorage(AISettings.engineKey, store: AISettings.store) private var aiEngineRaw = AISettings.defaultEngine.rawValue
+    @AppStorage(AuthorNames.myNameKey) private var myName = ""
     @AppStorage(AuthorNames.partnerNameKey) private var partnerName = ""
-    @State private var showsAIModel = false
-    @State private var shownDiagnostics: ShownDiagnosticsReport?
+    @State private var path: [Subpage] = []
     @State private var requestedSync = false
     @State private var syncFeedbackTask: Task<Void, Never>?
     @State private var measuredFootprintBytes: Int64? = nil
-    @State private var mediaCacheBudget: MediaCacheBudget = MediaCacheBudget.current()
-    @State private var footprintRevision = 0
     @State private var translationSettings: TranslationSettingsModel
 
     private var partnerAutoSave: PartnerPhotosAutoSaveController {
@@ -106,7 +151,8 @@ struct SettingsPage: View {
         onOpenAISettings: (() -> Void)? = nil,
         syncFootprintBytes: Int64? = nil,
         translationDefaults: UserDefaults = TranslationSettings.store,
-        cloudAIConfiguredProvider: @escaping () -> Bool = { TranslationSettings.isCloudAIConfigured() }
+        cloudAIConfiguredProvider: @escaping () -> Bool = { TranslationSettings.isCloudAIConfigured() },
+        translationSettings: TranslationSettingsModel? = nil
     ) {
         self.partnerFace = partnerFace
         self.lastSync = lastSync
@@ -119,7 +165,7 @@ struct SettingsPage: View {
         self.onOpenAISettings = onOpenAISettings
         self.syncFootprintBytes = syncFootprintBytes
         self._translationSettings = State(
-            initialValue: TranslationSettingsModel(
+            initialValue: translationSettings ?? TranslationSettingsModel(
                 defaults: translationDefaults,
                 cloudAIConfiguredProvider: cloudAIConfiguredProvider
             )
@@ -134,10 +180,23 @@ struct SettingsPage: View {
     static let defaultEngineSetupAIAccessibilityIdentifier = "settings.language.engine.setupAI"
     static let autoTranslateStatusAccessibilityIdentifier = "settings.language.autoTranslateStatus"
     static let cloudFootprintAccessibilityIdentifier = "settings.cloud-footprint"
+    static let exportMemoriesAccessibilityIdentifier = "settings.export-memories"
+    static let iCloudBackupNoteAccessibilityIdentifier = "settings.icloud-backup-note"
     static let partnerAutoSaveAccessibilityIdentifier = PartnerPhotosAutoSaveController.toggleAccessibilityIdentifier
-    static let cacheBudgetPickerAccessibilityIdentifier = PartnerPhotosAutoSaveController.cacheBudgetPickerAccessibilityIdentifier
     static let languageRowMinHeight: CGFloat = PhoneMetrics.control
     static var appSettingsURL: URL? { URL(string: UIApplication.openSettingsURLString) }
+
+    /// Fault/problem sync rows expose interactive action buttons ("Sync now",
+    /// "Send Diagnostics…") so VoiceOver must traverse their children via
+    /// `.contain` instead of swallowing them with `.combine` (tech #39).
+    static func usesContainedSyncAccessibility(for syncStatus: PhoneSettingsRule.SyncStatus) -> Bool {
+        switch syncStatus {
+        case .storageFull, .updateNeeded, .error:
+            return true
+        case .offline, .syncing, .waitingToSend, .upToDate, .waitingForFirstSync:
+            return false
+        }
+    }
 
     private var sharedChapterCount: Int {
         shelf.cards.filter(\.isShared).count
@@ -187,29 +246,54 @@ struct SettingsPage: View {
 
     var body: some View {
         let model: PhoneSettingsRule.Presentation = presentation
-        PhoneSheet("Settings") {
-            VStack(alignment: .leading, spacing: 24) {
+        PhoneNavigationSheet(path: $path) {
+            List {
                 sharingSection(model)
+                backupSection
                 aiSection
                 languageSection
                 aboutSection(model)
             }
-        } leading: {
-            PhoneGlassButton("Close", symbol: "xmark", iconOnly: true) {
-                dismiss()
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .background(Paper.raised.ignoresSafeArea())
+            .navigationTitle("Settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(role: .close) {
+                        dismiss()
+                    }
+                    .accessibilityIdentifier("settings.close")
+                }
             }
-            .accessibilityIdentifier("settings.close")
-        } trailing: {
-            EmptyView()
+            .accessibilityIdentifier("settings")
+        } destination: { (subpage: Subpage) in
+            switch subpage {
+            case .aiModel:
+                PhoneAIModelSheet(isPushed: true, onCommit: {
+                    translationSettings.reload()
+                })
+            case .diagnostics(let shown):
+                PhoneSendDiagnosticsSheet(report: shown.report, isPushed: true)
+            }
         }
         .phoneSheetFillsScreen()
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("settings")
         .onAppear {
             AISettings.tieKeptKey()
             AISettings.syncWithKeychain()
-            mediaCacheBudget = MediaCacheBudget.current()
+            if !AppIdentityMigration.isTestProcess {
+                _ = PhoneSettingsCachePolicy.syncAutomaticBudget()
+            }
             partnerAutoSave.refreshFromStore()
+            translationSettings.reload()
+        }
+        .onChange(of: path) { (oldPath: [Subpage], newPath: [Subpage]) in
+            if oldPath.contains(.aiModel), !newPath.contains(.aiModel) {
+                translationSettings.reload()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .aiKeySaved)) { (_: Notification) in
             translationSettings.reload()
         }
         .onChange(of: aiEnabled) { (_: Bool, _: Bool) in
@@ -218,7 +302,7 @@ struct SettingsPage: View {
         .onChange(of: aiEngineRaw) { (_: String, _: String) in
             translationSettings.reload()
         }
-        .task(id: "\(effectiveLastSync?.timeIntervalSinceReferenceDate ?? 0)-\(footprintRevision)") {
+        .task(id: effectiveLastSync?.timeIntervalSinceReferenceDate ?? 0) {
             guard syncFootprintBytes == nil else { return }
             let bytes: Int64 = await Self.measureLocalFootprintBytes()
             guard !Task.isCancelled else { return }
@@ -235,45 +319,101 @@ struct SettingsPage: View {
             syncFeedbackTask?.cancel()
             syncFeedbackTask = nil
         }
-        .sheet(isPresented: $showsAIModel, onDismiss: {
-            translationSettings.reload()
-        }) {
-            PhoneAIModelSheet()
-        }
-        .sheet(item: $shownDiagnostics) { (shown: ShownDiagnosticsReport) in
-            PhoneSendDiagnosticsSheet(report: shown.report)
-        }
     }
 
     // MARK: - Sections
 
     private func sharingSection(_ model: PhoneSettingsRule.Presentation) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            sectionHeader("Recording together with")
-
-            VStack(alignment: .leading, spacing: 0) {
-                partnerRow(model)
-                if model.showsSyncRow {
-                    rowDivider
-                    syncRow(model)
-                }
-                rowDivider
-                partnerPhotosAutoSaveRow
-                rowDivider
-                cacheBudgetRow
+        Section {
+            partnerRow(model)
+                .listRowBackground(Paper.well)
+                .listRowSeparatorTint(Paper.line)
+            if model.showsSyncRow {
+                syncRow(model)
+                    .listRowBackground(Paper.well)
+                    .listRowSeparatorTint(Paper.line)
             }
-            .phoneGroup()
+            partnerPhotosAutoSaveRow
+                .listRowBackground(Paper.well)
+                .listRowSeparatorTint(Paper.line)
+        } header: {
+            sectionHeader("Recording together with")
+        } footer: {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(
+                    "Sharing sends clear previews and manages cache automatically so it stays light on storage. Turn on auto-save to keep your partner’s shared photos in Apple Photos too. Invite your partner and choose chapters to share on your Mac.",
+                    tableName: "Settings"
+                )
+                .font(.footnote)
+                .foregroundStyle(Paper.muted)
+                .fixedSize(horizontal: false, vertical: true)
 
-            sectionFooter("Your library syncs across your own devices with iCloud. Shared chapters are kept in your own iCloud, and only the two of you can see them. Invite your partner and choose chapters to share on your Mac.")
+                if let bytes = effectiveFootprintBytes {
+                    Text(Self.cloudFootprintCaption(bytes: bytes))
+                        .font(.footnote)
+                        .foregroundStyle(Paper.muted)
+                        .monospacedDigit()
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier(Self.cloudFootprintAccessibilityIdentifier)
+                }
+            }
+            .textCase(nil)
+        }
+    }
 
-            if let bytes = effectiveFootprintBytes {
-                Text(Self.cloudFootprintCaption(bytes: bytes))
-                    .font(.footnote)
-                    .foregroundStyle(Paper.muted)
-                    .monospacedDigit()
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 4)
-                    .accessibilityIdentifier(Self.cloudFootprintAccessibilityIdentifier)
+    private var backupSection: some View {
+        Section {
+            ShareLink(
+                item: memoryArchiveDocument,
+                preview: SharePreview(String(localized: "Our memories"))
+            ) {
+                HStack(spacing: 8) {
+                    Text("Save Memories as Text…")
+                        .font(.body)
+                        .foregroundStyle(Paper.ink)
+                    Spacer(minLength: 8)
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.subheadline)
+                        .foregroundStyle(Paper.muted)
+                        .accessibilityHidden(true)
+                }
+                .padding(.vertical, 2)
+                .contentShape(Rectangle())
+            }
+            .tint(Paper.ink)
+            .accessibilityIdentifier(Self.exportMemoriesAccessibilityIdentifier)
+            .listRowBackground(Paper.well)
+            .listRowSeparatorTint(Paper.line)
+        } header: {
+            sectionHeader("Backup")
+        } footer: {
+            Text(
+                "Your memories are saved automatically in your iCloud. If you get a new iPhone or reinstall Moments, they come back on their own.",
+                tableName: "Settings"
+            )
+            .font(.footnote)
+            .foregroundStyle(Paper.muted)
+            .fixedSize(horizontal: false, vertical: true)
+            .textCase(nil)
+            .accessibilityIdentifier(Self.iCloudBackupNoteAccessibilityIdentifier)
+        }
+    }
+
+    private var memoryArchiveDocument: PhoneMemoryArchiveDocument {
+        let shelf = self.shelf
+        let actions = self.actions
+        let people = self.people
+        let myName = self.myName
+        let partnerName = self.partnerName
+        return PhoneMemoryArchiveDocument {
+            await MainActor.run {
+                PhoneMemoryArchiveBuilder.renderMarkdown(
+                    shelf: shelf,
+                    actions: actions,
+                    people: people,
+                    myName: myName,
+                    partnerName: partnerName
+                )
             }
         }
     }
@@ -298,8 +438,7 @@ struct SettingsPage: View {
                 }
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 14)
+        .padding(.vertical, 2)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("settings.partner")
     }
@@ -328,6 +467,7 @@ struct SettingsPage: View {
                 if face == nil {
                     Image(systemName: "person.fill")
                         .font(.subheadline)
+                        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                         .foregroundStyle(Paper.partner.opacity(0.75))
                         .accessibilityHidden(true)
                 }
@@ -360,6 +500,7 @@ struct SettingsPage: View {
 
     private func syncRow(_ model: PhoneSettingsRule.Presentation) -> some View {
         let canTriggerSync: Bool = model.canSyncNow && !requestedSync
+        let containsInteractiveChildren: Bool = Self.usesContainedSyncAccessibility(for: model.syncStatus)
         return Group {
             switch model.syncStatus {
             case .storageFull:
@@ -388,16 +529,15 @@ struct SettingsPage: View {
                         syncInlineRow(model, showsSyncAction: true)
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .tint(Paper.ink)
                     .accessibilityHint(String(localized: "Sync now"))
                 } else {
                     syncInlineRow(model, showsSyncAction: false)
                 }
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 14)
-        .accessibilityElement(children: .combine)
+        .padding(.vertical, 2)
+        .accessibilityElement(children: containsInteractiveChildren ? .contain : .combine)
         .accessibilityIdentifier("settings.sync")
     }
 
@@ -470,10 +610,14 @@ struct SettingsPage: View {
 
     private func syncProblemBlock(_ message: String, canSyncNow: Bool, showsDiagnostics: Bool) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            syncLabel(isProblem: true)
-            PaperStatus(.problem, message)
-                .font(.footnote)
-                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 6) {
+                syncLabel(isProblem: true)
+                PaperStatus(.problem, message)
+                    .font(.footnote)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .accessibilityElement(children: .combine)
+
             if isShowingSyncing {
                 PaperStatus(.waiting, String(localized: "Syncing…"))
                     .font(.footnote)
@@ -485,7 +629,7 @@ struct SettingsPage: View {
                         }
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(Paper.accent)
-                        .buttonStyle(.plain)
+                        .buttonStyle(.borderless)
                         .frame(minHeight: PhoneMetrics.control)
                         .accessibilityIdentifier("settings.sync-now")
                     }
@@ -495,7 +639,7 @@ struct SettingsPage: View {
                         }
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(Paper.accent)
-                        .buttonStyle(.plain)
+                        .buttonStyle(.borderless)
                         .frame(minHeight: PhoneMetrics.control)
                         .accessibilityIdentifier("settings.sync-diagnostics")
                     }
@@ -560,7 +704,8 @@ struct SettingsPage: View {
                         }
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(Paper.accent)
-                        .buttonStyle(.plain)
+                        .buttonStyle(.borderless)
+                        .frame(minHeight: PhoneMetrics.control, alignment: .leading)
                     }
                 case .denied, .restricted:
                     VStack(alignment: .leading, spacing: 6) {
@@ -574,7 +719,8 @@ struct SettingsPage: View {
                         }
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(Paper.accent)
-                        .buttonStyle(.plain)
+                        .buttonStyle(.borderless)
+                        .frame(minHeight: PhoneMetrics.control, alignment: .leading)
                     }
                 case .authorized, .notDetermined:
                     if partnerAutoSave.unsavedCount > 0 {
@@ -594,7 +740,8 @@ struct SettingsPage: View {
                             }
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(Paper.accent)
-                            .buttonStyle(.plain)
+                            .buttonStyle(.borderless)
+                            .frame(minHeight: PhoneMetrics.control)
                             .disabled(partnerAutoSave.isRunningBackfill)
                             .accessibilityIdentifier(PartnerPhotosAutoSaveController.saveAllAccessibilityIdentifier)
                         }
@@ -602,105 +749,53 @@ struct SettingsPage: View {
                 }
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-    }
-
-    private var cacheBudgetRow: some View {
-        HStack(spacing: 8) {
-            Text(String(localized: "iCloud media cache limit"))
-                .font(.body)
-                .foregroundStyle(Paper.ink)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 8)
-            Picker(
-                String(localized: "iCloud media cache limit"),
-                selection: Binding(
-                    get: { mediaCacheBudget },
-                    set: { next in
-                        mediaCacheBudget = next
-                        PartnerPhotosAutoSaveController.applyCacheBudget(next)
-                        footprintRevision &+= 1
-                    }
-                )
-            ) {
-                ForEach(MediaCacheBudget.allCases) { tier in
-                    Text(PartnerPhotosAutoSaveController.cacheBudgetLabel(for: tier))
-                        .tag(tier)
-                }
-            }
-            .labelsHidden()
-            .pickerStyle(.menu)
-            .tint(Paper.accent)
-            .accessibilityIdentifier(Self.cacheBudgetPickerAccessibilityIdentifier)
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
+        .padding(.vertical, 2)
     }
 
     /// AI organizing section (mock-up A7, package S5): green iOS 26 toggle,
-    /// model picker row opening the synced/manual configuration sheet, and the
-    /// privacy explanation footer.
+    /// model picker row pushing the synced/manual configuration subpage, and
+    /// the privacy explanation footer.
     private var aiSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            sectionHeader("Organize with AI")
+        Section {
+            Toggle("Organize memories with AI after you write", isOn: $aiEnabled)
+                .font(.body)
+                .foregroundStyle(Paper.ink)
+                .accessibilityIdentifier("settings.ai-enabled")
+                .listRowBackground(Paper.well)
+                .listRowSeparatorTint(Paper.line)
 
-            VStack(alignment: .leading, spacing: 0) {
-                Toggle("Organize memories with AI after you write", isOn: $aiEnabled)
-                    .font(.body)
-                    .foregroundStyle(Paper.ink)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
-                    .accessibilityIdentifier("settings.ai-enabled")
-
-                if aiEnabled {
-                    rowDivider
-
-                    Button {
-                        showsAIModel = true
-                    } label: {
-                        ViewThatFits(in: .horizontal) {
-                            HStack(spacing: 8) {
-                                Text("Model")
-                                    .font(.body)
-                                    .foregroundStyle(Paper.ink)
-                                Spacer(minLength: 8)
-                                Text(aiModelSummary)
-                                    .font(.subheadline)
-                                    .foregroundStyle(Paper.muted)
-                                    .lineLimit(1)
-                                Image(systemName: "chevron.forward")
-                                    .font(.footnote.weight(.semibold))
-                                    .foregroundStyle(Paper.muted)
-                                    .accessibilityHidden(true)
-                            }
-                            HStack(spacing: 8) {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text("Model")
-                                        .font(.body)
-                                        .foregroundStyle(Paper.ink)
-                                    Text(aiModelSummary)
-                                        .font(.subheadline)
-                                        .foregroundStyle(Paper.muted)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-                                Spacer(minLength: 8)
-                                Image(systemName: "chevron.forward")
-                                    .font(.footnote.weight(.semibold))
-                                    .foregroundStyle(Paper.muted)
-                                    .accessibilityHidden(true)
-                            }
+            if aiEnabled {
+                NavigationLink(value: Subpage.aiModel) {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            Text("Model")
+                                .font(.body)
+                                .foregroundStyle(Paper.ink)
+                            Spacer(minLength: 8)
+                            Text(aiModelSummary)
+                                .font(.subheadline)
+                                .foregroundStyle(Paper.muted)
+                                .lineLimit(1)
                         }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 14)
-                        .contentShape(Rectangle())
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Model")
+                                .font(.body)
+                                .foregroundStyle(Paper.ink)
+                            Text(aiModelSummary)
+                                .font(.subheadline)
+                                .foregroundStyle(Paper.muted)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("settings.ai-model")
+                    .padding(.vertical, 2)
                 }
+                .accessibilityIdentifier("settings.ai-model")
+                .listRowBackground(Paper.well)
+                .listRowSeparatorTint(Paper.line)
             }
-            .phoneGroup()
-
+        } header: {
+            sectionHeader("Organize with AI")
+        } footer: {
             sectionFooter("Only the words you write, dates and place names are sent, never photos. Your words are never changed.")
         }
     }
@@ -732,83 +827,79 @@ struct SettingsPage: View {
     private var languageSection: some View {
         let translationState: PhoneLanguageTranslationPresentation.State =
             PhoneLanguageTranslationPresentation.state(for: translationSettings)
-        return VStack(alignment: .leading, spacing: 8) {
-            sectionHeader("Language")
-
-            VStack(alignment: .leading, spacing: 0) {
-                Button {
-                    openAppLanguageSettings()
-                } label: {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 8) {
+        return Section {
+            Button {
+                openAppLanguageSettings()
+            } label: {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        Text("Language")
+                            .font(.body)
+                            .foregroundStyle(Paper.ink)
+                        Spacer(minLength: 8)
+                        Text(verbatim: resolvedLanguageName)
+                            .font(.subheadline)
+                            .foregroundStyle(Paper.muted)
+                            .lineLimit(1)
+                        Image(systemName: "chevron.forward")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(Paper.muted)
+                            .accessibilityHidden(true)
+                    }
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 4) {
                             Text("Language")
                                 .font(.body)
                                 .foregroundStyle(Paper.ink)
-                            Spacer(minLength: 8)
+                                .fixedSize(horizontal: false, vertical: true)
                             Text(verbatim: resolvedLanguageName)
                                 .font(.subheadline)
                                 .foregroundStyle(Paper.muted)
-                                .lineLimit(1)
-                            Image(systemName: "chevron.forward")
-                                .font(.footnote.weight(.semibold))
-                                .foregroundStyle(Paper.muted)
-                                .accessibilityHidden(true)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
-                        HStack(spacing: 8) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("Language")
-                                    .font(.body)
-                                    .foregroundStyle(Paper.ink)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                Text(verbatim: resolvedLanguageName)
-                                    .font(.subheadline)
-                                    .foregroundStyle(Paper.muted)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                            Spacer(minLength: 8)
-                            Image(systemName: "chevron.forward")
-                                .font(.footnote.weight(.semibold))
-                                .foregroundStyle(Paper.muted)
-                                .accessibilityHidden(true)
+                        Spacer(minLength: 8)
+                        Image(systemName: "chevron.forward")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(Paper.muted)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .frame(minHeight: Self.languageRowMinHeight)
+                .contentShape(Rectangle())
+            }
+            .tint(Paper.ink)
+            .accessibilityIdentifier(Self.languageAccessibilityIdentifier)
+            .listRowBackground(Paper.well)
+            .listRowSeparatorTint(Paper.line)
+
+            Toggle(
+                isOn: Binding(
+                    get: { translationSettings.isAutoTranslateEnabled },
+                    set: { next in
+                        withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                            translationSettings.isAutoTranslateEnabled = next
                         }
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 14)
-                    .frame(minHeight: Self.languageRowMinHeight)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier(Self.languageAccessibilityIdentifier)
-
-                rowDivider
-
-                Toggle(
-                    isOn: Binding(
-                        get: { translationSettings.isAutoTranslateEnabled },
-                        set: { next in
-                            withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
-                                translationSettings.isAutoTranslateEnabled = next
-                            }
-                        }
-                    )
-                ) {
-                    Text("Translate into my language", tableName: "Translation")
-                        .font(.body)
-                        .foregroundStyle(Paper.ink)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
-                .frame(minHeight: Self.languageRowMinHeight)
-                .accessibilityIdentifier(Self.autoTranslateAccessibilityIdentifier)
-
-                if translationState.showsDefaultEnginePicker {
-                    rowDivider
-                    defaultTranslationEngineGroup(translationState)
-                }
+                )
+            ) {
+                Text("Translate into my language", tableName: "Translation")
+                    .font(.body)
+                    .foregroundStyle(Paper.ink)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .phoneGroup()
+            .frame(minHeight: Self.languageRowMinHeight)
+            .accessibilityIdentifier(Self.autoTranslateAccessibilityIdentifier)
+            .listRowBackground(Paper.well)
+            .listRowSeparatorTint(Paper.line)
 
+            if translationState.showsDefaultEnginePicker {
+                defaultTranslationEngineGroup(translationState)
+                    .listRowBackground(Paper.well)
+                    .listRowSeparatorTint(Paper.line)
+            }
+        } header: {
+            sectionHeader("Language")
+        } footer: {
             languageTranslationFooter(translationState)
         }
     }
@@ -821,8 +912,7 @@ struct SettingsPage: View {
                 .font(.footnote.weight(.medium))
                 .foregroundStyle(Paper.muted)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 16)
-                .padding(.top, 12)
+                .padding(.top, 2)
                 .padding(.bottom, 2)
 
             translationEngineOptionRow(
@@ -862,17 +952,16 @@ struct SettingsPage: View {
                             .foregroundStyle(Paper.accent)
                             .frame(minHeight: PhoneMetrics.control, alignment: .leading)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.borderless)
                     .accessibilityIdentifier(Self.defaultEngineSetupAIAccessibilityIdentifier)
                 }
-                .padding(.leading, 48)
-                .padding(.trailing, 16)
-                .padding(.bottom, 4)
+                .padding(.leading, 32)
+                .padding(.bottom, 2)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier(Self.defaultEngineAIHintAccessibilityIdentifier)
             }
         }
-        .padding(.bottom, 8)
+        .padding(.vertical, 2)
     }
 
     private func translationEngineOptionRow(
@@ -900,12 +989,11 @@ struct SettingsPage: View {
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
+            .padding(.vertical, 6)
             .frame(minHeight: PhoneMetrics.control)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.borderless)
         .disabled(!isEnabled)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityIdentifier(identifier)
@@ -924,7 +1012,6 @@ struct SettingsPage: View {
                 .font(.footnote)
                 .foregroundStyle(Paper.muted)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 4)
 
                 if state.selectedEngine == .cloudAI {
                     PaperStatus(
@@ -936,7 +1023,6 @@ struct SettingsPage: View {
                     )
                     .font(.footnote)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 4)
                     .accessibilityIdentifier(Self.autoTranslateStatusAccessibilityIdentifier)
                 } else {
                     PaperStatus(
@@ -948,10 +1034,10 @@ struct SettingsPage: View {
                     )
                     .font(.footnote)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 4)
                     .accessibilityIdentifier(Self.autoTranslateStatusAccessibilityIdentifier)
                 }
             }
+            .textCase(nil)
         } else {
             Text(
                 "Automatic translation is off. Memories and replies stay in their original language (you can still touch and hold to translate with AI).",
@@ -960,7 +1046,7 @@ struct SettingsPage: View {
             .font(.footnote)
             .foregroundStyle(Paper.muted)
             .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 4)
+            .textCase(nil)
             .accessibilityIdentifier(Self.autoTranslateStatusAccessibilityIdentifier)
         }
     }
@@ -979,13 +1065,16 @@ struct SettingsPage: View {
             onOpenAISettings()
             return
         }
-        showsAIModel = true
+        if path.last != .aiModel {
+            path.append(.aiModel)
+        }
     }
 
     static func cloudFootprintCaption(bytes: Int64) -> String {
         let size: String = CloudSyncFootprint.formattedSize(bytes: bytes)
         return String(
-            localized: "Moments iCloud sync cache: \(size) · Full-resolution originals stay in Apple iCloud Photos on demand and are never duplicated."
+            localized: "iCloud sync cache: \(size) · Managed automatically; full-resolution originals stay in Apple Photos.",
+            table: "Settings"
         )
     }
 
@@ -1006,10 +1095,8 @@ struct SettingsPage: View {
     }
 
     private func aboutSection(_ model: PhoneSettingsRule.Presentation) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            sectionHeader("About")
-
-            VStack(alignment: .leading, spacing: 0) {
+        Section {
+            ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
                     Text("Version")
                         .font(.body)
@@ -1020,35 +1107,45 @@ struct SettingsPage: View {
                         .monospacedDigit()
                         .foregroundStyle(Paper.muted)
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 14)
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("settings.version")
-
-                rowDivider
-
-                Button {
-                    openDiagnostics()
-                } label: {
-                    HStack(spacing: 8) {
-                        Text("Send Diagnostics…")
-                            .font(.body)
-                            .foregroundStyle(Paper.ink)
-                        Spacer(minLength: 8)
-                        Image(systemName: "chevron.forward")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(Paper.muted)
-                            .accessibilityHidden(true)
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 14)
-                    .contentShape(Rectangle())
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Version")
+                        .font(.body)
+                        .foregroundStyle(Paper.ink)
+                    Text(verbatim: model.versionText)
+                        .font(.subheadline)
+                        .monospacedDigit()
+                        .foregroundStyle(Paper.muted)
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("settings.sendDiagnostics")
             }
-            .phoneGroup()
+            .padding(.vertical, 2)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("settings.version")
+            .listRowBackground(Paper.well)
+            .listRowSeparatorTint(Paper.line)
 
+            Button {
+                openDiagnostics()
+            } label: {
+                HStack(spacing: 8) {
+                    Text("Send Diagnostics…")
+                        .font(.body)
+                        .foregroundStyle(Paper.ink)
+                    Spacer(minLength: 8)
+                    Image(systemName: "chevron.forward")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Paper.muted)
+                        .accessibilityHidden(true)
+                }
+                .padding(.vertical, 2)
+                .contentShape(Rectangle())
+            }
+            .tint(Paper.ink)
+            .accessibilityIdentifier("settings.sendDiagnostics")
+            .listRowBackground(Paper.well)
+            .listRowSeparatorTint(Paper.line)
+        } header: {
+            sectionHeader("About")
+        } footer: {
             sectionFooter("Notifications and language follow your iPhone's Settings.")
         }
     }
@@ -1059,7 +1156,7 @@ struct SettingsPage: View {
         Text(titleKey)
             .font(.footnote.weight(.medium))
             .foregroundStyle(Paper.muted)
-            .padding(.horizontal, 4)
+            .textCase(nil)
             .accessibilityAddTraits(.isHeader)
     }
 
@@ -1068,14 +1165,7 @@ struct SettingsPage: View {
             .font(.footnote)
             .foregroundStyle(Paper.muted)
             .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 4)
-    }
-
-    private var rowDivider: some View {
-        Rectangle()
-            .fill(Paper.line)
-            .frame(height: 0.5)
-            .padding(.leading, 16)
+            .textCase(nil)
     }
 
     private func partnerHeadingText(_ heading: PhoneSettingsRule.PartnerHeading) -> String {
@@ -1141,12 +1231,20 @@ struct SettingsPage: View {
             lastSharingError: status.lastSharingErrorCode,
             ownSync: status.ownSyncDiagnostics
         )
-        shownDiagnostics = ShownDiagnosticsReport(report: report)
+        path.append(.diagnostics(ShownDiagnosticsReport(report: report)))
     }
 }
 
-/// One opening of the diagnostics sheet.
-private struct ShownDiagnosticsReport: Identifiable {
+/// One opening of the diagnostics subpage.
+private struct ShownDiagnosticsReport: Identifiable, Hashable {
     let id = UUID()
     let report: DiagnosticsReport
+
+    static func == (lhs: ShownDiagnosticsReport, rhs: ShownDiagnosticsReport) -> Bool {
+        lhs.id == rhs.id
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(id)
+    }
 }

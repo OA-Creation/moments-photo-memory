@@ -127,6 +127,12 @@ final class SharingController {
         get { debugDailyCirclesOverride.withLock { $0 } }
         set { debugDailyCirclesOverride.withLock { $0 = newValue } }
     }
+    /// Thread-safe override for ``SyncScaleFlag/isEnabled`` without touching `UserDefaults.standard`.
+    @ObservationIgnored private let debugSyncScaleOverride = OSAllocatedUnfairLock<Bool?>(initialState: nil)
+    var testSyncScaleEnabled: Bool? {
+        get { debugSyncScaleOverride.withLock { $0 } }
+        set { debugSyncScaleOverride.withLock { $0 = newValue } }
+    }
     #endif
 
     enum Joining: Equatable {
@@ -155,6 +161,10 @@ final class SharingController {
     /// partner engines (`sharedCloudDatabase` + `privateCloudDatabase`) still
     /// honor cross-zone holds.
     @ObservationIgnored private let zoneMembership = OSAllocatedUnfairLock<[SyncSpace: Set<SyncRecordKey>]>(initialState: [:])
+    /// Cross-engine generation bumped synchronously whenever `sharedEngine` or
+    /// received-record cleanup mutates partner media/trips so `privateEngine`'s
+    /// `cachedPartnerOthersTrips` invalidates without an async hop race.
+    @ObservationIgnored private let partnerTripsEpoch = OSAllocatedUnfairLock<UInt64>(initialState: 0)
     private var saveObserver: NSObjectProtocol?
     private var activationObserver: NSObjectProtocol?
     private var accountObserver: NSObjectProtocol?
@@ -203,6 +213,7 @@ final class SharingController {
     /// of `requestAccountCheck(.fetchUserID)` so teardown never races with a
     /// freshly rebuilt engine on the same sync directory.
     @ObservationIgnored private var accountChangeTeardownTask: Task<Void, Never>?
+    @ObservationIgnored private var memoryPressureTask: Task<Void, Never>?
     @ObservationIgnored private lazy var circleManager: CircleSharingManager = CircleSharingManager(
         contextProvider: { [weak self] in self?.makeCircleSharingContext() },
         isDailyCirclesEnabled: { [weak self] in self?.effectiveDailyCirclesEnabled ?? DailyCirclesFlag.isEnabled }
@@ -222,6 +233,47 @@ final class SharingController {
         #else
         return { DailyCirclesFlag.isEnabled }
         #endif
+    }
+
+    private var effectiveSyncScaleEnabled: Bool {
+        #if DEBUG
+        if let override = debugSyncScaleOverride.withLock({ $0 }) { return override }
+        #endif
+        return SyncScaleFlag.isEnabled
+    }
+
+    private func makeSyncScaleEnabledProvider() -> @Sendable () -> Bool {
+        #if DEBUG
+        let overrideLock = debugSyncScaleOverride
+        return { overrideLock.withLock { $0 } ?? SyncScaleFlag.isEnabled }
+        #else
+        return { SyncScaleFlag.isEnabled }
+        #endif
+    }
+
+    private func makePartnerTripsEpochProvider() -> @Sendable () -> UInt64 {
+        let tripsEpoch = self.partnerTripsEpoch
+        return { tripsEpoch.withLock { $0 } }
+    }
+
+    private func makePartnerTripsChangedHandler() -> @Sendable () -> Void {
+        let tripsEpoch = self.partnerTripsEpoch
+        return { tripsEpoch.withLock { $0 &+= 1 } }
+    }
+
+    /// Evicts clean sync state shards on active engines under memory pressure
+    /// when `SyncScaleFlag` is enabled.
+    func handleMemoryPressure() {
+        guard effectiveSyncScaleEnabled else { return }
+        let engines = [privateEngine, sharedEngine].compactMap { $0 }
+        guard !engines.isEmpty else { return }
+        let previous = memoryPressureTask
+        memoryPressureTask = Task {
+            await previous?.value
+            for engine in engines {
+                await engine.evictColdSyncShards()
+            }
+        }
     }
 
     init(phonePushOnly: Bool = SharingController.defaultPhonePushOnly) {
@@ -1346,6 +1398,9 @@ final class SharingController {
             } catch {
                 noteFailure(error)
             }
+            if effectiveSyncScaleEnabled {
+                partnerTripsEpoch.withLock { $0 &+= 1 }
+            }
         }
         settings = SyncStateStore.Settings()
         do {
@@ -1877,19 +1932,25 @@ final class SharingController {
         let scope: SyncDatabaseScope = isSharedDatabase ? .sharedDatabase : .privateDatabase
         let excluded: Set<CKRecordZone.ID> = isSharedDatabase ? [] : [ownPreviewsZoneID]
         let flagProvider = makeDailyCirclesEnabledProvider()
+        let scaleProvider = makeSyncScaleEnabledProvider()
+        let epochProvider = makePartnerTripsEpochProvider()
+        let tripsChangedHandler: (@Sendable () -> Void)? = isSharedDatabase ? makePartnerTripsChangedHandler() : nil
         let engine: CloudSyncEngine
         if let cloud {
             engine = try CloudSyncEngine(
                 container: modelContainer, database: isSharedDatabase ? cloud.sharedCloudDatabase : cloud.privateCloudDatabase,
                 scope: scope, zones: [registration], excludedZoneIDs: excluded, accounts: accounts, previews: previews,
-                deviceID: deviceID, extraAssetFile: extraAssetFile, storeExtraAsset: storeExtraAsset, dailyCirclesEnabled: flagProvider
+                deviceID: deviceID, extraAssetFile: extraAssetFile, storeExtraAsset: storeExtraAsset,
+                dailyCirclesEnabled: flagProvider, scaleEnabled: scaleProvider,
+                partnerTripsEpochProvider: epochProvider, onPartnerTripsChanged: tripsChangedHandler
             )
         } else {
             #if DEBUG
             engine = try CloudSyncEngine.makeForTesting(
                 container: modelContainer, scope: scope, zones: [registration], excludedZoneIDs: excluded,
                 accounts: accounts, previews: previews, deviceID: deviceID, extraAssetFile: extraAssetFile,
-                storeExtraAsset: storeExtraAsset, dailyCirclesEnabled: flagProvider
+                storeExtraAsset: storeExtraAsset, dailyCirclesEnabled: flagProvider, scaleEnabled: scaleProvider,
+                partnerTripsEpochProvider: epochProvider, onPartnerTripsChanged: tripsChangedHandler
             )
             #else
             throw CircleSharingError.notReady
@@ -2112,6 +2173,9 @@ final class SharingController {
             try removeReceivedRecords()
         } catch {
             MomentsLog.error(.sharing, "accept-clear-received-failed", error: error)
+        }
+        if effectiveSyncScaleEnabled {
+            partnerTripsEpoch.withLock { $0 &+= 1 }
         }
     }
 
@@ -2519,6 +2583,9 @@ final class SharingController {
         }
 
         let dailyCirclesProvider = makeDailyCirclesEnabledProvider()
+        let scaleProvider = makeSyncScaleEnabledProvider()
+        let epochProvider = makePartnerTripsEpochProvider()
+        let tripsChangedHandler = makePartnerTripsChangedHandler()
         let newPrivate: CloudSyncEngine? = privateZones.isEmpty ? nil : try CloudSyncEngine(
             container: modelContainer,
             database: cloud.privateCloudDatabase,
@@ -2531,7 +2598,9 @@ final class SharingController {
             deviceID: deviceID,
             extraAssetFile: ownExtraAssetFile,
             storeExtraAsset: ownStoreExtraAsset,
-            dailyCirclesEnabled: dailyCirclesProvider
+            dailyCirclesEnabled: dailyCirclesProvider,
+            scaleEnabled: scaleProvider,
+            partnerTripsEpochProvider: epochProvider
         )
         let newShared: CloudSyncEngine? = sharedZones.isEmpty ? nil : try CloudSyncEngine(
             container: modelContainer,
@@ -2544,7 +2613,10 @@ final class SharingController {
             deviceID: deviceID,
             extraAssetFile: extraAssetFile,
             storeExtraAsset: storeExtraAsset,
-            dailyCirclesEnabled: dailyCirclesProvider
+            dailyCirclesEnabled: dailyCirclesProvider,
+            scaleEnabled: scaleProvider,
+            partnerTripsEpochProvider: epochProvider,
+            onPartnerTripsChanged: tripsChangedHandler
         )
 
         self.privateEngine = newPrivate
@@ -2650,6 +2722,10 @@ final class SharingController {
         await eng.setStorageRetryHandler(settled)
         await eng.setTroubleRetryHandler(retry)
         await eng.setOwnZoneRecreatedHandler(ownZoneRecreated)
+        await eng.setPartnerTripsEpochProvider(makePartnerTripsEpochProvider())
+        if isSharedDB {
+            await eng.setPartnerTripsChangedHandler(makePartnerTripsChangedHandler())
+        }
         guard startLive, !self.lockedForAccountSwitch,
               self.privateEngine === eng || self.sharedEngine === eng else { return }
         await eng.start()
@@ -3177,6 +3253,9 @@ extension SharingController {
         if removeReceived {
             try removeReceivedRecords()
             unsyncedChanges = SyncLocalChanges()
+            if effectiveSyncScaleEnabled {
+                partnerTripsEpoch.withLock { $0 &+= 1 }
+            }
         }
         try settingsStore?.reset()
         settingsStore = nil
@@ -3347,6 +3426,19 @@ extension SharingController {
         while let teardown = accountChangeTeardownTask {
             await teardown.value
             if accountChangeTeardownTask == nil { break }
+        }
+    }
+
+    func testWaitForMemoryPressure() async {
+        await memoryPressureTask?.value
+    }
+
+    func testWireConfiguredEngines() async {
+        if let sharedEngine {
+            await wireAndStartEngine(sharedEngine, isSharedDB: true, startLive: false)
+        }
+        if let privateEngine {
+            await wireAndStartEngine(privateEngine, isSharedDB: false, startLive: false)
         }
     }
 }
