@@ -2271,7 +2271,7 @@ struct WritingPage: View {
         let trimmed: String = localDraftText.trimmingCharacters(in: .whitespacesAndNewlines)
         let baselineTrimmed: String = localDraftBaseline.trimmingCharacters(in: .whitespacesAndNewlines)
         guard draftHasUnsavedEdits || trimmed != baselineTrimmed else { return false }
-        localDeck?.saveDraft(localDraftText, for: deckPhoto)
+        localDeck?.saveDraft(localDraftText, for: deckPhoto, actions: actions)
         if markSavedIndicator {
             withAnimation(Motion.fadeIn) {
                 draftHasUnsavedEdits = false
@@ -2294,11 +2294,18 @@ struct WritingPage: View {
         skipNextPlaceAnimation = true
         isShowingPlaceDescription = false
         actions.undoAI(noteID: noteID)
-        supplementaryByPhotoID.removeValue(forKey: activePhotoID)
+        supplementaryByPhotoID.removeValue(forKey: Self.supplementaryCacheKey(
+            activeLibraryPhotoID: activeLibraryPhotoID,
+            activePhotoID: activePhotoID
+        ))
         Task { @MainActor in
             await Task.yield()
             skipNextPlaceAnimation = false
         }
+    }
+
+    static func supplementaryCacheKey(activeLibraryPhotoID: String?, activePhotoID: String) -> String {
+        activeLibraryPhotoID ?? activePhotoID
     }
 
     private func commitWritingIfNeeded(settleToReading: Bool) {
@@ -2461,7 +2468,10 @@ struct WritingPage: View {
             isEditorFocused = false
             return
         }
-        if mode == .typing && (isLocalOnlyPhoto ? draftHasUnsavedEdits : actions.hasUncommittedEdits(for: ownWritingTargetID)) {
+        let hasPendingLocalEdits: Bool = draftHasUnsavedEdits
+            || localDraftText.trimmingCharacters(in: .whitespacesAndNewlines)
+                != localDraftBaseline.trimmingCharacters(in: .whitespacesAndNewlines)
+        if mode == .typing && (isLocalOnlyPhoto ? hasPendingLocalEdits : actions.hasUncommittedEdits(for: ownWritingTargetID)) {
             commitWritingIfNeeded(settleToReading: true)
             return
         }
@@ -2578,8 +2588,12 @@ struct WritingPage: View {
         if let shelfRatio = shelf.aspectRatio(for: libraryID), shelfRatio.isFinite, shelfRatio > 0 {
             return shelfRatio
         }
-        let cached: UIImage? = localDeck?.makeImageLoader(thumbnails: thumbnails, shelf: shelf).bestCachedImage(photoID)
-            ?? thumbnails.bestCachedImage(for: libraryID)
+        let cached: UIImage?
+        if let localDeck {
+            cached = localDeck.bestCachedImage(for: photoID, thumbnails: thumbnails, shelf: shelf)
+        } else {
+            cached = thumbnails.bestCachedImage(for: libraryID)
+        }
         if let cached,
            cached.size.width > 0, cached.size.height > 0 {
             let ratio = Double(cached.size.width / cached.size.height)

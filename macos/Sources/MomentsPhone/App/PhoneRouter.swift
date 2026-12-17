@@ -27,7 +27,16 @@ enum PhoneRoute: Hashable {
 @Observable
 final class PhoneRouter {
     var tab: PhoneTab = .recent
-    var recentPath: [PhoneRoute] = []
+    var recentPath: [PhoneRoute] = [] {
+        didSet {
+            if recentLocalDeck != nil, !recentPath.contains(where: { route in
+                if case .recentLocalPhoto = route { return true }
+                return false
+            }) {
+                recentLocalDeck = nil
+            }
+        }
+    }
     var chaptersPath: [PhoneRoute] = []
     var momentsPath: [PhoneRoute] = []
     var isShowingSettings = false

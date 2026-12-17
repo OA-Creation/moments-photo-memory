@@ -539,27 +539,10 @@ struct RecentPage: View {
             videoDurationsByPhotoID: videoDurationsByPhotoID,
             livePhotoIDs: livePhotoIDs,
             photosController: photosController,
-            dayMemoryStore: dayMemoryStore
-        ) { savedText, targetPhoto in
-            persistLocalPhotoDraft(savedText, for: targetPhoto)
-        }
+            dayMemoryStore: dayMemoryStore,
+            actions: actions
+        )
         router.openRecentLocalPhoto(photo.id, deck: deck)
-    }
-
-    private func persistLocalPhotoDraft(_ text: String, for photo: RecentLocalPhoto) {
-        dayMemoryStore.saveLocalPhotoMemory(text, for: photo.id)
-        let localID: String = photo.localAssetID ?? photo.id
-        Task { @MainActor in
-            let cloudID: String? = await photosController.cloudIdentifier(forLocalIdentifier: localID)
-            let outcome: RecentDraftSaveOutcome = actions.saveRecentLocalPhotoDraft(
-                text,
-                localIdentifier: localID,
-                cloudIdentifier: cloudID
-            )
-            if case .attachedToMediaItem = outcome {
-                dayMemoryStore.saveLocalPhotoMemory("", for: photo.id)
-            }
-        }
     }
 
     private func buildDayGroups(
