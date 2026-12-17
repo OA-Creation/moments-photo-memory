@@ -1,0 +1,191 @@
+import Foundation
+import MomentsCore
+import XCTest
+@testable import Moments
+
+/// Unit tests for Batch 5 Wave 1 PR FC3 (product #41):
+/// Mac Moments calendar cell model (two-dot rule, empty days, month edges,
+/// fixed time zones), 4,000-photo aggregation, and trilingual `MainWindow` strings.
+@MainActor
+final class CalendarBrowseModelTests: XCTestCase {
+    private func fixedCalendar(timeZoneID: String, firstWeekday: Int = 2) -> Calendar {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: timeZoneID) ?? TimeZone(secondsFromGMT: 0)!
+        cal.firstWeekday = firstWeekday
+        return cal
+    }
+
+    // MARK: - Two-dot rule
+
+    func testDotStyleReflectsMemoryWritersAndDualPhotoContributors() {
+        // Single-person photos without memories show no dot.
+        XCTAssertEqual(CalendarDayCellModel.resolveDot(writer: .none, hasOwnPhoto: true, hasPartnerPhoto: false), .none)
+        // Partner-only photo without memories shows no dot.
+        XCTAssertEqual(CalendarDayCellModel.resolveDot(writer: .none, hasOwnPhoto: false, hasPartnerPhoto: true), .none)
+        // Own memory only -> terracotta dot.
+        XCTAssertEqual(CalendarDayCellModel.resolveDot(writer: .me, hasOwnPhoto: true, hasPartnerPhoto: false), .me)
+        // Partner memory only -> plum dot.
+        XCTAssertEqual(CalendarDayCellModel.resolveDot(writer: .partner, hasOwnPhoto: true, hasPartnerPhoto: false), .partner)
+        // Both wrote memories -> split two-color dot.
+        XCTAssertEqual(CalendarDayCellModel.resolveDot(writer: .both, hasOwnPhoto: true, hasPartnerPhoto: false), .both)
+        // Both contributed photos on the same day -> split two-color dot even with zero memories.
+        XCTAssertEqual(CalendarDayCellModel.resolveDot(writer: .none, hasOwnPhoto: true, hasPartnerPhoto: true), .both)
+        XCTAssertEqual(CalendarDayCellModel.resolveDot(writer: .me, hasOwnPhoto: true, hasPartnerPhoto: true), .both)
+    }
+
+    // MARK: - Empty days, month edges & leap years
+
+    func testMonthGridSlotsRespectFirstWeekdayEmptyDaysAndLeapYearEdges() throws {
+        // Oct 2026 starts on Thursday (weekday 5) and has 31 days.
+        let monCal = fixedCalendar(timeZoneID: "UTC", firstWeekday: 2) // Monday first -> 3 leading blanks
+        let sunCal = fixedCalendar(timeZoneID: "UTC", firstWeekday: 1) // Sunday first -> 4 leading blanks
+
+        let input = CalendarAggregationInput(
+            photos: [
+                CalendarPhotoItem(id: "p1", localDayKey: "2026-10-14", hasOwnMemory: true, placeName: "Kyoto"),
+                CalendarPhotoItem(id: "p2", localDayKey: "2026-10-14", hasPartnerMemory: false, placeName: "Kyoto"),
+                CalendarPhotoItem(id: "p3", localDayKey: "2026-10-31", hasPartnerMemory: true),
+            ],
+            dayMemories: [],
+            ownPhotoByID: ["p1": true, "p2": false, "p3": true]
+        )
+        let snapshot = CalendarBrowseBuilder.build(input: input, calendar: monCal)
+        let oct = try XCTUnwrap(snapshot.index.monthSummary(year: 2026, month: 10))
+
+        let monSlots = CalendarDayCellModel.slots(for: oct, contributorsByDay: snapshot.contributorsByDay, calendar: monCal)
+        XCTAssertEqual(monSlots.count, 3 + 31)
+        XCTAssertTrue(monSlots.prefix(3).allSatisfy { $0.dayKey == nil && !$0.hasPhotos })
+
+        let sunSlots = CalendarDayCellModel.slots(for: oct, contributorsByDay: snapshot.contributorsByDay, calendar: sunCal)
+        XCTAssertEqual(sunSlots.count, 4 + 31)
+        XCTAssertTrue(sunSlots.prefix(4).allSatisfy { $0.dayKey == nil })
+
+        // Empty day has dayNumber, zero photos, no dot.
+        let day1 = try XCTUnwrap(monSlots.first(where: { $0.dayNumber == 1 }))
+        XCTAssertFalse(day1.hasPhotos)
+        XCTAssertEqual(day1.dotStyle, .none)
+
+        // Oct 14 has own + partner photo -> `.both` dot and cover photo.
+        let day14 = try XCTUnwrap(monSlots.first(where: { $0.dayNumber == 14 }))
+        XCTAssertEqual(day14.photoCount, 2)
+        XCTAssertEqual(day14.dotStyle, .both)
+        XCTAssertEqual(day14.primaryPlaceName, "Kyoto")
+        XCTAssertNotNil(day14.coverPhotoID)
+
+        // Oct 31 has partner memory only -> `.partner` dot.
+        let day31 = try XCTUnwrap(monSlots.first(where: { $0.dayNumber == 31 }))
+        XCTAssertEqual(day31.dotStyle, .partner)
+
+        // Leap year Feb 2024 (29 days) vs non-leap Feb 2025 (28 days).
+        let feb2024 = try XCTUnwrap(snapshot.index.monthSummary(year: 2024, month: 2))
+        let feb2025 = try XCTUnwrap(snapshot.index.monthSummary(year: 2025, month: 2))
+        XCTAssertEqual(CalendarDayCellModel.slots(for: feb2024, calendar: monCal).compactMap(\.dayNumber).max(), 29)
+        XCTAssertEqual(CalendarDayCellModel.slots(for: feb2025, calendar: monCal).compactMap(\.dayNumber).max(), 28)
+    }
+
+    // MARK: - Fixed time zones & localDayKey vs dateWasCorrected
+
+    func testTimeZoneDayBucketingAndCorrectedDatePrecedence() throws {
+        // 2026-06-15 23:30 UTC is 2026-06-15 in Los Angeles (-07:00) and 2026-06-16 in Tokyo (+09:00).
+        let utc = fixedCalendar(timeZoneID: "UTC")
+        let instant = try XCTUnwrap(utc.date(from: DateComponents(year: 2026, month: 6, day: 15, hour: 23, minute: 30)))
+
+        let laCal = fixedCalendar(timeZoneID: "America/Los_Angeles")
+        let tokyoCal = fixedCalendar(timeZoneID: "Asia/Tokyo")
+
+        let uncorrectedInput = CalendarAggregationInput(
+            photos: [CalendarPhotoItem(id: "tz-1", localDayKey: nil, dateWasCorrected: false, captureDate: instant)],
+            dayMemories: [],
+            ownPhotoByID: ["tz-1": true]
+        )
+        let laSnap = CalendarBrowseBuilder.build(input: uncorrectedInput, calendar: laCal)
+        let tokyoSnap = CalendarBrowseBuilder.build(input: uncorrectedInput, calendar: tokyoCal)
+        XCTAssertEqual(laSnap.index.monthSummary(year: 2026, month: 6)?.day(number: 15)?.photoCount, 1)
+        XCTAssertNil(laSnap.index.monthSummary(year: 2026, month: 6)?.day(number: 16))
+        XCTAssertEqual(tokyoSnap.index.monthSummary(year: 2026, month: 6)?.day(number: 16)?.photoCount, 1)
+        XCTAssertNil(tokyoSnap.index.monthSummary(year: 2026, month: 6)?.day(number: 15))
+
+        // When dateWasCorrected == true, captureDate overrides stale localDayKey.
+        let correctedInput = CalendarAggregationInput(
+            photos: [CalendarPhotoItem(id: "tz-2", localDayKey: "2026-06-01", dateWasCorrected: true, captureDate: instant)],
+            dayMemories: [],
+            ownPhotoByID: ["tz-2": true]
+        )
+        let correctedSnap = CalendarBrowseBuilder.build(input: correctedInput, calendar: tokyoCal)
+        XCTAssertNil(correctedSnap.index.monthSummary(year: 2026, month: 6)?.day(number: 1))
+        XCTAssertEqual(correctedSnap.index.monthSummary(year: 2026, month: 6)?.day(number: 16)?.photoCount, 1)
+    }
+
+    // MARK: - 4,000+ photo aggregation scale check
+
+    func testFourThousandPhotosAggregateCleanlyAcrossYearOverview() {
+        let cal = fixedCalendar(timeZoneID: "UTC")
+        let start = cal.date(from: DateComponents(year: 2026, month: 1, day: 1, hour: 9))!
+        var photos: [CalendarPhotoItem] = []
+        var owners: [String: Bool] = [:]
+        photos.reserveCapacity(4_200)
+        owners.reserveCapacity(4_200)
+
+        for i in 0..<4_200 {
+            let dayOffset = i % 365
+            let date = cal.date(byAdding: .day, value: dayOffset, to: start)!
+            let id = "bulk-\(i)"
+            owners[id] = (i % 7 != 0)
+            photos.append(CalendarPhotoItem(
+                id: id,
+                captureDate: date,
+                hasOwnMemory: i % 15 == 0,
+                hasPartnerMemory: i % 25 == 0
+            ))
+        }
+
+        let snapshot = CalendarBrowseBuilder.build(
+            input: CalendarAggregationInput(photos: photos, dayMemories: [], ownPhotoByID: owners),
+            calendar: cal
+        )
+        let year = snapshot.index.yearSummary(year: 2026)
+        XCTAssertEqual(year.months.count, 12)
+        XCTAssertEqual(year.photoCount, 4_200)
+        XCTAssertGreaterThan(year.writtenMemoryCount, 0)
+        XCTAssertTrue(year.months.allSatisfy { $0.dayTones().contains { $0 != .empty } })
+    }
+
+    // MARK: - Trilingual MainWindow strings
+
+    func testMainWindowFC3StringsResolveInThreeLanguages() throws {
+        let appBundle = Bundle.main
+        let expected: [(key: String, zh: String, de: String)] = [
+            ("Grid", "网格", "Raster"),
+            ("Calendar", "月历", "Kalender"),
+            ("Today", "今天", "Heute"),
+            ("Through the Year", "四季时光", "Im Lauf des Jahres"),
+            ("Day overview", "当日快览", "Tagesblick"),
+            ("Written by me", "我写了回忆", "Von mir geschrieben"),
+            ("Written by partner", "对方写了回忆", "Vom Partner geschrieben"),
+            ("Click any day to browse its photos and memories.", "点任意一天翻看当天照片与回忆。", "Klicke auf einen Tag, um Fotos und Erinnerungen anzusehen."),
+            ("Browse %lld photos from this day", "翻看这一天的 %lld 张照片", "%lld Fotos dieses Tages ansehen"),
+            ("No memories written for this day yet.", "这一天还没有写回忆。", "Für diesen Tag wurden noch keine Erinnerungen geschrieben."),
+            ("Back to %@", "回到%@", "Zurück zu %@"),
+            ("Tap any month to look back.", "点任意月份，翻回那段日子。", "Tippe auf einen Monat, um zurückzublättern."),
+            ("Light", "浅", "Hell"),
+            ("Rich", "深", "Intensiv"),
+            ("View mode", "浏览方式", "Ansichtsmodus"),
+            ("%lld photos · %lld memories", "%lld 张照片 · %lld 段回忆", "%lld Fotos · %lld Erinnerungen"),
+        ]
+        for (lang, pick): (String, ((key: String, zh: String, de: String)) -> String) in [
+            ("en", { $0.key }),
+            ("zh-Hans", { $0.zh }),
+            ("de", { $0.de }),
+        ] {
+            let lprojPath = try XCTUnwrap(appBundle.path(forResource: lang, ofType: "lproj"), "Missing \(lang).lproj")
+            let langBundle = try XCTUnwrap(Bundle(path: lprojPath))
+            for item in expected {
+                XCTAssertEqual(
+                    L10nTable.mainWindow.localized(item.key, bundle: langBundle),
+                    pick(item),
+                    "Unexpected \(lang) value for \(item.key)"
+                )
+            }
+        }
+    }
+}

@@ -466,6 +466,12 @@ struct LibraryView: View {
     /// Active sort mode while a search query is typed (`Relevance` surfaces
     /// title/place/person hits first; `Time` restores chronological chapters).
     @State private var searchSortOrder: LibrarySearchSortOrder = .relevance
+    /// Per-window Moments browse mode (`grid` or `calendar`), remembered across switches.
+    @SceneStorage(MomentsBrowseMode.sceneStorageKey) private var browseModeRaw: String = MomentsBrowseMode.grid.rawValue
+    private var browseMode: MomentsBrowseMode { MomentsBrowseMode(rawValue: browseModeRaw) ?? .grid }
+    private var browseModeBinding: Binding<MomentsBrowseMode> {
+        Binding(get: { browseMode }, set: { browseModeRaw = $0.rawValue })
+    }
     /// Dynamic relation filter for the People strip (only shown when named
     /// people count is >= `PersonRelationFilter.minimumNamedPeople`).
     @State private var peopleRelationFilter: PersonRelationFilter = .all
@@ -967,6 +973,16 @@ struct LibraryView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if cachedSections.isEmpty {
                 emptyState
+            } else if browseMode == .calendar {
+                CalendarBrowseView(
+                    visibleItemIDs: state.viewerItemIDs,
+                    rebuildKey: calendarRebuildKey,
+                    itemByID: cachedItemByID,
+                    memories: memoryRecords,
+                    dayMemories: collectionMemories
+                ) { photoID, dayPhotoIDs in
+                    selection.openViewer(photoID, in: dayPhotoIDs)
+                }
             } else {
                 results
             }
@@ -1004,7 +1020,20 @@ struct LibraryView: View {
         }
         .reportsLibraryGridColumns(to: state)
         .toolbar {
-            ToolbarItem(placement: .primaryAction) { LibraryZoomControl(state: state) }
+            if selection.libraryScope == nil {
+                ToolbarItem(placement: .principal) {
+                    Picker(String(localized: "View mode", table: "MainWindow"), selection: browseModeBinding) {
+                        Text(String(localized: "Grid", table: "MainWindow")).tag(MomentsBrowseMode.grid)
+                        Text(String(localized: "Calendar", table: "MainWindow")).tag(MomentsBrowseMode.calendar)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .accessibilityIdentifier("library.browseMode")
+                }
+            }
+            if browseMode == .grid {
+                ToolbarItem(placement: .primaryAction) { LibraryZoomControl(state: state) }
+            }
         }
         .modifier(LibrarySearchField(query: queryBinding))
         .navigationTitle(String(localized: "page.moments", defaultValue: "Moments"))
@@ -1134,6 +1163,15 @@ struct LibraryView: View {
         var withoutSearch = criteria
         withoutSearch.searchText = ""
         return withoutSearch.isFiltered
+    }
+
+    private var calendarRebuildKey: Int {
+        var hasher = Hasher()
+        hasher.combine(groupingKey)
+        hasher.combine(memoriesKey)
+        hasher.combine(store.libraryRowsRevision)
+        hasher.combine(state.viewerItemIDs.count)
+        return hasher.finalize()
     }
 
     private var emptyState: some View {
