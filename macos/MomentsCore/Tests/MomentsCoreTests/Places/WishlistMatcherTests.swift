@@ -11,7 +11,7 @@ final class WishlistMatcherTests: XCTestCase {
 
     // MARK: - City-key auto-matching
 
-    func testCityKeyMatchAggregatesPhotosOrdersDeterministicallyAndPicksTrip() {
+    func testCityKeyMatchAggregatesPhotosOrdersDeterministicallyAndPicksTrip() throws {
         let wish = WishlistEntry(
             id: "wish-otaru",
             displayName: "Otaru",
@@ -52,7 +52,7 @@ final class WishlistMatcherTests: XCTestCase {
 
         XCTAssertEqual(result.pendingPrompts.count, 1)
         XCTAssertTrue(result.dismissedMatches.isEmpty)
-        let match = try! XCTUnwrap(result.primaryPrompt)
+        let match = try XCTUnwrap(result.primaryPrompt)
         XCTAssertEqual(match.wishID, "wish-otaru")
         XCTAssertEqual(match.displayName, "Otaru")
         XCTAssertEqual(match.matchedCityKey, "JP|otaru")
@@ -101,6 +101,153 @@ final class WishlistMatcherTests: XCTestCase {
         XCTAssertEqual(byWishID["w-case"]?.photoIDs, ["p-ma"])
         XCTAssertEqual(byWishID["w-unknown"]?.matchedCityKey, "unknown|sao paulo")
         XCTAssertEqual(byWishID["w-unknown"]?.photoIDs, ["p-br"])
+    }
+
+    func testUnknownCountryMatchesKnownCountryWithoutMatchingHomonymousCitiesAcrossCountries() throws {
+        // Wish without country matches geocoded photo with country, and vice versa;
+        // FR|paris and US|paris stay distinct.
+        let wishes = [
+            WishlistEntry(
+                id: "w-kyoto-no-cc",
+                displayName: "Kyoto",
+                countryCode: nil,
+                cityName: "Kyoto",
+                coordinate: GeoPoint(latitude: 35.0116, longitude: 135.7681)
+            ),
+            WishlistEntry(
+                id: "w-otaru-jp",
+                displayName: "Otaru",
+                countryCode: "JP",
+                cityName: "Otaru"
+            ),
+            WishlistEntry(
+                id: "w-paris-fr",
+                displayName: "Paris",
+                countryCode: "FR",
+                cityName: "Paris"
+            ),
+        ]
+        let photos = [
+            WishlistPhotoEvidence(
+                id: "p-kyoto-jp",
+                capturedAt: date(daysAfterBase: 1),
+                countryCode: "JP",
+                cityName: "Kyoto",
+                coordinate: GeoPoint(latitude: 35.0116, longitude: 135.7681)
+            ),
+            WishlistPhotoEvidence(
+                id: "p-otaru-unknown",
+                capturedAt: date(daysAfterBase: 2),
+                countryCode: "UNKNOWN",
+                cityName: "Otaru"
+            ),
+            WishlistPhotoEvidence(
+                id: "p-paris-us",
+                capturedAt: date(daysAfterBase: 3),
+                countryCode: "US",
+                cityName: "Paris"
+            ),
+        ]
+
+        let result = WishlistMatcher.evaluate(wishes: wishes, photos: photos)
+        let byID = Dictionary(uniqueKeysWithValues: result.pendingPrompts.map { ($0.wishID, $0) })
+
+        XCTAssertEqual(Set(byID.keys), ["w-kyoto-no-cc", "w-otaru-jp"])
+        XCTAssertEqual(byID["w-kyoto-no-cc"]?.matchKind, .cityKey)
+        XCTAssertEqual(byID["w-kyoto-no-cc"]?.photoIDs, ["p-kyoto-jp"])
+        XCTAssertEqual(byID["w-otaru-jp"]?.matchKind, .cityKey)
+        XCTAssertEqual(byID["w-otaru-jp"]?.photoIDs, ["p-otaru-unknown"])
+        XCTAssertNil(byID["w-paris-fr"])
+
+        // Coordinate fallback also works when wish lacks countryCode and photo lacks cityName.
+        let ungeocodedNearKyoto = WishlistPhotoEvidence(
+            id: "p-kyoto-raw",
+            capturedAt: date(daysAfterBase: 4),
+            countryCode: "JP",
+            cityName: nil,
+            coordinate: GeoPoint(latitude: 35.0150, longitude: 135.7700)
+        )
+        let coordFallback = WishlistMatcher.evaluate(wishes: [wishes[0]], photos: [ungeocodedNearKyoto])
+        let coordMatch = try XCTUnwrap(coordFallback.primaryPrompt)
+        XCTAssertEqual(coordMatch.matchKind, .coordinateProximity)
+        XCTAssertEqual(coordMatch.photoIDs, ["p-kyoto-raw"])
+    }
+
+    func testSentinelDatesAndDuplicateWishIDsAreHandledSafely() throws {
+        let wishWithCreatedAt = WishlistEntry(
+            id: "w-dated",
+            displayName: "Kyoto",
+            countryCode: "JP",
+            cityName: "Kyoto",
+            createdAt: date(daysAfterBase: 10)
+        )
+        let sentinelPhotos = [
+            WishlistPhotoEvidence(id: "p-past", capturedAt: .distantPast, countryCode: "JP", cityName: "Kyoto"),
+            WishlistPhotoEvidence(id: "p-future", capturedAt: .distantFuture, countryCode: "JP", cityName: "Kyoto"),
+            WishlistPhotoEvidence(
+                id: "p-nan",
+                capturedAt: Date(timeIntervalSinceReferenceDate: .nan),
+                countryCode: "JP",
+                cityName: "Kyoto"
+            ),
+        ]
+        // Sentinel dates are treated as undated, so none qualify when wish has a real createdAt.
+        XCTAssertTrue(WishlistMatcher.evaluate(wishes: [wishWithCreatedAt], photos: sentinelPhotos).pendingPrompts.isEmpty)
+
+        // When wish.createdAt itself is a sentinel (or nil), sentinel photo dates still stay nil in bounds
+        // and never hijack primaryPrompt ahead of a real dated arrival.
+        let wishes = [
+            WishlistEntry(id: "w-b", displayName: "Otaru", countryCode: "JP", cityName: "Otaru", createdAt: .distantPast),
+            // Duplicate wish ID should be ignored (first-wins).
+            WishlistEntry(id: "w-b", displayName: "Otaru Duplicate", countryCode: "JP", cityName: "Otaru"),
+            WishlistEntry(id: "w-a", displayName: "Lisbon", countryCode: "PT", cityName: "Lisbon"),
+            WishlistEntry(id: "w-real", displayName: "Reykjavik", countryCode: "IS", cityName: "Reykjavik"),
+        ]
+        let photos = [
+            WishlistPhotoEvidence(id: "p-otaru", capturedAt: .distantFuture, countryCode: "JP", cityName: "Otaru"),
+            WishlistPhotoEvidence(id: "p-lisbon", capturedAt: .distantPast, countryCode: "PT", cityName: "Lisbon"),
+            WishlistPhotoEvidence(id: "p-real", capturedAt: date(daysAfterBase: 5), countryCode: "IS", cityName: "Reykjavik"),
+        ]
+
+        let result = WishlistMatcher.evaluate(wishes: wishes, photos: photos)
+        // Dated match sorts first; undated matches tie-break by wishID ascending ("w-a" before "w-b").
+        XCTAssertEqual(result.pendingPrompts.map(\.wishID), ["w-real", "w-a", "w-b"])
+        XCTAssertEqual(result.pendingPrompts.count + result.dismissedMatches.count, result.matchedWishIDs.count)
+
+        let lisbon = try XCTUnwrap(result.pendingPrompts.first(where: { $0.wishID == "w-a" }))
+        XCTAssertNil(lisbon.earliestPhotoDate)
+        XCTAssertNil(lisbon.latestPhotoDate)
+        let otaru = try XCTUnwrap(result.pendingPrompts.first(where: { $0.wishID == "w-b" }))
+        XCTAssertEqual(otaru.displayName, "Otaru")
+        XCTAssertNil(otaru.earliestPhotoDate)
+        XCTAssertNil(otaru.latestPhotoDate)
+    }
+
+    func testResultActionChecksPendingMembershipAndAutoMatchingFlag() throws {
+        let wishes = [
+            WishlistEntry(id: "w-pending", displayName: "Otaru", countryCode: "JP", cityName: "Otaru"),
+            WishlistEntry(id: "w-dismissed", displayName: "Lisbon", countryCode: "PT", cityName: "Lisbon"),
+        ]
+        let photos = [
+            WishlistPhotoEvidence(id: "p1", capturedAt: date(daysAfterBase: 2), countryCode: "JP", cityName: "Otaru"),
+            WishlistPhotoEvidence(id: "p2", capturedAt: date(daysAfterBase: 3), countryCode: "PT", cityName: "Lisbon"),
+        ]
+        var dismissals = WishlistDismissalState.empty
+        dismissals.dismiss(wishID: "w-dismissed", cityKey: "PT|lisbon", at: date(daysAfterBase: 4))
+
+        let result = WishlistMatcher.evaluate(wishes: wishes, photos: photos, dismissalState: dismissals)
+        let pendingMatch = try XCTUnwrap(result.pendingPrompts.first)
+        let dismissedMatch = try XCTUnwrap(result.dismissedMatches.first)
+
+        XCTAssertEqual(result.action(for: pendingMatch), .promptUser)
+        XCTAssertNil(result.action(for: dismissedMatch))
+
+        let disabledPolicy = WishlistDisplayPolicy(isAutoMatchingEnabled: false)
+        XCTAssertNil(result.action(for: pendingMatch, policy: disabledPolicy))
+
+        let autoArchivePolicy = WishlistDisplayPolicy(promptsBeforeArchiving: false)
+        XCTAssertEqual(result.action(for: pendingMatch, policy: autoArchivePolicy), .autoArchiveQuietly)
+        XCTAssertNil(result.action(for: dismissedMatch, policy: autoArchivePolicy))
     }
 
     // MARK: - False-positive prevention
@@ -205,7 +352,7 @@ final class WishlistMatcherTests: XCTestCase {
         XCTAssertTrue(result.pendingPrompts.isEmpty)
     }
 
-    func testCoordinateFallbackRespectsRadiusAndCountryBorderGuard() {
+    func testCoordinateFallbackRespectsRadiusAndCountryBorderGuard() throws {
         let shenzhenWish = WishlistEntry(
             id: "w-sz",
             displayName: "Shenzhen",
@@ -243,7 +390,7 @@ final class WishlistMatcherTests: XCTestCase {
             photos: [hkPhoto, nearbyPhoto, farPhoto]
         )
 
-        let match = try! XCTUnwrap(result.primaryPrompt)
+        let match = try XCTUnwrap(result.primaryPrompt)
         XCTAssertEqual(match.matchKind, .coordinateProximity)
         XCTAssertEqual(match.photoIDs, ["p-sz-near"])
 
@@ -364,7 +511,7 @@ final class WishlistMatcherTests: XCTestCase {
 
     // MARK: - Centralized display rules
 
-    func testPolicySwitchesAndMapVisibilityHelpers() {
+    func testPolicySwitchesAndMapVisibilityHelpers() throws {
         let policy = WishlistDisplayPolicy.default
         XCTAssertTrue(policy.showsDashedPinsByDefault)
         XCTAssertTrue(policy.showsCountInMacStatsBar)
