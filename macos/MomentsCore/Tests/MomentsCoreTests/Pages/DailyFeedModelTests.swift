@@ -70,4 +70,33 @@ final class DailyFeedModelTests: XCTestCase {
         let onlyCouple = DailyFeedModel.filtered(items, by: .couple) { $0 }
         XCTAssertEqual(onlyCouple.map(\.id), ["m2"])
     }
+
+    func testFilteredAndPreviewShareNewestCreatedAtOrderWhenCaptureDateIsOlder() {
+        let earlierShareNewerCapture = DailyFeedItemSummary(
+            id: "earlier-share", circleID: DailyFeedModel.coupleCircleID, isCoupleCircle: true,
+            isOwn: false, createdAt: t2, displayDate: t2
+        )
+        let newerShareOlderCapture = DailyFeedItemSummary(
+            id: "newer-share", circleID: DailyFeedModel.coupleCircleID, isCoupleCircle: true,
+            isOwn: false, createdAt: t3, displayDate: t1
+        )
+        let items = [earlierShareNewerCapture, newerShareOlderCapture]
+
+        let preview = DailyFeedModel.preview(items: items, lastReadByCircleID: [:], readMomentIDs: [])
+        let filteredAll = DailyFeedModel.filtered(items, by: .all) { $0 }
+        let filteredCouple = DailyFeedModel.filtered(items, by: .couple) { $0 }
+
+        XCTAssertEqual(preview.itemIDs, ["newer-share", "earlier-share"])
+        XCTAssertEqual(filteredAll.map(\.id), ["newer-share", "earlier-share"])
+        XCTAssertEqual(filteredCouple.map(\.id), ["newer-share", "earlier-share"])
+    }
+
+    func testFilterChipsBreakCaseOnlyNameTiesDeterministicallyByID() {
+        let circles = [
+            DailyFeedCircleInfo(id: "circle-b", name: "Friends", isCouple: false),
+            DailyFeedCircleInfo(id: "circle-a", name: "friends", isCouple: false),
+        ]
+        let chips = DailyFeedModel.chips(items: [], circles: circles, lastReadByCircleID: [:], readMomentIDs: [])
+        XCTAssertEqual(chips.map(\.filter), [.all, .circle(id: "circle-a"), .circle(id: "circle-b")])
+    }
 }
