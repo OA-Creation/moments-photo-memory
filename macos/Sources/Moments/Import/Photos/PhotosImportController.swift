@@ -270,14 +270,21 @@ public final class PhotosImportController {
            let stored = try? JSONDecoder().decode(StoredPhotosImportScope.self, from: data) {
             lastImportSelection = stored.selection?.forNewPhotos
         }
-        if statusResult == nil,
-           let data = userDefaults.data(forKey: Self.incompleteScopeDefaultsKey),
-           let stored = try? JSONDecoder().decode(StoredPhotosImportScope.self, from: data),
-           let selection = stored.selection {
-            resumingInterruptedImport = true
-            statusResultAttempt = (selection, selection.forNewPhotos, nil)
-            statusResult = .cancelled(message: String(localized: "Apple Photos import cancelled"))
-            showsResult = true
+        if statusResult == nil, let data = userDefaults.data(forKey: Self.incompleteScopeDefaultsKey) {
+            do {
+                let stored = try JSONDecoder().decode(StoredPhotosImportScope.self, from: data)
+                if let selection = stored.selection {
+                    resumingInterruptedImport = true
+                    statusResultAttempt = (selection, selection.forNewPhotos, nil)
+                    statusResult = .cancelled(message: String(localized: "Apple Photos import cancelled"))
+                    showsResult = true
+                } else {
+                    clearIncompleteImportSelection()
+                }
+            } catch {
+                MomentsLog.error(.importing, "photos-incomplete-scope-decode-failed", error: error)
+                clearIncompleteImportSelection()
+            }
         }
     }
 
@@ -461,7 +468,7 @@ public final class PhotosImportController {
         automaticTask?.cancel()
         automaticTask = nil
         resultHideTask?.cancel()
-        if !automatic { persistIncompleteImportSelection(selection) }
+        let isScopeSelection = StoredPhotosImportScope(selection: selection) != nil
         // An import the person starts comes first: edits being followed
         // stop, and are followed again once it ends.
         if isFollowingEdits {
@@ -501,8 +508,8 @@ public final class PhotosImportController {
             configured.sameTrip = SameTripImport.setting(context: container.mainContext)
         }
         let runImporter: PhotosImporter = configured
-        let shouldReuseExistingClusters = resuming || resumingInterruptedImport
-        if !automatic { resumingInterruptedImport = false }
+        let shouldReuseExistingClusters = resuming || (isScopeSelection && resumingInterruptedImport)
+        if !automatic && isScopeSelection { resumingInterruptedImport = false }
         task = Task { [weak self] in
             defer {
                 PlaceNameBackfillScheduler.shared.endImport()
@@ -512,6 +519,7 @@ public final class PhotosImportController {
             do {
                 authorizationStatus = await runImporter.requestAccess()
                 guard authorizationStatus.canRead else { throw PhotosImportError.permissionDenied(authorizationStatus) }
+                if !automatic && isScopeSelection { persistIncompleteImportSelection(selection) }
                 registerChangeObservationIfNeeded()
                 // A few updates a second reach the screen, not one per photo.
                 let gate = ProgressGate<ImportProgress.Phase>()
@@ -536,14 +544,14 @@ public final class PhotosImportController {
                 guard run == taskRun else { return }
                 guard !Task.isCancelled else {
                     // Cancelled as it finished: what was saved stays.
-                    endCancelled(automatic: automatic)
+                    endCancelled(automatic: automatic, isScopeSelection: isScopeSelection)
                     return
                 }
                 inFlightIdentifiers = []
                 if let clearingPendingIdentifiers {
                     pendingNewAssetIdentifiers.removeAll { clearingPendingIdentifiers.contains($0) }
                 }
-                if !automatic { clearIncompleteImportSelection() }
+                if !automatic && isScopeSelection { clearIncompleteImportSelection() }
                 summary = value
                 state = .finished
                 if automatic {
@@ -579,12 +587,17 @@ public final class PhotosImportController {
             } catch is CancellationError {
                 // Replaced by a newer import: that one owns the status now.
                 guard run == taskRun else { return }
-                endCancelled(automatic: automatic)
+                endCancelled(automatic: automatic, isScopeSelection: isScopeSelection)
             } catch {
                 guard run == taskRun else { return }
                 inFlightIdentifiers = []
-                if case PhotosImportError.noAssets = error, !automatic {
-                    clearIncompleteImportSelection()
+                if !automatic && isScopeSelection {
+                    switch error {
+                    case PhotosImportError.noAssets, PhotosImportError.permissionDenied:
+                        clearIncompleteImportSelection()
+                    default:
+                        resumingInterruptedImport = true
+                    }
                 }
                 if case PhotosImportError.noAssets = error, let clearingPendingIdentifiers {
                     pendingNewAssetIdentifiers.removeAll { clearingPendingIdentifiers.contains($0) }
@@ -610,7 +623,7 @@ public final class PhotosImportController {
         }
     }
 
-    private func endCancelled(automatic: Bool) {
+    private func endCancelled(automatic: Bool, isScopeSelection: Bool) {
         inFlightIdentifiers = []
         progress = ImportProgress(phase: .cancelled, completed: progress.completed, total: progress.total, message: String(localized: "Apple Photos import cancelled"))
         state = .cancelled
@@ -618,7 +631,7 @@ public final class PhotosImportController {
         statusResult = .cancelled(message: progress.message)
         joinedResult = []
         statusResultAttempt = lastAttempt
-        if !automatic { resumingInterruptedImport = true }
+        if !automatic && isScopeSelection { resumingInterruptedImport = true }
         // Stopped by hand: not started again by itself this session.
         if automatic { automaticStopped = true }
         scheduleAutomaticImport()

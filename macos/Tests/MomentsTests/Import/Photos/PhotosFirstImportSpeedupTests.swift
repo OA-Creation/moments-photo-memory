@@ -613,6 +613,265 @@ final class PhotosFirstImportSpeedupTests: XCTestCase {
         XCTAssertTrue(cache["dup-local-id"] === second)
     }
 
+    // MARK: - Group 2 regressions (PR #666 review items #5-#7)
+
+    func testImportPendingChangesPreservesInterruptedScopeCheckpoint() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let defaults = try makeDefaults()
+        let assets: [PhotosAssetDescriptor] = (0..<4).map { index in
+            makeAsset("synthetic-pending-keep-\(index)", offset: TimeInterval(index * 60))
+        }
+        let source = SpeedupPhotosSource(assets: assets)
+        let gate = AsyncBatchGate()
+        source.onEnrichBatchAsync = { batchIndex, _ in
+            if batchIndex == 1 { await gate.enterAndWait() }
+        }
+        let importer = PhotosImporter(
+            source: source,
+            geocoder: SpeedupGeocoder(),
+            geocodeCache: ImportGeocodeCache(fileURL: nil),
+            batchSize: 2,
+            inlinePerceptualHashLimit: 0
+        )
+        let controller = PhotosImportController(importer: importer, userDefaults: defaults)
+        controller.addsNewPhotosAutomatically = false
+        controller.configure(container: container)
+
+        controller.start(selection: .all)
+        await gate.waitUntilEntered()
+        controller.cancel()
+        await gate.release()
+        try await waitFor(controller) { $0.state == .cancelled }
+        XCTAssertNotNil(defaults.data(forKey: "Moments.photosImport.incompleteScope"))
+
+        // A new photo arrives and the user clicks "Import new photos" (`importPendingChanges()`).
+        source.onEnrichBatchAsync = nil
+        source.assets.append(makeAsset("synthetic-pending-arrival", offset: 600))
+        source.emit(PhotosChangeEvent(insertedLocalIdentifiers: ["synthetic-pending-arrival"]))
+        try await waitFor(controller) { $0.pendingNewAssetIdentifiers == ["synthetic-pending-arrival"] }
+
+        controller.importPendingChanges()
+        try await waitFor(controller) { $0.state == .finished }
+
+        XCTAssertNotNil(
+            defaults.data(forKey: "Moments.photosImport.incompleteScope"),
+            "importPendingChanges() must never erase an unfinished .all scope checkpoint"
+        )
+    }
+
+    func testMidBatchFailureRetryReusesFirstBatchBoundaryTrip() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let defaults = try makeDefaults()
+        let location = GeoPoint(latitude: 35.0116, longitude: 135.7681)
+        let assets: [PhotosAssetDescriptor] = (0..<6).map { index in
+            makeAsset("synthetic-retry-trip-\(index)", offset: TimeInterval(index * 600), location: location)
+        }
+        let source = SpeedupPhotosSource(assets: assets)
+        source.failBatchIndex = 1
+        let importer = PhotosImporter(
+            source: source,
+            geocoder: SpeedupGeocoder(),
+            geocodeCache: ImportGeocodeCache(fileURL: nil),
+            batchSize: 3,
+            inlinePerceptualHashLimit: 0
+        )
+        let controller = PhotosImportController(importer: importer, userDefaults: defaults)
+        controller.configure(container: container)
+
+        controller.start(selection: .all)
+        try await waitFor(controller) { if case .failed = $0.state { return true }; return false }
+        XCTAssertEqual(try ModelContext(container).fetchCount(FetchDescriptor<MediaItem>()), 3)
+        XCTAssertEqual(try ModelContext(container).fetchCount(FetchDescriptor<Trip>()), 1)
+
+        // Retry after Batch 1 failure must reuse Batch 0's boundary trip directly without SameTripImport joins.
+        source.failBatchIndex = nil
+        controller.retry()
+        try await waitFor(controller) { $0.state == .finished }
+
+        let verify = ModelContext(container)
+        XCTAssertEqual(try verify.fetchCount(FetchDescriptor<MediaItem>()), 6)
+        XCTAssertEqual(
+            try verify.fetchCount(FetchDescriptor<Trip>()),
+            1,
+            "retrying after a mid-batch failure must reuse the committed boundary trip"
+        )
+        XCTAssertEqual(
+            controller.joinedResult,
+            [],
+            "retrying must reuse the boundary trip directly rather than splitting and triggering SameTripImport"
+        )
+    }
+
+    func testPermissionDeniedDoesNotPersistStaleResumeCheckpointAndCorruptCheckpointIsCleared() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let defaults = try makeDefaults()
+        let source = SpeedupPhotosSource(assets: [makeAsset("synthetic-denied-1", offset: 0)])
+        source.authStatus = .denied
+        let importer = PhotosImporter(
+            source: source,
+            geocoder: SpeedupGeocoder(),
+            geocodeCache: ImportGeocodeCache(fileURL: nil)
+        )
+        let controller = PhotosImportController(importer: importer, userDefaults: defaults)
+        controller.configure(container: container)
+
+        controller.start(selection: .all)
+        try await waitFor(controller) { if case .failed = $0.state { return true }; return false }
+        XCTAssertNil(
+            defaults.data(forKey: "Moments.photosImport.incompleteScope"),
+            "permissionDenied before import starts must not leave a stale Resume checkpoint"
+        )
+
+        let relaunched = PhotosImportController(importer: importer, userDefaults: defaults)
+        relaunched.configure(container: container)
+        XCTAssertNil(relaunched.statusResult)
+
+        // Corrupt checkpoint bytes must be removed on configure(container:).
+        let corruptDefaults = try makeDefaults()
+        corruptDefaults.set(Data("{not-json".utf8), forKey: "Moments.photosImport.incompleteScope")
+        let corruptController = PhotosImportController(importer: importer, userDefaults: corruptDefaults)
+        corruptController.configure(container: container)
+        XCTAssertNil(corruptDefaults.data(forKey: "Moments.photosImport.incompleteScope"))
+    }
+
+    func testOfflineMultiBatchImportCapsGeocodeFailuresAcrossAllBatches() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        // 6 distinct cities (>100 km apart) spanning 3 batches of 2.
+        let coords: [GeoPoint] = [
+            GeoPoint(latitude: 35.6762, longitude: 139.6503),
+            GeoPoint(latitude: 34.6937, longitude: 135.5023),
+            GeoPoint(latitude: 48.8566, longitude: 2.3522),
+            GeoPoint(latitude: 51.5074, longitude: -0.1278),
+            GeoPoint(latitude: 52.5200, longitude: 13.4050),
+            GeoPoint(latitude: 40.7128, longitude: -74.0060)
+        ]
+        let assets: [PhotosAssetDescriptor] = coords.enumerated().map { idx, coord in
+            makeAsset("synthetic-offline-\(idx)", offset: TimeInterval(idx * 86_400 * 10), location: coord)
+        }
+        let source = SpeedupPhotosSource(assets: assets)
+        let failingGeocoder = CountingFailingGeocoder()
+        let importer = PhotosImporter(
+            source: source,
+            geocoder: failingGeocoder,
+            geocodeCache: ImportGeocodeCache(fileURL: nil),
+            batchSize: 2,
+            inlinePerceptualHashLimit: 0
+        )
+
+        let summary = try await importer.importPhotos(selection: .all, container: container)
+        XCTAssertEqual(summary.importedCount, 6)
+        XCTAssertLessThanOrEqual(
+            failingGeocoder.callCount,
+            3,
+            "shared ImportGeocodeGate must stop after 3 consecutive failures across all batches, not reset per batch"
+        )
+    }
+
+    func testPerceptualHashBackfillSkipsMissingAssetsAndIncludesNilMissingFlag() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let seed = ModelContext(container)
+        let missing = MediaItem(
+            id: "backfill-missing",
+            captureDate: baseDate.addingTimeInterval(180),
+            kind: .photo,
+            source: .photos,
+            title: "missing.jpg",
+            photosLocalIdentifier: "local-missing",
+            photosAssetMissing: true
+        )
+        let nilFlag = MediaItem(
+            id: "backfill-nil-flag",
+            captureDate: baseDate.addingTimeInterval(120),
+            kind: .photo,
+            source: .photos,
+            title: "nilflag.jpg",
+            photosLocalIdentifier: "local-nil-flag",
+            photosAssetMissing: nil
+        )
+        let present = MediaItem(
+            id: "backfill-present",
+            captureDate: baseDate.addingTimeInterval(60),
+            kind: .photo,
+            source: .photos,
+            title: "present.jpg",
+            photosLocalIdentifier: "local-present",
+            photosAssetMissing: false
+        )
+        seed.insert(missing)
+        seed.insert(nilFlag)
+        seed.insert(present)
+        try seed.save()
+
+        let source = SpeedupPhotosSource(assets: [])
+        let backfill = PhotosPerceptualHashBackfill(source: source, batchSize: 10)
+        let filled = try await backfill.run(container: container, shouldPause: { false })
+        XCTAssertEqual(filled, 2)
+        XCTAssertEqual(
+            source.thumbnailRequests,
+            ["local-nil-flag", "local-present"],
+            "backfill must skip photosAssetMissing == true while still hashing nil and false"
+        )
+    }
+
+    func testBackfillSchedulerGenerationGuardPreventsRaceAndLogsErrors() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let source = SpeedupPhotosSource(assets: [])
+        let run1Gate = AsyncBatchGate()
+        let run2Gate = AsyncBatchGate()
+        let runCount = LockedBox<Int>(0)
+        let scheduler = PhotosPerceptualHashBackfillScheduler(
+            runInUnitTests: true,
+            shouldPause: { false },
+            runBackfill: { _, _ in
+                let idx = runCount.modify { current -> Int in
+                    current += 1
+                    return current
+                }
+                if idx == 1 {
+                    await run1Gate.enterAndWait()
+                } else if idx == 2 {
+                    await run2Gate.enterAndWait()
+                }
+                return 0
+            }
+        )
+
+        // Start Run 1, then interrupt with beginImport/endImport to launch Run 2 before Run 1 exits.
+        scheduler.start(container: container, source: source)
+        await run1Gate.waitUntilEntered()
+        scheduler.beginImport()
+        scheduler.endImport()
+        await run2Gate.waitUntilEntered()
+        XCTAssertTrue(scheduler.isRunning)
+
+        // Let cancelled Run 1 exit; generation guard must keep Run 2's task slot intact.
+        await run1Gate.release()
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertTrue(scheduler.isRunning, "cancelled older run must never clear a newer run's task handle")
+        scheduler.start(container: container, source: source)
+        XCTAssertEqual(runCount.value, 2, "must not launch a third concurrent backfill while Run 2 is active")
+
+        await run2Gate.release()
+        for _ in 0..<100 where scheduler.isRunning {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertFalse(scheduler.isRunning)
+
+        // Non-cancellation error must be surfaced to error handler / MomentsLog, never silently swallowed.
+        let recordedError = LockedBox<Bool>(false)
+        let failingScheduler = PhotosPerceptualHashBackfillScheduler(
+            runInUnitTests: true,
+            shouldPause: { false },
+            runBackfill: { _, _ in throw NSError(domain: "BackfillTestError", code: 99) },
+            onError: { _ in recordedError.set(true) }
+        )
+        failingScheduler.start(container: container, source: source)
+        for _ in 0..<100 where !recordedError.value {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertTrue(recordedError.value, "non-cancellation backfill errors must be logged, not swallowed")
+    }
+
     // MARK: - Helpers
 
     private func makeAsset(_ id: String, offset: TimeInterval, location: GeoPoint? = nil) -> PhotosAssetDescriptor {
@@ -646,6 +905,7 @@ private final class LockedBox<Value>: @unchecked Sendable {
     init(_ initial: Value) { storage = initial }
     var value: Value { lock.withLock { storage } }
     func set(_ newValue: Value) { lock.withLock { storage = newValue } }
+    func modify<T>(_ body: (inout Value) -> T) -> T { lock.withLock { body(&storage) } }
 }
 
 private actor AsyncBatchGate {
@@ -681,9 +941,12 @@ private actor AsyncBatchGate {
 
 private final class SpeedupPhotosSource: PhotosAssetSource, @unchecked Sendable {
     var assets: [PhotosAssetDescriptor]
+    var authStatus: PhotosAuthorizationStatus = .authorized
+    var failBatchIndex: Int?
     private let lock = NSLock()
     private var _enrichedBatches: [[String]] = []
     private var _thumbnailRequests: [String] = []
+    private var changeHandler: (@Sendable (PhotosChangeEvent) -> Void)?
     var onEnrichBatch: (@Sendable (Int, [PhotosAssetDescriptor]) -> Void)?
     var onEnrichBatchAsync: (@Sendable (Int, [PhotosAssetDescriptor]) async -> Void)?
 
@@ -703,12 +966,25 @@ private final class SpeedupPhotosSource: PhotosAssetSource, @unchecked Sendable 
         lock.withLock { _enrichedBatches = [] }
     }
 
-    var authorizationStatus: PhotosAuthorizationStatus { .authorized }
-    func requestAuthorization() async -> PhotosAuthorizationStatus { .authorized }
-    func fetchAssets(selection: PhotosImportSelection) async throws -> [PhotosAssetDescriptor] { assets }
+    func emit(_ event: PhotosChangeEvent) {
+        let handler = lock.withLock { changeHandler }
+        handler?(event)
+    }
+
+    var authorizationStatus: PhotosAuthorizationStatus { authStatus }
+    func requestAuthorization() async -> PhotosAuthorizationStatus { authStatus }
+    func fetchAssets(selection: PhotosImportSelection) async throws -> [PhotosAssetDescriptor] {
+        switch selection {
+        case .identifiers(let ids):
+            let wanted = Set(ids)
+            return assets.filter { wanted.contains($0.localIdentifier) }
+        default:
+            return assets
+        }
+    }
 
     func fetchLightweightAssets(selection: PhotosImportSelection, includesScreenshots: Bool) async throws -> [PhotosAssetDescriptor] {
-        assets
+        try await fetchAssets(selection: selection)
     }
 
     func enrichAssets(_ batch: [PhotosAssetDescriptor]) async throws -> [PhotosAssetDescriptor] {
@@ -720,6 +996,9 @@ private final class SpeedupPhotosSource: PhotosAssetSource, @unchecked Sendable 
         onEnrichBatch?(batchIndex, batch)
         if let onEnrichBatchAsync {
             await onEnrichBatchAsync(batchIndex, batch)
+        }
+        if failBatchIndex == batchIndex {
+            throw NSError(domain: "PhotosFirstImportSpeedupTests", code: 42)
         }
         try Task.checkCancellation()
         return batch.map { asset in
@@ -742,7 +1021,8 @@ private final class SpeedupPhotosSource: PhotosAssetSource, @unchecked Sendable 
     }
 
     func observeChanges(_ handler: @escaping @Sendable (PhotosChangeEvent) -> Void) -> any PhotosChangeObservation {
-        SpeedupObservation()
+        lock.withLock { changeHandler = handler }
+        return SpeedupObservation()
     }
 
     func thumbnailData(forLocalIdentifier localIdentifier: String, targetSize: CGSize, networkAccessAllowed: Bool) async throws -> Data? { nil }
@@ -770,6 +1050,17 @@ private final class SpeedupObservation: PhotosChangeObservation {
 private struct SpeedupGeocoder: ImportGeocoder {
     func reverseGeocode(coordinate: GeoPoint) async throws -> ImportGeocodeResult {
         ImportGeocodeResult(city: "Synthetic City", area: "Synthetic Area", timeZoneIdentifier: "UTC")
+    }
+}
+
+private final class CountingFailingGeocoder: ImportGeocoder, @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    var callCount: Int { lock.withLock { count } }
+
+    func reverseGeocode(coordinate: GeoPoint) async throws -> ImportGeocodeResult {
+        lock.withLock { count += 1 }
+        throw URLError(.notConnectedToInternet)
     }
 }
 

@@ -267,6 +267,7 @@ public struct PhotosImporter {
         var allJoined: [SameTripJoin.Joined] = []
         var knownPhotos = existingPhotos
         var importCreatedTripIDs = Set<String>()
+        let geocodeGate = ImportGeocodeGate()
 
         for (batchIndex, rawBatch) in batches.enumerated() {
             try Task.checkCancellation()
@@ -287,6 +288,7 @@ public struct PhotosImporter {
                 reuseExistingPlaces: isIncrementalRefresh || reusingExistingClusters || batchIndex > 0,
                 shouldHashInline: shouldHashInline,
                 hasUnlinkedOwnSynced: hasUnlinkedOwnSynced,
+                geocodeGate: geocodeGate,
                 knownPhotos: &knownPhotos,
                 libraryStops: &libraryStops,
                 container: container,
@@ -357,6 +359,7 @@ public struct PhotosImporter {
         reuseExistingPlaces: Bool,
         shouldHashInline: Bool,
         hasUnlinkedOwnSynced: Bool,
+        geocodeGate: ImportGeocodeGate,
         knownPhotos: inout Set<String>,
         libraryStops: inout [PhotoStop],
         container: ModelContainer,
@@ -500,6 +503,7 @@ public struct PhotosImporter {
             configuration: configuration,
             geocoder: geocoder,
             geocodeCache: geocodeCache,
+            geocodeGate: geocodeGate,
             geocodeProgress: { done, budget in
                 progress(ImportProgress(
                     phase: .organizing,
@@ -775,8 +779,15 @@ public struct PhotosImporter {
         of identifiers: [String],
         progress: (Int) -> Void
     ) async throws -> [String: String] {
+        try await Self.perceptualHashes(using: source, of: identifiers, progress: progress)
+    }
+
+    static func perceptualHashes(
+        using source: any PhotosAssetSource,
+        of identifiers: [String],
+        progress: (Int) -> Void
+    ) async throws -> [String: String] {
         guard !identifiers.isEmpty else { return [:] }
-        let source = self.source
         var hashes: [String: String] = [:]
         hashes.reserveCapacity(identifiers.count)
         try await withThrowingTaskGroup(of: (String, String?).self) { group in
@@ -1182,19 +1193,27 @@ public struct PhotosPerceptualHashBackfill {
             let context = ModelContext(container)
             let photosRaw = MediaSource.photos.rawValue
             let videoRaw = MediaKind.video.rawValue
-            let predicate = #Predicate<MediaItem> { $0.sourceRaw == photosRaw && $0.deletedAt == nil }
+            let notMissing: Bool? = false
+            let predicate = #Predicate<MediaItem> { item in
+                if item.sourceRaw == photosRaw && item.deletedAt == nil && item.perceptualHash == nil {
+                    return item.kindRaw != videoRaw && (item.photosAssetMissing == nil || item.photosAssetMissing == notMissing)
+                } else {
+                    return false
+                }
+            }
             var descriptor = FetchDescriptor<MediaItem>(predicate: predicate)
             descriptor.propertiesToFetch = [
                 \MediaItem.id,
                 \MediaItem.photosLocalIdentifier,
-                \MediaItem.captureDate,
-                \MediaItem.perceptualHash,
-                \MediaItem.kindRaw
+                \MediaItem.captureDate
             ]
             let items: [MediaItem] = try context.fetch(descriptor)
             return items
-                .filter { $0.perceptualHash == nil && $0.kindRaw != videoRaw }
-                .sorted { ($0.captureDate ?? .distantPast) > ($1.captureDate ?? .distantPast) }
+                .sorted { lhs, rhs in
+                    let leftDate = lhs.captureDate ?? .distantPast
+                    let rightDate = rhs.captureDate ?? .distantPast
+                    return leftDate == rightDate ? lhs.id < rhs.id : leftDate > rightDate
+                }
                 .compactMap { item in
                     guard let localID = item.photosLocalIdentifier, !localID.isEmpty else { return nil }
                     return (id: item.id, localID: localID)
@@ -1202,13 +1221,12 @@ public struct PhotosPerceptualHashBackfill {
         }()
         guard !candidates.isEmpty else { return 0 }
 
-        let importer = PhotosImporter(source: source)
         var filled = 0
         for start in stride(from: 0, to: candidates.count, by: batchSize) {
             try Task.checkCancellation()
             if shouldPause() { break }
             let slice = Array(candidates[start..<min(start + batchSize, candidates.count)])
-            let hashes = try await importer.perceptualHashes(of: slice.map(\.localID)) { _ in }
+            let hashes = try await PhotosImporter.perceptualHashes(using: source, of: slice.map(\.localID)) { _ in }
             try Task.checkCancellation()
             if !hashes.isEmpty {
                 let context = ModelContext(container)
@@ -1241,30 +1259,67 @@ final class PhotosPerceptualHashBackfillScheduler {
     static let shared = PhotosPerceptualHashBackfillScheduler()
 
     private var task: Task<Void, Never>?
+    private var generation = 0
     private var activeImports = 0
     private var container: ModelContainer?
     private var source: (any PhotosAssetSource)?
+    private let runInUnitTests: Bool
+    private let shouldPause: @Sendable () -> Bool
+    private let runBackfill: @Sendable (ModelContainer, any PhotosAssetSource) async throws -> Int
+    private let onError: (@Sendable (any Error) -> Void)?
+    nonisolated(unsafe) private var powerObservers: [NSObjectProtocol] = []
+
+    init(
+        runInUnitTests: Bool = false,
+        shouldPause: @escaping @Sendable () -> Bool = PhotosPerceptualHashBackfill.defaultShouldPause,
+        runBackfill: (@Sendable (ModelContainer, any PhotosAssetSource) async throws -> Int)? = nil,
+        onError: (@Sendable (any Error) -> Void)? = nil
+    ) {
+        self.runInUnitTests = runInUnitTests
+        self.shouldPause = shouldPause
+        self.runBackfill = runBackfill ?? { container, source in
+            try await PhotosPerceptualHashBackfill(source: source).run(container: container, shouldPause: shouldPause)
+        }
+        self.onError = onError
+    }
+
+    deinit {
+        for observer in powerObservers { NotificationCenter.default.removeObserver(observer) }
+    }
 
     var isRunning: Bool { task != nil }
 
     func start(container: ModelContainer, source: any PhotosAssetSource) {
         self.container = container
         self.source = source
+        installPowerObserversIfNeeded()
         guard task == nil, activeImports == 0 else { return }
         #if DEBUG
-        if UnitTestHostDelegate.isUnitTestHost { return }
+        if !runInUnitTests && UnitTestHostDelegate.isUnitTestHost { return }
         #endif
-        let backfill = PhotosPerceptualHashBackfill(source: source)
+        generation += 1
+        let current = generation
+        let runner = runBackfill
+        let errorHandler = onError
         task = Task.detached(priority: .utility) { [weak self] in
-            _ = try? await backfill.run(container: container)
+            do {
+                _ = try await runner(container, source)
+            } catch is CancellationError {
+                // Cancelled by an active import; endImport() restarts backfill.
+            } catch {
+                MomentsLog.error(.importing, "photos-perceptual-hash-backfill-failed", error: error)
+                errorHandler?(error)
+            }
             await MainActor.run { [weak self] in
-                self?.task = nil
+                guard let self, self.generation == current else { return }
+                self.task = nil
             }
         }
     }
 
     func beginImport() {
         activeImports += 1
+        generation += 1
         task?.cancel()
         task = nil
     }
@@ -1273,6 +1328,19 @@ final class PhotosPerceptualHashBackfillScheduler {
         activeImports = max(0, activeImports - 1)
         if activeImports == 0, let container, let source {
             start(container: container, source: source)
+        }
+    }
+
+    private func installPowerObserversIfNeeded() {
+        guard powerObservers.isEmpty else { return }
+        let names: [Notification.Name] = [.NSProcessInfoPowerStateDidChange, ProcessInfo.thermalStateDidChangeNotification]
+        powerObservers = names.map { name in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, !self.shouldPause(), let container = self.container, let source = self.source else { return }
+                    self.start(container: container, source: source)
+                }
+            }
         }
     }
 }
