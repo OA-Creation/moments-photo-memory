@@ -360,6 +360,49 @@ final class RecentUITests: PhoneUITestCase {
         )
     }
 
+    /// Verifies S5b Daily preview card on Recent (unread dot + "All ›"), pushing
+    /// `DailyFeedPage`, circle filtering, `TranslatedTextBlock`, like toggling,
+    /// and sending an inline reply.
+    func testRecentDailyPreviewOpensFeedFiltersAndInteracts() {
+        launch(more: ["-MomentsDailyCircles", "YES", "-MomentsDailyFeedDemo", "YES", "-MomentsPhoneUITestTranslation"])
+        _ = expectRootTitle(for: "tab.recent", "the Recent heading did not appear")
+        _ = expect("recent.daily.card", "the Recent top daily preview card did not appear")
+        _ = expect("recent.daily.row.demo-daily-partner-1", "partner daily preview row missing")
+        let allButton: XCUIElement = expect("recent.daily.all", "All button missing on Recent daily preview card")
+        allButton.tap()
+
+        _ = expect("daily.feed.list", "DailyFeedPage list did not open after tapping All")
+        _ = expect("daily.card.demo-daily-partner-1", "partner daily card missing in feed")
+        _ = expect("daily.remark.demo-daily-partner-1.toggle", "TranslatedTextBlock toggle missing on German partner daily card")
+
+        // Filter to Good Friends circle and verify only friend card remains visible.
+        let friendChip: XCUIElement = expect("daily.filter.circle.demo-circle-friends", "Good Friends filter chip missing")
+        friendChip.tap()
+        _ = expect("daily.card.demo-daily-friend-1", "friend daily card missing under Good Friends filter")
+        XCTAssertTrue(
+            app.descendants(matching: .any).matching(identifier: "daily.card.demo-daily-partner-1").firstMatch
+                .waitForNonExistence(timeout: timeout),
+            "partner couple card should be filtered out under Good Friends circle"
+        )
+
+        // Toggle like on friend card and send an inline reply.
+        let likeButton: XCUIElement = expect("daily.card.like.demo-daily-friend-1", "like button missing on friend card")
+        likeButton.tap()
+        XCTAssertEqual(likeButton.value as? String, "1", "tapping like should increment like count to 1")
+
+        let replyButton: XCUIElement = expect("daily.card.replyButton.demo-daily-friend-1", "reply button missing")
+        replyButton.tap()
+        let replyField: XCUIElement = expect("daily.reply.field.demo-daily-friend-1", "inline reply field did not appear")
+        replyField.tap()
+        replyField.typeText("So cute!")
+        let sendButton: XCUIElement = expect("daily.reply.send.demo-daily-friend-1", "inline reply Send button missing")
+        sendButton.tap()
+        XCTAssertTrue(
+            app.staticTexts["So cute!"].waitForExistence(timeout: timeout),
+            "sent reply text did not appear on the daily card"
+        )
+    }
+
     private func scrollToElement(_ identifier: String, maxSwipes: Int = 6) {
         let target: XCUIElement = app.descendants(matching: .any).matching(identifier: identifier).firstMatch
         for _ in 0..<maxSwipes {

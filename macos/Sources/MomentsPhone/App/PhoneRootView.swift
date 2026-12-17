@@ -486,6 +486,10 @@ private struct PhoneSessionView: View {
             case .photo(let photoID, let memoryID, let opensForWriting):
                 WritingPage(photoID: photoID, memoryID: memoryID, opensForWriting: opensForWriting)
                     .phoneInteractivePopEnabled()
+            case .dailyFeed(let momentID):
+                DailyFeedPage(initialMomentID: momentID)
+                    .phoneInteractivePopEnabled()
+                    .phoneSidewaysSwipeGuard()
             }
         }
         .overlay(alignment: .top) {

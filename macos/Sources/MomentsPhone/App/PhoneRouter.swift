@@ -11,6 +11,9 @@ enum PhoneRoute: Hashable {
     /// explicit write entry points (such as Recent's "Not written yet" strip)
     /// that open directly in typing mode with the keyboard focused.
     case photo(String, memoryID: String?, opensForWriting: Bool = false)
+    /// The Daily feed pushed from the Recent tab's top preview card (or a daily
+    /// notification deep link); `momentID` optionally scrolls to one post.
+    case dailyFeed(momentID: String? = nil)
 }
 
 /// Which tab shows, each tab's independent navigation stack inside the native
