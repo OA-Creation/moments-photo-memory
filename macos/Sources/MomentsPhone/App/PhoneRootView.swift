@@ -52,6 +52,7 @@ struct PhoneRootView: View {
                 .environment(session.thumbnails)
                 .environment(session.actions)
                 .environment(session.people)
+                .environment(session.daily)
                 .environment(\.recentPeople, session.people.recentPeople)
                 .environment(\.writingSupplementary) { (photoID: String) in
                     session.actions.writingSupplementary(for: photoID)
@@ -121,6 +122,7 @@ private struct PhoneSessionView: View {
                 }
                 .onChange(of: session.shelf.revision) { (_: Int, _: Int) in
                     checkForNewPartnerActivity()
+                    session.daily.refresh()
                 }
                 .onChange(of: session.sharing?.effectiveSharedTripIDs) { (_: Set<String>?, _: Set<String>?) in
                     session.syncSharedChapterIDs()
@@ -132,6 +134,7 @@ private struct PhoneSessionView: View {
                 }
                 .onChange(of: session.status.combinedLastSync) { (_: Date?, _: Date?) in
                     session.thumbnails.retryMissingSyncedPreviews()
+                    session.daily.refresh()
                 }
                 .onChange(of: session.status.facts.isOnline) { (_: Bool, isOnline: Bool) in
                     if isOnline {
@@ -386,6 +389,7 @@ private struct PhoneSessionView: View {
                         .environment(session.thumbnails)
                         .environment(session.actions)
                         .environment(session.people)
+                        .environment(session.daily)
                         .environment(\.recentPeople, session.people.recentPeople)
                         .environment(\.writingSupplementary) { (photoID: String) in
                             session.actions.writingSupplementary(for: photoID)

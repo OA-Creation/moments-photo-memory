@@ -43,6 +43,9 @@ final class PhotoStackModel {
     /// background refresh never puts older ones back.
     @ObservationIgnored private var photosVersion = 0
     @ObservationIgnored private var decisionsVersion = 0
+    /// True only when `photos` represents the full live library (never a filtered subset),
+    /// so historical `featurePrint` vectors can be safely compacted after detection.
+    @ObservationIgnored private var hasFullLibraryPhotos = false
     /// The photos key a screen's source key last stood for, so a visit that
     /// passes the same source key skips hashing every photo. Cleared when it
     /// would grow past `memoLimit`.
@@ -167,7 +170,8 @@ final class PhotoStackModel {
             records: records,
             waits: waits,
             photosKey: photosKey,
-            storePhotos: isStoreList ? storePhotos : nil
+            storePhotos: isStoreList ? storePhotos : nil,
+            isFullLibrary: isStoreList
         )
     }
 
@@ -176,7 +180,8 @@ final class PhotoStackModel {
         records: [UserGroup],
         waits: Bool,
         photosKey: Int,
-        storePhotos: (@Sendable () -> [StackPhoto])? = nil
+        storePhotos: (@Sendable () -> [StackPhoto])? = nil,
+        isFullLibrary: Bool = false
     ) -> PhotoStackIndex {
         let decisionsKey = Self.key(of: records)
         guard photosKey != self.photosKey || decisionsKey != self.decisionsKey || analysis.revision != detectedRevision else {
@@ -184,6 +189,7 @@ final class PhotoStackModel {
         }
         let isFirst = detectedRevision == nil
         if photosKey != self.photosKey {
+            hasFullLibraryPhotos = isFullLibrary
             if let storePhotos {
                 pendingPhotos = storePhotos
                 if waits || isFirst {
@@ -249,6 +255,7 @@ final class PhotoStackModel {
                 self.duplicateCandidates = snapshot.duplicateCandidates
                 self.pendingDuplicateCandidates = nil
                 self.photosKey = snapshot.photosKey
+                self.hasFullLibraryPhotos = true
                 self.photosVersion += 1
                 changed = true
             }
@@ -298,6 +305,9 @@ final class PhotoStackModel {
                 detector: detector
             )
             apply(result.index, duplicates: result.duplicates)
+            if hasFullLibraryPhotos {
+                analysis.compactHistoricalFeaturePrintsInBackground(photos: result.burstPhotos, detector: detector)
+            }
             return
         }
         let known: [StackPhoto] = photos
@@ -305,6 +315,7 @@ final class PhotoStackModel {
         let knownDupes: [CrossPartnerDuplicateCandidate] = duplicateCandidates
         let pendingDupes: (@Sendable () -> [CrossPartnerDuplicateCandidate])? = pendingDuplicateCandidates
         let version: Int = photosVersion
+        let isFullLibrary: Bool = hasFullLibraryPhotos
         detection = Task { [weak self] in
             var current: [StackPhoto] = known
             var currentDupes: [CrossPartnerDuplicateCandidate] = knownDupes
@@ -336,6 +347,9 @@ final class PhotoStackModel {
             }.value
             guard !Task.isCancelled else { return }
             self?.apply(next.index, duplicates: next.duplicates)
+            if isFullLibrary {
+                analysis.compactHistoricalFeaturePrintsInBackground(photos: next.burstPhotos, detector: detector)
+            }
         }
     }
 
@@ -355,7 +369,7 @@ final class PhotoStackModel {
         analysis: [String: PhotoStackAnalysis],
         decisions: [StackDecision],
         detector: PhotoStackDetector
-    ) -> (index: PhotoStackIndex, duplicates: CrossPartnerDuplicateResolution) {
+    ) -> (index: PhotoStackIndex, duplicates: CrossPartnerDuplicateResolution, burstPhotos: [StackPhoto]) {
         let resolvedDuplicates = CrossPartnerDuplicateResolver.resolve(duplicateCandidates)
         let burstPhotos: [StackPhoto] = resolvedDuplicates.isEmpty
             ? photos
@@ -367,10 +381,11 @@ final class PhotoStackModel {
                 captureDate: photo.captureDate,
                 perceptualHash: photo.perceptualHash,
                 featurePrint: entry.featurePrint,
+                visualClusterID: entry.visualClusterID,
                 quality: entry.quality
             )
         }
-        return (detector.detect(measured, decisions: decisions), resolvedDuplicates)
+        return (detector.detect(measured, decisions: decisions), resolvedDuplicates, burstPhotos)
     }
 
     /// Candidates for cross-partner duplicate folding (photos, Live Photos, and

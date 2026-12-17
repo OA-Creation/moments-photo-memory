@@ -7,24 +7,53 @@ extension Notification.Name {
     static let weatherSettingsDidChange = Notification.Name("moments.weather.settingsDidChange")
 }
 
-/// Feature flag and persisted preference for historical weather lookups.
+/// Per-device preference for historical weather lookups (never synced).
 ///
-/// W1 rollout condition: defaults to `false` (OFF) until the follow-up PR adds
-/// the Settings privacy explanation and user-facing off switch. When off, the
-/// app makes zero WeatherKit network calls and hides the weather badge.
+/// Defaults to `true` (ON) now that Mac and iPhone Settings show the privacy
+/// note and off switch. Pass `-MomentsWeather NO` as a launch argument in
+/// tests to disable lookups deterministically. When off, the app makes zero
+/// WeatherKit network calls and hides the weather badge while keeping any
+/// already-cached entries strictly on this device.
 enum WeatherSettings {
-    /// Shared preference key (`Bool`).
+    /// Shared per-device preference key (`Bool`).
     static let enabledKey = "moments.weather.enabled"
 
-    /// Off by default in W1 until Settings exposes the privacy note and toggle.
-    static let defaultEnabled = false
+    /// Launch-argument kill switch for deterministic tests (e.g. `-MomentsWeather NO`).
+    static let launchArgumentKey = "-MomentsWeather"
+
+    /// On by default (maple 2026-12-15); can be turned off in Settings at any time.
+    static let defaultEnabled = true
 
     /// Isolated defaults suite under tests so tests never touch real preferences.
     static let store: UserDefaults = chosenStore()
 
-    static func isEnabled(in defaults: UserDefaults = store) -> Bool {
+    /// Parses an explicit `-MomentsWeather YES|NO` launch override if present.
+    static func launchOverride(
+        in arguments: [String] = ProcessInfo.processInfo.arguments
+    ) -> Bool? {
+        guard let index = arguments.lastIndex(of: launchArgumentKey),
+              arguments.indices.contains(index + 1) else {
+            return nil
+        }
+        switch arguments[index + 1].trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "no", "false", "0", "off":
+            return false
+        case "yes", "true", "1", "on":
+            return true
+        default:
+            return nil
+        }
+    }
+
+    static func isEnabled(
+        in defaults: UserDefaults = store,
+        arguments: [String] = ProcessInfo.processInfo.arguments
+    ) -> Bool {
+        if let override = launchOverride(in: arguments), !override {
+            return false
+        }
         guard defaults.object(forKey: enabledKey) != nil else {
-            return defaultEnabled
+            return launchOverride(in: arguments) ?? defaultEnabled
         }
         return defaults.bool(forKey: enabledKey)
     }

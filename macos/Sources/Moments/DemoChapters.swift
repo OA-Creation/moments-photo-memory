@@ -23,24 +23,33 @@ extension DemoSeeder {
         /// This person's newest memories that have not gone to iCloud yet,
         /// as many as asked for.
         let unsentMemoryIDs: [String]
+        /// Synthetic own daily moments seeded when `-MomentsDailyCircles YES`
+        /// is active, newest first; empty when the flag is off.
+        let ownDailyMomentIDs: [String]
     }
 
     /// The other person's account in the synthetic library.
     static let demoPartnerAccountID = "demo-partner"
     /// The chapter the seed adds to the two of the sample data.
     static let thirdDemoTripID = "journeyC"
+    /// Second synthetic own `DailyMoment` aligned to `thirdDemoTripID` (`journeyC`).
+    static let demoOwnThirdTripDailyMomentID = "demo-daily-own-2"
 
     /// Seeds the sample data (once), then the third chapter and the words
     /// on all three (once). `unsent`: how many of this person's newest
     /// memories to report as not sent yet.
     @discardableResult
-    static func seedSharedChapters(context: ModelContext, data: Data, unsent: Int = 0) throws -> SharedChapters {
-        try seedIfNeeded(context: context, data: data)
+    static func seedSharedChapters(context: ModelContext, data: Data, unsent: Int = 0, dailyCirclesEnabled: Bool = DailyCirclesFlag.isEnabled) throws -> SharedChapters {
+        try seedIfNeeded(context: context, data: data, dailyCirclesEnabled: dailyCirclesEnabled)
         let existingTrips: [Trip] = try context.fetch(FetchDescriptor<Trip>())
         if !existingTrips.contains(where: { (trip: Trip) -> Bool in trip.id == thirdDemoTripID }) {
             try addThirdTrip(context: context)
             try addWords(context: context)
             try context.save()
+        }
+        if dailyCirclesEnabled {
+            try seedSyntheticDailyMomentsIfEnabled(context: context, dailyCirclesEnabled: true)
+            try addThirdTripDailyMomentIfNeeded(context: context)
         }
         return try sharedChapters(context: context, unsent: unsent)
     }
@@ -48,9 +57,9 @@ extension DemoSeeder {
     /// The same, reading the sample data from the app's bundle (Debug
     /// builds carry it). Nil when the bundle has none.
     @discardableResult
-    static func seedSharedChapters(context: ModelContext, bundle: Bundle = .main, unsent: Int = 0) throws -> SharedChapters? {
+    static func seedSharedChapters(context: ModelContext, bundle: Bundle = .main, unsent: Int = 0, dailyCirclesEnabled: Bool = DailyCirclesFlag.isEnabled) throws -> SharedChapters? {
         guard let url = bundle.url(forResource: "sample-data", withExtension: "json") else { return nil }
-        return try seedSharedChapters(context: context, data: Data(contentsOf: url), unsent: unsent)
+        return try seedSharedChapters(context: context, data: Data(contentsOf: url), unsent: unsent, dailyCirclesEnabled: dailyCirclesEnabled)
     }
 
     /// The launch argument that adds a large synthetic library on top of
@@ -249,6 +258,17 @@ extension DemoSeeder {
         }
     }
 
+    private static func addThirdTripDailyMomentIfNeeded(context: ModelContext) throws {
+        guard !Set(try context.fetch(FetchDescriptor<DailyMoment>()).map(\.id)).contains(demoOwnThirdTripDailyMomentID) else { return }
+        let createdAt = demoStart.addingTimeInterval(15 * 3_600)
+        context.insert(DailyMoment(
+            id: demoOwnThirdTripDailyMomentID, circleID: "", authorAccountID: MomentsAccount.localID,
+            captureDate: demoStart.addingTimeInterval(14 * 3_600), createdAt: createdAt, updatedAt: createdAt,
+            mediaKind: .photo, placeName: "Demo place 8", remarkText: "Synthetic daily moment: quiet morning walk."
+        ))
+        try context.save()
+    }
+
     private static func sharedChapters(context: ModelContext, unsent: Int) throws -> SharedChapters {
         let trips: [Trip] = try context.fetch(FetchDescriptor<Trip>())
         func newest(_ trip: Trip) -> Date { trip.items.compactMap(\.captureDate).max() ?? .distantPast }
@@ -265,12 +285,20 @@ extension DemoSeeder {
             .filter { (comment: Comment) -> Bool in comment.id.hasPrefix("demo-comment-") }
             .map(\.id)
             .sorted()
+        let ownDailyMomentIDs: [String] = try context.fetch(FetchDescriptor<DailyMoment>())
+            .filter { $0.deletedAt == nil && $0.id.hasPrefix("demo-daily-own-") }
+            .sorted { lhs, rhs in
+                if lhs.createdAt != rhs.createdAt { return rhs.createdAt < lhs.createdAt }
+                return lhs.id < rhs.id
+            }
+            .map(\.id)
         return SharedChapters(
             chapterIDs: chapterIDs,
             ownMemoryIDs: own,
             partnerMemoryIDs: partner,
             commentIDs: comments,
-            unsentMemoryIDs: Array(own.prefix(max(0, unsent)))
+            unsentMemoryIDs: Array(own.prefix(max(0, unsent))),
+            ownDailyMomentIDs: ownDailyMomentIDs
         )
     }
 }

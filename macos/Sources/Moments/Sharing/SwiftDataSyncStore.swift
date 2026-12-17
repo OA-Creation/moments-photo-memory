@@ -282,6 +282,12 @@ final class SwiftDataSyncStore: SyncLocalStore {
         }
     }
 
+    /// Drops the in-memory preview record map so the next `allRecords()`
+    /// re-stats preview files on disk (used when `forgotLog` overflows or resets).
+    func invalidatePreviewCache() {
+        previewByMedia = nil
+    }
+
     /// A preview is described by its file: checksum and size. Pixel sizes and
     /// time are fixed so the description does not change between reads.
     func previewRecord(id: String) -> SyncRecord? {

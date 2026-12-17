@@ -2506,7 +2506,8 @@ final class SharingController {
                 database: cloud.privateCloudDatabase,
                 zoneID: ownPreviewsZoneID,
                 nameKey: key,
-                previews: previews
+                previews: previews,
+                scaleEnabled: makeSyncScaleEnabledProvider()
             )
             await transport.setQuotaExceededHandler { [weak self] error in
                 Task { @MainActor [weak self] in
@@ -2944,6 +2945,14 @@ final class SharingController {
             await pass.value
         }
         await runningSync?.value
+        if effectiveSyncScaleEnabled {
+            if let shared = sharedEngine, await shared.waitForSharedPreviewStream() {
+                _ = await shared.syncNow(readZone: false)
+            }
+            if let priv = privateEngine, await priv.waitForSharedPreviewStream() {
+                _ = await priv.syncNow(readZone: false)
+            }
+        }
     }
 
     /// `readZone`: also read active zones directly before the engine passes

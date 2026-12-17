@@ -114,6 +114,48 @@ final class SettingsUITests: PhoneUITestCase {
         _ = scrollToElement("settings.language.engine.cloudAI", message: "My AI translation option is missing")
     }
 
+    func testSettingsWeatherDefaultsOnShowsPrivacyNoteTogglesOffAndRespectsKillSwitch() {
+        // 1. Default ON (without kill switch): switch is ON and calm privacy note is visible.
+        launch(weatherKillSwitch: false)
+        expect("settings.open", "the settings button is missing").tap()
+        let settings: XCUIElement = expect("settings", "settings did not open")
+
+        let toggle: XCUIElement = scrollToElement("settings.weather.enabled", message: "Weather toggle is missing")
+        let toggleSwitch: XCUIElement = toggle.switches.firstMatch.exists ? toggle.switches.firstMatch : toggle
+        XCTAssertEqual(toggleSwitch.value as? String, "1", "Weather toggle should default to ON")
+
+        let note: XCUIElement = scrollToElement("settings.weather.note", message: "Weather privacy note is missing")
+        XCTAssertTrue(
+            note.label.contains("rough location (about 10 km)") && note.label.contains("Apple"),
+            "Unexpected weather privacy note: \(note.label)"
+        )
+
+        // 2. Toggle OFF, dismiss and reopen Settings -> stays OFF on this device.
+        toggleSwitch.tap()
+        let turnedOff = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value == '0'"),
+            object: toggleSwitch
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [turnedOff], timeout: 5), .completed, "Weather toggle did not turn OFF")
+
+        expect("settings.close", "the close button is missing").tap()
+        XCTAssertTrue(settings.waitForNonExistence(timeout: timeout), "close did not dismiss settings")
+
+        expect("settings.open", "the settings button is missing").tap()
+        _ = expect("settings", "settings did not reopen")
+        let reopenedToggle: XCUIElement = scrollToElement("settings.weather.enabled", message: "Weather toggle is missing after reopen")
+        let reopenedSwitch: XCUIElement = reopenedToggle.switches.firstMatch.exists ? reopenedToggle.switches.firstMatch : reopenedToggle
+        XCTAssertEqual(reopenedSwitch.value as? String, "0", "Weather OFF state must persist across reopening Settings")
+
+        // 3. Kill switch (-MomentsWeather NO) forces OFF even on a fresh launch.
+        launch(weatherKillSwitch: true)
+        expect("settings.open", "the settings button is missing").tap()
+        _ = expect("settings", "settings did not open under kill switch")
+        let killedToggle: XCUIElement = scrollToElement("settings.weather.enabled", message: "Weather toggle missing under kill switch")
+        let killedSwitch: XCUIElement = killedToggle.switches.firstMatch.exists ? killedToggle.switches.firstMatch : killedToggle
+        XCTAssertEqual(killedSwitch.value as? String, "0", "Weather kill switch -MomentsWeather NO must force OFF")
+    }
+
     /// Native `List(.insetGrouped)` lazily materializes off-screen cells, so
     /// scroll the list down until `identifier` appears and is hittable.
     private func scrollToElement(

@@ -27,9 +27,16 @@ class PhoneUITestCase: XCTestCase {
     /// (`threeChapters` when nil); `open` a page link as a notification
     /// would carry it (`chapter/journeyA`, `photo/D0001`,
     /// `memory/demo-memory-D0017-me`).
-    func launch(scenario: String? = nil, open link: String? = nil, language: String = "en", more: [String] = []) {
+    func launch(
+        scenario: String? = nil,
+        open link: String? = nil,
+        language: String = "en",
+        weatherKillSwitch: Bool = true,
+        more: [String] = []
+    ) {
         let locale: String = Self.locale(for: language)
         var arguments: [String] = ["-MomentsUITesting", "-AppleLanguages", "(\(language))", "-AppleLocale", locale]
+        if weatherKillSwitch { arguments += ["-MomentsWeather", "NO"] }
         if let scenario { arguments += ["-MomentsPhoneScenario", scenario] }
         if let link { arguments += ["-MomentsPhoneOpen", link] }
         launchedLanguage = language
