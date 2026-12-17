@@ -156,6 +156,7 @@ public struct PhotosImporter {
         if isIncrementalRefresh {
             let matching = try ChunkedFetch.photosItemsOrThrow(
                 withLocalIdentifiers: assets.map(\.localIdentifier),
+                onlyPhotosSource: false,
                 propertiesToFetch: [\MediaItem.id, \MediaItem.photosLocalIdentifier],
                 context: initialContext
             )
@@ -220,10 +221,13 @@ public struct PhotosImporter {
         }
 
         let sharedSourceRaw = SyncModelCoding.sharedSourceRaw
+        let localOwnerID: String? = MomentsAccount.localID
         let unlinkedCountDescriptor = FetchDescriptor<MediaItem>(
-            predicate: #Predicate<MediaItem> { $0.photosLocalIdentifier == nil && $0.sourceRaw == sharedSourceRaw }
+            predicate: #Predicate<MediaItem> {
+                $0.photosLocalIdentifier == nil && $0.sourceRaw == sharedSourceRaw && $0.ownerAccountID == localOwnerID
+            }
         )
-        let hasUnlinkedOwnSynced = ((try? initialContext.fetchCount(unlinkedCountDescriptor)) ?? 0) > 0
+        let hasUnlinkedOwnSynced = try initialContext.fetchCount(unlinkedCountDescriptor) > 0
         var libraryStops = try Self.fetchLibraryStops(in: initialContext)
 
         // Newest-first ordering so the first batch written to disk shows the
@@ -262,11 +266,15 @@ public struct PhotosImporter {
         var allSummaries: [ImportTripSummary] = []
         var allJoined: [SameTripJoin.Joined] = []
         var knownPhotos = existingPhotos
+        var importCreatedTripIDs = Set<String>()
 
         for (batchIndex, rawBatch) in batches.enumerated() {
             try Task.checkCancellation()
             let isContinuing = batches.count > 1 && batchIndex > 0
             let continuingMessage = String(localized: "Importing the rest of your photos…", table: "PhotosLocalizable")
+            let tripReusePolicy: TripReusePolicy = isIncrementalRefresh
+                ? .anyOwnTrip
+                : (reusingExistingClusters ? .untouchedSuggestions : (importCreatedTripIDs.isEmpty ? .none : .inSession(importCreatedTripIDs)))
             let batchResult = try await importBatch(
                 rawBatch: rawBatch,
                 batchIndex: batchIndex,
@@ -275,7 +283,8 @@ public struct PhotosImporter {
                 processedBeforeBatch: processedCount,
                 includesScreenshots: includesScreenshots,
                 isIncrementalRefresh: isIncrementalRefresh,
-                reuseExistingClusters: isIncrementalRefresh || reusingExistingClusters || batchIndex > 0,
+                tripReusePolicy: tripReusePolicy,
+                reuseExistingPlaces: isIncrementalRefresh || reusingExistingClusters || batchIndex > 0,
                 shouldHashInline: shouldHashInline,
                 hasUnlinkedOwnSynced: hasUnlinkedOwnSynced,
                 knownPhotos: &knownPhotos,
@@ -284,6 +293,7 @@ public struct PhotosImporter {
                 continuingMessage: isContinuing ? continuingMessage : nil,
                 progress: progress
             )
+            importCreatedTripIDs.formUnion(batchResult.insertedTripIDs)
             totalImportedCount += batchResult.importedCount
             totalSkippedCount += batchResult.skippedCount
             totalPlaceCount += batchResult.placeCount
@@ -321,6 +331,8 @@ public struct PhotosImporter {
         )
     }
 
+    private enum TripReusePolicy { case none, anyOwnTrip, inSession(Set<String>), untouchedSuggestions }
+
     private struct BatchImportOutcome {
         let importedCount: Int
         let skippedCount: Int
@@ -328,6 +340,7 @@ public struct PhotosImporter {
         let collectionCount: Int
         let routeCount: Int
         let importedItemIDs: [String]
+        let insertedTripIDs: Set<String>
         let trips: [ImportTripSummary]
         let joined: [SameTripJoin.Joined]
     }
@@ -340,7 +353,8 @@ public struct PhotosImporter {
         processedBeforeBatch: Int,
         includesScreenshots: Bool,
         isIncrementalRefresh: Bool,
-        reuseExistingClusters: Bool,
+        tripReusePolicy: TripReusePolicy,
+        reuseExistingPlaces: Bool,
         shouldHashInline: Bool,
         hasUnlinkedOwnSynced: Bool,
         knownPhotos: inout Set<String>,
@@ -358,7 +372,7 @@ public struct PhotosImporter {
         }
         let echoSkipped = rawBatch.count - enriched.count
         guard !enriched.isEmpty else {
-            return BatchImportOutcome(importedCount: 0, skippedCount: echoSkipped, placeCount: 0, collectionCount: 0, routeCount: 0, importedItemIDs: [], trips: [], joined: [])
+            return BatchImportOutcome(importedCount: 0, skippedCount: echoSkipped, placeCount: 0, collectionCount: 0, routeCount: 0, importedItemIDs: [], insertedTripIDs: [], trips: [], joined: [])
         }
 
         let context = ModelContext(container)
@@ -366,6 +380,7 @@ public struct PhotosImporter {
         if isIncrementalRefresh {
             let fetchedExisting = try ChunkedFetch.photosItemsOrThrow(
                 withLocalIdentifiers: enriched.map(\.localIdentifier),
+                onlyPhotosSource: false,
                 context: context
             )
             existingByPhotosID = Dictionary(fetchedExisting.compactMap { item in
@@ -428,8 +443,11 @@ public struct PhotosImporter {
         var reboundByLocalID: [String: MediaItem] = [:]
         if hasUnlinkedOwnSynced {
             let sharedSourceRaw = SyncModelCoding.sharedSourceRaw
+            let localOwnerID: String? = MomentsAccount.localID
             let unlinkedDescriptor = FetchDescriptor<MediaItem>(
-                predicate: #Predicate<MediaItem> { $0.photosLocalIdentifier == nil && $0.sourceRaw == sharedSourceRaw }
+                predicate: #Predicate<MediaItem> {
+                    $0.photosLocalIdentifier == nil && $0.sourceRaw == sharedSourceRaw && $0.ownerAccountID == localOwnerID
+                }
             )
             let unlinkedOwnSynced = try context.fetch(unlinkedDescriptor).filter { item in
                 SyncModelCoding.isFromZone(item) && SyncModelCoding.isOwnPhoto(item)
@@ -469,6 +487,7 @@ public struct PhotosImporter {
                 collectionCount: 0,
                 routeCount: 0,
                 importedItemIDs: batchRecoveredIDs,
+                insertedTripIDs: [],
                 trips: [],
                 joined: []
             )
@@ -514,7 +533,8 @@ public struct PhotosImporter {
             existingTripsByID: Dictionary(existingTrips.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }),
             existingPlacesByID: Dictionary(existingPlaces.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }),
             newMetadataIDs: newMetadataIDs,
-            reuseExistingClusters: reuseExistingClusters,
+            tripReusePolicy: tripReusePolicy,
+            reuseExistingPlaces: reuseExistingPlaces,
             context: context,
             progressOffset: processedBeforeBatch,
             progressTotal: totalFreshCount,
@@ -566,6 +586,7 @@ public struct PhotosImporter {
             collectionCount: plan.collectionCount,
             routeCount: plan.routeCount,
             importedItemIDs: importedIDs,
+            insertedTripIDs: saveResult.insertedTripIDs,
             trips: summaries,
             joined: joined
         )
@@ -815,13 +836,38 @@ public struct PhotosImporter {
         existingTripsByID: [String: Trip],
         existingPlacesByID: [String: Place],
         newMetadataIDs: Set<String>,
-        reuseExistingClusters: Bool,
+        tripReusePolicy: TripReusePolicy,
+        reuseExistingPlaces: Bool,
         context: ModelContext,
         progressOffset: Int,
         progressTotal: Int,
         continuingMessage: String?,
         progress: @escaping @Sendable (ImportProgress) -> Void
     ) async throws -> SaveResult {
+        let isReusableTrip: ((Trip) -> Bool)? = try {
+            switch tripReusePolicy {
+            case .none:
+                return nil
+            case .anyOwnTrip:
+                return { !TripRegrouping.isReceived($0) }
+            case .inSession, .untouchedSuggestions:
+                let setting = sameTrip ?? SameTripImport.Setting()
+                if let log = setting.correctionLog { SameTripImport.readDatesByHand(fromLog: log, defaults: setting.decisions) }
+                let locked = TripAssignmentLocks.lockedIDs(defaults: setting.decisions)
+                let covered = Set(TripCoverChoice.decode(setting.decisions.string(forKey: TripCoverChoice.defaultsKey) ?? "").keys)
+                let byHand = SameTripImport.datesByHand(defaults: setting.decisions)
+                let tripScope = NoteMemoryScope.trip.rawValue
+                let remembered = Set(try context.fetch(FetchDescriptor<CollectionMemory>(
+                    predicate: #Predicate { $0.scopeRaw == tripScope }
+                )).map(\.scopeKey))
+                return { existing in
+                    if case .inSession(let sessionIDs) = tripReusePolicy, !sessionIDs.contains(existing.id) { return false }
+                    return existing.isSuggestion
+                        && !byHand.contains(existing.id)
+                        && !TripRegrouping.isTouched(existing, remembered: remembered, covered: covered, locked: locked, sharing: setting.sharing)
+                }
+            }
+        }()
         var tripModels: [String: Trip] = [:]
         var insertedTripIDs = Set<String>()
         let newTripIDs = Set(plan.media.compactMap { media in
@@ -833,16 +879,10 @@ public struct PhotosImporter {
             if newTripIDs.contains(trip.id) {
                 if let existing = existingTripsByID[trip.id] {
                     tripModels[trip.id] = existing
-                } else if reuseExistingClusters,
+                } else if let isReusableTrip,
                           let existing = (existingTripsByID.values
-                            // A trip from the other person's Mac is theirs:
-                            // new photos here never join it on their own.
                             .filter {
-                                canReuseExistingTrip(
-                                    $0,
-                                    trip: trip,
-                                    newMedia: newMedia
-                                ) && !TripRegrouping.isReceived($0)
+                                isReusableTrip($0) && canReuseExistingTrip($0, trip: trip, newMedia: newMedia)
                             }
                             .min { lhs, rhs in
                                 tripTimeDistance(lhs, trip: trip) == tripTimeDistance(rhs, trip: trip)
@@ -871,7 +911,7 @@ public struct PhotosImporter {
             if newPlaceIDs.contains(place.id) {
                 if let existing = existingPlacesByID[place.id] {
                     placeModels[place.id] = existing
-                } else if reuseExistingClusters,
+                } else if reuseExistingPlaces,
                           let existing = existingPlacesByID.values.first(where: {
                               matchingPlace($0, organized: place, clusterer: clusterer)
                           }) {
@@ -1047,8 +1087,13 @@ public struct PhotosImporter {
     private func widenTripDates(_ existing: Trip, to media: [OrganizedMedia]) {
         let dates = media.compactMap(\.metadata.exactCaptureDate)
         guard let start = dates.min(), let end = dates.max() else { return }
-        existing.startDate = min(existing.startDate ?? start, start)
-        existing.endDate = max(existing.endDate ?? end, end)
+        let newStart = min(existing.startDate ?? start, start)
+        let newEnd = max(existing.endDate ?? end, end)
+        if existing.startDate != newStart || existing.endDate != newEnd {
+            existing.startDate = newStart
+            existing.endDate = newEnd
+            existing.updatedAt = .now
+        }
     }
 
     private func matchingPlace(_ existing: Place, organized: OrganizedPlace, clusterer: PlaceClusterer) -> Bool {

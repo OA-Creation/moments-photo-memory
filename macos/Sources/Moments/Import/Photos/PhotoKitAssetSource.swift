@@ -210,9 +210,7 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, DirectThumb
 
     public func fetchAssets(selection: PhotosImportSelection) async throws -> [PhotosAssetDescriptor] {
         let assets = fetchPHAssets(selection: selection)
-        lock.lock()
-        assetCache = Dictionary(uniqueKeysWithValues: assets.map { ($0.localIdentifier, $0) })
-        lock.unlock()
+        lock.withLock { assetCache = Self.assetCacheDictionary(from: assets) }
         let cloudIdentifiers = Self.cloudIdentifiers(for: assets.map(\.localIdentifier))
         let albumIdentifiers: [String]
         if case .albums(let selected) = selection {
@@ -232,9 +230,7 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, DirectThumb
 
     public func fetchLightweightAssets(selection: PhotosImportSelection, includesScreenshots: Bool) async throws -> [PhotosAssetDescriptor] {
         let assets = fetchPHAssets(selection: selection)
-        lock.lock()
-        assetCache = Dictionary(uniqueKeysWithValues: assets.map { ($0.localIdentifier, $0) })
-        lock.unlock()
+        lock.withLock { assetCache = Self.assetCacheDictionary(from: assets) }
         let albumIdentifiers: [String]
         if case .albums(let selected) = selection {
             albumIdentifiers = selected
@@ -846,9 +842,16 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, DirectThumb
         try? NSKeyedArchiver.archivedData(withRootObject: token, requiringSecureCoding: true)
     }
 
-    /// PhotoKit lookups in slices, so 50,000 identifiers are not one query.
-    private static func chunks(_ identifiers: [String], size: Int = 2_000) -> [[String]] {
-        stride(from: 0, to: identifiers.count, by: size).map { Array(identifiers[$0..<min($0 + size, identifiers.count)]) }
+    /// PhotoKit lookups in slices, deduplicated so chunked `.identifiers` fetches
+    /// never return duplicate `PHAsset`s for the same local identifier.
+    static func chunks(_ identifiers: [String], size: Int = 2_000) -> [[String]] {
+        var seen = Set<String>()
+        let unique = identifiers.filter { seen.insert($0).inserted }
+        return stride(from: 0, to: unique.count, by: size).map { Array(unique[$0..<min($0 + size, unique.count)]) }
+    }
+
+    static func assetCacheDictionary(from assets: [PHAsset]) -> [String: PHAsset] {
+        Dictionary(assets.map { ($0.localIdentifier, $0) }, uniquingKeysWith: { _, latest in latest })
     }
 
     public func photoLibraryDidChange(_ changeInstance: PHChange) {

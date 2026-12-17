@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import MomentsCore
+import Photos
 import SwiftData
 import XCTest
 @testable import Moments
@@ -351,6 +352,267 @@ final class PhotosFirstImportSpeedupTests: XCTestCase {
         XCTAssertEqual(try afterSecond.fetchCount(FetchDescriptor<Place>()), placesAfterFirst)
     }
 
+    // MARK: - Group 1 regressions (PR #666 review items #1-#4)
+
+    func testIncrementalRefreshUpdatesReboundOwnSyncedItemInPlaceWithoutDuplicating() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let seed = ModelContext(container)
+        let rebound = MediaItem(
+            id: "own-synced-item-1",
+            captureDate: baseDate,
+            latitude: 35.0116,
+            longitude: 135.7681,
+            kind: .photo,
+            width: 800,
+            height: 600,
+            source: .photos,
+            title: "Original Synced Title",
+            photosLocalIdentifier: "local-rebound-1",
+            photosAssetMissing: true
+        )
+        rebound.sourceRaw = SyncModelCoding.sharedSourceRaw
+        rebound.ownerAccountID = MomentsAccount.localID
+        seed.insert(rebound)
+        try seed.save()
+
+        let updatedAsset = PhotosAssetDescriptor(
+            localIdentifier: "local-rebound-1",
+            cloudIdentifier: "cloud-rebound-1",
+            creationDate: baseDate,
+            location: GeoPoint(latitude: 35.0116, longitude: 135.7681),
+            mediaType: .image,
+            pixelWidth: 4032,
+            pixelHeight: 3024,
+            originalFilename: "IMG_REBOUND.JPG"
+        )
+        let source = SpeedupPhotosSource(assets: [updatedAsset])
+        let importer = PhotosImporter(
+            source: source,
+            geocoder: SpeedupGeocoder(),
+            geocodeCache: ImportGeocodeCache(fileURL: nil)
+        )
+
+        _ = try await importer.importPhotos(selection: .identifiers(["local-rebound-1"]), container: container)
+
+        let verify = ModelContext(container)
+        let items = try verify.fetch(FetchDescriptor<MediaItem>())
+        XCTAssertEqual(items.count, 1, "rebound own-zone item must update in place instead of inserting a duplicate")
+        XCTAssertEqual(items.first?.id, "own-synced-item-1")
+        XCTAssertEqual(items.first?.width, 4032)
+        XCTAssertEqual(items.first?.photosAssetMissing, false)
+    }
+
+    func testMultiBatchAndResumedImportsDoNotMutateConfirmedOrSharedChapters() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let kyoto = GeoPoint(latitude: 35.0116, longitude: 135.7681)
+        let paris = GeoPoint(latitude: 48.8566, longitude: 2.3522)
+        let osaka = GeoPoint(latitude: 34.6937, longitude: 135.5023)
+
+        let seed = ModelContext(container)
+        let confirmedStart = baseDate.addingTimeInterval(600)
+        let confirmedEnd = baseDate.addingTimeInterval(1_800)
+        let confirmedTrip = Trip(
+            id: "trip-confirmed-kyoto",
+            name: "Kyoto Honeymoon",
+            startDate: confirmedStart,
+            endDate: confirmedEnd,
+            overrideName: "Kyoto Honeymoon",
+            suggestionStatusRaw: "confirmed"
+        )
+        let confirmedAnchor = MediaItem(
+            id: "existing-confirmed-anchor",
+            captureDate: confirmedStart,
+            latitude: kyoto.latitude,
+            longitude: kyoto.longitude,
+            kind: .photo,
+            width: 1200,
+            height: 800,
+            source: .photos,
+            title: "anchor.jpg",
+            tripID: confirmedTrip.id,
+            trip: confirmedTrip,
+            photosLocalIdentifier: "existing-confirmed-local"
+        )
+        let sharedStart = baseDate.addingTimeInterval(1_000_000)
+        let sharedEnd = baseDate.addingTimeInterval(1_001_200)
+        let sharedTrip = Trip(
+            id: "trip-shared-paris",
+            name: "Paris",
+            startDate: sharedStart,
+            endDate: sharedEnd,
+            suggestionStatusRaw: "suggestion"
+        )
+        let sharedAnchor = MediaItem(
+            id: "existing-shared-anchor",
+            captureDate: sharedStart,
+            latitude: paris.latitude,
+            longitude: paris.longitude,
+            kind: .photo,
+            width: 1200,
+            height: 800,
+            source: .photos,
+            title: "paris.jpg",
+            tripID: sharedTrip.id,
+            trip: sharedTrip,
+            photosLocalIdentifier: "existing-shared-local"
+        )
+        let untouchedStart = baseDate.addingTimeInterval(2_000_600)
+        let untouchedEnd = baseDate.addingTimeInterval(2_001_200)
+        let oldUpdatedAt = Date(timeIntervalSince1970: 1_700_000_000)
+        let untouchedTrip = Trip(
+            id: "trip-untouched-osaka",
+            name: "Osaka",
+            startDate: untouchedStart,
+            endDate: untouchedEnd,
+            suggestionStatusRaw: "suggestion"
+        )
+        untouchedTrip.updatedAt = oldUpdatedAt
+        let untouchedAnchor = MediaItem(
+            id: "existing-untouched-anchor",
+            captureDate: untouchedStart,
+            latitude: osaka.latitude,
+            longitude: osaka.longitude,
+            kind: .photo,
+            width: 1200,
+            height: 800,
+            source: .photos,
+            title: "osaka.jpg",
+            tripID: untouchedTrip.id,
+            trip: untouchedTrip,
+            photosLocalIdentifier: "existing-untouched-local"
+        )
+        seed.insert(confirmedTrip)
+        seed.insert(confirmedAnchor)
+        seed.insert(sharedTrip)
+        seed.insert(sharedAnchor)
+        seed.insert(untouchedTrip)
+        seed.insert(untouchedAnchor)
+        try seed.save()
+
+        let defaults = try makeDefaults()
+        let setting = SameTripImport.Setting(
+            sharing: TripRegrouping.Sharing(tripIDs: [sharedTrip.id]),
+            decisions: defaults,
+            correctionLog: nil
+        )
+
+        // Batch 0 gets the 2 newest (Paris), Batch 1 gets the 2 older (Kyoto, overlapping confirmedTrip).
+        let batchAssets = [
+            makeAsset("synthetic-paris-new-1", offset: 1_001_800, location: paris),
+            makeAsset("synthetic-paris-new-2", offset: 1_002_400, location: paris),
+            makeAsset("synthetic-kyoto-new-1", offset: 0, location: kyoto),
+            makeAsset("synthetic-kyoto-new-2", offset: 2_400, location: kyoto)
+        ]
+        let source = SpeedupPhotosSource(assets: batchAssets)
+        var importer = PhotosImporter(
+            source: source,
+            geocoder: SpeedupGeocoder(),
+            geocodeCache: ImportGeocodeCache(fileURL: nil),
+            batchSize: 2,
+            inlinePerceptualHashLimit: 0
+        )
+        importer.sameTrip = setting
+
+        _ = try await importer.importPhotos(selection: .all, container: container)
+
+        let afterMultiBatch = ModelContext(container)
+        let tripsAfterMulti = Dictionary(
+            (try afterMultiBatch.fetch(FetchDescriptor<Trip>())).map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let confirmedAfterMulti = try XCTUnwrap(tripsAfterMulti[confirmedTrip.id])
+        XCTAssertEqual(confirmedAfterMulti.items.count, 1, "Batch 1 must never silently insert into a confirmed chapter")
+        XCTAssertEqual(confirmedAfterMulti.startDate, confirmedStart)
+        XCTAssertEqual(confirmedAfterMulti.endDate, confirmedEnd)
+        let sharedAfterMulti = try XCTUnwrap(tripsAfterMulti[sharedTrip.id])
+        XCTAssertEqual(sharedAfterMulti.items.count, 1, "Batch 0/1 must never silently insert into a shared chapter")
+        XCTAssertEqual(sharedAfterMulti.startDate, sharedStart)
+        XCTAssertEqual(sharedAfterMulti.endDate, sharedEnd)
+
+        // Resumed import (`reusingExistingClusters: true`): must still protect confirmed & shared chapters,
+        // while reusing the untouched suggestion chapter and bumping its `updatedAt`.
+        source.assets.append(contentsOf: [
+            makeAsset("synthetic-resume-kyoto", offset: 3_000, location: kyoto),
+            makeAsset("synthetic-resume-paris", offset: 1_003_000, location: paris),
+            makeAsset("synthetic-resume-osaka", offset: 2_000_000, location: osaka)
+        ])
+        _ = try await importer.importPhotos(selection: .all, container: container, reusingExistingClusters: true)
+
+        let afterResume = ModelContext(container)
+        let tripsAfterResume = Dictionary(
+            (try afterResume.fetch(FetchDescriptor<Trip>())).map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let confirmedAfterResume = try XCTUnwrap(tripsAfterResume[confirmedTrip.id])
+        XCTAssertEqual(confirmedAfterResume.items.count, 1, "Resume must never silently mutate a confirmed chapter")
+        XCTAssertEqual(confirmedAfterResume.startDate, confirmedStart)
+        XCTAssertEqual(confirmedAfterResume.endDate, confirmedEnd)
+
+        let sharedAfterResume = try XCTUnwrap(tripsAfterResume[sharedTrip.id])
+        XCTAssertEqual(sharedAfterResume.items.count, 1, "Resume must never silently mutate a shared chapter")
+        XCTAssertEqual(sharedAfterResume.startDate, sharedStart)
+        XCTAssertEqual(sharedAfterResume.endDate, sharedEnd)
+
+        let untouchedAfterResume = try XCTUnwrap(tripsAfterResume[untouchedTrip.id])
+        XCTAssertEqual(untouchedAfterResume.items.count, 2, "Resume may reuse an untouched suggestion chapter")
+        XCTAssertEqual(untouchedAfterResume.startDate, baseDate.addingTimeInterval(2_000_000))
+        XCTAssertGreaterThan(untouchedAfterResume.updatedAt, oldUpdatedAt, "widenTripDates must bump updatedAt")
+    }
+
+    func testPartnerSharedPhotoDoesNotForceInlinePerceptualHashingOnLargeImport() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let seed = ModelContext(container)
+        let partnerPhoto = MediaItem(
+            id: "partner-shared-photo-1",
+            captureDate: baseDate,
+            kind: .photo,
+            width: 1200,
+            height: 800,
+            source: .photos,
+            title: "partner.jpg",
+            photosLocalIdentifier: nil
+        )
+        partnerPhoto.sourceRaw = SyncModelCoding.sharedSourceRaw
+        partnerPhoto.ownerAccountID = "partner-account"
+        seed.insert(partnerPhoto)
+        try seed.save()
+
+        let assets: [PhotosAssetDescriptor] = (0..<4).map { index in
+            makeAsset("synthetic-partner-defer-\(index)", offset: TimeInterval(index * 60))
+        }
+        let source = SpeedupPhotosSource(assets: assets)
+        let importer = PhotosImporter(
+            source: source,
+            geocoder: SpeedupGeocoder(),
+            geocodeCache: ImportGeocodeCache(fileURL: nil),
+            batchSize: 2,
+            inlinePerceptualHashLimit: 0
+        )
+
+        let summary = try await importer.importPhotos(selection: .all, container: container)
+        XCTAssertEqual(summary.importedCount, 4)
+        XCTAssertEqual(
+            source.thumbnailRequests,
+            [],
+            "partner-shared photos must not disable S-07 deferred perceptual hashing"
+        )
+    }
+
+    func testPhotoKitChunksDeduplicateCrossChunkIdentifiersAndAssetCacheHandlesDuplicates() {
+        let identifiers = (0..<2_050).map { "synthetic-chunk-\($0)" } + ["synthetic-chunk-0", "synthetic-chunk-42", "synthetic-chunk-2001"]
+        let chunks = PhotoKitAssetSource.chunks(identifiers, size: 2_000)
+        XCTAssertEqual(chunks.count, 2)
+        let flattened = chunks.flatMap { $0 }
+        XCTAssertEqual(flattened.count, 2_050)
+        XCTAssertEqual(Set(flattened).count, 2_050, "cross-chunk duplicate local identifiers must be deduplicated")
+
+        let first = StubLocalIDPHAsset(stubID: "dup-local-id")
+        let second = StubLocalIDPHAsset(stubID: "dup-local-id")
+        let cache = PhotoKitAssetSource.assetCacheDictionary(from: [first, second])
+        XCTAssertEqual(cache.count, 1)
+        XCTAssertTrue(cache["dup-local-id"] === second)
+    }
+
     // MARK: - Helpers
 
     private func makeAsset(_ id: String, offset: TimeInterval, location: GeoPoint? = nil) -> PhotosAssetDescriptor {
@@ -509,4 +771,13 @@ private struct SpeedupGeocoder: ImportGeocoder {
     func reverseGeocode(coordinate: GeoPoint) async throws -> ImportGeocodeResult {
         ImportGeocodeResult(city: "Synthetic City", area: "Synthetic Area", timeZoneIdentifier: "UTC")
     }
+}
+
+private final class StubLocalIDPHAsset: PHAsset, @unchecked Sendable {
+    private let stubID: String
+    init(stubID: String) {
+        self.stubID = stubID
+        super.init()
+    }
+    override var localIdentifier: String { stubID }
 }
