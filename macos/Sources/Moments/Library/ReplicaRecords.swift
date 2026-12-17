@@ -185,6 +185,8 @@ struct MemoryRecord: Sendable, Equatable {
     let authorRaw: String
     /// Written by the person using this Mac (`Memory.isOwn`).
     let isOwn: Bool
+    /// Blind-box flag: partner memory stays hidden until this person also writes.
+    let isSealedUntilBothWritten: Bool
     let createdAt: Date
     let updatedAt: Date
 
@@ -196,6 +198,7 @@ struct MemoryRecord: Sendable, Equatable {
         text = memory.text
         authorRaw = memory.authorRaw
         isOwn = memory.isOwn
+        isSealedUntilBothWritten = memory.isSealedUntilBothWritten
         createdAt = memory.createdAt
         updatedAt = memory.updatedAt
     }

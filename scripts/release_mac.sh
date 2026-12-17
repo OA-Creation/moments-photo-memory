@@ -114,6 +114,8 @@ bundle_id="$(xcconfig_value MOMENTS_BUNDLE_ID "$local_config")"
 [[ -n "$bundle_id" ]] || bundle_id="$(xcconfig_value MOMENTS_BUNDLE_ID "$signing")"
 container="$(xcconfig_value MOMENTS_ICLOUD_CONTAINER "$local_config")"
 [[ -n "$container" ]] || container="$(xcconfig_value MOMENTS_ICLOUD_CONTAINER "$signing")"
+app_group="$(xcconfig_value MOMENTS_APP_GROUP "$local_config")"
+[[ -n "$app_group" ]] || app_group="$(xcconfig_value MOMENTS_APP_GROUP "$signing")"
 case "$bundle_id" in
   ""|org.example.*)
     echo "release: bundle identifier '$bundle_id' is a placeholder; release builds use the final one." >&2
@@ -221,6 +223,7 @@ run xcodebuild archive \
   "DEVELOPMENT_TEAM=$team" \
   "CURRENT_PROJECT_VERSION=$build" \
   MOMENTS_ENTITLEMENTS=Config/Moments.entitlements MOMENTS_HARDENED_RUNTIME=YES \
+  "MOMENTS_APP_GROUP=$app_group" \
   "MOMENTS_APS_ENVIRONMENT=$aps_env"
 
 cat > "$export_options" <<PLIST
@@ -279,6 +282,8 @@ if [[ $dry_run -eq 0 ]]; then
   }
   grep -q "<string>$container</string>" "$out/entitlements.plist" \
     || { echo "release: the signed app does not name the container $container" >&2; exit 1; }
+  grep -q "<string>$app_group</string>" "$out/entitlements.plist" \
+    || { echo "release: the signed app does not name the App Group $app_group" >&2; exit 1; }
   [[ "$(entitlement com.apple.security.personal-information.photos-library)" == "true" ]] \
     || { echo "release: the signed app has no Photos entitlement" >&2; exit 1; }
   # Export re-signs with the Developer ID profile, which may rewrite these;
