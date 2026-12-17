@@ -32,7 +32,8 @@
 	</array>
 	<key>NSPrivacyAccessedAPITypes</key>
 	<array>
-		<!-- Settings and progress kept in the app's own defaults. -->
+		<!-- Settings and progress kept in the app's own defaults (CA92.1) and
+		     shared App Group defaults for widgets and extensions (1C8F.1). -->
 		<dict>
 			<key>NSPrivacyAccessedAPIType</key>
 			<string>NSPrivacyAccessedAPICategoryUserDefaults</string>

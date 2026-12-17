@@ -29,10 +29,12 @@
 	     using only a 0.1-degree (~10 km) coarse coordinate and calendar day. -->
 	<key>com.apple.developer.weatherkit</key>
 	<true/>
-	<!-- Shared App Group container for widgets and the Share Extension inbox. -->
+	<!-- Shared App Group container for production iPhone widgets and Share Extension.
+	     Uses $(MOMENTS_APP_GROUP) so this file can never expand to an empty string;
+	     local .dev signed builds use MomentsPhoneDev.entitlements (no App Group). -->
 	<key>com.apple.security.application-groups</key>
 	<array>
-		<string>$(MOMENTS_PHONE_APP_GROUP)</string>
+		<string>$(MOMENTS_APP_GROUP)</string>
 	</array>
 </dict>
 </plist>

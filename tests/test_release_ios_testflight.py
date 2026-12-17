@@ -115,6 +115,7 @@ class ReleaseIOSTestFlightWorkflowTests(unittest.TestCase):
             "DEVELOPMENT_TEAM=$APPLE_TEAM_ID",
             "CURRENT_PROJECT_VERSION=$BUILD_NUMBER",
             "MOMENTS_PHONE_BUNDLE_ID=com.momentsphotomemory.Moments",
+            "MOMENTS_PHONE_APP_GROUP=group.com.momentsphotomemory.Moments",
             "MOMENTS_PHONE_ENTITLEMENTS=Config/MomentsPhone.entitlements",
             "MOMENTS_PHONE_ICLOUD_CONTAINER=iCloud.com.momentsphotomemory.Moments",
             "MOMENTS_PHONE_ICLOUD_ENVIRONMENT=Production",
@@ -185,6 +186,7 @@ class ReleaseIOSTestFlightWorkflowTests(unittest.TestCase):
             info = plistlib.load(handle)
         self.assertIs(info["ITSAppUsesNonExemptEncryption"], False)
         self.assertEqual(info["MomentsCloudKitContainerIdentifier"], "$(MOMENTS_PHONE_ICLOUD_CONTAINER)")
+        self.assertEqual(info["MomentsAppGroupIdentifier"], "$(MOMENTS_PHONE_APP_GROUP)")
         self.assertIs(info["CKSharingSupported"], True)
 
         with open(MACOS / "Config" / "MomentsPhone.entitlements", "rb") as handle:

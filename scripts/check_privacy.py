@@ -27,7 +27,7 @@ EXACT={'.gitignore','.agents/rules/coordinator.md','README.md','AGENTS.md','.git
        # The iPhone app: identity and signing, Info.plist keys, entitlements,
        # its privacy manifest, and the generator of its shared sources.
        'macos/Config/MomentsPhone.xcconfig','macos/Config/MomentsPhone-Info.plist',
-       'macos/Config/MomentsPhone.entitlements',
+       'macos/Config/MomentsPhone.entitlements','macos/Config/MomentsPhoneDev.entitlements',
        'macos/Sources/MomentsPhone/App/PrivacyInfo.xcprivacy',
        'macos/Config/MomentsShareExtension.entitlements',
        'macos/Config/MomentsShareExtension-Info.plist',

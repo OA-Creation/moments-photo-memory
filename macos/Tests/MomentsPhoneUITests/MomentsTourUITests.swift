@@ -36,11 +36,38 @@ final class MomentsTourUITests: PhoneTourCase {
             } else {
                 missing("05", "时刻选择模式", "「时刻」右上角没有「选择」按钮")
             }
+            if let switcher = find("moments.browseMode", timeout: 5) {
+                let segments = switcher.buttons
+                if segments.count >= 2 {
+                    segments.element(boundBy: 1).tap()
+                    shot("06", "时刻月历", when: "moments.calendar.month.grid", else: "切到「月历」后没有显示月历网格")
+                    if let yearOpen = find("moments.calendar.year.open", timeout: 5) {
+                        yearOpen.tap()
+                        shot("07", "四季时光", when: "moments.calendar.year.title", else: "点「四季时光」后没有显示年览")
+                        if let backButton = find("moments.calendar.year.back", timeout: 5) {
+                            backButton.tap()
+                        }
+                    } else {
+                        missing("07", "四季时光", "月历页没有「四季时光」按钮")
+                    }
+                    if let switchBack = find("moments.browseMode", timeout: 5), switchBack.buttons.count >= 2 {
+                        switchBack.buttons.element(boundBy: 0).tap()
+                    }
+                } else {
+                    missing("06", "时刻月历", "「网格 | 月历」切换分段不完整")
+                    missing("07", "四季时光", "「网格 | 月历」切换分段不完整")
+                }
+            } else {
+                missing("06", "时刻月历", "「时刻」页没有「网格 | 月历」切换")
+                missing("07", "四季时光", "「时刻」页没有「网格 | 月历」切换")
+            }
         } else {
             missing("01", "时刻（全部照片）", "底栏没有「时刻」")
             missing("03", "时刻筛选面板", "底栏没有「时刻」")
             missing("04", "长按照片", "底栏没有「时刻」")
             missing("05", "时刻选择模式", "底栏没有「时刻」")
+            missing("06", "时刻月历", "底栏没有「时刻」")
+            missing("07", "四季时光", "底栏没有「时刻」")
         }
         relaunch(scenario: "empty")
         if openTab("tab.moments") {

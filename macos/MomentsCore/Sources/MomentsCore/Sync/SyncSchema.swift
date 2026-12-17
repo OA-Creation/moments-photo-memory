@@ -224,6 +224,7 @@ public enum SyncSchema {
                 SyncFieldSpec("deletedAt", .date),
                 SyncFieldSpec("deletedBy", .string, account: true),
                 SyncFieldSpec("ownerAccountID", .string, .immutable, account: true, nilMeansLocal: true),
+                SyncFieldSpec("dailySourceJSON", .string, .immutable),
                 SyncFieldSpec("updatedAt", .date, .stamp),
                 SyncFieldSpec("updatedBy", .string, account: true)
             ],
@@ -247,6 +248,7 @@ public enum SyncSchema {
                 SyncFieldSpec("authorAccountID", .string, .immutable, account: true, nilMeansLocal: true),
                 SyncFieldSpec("createdAt", .date, .immutable),
                 SyncFieldSpec("revision", .int, .maximum),
+                SyncFieldSpec("sealedUntilBothWritten", .bool, .latestWins),
                 SyncFieldSpec("updatedAt", .date, .stamp),
                 SyncFieldSpec("updatedBy", .string, account: true)
             ],

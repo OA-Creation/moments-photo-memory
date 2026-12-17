@@ -9,7 +9,9 @@
 	     so an unsigned simulator build never reaches CloudKit. -->
 	<key>MomentsCloudKitContainerIdentifier</key>
 	<string>$(MOMENTS_PHONE_ICLOUD_CONTAINER)</string>
-	<!-- Shared App Group identifier used by widgets and the Share Extension inbox. -->
+	<!-- Shared App Group identifier for widgets and Share Extension. Empty
+	     unless the build carries the App Group entitlement (MomentsPhone.xcconfig),
+	     so unsigned and .dev builds degrade to a no-op. -->
 	<key>MomentsAppGroupIdentifier</key>
 	<string>$(MOMENTS_PHONE_APP_GROUP)</string>
 	<!-- Host of the feedback relay for sending diagnostics; empty in

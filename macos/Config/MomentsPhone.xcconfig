@@ -11,7 +11,7 @@
 // To sign on a Mac, Local.xcconfig (gitignored, see Local.xcconfig.example,
 // read through Signing.xcconfig) supplies the team, as for the Mac app. To
 // try iCloud in the test app, LocalPhone.xcconfig (gitignored too) sets:
-//   MOMENTS_PHONE_ENTITLEMENTS = Config/MomentsPhone.entitlements
+//   MOMENTS_PHONE_ENTITLEMENTS = Config/MomentsPhoneDev.entitlements
 //   MOMENTS_PHONE_ICLOUD_CONTAINER = $(MOMENTS_ICLOUD_CONTAINER)
 
 #include "Signing.xcconfig"
@@ -26,9 +26,12 @@ PRODUCT_BUNDLE_IDENTIFIER = $(MOMENTS_PHONE_BUNDLE_ID)
 MOMENTS_PHONE_ICLOUD_CONTAINER =
 MOMENTS_PHONE_ICLOUD_ENVIRONMENT = Development
 MOMENTS_PHONE_ENTITLEMENTS =
-// Shared App Group for widgets and the Share Extension; release builds set
-// group.com.momentsphotomemory.Moments and Config/MomentsShareExtension.entitlements.
-MOMENTS_PHONE_APP_GROUP = group.com.momentsphotomemory.Moments.dev
+// Shared App Group for iPhone widgets and Share Extension. Empty in unsigned
+// and local .dev builds (mirroring MOMENTS_PHONE_ICLOUD_CONTAINER) so unsigned
+// builds degrade to a no-op; release_ios.sh and release-ios-testflight.yml set
+// group.com.momentsphotomemory.Moments for signed TestFlight/App Store builds.
+MOMENTS_PHONE_APP_GROUP =
+MOMENTS_PHONE_WIDGET_ENTITLEMENTS =
 MOMENTS_SHARE_EXT_ENTITLEMENTS =
 
 #include? "LocalPhone.xcconfig"
