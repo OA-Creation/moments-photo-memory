@@ -1,0 +1,167 @@
+import Foundation
+import MomentsCore
+import SwiftData
+import XCTest
+@testable import Moments
+
+@MainActor
+final class MacDailyFeedTests: XCTestCase {
+    private func makeContainer() throws -> ModelContainer {
+        let config = ModelConfiguration(isStoredInMemoryOnly: true)
+        return try ModelContainer(for: Schema(versionedSchema: SchemaV12.self), configurations: [config])
+    }
+
+    func testDailyFeedPolicyRespectsFlagAndSinglePersonRules() {
+        XCTAssertFalse(
+            MacDailyFeedPolicy.showsDailyFeedSection(
+                isDailyCirclesEnabled: false, hasMoments: true, hasCircles: true, isSharingActive: true
+            ),
+            "Daily feed stays hidden while DailyCirclesFlag is off"
+        )
+        XCTAssertTrue(
+            MacDailyFeedPolicy.showsDailyFeedSection(
+                isDailyCirclesEnabled: true, hasMoments: true, hasCircles: false, isSharingActive: false
+            ),
+            "Shows whenever flag is on and moments exist"
+        )
+        XCTAssertTrue(
+            MacDailyFeedPolicy.showsDailyFeedSection(
+                isDailyCirclesEnabled: true, hasMoments: false, hasCircles: true, isSharingActive: false
+            ),
+            "Shows when flag is on and circles exist so user can manage small groups"
+        )
+        XCTAssertFalse(
+            MacDailyFeedPolicy.showsDailyFeedSection(
+                isDailyCirclesEnabled: true, hasMoments: false, hasCircles: false, isSharingActive: false
+            ),
+            "Stays quiet when flag is on with zero moments, zero circles, and no sharing"
+        )
+    }
+
+    func testSnapshotFiltersByCircleSortsNewestFirstAndResolvesMemberNames() throws {
+        let container = try makeContainer()
+        let context = container.mainContext
+        let base = Date(timeIntervalSince1970: 1_760_000_000)
+
+        let membersJSON = CircleMemberMap.encodeMemberNames([
+            "friend-alex": "Alex",
+            SyncAccountMap.localAlias: "Robin"
+        ])
+        let crew = DailyCircle(
+            id: "circle-berlin", zoneName: SyncStateStore.circleZoneName(for: "circle-berlin"),
+            zoneOwnerName: "friend-alex", isSharedDatabase: true, name: "Berlin Crew",
+            kind: .group, ownerAccountID: "friend-alex", memberNamesJSON: membersJSON,
+            createdAt: base, updatedAt: base
+        )
+        let coupleOwn = DailyMoment(
+            id: "m-own", circleID: SyncModelCoding.coupleCircleID, authorAccountID: MomentsAccount.localID,
+            captureDate: base.addingTimeInterval(60), createdAt: base.addingTimeInterval(60),
+            placeName: "Harbor", remarkText: "Tea by the water"
+        )
+        let couplePartner = DailyMoment(
+            id: "m-partner", circleID: SyncModelCoding.coupleCircleID, authorAccountID: "partner-1",
+            authorDisplayName: "Lina", captureDate: base.addingTimeInterval(300), createdAt: base.addingTimeInterval(300),
+            placeName: "München", remarkText: "Zimtschnecken"
+        )
+        let friendPost = DailyMoment(
+            id: "m-friend", circleID: "circle-berlin", authorAccountID: "friend-alex",
+            captureDate: base.addingTimeInterval(180), createdAt: base.addingTimeInterval(180),
+            placeName: "Berlin", remarkText: "Canal walk"
+        )
+        let deletedPost = DailyMoment(
+            id: "m-deleted", circleID: SyncModelCoding.coupleCircleID, authorAccountID: MomentsAccount.localID,
+            createdAt: base.addingTimeInterval(500), remarkText: "Gone", deletedAt: base.addingTimeInterval(520)
+        )
+        let reply = DailyReply(
+            id: "r-1", dailyMomentID: "m-partner", authorAccountID: "partner-1",
+            authorDisplayName: "Lina", text: "Warm in the oven", createdAt: base.addingTimeInterval(360)
+        )
+        let ownLike = DailyReaction(dailyMomentID: "m-partner", accountID: MomentsAccount.localID, isLiked: true)
+        let partnerLike = DailyReaction(dailyMomentID: "m-partner", accountID: "partner-1", isLiked: true)
+
+        [crew].forEach { context.insert($0) }
+        [coupleOwn, couplePartner, friendPost, deletedPost].forEach { context.insert($0) }
+        context.insert(reply)
+        context.insert(ownLike)
+        context.insert(partnerLike)
+        try context.save()
+
+        let snapshot = MacDailyFeedSnapshot.build(
+            moments: [coupleOwn, couplePartner, friendPost, deletedPost],
+            circles: [crew],
+            replies: [reply],
+            reactions: [ownLike, partnerLike],
+            tripNamesByID: [:],
+            myName: "Robin",
+            partnerName: "Lina",
+            justUsTitle: "Just us",
+            allTitle: "All",
+            memberFallbackTitle: "Member"
+        )
+
+        XCTAssertEqual(snapshot.filterPills.map(\.title), ["Just us", "Berlin Crew", "All"])
+        XCTAssertEqual(snapshot.filteredCards(for: .all).map(\.id), ["m-partner", "m-friend", "m-own"])
+        XCTAssertEqual(snapshot.filteredCards(for: .couple).map(\.id), ["m-partner", "m-own"])
+        XCTAssertEqual(snapshot.filteredCards(for: .circle(id: "circle-berlin")).map(\.id), ["m-friend"])
+
+        let partnerCard = try XCTUnwrap(snapshot.allCards.first { $0.id == "m-partner" })
+        XCTAssertTrue(partnerCard.isLikedByMe)
+        XCTAssertEqual(partnerCard.likeCount, 2)
+        XCTAssertFalse(partnerCard.canPromote, "Only own moments are promotable in S4-1a")
+        XCTAssertEqual(partnerCard.replies.map(\.text), ["Warm in the oven"])
+
+        let friendCard = try XCTUnwrap(snapshot.allCards.first { $0.id == "m-friend" })
+        XCTAssertEqual(friendCard.authorName, "Alex")
+        XCTAssertEqual(friendCard.circleName, "Berlin Crew")
+
+        let ownCard = try XCTUnwrap(snapshot.allCards.first { $0.id == "m-own" })
+        XCTAssertTrue(ownCard.canPromote)
+        XCTAssertEqual(ownCard.authorName, "Robin")
+    }
+
+    func testToggleLikeAddReplyAndQuickPromotePersistInSwiftData() throws {
+        let container = try makeContainer()
+        let context = container.mainContext
+        let day = Date(timeIntervalSince1970: 949_590_000)
+
+        let trip = Trip(id: "trip-harbor", name: "Harbor Days", startDate: day, endDate: day)
+        let ownMoment = DailyMoment(
+            id: "own-1", circleID: SyncModelCoding.coupleCircleID, authorAccountID: MomentsAccount.localID,
+            captureDate: day, createdAt: day, placeName: "Harbor", remarkText: "Afternoon tea"
+        )
+        context.insert(trip)
+        context.insert(ownMoment)
+        try context.save()
+
+        // Toggle like ON then OFF.
+        XCTAssertTrue(MacDailyFeedActions.toggleLike(momentID: "own-1", in: context))
+        XCTAssertEqual(try DailyReaction.lookup(dailyMomentID: "own-1", accountID: MomentsAccount.localID, in: context)?.isLiked, true)
+        XCTAssertTrue(MacDailyFeedActions.toggleLike(momentID: "own-1", in: context))
+        XCTAssertEqual(try DailyReaction.lookup(dailyMomentID: "own-1", accountID: MomentsAccount.localID, in: context)?.isLiked, false)
+
+        // Blank reply is ignored; trimmed reply persists.
+        XCTAssertNil(MacDailyFeedActions.addReply(momentID: "own-1", text: "   \n ", myName: "Robin", in: context))
+        let savedReply = MacDailyFeedActions.addReply(momentID: "own-1", text: "  Loved this light! ", myName: "Robin", in: context)
+        XCTAssertEqual(savedReply?.text, "Loved this light!")
+        XCTAssertEqual(savedReply?.authorDisplayName, "Robin")
+
+        // Quick promote picks the date-matching chapter and marks moment promoted.
+        let tempPreviews = SharedPreviewFiles(folder: FileManager.default.temporaryDirectory.appendingPathComponent("MacDailyFeedTests-\(UUID().uuidString)", isDirectory: true))
+        defer { try? FileManager.default.removeItem(at: tempPreviews.folder) }
+
+        let result = try MacDailyFeedActions.quickPromoteOwn(
+            momentID: "own-1",
+            sharingScope: .selectedTrips(["trip-harbor"]),
+            in: context,
+            previews: tempPreviews,
+            dailyCirclesEnabled: true
+        )
+        XCTAssertEqual(result.tripID, "trip-harbor")
+        XCTAssertFalse(result.createdNewChapter)
+        XCTAssertFalse(result.alreadyPromoted)
+
+        let refreshed = try XCTUnwrap(SyncModelCoding.find(DailyMoment.self, #Predicate { $0.id == "own-1" }, in: ModelContext(container)))
+        XCTAssertEqual(refreshed.promotedTripID, "trip-harbor")
+        XCTAssertNotNil(refreshed.promotedMediaID)
+    }
+}

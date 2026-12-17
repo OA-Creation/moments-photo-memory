@@ -59,10 +59,11 @@ enum MacRecentPolicy {
         hasLoaded: Bool,
         isInitialLoadInProgress: Bool,
         showsToday: Bool,
+        showsDailyFeed: Bool = false,
         showsPartnerFeed: Bool,
         showsUnwritten: Bool
     ) -> Bool {
-        hasLoaded && !isInitialLoadInProgress && !showsToday && !showsPartnerFeed && !showsUnwritten
+        hasLoaded && !isInitialLoadInProgress && !showsToday && !showsDailyFeed && !showsPartnerFeed && !showsUnwritten
     }
 }
 
@@ -264,8 +265,14 @@ struct MacRecentView: View {
     @Environment(SelectionModel.self) private var selection
     @Environment(SharingController.self) private var sharing: SharingController?
     @Environment(\.locale) private var locale
+    @AppStorage(AuthorNames.myNameKey) private var myName = ""
+    @AppStorage(AuthorNames.partnerNameKey) private var partnerName = ""
     @Query private var trips: [Trip]
     @Query(sort: \CollectionMemory.createdAt) private var collectionMemories: [CollectionMemory]
+    @Query(filter: #Predicate<DailyMoment> { $0.deletedAt == nil }) private var dailyMoments: [DailyMoment]
+    @Query private var dailyCircles: [DailyCircle]
+    @Query private var dailyReplies: [DailyReply]
+    @Query private var dailyReactions: [DailyReaction]
 
     @State private var onThisDayEntries: [OnThisDayEngine.Entry] = []
     @State private var onThisDayDismissed = OnThisDayEngine.isDismissedToday()
@@ -281,6 +288,31 @@ struct MacRecentView: View {
         MacRecentPolicy.showsPartnerFeedSection(
             isSharingActive: isSharingActive,
             hasPartnerActivity: !partnerActivity.items.isEmpty
+        )
+    }
+
+    private var showsDailyFeed: Bool {
+        MacDailyFeedPolicy.showsDailyFeedSection(
+            isDailyCirclesEnabled: DailyCirclesFlag.isEnabled,
+            hasMoments: !dailyMoments.isEmpty,
+            hasCircles: !dailyCircles.isEmpty,
+            isSharingActive: isSharingActive
+        )
+    }
+
+    private var dailyFeedSnapshot: MacDailyFeedSnapshot {
+        var namesByID: [String: String] = [:]
+        for trip in trips where trip.id != TimelineBuilder.unassignedTripID {
+            namesByID[trip.id] = trip.effectiveName
+        }
+        return MacDailyFeedSnapshot.build(
+            moments: dailyMoments,
+            circles: dailyCircles,
+            replies: dailyReplies,
+            reactions: dailyReactions,
+            tripNamesByID: namesByID,
+            myName: myName,
+            partnerName: partnerName
         )
     }
 
@@ -310,12 +342,14 @@ struct MacRecentView: View {
     var body: some View {
         let todayCard = activeTodayCard
         let showsToday = todayCard == .onThisDay && !onThisDayEntries.isEmpty
+        let showsDaily = showsDailyFeed
         let showsUnwritten = !unwrittenChapters.isEmpty
         let isLoading = store.isInitialLoadInProgress || !hasLoaded
         let isAllQuiet = MacRecentPolicy.showsQuietEmptyState(
             hasLoaded: hasLoaded,
             isInitialLoadInProgress: store.isInitialLoadInProgress,
             showsToday: showsToday,
+            showsDailyFeed: showsDaily,
             showsPartnerFeed: showsPartnerFeed,
             showsUnwritten: showsUnwritten
         )
@@ -324,7 +358,7 @@ struct MacRecentView: View {
             VStack(alignment: .leading, spacing: 24) {
                 header
 
-                if isLoading && !showsToday && !showsPartnerFeed && !showsUnwritten {
+                if isLoading && !showsToday && !showsDaily && !showsPartnerFeed && !showsUnwritten {
                     ZStack {
                         Color.clear
                         WaitingIndicator()
@@ -343,6 +377,14 @@ struct MacRecentView: View {
                                 onThisDayEntries = []
                             },
                             accessibilityPrefix: "recent.onThisDay"
+                        )
+                    }
+
+                    if showsDaily {
+                        MacDailyFeedView(
+                            snapshot: dailyFeedSnapshot,
+                            sharingScope: .selectedTrips(sharing?.effectiveSharedTripIDs ?? []),
+                            onOpenChapter: onOpenChapter
                         )
                     }
 
