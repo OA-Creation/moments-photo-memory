@@ -168,7 +168,7 @@ final class WidgetSnapshotWriter: @unchecked Sendable {
         // every size drops original profiles and never emits alpha-in-JPEG warnings.
         guard let ctx = CGContext(data: nil, width: tw, height: th, bitsPerComponent: 8, bytesPerRow: 0,
                                   space: cs, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
-        ctx.setFillColor(CGColor(colorSpace: cs, components: [1, 1, 1, 1]) ?? CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        ctx.setFillColor(Paper.cgColor(Paper.printPaper))
         ctx.fill(CGRect(x: 0, y: 0, width: tw, height: th))
         ctx.interpolationQuality = .high
         ctx.draw(image, in: CGRect(x: 0, y: 0, width: tw, height: th))
