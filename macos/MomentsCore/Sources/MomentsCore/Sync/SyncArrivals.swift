@@ -19,14 +19,18 @@ public struct SyncArrival: Equatable, Hashable, Sendable {
     public let recordID: String
     /// The memory the arrival belongs to (the memory itself for `.memory`).
     public let memoryID: String?
-    /// The words, trimmed.
+    /// The words, trimmed (always empty when ``isSealed`` is `true` so blind-box
+    /// text cannot leak into notifications or translation prewarm).
     public let text: String
+    /// Whether this partner memory is sealed as a blind box ("write before revealing together").
+    public let isSealed: Bool
 
-    public init(kind: Kind, recordID: String, memoryID: String?, text: String) {
+    public init(kind: Kind, recordID: String, memoryID: String?, text: String, isSealed: Bool = false) {
         self.kind = kind
         self.recordID = recordID
         self.memoryID = memoryID
-        self.text = text
+        self.text = isSealed ? "" : text
+        self.isSealed = isSealed
     }
 }
 
@@ -63,7 +67,14 @@ public enum SyncArrivalNotices {
         let text = (record.fields["text"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
         if record.type == .memory {
-            return SyncArrival(kind: .memory, recordID: record.id, memoryID: record.id, text: text)
+            let isSealed = record.bool("sealedUntilBothWritten") == true
+            return SyncArrival(
+                kind: .memory,
+                recordID: record.id,
+                memoryID: record.id,
+                text: isSealed ? "" : text,
+                isSealed: isSealed
+            )
         }
         let memoryID = record.fields["memoryID"]?.stringValue
         let kind: SyncArrival.Kind

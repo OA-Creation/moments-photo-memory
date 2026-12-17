@@ -684,14 +684,14 @@ final class MacHeroCompositorView: NSView {
         // - Before the first animation leg starts (`!hasAnimatedHero`), the model
         //   layers hold `fromRect` / `fromFocus` / `fromBorder` from `setupFreshFlight`.
         // - If a retarget arrives before the FIRST leg has committed and rendered
-        //   at least one frame (`now - firstLegStartedAt < 0.016`, e.g. `ChapterCover`
-        //   reporting `693 -> 710 -> 693` on Frame 0 as legacy scrollbars lay out) or
-        //   while `presentation()` is nil, fall back to `activeLegStart` rather than
-        //   the already-mutated model layer (`targetRect`), which would otherwise
-        //   erase the flight and snap straight to the destination. Comparing against
-        //   `firstLegStartedAt` (never reset by subsequent retargets) prevents a
-        //   120Hz retarget stream (8.3ms apart) from starving `useLivePresentation`
-        //   and snapping the layer backwards in mid-air.
+        //   at least one frame (`now - firstLegStartedAt < 0.016`, e.g. a same-frame
+        //   layout pass before Core Animation commits), fall back to `activeLegStart`
+        //   rather than the already-mutated model layer (`targetRect`), which would
+        //   otherwise erase the takeoff flight.
+        // - Once at least one frame has elapsed (`useLivePresentation`), sample the
+        //   live `presentation()` layer, or continue from the current model layer if
+        //   `presentation()` is nil (never snap back to `activeLegStart`, which
+        //   would restart the flight from the small origin card mid-air).
         #if DEBUG
         let prevLegStartedAt = activeLegStartedAt
         #endif
@@ -699,7 +699,7 @@ final class MacHeroCompositorView: NSView {
         let heroPres = useLivePresentation ? heroContainer.presentation() : nil
         let photoPres = useLivePresentation ? heroPhotoLayer.presentation() : nil
         let paperPres = useLivePresentation ? heroPaperLayer.presentation() : nil
-        let priorStart = hasAnimatedHero ? activeLegStart : nil
+        let priorStart = (hasAnimatedHero && !useLivePresentation) ? activeLegStart : nil
 
         let currentBounds = heroPres?.bounds ?? priorStart?.bounds ?? heroContainer.bounds
         let currentPos = heroPres?.position ?? priorStart?.position ?? heroContainer.position
@@ -875,6 +875,7 @@ final class MacHeroCompositorView: NSView {
         fade.toValue = NSNumber(value: Float(0))
         fade.duration = MotionTiming.fadeOut
         fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        fade.fillMode = .backwards
         root.opacity = 0
         root.add(fade, forKey: "hero.fadeOut")
         CATransaction.commit()
@@ -958,9 +959,12 @@ final class MacHeroCompositorView: NSView {
         animation.fromValue = fromValue
         animation.toValue = toValue
         animation.duration = animation.settlingDuration
+        // Always clamp `t <= beginTime` to `fromValue` so Core Animation never
+        // renders the destination model frame (`targetBounds`) for one frame
+        // before the spring begins on newly attached layers.
+        animation.fillMode = .backwards
         if delay > 0 {
             animation.beginTime = CACurrentMediaTime() + delay
-            animation.fillMode = .backwards
         }
         return animation
     }

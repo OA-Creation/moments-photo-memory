@@ -34,7 +34,7 @@ Paper design layer, motion, and the boundary of `MomentsCore`.
 
 | What | The one way | Where |
 |---|---|---|
-| Stored data | SwiftData models of the current schema version, with every older version kept and a migration stage for each step | `macos/Sources/Moments/Models.swift` (`SchemaV1` … `SchemaV12`, `MomentsMigrationPlan`), frozen older shapes in `SchemaV7Frozen.swift`, `SchemaV10Frozen.swift` and `SchemaV11Frozen.swift` |
+| Stored data | SwiftData models of the current schema version, with every older version kept and a migration stage for each step | `macos/Sources/Moments/Models.swift` (`SchemaV1` … `SchemaV13`, `MomentsMigrationPlan`), frozen older shapes in `SchemaV7Frozen.swift`, `SchemaV10Frozen.swift` and `SchemaV11Frozen.swift` |
 | Saving | `context.saveOrReport()`: a failed save is logged and shown, never dropped | `macos/Sources/Moments/Diagnostics/SaveProblems.swift` |
 | Logging | `MomentsLog`, the app's one logger | `macos/Sources/Moments/Diagnostics/MomentsLog.swift` |
 | Asking a cloud AI model (organizing a memory, judging a chapter, testing the connection, choosing a chapter's cover) | one request and answer reader for every service, and one reading of its failures by what the person has to do (`AIService`, `AIFailure`); every request through the app's one throttle for its service (`AIThrottle.shared`: background work waits in line, a person's request never does), and many questions through `AIBatch`; the words for each failure in the app | `macos/MomentsCore/Sources/MomentsCore/AI/`, `macos/Sources/Moments/Notes/NoteOrganizers.swift`, `AIFailureWords.swift` |
@@ -259,6 +259,7 @@ screens from here together with the shared app files listed in
 | `macos/MomentsCore/Sources/MomentsCore/Sync` | The sync model: record schema, records, merge rules, the coordinator, the pending queue, engine state, what is shared, joining the partner's photos, what each person's own zone holds and how it is spelled in CloudKit, the order of leaving or ending a share, an in-memory server for tests |
 | `macos/MomentsCore/Sources/MomentsCore/Translation` | Translation pure logic: target-language resolution, language-detection guards, mixed-language splitting, glossary and emoji protection, cache keys, translation engine protocol, strict cloud AI prompt (`AITranslationPrompt`), and output integrity guard (`AITranslationGuard`) |
 | `macos/MomentsCore/Sources/MomentsCore/Weather` | Historical weather pure logic: 0.1-degree (~10 km) coarse coordinate truncation (`CoarseGeoCoordinate`), calendar-day cache keys and minimal outbound request (`WeatherQueryKey`, `WeatherRequest`), and normalized weather condition/day snapshot (`WeatherConditionKind`, `DayWeatherSnapshot`) |
+| `macos/MomentsCore/Sources/MomentsCore/Widgets` | App Group channel layout, versioned widget snapshot model, strict lock-screen privacy redaction (`LockScreenRedactedWidgetSnapshot`), deep links, and read-only snapshot loader shared by both apps and widget extensions |
 <!-- end directories -->
 
 ## Top-level folders
