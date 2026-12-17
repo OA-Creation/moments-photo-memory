@@ -1779,10 +1779,7 @@ final class MomentsUITests: XCTestCase {
             XCTAssertTrue(popover.descendants(matching: .any).matching(identifier: identifier).firstMatch.exists, "\(identifier) is missing from Filter")
         }
         capture(app, named: "filters-01-chips-evidence")
-        popover.descendants(matching: .any).matching(identifier: "filter.person").firstMatch.click()
-        let alex = app.menuItems["Alex"].firstMatch
-        XCTAssertTrue(alex.waitForExistence(timeout: launchTimeout), "Person did not open its list")
-        alex.click()
+        popover.descendants(matching: .any).matching(identifier: "filter.person.demo-person-alex").firstMatch.click()
         XCTAssertEqual(libraryPhotoCount(app, becomes: 2), 2, "Alex is in two synthetic photos")
         XCTAssertEqual(libraryFilter.value as? String, "1", "Filter does not count the picked person")
         capture(app, named: "filters-02-person-evidence")
@@ -1858,9 +1855,8 @@ final class MomentsUITests: XCTestCase {
 
         let libraryFilter = element(in: app, identifier: "toolbar.filter")
         var popover = openFilters(app, libraryFilter)
-        popover.descendants(matching: .any).matching(identifier: "filter.person").firstMatch.click()
-        let alex = app.menuItems["Alex"].firstMatch
-        XCTAssertTrue(alex.waitForExistence(timeout: launchTimeout))
+        let alex = popover.descendants(matching: .any).matching(identifier: "filter.person.demo-person-alex").firstMatch
+        XCTAssertTrue(alex.waitForExistence(timeout: launchTimeout), "Inline Alex chip missing")
         alex.click()
         if popover.exists { libraryFilter.click() }
 

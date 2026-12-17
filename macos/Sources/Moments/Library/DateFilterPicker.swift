@@ -48,9 +48,28 @@ struct DateFilterPicker: View {
 
     private var from: Date? { fromInterval == 0 ? nil : Date(timeIntervalSince1970: fromInterval) }
     private var to: Date? { toInterval == 0 ? nil : Date(timeIntervalSince1970: toInterval) }
+    private var activeRangeSummary: String? {
+        DateFilterMode.label(from: from, to: to, modeRaw: modeRaw)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
+            if MacLibraryFilterPolicy.current.showsCustomDateHeader {
+                HStack(spacing: 8) {
+                    Text(String(localized: "Custom date range", table: "MainWindow"))
+                        .font(.headline)
+                        .foregroundStyle(Paper.ink)
+                    Spacer(minLength: 8)
+                    if let summary = activeRangeSummary {
+                        Text(summary)
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(Paper.accent)
+                            .lineLimit(1)
+                            .accessibilityIdentifier("date-filter.summary")
+                    }
+                }
+            }
+
             Picker(String(localized: "Pick by"), selection: Binding(
                 get: { mode },
                 set: { newMode in

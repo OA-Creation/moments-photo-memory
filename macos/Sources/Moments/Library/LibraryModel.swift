@@ -1126,6 +1126,32 @@ final class LibraryFilterState {
         dateModeRaw = DateFilterMode.days.rawValue
     }
 
+    /// Toggles one person in the multi-person AND filter without clearing others.
+    func togglePerson(_ personID: String) {
+        personFilterID = LibraryFilterKeys.togglingPerson(personID, in: personFilterID)
+    }
+
+    /// Toggles one of `MomentsCore`'s date quick presets (picking it sets its
+    /// range; clicking the active preset clears the date filter).
+    func applyDateQuickPreset(
+        _ preset: DateQuickPreset,
+        relativeTo referenceDate: Date = .now,
+        calendar: Calendar = .current,
+        policy: DateQuickPresetPolicy = MacLibraryFilterPolicy.recommended.datePresetPolicy
+    ) {
+        let next = LibraryFilterDateHelper.toggledIntervals(
+            for: preset,
+            currentFrom: fromDateInterval,
+            currentTo: toDateInterval,
+            relativeTo: referenceDate,
+            calendar: calendar,
+            policy: policy
+        )
+        fromDateInterval = next.from
+        toDateInterval = next.to
+        dateModeRaw = next.modeRaw
+    }
+
     /// Cold-start reset: clears persisted filters and search from earlier
     /// sessions so relaunching always shows the full library.
     static func resetOnLaunch(defaults: UserDefaults = .standard, state: LibraryFilterState? = nil) {
