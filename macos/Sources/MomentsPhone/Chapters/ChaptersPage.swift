@@ -115,12 +115,13 @@ struct ChaptersPage: View {
     }
 
     private var footprintsTaskKey: Int {
-        var hasher = Hasher()
-        hasher.combine(shelf.revision)
-        hasher.combine(shelf.cards.count)
-        hasher.combine(people?.revision ?? 0)
-        hasher.combine(status.facts.sharing)
-        return hasher.finalize()
+        PhoneFootprintsBuilder.taskKey(
+            shelfRevision: shelf.revision,
+            cardCount: shelf.cards.count,
+            sharedChapterIDs: shelf.sharedChapterIDs,
+            peopleRevision: people?.revision ?? 0,
+            sharing: status.facts.sharing
+        )
     }
 
     @ViewBuilder

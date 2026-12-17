@@ -226,15 +226,25 @@ final class ChaptersUITests: PhoneUITestCase {
         let scopeSwitch: XCUIElement = expect("footprints.map.scope", "World map should show All footprints | Together switch")
         let allHeadline: XCUIElement = expect("footprints.map.headline", "World map headline missing")
         XCTAssertTrue(allHeadline.label.contains("5 个国家"), "All scope headline mismatch: \(allHeadline.label)")
+        let windowFrame: CGRect = app.windows.firstMatch.frame
+        let soloPin: XCUIElement = app.buttons["雷克雅未克"].firstMatch
+        let sharedPin: XCUIElement = app.buttons["慕尼黑"].firstMatch
+        XCTAssertTrue(soloPin.waitForExistence(timeout: timeout), "Solo city pin should appear on All footprints map")
+        XCTAssertTrue(sharedPin.waitForExistence(timeout: timeout), "Shared city pin should appear on All footprints map")
+        XCTAssertTrue(windowFrame.intersects(soloPin.frame), "Solo pin should be framed on-screen: \(soloPin.frame)")
+        XCTAssertTrue(windowFrame.intersects(sharedPin.frame), "Shared pin should be framed on-screen: \(sharedPin.frame)")
         attachShot("m3-map-all-\(suffix)")
 
         let togetherButton: XCUIElement = scopeSwitch.buttons["一起去过"].firstMatch
         XCTAssertTrue(togetherButton.waitForExistence(timeout: timeout), "Together segment button missing")
         togetherButton.tap()
-        settle(0.4)
+        settle(0.6)
 
         let togetherHeadline: XCUIElement = expect("footprints.map.headline", "Together headline missing")
         XCTAssertTrue(togetherHeadline.label.contains("4 国"), "Together scope headline should filter solo cities: \(togetherHeadline.label)")
+        XCTAssertTrue(soloPin.waitForNonExistence(timeout: timeout), "Solo city pin should disappear in Together scope")
+        XCTAssertTrue(sharedPin.waitForExistence(timeout: timeout), "Shared city pin should remain visible in Together scope")
+        XCTAssertTrue(windowFrame.intersects(sharedPin.frame), "Shared pin should remain framed on-screen in Together scope: \(sharedPin.frame)")
         attachShot("m3-map-together-\(suffix)")
 
         let allButton: XCUIElement = scopeSwitch.buttons["全部足迹"].firstMatch

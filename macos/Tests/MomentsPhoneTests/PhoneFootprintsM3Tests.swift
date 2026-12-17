@@ -211,4 +211,69 @@ final class PhoneFootprintsM3Tests: XCTestCase {
         XCTAssertLessThanOrEqual(world.allView.routes.count, PhoneFootprintsPolicy.maxOverviewRouteSegments)
         XCTAssertLessThan(elapsed, .seconds(5), "4200 photos should cluster rapidly off-main")
     }
+
+    func testEmptyInputReturnsHiddenEmptyWorld() {
+        let world = PhoneFootprintsBuilder.build(input: PhoneFootprintsBuildInput(items: [], readsDiskCache: false))
+        XCTAssertEqual(world, .empty)
+        XCTAssertFalse(world.compactBarState.isVisible)
+        XCTAssertFalse(world.showsTogetherToggle)
+        XCTAssertTrue(world.allView.pins.isEmpty)
+        XCTAssertTrue(world.togetherView.pins.isEmpty)
+    }
+
+    func testFootprintsTaskKeyChangesWhenSharedChapterIDsChange() {
+        let base = PhoneFootprintsBuilder.taskKey(
+            shelfRevision: 4, cardCount: 3, sharedChapterIDs: ["a"], peopleRevision: 1, sharing: .joined
+        )
+        let added = PhoneFootprintsBuilder.taskKey(
+            shelfRevision: 4, cardCount: 3, sharedChapterIDs: ["a", "b"], peopleRevision: 1, sharing: .joined
+        )
+        let cleared = PhoneFootprintsBuilder.taskKey(
+            shelfRevision: 4, cardCount: 3, sharedChapterIDs: [], peopleRevision: 1, sharing: .joined
+        )
+        let nilShared = PhoneFootprintsBuilder.taskKey(
+            shelfRevision: 4, cardCount: 3, sharedChapterIDs: nil, peopleRevision: 1, sharing: .joined
+        )
+        XCTAssertNotEqual(base, added, "Sharing another chapter must invalidate footprintsTaskKey")
+        XCTAssertNotEqual(base, cleared, "Unsharing a chapter must invalidate footprintsTaskKey")
+        XCTAssertNotEqual(cleared, nilShared, "Nil vs empty sharedChapterIDs must remain distinct")
+    }
+
+    func testOverviewCameraUsesGlobeDistanceFittingPortraitSizeAndDistinctScopeTargets() {
+        let portrait = CGSize(width: 402, height: 874)
+        let kyoto = GeoPoint(latitude: 35.011, longitude: 135.768)
+        let reykjavik = GeoPoint(latitude: 64.146, longitude: -21.942)
+        let input = PhoneFootprintsBuildInput(
+            items: [
+                .init(id: "k1", tripID: "shared", isSharedChapter: true, date: Date(timeIntervalSince1970: 1_760_000_000),
+                      latitude: kyoto.latitude, longitude: kyoto.longitude, dayKey: "2026-10-10", cityName: "Kyoto", owner: .me),
+                .init(id: "r1", tripID: "solo", isSharedChapter: false, date: Date(timeIntervalSince1970: 1_761_000_000),
+                      latitude: reykjavik.latitude, longitude: reykjavik.longitude, dayKey: "2026-10-20", cityName: "Reykjavik", owner: .me),
+            ],
+            sharedTripIDs: ["shared"],
+            hasPartnerOrSharing: true,
+            preloadedGeocoding: [
+                FootprintsGeocodeCache.key(for: kyoto): .init(countryCode: "JP", countryName: "Japan", cityName: "Kyoto"),
+                FootprintsGeocodeCache.key(for: reykjavik): .init(countryCode: "IS", countryName: "Iceland", cityName: "Reykjavik"),
+            ],
+            language: "en",
+            readsDiskCache: false
+        )
+        let world = PhoneFootprintsBuilder.build(input: input)
+        let allCam = PhoneFootprintsMapView.overviewCameraPosition(for: world.allView.cameraTarget, mapSize: portrait).camera
+        let togetherCam = PhoneFootprintsMapView.overviewCameraPosition(for: world.togetherView.cameraTarget, mapSize: portrait).camera
+        let expectedDistance = FootprintsCameraTarget.globeDistance(fitting: portrait)
+
+        XCTAssertNotNil(allCam)
+        XCTAssertNotNil(togetherCam)
+        XCTAssertEqual(allCam?.distance ?? 0, expectedDistance, accuracy: 1.0)
+        XCTAssertEqual(togetherCam?.distance ?? 0, expectedDistance, accuracy: 1.0)
+        XCTAssertGreaterThan(expectedDistance, FootprintsCameraTarget.globeDistanceMetres)
+        XCTAssertNotEqual(
+            allCam?.centerCoordinate.longitude ?? 0,
+            togetherCam?.centerCoordinate.longitude ?? 0,
+            accuracy: 10.0,
+            "All vs Together overview camera should re-center onto each scope's clusters"
+        )
+    }
 }

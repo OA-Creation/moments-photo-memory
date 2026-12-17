@@ -18,12 +18,13 @@ struct PhoneFootprintsMapView: View {
     @State private var cameraPosition: MapCameraPosition
     @State private var selectedPinID: String?
     @State private var isShowingCountries = false
+    @State private var mapSize: CGSize = .zero
 
     init(world: PhoneFootprintsWorld, isOffline: Bool, selfAvatar: Image?, partnerAvatar: Image?,
          onOpenChapter: @escaping (String) -> Void, onClose: @escaping () -> Void) {
         self.world = world; self.isOffline = isOffline; self.selfAvatar = selfAvatar; self.partnerAvatar = partnerAvatar
         self.onOpenChapter = onOpenChapter; self.onClose = onClose
-        _cameraPosition = State(initialValue: .automatic)
+        _cameraPosition = State(initialValue: Self.overviewCameraPosition(for: world.allView.cameraTarget, mapSize: .zero))
     }
 
     private var effectiveScope: FootprintsScope { world.showsTogetherToggle ? scope : .all }
@@ -33,6 +34,12 @@ struct PhoneFootprintsMapView: View {
     var body: some View {
         mapCanvas
             .ignoresSafeArea()
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { newSize in
+                guard newSize.width > 0, newSize.height > 0, mapSize != newSize else { return }
+                let initial = mapSize == .zero
+                mapSize = newSize
+                if initial { applyOverview(animated: false) }
+            }
             .overlay(alignment: .top) { topChrome }
             .overlay(alignment: .bottom) { bottomPanel }
             .sheet(isPresented: $isShowingCountries) {
@@ -53,7 +60,11 @@ struct PhoneFootprintsMapView: View {
 
     private var mapCanvas: some View {
         let selectedID = selectedPin?.id
-        return Map(position: $cameraPosition, interactionModes: [.pan, .zoom, .rotate, .pitch]) {
+        return Map(
+            position: $cameraPosition,
+            bounds: MapCameraBounds(maximumDistance: .infinity),
+            interactionModes: [.pan, .zoom, .rotate, .pitch]
+        ) {
             ForEach(activeView.routes) { line in
                 let coords = [line.from.coordinate, line.to.coordinate]
                 MapPolyline(MKGeodesicPolyline(coordinates: coords, count: coords.count))
@@ -87,9 +98,13 @@ struct PhoneFootprintsMapView: View {
                     .background(isSelected ? Paper.accent : Paper.raised, in: Capsule())
                     .shadow(color: Paper.shadow.opacity(0.18), radius: 3, y: 1)
             }
+            .frame(minWidth: PhoneMetrics.control, minHeight: PhoneMetrics.control)
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain).accessibilityLabel(pin.name)
+        .buttonStyle(.plain)
+        .accessibilityLabel(pin.name)
         .accessibilityValue(String(localized: "\(pin.photoCount) photos"))
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityIdentifier("footprints.map.pin.\(pin.id)")
     }
 
@@ -162,7 +177,9 @@ struct PhoneFootprintsMapView: View {
                 } else {
                     Text("Tap a city to browse its chapters", tableName: "MainWindow").font(.footnote).foregroundStyle(Paper.muted)
                 }
-                if let chapter = (selectedPin ?? activeView.pins.first)?.primaryChapter { chapterPreviewRow(chapter) }
+                if let chapter = selectedPin?.primaryChapter ?? activeView.pins.compactMap(\.primaryChapter).first {
+                    chapterPreviewRow(chapter)
+                }
             }
         }
         .phoneGlassPanel(solid: true)
@@ -173,7 +190,7 @@ struct PhoneFootprintsMapView: View {
 
     private var summaryHeaderRow: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(PhoneFootprintsBarSummary.mapHeadline(summary: activeView.summary, scope: .all))
+            Text(PhoneFootprintsBarSummary.mapHeadline(summary: activeView.summary, scope: effectiveScope))
                 .font(PaperType.title).monospacedDigit().frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityIdentifier("footprints.map.headline")
             if !activeView.countries.isEmpty {
@@ -225,9 +242,15 @@ struct PhoneFootprintsMapView: View {
         }
     }
 
+    static func overviewCameraPosition(for target: FootprintsCameraTarget, mapSize: CGSize) -> MapCameraPosition {
+        let distance = target.isGlobeOverview ? FootprintsCameraTarget.globeDistance(fitting: mapSize) : target.distanceMetres
+        return .camera(MapCamera(centerCoordinate: target.coordinate, distance: distance))
+    }
+
     private func applyOverview(animated: Bool) {
-        if animated { withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) { cameraPosition = .automatic } }
-        else { cameraPosition = .automatic }
+        let next = Self.overviewCameraPosition(for: activeView.cameraTarget, mapSize: mapSize)
+        if animated { withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) { cameraPosition = next } }
+        else { cameraPosition = next }
     }
 
     private func flyTo(_ point: GeoPoint, spanDelta: CLLocationDegrees) {
@@ -273,7 +296,7 @@ private struct PhoneFootprintsCountriesSheet: View {
                         if index > 0 { Divider().overlay(Paper.line) }
                         Button { onSelect(country) } label: {
                             HStack(spacing: 10) {
-                                Text(country.flag)
+                                Text(country.flag).accessibilityHidden(true)
                                 Text(country.name).font(.body).foregroundStyle(Paper.ink)
                                 Spacer()
                                 Text("\(country.photoCount) photos").font(.caption).monospacedDigit().foregroundStyle(Paper.muted)

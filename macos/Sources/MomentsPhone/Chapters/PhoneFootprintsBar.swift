@@ -140,6 +140,22 @@ enum PhoneFootprintsBuilder {
                                          hasPartnerOrSharing: sharingActive || !sharedTripIDs.isEmpty || partnerID != nil)
     }
 
+    static func taskKey(
+        shelfRevision: Int,
+        cardCount: Int,
+        sharedChapterIDs: Set<String>?,
+        peopleRevision: Int,
+        sharing: SyncStatusFacts.Sharing
+    ) -> Int {
+        var hasher = Hasher()
+        hasher.combine(shelfRevision)
+        hasher.combine(cardCount)
+        hasher.combine(sharedChapterIDs)
+        hasher.combine(peopleRevision)
+        hasher.combine(sharing)
+        return hasher.finalize()
+    }
+
     static func buildAsync(input: PhoneFootprintsBuildInput, policy: PhoneFootprintsPolicy = .current) async -> PhoneFootprintsWorld {
         await Task.detached(priority: .userInitiated) { build(input: input, policy: policy) }.value
     }
@@ -181,9 +197,7 @@ enum PhoneFootprintsBuilder {
             }
         }
         let result = TogetherFootprintsFilter.evaluate(photos: evalPhotos, sharedTripIDs: input.sharedTripIDs, policy: policy.filterPolicy)
-        let togetherStops = stops.filter { result.togetherPhotoIDs.contains($0.id) }
-        let togetherSnap = togetherStops.isEmpty ? .empty : FootprintsCalculator.snapshot(for: FootprintsInput(stops: togetherStops))
-        let (tGeo, tOff, tFB) = resolve(togetherSnap)
+        let togetherSnap = narrowSnapshot(baseSnap, keeping: result.togetherPhotoIDs, orderedStops: stops)
 
         func makeView(_ snap: FootprintsSnapshot, summary: FootprintsCountSummary,
                       geo: [String: FootprintsGeocodeResult], off: [String: OfflinePlace], fb: [String: String]) -> PhoneFootprintsWorld.ScopeView {
@@ -213,7 +227,31 @@ enum PhoneFootprintsBuilder {
             compactBarState: result.compactBarState(wishlistCount: 0, policy: policy.filterPolicy),
             showsTogetherToggle: result.shouldShowTogetherToggle(hasPartnerOrSharing: input.hasPartnerOrSharing, policy: policy.filterPolicy),
             allView: makeView(baseSnap, summary: result.all, geo: baseGeo, off: baseOff, fb: baseFB),
-            togetherView: makeView(togetherSnap, summary: result.together, geo: tGeo, off: tOff, fb: tFB)
+            togetherView: makeView(togetherSnap, summary: result.together, geo: baseGeo, off: baseOff, fb: baseFB)
+        )
+    }
+
+    /// Narrows `base` clusters in-place to `keptIDs` while keeping cluster IDs intact so
+    /// geocoding and offline lookups stay aligned without re-running `InTransitPhotos`.
+    private nonisolated static func narrowSnapshot(
+        _ base: FootprintsSnapshot, keeping keptIDs: Set<String>, orderedStops: [PhotoStop]
+    ) -> FootprintsSnapshot {
+        guard !keptIDs.isEmpty else { return .empty }
+        let byID = Dictionary(orderedStops.map { ($0.id, $0) }, uniquingKeysWith: { f, _ in f })
+        let clusters: [PlaceCluster] = base.cityClusters.compactMap { c in
+            let ids = c.stopIDs.filter { keptIDs.contains($0) }
+            guard !ids.isEmpty else { return nil }
+            return PlaceCluster(
+                id: c.id, level: c.level, stopIDs: ids,
+                center: GeoPoint.centre(of: ids.compactMap { byID[$0]?.coordinate }) ?? c.center,
+                firstDate: ids.compactMap { byID[$0]?.date }.min() ?? c.firstDate, name: c.name
+            )
+        }
+        let dated = orderedStops.filter { keptIDs.contains($0.id) && $0.date != .distantPast }
+        return FootprintsSnapshot(
+            cityClusters: clusters,
+            overviewSegments: RouteBuilder(stops: dated, clusterer: PlaceClusterer()).overview(level: .city),
+            cameraTarget: FootprintsCalculator.cameraTarget(for: clusters)
         )
     }
 
@@ -234,10 +272,10 @@ enum PhoneFootprintsBuilder {
         let base = Date(timeIntervalSince1970: 1_760_000_000)
         let spots: [(String, String?, Bool, Double, Double, String, String, String, Bool)] = [
             ("syn-lisbon-1", t1, !soloOnly, 38.722, -9.139, "PT", zh ? "里斯本" : "Lisbon", "2026-09-04", false),
+            ("syn-paris-1", t0, !soloOnly, 48.857, 2.352, "FR", zh ? "巴黎" : "Paris", "2026-10-18", false),
             ("syn-munich-1", t2, !soloOnly, 48.135, 11.582, "DE", zh ? "慕尼黑" : "Munich", "2026-01-12", false),
-            ("syn-shanghai-1", nil, false, 31.230, 121.473, "CN", zh ? "上海" : "Shanghai", "2026-05-01", false),
-            ("syn-shanghai-2", nil, false, 31.232, 121.475, "CN", zh ? "上海" : "Shanghai", "2026-05-01", !soloOnly),
-            ("syn-kyoto-1", t0, !soloOnly, 35.011, 135.768, "JP", zh ? "京都" : "Kyoto", "2026-10-18", false),
+            ("syn-rome-1", nil, false, 41.903, 12.496, "IT", zh ? "罗马" : "Rome", "2026-05-01", false),
+            ("syn-rome-2", nil, false, 41.905, 12.498, "IT", zh ? "罗马" : "Rome", "2026-05-01", !soloOnly),
             ("syn-reykjavik-1", nil, false, 64.146, -21.942, "IS", zh ? "雷克雅未克" : "Reykjavik", "2026-06-10", false),
         ]
         var items: [PhoneFootprintsPhotoSignal] = [], preloaded: [String: FootprintsGeocodeResult] = [:]
