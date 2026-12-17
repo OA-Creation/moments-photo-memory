@@ -60,6 +60,9 @@ enum SharedPreviewProducer {
         return candidateLongEdge >= requiredLongEdge
     }
 
+    static let defaultParallelism = 4
+    static let defaultStreamBatchSize = 20
+
     /// Writes the missing (or previously degraded) previews and returns how
     /// many were made.
     static func produce(_ sources: [Source], into files: SharedPreviewFiles) async -> Int {
@@ -83,6 +86,90 @@ enum SharedPreviewProducer {
             made += 1
         }
         return made
+    }
+
+    /// Generates missing or degraded previews with bounded concurrency and streams
+    /// completed `mediaID`s in batches of `batchSize` (plus the tail batch).
+    /// Returning `false` from `onBatch` or cancelling stops dispatching immediately.
+    static func produceStreaming(
+        _ sources: [Source],
+        into files: SharedPreviewFiles,
+        maxConcurrency: Int = defaultParallelism,
+        batchSize: Int = defaultStreamBatchSize,
+        onBatch: @escaping @Sendable ([String]) async -> Bool
+    ) async -> Int {
+        await produceStreamingCore(sources, into: files, maxConcurrency: maxConcurrency, batchSize: batchSize, imageLoader: loadImage, onBatch: onBatch)
+    }
+
+    #if DEBUG
+    static func produceStreamingForTesting(
+        _ sources: [Source],
+        into files: SharedPreviewFiles,
+        maxConcurrency: Int = defaultParallelism,
+        batchSize: Int = defaultStreamBatchSize,
+        loadImage: @escaping @Sendable (Source) async -> CGImage?,
+        onBatch: @escaping @Sendable ([String]) async -> Bool
+    ) async -> Int {
+        await produceStreamingCore(sources, into: files, maxConcurrency: maxConcurrency, batchSize: batchSize, imageLoader: loadImage, onBatch: onBatch)
+    }
+    #endif
+
+    private static func produceStreamingCore(
+        _ sources: [Source],
+        into files: SharedPreviewFiles,
+        maxConcurrency: Int,
+        batchSize: Int,
+        imageLoader: @escaping @Sendable (Source) async -> CGImage?,
+        onBatch: @escaping @Sendable ([String]) async -> Bool
+    ) async -> Int {
+        let limit = max(1, maxConcurrency), flushSize = max(1, batchSize)
+        var seen = Set<String>(minimumCapacity: sources.count)
+        let uniqueSources = sources.filter { seen.insert($0.mediaID).inserted }
+        guard !uniqueSources.isEmpty, !Task.isCancelled else { return 0 }
+
+        var made = 0, stopped = false, nextIndex = 0
+        var pendingBatch: [String] = []
+        pendingBatch.reserveCapacity(flushSize)
+
+        await withTaskGroup(of: String?.self) { group in
+            func enqueueNext() {
+                guard !stopped, !Task.isCancelled, nextIndex < uniqueSources.count else { return }
+                let source = uniqueSources[nextIndex]
+                nextIndex += 1
+                group.addTask { await produceOne(source, into: files, imageLoader: imageLoader) }
+            }
+            for _ in 0..<min(limit, uniqueSources.count) { enqueueNext() }
+            while let producedID = await group.next() {
+                if let mediaID = producedID { made += 1; pendingBatch.append(mediaID) }
+                if stopped || Task.isCancelled { stopped = true; group.cancelAll(); continue }
+                if pendingBatch.count >= flushSize {
+                    let batch = pendingBatch
+                    pendingBatch.removeAll(keepingCapacity: true)
+                    if !(await onBatch(batch)) || Task.isCancelled { stopped = true; group.cancelAll(); continue }
+                }
+                enqueueNext()
+            }
+        }
+        if !stopped, !Task.isCancelled, !pendingBatch.isEmpty { _ = await onBatch(pendingBatch) }
+        return made
+    }
+
+    private static func produceOne(
+        _ source: Source,
+        into files: SharedPreviewFiles,
+        imageLoader: @Sendable (Source) async -> CGImage?
+    ) async -> String? {
+        guard !Task.isCancelled else { return nil }
+        let destination = files.url(mediaID: source.mediaID)
+        if FileManager.default.fileExists(atPath: destination.path),
+           !isDegradedPreviewFile(at: destination, originalWidth: source.pixelWidth, originalHeight: source.pixelHeight) {
+            return nil
+        }
+        guard let image = await imageLoader(source), !Task.isCancelled,
+              isUsablePreview(pixelWidth: image.width, pixelHeight: image.height, originalWidth: source.pixelWidth, originalHeight: source.pixelHeight),
+              let rendered = SharedPreview.render(image), !Task.isCancelled,
+              (try? files.write(rendered.data, mediaID: source.mediaID)) != nil else { return nil }
+        return source.mediaID
     }
 
     /// Result of inspecting an on-disk preview JPEG in a single stat pass.
