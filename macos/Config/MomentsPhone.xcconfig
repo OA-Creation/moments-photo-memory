@@ -11,7 +11,7 @@
 // To sign on a Mac, Local.xcconfig (gitignored, see Local.xcconfig.example,
 // read through Signing.xcconfig) supplies the team, as for the Mac app. To
 // try iCloud in the test app, LocalPhone.xcconfig (gitignored too) sets:
-//   MOMENTS_PHONE_ENTITLEMENTS = Config/MomentsPhone.entitlements
+//   MOMENTS_PHONE_ENTITLEMENTS = Config/MomentsPhoneDev.entitlements
 //   MOMENTS_PHONE_ICLOUD_CONTAINER = $(MOMENTS_ICLOUD_CONTAINER)
 
 #include "Signing.xcconfig"

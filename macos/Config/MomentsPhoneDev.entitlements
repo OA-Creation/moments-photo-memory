@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- high-risk: what the development iPhone app may use: iCloud, push and weather without App Group -->
+	<!-- Development-signed .dev iPhone builds (LocalPhone.xcconfig) omit
+	     com.apple.security.application-groups so the test app ("Moments 测试")
+	     never claims an empty or production App Group. -->
+	<key>com.apple.developer.icloud-services</key>
+	<array>
+		<string>CloudKit</string>
+	</array>
+	<key>com.apple.developer.icloud-container-identifiers</key>
+	<array>
+		<string>$(MOMENTS_ICLOUD_CONTAINER)</string>
+	</array>
+	<key>com.apple.developer.icloud-container-environment</key>
+	<string>$(MOMENTS_PHONE_ICLOUD_ENVIRONMENT)</string>
+	<key>aps-environment</key>
+	<string>$(MOMENTS_APS_ENVIRONMENT)</string>
+	<key>keychain-access-groups</key>
+	<array>
+		<string>$(AppIdentifierPrefix)com.momentsphotomemory.Moments</string>
+	</array>
+	<key>com.apple.developer.weatherkit</key>
+	<true/>
+</dict>
+</plist>
