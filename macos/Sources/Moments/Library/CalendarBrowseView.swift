@@ -13,10 +13,10 @@ struct CalendarBrowseView: View {
     let onOpenViewer: (String, [String]) -> Void
 
     @Environment(LibraryStore.self) private var store
+    @Environment(\.calendar) private var calendar
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let policy = MacCalendarPolicy.recommended
-    private let calendar = Calendar.current
     @State private var snapshot: CalendarBrowseSnapshot = .empty
     @State private var hasBuilt = false
     @State private var shownMonth: CalendarYearMonth?
@@ -33,6 +33,10 @@ struct CalendarBrowseView: View {
         return fallback.flatMap { monthSummary.day(for: $0) }
     }
 
+    private var taskRebuildKey: Int {
+        CalendarRebuildIdentity.taskKey(baseKey: rebuildKey, calendar: calendar)
+    }
+
     var body: some View {
         Group {
             if !hasBuilt {
@@ -43,7 +47,7 @@ struct CalendarBrowseView: View {
                 monthBrowseContent
             }
         }
-        .task(id: rebuildKey) {
+        .task(id: taskRebuildKey) {
             let input = CalendarBrowseBuilder.extractInput(visibleItemIDs: visibleItemIDs, store: store, memories: memories, dayMemories: dayMemories)
             let cal = calendar
             let pol = policy.calendarPolicy

@@ -469,6 +469,7 @@ struct LibraryView: View {
     /// Per-window Moments browse mode (`grid` or `calendar`), remembered across switches.
     @SceneStorage(MomentsBrowseMode.sceneStorageKey) private var browseModeRaw: String = MomentsBrowseMode.grid.rawValue
     private var browseMode: MomentsBrowseMode { MomentsBrowseMode(rawValue: browseModeRaw) ?? .grid }
+    private var effectiveBrowseMode: MomentsBrowseMode { browseMode.effectiveMode(hasLibraryScope: selection.libraryScope != nil) }
     private var browseModeBinding: Binding<MomentsBrowseMode> {
         Binding(get: { browseMode }, set: { browseModeRaw = $0.rawValue })
     }
@@ -973,7 +974,7 @@ struct LibraryView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if cachedSections.isEmpty {
                 emptyState
-            } else if browseMode == .calendar {
+            } else if effectiveBrowseMode == .calendar {
                 CalendarBrowseView(
                     visibleItemIDs: state.viewerItemIDs,
                     rebuildKey: calendarRebuildKey,
@@ -1031,7 +1032,7 @@ struct LibraryView: View {
                     .accessibilityIdentifier("library.browseMode")
                 }
             }
-            if browseMode == .grid {
+            if effectiveBrowseMode.showsZoomControl {
                 ToolbarItem(placement: .primaryAction) { LibraryZoomControl(state: state) }
             }
         }
@@ -1166,12 +1167,12 @@ struct LibraryView: View {
     }
 
     private var calendarRebuildKey: Int {
-        var hasher = Hasher()
-        hasher.combine(groupingKey)
-        hasher.combine(memoriesKey)
-        hasher.combine(store.libraryRowsRevision)
-        hasher.combine(state.viewerItemIDs.count)
-        return hasher.finalize()
+        CalendarRebuildIdentity.key(
+            gridGeneration: Self.gridGeneration,
+            memoriesKey: memoriesKey,
+            libraryRowsRevision: store.libraryRowsRevision,
+            placeRevision: store.placeRevision
+        )
     }
 
     private var emptyState: some View {

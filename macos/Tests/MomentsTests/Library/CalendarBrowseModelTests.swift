@@ -188,4 +188,128 @@ final class CalendarBrowseModelTests: XCTestCase {
             }
         }
     }
+
+    // MARK: - Review part 1: data correctness
+
+    func testRebuildIdentityMovesOnGridGenerationPlaceRevisionAndCalendarChanges() {
+        // Switching between two filters with identical photo counts bumps gridGeneration.
+        let filterAKey = CalendarRebuildIdentity.key(gridGeneration: 10, memoriesKey: 3, libraryRowsRevision: 7, placeRevision: 2)
+        let filterBKey = CalendarRebuildIdentity.key(gridGeneration: 11, memoriesKey: 3, libraryRowsRevision: 7, placeRevision: 2)
+        XCTAssertNotEqual(filterAKey, filterBKey)
+
+        // Renaming or moving a place bumps placeRevision and invalidates calendar titles.
+        let renamedPlaceKey = CalendarRebuildIdentity.key(gridGeneration: 10, memoriesKey: 3, libraryRowsRevision: 7, placeRevision: 3)
+        XCTAssertNotEqual(filterAKey, renamedPlaceKey)
+
+        // Live environment calendar changes (time zone or first weekday) invalidate taskKey.
+        let laMon = fixedCalendar(timeZoneID: "America/Los_Angeles", firstWeekday: 2)
+        let tokyoMon = fixedCalendar(timeZoneID: "Asia/Tokyo", firstWeekday: 2)
+        let tokyoSun = fixedCalendar(timeZoneID: "Asia/Tokyo", firstWeekday: 1)
+
+        let taskLA = CalendarRebuildIdentity.taskKey(baseKey: filterAKey, calendar: laMon)
+        let taskTokyo = CalendarRebuildIdentity.taskKey(baseKey: filterAKey, calendar: tokyoMon)
+        let taskTokyoSun = CalendarRebuildIdentity.taskKey(baseKey: filterAKey, calendar: tokyoSun)
+        XCTAssertNotEqual(taskLA, taskTokyo)
+        XCTAssertNotEqual(taskTokyo, taskTokyoSun)
+    }
+
+    func testDayScopedMemoriesDoNotLeakForDaysWithoutVisiblePhotos() throws {
+        let cal = fixedCalendar(timeZoneID: "UTC")
+        let input = CalendarAggregationInput(
+            photos: [
+                CalendarPhotoItem(id: "p1", localDayKey: "2026-10-14", placeName: "Kyoto"),
+            ],
+            dayMemories: [
+                // Day with a visible photo: should remain attached.
+                CalendarDayMemoryItem(dayKey: "2026-10-14", isOwn: true, count: 1),
+                // Days excluded by an active filter: must not leak into Month or Through the Year.
+                CalendarDayMemoryItem(dayKey: "2026-10-02", isOwn: false, count: 2),
+                CalendarDayMemoryItem(dayKey: "2026-08-03", isOwn: true, count: 1),
+            ],
+            ownPhotoByID: ["p1": true]
+        )
+
+        let snapshot = CalendarBrowseBuilder.build(input: input, calendar: cal)
+        let oct = try XCTUnwrap(snapshot.index.monthSummary(year: 2026, month: 10))
+        let aug = try XCTUnwrap(snapshot.index.monthSummary(year: 2026, month: 8))
+        let year = snapshot.index.yearSummary(year: 2026)
+
+        // Visible day keeps its day-scoped memory and writer dot.
+        let day14 = try XCTUnwrap(oct.day(number: 14))
+        XCTAssertEqual(day14.photoCount, 1)
+        XCTAssertEqual(day14.writtenMemoryCount, 1)
+        XCTAssertEqual(day14.writer, .me)
+
+        // Filtered-out days create no buckets, no dots, no selection, and no Through the Year warmth.
+        XCTAssertNil(oct.day(number: 2))
+        XCTAssertNil(aug.day(number: 3))
+        XCTAssertEqual(aug.photoCount, 0)
+        XCTAssertEqual(aug.writtenMemoryCount, 0)
+        XCTAssertTrue(aug.dayTones().allSatisfy { $0 == .empty })
+        XCTAssertEqual(year.writtenMemoryCount, 1)
+
+        // Navigating to an empty month never picks a filtered-out day memory.
+        let today = try XCTUnwrap(CalendarDayKey(year: 2026, month: 8, day: 15))
+        XCTAssertNil(aug.defaultSelectedDayKey(today: today))
+
+        // Defensive check: dayMemoryEntries never leaks day-scoped memories for a zero-photo summary.
+        let rawIndex = CalendarMemorySummary.aggregate(
+            photos: [],
+            dayMemories: [CalendarDayMemoryItem(dayKey: "2026-08-03", isOwn: true, count: 1)],
+            calendar: cal
+        )
+        let zeroPhotoDay = try XCTUnwrap(rawIndex.monthSummary(year: 2026, month: 8)?.day(number: 3))
+        XCTAssertEqual(zeroPhotoDay.photoCount, 0)
+        let strayDayMemory = CollectionMemory(scope: .day, scopeKey: "2026-08-03", text: "Unfiltered memory")
+        XCTAssertTrue(CalendarBrowseBuilder.dayMemoryEntries(for: zeroPhotoDay, memories: [], dayMemories: [strayDayMemory]).isEmpty)
+    }
+
+    func testHeadingFormattersHonorInjectedCalendarTimeZoneAcrossDSTBoundaries() throws {
+        let locale = Locale(identifier: "en_US")
+        let oct2026 = try XCTUnwrap(CalendarYearMonth(year: 2026, month: 10))
+        let oct1 = try XCTUnwrap(CalendarDayKey(year: 2026, month: 10, day: 1))
+        // 2026-09-06 is a midnight DST spring-forward boundary in America/Santiago (00:00 -> 01:00).
+        let sep2026 = try XCTUnwrap(CalendarYearMonth(year: 2026, month: 9))
+        let dstDay = try XCTUnwrap(CalendarDayKey(year: 2026, month: 9, day: 6))
+
+        for tzID in ["America/Los_Angeles", "UTC", "Asia/Tokyo", "America/Santiago"] {
+            let cal = fixedCalendar(timeZoneID: tzID)
+            XCTAssertEqual(
+                CalendarBrowseBuilder.monthTitle(for: oct2026, calendar: cal, locale: locale),
+                "October 2026",
+                "monthTitle shifted in \(tzID)"
+            )
+            XCTAssertEqual(
+                CalendarBrowseBuilder.shortMonthTitle(for: oct2026, calendar: cal, locale: locale),
+                "October",
+                "shortMonthTitle shifted in \(tzID)"
+            )
+            XCTAssertEqual(
+                CalendarBrowseBuilder.dayHeading(for: oct1, calendar: cal, locale: locale),
+                "Oct 1",
+                "dayHeading(2026-10-01) shifted in \(tzID)"
+            )
+            XCTAssertEqual(
+                CalendarBrowseBuilder.monthTitle(for: sep2026, calendar: cal, locale: locale),
+                "September 2026",
+                "monthTitle(Sep 2026) shifted in \(tzID)"
+            )
+            XCTAssertEqual(
+                CalendarBrowseBuilder.dayHeading(for: dstDay, calendar: cal, locale: locale),
+                "Sep 6",
+                "dayHeading(2026-09-06 DST) shifted in \(tzID)"
+            )
+        }
+    }
+
+    func testBrowseModeForcesGridAndShowsZoomControlWhenLibraryScopeIsActive() {
+        XCTAssertEqual(MomentsBrowseMode.grid.effectiveMode(hasLibraryScope: false), .grid)
+        XCTAssertEqual(MomentsBrowseMode.calendar.effectiveMode(hasLibraryScope: false), .calendar)
+        XCTAssertEqual(MomentsBrowseMode.grid.effectiveMode(hasLibraryScope: true), .grid)
+        XCTAssertEqual(MomentsBrowseMode.calendar.effectiveMode(hasLibraryScope: true), .grid)
+
+        XCTAssertTrue(MomentsBrowseMode.grid.effectiveMode(hasLibraryScope: false).showsZoomControl)
+        XCTAssertFalse(MomentsBrowseMode.calendar.effectiveMode(hasLibraryScope: false).showsZoomControl)
+        XCTAssertTrue(MomentsBrowseMode.calendar.effectiveMode(hasLibraryScope: true).showsZoomControl)
+    }
 }

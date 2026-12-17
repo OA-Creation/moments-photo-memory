@@ -9,6 +9,32 @@ enum MomentsBrowseMode: String, CaseIterable, Identifiable, Sendable {
 
     static let sceneStorageKey = "moments.library.browseMode"
     var id: String { rawValue }
+
+    /// Scoped person/place views hide the mode switcher, so they render as Grid without overwriting `@SceneStorage`.
+    func effectiveMode(hasLibraryScope: Bool) -> MomentsBrowseMode { hasLibraryScope ? .grid : self }
+    var showsZoomControl: Bool { self == .grid }
+}
+
+/// Stable rebuild identity for `CalendarBrowseView`, keyed on `gridGeneration` and calendar environment.
+enum CalendarRebuildIdentity {
+    static func key(gridGeneration: Int, memoriesKey: Int, libraryRowsRevision: Int, placeRevision: Int) -> Int {
+        var hasher = Hasher()
+        hasher.combine(gridGeneration)
+        hasher.combine(memoriesKey)
+        hasher.combine(libraryRowsRevision)
+        hasher.combine(placeRevision)
+        return hasher.finalize()
+    }
+
+    static func taskKey(baseKey: Int, calendar: Calendar) -> Int {
+        var hasher = Hasher()
+        hasher.combine(baseKey)
+        hasher.combine(calendar.identifier)
+        hasher.combine(calendar.timeZone.identifier)
+        hasher.combine(calendar.timeZone.secondsFromGMT())
+        hasher.combine(calendar.firstWeekday)
+        return hasher.finalize()
+    }
 }
 
 /// Centralized policy for the Mac calendar & four-season view (P-FilterCal Q3 A + Q4 A, #41).
@@ -102,7 +128,21 @@ enum CalendarBrowseBuilder {
         calendar: Calendar = .current,
         policy: CalendarMemoryPolicy = .recommended
     ) -> CalendarBrowseSnapshot {
-        let index = CalendarMemorySummary.aggregate(photos: input.photos, dayMemories: input.dayMemories, calendar: calendar, policy: policy)
+        let gregorian = formattingCalendar(from: calendar)
+        var activeDayKeys: Set<String> = []
+        activeDayKeys.reserveCapacity(input.photos.count)
+        for photo in input.photos {
+            if !photo.dateWasCorrected, let raw = photo.localDayKey, let parsed = CalendarDayKey(parsing: raw) {
+                activeDayKeys.insert(parsed.keyString)
+            } else if let date = photo.captureDate, let parsed = CalendarDayKey(date: date, calendar: gregorian) {
+                activeDayKeys.insert(parsed.keyString)
+            }
+        }
+        let scopedDayMemories = input.dayMemories.filter { memory in
+            guard let parsed = CalendarDayKey(parsing: memory.dayKey) else { return false }
+            return activeDayKeys.contains(parsed.keyString)
+        }
+        let index = CalendarMemorySummary.aggregate(photos: input.photos, dayMemories: scopedDayMemories, calendar: calendar, policy: policy)
         var contributors: [CalendarDayKey: CalendarContributorFlags] = [:]
         contributors.reserveCapacity(index.daysByKey.count)
         for (dayKey, summary) in index.daysByKey {
@@ -177,6 +217,7 @@ enum CalendarBrowseBuilder {
         dayMemories: [CollectionMemory],
         limit: Int = MacCalendarPolicy.recommended.maxDrawerMemories
     ) -> [CalendarDayMemoryEntry] {
+        guard day.photoCount > 0 else { return [] }
         let photoIDSet = Set(day.photoIDs)
         var entries: [CalendarDayMemoryEntry] = dayMemories.compactMap { cm in
             guard cm.scope == .day, cm.scopeKey == day.dayKey.keyString else { return nil }
@@ -201,16 +242,34 @@ enum CalendarBrowseBuilder {
         return Array(symbols[first...] + symbols[..<first])
     }
 
-    static func monthTitle(for ym: CalendarYearMonth, calendar: Calendar = .current) -> String {
-        ym.firstDay.startOfDay(in: calendar)?.formatted(.dateTime.year().month(.wide)) ?? ym.keyString
+    private static func formattingCalendar(from calendar: Calendar) -> Calendar {
+        if calendar.identifier == .gregorian { return calendar }
+        var gregorian = Calendar(identifier: .gregorian)
+        gregorian.timeZone = calendar.timeZone
+        gregorian.firstWeekday = calendar.firstWeekday
+        gregorian.locale = calendar.locale
+        return gregorian
     }
 
-    static func shortMonthTitle(for ym: CalendarYearMonth, calendar: Calendar = .current) -> String {
-        ym.firstDay.startOfDay(in: calendar)?.formatted(.dateTime.month(.wide)) ?? "\(ym.month)"
+    private static func formatStyle(_ base: Date.FormatStyle, calendar: Calendar, locale: Locale?) -> Date.FormatStyle {
+        let gregorian = formattingCalendar(from: calendar)
+        var style = base
+        style.calendar = gregorian
+        style.timeZone = gregorian.timeZone
+        if let resolvedLocale = locale ?? calendar.locale { style.locale = resolvedLocale }
+        return style
     }
 
-    static func dayHeading(for key: CalendarDayKey, calendar: Calendar = .current) -> String {
-        key.startOfDay(in: calendar)?.formatted(.dateTime.month(.abbreviated).day()) ?? key.keyString
+    static func monthTitle(for ym: CalendarYearMonth, calendar: Calendar = .current, locale: Locale? = nil) -> String {
+        ym.firstDay.startOfDay(in: calendar)?.formatted(formatStyle(.dateTime.year().month(.wide), calendar: calendar, locale: locale)) ?? ym.keyString
+    }
+
+    static func shortMonthTitle(for ym: CalendarYearMonth, calendar: Calendar = .current, locale: Locale? = nil) -> String {
+        ym.firstDay.startOfDay(in: calendar)?.formatted(formatStyle(.dateTime.month(.wide), calendar: calendar, locale: locale)) ?? "\(ym.month)"
+    }
+
+    static func dayHeading(for key: CalendarDayKey, calendar: Calendar = .current, locale: Locale? = nil) -> String {
+        key.startOfDay(in: calendar)?.formatted(formatStyle(.dateTime.month(.abbreviated).day(), calendar: calendar, locale: locale)) ?? key.keyString
     }
 
     static func seasonToneColor(for level: SeasonToneLevel) -> Color {
