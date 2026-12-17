@@ -245,6 +245,7 @@ screens from here together with the shared app files listed in
 | `macos/MomentsCore/Sources/MomentsCore/Import` | Which files a folder import reads, the line of folder imports (`FolderImportQueue`: waiting, stopped, failed), Apple Photos' change history, progress throttling, duplicates across sources |
 | `macos/MomentsCore/Sources/MomentsCore/Library` | Year recaps, seasonal shelf-hint policy (`YearRecapBuilder.swift`), and the three automatic collections (`SmartCollectionsBuilder.swift`) |
 | `macos/MomentsCore/Sources/MomentsCore/Media` | The paper plane's arrival, where the memory card floats, QuickTime metadata |
+| `macos/MomentsCore/Sources/MomentsCore/Memories` | Couple ritual pure logic: the 5 heart stamps, blind-box open-together mask state machine, days-together and milestone countdowns, time capsule 24-hour undo rule, and centralized policy/copy keys |
 | `macos/MomentsCore/Sources/MomentsCore/MemoryBook` | What goes into a memory book, its page layout and Markdown, "Export All Memories" |
 | `macos/MomentsCore/Sources/MomentsCore/Pages` | What pages show worked out without the store: the single-slot Today card policy (`TodayCardPolicy.swift`) shared by Mac and iPhone Recent, how iCloud and sharing read on the first screen, the Chapters page and the notices, links to a page, whose library is on the phone, the synthetic demo states |
 | `macos/MomentsCore/Sources/MomentsCore/People` | Face grouping maths, assigning faces to people, the face index, relations |
