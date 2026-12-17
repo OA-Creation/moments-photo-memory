@@ -45,24 +45,18 @@ enum PhoneJournalingSuggestionsAvailability {
         #else
         frameworkAvailable = false
         #endif
-
         let isSimulator: Bool
         #if targetEnvironment(simulator)
         isSimulator = true
         #else
         isSimulator = false
         #endif
-
         let osSupported: Bool
-        if #available(iOS 17.2, *) {
-            osSupported = true
-        } else {
-            osSupported = false
-        }
+        if #available(iOS 17.2, *) { osSupported = true } else { osSupported = false }
 
-        let profileAllowsSuggestions: Bool? = embeddedProvisioningProfileData(in: bundle).map {
-            entitlementAllowsSuggestions(inProvisioningProfileData: $0)
-        }
+        let profileAllows: Bool? = bundle.url(forResource: "embedded", withExtension: "mobileprovision")
+            .flatMap { try? Data(contentsOf: $0) }
+            .map { entitlementAllowsSuggestions(inProvisioningProfileData: $0) }
         let container: String = (bundle.object(forInfoDictionaryKey: signedContainerInfoKey) as? String ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -71,7 +65,7 @@ enum PhoneJournalingSuggestionsAvailability {
             isSimulator: isSimulator,
             osSupported: osSupported,
             isPhoneIdiom: isPhoneIdiom,
-            profileAllowsSuggestions: profileAllowsSuggestions,
+            profileAllowsSuggestions: profileAllows,
             hasSignedEntitlementContext: !container.isEmpty
         )
     }
@@ -80,43 +74,20 @@ enum PhoneJournalingSuggestionsAvailability {
     /// checks whether `com.apple.developer.journal.allow` permits suggestions.
     static func entitlementAllowsSuggestions(inProvisioningProfileData data: Data) -> Bool {
         guard let plistData = extractPlistData(from: data),
-              let raw = try? PropertyListSerialization.propertyList(
-                from: plistData,
-                options: [],
-                format: nil
-              ) as? [String: Any],
+              let raw = try? PropertyListSerialization.propertyList(from: plistData, options: [], format: nil) as? [String: Any],
               let entitlements = raw["Entitlements"] as? [String: Any],
               let value = entitlements[entitlementKey]
-        else {
-            return false
-        }
-        if let allowedValues = value as? [String] {
-            return allowedValues.contains(requiredEntitlementValue)
-        }
-        if let allowedFlag = value as? Bool {
-            return allowedFlag
-        }
+        else { return false }
+        if let allowedValues = value as? [String] { return allowedValues.contains(requiredEntitlementValue) }
+        if let allowedFlag = value as? Bool { return allowedFlag }
         return false
     }
 
-    private static func embeddedProvisioningProfileData(in bundle: Bundle) -> Data? {
-        guard let url = bundle.url(forResource: "embedded", withExtension: "mobileprovision") else {
-            return nil
-        }
-        return try? Data(contentsOf: url)
-    }
-
     private static func extractPlistData(from data: Data) -> Data? {
-        let xmlStart = Data("<?xml".utf8)
-        let plistStart = Data("<plist".utf8)
-        let plistEnd = Data("</plist>".utf8)
-
-        let startRange: Range<Data.Index>? = data.range(of: xmlStart) ?? data.range(of: plistStart)
+        let startRange: Range<Data.Index>? = data.range(of: Data("<?xml".utf8)) ?? data.range(of: Data("<plist".utf8))
         guard let start = startRange?.lowerBound,
-              let endRange = data.range(of: plistEnd, in: start..<data.endIndex)
-        else {
-            return nil
-        }
+              let endRange = data.range(of: Data("</plist>".utf8), in: start..<data.endIndex)
+        else { return nil }
         return data.subdata(in: start..<endRange.upperBound)
     }
 }

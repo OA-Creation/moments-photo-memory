@@ -1,11 +1,8 @@
 import Foundation
 
 /// Platform-neutral snapshot of the text hints a person chose inside Apple's
-/// out-of-process `JournalingSuggestionsPicker` (Product #24).
-///
-/// Only the hints from the single suggestion the user explicitly selected are
-/// copied into this value; no raw coordinates, photos, contacts, or system
-/// history are retained.
+/// out-of-process `JournalingSuggestionsPicker` (Product #24). Only hints from
+/// the single picked suggestion are copied; no coordinates, photos, or contacts.
 public struct JournalingSuggestionInput: Equatable, Sendable {
     public let title: String
     public let reflectionPrompt: String?
@@ -60,12 +57,8 @@ public struct JournalingSuggestionPrefill: Equatable, Sendable {
         self.draftText = draftText
     }
 
-    public var isEmpty: Bool {
-        draftText.isEmpty
-    }
+    public var isEmpty: Bool { draftText.isEmpty }
 
-    /// Quiet metadata summary (place and/or date) shown softly beside the editor
-    /// after a suggestion is applied.
     public var contextHintSummary: String? {
         let parts: [String] = [placeHint, dateHint].compactMap { $0 }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
@@ -90,33 +83,17 @@ public enum JournalingSuggestionDraftBuilder {
 
         let startingLine: String? = cleanPrompt ?? cleanTitle ?? cleanMedia ?? cleanWorkout
         let placeHint: String? = combinedPlace(place: cleanPlace, city: cleanCity)
-
-        let dateHint: String?
-        let isDifferentDay: Bool
-        if let date = input.date {
-            dateHint = formattedDateHint(date, calendar: calendar, locale: locale)
-            if let sheetDayDate {
-                isDifferentDay = !calendar.isDate(date, inSameDayAs: sheetDayDate)
-            } else {
-                isDifferentDay = true
-            }
-        } else {
-            dateHint = nil
-            isDifferentDay = false
-        }
+        let dateHint: String? = input.date.map { formattedDateHint($0, calendar: calendar, locale: locale) }
+        let isDifferentDay: Bool = input.date.map { date in
+            sheetDayDate.map { !calendar.isDate(date, inSameDayAs: $0) } ?? true
+        } ?? false
 
         var parts: [String] = []
-        if let startingLine {
-            parts.append(startingLine)
-        }
-
+        if let startingLine { parts.append(startingLine) }
         if let placePart = unmentionedPlaceHint(place: cleanPlace, city: cleanCity, in: startingLine) {
             parts.append(placePart)
         }
-
-        if let dateHint, isDifferentDay || parts.isEmpty {
-            parts.append(dateHint)
-        }
+        if let dateHint, isDifferentDay || parts.isEmpty { parts.append(dateHint) }
 
         return JournalingSuggestionPrefill(
             startingLine: startingLine,
@@ -131,17 +108,12 @@ public enum JournalingSuggestionDraftBuilder {
     /// discarding words the user already typed.
     public static func merge(prefill: JournalingSuggestionPrefill, into existingDraft: String) -> String {
         guard !prefill.isEmpty else { return existingDraft }
-        let trimmedExisting: String = existingDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmedExisting.isEmpty {
+        if existingDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return prefill.draftText
         }
-        if existingDraft.contains(prefill.draftText) {
-            return existingDraft
-        }
+        if existingDraft.contains(prefill.draftText) { return existingDraft }
         var kept: String = existingDraft
-        while kept.last?.isNewline == true {
-            kept.removeLast()
-        }
+        while kept.last?.isNewline == true { kept.removeLast() }
         return "\(kept)\n\n\(prefill.draftText)"
     }
 
@@ -155,52 +127,30 @@ public enum JournalingSuggestionDraftBuilder {
     }
 
     private static func formattedMedia(title: String?, artist: String?) -> String? {
-        let cleanTitle: String? = normalized(title)
-        let cleanArtist: String? = normalized(artist)
-        switch (cleanTitle, cleanArtist) {
-        case let (t?, a?):
-            if t.localizedCaseInsensitiveContains(a) {
-                return t
-            }
-            return "\(t) — \(a)"
-        case let (t?, nil):
-            return t
-        case let (nil, a?):
-            return a
-        case (nil, nil):
-            return nil
+        switch (normalized(title), normalized(artist)) {
+        case let (t?, a?): return t.localizedCaseInsensitiveContains(a) ? t : "\(t) — \(a)"
+        case let (t?, nil): return t
+        case let (nil, a?): return a
+        case (nil, nil): return nil
         }
     }
 
     private static func combinedPlace(place: String?, city: String?) -> String? {
         switch (place, city) {
         case let (p?, c?):
-            if p.localizedCaseInsensitiveContains(c) {
-                return p
-            }
-            if c.localizedCaseInsensitiveContains(p) {
-                return c
-            }
+            if p.localizedCaseInsensitiveContains(c) { return p }
+            if c.localizedCaseInsensitiveContains(p) { return c }
             return "\(p), \(c)"
-        case let (p?, nil):
-            return p
-        case let (nil, c?):
-            return c
-        case (nil, nil):
-            return nil
+        case let (p?, nil): return p
+        case let (nil, c?): return c
+        case (nil, nil): return nil
         }
     }
 
     private static func unmentionedPlaceHint(place: String?, city: String?, in startingLine: String?) -> String? {
-        guard let startingLine else {
-            return combinedPlace(place: place, city: city)
-        }
-        let includePlace: String? = place.flatMap {
-            startingLine.localizedCaseInsensitiveContains($0) ? nil : $0
-        }
-        let includeCity: String? = city.flatMap {
-            startingLine.localizedCaseInsensitiveContains($0) ? nil : $0
-        }
+        guard let startingLine else { return combinedPlace(place: place, city: city) }
+        let includePlace: String? = place.flatMap { startingLine.localizedCaseInsensitiveContains($0) ? nil : $0 }
+        let includeCity: String? = city.flatMap { startingLine.localizedCaseInsensitiveContains($0) ? nil : $0 }
         return combinedPlace(place: includePlace, city: includeCity)
     }
 
@@ -226,12 +176,7 @@ public enum JournalingSuggestionsAvailabilityRule {
         profileAllowsSuggestions: Bool?,
         hasSignedEntitlementContext: Bool
     ) -> Bool {
-        guard frameworkAvailable, !isSimulator, osSupported, isPhoneIdiom else {
-            return false
-        }
-        if let profileAllowsSuggestions {
-            return profileAllowsSuggestions
-        }
-        return hasSignedEntitlementContext
+        guard frameworkAvailable, !isSimulator, osSupported, isPhoneIdiom else { return false }
+        return profileAllowsSuggestions ?? hasSignedEntitlementContext
     }
 }
