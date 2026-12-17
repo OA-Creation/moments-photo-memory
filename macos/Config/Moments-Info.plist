@@ -7,6 +7,10 @@
 	     container from here instead of spelling it out. -->
 	<key>MomentsCloudKitContainerIdentifier</key>
 	<string>$(MOMENTS_ICLOUD_CONTAINER)</string>
+	<!-- Shared App Group identifier read by WidgetSnapshotWriter (gated by
+	     the com.apple.security.application-groups entitlement at runtime). -->
+	<key>MomentsAppGroupIdentifier</key>
+	<string>$(MOMENTS_APP_GROUP)</string>
 	<!-- Host of the feedback relay "Send Diagnostics…" posts to. Empty in
 	     committed builds (only "Save as File…" is offered); set in
 	     Local.xcconfig. -->

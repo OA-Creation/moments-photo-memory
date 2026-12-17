@@ -292,6 +292,8 @@ jobs:
           fi
           grep -q "<string>iCloud.com.momentsphotomemory.Moments</string>" "$profile_plist" \
             || { echo "::error::Provisioning profile does not include iCloud.com.momentsphotomemory.Moments."; exit 1; }
+          grep -q "<string>group.com.momentsphotomemory.Moments</string>" "$profile_plist" \
+            || { echo "::error::Provisioning profile does not include App Group group.com.momentsphotomemory.Moments."; exit 1; }
 
           xcode_profiles="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
           legacy_profiles="$HOME/Library/MobileDevice/Provisioning Profiles"
@@ -496,6 +498,8 @@ jobs:
           }
           grep -q "<string>$container</string>" "$RELEASE_OUT/entitlements.plist" \
             || { echo "::error::Signed app does not name iCloud container $container."; exit 1; }
+          grep -q "<string>group.com.momentsphotomemory.Moments</string>" "$RELEASE_OUT/entitlements.plist" \
+            || { echo "::error::Signed app does not name App Group group.com.momentsphotomemory.Moments."; exit 1; }
           signed_keychain_groups="$(entitlement keychain-access-groups)"
           grep -qF "${APPLE_TEAM_ID}.${bundle_id}" <<<"$signed_keychain_groups" \
             || { echo "::error::Signed app keychain-access-groups does not include ${APPLE_TEAM_ID}.${bundle_id}."; exit 1; }
