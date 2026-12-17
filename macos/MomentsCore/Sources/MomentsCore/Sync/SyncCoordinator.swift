@@ -17,6 +17,23 @@ public protocol SyncLocalStore: AnyObject {
     /// memories with their earlier versions, a memory's earlier versions).
     @discardableResult
     func applyDeletion(_ key: SyncRecordKey) -> Set<SyncRecordKey>
+    /// Insert or update from the server and report whether the record is now
+    /// present locally. Defaults to calling ``apply(_:)`` then ``record(for:)``.
+    func applyCheckingPresence(_ incoming: SyncRecord) -> Bool
+}
+
+public extension SyncLocalStore {
+    func applyCheckingPresence(_ incoming: SyncRecord) -> Bool {
+        apply(incoming)
+        return record(for: incoming.key) != nil
+    }
+}
+
+/// One pending change's CloudKit record name for `CKSyncEngine` registration,
+/// computed without reading local records or encoding wire payloads.
+public enum PendingRecordRegistration: Equatable, Sendable {
+    case save(recordName: String)
+    case delete(recordName: String)
 }
 
 /// One change ready for the server, in the wire spelling.
@@ -48,8 +65,18 @@ public final class SyncCoordinator {
     /// `.ownPreviews`). Any record whose ``SyncRecordType/spaces`` leaves out
     /// this space is refused at every send, reconcile, scope and fetch entry.
     public let space: SyncSpace
+    public let scaleEnabled: Bool
     public private(set) var pending: SyncPendingQueue
     private let local: SyncLocalStore
+    private let now: () -> Date
+    private var pendingDirty = false
+    private var pendingMustFlushImmediately = false
+    private var pendingDrainedSinceFlush = 0
+    private var lastPendingFlushAt: Date?
+    private(set) var pendingFlushWriteCount = 0
+    static let pendingThrottleMinCount = 500
+    static let pendingThrottleMaxDrained = 3_000
+    static let pendingThrottleInterval: TimeInterval = 2.0
     /// Optional custom wire record-name builder (for example
     /// ``OwnZoneRecordName/make(type:wireID:key:)`` in `.own` / `.ownPreviews`).
     private let recordNameBuilder: ((SyncRecordType, String) -> String)?
@@ -151,7 +178,9 @@ public final class SyncCoordinator {
         database: SyncDatabaseScope,
         space: SyncSpace = .shared,
         local: SyncLocalStore,
-        recordNameBuilder: ((SyncRecordType, String) -> String)? = nil
+        recordNameBuilder: ((SyncRecordType, String) -> String)? = nil,
+        scaleEnabled: Bool? = nil,
+        now: @escaping () -> Date = Date.init
     ) {
         self.accounts = accounts
         self.state = state
@@ -159,11 +188,57 @@ public final class SyncCoordinator {
         self.space = space
         self.local = local
         self.recordNameBuilder = recordNameBuilder
+        self.scaleEnabled = scaleEnabled ?? state.scaleEnabled
+        self.now = now
         self.pending = state.loadPending()
         self.heldBackKeys = state.loadHeldBackKeys()
         // After a restore the owner's Mac, too, knows the zone only once it
         // has fetched it again.
         self.fetchedWholeZone = database == .privateDatabase && !state.isCatchingUpAfterRestore
+    }
+
+    private func enqueuePendingSave(_ key: SyncRecordKey) {
+        pending.enqueueSave(key)
+        pendingDirty = true
+        pendingMustFlushImmediately = true
+    }
+
+    private func enqueuePendingDelete(_ key: SyncRecordKey) {
+        pending.enqueueDelete(key)
+        pendingDirty = true
+        pendingMustFlushImmediately = true
+    }
+
+    private func discardPending(_ key: SyncRecordKey) {
+        guard pending.pending(key) != nil else { return }
+        pending.discard(key)
+        pendingDirty = true
+        pendingMustFlushImmediately = true
+    }
+
+    private func markPendingSent(_ change: SyncPendingChange, allowThrottle: Bool) {
+        guard pending.markSent(change) else { return }
+        pendingDirty = true
+        if allowThrottle && change.operation == .save {
+            pendingDrainedSinceFlush += 1
+        } else {
+            pendingMustFlushImmediately = true
+        }
+    }
+
+    func removeAllPending() {
+        guard !pending.isEmpty else { return }
+        pending.removeAll()
+        pendingDirty = true
+        pendingMustFlushImmediately = true
+    }
+
+    private func orderedBaseKeys() -> [SyncRecordKey] {
+        bucketed(state.allBaseKeys(), key: { $0 })
+    }
+
+    private func bucketed<T>(_ items: [T], key: (T) -> SyncRecordKey) -> [T] {
+        scaleEnabled ? SyncStateStore.bucketedByShard(items, key: key) : items
     }
 
     private func makeRecordName(type: SyncRecordType, wireID: String) -> String {
@@ -221,7 +296,7 @@ public final class SyncCoordinator {
             deferred.insert(record.key)
             return
         }
-        pending.enqueueSave(record.key)
+        enqueuePendingSave(record.key)
     }
 
     /// Undoes what this Mac may not do to the other person's photos (a hand
@@ -233,8 +308,10 @@ public final class SyncCoordinator {
     /// back: take the snapshot again then.
     @discardableResult
     public func putBackMoves(in records: [SyncRecord]) -> Bool {
+        if scaleEnabled && !state.hasNonLocalMedia { return false }
         var putBack = false
-        for record in records where record.type == .mediaItem {
+        for record in bucketed(records.filter { $0.type == .mediaItem }, key: \.key) {
+            if scaleEnabled && !state.isNonLocalMedia(for: record.key) { continue }
             guard let base = state.base(for: record.key),
                   accounts.role(of: base.fields["ownerAccountID"]?.stringValue) != .me else { continue }
             guard ownersChoices(record, keptFrom: base) != record,
@@ -378,7 +455,7 @@ public final class SyncCoordinator {
             var next: SyncRecordKey? = SyncRecordKey(target, id)
             while let key = next, !keys.contains(key), let parent = local.record(for: key) {
                 keys.insert(key)
-                if state.baseEntry(for: key) == nil, pushOnly?(parent) ?? true, !waitsForCatchUp(key) { pending.enqueueSave(key) }
+                if !state.hasBase(for: key), pushOnly?(parent) ?? true, !waitsForCatchUp(key) { enqueuePendingSave(key) }
                 next = target == .place ? ref(parent, "parentID").map { SyncRecordKey(.place, $0) } : nil
             }
         }
@@ -527,7 +604,7 @@ public final class SyncCoordinator {
     /// this Mac drops its copy and its zone copy.
     private func letGo(_ key: SyncRecordKey) {
         setAsideKeys.remove(key)
-        pending.discard(key)
+        discardPending(key)
         state.removeBase(key)
         sharedKeys?.remove(key)
         deferred.remove(key)
@@ -546,7 +623,7 @@ public final class SyncCoordinator {
     /// (``restoreSetAside(trips:)``). Their Mac's deletion clears the zone
     /// copy here too.
     private func setAside(_ key: SyncRecordKey) {
-        pending.discard(key)
+        discardPending(key)
         sharedKeys?.remove(key)
         deferred.remove(key)
         setAsideKeys.insert(key)
@@ -577,7 +654,7 @@ public final class SyncCoordinator {
         photosBack.removeAll()
         guard !trips.isEmpty || !photos.isEmpty else { return }
         var returning: [SyncRecord] = []
-        for key in state.allBaseKeys() {
+        for key in orderedBaseKeys() {
             guard let base = state.base(for: key), isOnOthersPhoto(base), let photo = zonePhoto(of: base) else { continue }
             let tripID = ref(photo, "tripID")
             guard photos.contains(photo.key) || tripID.map({ trips.contains($0) }) ?? false else { continue }
@@ -596,7 +673,7 @@ public final class SyncCoordinator {
         guard ignoresKey?(key) != true else { return }
         deferred.remove(key)
         guard key.type.spaces.contains(space) else {
-            pending.discard(key)
+            discardPending(key)
             return
         }
         if let pushOnly, let base = state.base(for: key), !pushOnly(base) { return }
@@ -605,17 +682,17 @@ public final class SyncCoordinator {
             if !leftTheShareHere(base) { letGo(key) }
             return
         }
-        if state.baseEntry(for: key) != nil {
-            pending.enqueueDelete(key)
+        if state.hasBase(for: key) {
+            enqueuePendingDelete(key)
         } else if isPhoneMode, savesInFlight[key] != nil {
             // The first save is already on its way up: leave a delete
             // tombstone so the deletion goes out once the save lands.
-            pending.enqueueDelete(key)
+            enqueuePendingDelete(key)
         } else {
             // Never reached the server: forget the unsent save. While
             // catching up after a restore the zone may hold it all the same:
             // its copy does not come back (``restoredKeys``).
-            pending.discard(key)
+            discardPending(key)
         }
     }
 
@@ -629,8 +706,8 @@ public final class SyncCoordinator {
     /// record that left the phone together with a photo it rests on).
     func discardUnsentSave(_ key: SyncRecordKey) {
         deferred.remove(key)
-        if state.baseEntry(for: key) == nil {
-            pending.discard(key)
+        if !state.hasBase(for: key) {
+            discardPending(key)
         }
     }
 
@@ -643,7 +720,7 @@ public final class SyncCoordinator {
         guard let ignoresKey else { return false }
         var changed = false
         for key in pending.keys(for: .save) + pending.keys(for: .delete) where ignoresKey(key) {
-            pending.discard(key)
+            discardPending(key)
             deferred.remove(key)
             savesInFlight.removeValue(forKey: key)
             changed = true
@@ -660,7 +737,7 @@ public final class SyncCoordinator {
         local.apply(result.merged)
         keep(result.keptRevisions)
         if result.needsUpload, pushOnly?(result.merged) ?? true {
-            pending.enqueueSave(mine.key)
+            enqueuePendingSave(mine.key)
         }
     }
 
@@ -676,12 +753,17 @@ public final class SyncCoordinator {
         if state.isCatchingUpAfterRestore { noteRestoredLibrary(localRecords) }
         var present = Set<SyncRecordKey>()
         present.reserveCapacity(localRecords.count)
-        for record in localRecords {
+        for record in bucketed(localRecords, key: \.key) {
             present.insert(record.key)
             // Set aside by the scope update that ran on this snapshot.
             guard pending.pending(record.key) == nil, !setAsideKeys.contains(record.key) else { continue }
-            if let base = state.base(for: record.key),
-               Self.comparable(record).digest == Self.comparable(base).digest {
+            if scaleEnabled {
+                if let baseDigest = state.baseComparableDigest(for: record.key),
+                   baseDigest == Self.comparableDigest(record) {
+                    continue
+                }
+            } else if let base = state.base(for: record.key),
+                      Self.comparable(record).digest == Self.comparable(base).digest {
                 continue
             }
             consider(record)
@@ -711,7 +793,10 @@ public final class SyncCoordinator {
         // Decided before anything is let go, while every photo is known.
         var deleting: [SyncRecordKey] = []
         var lettingGo: [SyncRecordKey] = []
-        for key in state.allBaseKeys() where key.type.spaces.contains(space) && ignoresKey?(key) != true && !present.contains(key) && pending.pending(key) == nil {
+        let missingKeys = state.allBaseKeys().filter {
+            $0.type.spaces.contains(space) && ignoresKey?($0) != true && !present.contains($0) && pending.pending($0) == nil
+        }
+        for key in bucketed(missingKeys, key: { $0 }) {
             guard let base = state.base(for: key), accounts.canEdit(base) else { continue }
             if setAsideKeys.contains(key) {
                 // Set aside with the other person's photo, which their Mac
@@ -735,7 +820,7 @@ public final class SyncCoordinator {
             }
         }
         for key in lettingGo { letGo(key) }
-        for key in deleting { pending.enqueueDelete(key) }
+        for key in deleting { enqueuePendingDelete(key) }
     }
 
     /// The zone holds this record as the other person's photo.
@@ -775,14 +860,14 @@ public final class SyncCoordinator {
             // full diff runs once the whole zone is here.
             let baseKeys = Set(state.allBaseKeys().filter { $0.type.spaces.contains(space) && ignoresKey?($0) != true })
             sharedKeys = keys.union(baseKeys)
-            for key in keys where state.baseEntry(for: key) == nil {
+            for key in keys where !state.hasBase(for: key) {
                 if let record = local.record(for: key), accounts.canEdit(record) {
-                    pending.enqueueSave(key)
+                    enqueuePendingSave(key)
                 }
             }
             for key in deferred where keys.contains(key) {
                 if let record = local.record(for: key), accounts.canEdit(record) {
-                    pending.enqueueSave(key)
+                    enqueuePendingSave(key)
                 }
             }
             deferred.removeAll()
@@ -792,20 +877,20 @@ public final class SyncCoordinator {
             return
         }
         let oldScope = scopeKeys ?? initialScope(newKeys: keys)
-        let unplaced = (sharedKeys ?? []).subtracting(oldScope).filter { state.baseEntry(for: $0) != nil }
+        let unplaced = (sharedKeys ?? []).subtracting(oldScope).filter { state.hasBase(for: $0) }
         scopeKeys = keys
         sharedKeys = keys.union(unplaced)
         let diff = SharingScopeResolver.difference(old: oldScope, new: keys)
-        for key in diff.upload where state.baseEntry(for: key) == nil {
+        for key in diff.upload where !state.hasBase(for: key) {
             if let record = local.record(for: key), accounts.canEdit(record) {
-                pending.enqueueSave(key)
+                enqueuePendingSave(key)
             }
         }
         // Back in the scope before its removal went out (a trip shared
         // again, or a delete undone): it stays in the zone.
         var returningTrips = Set(diff.upload.filter { $0.type == .trip }.map(\.id))
         for key in keys where pending.pending(key)?.operation == .delete {
-            pending.discard(key)
+            discardPending(key)
             if key.type == .trip { returningTrips.insert(key.id) }
         }
         if database == .privateDatabase {
@@ -817,17 +902,22 @@ public final class SyncCoordinator {
             // (their places, tags and chapters) stays in the zone, even when
             // this Mac's copy of the photo is gone.
             var stillUsed = Set<SyncRecordKey>()
-            for key in state.allBaseKeys() {
-                guard let base = state.base(for: key), hangsOffOthersPhotoStillShared(base, sharedTrips: sharedTrips) else { continue }
-                stillUsed.formUnion(pointedAt(by: base))
+            if !scaleEnabled || state.hasNonLocalMedia {
+                for key in orderedBaseKeys() {
+                    guard let base = state.base(for: key), hangsOffOthersPhotoStillShared(base, sharedTrips: sharedTrips) else { continue }
+                    stillUsed.formUnion(pointedAt(by: base))
+                }
             }
             // What left the scope, and the other person's photos with what
             // hangs off them, which follow the trip they are in whether or
             // not a scope here placed them.
             var leaving = Set(diff.removeFromZone).subtracting(stillUsed).filter { ignoresKey?($0) != true }
-            for key in state.allBaseKeys() where !keys.contains(key) && !setAsideKeys.contains(key) && ignoresKey?(key) != true {
-                if let base = state.base(for: key), photoOwner(of: base).map({ $0 != .me }) ?? false {
-                    leaving.insert(key)
+            if !scaleEnabled || state.hasNonLocalMedia {
+                let outsideCandidates = state.allBaseKeys().filter { !keys.contains($0) && !setAsideKeys.contains($0) && ignoresKey?($0) != true }
+                for key in bucketed(outsideCandidates, key: { $0 }) {
+                    if let base = state.base(for: key), photoOwner(of: base).map({ $0 != .me }) ?? false {
+                        leaving.insert(key)
+                    }
                 }
             }
             // Decided before anything changes, while every photo is in the
@@ -840,7 +930,8 @@ public final class SyncCoordinator {
             var deleting: [SyncRecordKey] = []
             var settingAside: [SyncRecordKey] = []
             var lettingGo: [SyncRecordKey] = []
-            for key in leaving.sorted() where !setAsideKeys.contains(key) {
+            let orderedLeaving = scaleEnabled ? SyncStateStore.bucketedByShard(Array(leaving), key: { $0 }) : leaving.sorted()
+            for key in orderedLeaving where !setAsideKeys.contains(key) {
                 guard let base = state.base(for: key),
                       !hangsOffOthersPhotoStillShared(base, sharedTrips: sharedTrips) else { continue }
                 if pending.pending(key)?.operation == .delete {
@@ -861,7 +952,7 @@ public final class SyncCoordinator {
                 }
             }
             for key in deleting {
-                pending.enqueueDelete(key)
+                enqueuePendingDelete(key)
                 sharedKeys?.remove(key)
             }
             for key in settingAside { setAside(key) }
@@ -878,7 +969,8 @@ public final class SyncCoordinator {
             // the zone is not all here yet (``zoneIsComplete``).
             let aTripIsMissingHere = state.allBaseKeys().contains { $0.type == .trip && local.record(for: $0) == nil }
             var leaving: [SyncRecordKey] = []
-            for key in state.allBaseKeys() where !keys.contains(key) && ignoresKey?(key) != true && pending.pending(key)?.operation != .delete {
+            let outsideCandidates = state.allBaseKeys().filter { !keys.contains($0) && ignoresKey?($0) != true && pending.pending($0)?.operation != .delete }
+            for key in bucketed(outsideCandidates, key: { $0 }) {
                 guard let base = state.base(for: key), accounts.canEdit(base) else { continue }
                 if hangsOffOwnPhoto(base) {
                     if onlyItsTripIsMissingHere(base) { continue }
@@ -888,7 +980,7 @@ public final class SyncCoordinator {
                 leaving.append(key)
             }
             if zoneIsComplete {
-                for key in leaving { pending.enqueueDelete(key) }
+                for key in leaving { enqueuePendingDelete(key) }
             } else if !leaving.isEmpty {
                 // Looked at again once the fetch is done.
                 waitedForWholeZone = true
@@ -896,7 +988,7 @@ public final class SyncCoordinator {
         }
         for key in deferred where keys.contains(key) {
             if let record = local.record(for: key), accounts.canEdit(record) {
-                pending.enqueueSave(key)
+                enqueuePendingSave(key)
             }
         }
         deferred.removeAll()
@@ -909,7 +1001,7 @@ public final class SyncCoordinator {
     /// may hold a newer copy of it, or the other person may have taken it
     /// out since the backup (``finishCatchingUpAfterRestore(localRecords:sharedKeys:saveLibrary:)``).
     private func waitsForCatchUp(_ key: SyncRecordKey) -> Bool {
-        state.isCatchingUpAfterRestore && state.baseEntry(for: key) == nil
+        state.isCatchingUpAfterRestore && !state.hasBase(for: key)
     }
 
     /// While catching up after a restore: the restored copy of each record
@@ -997,7 +1089,7 @@ public final class SyncCoordinator {
         var keys = Set<SyncRecordKey>()
         let inTheBackupsShare: Set<SyncRecordKey> = database == .sharedDatabase ? partnersShareInTheBackup(records) : []
         for record in records {
-            guard state.baseEntry(for: record.key) == nil,
+            guard !state.hasBase(for: record.key),
                   sharedKeys.map({ $0.contains(record.key) }) ?? true || inTheBackupsShare.contains(record.key) else { continue }
             if firstPass { keys.insert(record.key) }
             guard record.type.spec.ownership == .shared, record.type != .previewAsset else { continue }
@@ -1066,7 +1158,7 @@ public final class SyncCoordinator {
     /// While catching up after a restore: the zone has shown this Mac the
     /// record, or the restored library held it.
     private func wasHereSinceRestore(_ key: SyncRecordKey) -> Bool {
-        if state.baseEntry(for: key) != nil { return true }
+        if state.hasBase(for: key) { return true }
         if restoredKeys == nil { restoredKeys = state.loadRestoredKeys() }
         return restoredKeys?.contains(key) ?? false
     }
@@ -1083,7 +1175,8 @@ public final class SyncCoordinator {
         let before: Set<SyncRecordKey> = deletedHereSinceRestore()
         var noted: Set<SyncRecordKey> = before.filter { (key: SyncRecordKey) -> Bool in !present.contains(key) }
         var gone: [SyncRecord] = []
-        for key in state.allBaseKeys() where !present.contains(key) && !noted.contains(key) && ignoresKey?(key) != true {
+        let candidates = state.allBaseKeys().filter { !present.contains($0) && !noted.contains($0) && ignoresKey?($0) != true }
+        for key in bucketed(candidates, key: { $0 }) {
             guard pending.pending(key) == nil, !setAsideKeys.contains(key), !isOthersPhoto(key),
                   let base = state.base(for: key), accounts.canEdit(base), !wentWithTheZone(base) else { continue }
             // His trips stay in the zone her Mac syncs (``keepsTripInZone(_:)``).
@@ -1223,7 +1316,7 @@ public final class SyncCoordinator {
         for record in localRecords {
             let theirPhoto: Bool = record.type == .mediaItem && isPartners(record.fields["ownerAccountID"]?.stringValue)
             if theirPhoto, let trip = ref(record, "tripID") { theirTrips.insert(trip) }
-            guard state.baseEntry(for: record.key) == nil else { continue }
+            guard !state.hasBase(for: record.key) else { continue }
             if theirPhoto {
                 if database == .sharedDatabase || keys.contains(record.key) { lettingGo.insert(record.key) }
             } else if keys.contains(record.key),
@@ -1247,12 +1340,12 @@ public final class SyncCoordinator {
         // for that photo.
         for key in deletedHereSinceRestore().sorted() where !here.contains(key) && ignoresKey?(key) != true && pending.pending(key) == nil {
             guard let base = state.base(for: key), !wentWithTheZone(base) else { continue }
-            pending.enqueueDelete(key)
+            enqueuePendingDelete(key)
         }
         if database == .sharedDatabase {
             // The owner's trips are the ones that hold his photos. One that
             // now holds only hers can't be told from her own, and stays.
-            for record in localRecords where record.type == .trip && theirTrips.contains(record.id) && state.baseEntry(for: record.key) == nil {
+            for record in localRecords where record.type == .trip && theirTrips.contains(record.id) && !state.hasBase(for: record.key) {
                 lettingGo.insert(record.key)
             }
         }
@@ -1274,7 +1367,7 @@ public final class SyncCoordinator {
             if record.type == .userGroupItem, let id = ref(record, "groupID") { used.insert(SyncRecordKey(.userGroup, id)) }
         }
         for record in localRecords where record.type == .tag || record.type == .userGroup {
-            guard keys.contains(record.key), state.baseEntry(for: record.key) == nil,
+            guard keys.contains(record.key), !state.hasBase(for: record.key),
                   !used.contains(record.key), !madeOrChangedSinceRestore(record) else { continue }
             if record.type == .userGroup, !isPartners(record.fields["ownerAccountID"]?.stringValue) { continue }
             lettingGo.insert(record.key)
@@ -1291,7 +1384,7 @@ public final class SyncCoordinator {
         restoredKeysDirty = false
         // What the zone took out is saved first: a catch-up done again
         // (the library could not be saved) puts back what went with it.
-        try flush()
+        try flush(force: true)
         takenOutByTheZone = nil
         takenOutOnDisk.removeAll()
         deletedHere = nil
@@ -1346,7 +1439,7 @@ public final class SyncCoordinator {
     private func takenOffAPhotoTheZoneHas(_ record: SyncRecord) -> Bool {
         guard record.type == .mediaTag || record.type == .userGroupItem, let mediaID = ref(record, "mediaID"),
               !madeOrChangedSinceRestore(record) else { return false }
-        return state.baseEntry(for: SyncRecordKey(.mediaItem, mediaID)) != nil
+        return state.hasBase(for: SyncRecordKey(.mediaItem, mediaID))
     }
 
     /// What the other person wrote or chose that the zone no longer has:
@@ -1418,7 +1511,7 @@ public final class SyncCoordinator {
     private func onlyItsTripIsMissingHere(_ record: SyncRecord) -> Bool {
         guard let photo = zonePhoto(of: record), let tripID = ref(photo, "tripID") else { return false }
         let trip = SyncRecordKey(.trip, tripID)
-        guard state.baseEntry(for: trip) != nil, local.record(for: trip) == nil,
+        guard state.hasBase(for: trip), local.record(for: trip) == nil,
               let mine = local.record(for: photo.key) else { return false }
         return ref(mine, "tripID") == tripID
     }
@@ -1433,7 +1526,7 @@ public final class SyncCoordinator {
     private func initialScope(newKeys: Set<SyncRecordKey>) -> Set<SyncRecordKey> {
         guard database == .privateDatabase else { return [] }
         var bases: [SyncRecordKey: SyncRecord] = [:]
-        for key in state.allBaseKeys() where ignoresKey?(key) != true {
+        for key in orderedBaseKeys() where ignoresKey?(key) != true {
             if let base = state.base(for: key) { bases[key] = base }
         }
         var seed = Set<SyncRecordKey>()
@@ -1477,6 +1570,29 @@ public final class SyncCoordinator {
 
     // MARK: Sending
 
+    /// Pending record names for `CKSyncEngine` registration without touching
+    /// `local.record(for:)` or wire encoding.
+    public func pendingRecordNames(limit: Int = 500, now: Date = Date(), deletesOnly: Bool = false) -> [PendingRecordRegistration] {
+        if let formats, formats.writeFormat(now: now) == nil { return [] }
+        _ = discardIgnoredPending()
+        var queued = pending.nextBatch(limit: limit, holding: { deletesOnly || waitsForCatchUp($0) })
+        if isPhoneMode {
+            let saves = queued.filter { $0.operation == .save }.sorted { PhoneWriteRule.wordsFirst($0.key, $1.key) }
+            queued = saves + queued.filter { $0.operation == .delete }
+        }
+        var result: [PendingRecordRegistration] = []
+        result.reserveCapacity(queued.count)
+        for change in queued {
+            let valid = change.key.type.spaces.contains(space) && ignoresKey?(change.key) != true
+                && (change.operation == .delete || !heldBackKeys.contains(change.key))
+            guard valid else { discardPending(change.key); continue }
+            let name = state.baseRecordName(for: change.key)
+                ?? makeRecordName(type: change.key.type, wireID: accounts.wireID(change.key.id, type: change.key.type))
+            result.append(change.operation == .save ? .save(recordName: name) : .delete(recordName: name))
+        }
+        return result
+    }
+
     public func outgoingBatch(
         limit: Int = 200,
         now: Date = Date(),
@@ -1508,17 +1624,17 @@ public final class SyncCoordinator {
             switch change.operation {
             case .save:
                 guard change.key.type.spaces.contains(space), !heldBackKeys.contains(change.key), ignoresKey?(change.key) != true else {
-                    pending.discard(change.key)
+                    discardPending(change.key)
                     continue
                 }
                 guard var record = local.record(for: change.key) else {
-                    pending.discard(change.key)
+                    discardPending(change.key)
                     // His trip vanished here with an edit still queued: it comes back.
                     _ = keepsTripInZone(change.key)
                     continue
                 }
                 guard record.type.spaces.contains(space) else {
-                    pending.discard(change.key)
+                    discardPending(change.key)
                     continue
                 }
                 // Checked again as it leaves: a move of the other person's
@@ -1528,7 +1644,7 @@ public final class SyncCoordinator {
                     if kept != record {
                         if Self.sameApartFromStamp(kept, base) {
                             local.apply(base)
-                            pending.discard(change.key)
+                            discardPending(change.key)
                             continue
                         }
                         local.apply(kept)
@@ -1539,7 +1655,7 @@ public final class SyncCoordinator {
                 // the words rested on may have left the zone since they were
                 // queued. The words stay on the phone, unsent.
                 if isPhoneMode, let pushOnly, !pushOnly(record) {
-                    pending.discard(change.key)
+                    discardPending(change.key)
                     continue
                 }
                 let wire = accounts.toWire(record)
@@ -1558,18 +1674,19 @@ public final class SyncCoordinator {
                 ))
             case .delete:
                 guard change.key.type.spaces.contains(space), ignoresKey?(change.key) != true else {
-                    pending.discard(change.key)
+                    discardPending(change.key)
                     continue
                 }
                 if isPhoneMode, let base = state.base(for: change.key), let pushOnly, !pushOnly(base) {
-                    pending.discard(change.key)
+                    discardPending(change.key)
                     continue
                 }
-                let entry = state.baseEntry(for: change.key)
                 let wireID = accounts.wireID(change.key.id, type: change.key.type)
+                let recordName = state.baseRecordName(for: change.key)
+                    ?? makeRecordName(type: change.key.type, wireID: wireID)
                 batch.append(.delete(
                     change.key.type,
-                    recordName: entry?.recordName ?? makeRecordName(type: change.key.type, wireID: wireID),
+                    recordName: recordName,
                     change: change
                 ))
             }
@@ -1578,39 +1695,39 @@ public final class SyncCoordinator {
     }
 
     /// The server stored the record. `serverRecord` is what it now holds.
-    public func didSave(_ change: SyncPendingChange, serverRecord: SyncRecord, recordName: String, systemFields: Data?) {
+    public func didSave(_ change: SyncPendingChange, serverRecord: SyncRecord, recordName: String, systemFields: Data?, recordChangeTag: String? = nil) {
         if savesInFlight[change.key]?.sequence == change.sequence {
             savesInFlight.removeValue(forKey: change.key)
         }
-        pending.markSent(change)
-        state.setBase(accounts.fromWire(decodeID(serverRecord)), recordName: recordName, systemFields: systemFields)
+        markPendingSent(change, allowThrottle: true)
+        state.setBase(accounts.fromWire(decodeID(serverRecord)), recordName: recordName, systemFields: systemFields, recordChangeTag: recordChangeTag)
     }
 
     public func didDelete(_ change: SyncPendingChange) {
         savesInFlight.removeValue(forKey: change.key)
-        pending.markSent(change)
+        markPendingSent(change, allowThrottle: false)
         state.removeBase(change.key)
     }
 
     /// Records this device has a server version of, i.e. what is in the zone
     /// as far as this device knows. Callers check membership with it.
     public func isInZone(_ key: SyncRecordKey) -> Bool {
-        state.baseEntry(for: key) != nil
+        state.hasBase(for: key)
     }
 
     /// The server holds a newer version than the one this device edited.
     /// Merge, keep the losing words, and queue the result again.
     @discardableResult
-    public func saveConflicted(_ change: SyncPendingChange, serverRecord: SyncRecord, recordName: String, systemFields: Data?) -> SyncMergeResult? {
+    public func saveConflicted(_ change: SyncPendingChange, serverRecord: SyncRecord, recordName: String, systemFields: Data?, recordChangeTag: String? = nil) -> SyncMergeResult? {
         if ignoresKey?(change.key) == true {
             if savesInFlight[change.key]?.sequence == change.sequence {
                 savesInFlight.removeValue(forKey: change.key)
             }
-            pending.discard(change.key)
+            discardPending(change.key)
             return nil
         }
         guard serverRecord.type.spaces.contains(space) else {
-            pending.discard(change.key)
+            discardPending(change.key)
             return nil
         }
         // The server's copy is in a format this build cannot read: nothing
@@ -1623,27 +1740,27 @@ public final class SyncCoordinator {
         guard server.key == change.key else {
             // Another record holds this name; never merge two different
             // records. Drop the change rather than resend it forever.
-            pending.markSent(change)
+            markPendingSent(change, allowThrottle: false)
             return nil
         }
         let base = state.base(for: change.key)
-        state.setBase(server, recordName: recordName, systemFields: systemFields)
+        state.setBase(server, recordName: recordName, systemFields: systemFields, recordChangeTag: recordChangeTag)
         if pending.pending(change.key)?.operation == .delete {
             // Deleted while the save was on its way up: keep the delete queued.
             return nil
         }
         guard let mine = local.record(for: change.key) else {
             local.apply(server)
-            pending.discard(change.key)
+            discardPending(change.key)
             return nil
         }
         let result = merged(base: base, local: mine, server: server)
         local.apply(result.merged)
         keep(result.keptRevisions)
         if result.needsUpload {
-            pending.enqueueSave(change.key)
+            enqueuePendingSave(change.key)
         } else {
-            pending.markSent(change)
+            markPendingSent(change, allowThrottle: false)
         }
         return result
     }
@@ -1671,7 +1788,7 @@ public final class SyncCoordinator {
         if savesInFlight[change.key]?.sequence == change.sequence {
             savesInFlight.removeValue(forKey: change.key)
         }
-        pending.markSent(change)
+        markPendingSent(change, allowThrottle: true)
     }
 
     /// The record is gone on the server. Never re-create it: an offline
@@ -1681,13 +1798,13 @@ public final class SyncCoordinator {
     public func saveFailedBecauseRecordIsGone(_ change: SyncPendingChange) {
         if ignoresKey?(change.key) == true {
             savesInFlight.removeValue(forKey: change.key)
-            pending.discard(change.key)
+            discardPending(change.key)
             return
         }
         let base = state.base(for: change.key)
         let rescuedEdits = unsyncedAuthoredTextRevisions(for: change.key, base: base)
         savesInFlight.removeValue(forKey: change.key)
-        pending.discard(change.key)
+        discardPending(change.key)
         state.removeBase(change.key)
         let left = local.applyDeletion(change.key)
         noteTakenOutByTheZone(left)
@@ -1711,7 +1828,7 @@ public final class SyncCoordinator {
     /// and merge as one photo.
     private func landsOnOwnUnsharedPhoto(_ incoming: SyncRecord) -> Bool {
         guard incoming.type == .mediaItem,
-              state.baseEntry(for: incoming.key) == nil,
+              !state.hasBase(for: incoming.key),
               !pending.hasPendingSave(incoming.key),
               let mine = local.record(for: incoming.key),
               accounts.role(of: mine.fields["ownerAccountID"]?.stringValue) == .me else { return false }
@@ -1727,7 +1844,7 @@ public final class SyncCoordinator {
         if let formats, SyncFormat.format(of: serverRecord) > formats.reads { return nil }
         let record = accounts.fromWire(decodeID(serverRecord))
         if ignoresKey?(record.key) == true { return nil }
-        let known = state.baseEntry(for: record.key) != nil || local.record(for: record.key) != nil
+        let known = state.hasBase(for: record.key) || local.record(for: record.key) != nil
         return SyncArrivalNotices.arrival(of: record, known: known, accounts: accounts) { key in
             guard let found = self.local.record(for: key) else { return nil }
             return .some(found.fields["authorAccountID"]?.stringValue)
@@ -1737,7 +1854,7 @@ public final class SyncCoordinator {
     /// A record changed on the server (sent by the other person or by this
     /// person's other device).
     @discardableResult
-    public func fetched(_ serverRecord: SyncRecord, recordName: String, systemFields: Data?) -> SyncMergeResult? {
+    public func fetched(_ serverRecord: SyncRecord, recordName: String, systemFields: Data?, recordChangeTag: String? = nil) -> SyncMergeResult? {
         guard serverRecord.type.spaces.contains(space) else { return nil }
         // A format this build cannot read is never applied; the registry
         // remembers it, and the updated build fetches it again.
@@ -1756,7 +1873,7 @@ public final class SyncCoordinator {
         // one on the next fetch.
         if let base, pending.pending(key) == nil, !setAsideKeys.contains(key),
            Self.comparable(server).digest == Self.comparable(base).digest {
-            state.setBase(server, recordName: recordName, systemFields: systemFields)
+            state.setBase(server, recordName: recordName, systemFields: systemFields, recordChangeTag: recordChangeTag)
             sharedKeys?.insert(key)
             return nil
         }
@@ -1774,7 +1891,7 @@ public final class SyncCoordinator {
         // delete made here (or only forgets it, when it is not this
         // person's to delete).
         if catchingUp, mine == nil, !comingBack, goneSinceRestore(server, base: base) {
-            state.setBase(server, recordName: recordName, systemFields: systemFields)
+            state.setBase(server, recordName: recordName, systemFields: systemFields, recordChangeTag: recordChangeTag)
             sharedKeys?.insert(key)
             forgetRestoredCopy(key)
             return nil
@@ -1799,9 +1916,9 @@ public final class SyncCoordinator {
                Self.comparable(mine).digest != Self.comparable(server).digest {
                 if let restored = restoredCopy(ofAChanged: mine) {
                     mergeBase = restored
-                    pending.enqueueSave(key)
+                    enqueuePendingSave(key)
                 } else if Self.changedLater(mine, than: server) {
-                    pending.enqueueSave(key)
+                    enqueuePendingSave(key)
                 }
             }
             forgetRestoredCopy(key)
@@ -1825,14 +1942,14 @@ public final class SyncCoordinator {
                 mineToMergeHere = kept
             }
         }
-        state.setBase(server, recordName: recordName, systemFields: systemFields)
+        state.setBase(server, recordName: recordName, systemFields: systemFields, recordChangeTag: recordChangeTag)
         if staysSetAside(server) { return nil }
         sharedKeys?.insert(key)
         // Its photo is in a trip shared here again (the other person moved
         // it there): it comes back, and the next scope update brings back
         // what was set aside with it.
         if setAsideKeys.remove(key) != nil, key.type == .mediaItem { photosBack.insert(key) }
-        if editedHere { pending.enqueueSave(key) }
+        if editedHere { enqueuePendingSave(key) }
         if let mine = mineToMergeHere {
             let result = merged(base: base, local: mine, server: server)
             local.apply(result.merged)
@@ -1846,15 +1963,14 @@ public final class SyncCoordinator {
             let result = merged(base: mergeBase, local: mine, server: server)
             local.apply(result.merged)
             keep(result.keptRevisions)
-            if !result.needsUpload { pending.discard(key) }
+            if !result.needsUpload { discardPending(key) }
             return result
         }
         if pending.pending(key)?.operation == .delete {
             // This device deleted it meanwhile; the delete still goes out.
             return nil
         }
-        local.apply(server)
-        if local.record(for: key) == nil {
+        if !local.applyCheckingPresence(server) {
             // The local store could not take it. Forget the server version,
             // or the next reconcile would read the gap as a local delete.
             state.removeBase(key)
@@ -1869,7 +1985,7 @@ public final class SyncCoordinator {
         guard type.spaces.contains(space) else { return }
         guard let key = localKey(type: type, recordName: recordName),
               ignoresKey?(key) != true,
-              state.baseEntry(for: key) != nil else { return }
+              state.hasBase(for: key) else { return }
         let base = state.base(for: key)
         let rescuedEdits: [SyncRecord]
         if pending.hasPendingSave(key) || base != nil {
@@ -1877,7 +1993,7 @@ public final class SyncCoordinator {
         } else {
             rescuedEdits = []
         }
-        pending.discard(key)
+        discardPending(key)
         savesInFlight.removeValue(forKey: key)
         state.removeBase(key)
         sharedKeys?.remove(key)
@@ -1955,7 +2071,7 @@ public final class SyncCoordinator {
 
     /// Persist the queue and merge bases. Call after saving the library,
     /// before saving engine state.
-    public func flush() throws {
+    public func flush(force: Bool = false) throws {
         try formats?.flush()
         // Before the server versions: after a crash between the two, what
         // left with what the zone took out never reads as deleted here.
@@ -1968,7 +2084,14 @@ public final class SyncCoordinator {
             deletedHereDirty = false
         }
         try state.flushBases()
-        try state.savePending(pending)
+        if shouldWritePending(force: force) {
+            try state.savePending(pending)
+            pendingDirty = false
+            pendingMustFlushImmediately = false
+            pendingDrainedSinceFlush = 0
+            lastPendingFlushAt = now()
+            pendingFlushWriteCount += 1
+        }
         if heldBackDirty {
             try state.saveHeldBackKeys(heldBackKeys)
             heldBackDirty = false
@@ -1984,11 +2107,22 @@ public final class SyncCoordinator {
         }
     }
 
+    private func shouldWritePending(force: Bool) -> Bool {
+        guard scaleEnabled else { return true }
+        guard pendingDirty else { return false }
+        if force || pendingMustFlushImmediately || pending.isEmpty { return true }
+        if pending.count <= Self.pendingThrottleMinCount { return true }
+        if pendingDrainedSinceFlush >= Self.pendingThrottleMaxDrained { return true }
+        guard let last = lastPendingFlushAt else { return true }
+        let elapsed = now().timeIntervalSince(last)
+        return elapsed < 0 || !(elapsed < Self.pendingThrottleInterval)
+    }
+
     private func keep(_ revisions: [SyncRecord]) {
         for revision in revisions where local.record(for: revision.key) == nil {
             local.apply(revision)
             if pushOnly?(revision) ?? true {
-                pending.enqueueSave(revision.key)
+                enqueuePendingSave(revision.key)
             }
         }
     }
@@ -2001,6 +2135,14 @@ public final class SyncCoordinator {
             copy.fields[field.name] = .string(SyncAccountMap.localAlias)
         }
         return copy
+    }
+
+    /// 64-bit FNV-1a digest of `comparable(record)` (exact numeric equivalent of
+    /// `comparable(record).digest`), cached in `SyncStateStore.BaseMeta`.
+    static func comparableDigest(_ record: SyncRecord) -> UInt64 {
+        let norm = comparable(record)
+        let text = norm.fields.keys.sorted().map { "\($0)=\(norm.fields[$0]!.canonicalText)" }.joined(separator: "\u{1F}")
+        return SyncDigest.value(norm.type.rawValue + "\u{1E}" + norm.id + "\u{1E}" + text)
     }
 
     /// Restores the Moments ID from ``SyncSchema/idField`` and drops it.

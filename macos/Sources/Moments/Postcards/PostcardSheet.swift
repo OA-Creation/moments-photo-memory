@@ -11,6 +11,7 @@ import UniformTypeIdentifiers
 struct PostcardSheet: View {
     let item: MediaItem
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var content = PostcardContent()
     @State private var showDate = true
@@ -26,6 +27,7 @@ struct PostcardSheet: View {
     @State private var savedFolder: String?
     @State private var errorText: String?
     @State private var didLoad = false
+    @FocusState private var messageFocused: Bool
 
     private static let previewWidth: CGFloat = 420
 
@@ -44,15 +46,15 @@ struct PostcardSheet: View {
             .frame(maxHeight: contentRoom)
         } footer: {
             if let savedFolder {
-                Label(String(localized: "Saved to “\(savedFolder)”"), systemImage: "checkmark")
+                PaperStatus(.done, String(localized: "Saved to “\(savedFolder)”"))
                     .font(.callout.weight(.semibold))
-                    .foregroundStyle(Paper.accent)
                     .accessibilityIdentifier("postcard.saved")
             }
             Button(savedFolder == nil ? String(localized: "Cancel") : String(localized: "Done")) { dismiss() }
                 .keyboardShortcut(.cancelAction)
                 .accessibilityIdentifier("postcard.cancel")
             Button(String(localized: "Save as PDF…")) { export() }
+                .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
                 .disabled(photo == nil || isExporting)
                 .accessibilityIdentifier("postcard.export")
@@ -122,7 +124,7 @@ struct PostcardSheet: View {
                 .fixedSize(horizontal: false, vertical: true)
             Text(String(localized: "The striped edge is bleed and is trimmed off after printing."))
                 .font(.caption)
-                .foregroundStyle(Paper.muted.opacity(0.8))
+                .foregroundStyle(Paper.muted)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -212,20 +214,26 @@ struct PostcardSheet: View {
                     TextEditor(text: $content.message)
                         .font(.callout)
                         .scrollContentBackground(.hidden)
+                        .focused($messageFocused)
                         .padding(5)
                         .accessibilityIdentifier("postcard.message")
                     if content.message.isEmpty {
                         Text(String(localized: "This photo has no memories yet. Write a few lines, or leave it empty to write by hand."))
                             .font(.callout)
-                            .foregroundStyle(Paper.muted.opacity(0.75))
+                            .foregroundStyle(Paper.muted)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 5)
                             .allowsHitTesting(false)
                     }
                 }
                 .frame(height: Self.messageEditorHeight(contentRoom: contentRoom))
-                .background(Paper.well, in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous))
-                .paperFocusRing(false)
+                .background(
+                    messageFocused ? Paper.raised : Paper.well,
+                    in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous)
+                )
+                .paperFocusRing(messageFocused)
+                .focusEffectDisabled()
+                .animation(Motion.animation(Motion.settle, reduceMotion: reduceMotion), value: messageFocused)
                 if let fitNote {
                     Text(fitNote)
                         .font(.caption)
@@ -245,9 +253,8 @@ struct PostcardSheet: View {
                     .accessibilityIdentifier("postcard.lowResolution")
             }
             if let errorText {
-                Text(errorText)
+                PaperStatus(.problem, errorText)
                     .font(.callout)
-                    .foregroundStyle(Paper.accent)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
@@ -266,30 +273,11 @@ struct PostcardSheet: View {
 
     private func templateButton(_ template: PostcardTemplate, _ name: String) -> some View {
         let selected = content.template == template
-        return Button {
+        return PostcardTemplateButton(template: template, name: name, selected: selected) {
             content.template = template
             content.focus = CGPoint(x: 0.5, y: 0.5)
             side = .front
-        } label: {
-            VStack(spacing: 5) {
-                TemplateThumbnail(template: template)
-                    .frame(height: 34)
-                Text(name)
-                    .font(.caption)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-            }
-            .padding(6)
-            .frame(maxWidth: .infinity)
-            .foregroundStyle(selected ? Paper.accent : Paper.ink)
-            .background(selected ? Paper.accent.opacity(0.10) : Paper.well, in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous).strokeBorder(Paper.accent.opacity(selected ? 0.35 : 0), lineWidth: 1))
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(name)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .accessibilityIdentifier("postcard.template.\(template.rawValue)")
     }
 
     private var fitNote: String? {
@@ -383,7 +371,9 @@ struct PostcardSheet: View {
                 do {
                     guard let data else { throw CocoaError(.fileWriteUnknown) }
                     try data.write(to: url, options: .atomic)
-                    savedFolder = FileManager.default.displayName(atPath: url.deletingLastPathComponent().path)
+                    let folder = FileManager.default.displayName(atPath: url.deletingLastPathComponent().path)
+                    savedFolder = folder
+                    PaperAnnouncement.post(String(localized: "Saved to “\(folder)”"))
                     NSWorkspace.shared.activateFileViewerSelecting([url])
                 } catch {
                     errorText = String(localized: "Couldn't save the postcard: \(error.localizedDescription)")
@@ -401,6 +391,45 @@ struct PostcardSheet: View {
         guard let date = item.effectiveCaptureDate else { return String(localized: "Postcard") }
         let day = date.formatted(.iso8601.year().month().day())
         return String(localized: "Postcard \(day)")
+    }
+}
+
+/// The little picture of a style on its button.
+private struct PostcardTemplateButton: View {
+    let template: PostcardTemplate
+    let name: String
+    let selected: Bool
+    let action: () -> Void
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 5) {
+                TemplateThumbnail(template: template)
+                    .frame(height: 34)
+                Text(name)
+                    .font(.caption)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            .padding(6)
+            .frame(maxWidth: .infinity)
+            .foregroundStyle(selected ? Paper.accent : Paper.ink)
+            .background(
+                selected ? Paper.accent.opacity(0.10) : (isHovering ? Paper.wellHover : Paper.well),
+                in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous)
+                    .strokeBorder(Paper.accent.opacity(selected ? 0.35 : 0), lineWidth: 1)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovering = $0 }
+        .accessibilityLabel(name)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("postcard.template.\(template.rawValue)")
     }
 }
 

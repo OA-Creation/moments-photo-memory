@@ -121,4 +121,67 @@ final class TestDataIsolationGuardTests: XCTestCase {
             )
         )
     }
+
+    func testGuardAllowsXCTRunnerContainersWhileRejectingMomentsContainersAndLookAlikes() {
+        let fakeHome = URL(fileURLWithPath: "/synthetic-home", isDirectory: true)
+        let fakeAppSupport = fakeHome.appendingPathComponent("Library/Application Support", isDirectory: true)
+        let fakeCaches = fakeHome.appendingPathComponent("Library/Caches", isDirectory: true)
+        let fakeTemp = URL(fileURLWithPath: "/synthetic-tmp", isDirectory: true)
+
+        let allowedPaths = [
+            fakeHome.appendingPathComponent("Library/Containers/org.example.MomentsUITests.xctrunner/Data/tmp/moments-ui-import-123/Moments.store"),
+            fakeHome.appendingPathComponent("Library/Containers/com.momentsphotomemory.MomentsUITests.xctrunner/Data/tmp/store/Moments.store"),
+        ]
+        for url in allowedPaths {
+            XCTAssertFalse(
+                TestDataIsolationGuard.isRealUserDataURL(
+                    url,
+                    applicationSupportDirectory: fakeAppSupport,
+                    cachesDirectory: fakeCaches,
+                    temporaryDirectory: fakeTemp,
+                    homeDirectory: fakeHome
+                ),
+                "Expected xctrunner container path to be allowed: \(url.path)"
+            )
+        }
+
+        let rejectedPaths = [
+            fakeHome.appendingPathComponent("Library/Containers/com.momentsphotomemory.Moments/Data/Library/Application Support/Moments/Moments.store"),
+            fakeHome.appendingPathComponent("Library/Containers/org.example.Moments/Data/tmp/Moments.store"),
+            fakeHome.appendingPathComponent("Library/Application Support/Moments/Moments.store"),
+            fakeHome.appendingPathComponent("Library/Application Support/Moments/org.example.MomentsUITests.xctrunner/Moments.store"),
+            fakeHome.appendingPathComponent("Library/Containers/com.momentsphotomemory.Moments.xctrunnerX/Data/tmp/Moments.store"),
+            fakeHome.appendingPathComponent("Library/Containers/com.momentsphotomemory.Momentsxctrunner/Data/tmp/Moments.store"),
+            fakeHome.appendingPathComponent("Library/Containers/.xctrunner/Data/tmp/moments-store/Moments.store"),
+            fakeHome.appendingPathComponent("Library/Containers/com.momentsphotomemory.Moments/Data/tmp/org.example.MomentsUITests.xctrunner/Moments.store"),
+            fakeHome.appendingPathComponent("Library/Containers/org.example.OtherApp/Data/Moments/foo.xctrunner/Moments.store"),
+            fakeHome.appendingPathComponent("Library/Group Containers/group.com.momentsphotomemory.moments.xctrunner/Data"),
+            fakeHome.appendingPathComponent("Library/Containers/org.example.MomentsUITests.xctrunner/Data/tmp/../../../com.momentsphotomemory.Moments/Data"),
+        ]
+        for url in rejectedPaths {
+            XCTAssertTrue(
+                TestDataIsolationGuard.isRealUserDataURL(
+                    url,
+                    applicationSupportDirectory: fakeAppSupport,
+                    cachesDirectory: fakeCaches,
+                    temporaryDirectory: fakeTemp,
+                    homeDirectory: fakeHome
+                ),
+                "Expected real or look-alike Moments path to be rejected: \(url.path)"
+            )
+        }
+
+        // Also verify assertSafeFileURL with default host directories allows a sandboxed xctrunner tmp store.
+        let hostHome = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+        let runnerStoreURL = hostHome.appendingPathComponent(
+            "Library/Containers/org.example.MomentsUITests.xctrunner/Data/tmp/moments-ui-import-test/Moments.store"
+        )
+        var failures: [String] = []
+        TestDataIsolationGuard.withFailureHandler({ message, _, _ in
+            failures.append(message)
+        }) {
+            TestDataIsolationGuard.assertSafeFileURL(runnerStoreURL, purpose: "xctrunner-tmp-store")
+        }
+        XCTAssertTrue(failures.isEmpty, "Unexpected isolation failures for xctrunner tmp path: \(failures)")
+    }
 }

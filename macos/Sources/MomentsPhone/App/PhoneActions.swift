@@ -288,6 +288,8 @@ final class PhoneActions {
     @ObservationIgnored private var cachedCommentThreadsByMemoryID: [String: [PhoneCommentThread]] = [:]
     @ObservationIgnored private var cachedCollectionMemoriesKey: CollectionMemoriesCacheKey?
     @ObservationIgnored private var cachedAllCollectionMemories: [ChapterReadCollectionMemory] = []
+    @ObservationIgnored private var cachedTripUpdatedByKey: CollectionMemoriesCacheKey?
+    @ObservationIgnored private var cachedTripUpdatedByID: [String: String] = [:]
     @ObservationIgnored private var cachedMemoryDatesKey: MemoryDatesCacheKey?
     @ObservationIgnored private var cachedMemoryDates: [String: Date] = [:]
     @ObservationIgnored private var cachedFavoritesKey: FavoritesCacheKey?
@@ -1130,6 +1132,54 @@ final class PhoneActions {
                 return false
             }
         }
+    }
+
+    /// Pure rule deciding whether a chapter's title was authored by the partner
+    /// (and should therefore translate when automatic translation is on).
+    /// An explicit non-empty `updatedBy` wins; otherwise a shared chapter
+    /// received from the partner (`isShared && !isShareOwner`) counts as
+    /// partner-named while own chapters stay untouched.
+    static func isPartnerNamedChapter(
+        updatedBy: String?,
+        isShared: Bool,
+        isShareOwner: Bool
+    ) -> Bool {
+        if let raw = updatedBy?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+            return !AuthorNames.isLocal(raw)
+        }
+        return isShared && !isShareOwner
+    }
+
+    /// Revision-cached partner-title check for `ChapterReadPage` and
+    /// `RecentPage` so 120Hz scrolling runs zero SwiftData queries.
+    func isChapterNamedByPartner(
+        _ chapterID: String,
+        isShared: Bool,
+        isShareOwner: Bool
+    ) -> Bool {
+        let key = CollectionMemoriesCacheKey(
+            writtenTextRevision: store.writtenTextRevision,
+            chapterSourcesRevision: store.chapterSourcesRevision,
+            recentSyncRevision: recentSyncRevision,
+            saveGeneration: contextSaveGeneration
+        )
+        if cachedTripUpdatedByKey != key {
+            let rows: [Trip] = (try? context.fetch(FetchDescriptor<Trip>())) ?? []
+            var map: [String: String] = [:]
+            map.reserveCapacity(rows.count)
+            for trip in rows {
+                if let updatedBy = trip.updatedBy, !updatedBy.isEmpty {
+                    map[trip.id] = updatedBy
+                }
+            }
+            cachedTripUpdatedByID = map
+            cachedTripUpdatedByKey = key
+        }
+        return Self.isPartnerNamedChapter(
+            updatedBy: cachedTripUpdatedByID[chapterID],
+            isShared: isShared,
+            isShareOwner: isShareOwner
+        )
     }
 
     /// Every comment under `memoryID`, oldest first (O(1) lookup from the

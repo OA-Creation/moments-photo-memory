@@ -196,8 +196,8 @@ struct ChapterNewSheet: View {
         .accessibilityIdentifier("trips.new.preview")
     }
 
-    static func joiningPreviewText(count: Int) -> String {
-        String(localized: "Will add \(count) photos", table: "MainWindow")
+    static func joiningPreviewText(count: Int, locale: Locale = .current) -> String {
+        String(localized: LocalizedStringResource("Will add \(count) photos", table: "MainWindow", locale: locale))
     }
 
     /// The preset kinds, the tags already used, and "Other…" for a new tag.

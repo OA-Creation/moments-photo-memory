@@ -18,6 +18,20 @@ struct FilmSampleSheet: View {
     @State private var looper: AVPlayerLooper?
     private let director = FilmDirector.shared
 
+    init(
+        trip: TimelineTrip,
+        title: String,
+        initialPlayer: AVQueuePlayer? = nil,
+        onChangeWords: @escaping () -> Void,
+        onClose: @escaping () -> Void
+    ) {
+        self.trip = trip
+        self.title = title
+        self._player = State(initialValue: initialPlayer)
+        self.onChangeWords = onChangeWords
+        self.onClose = onClose
+    }
+
     var body: some View {
         let style: FilmCustomStyle? = director.folder.sample(trip.id)
         PaperSheet(String(localized: "The Sample Is Ready"),

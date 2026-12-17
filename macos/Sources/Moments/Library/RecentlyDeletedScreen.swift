@@ -259,8 +259,11 @@ struct RecentlyDeletedScreen: View {
         }
     }
 
-    static func selectionAccessibilityValue(isSelected: Bool) -> String {
-        isSelected ? String(localized: "Selected") : String(localized: "Not selected")
+    static func selectionAccessibilityValue(isSelected: Bool, locale: Locale = .current) -> String {
+        let resource: LocalizedStringResource = isSelected
+            ? LocalizedStringResource("Selected", locale: locale)
+            : LocalizedStringResource("Not selected", locale: locale)
+        return String(localized: resource)
     }
 
     private func menuTargets(_ item: MediaItem) -> [MediaItem] {

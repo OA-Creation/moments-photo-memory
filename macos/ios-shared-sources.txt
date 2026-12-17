@@ -135,11 +135,15 @@ Places/PlaceDisplayName.swift
 Places/PlaceSearch.swift
 Places/PlacesViewModel.swift
 
+# Postcards
+Postcards/DailyShareCardRenderer.swift
+
 # Sharing
 Sharing/CircleSharingManager.swift
 Sharing/CloudKitRecordCoding.swift
 Sharing/CloudSyncEngine.swift
 Sharing/DailyCirclesFlag.swift
+Sharing/DailyPromotionService.swift
 Sharing/DailySendQueue.swift
 Sharing/OnDemandCloudMediaStore.swift
 Sharing/OwnPreviewTransport.swift
@@ -193,3 +197,9 @@ Translation/TranslationSearchFeeder.swift
 Translation/TranslationSessionHost.swift
 Translation/TranslationSettings.swift
 Translation/TranslationSyncBridge.swift
+
+# Weather
+Weather/WeatherBadge.swift
+Weather/WeatherCache.swift
+Weather/WeatherKitService.swift
+Weather/WeatherSettings.swift

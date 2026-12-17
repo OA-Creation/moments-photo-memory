@@ -98,10 +98,12 @@ targets:
       - path: Sources/Moments/Places/PlaceDisplayName.swift
       - path: Sources/Moments/Places/PlaceSearch.swift
       - path: Sources/Moments/Places/PlacesViewModel.swift
+      - path: Sources/Moments/Postcards/DailyShareCardRenderer.swift
       - path: Sources/Moments/Sharing/CircleSharingManager.swift
       - path: Sources/Moments/Sharing/CloudKitRecordCoding.swift
       - path: Sources/Moments/Sharing/CloudSyncEngine.swift
       - path: Sources/Moments/Sharing/DailyCirclesFlag.swift
+      - path: Sources/Moments/Sharing/DailyPromotionService.swift
       - path: Sources/Moments/Sharing/DailySendQueue.swift
       - path: Sources/Moments/Sharing/OnDemandCloudMediaStore.swift
       - path: Sources/Moments/Sharing/OwnPreviewTransport.swift
@@ -149,3 +151,7 @@ targets:
       - path: Sources/Moments/Translation/TranslationSessionHost.swift
       - path: Sources/Moments/Translation/TranslationSettings.swift
       - path: Sources/Moments/Translation/TranslationSyncBridge.swift
+      - path: Sources/Moments/Weather/WeatherBadge.swift
+      - path: Sources/Moments/Weather/WeatherCache.swift
+      - path: Sources/Moments/Weather/WeatherKitService.swift
+      - path: Sources/Moments/Weather/WeatherSettings.swift

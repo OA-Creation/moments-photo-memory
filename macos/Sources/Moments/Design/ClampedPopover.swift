@@ -99,8 +99,8 @@ final class ClampedPopoverState {
     }
 }
 
-/// Rounded speech-bubble shape with a smooth top pointer arrow positioned
-/// dynamically at `arrowX` from the leading edge.
+/// Rounded speech-bubble shape with Apple continuous-curvature corners and a
+/// smooth top pointer arrow positioned dynamically at `arrowX` from the leading edge.
 struct ClampedPopoverBubbleShape: Shape {
     var cornerRadius: CGFloat = PaperRadius.panel
     var arrowX: CGFloat
@@ -116,83 +116,52 @@ struct ClampedPopoverBubbleShape: Shape {
             height: max(0, rect.height - arrowHeight)
         )
         let r = min(cornerRadius, min(bodyRect.width, bodyRect.height) / 2)
+        guard bodyRect.width > 0, bodyRect.height > 0 else {
+            return RoundedRectangle(cornerRadius: r, style: .continuous).path(in: rect)
+        }
+
+        let bodyPath = RoundedRectangle(cornerRadius: r, style: .continuous).path(in: bodyRect)
         let halfArrow = arrowWidth / 2
+        let cornerClearance = min(bodyRect.width / 2, r * 1.25 + halfArrow)
         let clampedArrowX = max(
-            bodyRect.minX + r + halfArrow,
-            min(rect.minX + arrowX, bodyRect.maxX - r - halfArrow)
+            bodyRect.minX + cornerClearance,
+            min(rect.minX + arrowX, bodyRect.maxX - cornerClearance)
         )
 
-        var path = Path()
-        // Start at top-left after corner curve
-        path.move(to: CGPoint(x: bodyRect.minX + r, y: bodyRect.minY))
-
-        // Top edge up to arrow base, smooth curved arrow tip, and down to right base
         let arrowLeft = clampedArrowX - halfArrow
         let arrowRight = clampedArrowX + halfArrow
         let tipRadius: CGFloat = 2
-        path.addLine(to: CGPoint(x: arrowLeft, y: bodyRect.minY))
-        path.addCurve(
+        // Overlap slightly into the body so the boolean union has no seam.
+        let overlap = min(2, bodyRect.height / 2)
+
+        var arrowPath = Path()
+        arrowPath.move(to: CGPoint(x: arrowLeft, y: bodyRect.minY + overlap))
+        arrowPath.addLine(to: CGPoint(x: arrowLeft, y: bodyRect.minY))
+        arrowPath.addCurve(
             to: CGPoint(x: clampedArrowX - tipRadius, y: rect.minY + tipRadius * 0.6),
             control1: CGPoint(x: arrowLeft + halfArrow * 0.35, y: bodyRect.minY),
             control2: CGPoint(x: clampedArrowX - halfArrow * 0.45, y: rect.minY + arrowHeight * 0.25)
         )
-        path.addQuadCurve(
+        arrowPath.addQuadCurve(
             to: CGPoint(x: clampedArrowX + tipRadius, y: rect.minY + tipRadius * 0.6),
             control: CGPoint(x: clampedArrowX, y: rect.minY)
         )
-        path.addCurve(
+        arrowPath.addCurve(
             to: CGPoint(x: arrowRight, y: bodyRect.minY),
             control1: CGPoint(x: clampedArrowX + halfArrow * 0.45, y: rect.minY + arrowHeight * 0.25),
             control2: CGPoint(x: arrowRight - halfArrow * 0.35, y: bodyRect.minY)
         )
+        arrowPath.addLine(to: CGPoint(x: arrowRight, y: bodyRect.minY + overlap))
+        arrowPath.closeSubpath()
 
-        // Top-right corner
-        path.addLine(to: CGPoint(x: bodyRect.maxX - r, y: bodyRect.minY))
-        path.addArc(
-            center: CGPoint(x: bodyRect.maxX - r, y: bodyRect.minY + r),
-            radius: r,
-            startAngle: .degrees(-90),
-            endAngle: .degrees(0),
-            clockwise: false
-        )
-
-        // Right edge & bottom-right corner
-        path.addLine(to: CGPoint(x: bodyRect.maxX, y: bodyRect.maxY - r))
-        path.addArc(
-            center: CGPoint(x: bodyRect.maxX - r, y: bodyRect.maxY - r),
-            radius: r,
-            startAngle: .degrees(0),
-            endAngle: .degrees(90),
-            clockwise: false
-        )
-
-        // Bottom edge & bottom-left corner
-        path.addLine(to: CGPoint(x: bodyRect.minX + r, y: bodyRect.maxY))
-        path.addArc(
-            center: CGPoint(x: bodyRect.minX + r, y: bodyRect.maxY - r),
-            radius: r,
-            startAngle: .degrees(90),
-            endAngle: .degrees(180),
-            clockwise: false
-        )
-
-        // Left edge & top-left corner
-        path.addLine(to: CGPoint(x: bodyRect.minX, y: bodyRect.minY + r))
-        path.addArc(
-            center: CGPoint(x: bodyRect.minX + r, y: bodyRect.minY + r),
-            radius: r,
-            startAngle: .degrees(180),
-            endAngle: .degrees(270),
-            clockwise: false
-        )
-        path.closeSubpath()
-        return path
+        return bodyPath.union(arrowPath)
     }
 }
 
 /// AppKit container that exposes `.popover` (`AXPopover`) accessibility role
-/// while preserving all SwiftUI children inside its hosted view so XCUITest's
-/// `app.popovers.firstMatch` and `popover.descendants(...)` keep working.
+/// while preserving direct VoiceOver navigation and hit-testing into all
+/// SwiftUI children inside its hosted view so both VoiceOver and XCUITest's
+/// `app.popovers.firstMatch` / `popover.descendants(...)` work cleanly.
 final class PopoverAccessibilityContainerView: NSView {
     var onLayoutSizeChange: (() -> Void)?
 
@@ -206,6 +175,19 @@ final class PopoverAccessibilityContainerView: NSView {
 
     override func accessibilityChildren() -> [Any]? {
         NSAccessibility.unignoredChildren(from: subviews)
+    }
+
+    override func accessibilityChildrenInNavigationOrder() -> [any NSAccessibilityElementProtocol]? {
+        accessibilityChildren()?.compactMap { $0 as? any NSAccessibilityElementProtocol }
+    }
+
+    override func accessibilityHitTest(_ point: NSPoint) -> Any? {
+        for subview in subviews.reversed() {
+            if let hit = subview.accessibilityHitTest(point) {
+                return hit
+            }
+        }
+        return super.accessibilityHitTest(point)
     }
 
     override func layout() {
