@@ -1,44 +1,34 @@
 import Foundation
 
-/// Centralized display and matching rules for "Places to Visit" (Batch 5 P-Couple-B).
-///
-/// Keeping these defaults in one place lets a small PR flip any product choice
-/// without hunting through Mac or iPhone views. iPhone 42 pt compact footprints bar
-/// visibility (`showsWishlistCountInCompactBar`) is owned by `TogetherFootprintsPolicy`
-/// and is intentionally not duplicated here.
-public struct WishlistDisplayPolicy: Equatable, Hashable, Sendable {
+/// Map surfaces that can display an active wishlist count.
+/// iPhone's 42 pt compact footprints bar visibility (`showsWishlistCountInCompactBar`)
+/// is owned by `TogetherFootprintsPolicy` and intentionally excluded here.
+public enum WishlistCountSurface: Hashable, Sendable {
+    case macStatsBar, fullScreenMap
+}
+
+/// Centralized, immutable display and matching rules for "Places to Visit" (Batch 5 P-Couple-B).
+public struct WishlistDisplayPolicy: Hashable, Sendable {
     public static let `default` = WishlistDisplayPolicy()
 
-    /// P-Couple-B Q1 (Option A): overlay dashed wishlist pins on the footprints map by default.
-    public var showsDashedPinsByDefault: Bool
-    /// P-Couple-B Q4 (Option A): include the wishlist count trigger in Mac's floating stats bar.
-    public var showsCountInMacStatsBar: Bool
-    /// Section 5 item 4: show wishlist counts inside the full-screen map (not the compact 42 pt bar).
-    public var showsCountInFullScreenMap: Bool
-    /// P-Couple-B Q2 (Option A): auto-match incoming photos (`false` = manual-only Option C).
-    public var isAutoMatchingEnabled: Bool
-    /// P-Couple-B Q2 (Option A): quiet prompt once before archiving (`false` = silent auto-archive Option B).
-    public var promptsBeforeArchiving: Bool
-    /// Minimum qualifying photos needed to trigger an arrival match.
-    public var minimumMatchingPhotos: Int
-    /// When a wish has `createdAt`, require photo `capturedAt` on or after `createdAt`
-    /// so historical photos from an earlier trip do not immediately trigger a new wish.
-    public var requiresPhotoOnOrAfterWishCreation: Bool
-    /// Proximity fallback radius in metres when either side lacks a resolved city key (`0` disables).
-    public var coordinateFallbackRadiusMeters: Double
-    /// P-Couple-B Q3 (Option A): strictly 3 user-facing fields (place, who suggested it, optional note).
-    public var maxDetailFieldCount: Int
+    public let showsDashedPinsByDefault: Bool
+    public let showsCountInMacStatsBar: Bool
+    public let showsCountInFullScreenMap: Bool
+    public let isAutoMatchingEnabled: Bool
+    public let promptsBeforeArchiving: Bool
+    public let minimumMatchingPhotos: Int
+    public let requiresPhotoOnOrAfterWishCreation: Bool
+    public let coordinateFallbackRadiusMeters: Double
+    /// P-Couple-B Q3: optional season tag / reference photo (`false` under Option A's 3-field limit).
+    public let allowsSeasonTag: Bool
+    public let allowsReferencePhoto: Bool
 
     public init(
-        showsDashedPinsByDefault: Bool = true,
-        showsCountInMacStatsBar: Bool = true,
-        showsCountInFullScreenMap: Bool = true,
-        isAutoMatchingEnabled: Bool = true,
-        promptsBeforeArchiving: Bool = true,
-        minimumMatchingPhotos: Int = 1,
-        requiresPhotoOnOrAfterWishCreation: Bool = true,
-        coordinateFallbackRadiusMeters: Double = 25_000,
-        maxDetailFieldCount: Int = 3
+        showsDashedPinsByDefault: Bool = true, showsCountInMacStatsBar: Bool = true,
+        showsCountInFullScreenMap: Bool = true, isAutoMatchingEnabled: Bool = true,
+        promptsBeforeArchiving: Bool = true, minimumMatchingPhotos: Int = 1,
+        requiresPhotoOnOrAfterWishCreation: Bool = true, coordinateFallbackRadiusMeters: Double = 25_000,
+        allowsSeasonTag: Bool = false, allowsReferencePhoto: Bool = false
     ) {
         self.showsDashedPinsByDefault = showsDashedPinsByDefault
         self.showsCountInMacStatsBar = showsCountInMacStatsBar
@@ -47,13 +37,15 @@ public struct WishlistDisplayPolicy: Equatable, Hashable, Sendable {
         self.promptsBeforeArchiving = promptsBeforeArchiving
         self.minimumMatchingPhotos = max(1, minimumMatchingPhotos)
         self.requiresPhotoOnOrAfterWishCreation = requiresPhotoOnOrAfterWishCreation
-        self.coordinateFallbackRadiusMeters = coordinateFallbackRadiusMeters.isFinite ? max(0, coordinateFallbackRadiusMeters) : 0
-        self.maxDetailFieldCount = max(1, maxDetailFieldCount)
+        self.coordinateFallbackRadiusMeters = coordinateFallbackRadiusMeters.isFinite
+            ? max(0, coordinateFallbackRadiusMeters) : 0
+        self.allowsSeasonTag = allowsSeasonTag
+        self.allowsReferencePhoto = allowsReferencePhoto
     }
 }
 
 /// Plain-value representation of one wished place ("想去的地方").
-public struct WishlistEntry: Equatable, Hashable, Identifiable, Sendable {
+public struct WishlistEntry: Hashable, Identifiable, Sendable {
     public let id: String
     public let displayName: String
     public let countryCode: String?
@@ -61,95 +53,103 @@ public struct WishlistEntry: Equatable, Hashable, Identifiable, Sendable {
     public let coordinate: GeoPoint?
     public let createdAt: Date?
     public let visitedAt: Date?
-    public let linkedTripID: String?
-
     public var isVisited: Bool { visitedAt != nil }
 
     public init(
         id: String, displayName: String, countryCode: String? = nil, cityName: String? = nil,
-        coordinate: GeoPoint? = nil, createdAt: Date? = nil, visitedAt: Date? = nil,
-        linkedTripID: String? = nil
+        coordinate: GeoPoint? = nil, createdAt: Date? = nil, visitedAt: Date? = nil
     ) {
-        self.id = id; self.displayName = displayName; self.countryCode = countryCode
-        self.cityName = cityName; self.coordinate = coordinate; self.createdAt = createdAt
-        self.visitedAt = visitedAt; self.linkedTripID = linkedTripID
+        self.id = id
+        self.displayName = displayName
+        self.countryCode = countryCode
+        self.cityName = cityName
+        self.coordinate = coordinate
+        self.createdAt = createdAt
+        self.visitedAt = visitedAt
     }
 }
 
 /// Plain-value input describing one photo candidate for wishlist matching.
-public struct WishlistPhotoEvidence: Equatable, Hashable, Identifiable, Sendable {
+public struct WishlistPhotoEvidence: Hashable, Identifiable, Sendable {
     public let id: String
     public let capturedAt: Date?
     public let countryCode: String?
     public let cityName: String?
     public let coordinate: GeoPoint?
     public let tripID: String?
-    /// Photos taken in transit (plane/train) never trigger a wishlist arrival.
     public let isInTransit: Bool
 
     public init(
         id: String, capturedAt: Date? = nil, countryCode: String? = nil, cityName: String? = nil,
         coordinate: GeoPoint? = nil, tripID: String? = nil, isInTransit: Bool = false
     ) {
-        self.id = id; self.capturedAt = capturedAt; self.countryCode = countryCode
-        self.cityName = cityName; self.coordinate = coordinate; self.tripID = tripID
+        self.id = id
+        self.capturedAt = capturedAt
+        self.countryCode = countryCode
+        self.cityName = cityName
+        self.coordinate = coordinate
+        self.tripID = tripID
         self.isInTransit = isInTransit
     }
 }
 
-/// How qualifying photos matched a wished city.
-public enum WishlistMatchKind: String, Equatable, Hashable, Codable, Sendable {
-    case cityKey
-    case coordinateProximity
-}
-
-/// Action the footprints UI should take for a non-dismissed arrival match.
-public enum WishlistArrivalAction: String, Equatable, Hashable, Sendable {
-    case promptUser
-    case autoArchiveQuietly
-}
+public enum WishlistMatchKind: String, Hashable, Codable, Sendable { case cityKey, coordinateProximity }
+public enum WishlistArrivalAction: String, Hashable, Sendable { case promptUser, autoArchiveQuietly }
 
 /// One wished city matched by qualifying photos.
-public struct WishlistArrivalMatch: Equatable, Hashable, Sendable {
+public struct WishlistArrivalMatch: Hashable, Sendable {
     public let wishID: String
     public let displayName: String
     public let matchedCityKey: String?
+    public let matchedCountrylessCityKey: String?
     public let matchKind: WishlistMatchKind
     public let photoIDs: [String]
     public let suggestedTripID: String?
     public let earliestPhotoDate: Date?
     public let latestPhotoDate: Date?
-
     public var photoCount: Int { photoIDs.count }
 
     public init(
-        wishID: String, displayName: String, matchedCityKey: String?, matchKind: WishlistMatchKind,
+        wishID: String, displayName: String, matchedCityKey: String?,
+        matchedCountrylessCityKey: String? = nil, matchKind: WishlistMatchKind,
         photoIDs: [String], suggestedTripID: String?, earliestPhotoDate: Date?, latestPhotoDate: Date?
     ) {
-        self.wishID = wishID; self.displayName = displayName; self.matchedCityKey = matchedCityKey
-        self.matchKind = matchKind; self.photoIDs = photoIDs; self.suggestedTripID = suggestedTripID
-        self.earliestPhotoDate = earliestPhotoDate; self.latestPhotoDate = latestPhotoDate
+        self.wishID = wishID
+        self.displayName = displayName
+        self.matchedCityKey = matchedCityKey
+        self.matchedCountrylessCityKey = matchedCountrylessCityKey
+        self.matchKind = matchKind
+        self.photoIDs = photoIDs
+        self.suggestedTripID = suggestedTripID
+        self.earliestPhotoDate = earliestPhotoDate
+        self.latestPhotoDate = latestPhotoDate
     }
 }
 
 /// Recorded ignore/dismiss decision for one wish ("Keep for now" / "先留着").
-public struct WishlistDismissalRecord: Codable, Equatable, Hashable, Sendable {
+public struct WishlistDismissalRecord: Codable, Hashable, Sendable {
     public let wishID: String
-    /// Canonical city key when dismissed; editing the wish to a different city key resumes matching.
     public let dismissedCityKey: String?
+    public let dismissedCountrylessCityKey: String?
     public let dismissedAt: Date
 
-    public init(wishID: String, dismissedCityKey: String? = nil, dismissedAt: Date) {
-        self.wishID = wishID; self.dismissedCityKey = dismissedCityKey; self.dismissedAt = dismissedAt
+    public init(
+        wishID: String, dismissedCityKey: String? = nil,
+        dismissedCountrylessCityKey: String? = nil, dismissedAt: Date
+    ) {
+        self.wishID = wishID
+        self.dismissedCityKey = dismissedCityKey
+        self.dismissedCountrylessCityKey = dismissedCountrylessCityKey
+        self.dismissedAt = dismissedAt
     }
 }
 
 /// Persistent ignore/dismiss state for wishlist arrival prompts (stored in `LocalDecision` JSON).
 public struct WishlistDismissalState: Codable, Equatable, Sendable {
+    public static let decisionKey = "moments.wishlist.dismissedArrivals"
     public static let empty = WishlistDismissalState()
 
     public private(set) var recordsByWishID: [String: WishlistDismissalRecord]
-
     public var isEmpty: Bool { recordsByWishID.isEmpty }
     public var dismissedWishIDs: Set<String> { Set(recordsByWishID.keys) }
 
@@ -157,28 +157,44 @@ public struct WishlistDismissalState: Codable, Equatable, Sendable {
         self.recordsByWishID = recordsByWishID
     }
 
-    public func isDismissed(wishID: String, currentCityKey: String? = nil) -> Bool {
+    public func contains(wishID: String) -> Bool { recordsByWishID[wishID] != nil }
+
+    /// True when `wishID` was dismissed for the same place. Editing between pin-only (`nil`) and
+    /// a named city or changing cities invalidates dismissal; country enrichment preserves it.
+    public func isDismissed(
+        wishID: String, currentCityKey: String?, currentCountrylessCityKey: String? = nil
+    ) -> Bool {
         guard let record = recordsByWishID[wishID] else { return false }
-        if let dismissedKey = record.dismissedCityKey, let currentCityKey,
-           !dismissedKey.isEmpty, !currentCityKey.isEmpty, dismissedKey != currentCityKey {
-            return false
-        }
-        return true
+        let dismissedKey = trimmedNonEmpty(record.dismissedCityKey)
+        let dismissedCountryless = trimmedNonEmpty(record.dismissedCountrylessCityKey)
+        let currentKey = trimmedNonEmpty(currentCityKey)
+        let currentCountryless = trimmedNonEmpty(currentCountrylessCityKey)
+        guard let dismissedKey, let currentKey else { return dismissedKey == nil && currentKey == nil }
+        if dismissedKey == currentKey { return true }
+        if let currentCountryless, dismissedKey == currentCountryless { return true }
+        if let dismissedCountryless, dismissedCountryless == currentKey { return true }
+        return false
     }
 
-    public mutating func dismiss(wishID: String, cityKey: String? = nil, at date: Date) {
-        let key = (cityKey?.isEmpty == false) ? cityKey : nil
-        recordsByWishID[wishID] = WishlistDismissalRecord(wishID: wishID, dismissedCityKey: key, dismissedAt: date)
+    public mutating func dismiss(
+        wishID: String, cityKey: String? = nil, countrylessCityKey: String? = nil, at date: Date
+    ) {
+        recordsByWishID[wishID] = WishlistDismissalRecord(
+            wishID: wishID,
+            dismissedCityKey: trimmedNonEmpty(cityKey),
+            dismissedCountrylessCityKey: trimmedNonEmpty(countrylessCityKey),
+            dismissedAt: date
+        )
     }
 
     public mutating func dismiss(_ match: WishlistArrivalMatch, at date: Date) {
-        dismiss(wishID: match.wishID, cityKey: match.matchedCityKey, at: date)
+        dismiss(
+            wishID: match.wishID, cityKey: match.matchedCityKey,
+            countrylessCityKey: match.matchedCountrylessCityKey, at: date
+        )
     }
 
-    public mutating func clear(wishID: String) {
-        recordsByWishID.removeValue(forKey: wishID)
-    }
-
+    public mutating func clear(wishID: String) { recordsByWishID.removeValue(forKey: wishID) }
     public mutating func prune(keepingWishIDs validWishIDs: Set<String>) {
         recordsByWishID = recordsByWishID.filter { validWishIDs.contains($0.key) }
     }
@@ -203,11 +219,8 @@ public struct WishlistDismissalState: Codable, Equatable, Sendable {
 public struct WishlistMatchResult: Equatable, Sendable {
     public static let empty = WishlistMatchResult(pendingPrompts: [], dismissedMatches: [])
 
-    /// Unvisited, non-dismissed matches ordered most recent arrival first.
     public let pendingPrompts: [WishlistArrivalMatch]
-    /// Unvisited matches suppressed because the user previously chose "Keep for now".
     public let dismissedMatches: [WishlistArrivalMatch]
-
     public var primaryPrompt: WishlistArrivalMatch? { pendingPrompts.first }
     public var matchedWishIDs: Set<String> {
         Set(pendingPrompts.map(\.wishID)).union(dismissedMatches.map(\.wishID))
@@ -219,26 +232,21 @@ public struct WishlistMatchResult: Equatable, Sendable {
     }
 
     public func action(
-        for match: WishlistArrivalMatch,
-        policy: WishlistDisplayPolicy = .default
+        for match: WishlistArrivalMatch, policy: WishlistDisplayPolicy = .default
     ) -> WishlistArrivalAction? {
         guard policy.isAutoMatchingEnabled, pendingPrompts.contains(match) else { return nil }
         return policy.promptsBeforeArchiving ? .promptUser : .autoArchiveQuietly
     }
 }
 
-/// Pure logic for matching incoming photos against wished cities, managing
-/// ignore/dismiss state, and applying centralized wishlist map display rules.
+/// Pure logic for matching incoming photos against wished cities, managing ignore/dismiss state,
+/// and applying centralized wishlist map display rules.
 public enum WishlistMatcher {
     public typealias CityKeyResolver = (_ countryCode: String?, _ cityName: String?) -> String?
     public typealias CountryCodeResolver = (_ countryCode: String?) -> String?
 
-    /// Matches unvisited wishes against qualifying photos.
-    ///
-    /// Defaults to `TogetherFootprintsFilter.canonicalCityKey` and
-    /// `TogetherFootprintsFilter.normalizedCountryCode` so wishlist matching reuses
-    /// the package's single canonical normalizer, while keeping both parameters
-    /// injectable for unit-test stubs.
+    /// Matches unvisited wishes against qualifying photos. Defaults to
+    /// `TogetherFootprintsFilter.canonicalCityKey` and `normalizedCountryCode` while staying injectable.
     public static func evaluate(
         wishes: [WishlistEntry],
         photos: [WishlistPhotoEvidence],
@@ -248,22 +256,25 @@ public enum WishlistMatcher {
         countryCode: CountryCodeResolver = TogetherFootprintsFilter.normalizedCountryCode
     ) -> WishlistMatchResult {
         guard policy.isAutoMatchingEnabled, !wishes.isEmpty, !photos.isEmpty else { return .empty }
-        let eligible = deduplicatedEligiblePhotos(photos, cityKey: cityKey, countryCode: countryCode)
-        guard !eligible.isEmpty else { return .empty }
+        let minimumPhotos = max(1, policy.minimumMatchingPhotos)
+        let fallbackRadius = policy.coordinateFallbackRadiusMeters.isFinite
+            ? max(0, policy.coordinateFallbackRadiusMeters) : 0
 
+        var seenPhotoInput: Set<String> = []
         var byExactKey: [String: [IndexedPhoto]] = [:]
         var byCountrylessKey: [String: [IndexedPhoto]] = [:]
-        var countrylessPhotosByKey: [String: [IndexedPhoto]] = [:]
         var withCoordinates: [IndexedPhoto] = []
-        for item in eligible {
+        for photo in photos where !photo.isInTransit && seenPhotoInput.insert(photo.id).inserted {
+            let country = trimmedNonEmpty(countryCode(photo.countryCode))
+            let item = IndexedPhoto(
+                photo: photo,
+                exactKey: trimmedNonEmpty(cityKey(country, photo.cityName)),
+                countrylessKey: trimmedNonEmpty(cityKey(nil, photo.cityName)),
+                countryCode: country
+            )
             if let exact = item.exactKey { byExactKey[exact, default: []].append(item) }
-            if let countryless = item.countrylessKey {
-                byCountrylessKey[countryless, default: []].append(item)
-                if item.countryCode == nil {
-                    countrylessPhotosByKey[countryless, default: []].append(item)
-                }
-            }
-            if item.photo.coordinate != nil { withCoordinates.append(item) }
+            if let countryless = item.countrylessKey { byCountrylessKey[countryless, default: []].append(item) }
+            if photo.coordinate != nil { withCoordinates.append(item) }
         }
 
         var seenWishIDs: Set<String> = []
@@ -272,54 +283,50 @@ public enum WishlistMatcher {
 
         for wish in wishes {
             guard seenWishIDs.insert(wish.id).inserted, !wish.isVisited else { continue }
-            let wishCountry = nonEmpty(countryCode(wish.countryCode))
-            let wishExactKey = nonEmpty(cityKey(wishCountry, wish.cityName))
-            let wishCountrylessKey = nonEmpty(cityKey(nil, wish.cityName))
+            let wishCountry = trimmedNonEmpty(countryCode(wish.countryCode))
+            let wishExactKey = trimmedNonEmpty(cityKey(wishCountry, wish.cityName))
+            let wishCountrylessKey = trimmedNonEmpty(cityKey(nil, wish.cityName))
+
+            let cityCandidates: [IndexedPhoto]
+            if wishCountry != nil {
+                let exact = wishExactKey.flatMap { byExactKey[$0] } ?? []
+                let countryless = wishCountrylessKey.flatMap { byCountrylessKey[$0]?.filter { $0.countryCode == nil } } ?? []
+                cityCandidates = exact + countryless
+            } else {
+                let countryless = wishCountrylessKey.flatMap { byCountrylessKey[$0] } ?? []
+                let extra = (wishExactKey != nil && wishExactKey != wishCountrylessKey) ? (byExactKey[wishExactKey!] ?? []) : []
+                cityCandidates = countryless + extra
+            }
 
             var matched: [IndexedPhoto] = []
             var seenPhotoIDs: Set<String> = []
-            var hasCityKeyMatch = false
-
-            func collectCityCandidates(_ candidates: [IndexedPhoto]?) {
-                guard let candidates else { return }
-                for candidate in candidates where isDateEligible(candidate.photo, for: wish, policy: policy) {
-                    if seenPhotoIDs.insert(candidate.photo.id).inserted {
-                        matched.append(candidate)
-                        hasCityKeyMatch = true
-                    }
-                }
+            for candidate in cityCandidates where isDateEligible(candidate.photo, for: wish, policy: policy) {
+                if seenPhotoIDs.insert(candidate.photo.id).inserted { matched.append(candidate) }
             }
+            let hasCityKeyMatch = !matched.isEmpty
 
-            if wishCountry != nil {
-                if let wishExactKey { collectCityCandidates(byExactKey[wishExactKey]) }
-                if let wishCountrylessKey { collectCityCandidates(countrylessPhotosByKey[wishCountrylessKey]) }
-            } else {
-                if let wishCountrylessKey { collectCityCandidates(byCountrylessKey[wishCountrylessKey]) }
-                if let wishExactKey, wishExactKey != wishCountrylessKey { collectCityCandidates(byExactKey[wishExactKey]) }
-            }
-
-            if policy.coordinateFallbackRadiusMeters > 0, let wishPoint = wish.coordinate {
+            if fallbackRadius > 0, let wishPoint = wish.coordinate {
                 for candidate in withCoordinates {
                     guard !seenPhotoIDs.contains(candidate.photo.id),
                           isDateEligible(candidate.photo, for: wish, policy: policy),
-                          let photoPoint = candidate.photo.coordinate else { continue }
-                    // Avoid false positives across distinct named cities (e.g. Kyoto vs Uji 14 km apart).
-                    if wishExactKey != nil, candidate.exactKey != nil { continue }
-                    // Avoid cross-border proximity matches when both countries are known and differ.
+                          let photoPoint = candidate.photo.coordinate,
+                          wishExactKey == nil || candidate.exactKey == nil else { continue }
                     if let wishCountry, let photoCountry = candidate.countryCode, wishCountry != photoCountry { continue }
-                    if wishPoint.distance(to: photoPoint) <= policy.coordinateFallbackRadiusMeters {
+                    if wishPoint.distance(to: photoPoint) <= fallbackRadius {
                         seenPhotoIDs.insert(candidate.photo.id)
                         matched.append(candidate)
                     }
                 }
             }
 
-            guard matched.count >= policy.minimumMatchingPhotos else { continue }
+            guard matched.count >= minimumPhotos else { continue }
             let arrival = buildMatch(
-                for: wish, matchedCityKey: wishExactKey,
+                for: wish, matchedCityKey: wishExactKey, matchedCountrylessCityKey: wishCountrylessKey,
                 matchKind: hasCityKeyMatch ? .cityKey : .coordinateProximity, photos: matched
             )
-            if dismissalState.isDismissed(wishID: wish.id, currentCityKey: wishExactKey) {
+            if dismissalState.isDismissed(
+                wishID: wish.id, currentCityKey: wishExactKey, currentCountrylessCityKey: wishCountrylessKey
+            ) {
                 dismissed.append(arrival)
             } else {
                 pending.append(arrival)
@@ -332,45 +339,21 @@ public enum WishlistMatcher {
         )
     }
 
-    public static func activeWishes(from wishes: [WishlistEntry]) -> [WishlistEntry] {
-        wishes.filter { !$0.isVisited }
-    }
-
-    public static func visitedWishes(from wishes: [WishlistEntry]) -> [WishlistEntry] {
-        wishes.filter(\.isVisited)
-    }
-
-    /// Unvisited wishes with coordinates to render as dashed pins on the footprints map.
     public static func visibleMapPins(
-        from wishes: [WishlistEntry],
-        userShowsPins: Bool? = nil,
-        policy: WishlistDisplayPolicy = .default
+        from wishes: [WishlistEntry], userShowsPins: Bool? = nil, policy: WishlistDisplayPolicy = .default
     ) -> [WishlistEntry] {
         guard userShowsPins ?? policy.showsDashedPinsByDefault else { return [] }
         return wishes.filter { !$0.isVisited && $0.coordinate != nil }
     }
 
-    /// Wishlist count for the full-screen map (`nil` when hidden or empty).
-    public static func fullScreenMapCount(
-        from wishes: [WishlistEntry],
-        policy: WishlistDisplayPolicy = .default
+    public static func visibleCount(
+        from wishes: [WishlistEntry], for surface: WishlistCountSurface, policy: WishlistDisplayPolicy = .default
     ) -> Int? {
-        guard policy.showsCountInFullScreenMap else { return nil }
-        let count = activeWishes(from: wishes).count
+        let isShown = surface == .macStatsBar ? policy.showsCountInMacStatsBar : policy.showsCountInFullScreenMap
+        guard isShown else { return nil }
+        let count = wishes.lazy.filter { !$0.isVisited }.count
         return count > 0 ? count : nil
     }
-
-    /// Wishlist count for Mac's floating top-left footprints stats bar (`nil` when hidden or empty).
-    public static func macStatsBarCount(
-        from wishes: [WishlistEntry],
-        policy: WishlistDisplayPolicy = .default
-    ) -> Int? {
-        guard policy.showsCountInMacStatsBar else { return nil }
-        let count = activeWishes(from: wishes).count
-        return count > 0 ? count : nil
-    }
-
-    // MARK: Private helpers
 
     private struct IndexedPhoto {
         let photo: WishlistPhotoEvidence
@@ -379,110 +362,68 @@ public enum WishlistMatcher {
         let countryCode: String?
     }
 
-    private static func deduplicatedEligiblePhotos(
-        _ photos: [WishlistPhotoEvidence],
-        cityKey: CityKeyResolver,
-        countryCode: CountryCodeResolver
-    ) -> [IndexedPhoto] {
-        var seenIDs: Set<String> = []
-        var result: [IndexedPhoto] = []
-        result.reserveCapacity(photos.count)
-        for photo in photos where !photo.isInTransit {
-            guard seenIDs.insert(photo.id).inserted else { continue }
-            let normalizedCountry = nonEmpty(countryCode(photo.countryCode))
-            result.append(IndexedPhoto(
-                photo: photo,
-                exactKey: nonEmpty(cityKey(normalizedCountry, photo.cityName)),
-                countrylessKey: nonEmpty(cityKey(nil, photo.cityName)),
-                countryCode: normalizedCountry
-            ))
-        }
-        return result
-    }
-
     private static func validDate(_ date: Date?) -> Date? {
-        guard let date,
-              date != .distantPast,
-              date != .distantFuture,
+        guard let date, date != .distantPast, date != .distantFuture,
               date.timeIntervalSinceReferenceDate.isFinite else { return nil }
         return date
     }
 
     private static func isDateEligible(
-        _ photo: WishlistPhotoEvidence,
-        for wish: WishlistEntry,
-        policy: WishlistDisplayPolicy
+        _ photo: WishlistPhotoEvidence, for wish: WishlistEntry, policy: WishlistDisplayPolicy
     ) -> Bool {
         guard policy.requiresPhotoOnOrAfterWishCreation, let createdAt = validDate(wish.createdAt) else { return true }
         guard let capturedAt = validDate(photo.capturedAt) else { return false }
         return !(capturedAt < createdAt)
     }
 
+    private static func isEarlier(_ lhs: Date?, _ rhs: Date?) -> Bool? {
+        switch (lhs, rhs) {
+        case let (l?, r?) where l != r: return l < r
+        case (nil, _?): return true
+        case (_?, nil): return false
+        default: return nil
+        }
+    }
+
     private static func buildMatch(
-        for wish: WishlistEntry, matchedCityKey: String?,
+        for wish: WishlistEntry, matchedCityKey: String?, matchedCountrylessCityKey: String?,
         matchKind: WishlistMatchKind, photos: [IndexedPhoto]
     ) -> WishlistArrivalMatch {
         let ordered = photos.sorted { lhs, rhs in
-            let leftDate = validDate(lhs.photo.capturedAt)
-            let rightDate = validDate(rhs.photo.capturedAt)
-            switch (leftDate, rightDate) {
-            case let (l?, r?) where l != r: return l < r
-            case (nil, _?): return true
-            case (_?, nil): return false
-            default: return lhs.photo.id < rhs.photo.id
-            }
+            isEarlier(validDate(lhs.photo.capturedAt), validDate(rhs.photo.capturedAt)) ?? (lhs.photo.id < rhs.photo.id)
         }
-
-        var earliest: Date?
-        var latest: Date?
+        let validDates = ordered.compactMap { validDate($0.photo.capturedAt) }
         var tripStats: [String: (count: Int, latest: Date?)] = [:]
-
         for entry in ordered {
-            let captureDate = validDate(entry.photo.capturedAt)
-            if let date = captureDate {
-                if earliest == nil { earliest = date }
-                latest = date
+            guard let tripID = trimmedNonEmpty(entry.photo.tripID) else { continue }
+            var stat = tripStats[tripID] ?? (0, nil)
+            stat.count += 1
+            if let date = validDate(entry.photo.capturedAt), stat.latest.map({ $0 < date }) ?? true {
+                stat.latest = date
             }
-            if let trimmed = entry.photo.tripID?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
-                var stat = tripStats[trimmed] ?? (0, nil)
-                stat.count += 1
-                if let date = captureDate {
-                    if let prev = stat.latest { if prev < date { stat.latest = date } } else { stat.latest = date }
-                }
-                tripStats[trimmed] = stat
-            }
+            tripStats[tripID] = stat
         }
-
         let suggestedTripID = tripStats.max { lhs, rhs in
             if lhs.value.count != rhs.value.count { return lhs.value.count < rhs.value.count }
-            switch (lhs.value.latest, rhs.value.latest) {
-            case let (l?, r?) where l != r: return l < r
-            case (nil, _?): return true
-            case (_?, nil): return false
-            default: return lhs.key > rhs.key
-            }
+            return isEarlier(lhs.value.latest, rhs.value.latest) ?? (lhs.key > rhs.key)
         }?.key
 
         return WishlistArrivalMatch(
             wishID: wish.id, displayName: wish.displayName, matchedCityKey: matchedCityKey,
-            matchKind: matchKind, photoIDs: ordered.map(\.photo.id), suggestedTripID: suggestedTripID,
-            earliestPhotoDate: earliest, latestPhotoDate: latest
+            matchedCountrylessCityKey: matchedCountrylessCityKey, matchKind: matchKind,
+            photoIDs: ordered.map(\.photo.id), suggestedTripID: suggestedTripID,
+            earliestPhotoDate: validDates.first, latestPhotoDate: validDates.last
         )
     }
 
     private static func isHigherPriority(_ lhs: WishlistArrivalMatch, _ rhs: WishlistArrivalMatch) -> Bool {
-        switch (validDate(lhs.latestPhotoDate), validDate(rhs.latestPhotoDate)) {
-        case let (l?, r?) where l != r: return r < l
-        case (_?, nil): return true
-        case (nil, _?): return false
-        default: break
-        }
+        if let earlier = isEarlier(validDate(lhs.latestPhotoDate), validDate(rhs.latestPhotoDate)) { return !earlier }
         if lhs.photoCount != rhs.photoCount { return lhs.photoCount > rhs.photoCount }
         return lhs.wishID < rhs.wishID
     }
+}
 
-    private static func nonEmpty(_ value: String?) -> String? {
-        guard let value, !value.isEmpty else { return nil }
-        return value
-    }
+private func trimmedNonEmpty(_ value: String?) -> String? {
+    guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+    return trimmed
 }

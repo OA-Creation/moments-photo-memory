@@ -280,8 +280,7 @@ final class WishlistMatcherTests: XCTestCase {
         XCTAssertEqual(matched.primaryPrompt?.photoIDs, ["exact"])
 
         // Disabling the date lower bound lets historical photos match.
-        var relaxed = WishlistDisplayPolicy.default
-        relaxed.requiresPhotoOnOrAfterWishCreation = false
+        let relaxed = WishlistDisplayPolicy(requiresPhotoOnOrAfterWishCreation: false)
         let relaxedResult = WishlistMatcher.evaluate(
             wishes: [wish],
             photos: oldAndUndated,
@@ -394,9 +393,8 @@ final class WishlistMatcherTests: XCTestCase {
         XCTAssertEqual(match.matchKind, .coordinateProximity)
         XCTAssertEqual(match.photoIDs, ["p-sz-near"])
 
-        // Disabling fallback (0 or NaN) stops coordinate-only matches.
-        var noFallback = WishlistDisplayPolicy.default
-        noFallback.coordinateFallbackRadiusMeters = 0
+        // Disabling fallback (0, negative, NaN, or infinity) stops coordinate-only matches.
+        let noFallback = WishlistDisplayPolicy(coordinateFallbackRadiusMeters: 0)
         let disabledResult = WishlistMatcher.evaluate(
             wishes: [shenzhenWish],
             photos: [nearbyPhoto],
@@ -404,6 +402,11 @@ final class WishlistMatcherTests: XCTestCase {
         )
         XCTAssertTrue(disabledResult.pendingPrompts.isEmpty)
         XCTAssertEqual(WishlistDisplayPolicy(coordinateFallbackRadiusMeters: .nan).coordinateFallbackRadiusMeters, 0)
+        XCTAssertEqual(WishlistDisplayPolicy(coordinateFallbackRadiusMeters: .infinity).coordinateFallbackRadiusMeters, 0)
+        XCTAssertEqual(WishlistDisplayPolicy(coordinateFallbackRadiusMeters: -500).coordinateFallbackRadiusMeters, 0)
+
+        let infinitePolicy = WishlistDisplayPolicy(coordinateFallbackRadiusMeters: .infinity)
+        XCTAssertTrue(WishlistMatcher.evaluate(wishes: [shenzhenWish], photos: [farPhoto], policy: infinitePolicy).pendingPrompts.isEmpty)
 
         // Combining a city-key photo and a nearby ungeocoded photo aggregates both with `.cityKey`.
         let namedPhoto = WishlistPhotoEvidence(
@@ -429,15 +432,27 @@ final class WishlistMatcherTests: XCTestCase {
             WishlistPhotoEvidence(id: "p3", capturedAt: date(daysAfterBase: 2), countryCode: "TH", cityName: "Chiang Mai", tripID: "   "),
         ]
 
-        var strict = WishlistDisplayPolicy.default
-        strict.minimumMatchingPhotos = 4
+        let strictFour = WishlistDisplayPolicy(minimumMatchingPhotos: 4)
         XCTAssertTrue(
-            WishlistMatcher.evaluate(wishes: [wish], photos: photos, policy: strict).pendingPrompts.isEmpty
+            WishlistMatcher.evaluate(wishes: [wish], photos: photos, policy: strictFour).pendingPrompts.isEmpty
+        )
+
+        // Clamped minimumMatchingPhotos <= 0 never emits bogus 0-photo matches.
+        let zeroMinPolicy = WishlistDisplayPolicy(minimumMatchingPhotos: 0)
+        let negativeMinPolicy = WishlistDisplayPolicy(minimumMatchingPhotos: -3)
+        XCTAssertEqual(zeroMinPolicy.minimumMatchingPhotos, 1)
+        XCTAssertEqual(negativeMinPolicy.minimumMatchingPhotos, 1)
+        XCTAssertTrue(
+            WishlistMatcher.evaluate(
+                wishes: [wish],
+                photos: [WishlistPhotoEvidence(id: "p-other", capturedAt: date(daysAfterBase: 1), countryCode: "JP", cityName: "Kyoto")],
+                policy: zeroMinPolicy
+            ).pendingPrompts.isEmpty
         )
 
         // With threshold 2: both trips have 1 photo, trip-a has newer date -> trip-a wins.
-        strict.minimumMatchingPhotos = 2
-        let matched = WishlistMatcher.evaluate(wishes: [wish], photos: photos, policy: strict)
+        let strictTwo = WishlistDisplayPolicy(minimumMatchingPhotos: 2)
+        let matched = WishlistMatcher.evaluate(wishes: [wish], photos: photos, policy: strictTwo)
         XCTAssertEqual(matched.primaryPrompt?.suggestedTripID, "trip-a")
 
         // When count AND latest date tie, lexicographically smallest tripID wins.
@@ -445,7 +460,7 @@ final class WishlistMatcherTests: XCTestCase {
             WishlistPhotoEvidence(id: "p1", capturedAt: date(daysAfterBase: 2), countryCode: "TH", cityName: "Chiang Mai", tripID: "trip-z"),
             WishlistPhotoEvidence(id: "p2", capturedAt: date(daysAfterBase: 2), countryCode: "TH", cityName: "Chiang Mai", tripID: "trip-a"),
         ]
-        let tied = WishlistMatcher.evaluate(wishes: [wish], photos: tiedPhotos, policy: strict)
+        let tied = WishlistMatcher.evaluate(wishes: [wish], photos: tiedPhotos, policy: strictTwo)
         XCTAssertEqual(tied.primaryPrompt?.suggestedTripID, "trip-a")
     }
 
@@ -484,21 +499,52 @@ final class WishlistMatcherTests: XCTestCase {
         XCTAssertEqual(afterDismiss.matchedWishIDs, ["w-tied-more", "w-newer", "w-older"])
     }
 
-    func testDismissalStatePersistenceEditInvalidationClearAndPrune() {
+    func testDismissalStatePersistenceEditInvalidationClearAndPrune() throws {
+        XCTAssertEqual(WishlistDismissalState.decisionKey, "moments.wishlist.dismissedArrivals")
+
         var state = WishlistDismissalState.empty
-        state.dismiss(wishID: "w1", cityKey: "JP|otaru", at: date(daysAfterBase: 3))
+        state.dismiss(wishID: "w1", cityKey: "JP|otaru", countrylessCityKey: "unknown|otaru", at: date(daysAfterBase: 3))
         state.dismiss(wishID: "w-deleted", cityKey: "PT|lisbon", at: date(daysAfterBase: 4))
+        // Whitespace-only keys normalize to nil (pin-only dismissal).
+        state.dismiss(wishID: "w-pin", cityKey: "   ", at: date(daysAfterBase: 5))
 
         let encoded = state.encoded()
         let decoded = WishlistDismissalState.decode(encoded)
         XCTAssertEqual(decoded, state)
         XCTAssertEqual(WishlistDismissalState.decode(nil), .empty)
         XCTAssertEqual(WishlistDismissalState.decode("not-json"), .empty)
+        XCTAssertNil(decoded.recordsByWishID["w-pin"]?.dismissedCityKey)
 
-        // Same city stays dismissed; editing the wish to another city resumes matching.
-        XCTAssertTrue(decoded.isDismissed(wishID: "w1", currentCityKey: "JP|otaru"))
-        XCTAssertTrue(decoded.isDismissed(wishID: "w1", currentCityKey: nil))
-        XCTAssertFalse(decoded.isDismissed(wishID: "w1", currentCityKey: "JP|kyoto"))
+        // contains(wishID:) is unconditional; isDismissed checks place identity.
+        XCTAssertTrue(decoded.contains(wishID: "w1"))
+        XCTAssertFalse(decoded.contains(wishID: "w-missing"))
+
+        // Named city: same key stays dismissed; editing to nil (pin-only) or another city invalidates.
+        XCTAssertTrue(decoded.isDismissed(wishID: "w1", currentCityKey: "JP|otaru", currentCountrylessCityKey: "unknown|otaru"))
+        XCTAssertFalse(decoded.isDismissed(wishID: "w1", currentCityKey: nil))
+        XCTAssertFalse(decoded.isDismissed(wishID: "w1", currentCityKey: "JP|kyoto", currentCountrylessCityKey: "unknown|kyoto"))
+
+        // Pin-only: stays dismissed while pin-only; editing to a named city invalidates.
+        XCTAssertTrue(decoded.isDismissed(wishID: "w-pin", currentCityKey: nil))
+        XCTAssertFalse(decoded.isDismissed(wishID: "w-pin", currentCityKey: "JP|kyoto", currentCountrylessCityKey: "unknown|kyoto"))
+
+        // Country-code enrichment ("unknown|otaru" -> "JP|otaru") preserves dismissal end-to-end.
+        let unenrichedWish = WishlistEntry(id: "w-enrich", displayName: "Otaru", countryCode: nil, cityName: "Otaru")
+        let otaruPhoto = WishlistPhotoEvidence(id: "p1", capturedAt: date(daysAfterBase: 6), countryCode: "JP", cityName: "Otaru")
+        let firstEval = WishlistMatcher.evaluate(wishes: [unenrichedWish], photos: [otaruPhoto])
+        let firstMatch = try XCTUnwrap(firstEval.primaryPrompt)
+        var enrichState = WishlistDismissalState.empty
+        enrichState.dismiss(firstMatch, at: date(daysAfterBase: 7))
+
+        let enrichedWish = WishlistEntry(id: "w-enrich", displayName: "Otaru", countryCode: "JP", cityName: "Otaru")
+        let afterEnrich = WishlistMatcher.evaluate(wishes: [enrichedWish], photos: [otaruPhoto], dismissalState: enrichState)
+        XCTAssertTrue(afterEnrich.pendingPrompts.isEmpty)
+        XCTAssertEqual(afterEnrich.dismissedMatches.map(\.wishID), ["w-enrich"])
+
+        // Homonymous city edited to a different country ("FR|paris" -> "US|paris") is NOT suppressed.
+        var parisState = WishlistDismissalState.empty
+        parisState.dismiss(wishID: "w-paris", cityKey: "FR|paris", countrylessCityKey: "unknown|paris", at: date(daysAfterBase: 7))
+        XCTAssertFalse(parisState.isDismissed(wishID: "w-paris", currentCityKey: "US|paris", currentCountrylessCityKey: "unknown|paris"))
 
         var mutable = decoded
         mutable.prune(keepingWishIDs: ["w1"])
@@ -518,7 +564,8 @@ final class WishlistMatcherTests: XCTestCase {
         XCTAssertTrue(policy.showsCountInFullScreenMap)
         XCTAssertTrue(policy.isAutoMatchingEnabled)
         XCTAssertTrue(policy.promptsBeforeArchiving)
-        XCTAssertEqual(policy.maxDetailFieldCount, 3)
+        XCTAssertFalse(policy.allowsSeasonTag)
+        XCTAssertFalse(policy.allowsReferencePhoto)
 
         let wishes = [
             WishlistEntry(id: "w-pin", displayName: "Otaru", coordinate: GeoPoint(latitude: 43.19, longitude: 140.99)),
@@ -531,24 +578,23 @@ final class WishlistMatcherTests: XCTestCase {
             ),
         ]
 
-        XCTAssertEqual(WishlistMatcher.activeWishes(from: wishes).map(\.id), ["w-pin", "w-nopin"])
-        XCTAssertEqual(WishlistMatcher.visitedWishes(from: wishes).map(\.id), ["w-done"])
         XCTAssertEqual(WishlistMatcher.visibleMapPins(from: wishes).map(\.id), ["w-pin"])
         XCTAssertTrue(WishlistMatcher.visibleMapPins(from: wishes, userShowsPins: false).isEmpty)
-        XCTAssertEqual(WishlistMatcher.fullScreenMapCount(from: wishes), 2)
-        XCTAssertEqual(WishlistMatcher.macStatsBarCount(from: wishes), 2)
+        XCTAssertEqual(WishlistMatcher.visibleCount(from: wishes, for: .fullScreenMap), 2)
+        XCTAssertEqual(WishlistMatcher.visibleCount(from: wishes, for: .macStatsBar), 2)
 
-        var hiddenPolicy = WishlistDisplayPolicy.default
-        hiddenPolicy.showsDashedPinsByDefault = false
-        hiddenPolicy.showsCountInFullScreenMap = false
-        hiddenPolicy.showsCountInMacStatsBar = false
-        hiddenPolicy.isAutoMatchingEnabled = false
-        hiddenPolicy.promptsBeforeArchiving = false
+        let hiddenPolicy = WishlistDisplayPolicy(
+            showsDashedPinsByDefault: false,
+            showsCountInMacStatsBar: false,
+            showsCountInFullScreenMap: false,
+            isAutoMatchingEnabled: false,
+            promptsBeforeArchiving: false
+        )
 
         XCTAssertTrue(WishlistMatcher.visibleMapPins(from: wishes, policy: hiddenPolicy).isEmpty)
         XCTAssertEqual(WishlistMatcher.visibleMapPins(from: wishes, userShowsPins: true, policy: hiddenPolicy).map(\.id), ["w-pin"])
-        XCTAssertNil(WishlistMatcher.fullScreenMapCount(from: wishes, policy: hiddenPolicy))
-        XCTAssertNil(WishlistMatcher.macStatsBarCount(from: wishes, policy: hiddenPolicy))
+        XCTAssertNil(WishlistMatcher.visibleCount(from: wishes, for: .fullScreenMap, policy: hiddenPolicy))
+        XCTAssertNil(WishlistMatcher.visibleCount(from: wishes, for: .macStatsBar, policy: hiddenPolicy))
 
         let photo = WishlistPhotoEvidence(id: "p1", capturedAt: date(daysAfterBase: 2), countryCode: "JP", cityName: "Otaru")
         let disabled = WishlistMatcher.evaluate(
@@ -558,14 +604,13 @@ final class WishlistMatcherTests: XCTestCase {
         )
         XCTAssertTrue(disabled.pendingPrompts.isEmpty)
 
-        var autoArchivePolicy = WishlistDisplayPolicy.default
-        autoArchivePolicy.promptsBeforeArchiving = false
+        let autoArchivePolicy = WishlistDisplayPolicy(promptsBeforeArchiving: false)
         let autoMatched = WishlistMatcher.evaluate(
             wishes: [WishlistEntry(id: "w1", displayName: "Otaru", countryCode: "JP", cityName: "Otaru")],
             photos: [photo],
             policy: autoArchivePolicy
         )
-        let match = try! XCTUnwrap(autoMatched.primaryPrompt)
+        let match = try XCTUnwrap(autoMatched.primaryPrompt)
         XCTAssertEqual(autoMatched.action(for: match, policy: autoArchivePolicy), .autoArchiveQuietly)
     }
 }
