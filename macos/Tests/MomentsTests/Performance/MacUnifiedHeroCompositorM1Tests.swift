@@ -1275,6 +1275,93 @@ final class MacUnifiedHeroCompositorM1Tests: XCTestCase {
         XCTAssertEqual(flight.shot?.to, genuineResize)
     }
 
+    /// Regression test for short non-scrolling vs. tall scrolling chapters under
+    /// legacy scrollbars (`Always`): a tall chapter's `710 -> 693` scroller pass
+    /// cancels the settle timer with zero retarget, while a short chapter whose
+    /// cover truly stays at `710` widens `shot.to` after `legacyScrollerSettleDelay`
+    /// so it lands cleanly at full page width with zero 17 pt snap.
+    func testChapterFlightAcceptsFullWidthForShortChapterAndSuppressesBounceForTallChapterUnderLegacyScrollbars() async throws {
+        let pageBounds = CGRect(x: 190, y: 0, width: 710, height: 652)
+        let legacyWidth: CGFloat = 17
+        let legacyTarget = try XCTUnwrap(
+            MacHeroLayout.predictedCoverFrame(
+                pageBounds: pageBounds,
+                coverHeight: 261,
+                scrollerStyle: .legacy,
+                legacyScrollerWidth: legacyWidth
+            )
+        )
+        let fullWidthCover = CGRect(x: 190, y: 0, width: 710, height: 261)
+        let item = MediaItem(id: "chapter-short-vs-tall", kind: .photo, width: 1200, height: 900)
+
+        // 1. Short chapter (never scrolls): reports 710 and never reports 693.
+        let shortFlight = ChapterFlight()
+        shortFlight.record(page: pageBounds, titleBar: 52)
+        shortFlight.record(
+            prints: CGRect(x: 240, y: 120, width: 180, height: 140),
+            of: "short-trip",
+            covers: [item],
+            lifted: false,
+            scale: 1
+        )
+        XCTAssertTrue(shortFlight.beginOpen("short-trip", reduceMotion: false))
+        shortFlight.shot?.to = legacyTarget
+
+        shortFlight.recordCover(
+            fullWidthCover,
+            of: "short-trip",
+            item: item,
+            scrollerStyle: .legacy,
+            legacyScrollerWidth: legacyWidth
+        )
+        // Immediately held at predicted width so a tall chapter's bounce won't fire a 2nd leg.
+        XCTAssertEqual(shortFlight.shot?.to, legacyTarget)
+
+        // When no scroller report brings width back, the flight widens smoothly to 710.
+        try await Task.sleep(for: ChapterFlight.legacyScrollerSettleDelay + .milliseconds(40))
+        XCTAssertEqual(
+            shortFlight.shot?.to,
+            fullWidthCover,
+            "Short non-scrolling chapter under legacy scrollbars must settle shot.to at full page width (710)"
+        )
+
+        // 2. Tall chapter (scrolls): reports 710 briefly, then 693 before settle delay.
+        let tallFlight = ChapterFlight()
+        tallFlight.record(page: pageBounds, titleBar: 52)
+        tallFlight.record(
+            prints: CGRect(x: 240, y: 120, width: 180, height: 140),
+            of: "tall-trip",
+            covers: [item],
+            lifted: false,
+            scale: 1
+        )
+        XCTAssertTrue(tallFlight.beginOpen("tall-trip", reduceMotion: false))
+        tallFlight.shot?.to = legacyTarget
+
+        tallFlight.recordCover(
+            fullWidthCover,
+            of: "tall-trip",
+            item: item,
+            scrollerStyle: .legacy,
+            legacyScrollerWidth: legacyWidth
+        )
+        XCTAssertEqual(tallFlight.shot?.to, legacyTarget)
+
+        tallFlight.recordCover(
+            legacyTarget,
+            of: "tall-trip",
+            item: item,
+            scrollerStyle: .legacy,
+            legacyScrollerWidth: legacyWidth
+        )
+        try await Task.sleep(for: ChapterFlight.legacyScrollerSettleDelay + .milliseconds(40))
+        XCTAssertEqual(
+            tallFlight.shot?.to,
+            legacyTarget,
+            "Tall chapter under legacy scrollbars must stay locked at 693 with zero extra retarget"
+        )
+    }
+
     func testWorldOutlineBinaryParseAndPrewarm() {
         WorldOutline.prewarm()
         let outline = WorldOutline.shared
