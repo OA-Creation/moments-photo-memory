@@ -355,7 +355,7 @@ struct PhotoViewer: View {
             // Hardware-composited rounded card shadow (`CALayer.shadowPath`) so
             // `.scale(0.985 -> 1.0)` entrance/exit transitions never re-blur a
             // full-window radius-24 shadow through RenderBox every frame.
-            .background { ViewerCardShadow(style: backdropStyle) }
+            .background { ViewerCardShadow(style: backdropStyle, isVisible: selection.viewerRequest != nil) }
             // Undo for a person changed in the column, over the card.
             .overlay(alignment: .bottom) { CorrectionUndoBar() }
             .accessibilityElement(children: .contain)
