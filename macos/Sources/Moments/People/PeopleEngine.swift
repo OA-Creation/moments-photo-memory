@@ -288,8 +288,10 @@ public final class SFaceCoreMLEmbedder: FaceEmbedder, @unchecked Sendable {
 
     public init(bundle: Bundle = .main, idleTimeout: TimeInterval = defaultIdleTimeout) {
         self.idleTimeout = max(0, idleTimeout)
-        self.loader = bundle.url(forResource: "SFace", withExtension: "mlmodelc").map { url in
-            { try Self.makeCoreMLPredictor(at: url) }
+        if let url = bundle.url(forResource: "SFace", withExtension: "mlmodelc") {
+            self.loader = { try Self.makeCoreMLPredictor(at: url) }
+        } else {
+            self.loader = nil
         }
     }
 
@@ -310,7 +312,7 @@ public final class SFaceCoreMLEmbedder: FaceEmbedder, @unchecked Sendable {
 
     /// Immediately releases the loaded model when no prediction is running.
     public func unloadIfIdle() {
-        let released: (@Sendable (CGImage) throws -> [Float])? = lock.withLock {
+        var released: (@Sendable (CGImage) throws -> [Float])? = lock.withLock {
             guard inFlightCount == 0 else { return nil }
             idleGeneration &+= 1
             idleTimer?.cancel()
@@ -319,12 +321,17 @@ public final class SFaceCoreMLEmbedder: FaceEmbedder, @unchecked Sendable {
             predictor = nil
             return previous
         }
-        if released != nil {
-            #if canImport(Darwin)
-            autoreleasepool { _ = released }
-            malloc_zone_pressure_relief(nil, 0)
-            #endif
-        }
+        Self.drainReleasedPredictor(&released)
+    }
+
+    private static func drainReleasedPredictor(_ released: inout (@Sendable (CGImage) throws -> [Float])?) {
+        guard released != nil else { return }
+        #if canImport(Darwin)
+        autoreleasepool { released = nil }
+        malloc_zone_pressure_relief(nil, 0)
+        #else
+        released = nil
+        #endif
     }
 
     private func acquirePredictor() throws -> @Sendable (CGImage) throws -> [Float] {
@@ -363,7 +370,7 @@ public final class SFaceCoreMLEmbedder: FaceEmbedder, @unchecked Sendable {
             timer.schedule(deadline: .now() + idleTimeout, leeway: .milliseconds(50))
             timer.setEventHandler { [weak self] in
                 guard let self else { return }
-                let released: (@Sendable (CGImage) throws -> [Float])? = self.lock.withLock {
+                var released: (@Sendable (CGImage) throws -> [Float])? = self.lock.withLock {
                     guard self.idleGeneration == expected, self.inFlightCount == 0 else { return nil }
                     let previous = self.predictor
                     self.predictor = nil
@@ -371,12 +378,7 @@ public final class SFaceCoreMLEmbedder: FaceEmbedder, @unchecked Sendable {
                     self.idleTimer = nil
                     return previous
                 }
-                if released != nil {
-                    #if canImport(Darwin)
-                    autoreleasepool { _ = released }
-                    malloc_zone_pressure_relief(nil, 0)
-                    #endif
-                }
+                Self.drainReleasedPredictor(&released)
             }
             idleTimer = timer
             timer.resume()
@@ -617,18 +619,11 @@ public struct PeopleScanResult: Sendable {
 }
 
 public actor PeopleScanPipeline {
-    private final class CancelFlag: @unchecked Sendable {
-        private let lock = NSLock()
-        private var value = false
-        var isCancelled: Bool { lock.lock(); defer { lock.unlock() }; return value }
-        func cancel() { lock.lock(); value = true; lock.unlock() }
-    }
-
     private let embedder: any FaceEmbedder
     private let detect: @Sendable (CGImage) throws -> [FaceCandidate]
     private let isPaused: @Sendable () -> Bool
     private let pausePollNanoseconds: UInt64
-    private let cancelFlag = CancelFlag()
+    private var cancelled = false
     /// `detect` and `isPaused` are swapped out by tests.
     public init(
         embedder: any FaceEmbedder,
@@ -641,7 +636,7 @@ public actor PeopleScanPipeline {
         self.isPaused = isPaused
         self.pausePollNanoseconds = pausePollNanoseconds
     }
-    public func cancel() { cancelFlag.cancel() }
+    public func cancel() { cancelled = true }
     public func scan(_ items: [PeopleScanItem], onProgress: @Sendable (PeopleScanProgress) -> Void = { _ in }) async -> [String: [Float]] {
         let detailed = await scanDetailed(items, onProgress: onProgress)
         return detailed.reduce(into: [:]) { result, item in
@@ -652,12 +647,11 @@ public actor PeopleScanPipeline {
 
     public func scanDetailed(_ items: [PeopleScanItem], onProgress: @Sendable (PeopleScanProgress) -> Void = { _ in }) async -> [PeopleScanResult] {
         guard embedder.isAvailable else { onProgress(PeopleScanProgress(completed: 0, total: items.count, isPaused: false)); return [] }
-        let cancelFlag = self.cancelFlag
         var values: [PeopleScanResult] = []
         for (index, item) in items.enumerated() {
-            if cancelFlag.isCancelled || Task.isCancelled { break }
+            if cancelled || Task.isCancelled { break }
             while isPaused() {
-                if cancelFlag.isCancelled || Task.isCancelled { break }
+                if cancelled || Task.isCancelled { break }
                 onProgress(PeopleScanProgress(completed: index, total: items.count, isPaused: true))
                 do {
                     try await Task.sleep(nanoseconds: pausePollNanoseconds)
@@ -665,7 +659,7 @@ public actor PeopleScanPipeline {
                     break
                 }
             }
-            if cancelFlag.isCancelled || Task.isCancelled { break }
+            if cancelled || Task.isCancelled { break }
             let detect = self.detect
             let embedder = self.embedder
             // Vision and the face model wait on their own queues; run on the

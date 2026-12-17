@@ -287,6 +287,24 @@ final class PeopleScanController {
         }
     }
 
+    private final class WeakControllerBox: @unchecked Sendable {
+        weak var value: PeopleScanController?
+        init(_ value: PeopleScanController) { self.value = value }
+    }
+
+    private final class PauseFlagBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var sawPause = false
+        func markPaused() { lock.withLock { sawPause = true } }
+        func consumePaused() -> Bool {
+            lock.withLock {
+                let current = sawPause
+                sawPause = false
+                return current
+            }
+        }
+    }
+
     /// Number of scanned photos buffered between SwiftData commits (reduces
     /// `ModelContext.didSave` notifications by ~8× on large first-time imports).
     nonisolated static let defaultSaveBatchSize = 128
@@ -294,6 +312,7 @@ final class PeopleScanController {
     /// still checkpoint progress regularly.
     nonisolated static let defaultSaveMaxInterval: TimeInterval = 5
 
+    @discardableResult
     nonisolated static func runScanLoop(
         descriptors: [PeopleMediaDescriptor],
         pipeline: PeopleScanPipeline,
@@ -304,7 +323,7 @@ final class PeopleScanController {
         },
         saveBatch: @escaping @Sendable (_ results: [PeopleScanResult], _ scannedIDs: [String], _ failedIDs: [String]) async throws -> Void,
         onProgress: @escaping @Sendable (PeopleScanDisplayProgress) -> Void = { _ in }
-    ) async throws {
+    ) async throws -> PeopleScanDisplayProgress {
         let total = descriptors.count
         let effectiveBatchSize = max(1, saveBatchSize)
         var batchResults: [PeopleScanResult] = []
@@ -315,6 +334,7 @@ final class PeopleScanController {
         var lastSaveAt = Date()
         var lastProgressAt = Date.distantPast
         var lastPaused = false
+        let pauseFlag = PauseFlagBox()
 
         func publishProgress(completed count: Int, skipped: Int, isPaused: Bool, force: Bool) {
             let now = Date()
@@ -345,6 +365,7 @@ final class PeopleScanController {
                 let skippedBefore = skippedUnavailable
                 let results = await pipeline.scanDetailed([PeopleScanItem(id: descriptor.id, image: image)]) { scanProgress in
                     if scanProgress.isPaused {
+                        pauseFlag.markPaused()
                         onProgress(PeopleScanDisplayProgress(
                             completed: completedBefore + scanProgress.completed,
                             total: total,
@@ -353,7 +374,11 @@ final class PeopleScanController {
                         ))
                     }
                 }
-                guard let result = results.first else { continue }
+                if pauseFlag.consumePaused() {
+                    lastPaused = true
+                    lastProgressAt = Date()
+                }
+                guard let result = results.first else { break }
                 batchResults.append(result)
                 if result.failed {
                     batchFailedIDs.append(descriptor.id)
@@ -377,7 +402,9 @@ final class PeopleScanController {
         }
         try Task.checkCancellation()
         try await flushPending()
+        let finalProgress = PeopleScanDisplayProgress(completed: completed, total: total, skippedUnavailable: skippedUnavailable, isPaused: false)
         publishProgress(completed: completed, skipped: skippedUnavailable, isPaused: false, force: true)
+        return finalProgress
     }
 
     private func runScan(container: ModelContainer, embedder: any FaceEmbedder, scanID: UUID) async {
@@ -391,27 +418,38 @@ final class PeopleScanController {
             progress = PeopleScanDisplayProgress(completed: 0, total: total, skippedUnavailable: 0, isPaused: false)
             let pipeline = PeopleScanPipeline(embedder: embedder)
             activePipeline = pipeline
-            let scanTask = Task.detached(priority: .utility) { [weak self] in
+            let weakController = WeakControllerBox(self)
+            let onProgress: @Sendable (PeopleScanDisplayProgress) -> Void = { next in
+                Task { @MainActor in
+                    guard let controller = weakController.value,
+                          controller.activeScanID == scanID,
+                          controller.state == .scanning else { return }
+                    guard next.completed > controller.progress.completed
+                        || (next.completed == controller.progress.completed && next.isPaused != controller.progress.isPaused) else {
+                        return
+                    }
+                    controller.progress = next
+                }
+            }
+            let scanTask = Task.detached(priority: .utility) {
                 try await Self.runScanLoop(
                     descriptors: descriptors,
                     pipeline: pipeline,
                     saveBatch: { results, scannedIDs, failedIDs in
                         try await Self.save(container: container, results: results, scannedIDs: scannedIDs, failedIDs: failedIDs)
                     },
-                    onProgress: { next in
-                        Task { @MainActor [weak self] in
-                            guard let self, self.activeScanID == scanID, self.state == .scanning else { return }
-                            self.progress = next
-                        }
-                    }
+                    onProgress: onProgress
                 )
             }
-            try await withTaskCancellationHandler(operation: {
+            let finalProgress = try await withTaskCancellationHandler(operation: {
                 try await scanTask.value
             }, onCancel: {
                 scanTask.cancel()
             })
             guard !Task.isCancelled else { throw CancellationError() }
+            if activeScanID == scanID, state == .scanning {
+                progress = finalProgress
+            }
             var snapshot: PeopleStoreAssignmentSnapshot
             var assignments: PeopleAssignmentResult
             #if DEBUG
@@ -669,11 +707,13 @@ actor PeopleScanStore {
         // keeps the failed tries as a negative version, and what a failed
         // try found is kept only from its last try, which records it as
         // scanned.
-        let allRecordIDs = Array(Set(failedIDs).union(scannedIDs))
+        let allRecordIDs = Set(failedIDs).union(scannedIDs)
         var recordsByID: [String: FaceScanRecord] = [:]
-        if !allRecordIDs.isEmpty {
-            let fetched = try modelContext.fetch(FetchDescriptor<FaceScanRecord>(predicate: #Predicate { allRecordIDs.contains($0.id) }))
-            recordsByID = Dictionary(fetched.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        for chunk in ChunkedFetch.chunks(allRecordIDs) {
+            let fetched = try modelContext.fetch(FetchDescriptor<FaceScanRecord>(predicate: #Predicate { chunk.contains($0.id) }))
+            for record in fetched where recordsByID[record.id] == nil {
+                recordsByID[record.id] = record
+            }
         }
         var tryAgain = Set<String>()
         for mediaID in failedIDs {
@@ -698,9 +738,9 @@ actor PeopleScanStore {
         }
         let kept: [PeopleScanResult] = results.filter { (result: PeopleScanResult) -> Bool in !tryAgain.contains(result.mediaID) }
         var keys = Set<String>()
-        let keptMediaIDs = Array(Set(kept.map(\.mediaID)))
-        if !keptMediaIDs.isEmpty {
-            var descriptor = FetchDescriptor<FaceObservation>(predicate: #Predicate { keptMediaIDs.contains($0.mediaID) })
+        let keptMediaIDs = Set(kept.filter { !$0.faces.isEmpty }.map(\.mediaID))
+        for chunk in ChunkedFetch.chunks(keptMediaIDs) {
+            var descriptor = FetchDescriptor<FaceObservation>(predicate: #Predicate { chunk.contains($0.mediaID) })
             descriptor.propertiesToFetch = [\.mediaID, \.rectX, \.rectY, \.rectWidth, \.rectHeight]
             keys.formUnion(try modelContext.fetch(descriptor).map { Self.key(mediaID: $0.mediaID, rect: ($0.rectX, $0.rectY, $0.rectWidth, $0.rectHeight)) })
         }
