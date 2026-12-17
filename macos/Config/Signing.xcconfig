@@ -13,6 +13,8 @@
 CODE_SIGN_STYLE = Automatic
 MOMENTS_BUNDLE_ID = com.momentsphotomemory.Moments
 MOMENTS_ICLOUD_CONTAINER = iCloud.com.momentsphotomemory.Moments
+// Shared App Group for the Mac app and its WidgetKit extension.
+MOMENTS_APP_GROUP = group.com.momentsphotomemory.Moments
 // Push environment for CloudKit change notifications in development-signed
 // builds. Developer ID builds (scripts/release_mac.sh) always use production.
 MOMENTS_APS_ENVIRONMENT = development
@@ -27,6 +29,7 @@ MOMENTS_FEEDBACK_HOST =
 // The hardened runtime (required for notarization) goes with them, because
 // the Photos entitlement in the same file is what lets it reach Photos.
 MOMENTS_ENTITLEMENTS =
+MOMENTS_MAC_WIDGET_ENTITLEMENTS =
 MOMENTS_HARDENED_RUNTIME = NO
 CODE_SIGNING_ALLOWED = NO
 CODE_SIGNING_REQUIRED = NO
