@@ -62,7 +62,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
             return .sharing
         case SettingsJump.backup, SettingsJump.about:
             return .backupAbout
-        case SettingsJump.language, SettingsJump.places, SettingsJump.chapterKinds:
+        case SettingsJump.language, SettingsJump.weather, SettingsJump.places, SettingsJump.chapterKinds:
             return .general
         default:
             if section.hasPrefix("settings.section.sharing") { return .sharing }
@@ -75,6 +75,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
 
 extension SettingsJump {
     static let language = "settings.section.language"
+    static let weather = "settings.section.weather"
     static let places = "settings.section.places"
     static let chapterKinds = "settings.section.chapterKinds"
     static let sharing = "settings.section.sharing"
@@ -196,6 +197,8 @@ struct SettingsView: View {
                 saveLanguage: languageSave,
                 relaunch: languageRelaunch
             )
+            WeatherSettingsSection()
+                .id(SettingsJump.weather)
             if hasStore {
                 KnownPlacesSettingsSection()
                     .id(SettingsJump.places)

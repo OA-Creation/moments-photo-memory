@@ -5,8 +5,9 @@
 	<!-- The iPhone app's privacy manifest. Moments tracks no one and never
 	     uploads data to developer servers: photos, memories and people stay on
 	     the person's devices and in their own iCloud. When historical weather
-	     is enabled, an approximate coordinate rounded to 0.1 degrees (~10 km)
-	     and the photo's calendar day are sent on demand to Apple WeatherKit and
+	     is enabled (on by default; can be turned off per device in Settings),
+	     an approximate coordinate rounded to 0.1 degrees (~10 km) and the
+	     photo's calendar day are sent on demand to Apple WeatherKit and
 	     cached locally. Below are the coarse-location disclosure and the
 	     reasons for the system APIs that Apple asks apps to explain. -->
 	<key>NSPrivacyTracking</key>

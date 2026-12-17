@@ -57,12 +57,32 @@ final class WeatherServiceTests: XCTestCase {
         try super.tearDownWithError()
     }
 
-    func testFeatureFlagDefaultsOffInW1() {
-        XCTAssertFalse(WeatherSettings.defaultEnabled)
-        XCTAssertFalse(WeatherSettings.isEnabled(in: defaults))
+    func testFeatureFlagDefaultsOnAndKillSwitchDisables() {
+        XCTAssertTrue(WeatherSettings.defaultEnabled)
+        XCTAssertTrue(WeatherSettings.isEnabled(in: defaults, arguments: []))
+
+        // Explicit per-device off switch disables weather.
+        WeatherSettings.setEnabled(false, in: defaults)
+        XCTAssertFalse(WeatherSettings.isEnabled(in: defaults, arguments: []))
+
+        // Explicit per-device on switch re-enables weather.
+        WeatherSettings.setEnabled(true, in: defaults)
+        XCTAssertTrue(WeatherSettings.isEnabled(in: defaults, arguments: []))
+
+        // Kill-switch launch argument (-MomentsWeather NO) forces off even when defaults are true or unset.
+        XCTAssertFalse(WeatherSettings.isEnabled(in: defaults, arguments: ["Moments", "-MomentsWeather", "NO"]))
+        XCTAssertFalse(WeatherSettings.isEnabled(in: defaults, arguments: ["Moments", "-MomentsWeather", "false"]))
+        defaults.removeObject(forKey: WeatherSettings.enabledKey)
+        XCTAssertFalse(WeatherSettings.isEnabled(in: defaults, arguments: ["Moments", "-MomentsWeather", "NO"]))
+
+        // -MomentsWeather YES starts on and still lets the user turn it off in defaults.
+        XCTAssertTrue(WeatherSettings.isEnabled(in: defaults, arguments: ["Moments", "-MomentsWeather", "YES"]))
+        WeatherSettings.setEnabled(false, in: defaults)
+        XCTAssertFalse(WeatherSettings.isEnabled(in: defaults, arguments: ["Moments", "-MomentsWeather", "YES"]))
     }
 
     func testFlagOffMeansZeroNetworkCalls() async throws {
+        WeatherSettings.setEnabled(false, in: defaults)
         let cache = WeatherCache(directoryURL: tempDir)
         let fetcher = FakeWeatherFetcher { request in
             DayWeatherSnapshot(
@@ -77,7 +97,7 @@ final class WeatherServiceTests: XCTestCase {
         let service = WeatherKitService(
             fetcher: fetcher,
             cache: cache,
-            isEnabled: { WeatherSettings.isEnabled(in: testDefaults) }
+            isEnabled: { WeatherSettings.isEnabled(in: testDefaults, arguments: []) }
         )
 
         let request = try XCTUnwrap(
@@ -94,6 +114,39 @@ final class WeatherServiceTests: XCTestCase {
         XCTAssertNil(result)
         XCTAssertEqual(fetcher.callCount, 0, "Flag OFF must produce zero weather network calls")
         XCTAssertEqual(cache.count, 0)
+    }
+
+    func testKillSwitchLaunchArgumentMakesZeroNetworkCalls() async throws {
+        let cache = WeatherCache(directoryURL: tempDir)
+        let fetcher = FakeWeatherFetcher { request in
+            DayWeatherSnapshot(
+                key: request.key,
+                conditionKind: .clear,
+                symbolName: "sun.max",
+                highCelsius: 25,
+                lowCelsius: 17
+            )
+        }
+        let testDefaults = try XCTUnwrap(defaults)
+        let service = WeatherKitService(
+            fetcher: fetcher,
+            cache: cache,
+            isEnabled: { WeatherSettings.isEnabled(in: testDefaults, arguments: ["Moments", "-MomentsWeather", "NO"]) }
+        )
+
+        let request = try XCTUnwrap(
+            WeatherRequest.make(
+                latitude: 35.6762193,
+                longitude: 139.6503421,
+                captureDate: Date(timeIntervalSince1970: 1_718_462_262),
+                timeZone: try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+            )
+        )
+
+        XCTAssertNil(service.cachedWeather(for: request))
+        let result = await service.weather(for: request)
+        XCTAssertNil(result)
+        XCTAssertEqual(fetcher.callCount, 0, "Kill switch -MomentsWeather NO must produce zero weather network calls")
     }
 
     func testFlagOnFetchesOnceWithCoarseRequestAndPermanentCacheHitNeverRefetches() async throws {
@@ -331,6 +384,29 @@ final class WeatherServiceTests: XCTestCase {
             for langBundle in [enBundle, zhBundle, deBundle] {
                 XCTAssertFalse(WeatherBadge.localizedCondition(kind, bundle: langBundle).isEmpty)
             }
+        }
+    }
+
+    func testWeatherSettingsStringsLocalizedInSettingsTable() throws {
+        let appBundle = Bundle(for: LibraryStore.self)
+        let zhBundle = try XCTUnwrap(appBundle.path(forResource: "zh-Hans", ofType: "lproj").flatMap(Bundle.init(path:)))
+        let deBundle = try XCTUnwrap(appBundle.path(forResource: "de", ofType: "lproj").flatMap(Bundle.init(path:)))
+        let enBundle = try XCTUnwrap(appBundle.path(forResource: "en", ofType: "lproj").flatMap(Bundle.init(path:)))
+
+        let expected: [(key: String, zhHans: String, de: String)] = [
+            ("Weather", "天气", "Wetter"),
+            ("Show weather for the day", "显示拍摄当天天气", "Wetter des Tages anzeigen"),
+            (
+                "To show the weather, Moments sends a rough location (about 10 km) to Apple.",
+                "为了显示天气，会把粗略位置（约 10 公里）发给 Apple。",
+                "Um das Wetter anzuzeigen, sendet Moments einen ungefähren Ort (etwa 10 km) an Apple."
+            ),
+        ]
+
+        for entry in expected {
+            XCTAssertEqual(enBundle.localizedString(forKey: entry.key, value: nil, table: "Settings"), entry.key)
+            XCTAssertEqual(zhBundle.localizedString(forKey: entry.key, value: nil, table: "Settings"), entry.zhHans)
+            XCTAssertEqual(deBundle.localizedString(forKey: entry.key, value: nil, table: "Settings"), entry.de)
         }
     }
 }

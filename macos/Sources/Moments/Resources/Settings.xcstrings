@@ -375,6 +375,28 @@
         }
       }
     },
+    "Show weather for the day" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wetter des Tages anzeigen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show weather for the day"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示拍摄当天天气"
+          }
+        }
+      }
+    },
     "Sign in to iCloud in Settings, then try opening the invitation link again." : {
       "localizations" : {
         "de" : {
@@ -437,6 +459,50 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "这个邀请链接已失效，请让对方重新发送后再试。"
+          }
+        }
+      }
+    },
+    "To show the weather, Moments sends a rough location (about 10 km) to Apple." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Um das Wetter anzuzeigen, sendet Moments einen ungefähren Ort (etwa 10 km) an Apple."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "To show the weather, Moments sends a rough location (about 10 km) to Apple."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "为了显示天气，会把粗略位置（约 10 公里）发给 Apple。"
+          }
+        }
+      }
+    },
+    "Weather" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wetter"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Weather"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "天气"
           }
         }
       }
