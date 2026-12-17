@@ -1,3 +1,4 @@
+import AppKit
 import MomentsCore
 import SwiftUI
 
@@ -21,6 +22,10 @@ final class ChapterFlight {
     static let backReturnDelay: Double = MotionTiming.chapterPrintsReturnDelay
     /// Longest wait for the other end to be laid out before giving up.
     static let patience: Duration = .milliseconds(400)
+    /// Wait before accepting a legacy-scroller full-width cover report (short
+    /// chapter that never scrolls), giving a tall chapter's `ScrollView` time
+    /// to mount its vertical scroller (`710 -> 693`) without starting a second leg.
+    static let legacyScrollerSettleDelay: Duration = .milliseconds(80)
 
     enum Direction { case open, close }
 
@@ -121,6 +126,7 @@ final class ChapterFlight {
     @ObservationIgnored private(set) var enteringTripID: String?
     @ObservationIgnored private var expiry: Task<Void, Never>?
     @ObservationIgnored private var closeLandTask: Task<Void, Never>?
+    @ObservationIgnored private var openCoverSettleTask: Task<Void, Never>?
     @ObservationIgnored private var freezeToken: TransitionFreezeGate.Token?
     /// Tracks a `coverUnderTitleBar` pre-seed set on Frame 0 of `beginOpen` so
     /// an early `cancel()` restores the title bar cleanly.
@@ -182,6 +188,22 @@ final class ChapterFlight {
     }
 
     func record(cover frame: CGRect, of tripID: String, item: MediaItem) {
+        recordCover(
+            frame,
+            of: tripID,
+            item: item,
+            scrollerStyle: NSScroller.preferredScrollerStyle,
+            legacyScrollerWidth: NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
+        )
+    }
+
+    func recordCover(
+        _ frame: CGRect,
+        of tripID: String,
+        item: MediaItem,
+        scrollerStyle: NSScroller.Style,
+        legacyScrollerWidth: CGFloat
+    ) {
         #if DEBUG
         // UI tests compare the landing with the cover's own frame: the cover's
         // accessibility frame takes in the whole photo, overflow included.
@@ -200,13 +222,65 @@ final class ChapterFlight {
             Self.note(under == nil ? "bar:paper" : "bar:cover")
         }
         // The cover the open flight is waiting for has been laid out, or
-        // has settled somewhere else since (the page's scroller came in
-        // once its days were laid out): the photo heads there instead.
-        if var shot, shot.direction == .open, shot.tripID == tripID,
-           shot.to.map({ (to: CGRect) -> Bool in !Self.isClose(to, frame) }) ?? true {
+        // has settled somewhere else since. Under legacy scrollbars, a tall
+        // chapter briefly reports full page width (`710`) before `ScrollView`
+        // mounts its scroller (`693`), whereas a short non-scrolling chapter
+        // stays at `710`. Hold a legacy-scroller width-only increase for
+        // `legacyScrollerSettleDelay`: if the scroller arrives, cancel with
+        // zero extra leg; if the cover stays full-width, smoothly widen the
+        // target mid-flight so short chapters never snap on landing.
+        if var shot, shot.direction == .open, shot.tripID == tripID {
+            guard let to = shot.to else {
+                openCoverSettleTask?.cancel()
+                openCoverSettleTask = nil
+                shot.to = frame
+                self.shot = shot
+                return
+            }
+            if Self.isClose(to, frame) {
+                openCoverSettleTask?.cancel()
+                openCoverSettleTask = nil
+                return
+            }
+            if Self.isTransientLegacyScrollerWidthMismatch(
+                currentTarget: to,
+                reported: frame,
+                pageBounds: bounds,
+                scrollerStyle: scrollerStyle,
+                legacyScrollerWidth: legacyScrollerWidth
+            ) {
+                scheduleLegacyScrollerWidthSettle(tripID: tripID, shotID: shot.id, reportedFrame: frame)
+                return
+            }
+            openCoverSettleTask?.cancel()
+            openCoverSettleTask = nil
             shot.to = frame
             self.shot = shot
         }
+    }
+
+    /// True when `reported` differs from `currentTarget` solely by the legacy
+    /// vertical scrollbar width (matching `pageBounds.width` before the
+    /// `ScrollView` lays out its scroller), so an open flight already aimed at
+    /// `predictedCoverFrame` does not start a redundant mid-flight leg.
+    static func isTransientLegacyScrollerWidthMismatch(
+        currentTarget: CGRect,
+        reported: CGRect,
+        pageBounds: CGRect,
+        scrollerStyle: NSScroller.Style = NSScroller.preferredScrollerStyle,
+        legacyScrollerWidth: CGFloat = NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
+    ) -> Bool {
+        guard scrollerStyle == .legacy, legacyScrollerWidth > 0, pageBounds.width >= 1 else {
+            return false
+        }
+        let sameOriginAndHeight =
+            abs(currentTarget.minX - reported.minX) < 0.5
+            && abs(currentTarget.minY - reported.minY) < 0.5
+            && abs(currentTarget.height - reported.height) < 0.5
+        guard sameOriginAndHeight else { return false }
+        let widthDelta = reported.width - currentTarget.width
+        let matchesUnscrolledPageWidth = abs(reported.width - pageBounds.width) < 1.0
+        return matchesUnscrolledPageWidth && abs(widthDelta - legacyScrollerWidth) < 2.0
     }
 
     /// The open chapter switched to a different cover photo in place, so
@@ -423,11 +497,32 @@ final class ChapterFlight {
         }
     }
 
+    private func scheduleLegacyScrollerWidthSettle(tripID: String, shotID: UUID, reportedFrame: CGRect) {
+        openCoverSettleTask?.cancel()
+        openCoverSettleTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: Self.legacyScrollerSettleDelay)
+            guard let self, !Task.isCancelled,
+                  var current = self.shot,
+                  current.id == shotID,
+                  current.direction == .open,
+                  current.tripID == tripID,
+                  let latestCover = self.covers[tripID]?.frame,
+                  Self.isClose(latestCover, reportedFrame),
+                  current.to.map({ !Self.isClose($0, latestCover) }) ?? true
+            else { return }
+            self.openCoverSettleTask = nil
+            current.to = latestCover
+            self.shot = current
+        }
+    }
+
     private func clear(restorePreseededTitleBar: Bool) {
         expiry?.cancel()
         expiry = nil
         closeLandTask?.cancel()
         closeLandTask = nil
+        openCoverSettleTask?.cancel()
+        openCoverSettleTask = nil
         endFreezeWindow()
         if restorePreseededTitleBar, let preseeded = titleBarPreseededFor, coverUnderTitleBar == preseeded {
             coverUnderTitleBar = nil
@@ -792,7 +887,7 @@ struct ChapterCover<DateLine: View>: View {
                     .transition(.opacity)
             }
 
-            HStack(alignment: .bottom, spacing: 20) {
+            HStack(alignment: .bottom, spacing: 0) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(name)
                         .font(PaperType.hero)
@@ -802,10 +897,13 @@ struct ChapterCover<DateLine: View>: View {
                         .shadow(color: Paper.shadow.opacity(0.45), radius: 3, y: 1)
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         dateLine()
+                            .lineLimit(1)
+                            .layoutPriority(1)
                         if let detail {
                             Text(verbatim: "· " + detail)
                                 .font(.callout.weight(.medium).monospacedDigit())
                                 .foregroundStyle(Color.white.opacity(0.92))
+                                .lineLimit(1)
                                 .shadow(color: Paper.shadow.opacity(0.45), radius: 3, y: 1)
                                 // The page's summary line, as without a cover.
                                 .accessibilityIdentifier("trips.summary")
@@ -814,7 +912,7 @@ struct ChapterCover<DateLine: View>: View {
                 }
                 .allowsHitTesting(!isRepositioning)
 
-                Spacer(minLength: 0)
+                Spacer(minLength: 16)
 
                 HStack(spacing: 8) {
                     if isRepositioning {
