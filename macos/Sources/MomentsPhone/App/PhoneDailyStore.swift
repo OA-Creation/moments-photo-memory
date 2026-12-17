@@ -2,6 +2,19 @@ import Foundation
 import MomentsCore
 import Observation
 import SwiftData
+import UIKit
+
+/// Plain-value projection of a `DailyCircle` for iPhone pages (`phone-data` rule).
+struct PhoneDailyCircle: Identifiable, Equatable, Hashable, Sendable {
+    let id: String, name: String, iconGlyph: String, isCouple: Bool, lastReadAt: Date?
+    var info: DailyFeedCircleInfo { DailyFeedCircleInfo(id: id, name: name, isCouple: isCouple, lastReadAt: lastReadAt) }
+}
+
+/// Plain-value projection of a `DailyReply` for iPhone pages (`phone-data` rule).
+struct PhoneDailyReply: Identifiable, Equatable, Hashable, Sendable {
+    let id: String, dailyMomentID: String, parentReplyID: String?, isOwn: Bool
+    let authorDisplayName: String, text: String, createdAt: Date
+}
 
 /// Plain-value projection of a `DailyMoment` for iPhone pages (`phone-data` rule).
 struct PhoneDailyMoment: Identifiable, Equatable, Hashable, Sendable {
@@ -9,19 +22,27 @@ struct PhoneDailyMoment: Identifiable, Equatable, Hashable, Sendable {
     let authorDisplayName: String, captureDate: Date?, createdAt: Date, mediaKind: MediaKind
     let placeName: String?, remarkText: String, previewKey: String
     let promotedMediaID: String?, promotedTripID: String?, promotedTripName: String?
+    var aiPlaceName: String? = nil, aiPlaceNote: String? = nil, circleName: String? = nil
+    var isCoupleCircle: Bool = false, replies: [PhoneDailyReply] = []
+    var likeCount: Int = 0, isLikedByMe: Bool = false, isUnread: Bool = false
 
     var isPromoted: Bool { promotedMediaID != nil && promotedTripID != nil }
     var canKeepInChapter: Bool { isOwn && !isPromoted }
     var displayDate: Date { captureDate ?? createdAt }
+    var feedSummary: DailyFeedItemSummary {
+        DailyFeedItemSummary(id: id, circleID: circleID, isCoupleCircle: isCoupleCircle, isOwn: isOwn, createdAt: createdAt, displayDate: displayDate)
+    }
 }
 
-/// iPhone App-layer bridge for daily moments and S4-1a own-moment promotion.
-/// Reads via isolated `ModelContext(container)` instances, assembles chapter covers
-/// from `ChapterShelf`, and delegates writes to `DailyPromotionService`.
+/// iPhone App-layer bridge for daily moments, circles, unread state, and S4-1a own-moment promotion.
 @MainActor
 @Observable
 final class PhoneDailyStore {
+    static let readMomentIDsKey = "moments.daily.readMomentIDs"
+
     private(set) var moments: [PhoneDailyMoment] = []
+    private(set) var circles: [PhoneDailyCircle] = []
+    private(set) var readMomentIDs: Set<String>
     private(set) var revision = 0
 
     var isDailyCirclesEnabled: Bool { dailyCirclesEnabledProvider() }
@@ -29,36 +50,84 @@ final class PhoneDailyStore {
     @ObservationIgnored private let container: ModelContainer
     @ObservationIgnored private let shelf: ChapterShelf
     @ObservationIgnored private let previews: SharedPreviewFiles?
+    @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let sharingScopeProvider: @MainActor () -> SharingScope
     @ObservationIgnored private let dailyCirclesEnabledProvider: @MainActor () -> Bool
     @ObservationIgnored private let calendar: Calendar
+    @ObservationIgnored private let onLocalSave: (Set<SyncRecordKey>, Set<SyncRecordKey>) -> Void
     @ObservationIgnored private let onPromoted: (@MainActor (DailyPromotionResult) -> Void)?
 
     init(
         container: ModelContainer,
         shelf: ChapterShelf,
         previews: SharedPreviewFiles? = nil,
+        defaults: UserDefaults = .standard,
         sharingScope: @escaping @MainActor () -> SharingScope = { .selectedTrips([]) },
         dailyCirclesEnabled: @escaping @MainActor () -> Bool = { DailyCirclesFlag.isEnabled },
         calendar: Calendar = .current,
+        onLocalSave: @escaping (Set<SyncRecordKey>, Set<SyncRecordKey>) -> Void = { _, _ in },
         onPromoted: (@MainActor (DailyPromotionResult) -> Void)? = nil
     ) {
-        self.container = container; self.shelf = shelf; self.previews = previews
+        self.container = container; self.shelf = shelf; self.previews = previews; self.defaults = defaults
+        self.readMomentIDs = Set(defaults.stringArray(forKey: Self.readMomentIDsKey) ?? [])
         self.sharingScopeProvider = sharingScope; self.dailyCirclesEnabledProvider = dailyCirclesEnabled
-        self.calendar = calendar; self.onPromoted = onPromoted
+        self.calendar = calendar; self.onLocalSave = onLocalSave; self.onPromoted = onPromoted
+    }
+
+    var preview: DailyFeedPreview {
+        guard isDailyCirclesEnabled else { return DailyFeedPreview(itemIDs: [], unreadCount: 0, totalCount: 0) }
+        _ = revision
+        return DailyFeedModel.preview(items: moments.map(\.feedSummary), lastReadByCircleID: lastReadByCircleID(), readMomentIDs: readMomentIDs)
+    }
+
+    var filterChips: [DailyFeedFilterChip] {
+        guard isDailyCirclesEnabled else { return [] }
+        _ = revision
+        return DailyFeedModel.chips(items: moments.map(\.feedSummary), circles: circles.map(\.info), lastReadByCircleID: lastReadByCircleID(), readMomentIDs: readMomentIDs)
+    }
+
+    func previewMoments() -> [PhoneDailyMoment] {
+        let byID = Dictionary(uniqueKeysWithValues: moments.map { ($0.id, $0) })
+        return preview.itemIDs.compactMap { byID[$0] }
+    }
+
+    func filteredMoments(for filter: DailyFeedFilter) -> [PhoneDailyMoment] {
+        guard isDailyCirclesEnabled else { return [] }
+        _ = revision
+        return DailyFeedModel.filtered(moments, by: filter) { $0.feedSummary }
     }
 
     func refresh() {
         guard isDailyCirclesEnabled else {
-            if !moments.isEmpty { moments = []; revision &+= 1 }
+            if !moments.isEmpty || !circles.isEmpty { moments = []; circles = []; revision &+= 1 }
             return
         }
         let readContext = ModelContext(container)
         let fetched = (try? readContext.fetch(FetchDescriptor<DailyMoment>(predicate: #Predicate { $0.deletedAt == nil }))) ?? []
+        let fetchedCircles = (try? readContext.fetch(FetchDescriptor<DailyCircle>())) ?? []
+        let fetchedReplies = (try? readContext.fetch(FetchDescriptor<DailyReply>())) ?? []
+        let fetchedReactions = (try? readContext.fetch(FetchDescriptor<DailyReaction>())) ?? []
+
+        circles = fetchedCircles.map { c in
+            PhoneDailyCircle(
+                id: c.id, name: c.name, iconGlyph: c.iconGlyph,
+                isCouple: c.id == SyncModelCoding.coupleCircleID || c.zoneName == SyncSpace.shared.defaultZoneName,
+                lastReadAt: c.lastReadAt
+            )
+        }
+        let circleByID = Dictionary(circles.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let lastReadMap = lastReadByCircleID()
+        let repliesByMoment = Dictionary(grouping: fetchedReplies, by: \.dailyMomentID).mapValues { group in
+            group.sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }.map {
+                PhoneDailyReply(id: $0.id, dailyMomentID: $0.dailyMomentID, parentReplyID: $0.parentReplyID,
+                                isOwn: $0.authorAccountID == MomentsAccount.localID, authorDisplayName: $0.authorDisplayName,
+                                text: $0.text, createdAt: $0.createdAt)
+            }
+        }
+        let reactionsByMoment = Dictionary(grouping: fetchedReactions, by: \.dailyMomentID)
         let shelfNames = Dictionary(shelf.cards.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
         let missingTripIDs = Set(fetched.compactMap { m -> String? in
-            guard let id = m.promotedTripID, shelfNames[id] == nil else { return nil }
-            return id
+            guard let id = m.promotedTripID, shelfNames[id] == nil else { return nil }; return id
         })
         var fallbackTripNames: [String: String] = [:]
         if !missingTripIDs.isEmpty, let trips = try? readContext.fetch(FetchDescriptor<Trip>()) {
@@ -66,13 +135,21 @@ final class PhoneDailyStore {
         }
         moments = fetched.map { m in
             let promotedName = m.promotedTripID.flatMap { shelfNames[$0] ?? shelf.chapter(id: $0)?.name ?? fallbackTripNames[$0] }
+            let recipient = DailyPromotionService.sourceRecipient(for: m), isOwn = DailyPromotionService.canPromote(moment: m)
+            let isCouple = recipient == .couple
+            let likes = (reactionsByMoment[m.id] ?? []).filter(\.isLiked)
+            let summary = DailyFeedItemSummary(id: m.id, circleID: m.circleID, isCoupleCircle: isCouple, isOwn: isOwn, createdAt: m.createdAt, displayDate: m.captureDate ?? m.createdAt)
             return PhoneDailyMoment(
-                id: m.id, circleID: m.circleID, sourceRecipient: DailyPromotionService.sourceRecipient(for: m),
-                isOwn: DailyPromotionService.canPromote(moment: m), authorDisplayName: m.authorDisplayName,
-                captureDate: m.captureDate, createdAt: m.createdAt, mediaKind: m.mediaKind,
+                id: m.id, circleID: m.circleID, sourceRecipient: recipient, isOwn: isOwn,
+                authorDisplayName: m.authorDisplayName, captureDate: m.captureDate, createdAt: m.createdAt, mediaKind: m.mediaKind,
                 placeName: Self.trimmedNonEmpty(m.aiPlaceName) ?? Self.trimmedNonEmpty(m.placeName),
                 remarkText: m.remarkText, previewKey: SharedPreview.dailyMomentPreviewKey(momentID: m.id),
-                promotedMediaID: m.promotedMediaID, promotedTripID: m.promotedTripID, promotedTripName: promotedName
+                promotedMediaID: m.promotedMediaID, promotedTripID: m.promotedTripID, promotedTripName: promotedName,
+                aiPlaceName: Self.trimmedNonEmpty(m.aiPlaceName), aiPlaceNote: Self.trimmedNonEmpty(m.aiPlaceNote),
+                circleName: circleByID[m.circleID]?.name, isCoupleCircle: isCouple,
+                replies: repliesByMoment[m.id] ?? [], likeCount: likes.count,
+                isLikedByMe: likes.contains { $0.accountID == MomentsAccount.localID },
+                isUnread: DailyFeedModel.isUnread(summary, lastReadByCircleID: lastReadMap, readMomentIDs: readMomentIDs)
             )
         }.sorted { lhs, rhs in
             if lhs.displayDate != rhs.displayDate { return rhs.displayDate < lhs.displayDate }
@@ -88,10 +165,92 @@ final class PhoneDailyStore {
         return moments.first { $0.id == id }
     }
 
+    func markMomentRead(_ momentID: String) {
+        guard isDailyCirclesEnabled, !momentID.isEmpty, readMomentIDs.insert(momentID).inserted else { return }
+        defaults.set(Array(readMomentIDs).sorted(), forKey: Self.readMomentIDsKey)
+        updateUnreadFlags()
+    }
+
+    func markFilterRead(_ filter: DailyFeedFilter, now: Date = .now) {
+        guard isDailyCirclesEnabled else { return }
+        var changed = false
+        for item in filteredMoments(for: filter) where item.isUnread {
+            if readMomentIDs.insert(item.id).inserted { changed = true }
+        }
+        if case .circle(let circleID) = filter {
+            let writeContext = ModelContext(container)
+            if let circle = try? SyncModelCoding.find(DailyCircle.self, #Predicate { $0.id == circleID }, in: writeContext) {
+                circle.lastReadAt = now
+                writeContext.saveOrReport()
+                changed = true
+            }
+        }
+        if changed {
+            defaults.set(Array(readMomentIDs).sorted(), forKey: Self.readMomentIDsKey)
+            updateUnreadFlags()
+        }
+    }
+
     func previewFileURL(for momentID: String) -> URL? {
         guard isDailyCirclesEnabled, let previews else { return nil }
         let url = previews.url(mediaID: SharedPreview.dailyMomentPreviewKey(momentID: momentID))
         return SharedPreviewFiles.isNonEmptyFile(at: url) ? url : nil
+    }
+
+    func loadPreviewImage(for momentID: String, maxPixelSize: Int = 900) async -> UIImage? {
+        guard let url = previewFileURL(for: momentID) else { return nil }
+        return await Task.detached(priority: .userInitiated) {
+            ImageDecoding.thumbnail(at: url, maxPixelSize: maxPixelSize).map(UIImage.init(cgImage:))
+        }.value
+    }
+
+    @discardableResult
+    func toggleLike(momentID: String, now: Date = .now) -> Bool {
+        guard isDailyCirclesEnabled, !momentID.isEmpty else { return false }
+        let writeContext = ModelContext(container)
+        guard let moment = try? SyncModelCoding.find(DailyMoment.self, #Predicate { $0.id == momentID }, in: writeContext),
+              moment.deletedAt == nil else { return false }
+        let reaction: DailyReaction
+        if let existing = try? DailyReaction.lookup(dailyMomentID: momentID, accountID: MomentsAccount.localID, in: writeContext) {
+            existing.isLiked.toggle()
+            existing.changedAt = now
+            reaction = existing
+        } else {
+            let created = DailyReaction(dailyMomentID: momentID, accountID: MomentsAccount.localID, isLiked: true, changedAt: now)
+            writeContext.insert(created)
+            reaction = created
+        }
+        guard writeContext.saveOrReport() else { return false }
+        onLocalSave([SyncRecordKey(.dailyReaction, reaction.id)], [])
+        refresh()
+        return reaction.isLiked
+    }
+
+    @discardableResult
+    func addReply(
+        momentID: String, text: String, parentReplyID: String? = nil,
+        authorDisplayName: String? = nil, now: Date = .now
+    ) -> PhoneDailyReply? {
+        guard isDailyCirclesEnabled, !momentID.isEmpty else { return nil }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let writeContext = ModelContext(container)
+        guard let moment = try? SyncModelCoding.find(DailyMoment.self, #Predicate { $0.id == momentID }, in: writeContext),
+              moment.deletedAt == nil else { return nil }
+        let resolvedName = Self.trimmedNonEmpty(authorDisplayName) ?? AuthorNames.label(isOwn: true)
+        let reply = DailyReply(
+            dailyMomentID: momentID, parentReplyID: parentReplyID,
+            authorAccountID: MomentsAccount.localID, authorDisplayName: resolvedName,
+            text: trimmed, createdAt: now, updatedAt: now
+        )
+        writeContext.insert(reply)
+        guard writeContext.saveOrReport() else { return nil }
+        onLocalSave([SyncRecordKey(.dailyReply, reply.id)], [])
+        refresh()
+        return PhoneDailyReply(
+            id: reply.id, dailyMomentID: reply.dailyMomentID, parentReplyID: reply.parentReplyID,
+            isOwn: true, authorDisplayName: reply.authorDisplayName, text: reply.text, createdAt: reply.createdAt
+        )
     }
 
     func chapterOptions(for momentID: String) throws -> [DailyPromotionChapterOption] {
@@ -99,7 +258,6 @@ final class PhoneDailyStore {
         let readContext = ModelContext(container)
         guard let moment = try SyncModelCoding.find(DailyMoment.self, #Predicate { $0.id == momentID }, in: readContext),
               moment.deletedAt == nil, DailyPromotionService.canPromote(moment: moment) else { return [] }
-
         let recs = try DailyPromotionService.recommendedChapters(
             for: moment, sharingScope: sharingScopeProvider(), in: readContext, calendar: calendar, dailyCirclesEnabled: true
         )
@@ -123,10 +281,7 @@ final class PhoneDailyStore {
 
     @discardableResult
     func promoteOwn(
-        momentID: String,
-        to submission: DailyPromotionPickerSubmission,
-        includeReplies: Bool = true,
-        now: Date = .now
+        momentID: String, to submission: DailyPromotionPickerSubmission, includeReplies: Bool = true, now: Date = .now
     ) throws -> DailyPromotionResult {
         let target: DailyPromotionTarget = switch submission {
         case .existingChapter(let tripID): .existingChapter(tripID: tripID)
@@ -136,9 +291,19 @@ final class PhoneDailyStore {
             momentID: momentID, to: target, in: ModelContext(container), previews: previews,
             includeReplies: includeReplies, calendar: calendar, now: now, dailyCirclesEnabled: isDailyCirclesEnabled
         )
-        refresh()
-        onPromoted?(result)
-        return result
+        refresh(); onPromoted?(result); return result
+    }
+
+    private func lastReadByCircleID() -> [String: Date] {
+        var map: [String: Date] = [:]
+        for c in circles { if let t = c.lastReadAt { map[c.isCouple ? DailyFeedModel.coupleCircleID : c.id] = t } }
+        return map
+    }
+
+    private func updateUnreadFlags() {
+        let map = lastReadByCircleID()
+        for i in moments.indices { moments[i].isUnread = DailyFeedModel.isUnread(moments[i].feedSummary, lastReadByCircleID: map, readMomentIDs: readMomentIDs) }
+        revision &+= 1
     }
 
     private static func trimmedNonEmpty(_ raw: String?) -> String? {
