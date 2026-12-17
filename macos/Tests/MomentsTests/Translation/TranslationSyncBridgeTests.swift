@@ -1,5 +1,6 @@
 import Foundation
 import MomentsCore
+import SwiftData
 import XCTest
 @testable import Moments
 
@@ -307,5 +308,73 @@ final class TranslationSyncBridgeTests: XCTestCase {
         XCTAssertNil(notificationResult)
         XCTAssertEqual(cache.count, 0)
         XCTAssertEqual(afterErrorCount, beforeErrorCount)
+    }
+
+    func testLibraryStoreSyncsVisiblePersonGlossaryOnStartAndPersonSave() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let context = container.mainContext
+        let lukas = Person(name: "Lukas")
+        let hidden = Person(name: "HiddenFriend", hidden: true)
+        context.insert(lukas)
+        context.insert(hidden)
+        try context.save()
+
+        defaults.set("Alex", forKey: AuthorNames.myNameKey)
+        defaults.set("小满", forKey: AuthorNames.partnerNameKey)
+
+        let backend = T5FakeAppleBackend(availabilityStatus: .installed, supportsDirectBackgroundSession: true)
+        let (bridge, cache) = makeBridge(
+            engine: AppleTranslationEngine(preferHighFidelity: true, hostBridge: nil, backend: backend)
+        )
+        let store = LibraryStore()
+        store.onProtectedGlossaryChanged = { glossary in
+            bridge.updateProtectedGlossary(glossary)
+        }
+        store.start(context: context)
+
+        let initialViewGlossary = TranslationGlossary.fromAuthorNames(
+            myName: "Alex",
+            partnerName: "小满",
+            personNames: ["Lukas"]
+        )
+        let initialBridgeGlossary = bridge.effectiveGlossary(defaults: defaults)
+        XCTAssertEqual(initialBridgeGlossary.personNames, ["Lukas"])
+        XCTAssertFalse(initialBridgeGlossary.personNames.contains("HiddenFriend"))
+        XCTAssertEqual(initialBridgeGlossary.fingerprint, initialViewGlossary.fingerprint)
+
+        // Add another visible person and verify ModelContext.didSave updates the bridge glossary automatically.
+        let hanna = Person(name: "Hanna")
+        context.insert(hanna)
+        try context.save()
+
+        let updatedViewGlossary = TranslationGlossary.fromAuthorNames(
+            myName: "Alex",
+            partnerName: "小满",
+            personNames: ["Lukas", "Hanna"]
+        )
+        let updatedBridgeGlossary = bridge.effectiveGlossary(defaults: defaults)
+        XCTAssertEqual(Set(updatedBridgeGlossary.personNames), Set(["Lukas", "Hanna"]))
+        XCTAssertEqual(updatedBridgeGlossary.fingerprint, updatedViewGlossary.fingerprint)
+
+        // Prewarm through the bridge: person names stay protected and the view's L0 lookup hits cache with 0 SQLite reads.
+        let source = "Lukas und Hanna trinken Kaffee in München."
+        let arrival = SyncArrival(kind: .memory, recordID: "m-glossary-sync", memoryID: "m-glossary-sync", text: source)
+        let outcome = await bridge.prewarm(arrivals: [arrival], defaults: defaults, waitForTransition: false)
+        XCTAssertEqual(outcome.translatedCount, 1)
+        let translated = try XCTUnwrap(outcome.translationsByID["m-glossary-sync"])
+        XCTAssertTrue(translated.contains("Lukas"))
+        XCTAssertTrue(translated.contains("Hanna"))
+        XCTAssertFalse(translated.contains("WRONG-LUKAS"))
+        XCTAssertFalse(translated.contains("WRONG-HANNA"))
+
+        let readsBefore = cache.sqliteReadCount
+        let hit = cache.bestEntry(sourceText: source, targetLanguage: .chineseSimplified, glossary: updatedViewGlossary)
+        XCTAssertEqual(hit?.translatedText, translated)
+        XCTAssertEqual(cache.sqliteReadCount, readsBefore, "view lookup using matching glossary must hit L0 memory cache")
+
+        // Hiding a person removes them from the protected glossary on save.
+        hanna.hidden = true
+        try context.save()
+        XCTAssertEqual(bridge.effectiveGlossary(defaults: defaults).personNames, ["Lukas"])
     }
 }

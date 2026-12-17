@@ -74,6 +74,11 @@ final class PhonePeople {
         PhoneTranslationGlossary.make(people: people, myName: myName, partnerName: partnerName)
     }
 
+    /// Optional sink for pushing visible `Person` names into
+    /// `TranslationSyncBridge` (injected in tests; defaults to
+    /// `TranslationSyncBridge.shared` outside test hosts).
+    @ObservationIgnored var onProtectedGlossaryChanged: ((TranslationGlossary) -> Void)?
+
     @ObservationIgnored private let store: LibraryStore
     @ObservationIgnored private let context: ModelContext
     @ObservationIgnored private let avatars: PersonAvatarFiles?
@@ -280,6 +285,12 @@ final class PhonePeople {
         personIDsByPhoto = filteredByPhoto
         builtKey = buildKey
         revision &+= 1
+        let protectedGlossary = TranslationGlossary(personNames: entries.map(\.name))
+        if let onProtectedGlossaryChanged {
+            onProtectedGlossaryChanged(protectedGlossary)
+        } else if !TranslationSearchFeeder.skipsSharedCacheInTests {
+            TranslationSyncBridge.shared.updateProtectedGlossary(protectedGlossary)
+        }
         prewarmAvatars(urlsToPrewarm)
     }
 

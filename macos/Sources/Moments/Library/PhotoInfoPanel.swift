@@ -40,7 +40,7 @@ struct PhotoInfoPanel: View {
     @State private var people: [Person] = []
 
     private var protectedPersonNames: [String] {
-        people.compactMap(\.name)
+        people.filter { !$0.hidden }.compactMap(\.name)
     }
     @State private var listRefreshToken = 0
 

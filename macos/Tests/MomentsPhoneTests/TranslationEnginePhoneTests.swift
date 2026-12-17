@@ -1,5 +1,6 @@
 import Foundation
 import MomentsCore
+import SwiftData
 import XCTest
 @testable import MomentsPhone
 
@@ -711,5 +712,134 @@ final class TranslationEnginePhoneTests: XCTestCase {
         )
         XCTAssertEqual(items.count, 1)
         XCTAssertEqual(items[0].glossary, glossary)
+    }
+
+    func testPhoneSessionOpenOwnReusesSharedTranslationCacheForLiveStoreFolder() async throws {
+        let libraryFolder = tempRoot.appendingPathComponent("LivePhoneLibrary", isDirectory: true)
+        let sharedCache = TranslationCache(
+            directoryURL: TranslationCache.directoryURL(storeFolder: libraryFolder)
+        )
+        let library = PhoneLibrary(folder: libraryFolder)
+        let session = try await PhoneSession.openOwn(
+            library: library,
+            defaults: defaults,
+            lookUp: { .signedOut },
+            translationCacheDirectoryMatch: TranslationCache.directoryURL(storeFolder: libraryFolder),
+            sharedTranslationCache: { sharedCache }
+        )
+
+        XCTAssertTrue(
+            session.translationCoordinator.cache === sharedCache,
+            "PhoneSession.openOwn must share the exact TranslationCache instance used by TranslationSyncBridge and TranslationSearchFeeder"
+        )
+
+        // Prewarming through a bridge backed by the same cache must hit L0 memory in session.translationCoordinator.cache
+        // and notify an attached TranslationSearchFeeder immediately.
+        let feeder = TranslationSearchFeeder()
+        feeder.attach(cache: sharedCache, loadSynchronously: true)
+        defer { feeder.detach(clearIndex: false) }
+
+        let bridge = TranslationSyncBridge(
+            engine: PhoneStubTranslationEngine(),
+            cache: sharedCache,
+            settingsDefaults: defaults,
+            targetLanguageProvider: { .chineseSimplified },
+            transitionGate: nil
+        )
+        let source = "Wir haben heute am See Kaffee getrunken."
+        let arrival = SyncArrival(kind: .memory, recordID: "m-phone-shared", memoryID: "m-phone-shared", text: source)
+        let outcome = await bridge.prewarm(arrivals: [arrival], defaults: defaults, waitForTransition: false)
+        XCTAssertEqual(outcome.translatedCount, 1)
+
+        let readsBefore = session.translationCoordinator.cache.sqliteReadCount
+        let hit = session.translationCoordinator.cache.bestEntry(
+            sourceText: source,
+            targetLanguage: .chineseSimplified,
+            glossary: bridge.effectiveGlossary(defaults: defaults)
+        )
+        XCTAssertNotNil(hit)
+        XCTAssertEqual(session.translationCoordinator.cache.sqliteReadCount, readsBefore)
+        XCTAssertFalse(feeder.termsBySourceHash[TranslationCacheKey.hashText(source)]?.isEmpty ?? true)
+
+        // Production path check: defaultStoreFolder resolves to the shared cache, while an unrelated temp folder stays isolated.
+        let liveStoreFolder = MomentsPersistence.defaultStoreFolder()
+        let resolvedLive = PhoneSession.resolveTranslationCache(
+            forStoreFolder: liveStoreFolder,
+            liveDirectoryURL: TranslationCache.directoryURL(storeFolder: liveStoreFolder),
+            sharedCache: { sharedCache }
+        )
+        XCTAssertTrue(resolvedLive === sharedCache)
+
+        let isolatedFolder = tempRoot.appendingPathComponent("IsolatedPhoneLibrary", isDirectory: true)
+        let resolvedIsolated = PhoneSession.resolveTranslationCache(
+            forStoreFolder: isolatedFolder,
+            liveDirectoryURL: TranslationCache.directoryURL(storeFolder: liveStoreFolder),
+            sharedCache: { sharedCache }
+        )
+        XCTAssertFalse(resolvedIsolated === sharedCache)
+    }
+
+    func testPhonePeopleRefreshSyncsProtectedGlossaryToBridgeAndMatchesViewCacheKey() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let context = container.mainContext
+        let lina = Person(name: "Lina")
+        let hidden = Person(name: "HiddenPerson", hidden: true)
+        context.insert(lina)
+        context.insert(hidden)
+        try context.save()
+
+        defaults.set("Alex", forKey: AuthorNames.myNameKey)
+        defaults.set("Linchen", forKey: AuthorNames.partnerNameKey)
+
+        let cache = TranslationCache(
+            directoryURL: tempRoot.appendingPathComponent("PhonePeopleGlossaryCache", isDirectory: true)
+        )
+        let bridge = TranslationSyncBridge(
+            engine: PhoneStubTranslationEngine(),
+            cache: cache,
+            settingsDefaults: defaults,
+            targetLanguageProvider: { .chineseSimplified },
+            transitionGate: nil
+        )
+
+        let store = LibraryStore()
+        store.start(context: context)
+        let phonePeople = PhonePeople(
+            store: store,
+            context: context,
+            avatars: nil,
+            authorNamesDefaults: defaults
+        )
+        phonePeople.onProtectedGlossaryChanged = { glossary in
+            bridge.updateProtectedGlossary(glossary)
+        }
+        phonePeople.refresh()
+
+        let viewGlossary = phonePeople.translationGlossary(myName: "Alex", partnerName: "Linchen")
+        let bridgeGlossary = bridge.effectiveGlossary(defaults: defaults)
+        XCTAssertEqual(bridgeGlossary.personNames, ["Lina"])
+        XCTAssertFalse(bridgeGlossary.personNames.contains("HiddenPerson"))
+        XCTAssertEqual(bridgeGlossary.fingerprint, viewGlossary.fingerprint)
+
+        // Prewarm through bridge and verify PhonePeople's view glossary hits L0 cache directly.
+        let source = "Lina hat uns heute am Bahnhof abgeholt."
+        let arrival = SyncArrival(kind: .memory, recordID: "m-iphone-glossary", memoryID: "m-iphone-glossary", text: source)
+        let outcome = await bridge.prewarm(arrivals: [arrival], defaults: defaults, waitForTransition: false)
+        XCTAssertEqual(outcome.translatedCount, 1)
+
+        let readsBefore = cache.sqliteReadCount
+        let hit = cache.bestEntry(sourceText: source, targetLanguage: .chineseSimplified, glossary: viewGlossary)
+        XCTAssertNotNil(hit)
+        XCTAssertEqual(cache.sqliteReadCount, readsBefore)
+
+        // Renaming the person and refreshing updates the bridge glossary and keeps L0 key parity.
+        lina.name = "Lina M."
+        try context.save()
+        phonePeople.refresh()
+
+        let updatedViewGlossary = phonePeople.translationGlossary(myName: "Alex", partnerName: "Linchen")
+        let updatedBridgeGlossary = bridge.effectiveGlossary(defaults: defaults)
+        XCTAssertEqual(updatedBridgeGlossary.personNames, ["Lina M."])
+        XCTAssertEqual(updatedBridgeGlossary.fingerprint, updatedViewGlossary.fingerprint)
     }
 }
