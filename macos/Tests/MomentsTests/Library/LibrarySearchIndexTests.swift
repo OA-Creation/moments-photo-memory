@@ -745,4 +745,88 @@ final class LibrarySearchIndexTests: XCTestCase {
         }
         #endif
     }
+
+    // MARK: Blind-box anti-spoiler in search feeding
+
+    func testSealedPartnerMemoryDoesNotLeakIntoMacSearchUntilViewerWritesOrPartnerUnseals() throws {
+        let fixture = try makeFixture()
+        let photo = try XCTUnwrap(fixture.store.liveItem(id: "day1-a"))
+        let ownSealedPhoto = try XCTUnwrap(fixture.store.liveItem(id: "day1-b"))
+
+        let partnerSealed = Memory(
+            id: "mem-partner-sealed",
+            text: "SuperSecretBlindBoxProposal",
+            author: .partner,
+            authorAccountID: "_partner",
+            mediaItem: photo,
+            sealedUntilBothWritten: true
+        )
+        let partnerComment = Comment(
+            id: "cmt-partner-sealed",
+            memoryID: partnerSealed.id,
+            text: "HiddenBlindBoxCommentClue",
+            authorAccountID: "_partner"
+        )
+        let ownSealed = Memory(
+            id: "mem-own-sealed",
+            text: "MyOwnWaitingSecret",
+            author: .me,
+            authorAccountID: MomentsAccount.localID,
+            mediaItem: ownSealedPhoto,
+            sealedUntilBothWritten: true
+        )
+        fixture.context.insert(partnerSealed)
+        fixture.context.insert(partnerComment)
+        fixture.context.insert(ownSealed)
+        try fixture.context.save()
+
+        // 1. Direct LibraryFilterEngine path must not leak sealed partner text.
+        XCTAssertFalse(LibraryFilterEngine.matchesSearch(photo, "SuperSecretBlindBoxProposal"))
+        XCTAssertTrue(LibraryFilterEngine.matchesSearch(ownSealedPhoto, "MyOwnWaitingSecret"))
+
+        // 2. Unread fallback path (before finishReading) AND indexed path (after finishReading) must not leak.
+        XCTAssertEqual(found("SuperSecretBlindBoxProposal", in: fixture), [])
+        XCTAssertEqual(found("HiddenBlindBoxCommentClue", in: fixture), [])
+        XCTAssertEqual(found("MyOwnWaitingSecret", in: fixture), ["day1-b"])
+
+        LibrarySearchIndex.finishReading()
+        XCTAssertEqual(found("SuperSecretBlindBoxProposal", in: fixture), [])
+        XCTAssertEqual(found("HiddenBlindBoxCommentClue", in: fixture), [])
+        XCTAssertEqual(found("MyOwnWaitingSecret", in: fixture), ["day1-b"])
+
+        // 3. Once the viewer saves their own non-empty memory, partner's blind-box memory and comment become searchable.
+        let ownMemory = Memory(
+            id: "mem-own-unlock",
+            text: "MyOwnUnlockingWords",
+            author: .me,
+            authorAccountID: MomentsAccount.localID,
+            mediaItem: photo
+        )
+        fixture.context.insert(ownMemory)
+        try fixture.context.save()
+        LibrarySearchIndex.finishReading()
+
+        XCTAssertTrue(LibraryFilterEngine.matchesSearch(photo, "SuperSecretBlindBoxProposal"))
+        XCTAssertEqual(found("SuperSecretBlindBoxProposal", in: fixture), ["day1-a"])
+        XCTAssertEqual(found("HiddenBlindBoxCommentClue", in: fixture), ["day1-a"])
+        XCTAssertEqual(found("MyOwnUnlockingWords", in: fixture), ["day1-a"])
+
+        // 4. Deleting the viewer's own memory immediately re-masks the partner's sealed memory.
+        fixture.context.delete(ownMemory)
+        try fixture.context.save()
+        LibrarySearchIndex.finishReading()
+
+        XCTAssertFalse(LibraryFilterEngine.matchesSearch(photo, "SuperSecretBlindBoxProposal"))
+        XCTAssertEqual(found("SuperSecretBlindBoxProposal", in: fixture), [])
+        XCTAssertEqual(found("HiddenBlindBoxCommentClue", in: fixture), [])
+
+        // 5. Partner unsealing their memory makes it searchable even without an own memory.
+        partnerSealed.sealedUntilBothWritten = false
+        try fixture.context.save()
+        LibrarySearchIndex.finishReading()
+
+        XCTAssertTrue(LibraryFilterEngine.matchesSearch(photo, "SuperSecretBlindBoxProposal"))
+        XCTAssertEqual(found("SuperSecretBlindBoxProposal", in: fixture), ["day1-a"])
+        XCTAssertEqual(found("HiddenBlindBoxCommentClue", in: fixture), ["day1-a"])
+    }
 }

@@ -78,6 +78,7 @@ fi
 # The real identity is the Mac app's (Signing.xcconfig), never a local one.
 bundle_id="$(xcconfig_value MOMENTS_BUNDLE_ID "$signing")"
 container="$(xcconfig_value MOMENTS_ICLOUD_CONTAINER "$signing")"
+app_group="$(xcconfig_value MOMENTS_APP_GROUP "$signing")"
 case "$bundle_id" in
   ""|org.example.*|*.dev)
     echo "release: bundle identifier '$bundle_id' is not the final one." >&2
@@ -164,6 +165,7 @@ run xcodebuild archive \
   "CURRENT_PROJECT_VERSION=$build" \
   "MOMENTS_PHONE_BUNDLE_ID=$bundle_id" \
   "MOMENTS_PHONE_DISPLAY_NAME=$display_name" \
+  "MOMENTS_PHONE_APP_GROUP=$app_group" \
   MOMENTS_PHONE_ENTITLEMENTS=Config/MomentsPhone.entitlements \
   "MOMENTS_PHONE_ICLOUD_CONTAINER=$container" \
   MOMENTS_PHONE_ICLOUD_ENVIRONMENT=Production \
@@ -224,6 +226,8 @@ if [[ $dry_run -eq 0 ]]; then
     || { echo "release: ITSAppUsesNonExemptEncryption is not false" >&2; exit 1; }
   [[ "$(value MomentsCloudKitContainerIdentifier)" == "$container" ]] \
     || { echo "release: the app does not name the iCloud container $container" >&2; exit 1; }
+  [[ "$(value MomentsAppGroupIdentifier)" == "$app_group" ]] \
+    || { echo "release: the app does not name the App Group $app_group" >&2; exit 1; }
   [[ -n "$(value NSPhotoLibraryUsageDescription)" ]] \
     || { echo "release: no NSPhotoLibraryUsageDescription" >&2; exit 1; }
   codesign --verify --deep --strict --verbose=2 "$app"
@@ -236,6 +240,8 @@ if [[ $dry_run -eq 0 ]]; then
   }
   grep -q "<string>$container</string>" "$out/entitlements.plist" \
     || { echo "release: the signed app does not name the container $container" >&2; exit 1; }
+  grep -q "<string>$app_group</string>" "$out/entitlements.plist" \
+    || { echo "release: the signed app does not name the App Group $app_group" >&2; exit 1; }
   signed_container_env="$(entitlement com.apple.developer.icloud-container-environment)"
   signed_aps_env="$(entitlement aps-environment)"
   [[ "${signed_container_env:-Production}" == "Production" ]] \
