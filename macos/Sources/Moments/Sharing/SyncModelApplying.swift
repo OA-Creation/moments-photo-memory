@@ -110,6 +110,8 @@ struct SyncModelApplier {
         case .dailyReaction: try applyDailyReaction(record)
         case .memoryStamp: try applyMemoryStamp(record)
         case .timeCapsule: try applyTimeCapsule(record)
+        case .milestoneDate: try applyMilestoneDate(record)
+        case .wishlistPlace: try applyWishlistPlace(record)
         case .previewAsset: break
         }
     }
@@ -206,6 +208,8 @@ struct SyncModelApplier {
             return [key]
         case .memoryStamp: return try deleteModel(MemoryStamp.self, #Predicate { $0.id == id }, key)
         case .timeCapsule: return try deleteModel(TimeCapsule.self, #Predicate { $0.id == id }, key)
+        case .milestoneDate: return try deleteModel(MilestoneDate.self, #Predicate { $0.id == id }, key)
+        case .wishlistPlace: return try deleteModel(WishlistPlace.self, #Predicate { $0.id == id }, key)
         case .previewAsset: return []
         }
     }
@@ -1034,6 +1038,74 @@ struct SyncModelApplier {
                 sealedAt: r.date("sealedAt") ?? .now,
                 createdAt: r.date("createdAt") ?? .now,
                 updatedAt: r.date("updatedAt") ?? .now
+            ))
+        }
+    }
+
+    private func applyMilestoneDate(_ r: SyncRecord) throws {
+        let id = r.id
+        let validDayKey: String? = r.string("dayKey")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .flatMap { CalendarDay(isoString: $0)?.isoString }
+        let kindRaw = r.string("kindRaw").flatMap { MilestoneDate.Kind(rawValue: $0)?.rawValue }
+        if let milestone = try find(MilestoneDate.self, #Predicate { $0.id == id }) {
+            milestone.title = r.string("title") ?? milestone.title
+            if let kindRaw { milestone.kindRaw = kindRaw }
+            if let validDayKey { milestone.dayKey = validDayKey }
+            milestone.repeatsYearly = r.bool("repeatsYearly") ?? milestone.repeatsYearly
+            milestone.note = r.string("note")
+            milestone.linkedTripID = r.string("linkedTripID")
+            milestone.updatedAt = r.date("updatedAt") ?? .now
+            milestone.updatedBy = local(r.string("updatedBy"))
+        } else {
+            guard let dayKey = validDayKey else { return }
+            let kind = kindRaw.flatMap(MilestoneDate.Kind.init(rawValue:)) ?? .custom
+            _ = insert(MilestoneDate(
+                id: id,
+                title: r.string("title") ?? "",
+                kind: kind,
+                dayKey: dayKey,
+                repeatsYearly: r.bool("repeatsYearly") ?? true,
+                note: r.string("note"),
+                linkedTripID: r.string("linkedTripID"),
+                createdByAccountID: local(r.string("createdByAccountID")) ?? SyncAccountMap.localAlias,
+                createdAt: r.date("createdAt") ?? .now,
+                updatedAt: r.date("updatedAt") ?? .now,
+                updatedBy: local(r.string("updatedBy"))
+            ))
+        }
+    }
+
+    private func applyWishlistPlace(_ r: SyncRecord) throws {
+        let id = r.id
+        let trimmedName = r.string("displayName")?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let place = try find(WishlistPlace.self, #Predicate { $0.id == id }) {
+            if let trimmedName, !trimmedName.isEmpty { place.displayName = trimmedName }
+            place.cityName = r.string("cityName")
+            place.countryCode = r.string("countryCode")
+            place.latitude = r.double("latitude")
+            place.longitude = r.double("longitude")
+            place.reason = r.string("reason")
+            place.visitedAt = r.date("visitedAt")
+            place.visitedTripID = r.string("visitedTripID")
+            place.updatedAt = r.date("updatedAt") ?? .now
+            place.updatedBy = local(r.string("updatedBy"))
+        } else {
+            guard let displayName = trimmedName, !displayName.isEmpty else { return }
+            _ = insert(WishlistPlace(
+                id: id,
+                displayName: displayName,
+                cityName: r.string("cityName"),
+                countryCode: r.string("countryCode"),
+                latitude: r.double("latitude"),
+                longitude: r.double("longitude"),
+                proposedByAccountID: local(r.string("proposedByAccountID")) ?? SyncAccountMap.localAlias,
+                reason: r.string("reason"),
+                visitedAt: r.date("visitedAt"),
+                visitedTripID: r.string("visitedTripID"),
+                createdAt: r.date("createdAt") ?? .now,
+                updatedAt: r.date("updatedAt") ?? .now,
+                updatedBy: local(r.string("updatedBy"))
             ))
         }
     }

@@ -171,6 +171,34 @@ final class SyncModelCodingTests: XCTestCase {
             createdAt: t0,
             updatedAt: t0
         )
+        let milestone = MilestoneDate(
+            id: MilestoneDate.togetherStartID,
+            title: "Together",
+            kind: .togetherStart,
+            dayKey: "2022-06-15",
+            repeatsYearly: true,
+            note: "Synthetic milestone note",
+            linkedTripID: "t1",
+            createdByAccountID: SyncAccountMap.localAlias,
+            createdAt: t0,
+            updatedAt: t0,
+            updatedBy: SyncAccountMap.localAlias
+        )
+        let wishlistPlace = WishlistPlace(
+            id: "wish-1",
+            displayName: "Synthetic Harbor",
+            cityName: "Synthetic Harbor",
+            countryCode: "JP",
+            latitude: 0.015,
+            longitude: 0.025,
+            proposedByAccountID: SyncAccountMap.localAlias,
+            reason: "Autumn light",
+            visitedAt: t0,
+            visitedTripID: "t1",
+            createdAt: t0,
+            updatedAt: t0,
+            updatedBy: SyncAccountMap.localAlias
+        )
         context.insert(city)
         context.insert(spot)
         context.insert(trip)
@@ -201,6 +229,8 @@ final class SyncModelCodingTests: XCTestCase {
         context.insert(dailyReaction)
         context.insert(memoryStamp)
         context.insert(timeCapsule)
+        context.insert(milestone)
+        context.insert(wishlistPlace)
         try context.save()
     }
 
@@ -1171,5 +1201,108 @@ final class SyncModelCodingTests: XCTestCase {
         XCTAssertEqual(partnerCopyPromoted.dailySourceJSON, originalJSON, "Non-owner SyncCoordinator must revert tampered dailySourceJSON")
         XCTAssertNil(partnerCopyOrdinary.dailySourceJSON, "Non-owner SyncCoordinator must revert injected dailySourceJSON back to nil")
         XCTAssertTrue(partnerCoordinator.pendingRecordNames().isEmpty, "Tampered owner-only dailySourceJSON must never be queued for upload")
+    }
+
+    func testApplyMilestoneDateAndWishlistPlaceValidateAndPreserveImmutableFields() throws {
+        for scale in [false, true] {
+            let context = try makeContext()
+            let receiver = SwiftDataSyncStore(
+                context: context,
+                accounts: SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount),
+                orphans: SyncOrphanLinks(file: nil),
+                coupleRitualsEnabled: { true },
+                scaleEnabled: { scale }
+            )
+
+            // Reject invalid MilestoneDate dayKey & empty WishlistPlace displayName on insert.
+            for (idx, badDay) in ([nil, "", "   ", "2027-13-40"] as [String?]).enumerated() {
+                var fields: [String: SyncValue] = [
+                    "title": .string("Bad"),
+                    "kindRaw": .string("custom"),
+                    "createdByAccountID": .string(partnerAccount),
+                    "createdAt": .date(t0),
+                    "updatedAt": .date(t0),
+                ]
+                if let badDay { fields["dayKey"] = .string(badDay) }
+                XCTAssertFalse(receiver.applyCheckingPresence(SyncRecord(type: .milestoneDate, id: "ms-bad-\(idx)", fields: fields)))
+            }
+            for (idx, badName) in ([nil, "", "   "] as [String?]).enumerated() {
+                var fields: [String: SyncValue] = [
+                    "proposedByAccountID": .string(partnerAccount),
+                    "createdAt": .date(t0),
+                    "updatedAt": .date(t0),
+                ]
+                if let badName { fields["displayName"] = .string(badName) }
+                XCTAssertFalse(receiver.applyCheckingPresence(SyncRecord(type: .wishlistPlace, id: "wp-bad-\(idx)", fields: fields)))
+            }
+            try receiver.save()
+            XCTAssertTrue(try context.fetch(FetchDescriptor<MilestoneDate>()).isEmpty)
+            XCTAssertTrue(try context.fetch(FetchDescriptor<WishlistPlace>()).isEmpty)
+
+            // Valid insert, then update attempting to corrupt dayKey/displayName & immutable creator/proposer/createdAt.
+            XCTAssertTrue(receiver.applyCheckingPresence(SyncRecord(type: .milestoneDate, id: MilestoneDate.togetherStartID, fields: [
+                "title": .string("Together"),
+                "kindRaw": .string("togetherStart"),
+                "dayKey": .string("2022-06-15"),
+                "repeatsYearly": .bool(true),
+                "createdByAccountID": .string(partnerAccount),
+                "createdAt": .date(t0),
+                "updatedAt": .date(t0),
+            ])))
+            XCTAssertTrue(receiver.applyCheckingPresence(SyncRecord(type: .wishlistPlace, id: "wp-1", fields: [
+                "displayName": .string("Synthetic Harbor"),
+                "proposedByAccountID": .string(partnerAccount),
+                "reason": .string("Sea breeze"),
+                "createdAt": .date(t0),
+                "updatedAt": .date(t0),
+            ])))
+            try receiver.save()
+
+            let t1 = t0.addingTimeInterval(120)
+            XCTAssertTrue(receiver.applyCheckingPresence(SyncRecord(type: .milestoneDate, id: MilestoneDate.togetherStartID, fields: [
+                "title": .string("Our Start"),
+                "kindRaw": .string("invalidKind"),
+                "dayKey": .string("not-a-date"),
+                "repeatsYearly": .bool(false),
+                "createdByAccountID": .string(ownerAccount),
+                "createdAt": .date(t1),
+                "updatedAt": .date(t1),
+                "updatedBy": .string(ownerAccount),
+            ])))
+            XCTAssertTrue(receiver.applyCheckingPresence(SyncRecord(type: .wishlistPlace, id: "wp-1", fields: [
+                "displayName": .string("   "),
+                "proposedByAccountID": .string(ownerAccount),
+                "reason": .string("Updated reason"),
+                "visitedAt": .date(t1),
+                "visitedTripID": .reference("t1"),
+                "createdAt": .date(t1),
+                "updatedAt": .date(t1),
+                "updatedBy": .string(ownerAccount),
+            ])))
+            try receiver.save()
+
+            let ms = try XCTUnwrap(try context.fetch(FetchDescriptor<MilestoneDate>()).first)
+            XCTAssertEqual(ms.dayKey, "2022-06-15")
+            XCTAssertEqual(ms.kindRaw, MilestoneDate.Kind.togetherStart.rawValue)
+            XCTAssertEqual(ms.createdByAccountID, partnerAccount)
+            XCTAssertEqual(ms.createdAt, t0)
+            XCTAssertEqual(ms.title, "Our Start")
+            XCTAssertFalse(ms.repeatsYearly)
+
+            let wp = try XCTUnwrap(try context.fetch(FetchDescriptor<WishlistPlace>()).first)
+            XCTAssertEqual(wp.displayName, "Synthetic Harbor")
+            XCTAssertEqual(wp.proposedByAccountID, partnerAccount)
+            XCTAssertEqual(wp.createdAt, t0)
+            XCTAssertEqual(wp.reason, "Updated reason")
+            XCTAssertEqual(wp.visitedAt, t1)
+            XCTAssertEqual(wp.visitedTripID, "t1")
+
+            // Deletion cleans both cleanly.
+            XCTAssertEqual(receiver.applyDeletion(SyncRecordKey(.milestoneDate, MilestoneDate.togetherStartID)), [SyncRecordKey(.milestoneDate, MilestoneDate.togetherStartID)])
+            XCTAssertEqual(receiver.applyDeletion(SyncRecordKey(.wishlistPlace, "wp-1")), [SyncRecordKey(.wishlistPlace, "wp-1")])
+            try receiver.save()
+            XCTAssertTrue(try context.fetch(FetchDescriptor<MilestoneDate>()).isEmpty)
+            XCTAssertTrue(try context.fetch(FetchDescriptor<WishlistPlace>()).isEmpty)
+        }
     }
 }
