@@ -86,6 +86,7 @@ final class TranslationSyncBridge: @unchecked Sendable {
     static func itemInputs(from arrivals: [SyncArrival], glossary: TranslationGlossary = .empty) -> [TranslationItemInput] {
         var seen: Set<String> = []
         return arrivals.compactMap { arrival in
+            guard !arrival.isSealed else { return nil }
             guard seen.insert(arrival.recordID).inserted else { return nil }
             let trimmed = arrival.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return nil }

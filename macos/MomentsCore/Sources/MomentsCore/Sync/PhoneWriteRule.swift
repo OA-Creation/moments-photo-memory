@@ -75,15 +75,19 @@ public struct PhoneWriteRule {
     /// than a friend circle. Fail-closed (`nil` rejects new daily records in
     /// `.shared`) so friend-circle posts can never leak into `moments-shared`.
     public let sharedDailyBelongs: ((SyncRecord) -> Bool)?
+    /// Gates V13 couple-ritual phone writes (`MemoryStamp`, `TimeCapsule`).
+    public let coupleRitualsEnabled: Bool
 
     public init(
         accounts: SyncAccountMap,
         zone: Zone,
-        sharedDailyBelongs: ((SyncRecord) -> Bool)? = nil
+        sharedDailyBelongs: ((SyncRecord) -> Bool)? = nil,
+        coupleRitualsEnabled: Bool = false
     ) {
         self.accounts = accounts
         self.zone = zone
         self.sharedDailyBelongs = sharedDailyBelongs
+        self.coupleRitualsEnabled = coupleRitualsEnabled
     }
 
     /// The order the phone considers records in: words on other words (a
@@ -92,7 +96,7 @@ public struct PhoneWriteRule {
     static func wordsFirst(_ a: SyncRecordKey, _ b: SyncRecordKey) -> Bool {
         func onWords(_ key: SyncRecordKey) -> Int {
             switch key.type {
-            case .comment, .memoryRevision, .dailyReply, .dailyReaction: return 1
+            case .comment, .memoryRevision, .dailyReply, .dailyReaction, .memoryStamp: return 1
             default: return 0
             }
         }
@@ -121,12 +125,40 @@ public struct PhoneWriteRule {
         }
     }
 
+    /// Explicit allowlist for V13 couple-ritual writes originating on the phone
+    /// (`MemoryStamp`, `TimeCapsule`), gated by `coupleRitualsEnabled` and
+    /// `accounts.canEdit(record)`. Keeps the phone's `reconcile` ban and library
+    /// `MediaItem`/`Trip` protection intact.
+    public static func isPhoneCoupleRitualWrite(
+        _ record: SyncRecord,
+        accounts: SyncAccountMap,
+        coupleRitualsEnabled: Bool
+    ) -> Bool {
+        guard coupleRitualsEnabled else { return false }
+        switch record.type {
+        case .memoryStamp, .timeCapsule:
+            return accounts.canEdit(record)
+        default:
+            return false
+        }
+    }
+
+    public func isPhoneCoupleRitualWrite(_ record: SyncRecord) -> Bool {
+        Self.isPhoneCoupleRitualWrite(record, accounts: accounts, coupleRitualsEnabled: coupleRitualsEnabled)
+    }
+
     /// Whether the phone may send `record` to the zone: a save of it, or,
     /// with the zone's copy, its deletion. A record the zone holds must be
     /// this person's there too, so a copy on the phone that lost its author
     /// never sends the other person's words as theirs.
     public func maySend(_ record: SyncRecord, in zoneCopy: SyncZoneCopy) -> Bool {
         guard record.type.spaces.contains(zone.syncSpace) else { return false }
+        if SyncCoordinator.isCoupleRitualKey(record.key) {
+            guard coupleRitualsEnabled else { return false }
+            if record.type.isCoupleRitualType {
+                guard isPhoneCoupleRitualWrite(record) else { return false }
+            }
+        }
         guard isOwnWords(record) else { return false }
         if let held = zoneCopy.zoneRecord(for: record.key) { return isOwnWords(held) }
         switch zone {
@@ -139,6 +171,9 @@ public struct PhoneWriteRule {
             if record.type == .dailyReply || record.type == .dailyReaction {
                 guard isPhoneDailyWrite(record), sharedDailyBelongs?(record) ?? false else { return false }
                 return restsOnSharedRecord(record, in: zoneCopy)
+            }
+            if record.type == .timeCapsule && record.string("mediaID") == nil {
+                return true
             }
             return restsOnSharedRecord(record, in: zoneCopy)
         case .circle(let circleID, let belongs):
@@ -170,7 +205,11 @@ public struct PhoneWriteRule {
         func sends(_ key: SyncRecordKey, depth: Int) -> Bool {
             if let known = decided[key] { return known }
             var result = false
-            if depth < 8, key.type.spaces.contains(zone.syncSpace), let base = zoneCopy.zoneRecord(for: key), isOwnWords(base) {
+            if depth < 8,
+               key.type.spaces.contains(zone.syncSpace),
+               (!SyncCoordinator.isCoupleRitualKey(key) || coupleRitualsEnabled),
+               let base = zoneCopy.zoneRecord(for: key),
+               isOwnWords(base) {
                 result = restsOn(base).allSatisfy { (anchor: SyncRecordKey) -> Bool in
                     !deleted.contains(anchor) || sends(anchor, depth: depth + 1)
                 }
@@ -290,16 +329,19 @@ public final class PhoneSyncWriter {
     public init(
         coordinator: SyncCoordinator,
         zone: PhoneWriteRule.Zone,
-        sharedDailyBelongs: ((SyncRecord) -> Bool)? = nil
+        sharedDailyBelongs: ((SyncRecord) -> Bool)? = nil,
+        coupleRitualsEnabled: Bool = false
     ) {
         let rule = PhoneWriteRule(
             accounts: coordinator.accounts,
             zone: zone,
-            sharedDailyBelongs: sharedDailyBelongs
+            sharedDailyBelongs: sharedDailyBelongs,
+            coupleRitualsEnabled: coupleRitualsEnabled
         )
         self.rule = rule
         self.coordinator = coordinator
         coordinator.isPhoneMode = true
+        coordinator.coupleRitualsEnabled = { coupleRitualsEnabled }
         coordinator.pushOnly = { [unowned coordinator, weak self] (record: SyncRecord) -> Bool in
             rule.maySend(record, in: self?.pass ?? coordinator)
         }
@@ -357,7 +399,7 @@ public final class PhoneSyncWriter {
             let ordered = localRecords.sorted { (a: SyncRecord, b: SyncRecord) -> Bool in
                 PhoneWriteRule.wordsFirst(a.key, b.key)
             }
-            for record in ordered where rule.isOwnWords(record) {
+            for record in ordered where rule.isOwnWords(record) && (!SyncCoordinator.isCoupleRitualKey(record.key) || rule.coupleRitualsEnabled) {
                 guard coordinator.pending.pending(record.key) == nil else { continue }
                 if let base = coordinator.state.base(for: record.key) {
                     if SyncCoordinator.comparable(record).digest == SyncCoordinator.comparable(base).digest { continue }

@@ -12,11 +12,14 @@ struct ChaptersPage: View {
     @Environment(PhoneStatus.self) private var status
     @Environment(PhoneActions.self) private var actions
     @Environment(PhonePeople.self) private var people: PhonePeople?
+    @Environment(PhoneRouter.self) private var router: PhoneRouter?
     @Environment(\.calendar) private var calendar
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var filter: ChapterFilter = .none
     @State private var isShowingFilter = false
+    @State private var isShowingFootprintsMap = false
+    @State private var footprintsWorld: PhoneFootprintsWorld = .empty
     @State private var searchText = ""
     @State private var renamingTarget: ChapterRenameTarget?
 
@@ -90,6 +93,35 @@ struct ChaptersPage: View {
         .chapterRenameAlert(target: $renamingTarget) { (target: ChapterRenameTarget, updatedName: String) in
             _ = shelf.renameChapter(id: target.id, to: updatedName)
         }
+        .task(id: footprintsTaskKey) {
+            let input = PhoneFootprintsBuilder.collectInput(shelf: shelf, status: status, people: people)
+            let built = await PhoneFootprintsBuilder.buildAsync(input: input)
+            guard !Task.isCancelled else { return }
+            footprintsWorld = built
+        }
+        .fullScreenCover(isPresented: $isShowingFootprintsMap) {
+            PhoneFootprintsMapView(
+                world: footprintsWorld,
+                isOffline: !status.facts.isOnline,
+                selfAvatar: people?.selfAvatarImage(),
+                partnerAvatar: people?.partnerAvatarImage(),
+                onOpenChapter: { (chapterID: String) in
+                    isShowingFootprintsMap = false
+                    router?.chaptersPath.append(.chapter(chapterID))
+                },
+                onClose: { isShowingFootprintsMap = false }
+            )
+        }
+    }
+
+    private var footprintsTaskKey: Int {
+        PhoneFootprintsBuilder.taskKey(
+            shelfRevision: shelf.revision,
+            cardCount: shelf.cards.count,
+            sharedChapterIDs: shelf.sharedChapterIDs,
+            peopleRevision: people?.revision ?? 0,
+            sharing: status.facts.sharing
+        )
     }
 
     @ViewBuilder
@@ -105,6 +137,13 @@ struct ChaptersPage: View {
                 }
 
                 StatusNoticeStack(horizontalInset: PhoneMetrics.screenInset)
+
+                if trimmedSearchText.isEmpty, !filter.isActive, footprintsWorld.compactBarState.isVisible {
+                    PhoneFootprintsBar(state: footprintsWorld.compactBarState) {
+                        isShowingFootprintsMap = true
+                    }
+                    .padding(.horizontal, PhoneMetrics.screenInset)
+                }
 
                 Group {
                     if !shelf.isBuilt && shelf.cards.isEmpty {
@@ -242,14 +281,39 @@ struct ChaptersPage: View {
         commentsByMemory: [String: [String]],
         peopleByID: [String: PhonePeople.Entry]
     ) -> ChapterSearchDocument {
-        var places: [String] = card.cityNames + shelf.offlinePlaceNames(forChapter: card.id)
+        let chapter: TimelineTrip? = shelf.chapter(id: card.id)
+        let dayKeys: Set<String> = Set(chapter?.days.compactMap(\.memoryKey) ?? [])
+        let collectionMems: [ChapterReadCollectionMemory] = chapter.map {
+            actions.collectionMemories(forChapter: $0.id, dayKeys: dayKeys)
+        } ?? []
+        return Self.makeSearchDocument(
+            for: card,
+            chapter: chapter,
+            offlinePlaces: shelf.offlinePlaceNames(forChapter: card.id),
+            commentsByMemory: commentsByMemory,
+            collectionMemories: collectionMems,
+            personIDsForPhoto: { photoID in people?.personIDs(forPhoto: photoID) },
+            peopleByID: peopleByID
+        )
+    }
+
+    static func makeSearchDocument(
+        for card: ChapterCard,
+        chapter: TimelineTrip?,
+        offlinePlaces: [String] = [],
+        commentsByMemory: [String: [String]] = [:],
+        collectionMemories: [ChapterReadCollectionMemory] = [],
+        personIDsForPhoto: (String) -> Set<String>? = { _ in nil },
+        peopleByID: [String: PhonePeople.Entry] = [:]
+    ) -> ChapterSearchDocument {
+        var places: [String] = card.cityNames + offlinePlaces
         var peopleNames: [String] = []
         var relationWords: [String] = []
         var memories: [String] = []
         var dayKeys: [String] = []
         var seenPersonIDs = Set<String>()
 
-        if let chapter: TimelineTrip = shelf.chapter(id: card.id) {
+        if let chapter {
             var dayKeySet = Set<String>()
             for day in chapter.days {
                 if let key = day.memoryKey, dayKeySet.insert(key).inserted {
@@ -260,13 +324,13 @@ struct ChaptersPage: View {
                     if let name = place.name, !name.isEmpty { places.append(name) }
                     for item in place.items {
                         if let hint = item.placeHint, !hint.isEmpty { places.append(hint) }
-                        for memory in item.memories {
-                            if !memory.text.isEmpty { memories.append(memory.text) }
+                        for memory in item.searchableMemories {
+                            memories.append(memory.text)
                             if !memory.memoryID.isEmpty, let comments = commentsByMemory[memory.memoryID] {
                                 memories.append(contentsOf: comments)
                             }
                         }
-                        if let photoPeople = people?.personIDs(forPhoto: item.id) {
+                        if let photoPeople = personIDsForPhoto(item.id) {
                             for personID in photoPeople where seenPersonIDs.insert(personID).inserted {
                                 if let entry = peopleByID[personID] {
                                     peopleNames.append(entry.name)
@@ -280,8 +344,7 @@ struct ChaptersPage: View {
                     }
                 }
             }
-            let collectionMems = actions.collectionMemories(forChapter: chapter.id, dayKeys: dayKeySet)
-            for mem in collectionMems {
+            for mem in collectionMemories {
                 memories.append(mem.text)
             }
         }
