@@ -17,35 +17,23 @@ final class ShareExtensionPayloadTests: XCTestCase {
         }
     }
 
-    func testAppGroupResolutionPrefersInfoPlistAndMatchesDevAndProduction() {
+    func testAppGroupConfiguredIdentifierFailsClosedWhenUnsetEmptyOrUnexpanded() {
         XCTAssertEqual(
-            ShareExtensionAppGroup.resolve(
-                infoPlistValue: "group.com.momentsphotomemory.Moments",
-                bundleIdentifier: "com.momentsphotomemory.Moments.dev.ShareExtension"
-            ),
+            ShareExtensionAppGroup.configuredIdentifier(infoPlistValue: "group.com.momentsphotomemory.Moments"),
             ShareExtensionAppGroup.productionID
         )
         XCTAssertEqual(
-            ShareExtensionAppGroup.resolve(
-                infoPlistValue: "$(MOMENTS_PHONE_APP_GROUP)",
-                bundleIdentifier: "com.momentsphotomemory.Moments.dev.ShareExtension"
-            ),
-            ShareExtensionAppGroup.devID
-        )
-        XCTAssertEqual(
-            ShareExtensionAppGroup.resolve(
-                infoPlistValue: nil,
-                bundleIdentifier: "com.momentsphotomemory.Moments.ShareExtension"
-            ),
+            ShareExtensionAppGroup.configuredIdentifier(infoPlistValue: "  group.com.momentsphotomemory.Moments  "),
             ShareExtensionAppGroup.productionID
         )
-        XCTAssertEqual(
-            ShareExtensionAppGroup.resolve(
-                infoPlistValue: "",
-                bundleIdentifier: "com.momentsphotomemory.Moments.dev"
-            ),
-            ShareExtensionAppGroup.devID
-        )
+        XCTAssertNil(ShareExtensionAppGroup.configuredIdentifier(infoPlistValue: nil))
+        XCTAssertNil(ShareExtensionAppGroup.configuredIdentifier(infoPlistValue: ""))
+        XCTAssertNil(ShareExtensionAppGroup.configuredIdentifier(infoPlistValue: "   \n  "))
+        XCTAssertNil(ShareExtensionAppGroup.configuredIdentifier(infoPlistValue: "$(MOMENTS_PHONE_APP_GROUP)"))
+        XCTAssertNil(ShareExtensionAppGroup.configuredIdentifier(infoPlistValue: "group.$(MOMENTS_PHONE_APP_GROUP)"))
+        XCTAssertNil(ShareExtensionAppGroup.configuredIdentifier(infoPlistValue: "group."))
+        XCTAssertNil(ShareExtensionAppGroup.configuredIdentifier(infoPlistValue: "com.momentsphotomemory.Moments"))
+        XCTAssertNil(ShareExtensionAppGroup.configuredIdentifier(infoPlistValue: "group.bad id"))
     }
 
     func testDefaultDestinationIsDailyCoupleAndCtaTracksDestination() {
@@ -145,5 +133,105 @@ final class ShareExtensionPayloadTests: XCTestCase {
         XCTAssertEqual(loaded.partnerDisplayName, "Lina")
         XCTAssertEqual(loaded.chapters.count, ShareExtensionQueue.maxPublishedChapters)
         XCTAssertEqual(loaded.chapters.first?.id, "c-0")
+    }
+
+    func testStageBatchRefusesToOverwriteExistingBatchID() throws {
+        let queue = ShareExtensionQueue(rootURL: tempRoot)
+        let originalBytes = Data([0xFF, 0xD8, 0xAA, 0xFF, 0xD9])
+        let collidingBytes = Data([0xFF, 0xD8, 0xBB, 0xFF, 0xD9])
+        let t0 = Date(timeIntervalSince1970: 1_735_000_000)
+
+        let original = try queue.stageBatch(
+            id: "collision-1",
+            destination: .dailyCouple,
+            memoryText: "Original memory",
+            images: [ShareExtensionStagedImage(jpegData: originalBytes)],
+            now: t0
+        )
+
+        XCTAssertThrowsError(try queue.stageBatch(
+            id: "collision-1",
+            destination: .onlyMe,
+            memoryText: "Overwriting memory",
+            images: [ShareExtensionStagedImage(jpegData: collidingBytes)],
+            now: t0.addingTimeInterval(60)
+        )) { error in
+            XCTAssertEqual(error as? ShareExtensionQueueError, .duplicateBatchID)
+        }
+
+        XCTAssertEqual(queue.pendingBatches(), [original])
+        let imgURL = try XCTUnwrap(queue.imageFileURL(batchID: "collision-1", fileName: "img-0.jpg"))
+        XCTAssertEqual(try Data(contentsOf: imgURL), originalBytes, "Existing staged photos must not be overwritten")
+        let stagingLeftovers = try FileManager.default.contentsOfDirectory(atPath: queue.pendingURL.path)
+            .filter { $0.hasPrefix(".staging-") }
+        XCTAssertTrue(stagingLeftovers.isEmpty)
+    }
+
+    func testSweepOrphanedStagingRemovesOldCorruptManifestDirectoriesButKeepsValidPendingBatches() throws {
+        let queue = ShareExtensionQueue(rootURL: tempRoot)
+        let fm = FileManager.default
+        let oldDate = Date(timeIntervalSince1970: 1_700_000_000)
+        let now = Date(timeIntervalSince1970: 1_700_001_000)
+
+        let valid = try queue.stageBatch(
+            id: "valid-old",
+            destination: .dailyCouple,
+            memoryText: "Keep me",
+            images: [ShareExtensionStagedImage(jpegData: Data([0xFF, 0xD8, 0xFF, 0xD9]))],
+            now: oldDate
+        )
+        let validDir = queue.pendingURL.appendingPathComponent(valid.id, isDirectory: true)
+        try fm.setAttributes([.modificationDate: oldDate], ofItemAtPath: validDir.path)
+
+        let corruptOld = queue.pendingURL.appendingPathComponent("corrupt-old", isDirectory: true)
+        try fm.createDirectory(at: corruptOld, withIntermediateDirectories: true)
+        try Data("bad-json".utf8).write(to: corruptOld.appendingPathComponent("manifest.json"))
+        try fm.setAttributes([.modificationDate: oldDate], ofItemAtPath: corruptOld.path)
+
+        let swept = queue.sweepOrphanedStaging(olderThan: 60, now: now)
+        XCTAssertEqual(swept, 1)
+        XCTAssertFalse(fm.fileExists(atPath: corruptOld.path))
+        XCTAssertTrue(fm.fileExists(atPath: validDir.path))
+        XCTAssertEqual(queue.pendingBatches(), [valid])
+    }
+
+    func testQuarantineCapsPoisonRetriesAndBoundsQuarantineFolder() throws {
+        let queue = ShareExtensionQueue(rootURL: tempRoot)
+        let t0 = Date(timeIntervalSince1970: 1_735_000_000)
+        let bytes = Data([0xFF, 0xD8, 0xFF, 0xD9])
+
+        _ = try queue.stageBatch(id: "poison-1", memoryText: "", images: [ShareExtensionStagedImage(jpegData: bytes)], now: t0)
+        for attempt in 1..<ShareExtensionQueue.maxCorruptBatchAttempts {
+            XCTAssertFalse(queue.recordCorruptAttempt(batchID: "poison-1", now: t0), "Attempt \(attempt) should stay pending")
+            XCTAssertEqual(queue.pendingBatches().count, 1)
+        }
+        XCTAssertTrue(queue.recordCorruptAttempt(batchID: "poison-1", now: t0))
+        XCTAssertTrue(queue.pendingBatches().isEmpty)
+        XCTAssertEqual(queue.quarantinedBatchIDs(), ["poison-1"])
+
+        // Quarantine folder must stay bounded to maxQuarantinedBatches.
+        for i in 0..<(ShareExtensionQueue.maxQuarantinedBatches + 3) {
+            let id = String(format: "extra-%02d", i)
+            _ = try queue.stageBatch(id: id, memoryText: "", images: [ShareExtensionStagedImage(jpegData: bytes)], now: t0)
+            XCTAssertTrue(queue.quarantineBatch(id: id, now: t0.addingTimeInterval(TimeInterval(i + 1))))
+        }
+        XCTAssertEqual(queue.quarantinedBatchIDs().count, ShareExtensionQueue.maxQuarantinedBatches)
+    }
+
+    func testIsolationGuardRejectsProductionAppGroupContainer() {
+        let prodInbox = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Group Containers/\(ShareExtensionAppGroup.productionID)/\(ShareExtensionQueue.inboxFolderName)", isDirectory: true)
+        let queue = ShareExtensionQueue(rootURL: prodInbox)
+
+        var failures: [String] = []
+        TestDataIsolationGuard.withFailureHandler({ message, _, _ in
+            failures.append(message)
+        }) {
+            // Each call triggers the guard before touching the filesystem.
+            _ = try? queue.stageBatch(id: "guard-check", memoryText: "", images: [])
+            try? queue.removeBatch(id: "../noop")
+            _ = queue.recordCorruptAttempt(batchID: "../noop")
+        }
+        XCTAssertEqual(failures.count, 3)
     }
 }

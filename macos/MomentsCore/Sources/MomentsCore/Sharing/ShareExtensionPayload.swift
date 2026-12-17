@@ -6,15 +6,19 @@ public enum ShareExtensionAppGroup {
     public static let devID = "group.com.momentsphotomemory.Moments.dev"
     public static let infoPlistKey = "MomentsAppGroupIdentifier"
 
-    public static func resolve(infoPlistValue: String?, bundleIdentifier: String?) -> String {
-        if let raw = infoPlistValue?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !raw.isEmpty, !raw.hasPrefix("$(") {
-            return raw
+    /// Strictly parses an explicit `MomentsAppGroupIdentifier` Info.plist value
+    /// without falling back to `bundleIdentifier`, so unsigned/CI/`.dev` iOS
+    /// builds with a missing, empty, or unexpanded value degrade cleanly to a
+    /// no-op (`nil`).
+    public static func configuredIdentifier(infoPlistValue: String?) -> String? {
+        guard let raw = infoPlistValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+              raw.hasPrefix("group."),
+              raw.count > "group.".count,
+              !raw.contains("$("),
+              !raw.contains(where: \.isWhitespace) else {
+            return nil
         }
-        if let bundle = bundleIdentifier, bundle.hasPrefix("com.momentsphotomemory.Moments.dev") {
-            return devID
-        }
-        return productionID
+        return raw
     }
 }
 
@@ -67,7 +71,7 @@ public struct ShareExtensionBatch: Codable, Equatable, Identifiable, Sendable {
 }
 
 public enum ShareExtensionQueueError: Error, Equatable, Sendable {
-    case emptyImages, tooManyImages(count: Int, max: Int), emptyImageData(index: Int), invalidBatchID
+    case emptyImages, tooManyImages(count: Int, max: Int), emptyImageData(index: Int), invalidBatchID, duplicateBatchID
 }
 
 /// Crash-safe file queue inside the shared App Group container.
@@ -78,10 +82,15 @@ public struct ShareExtensionQueue: Sendable {
     public static let confirmationDurationSeconds: TimeInterval = 1.0
     public static let staleStagingLifetime: TimeInterval = 3600
     public static let maxPublishedChapters = 40
+    public static let maxCorruptBatchAttempts = 3
+    public static let maxQuarantinedBatches = 10
+    public static let quarantineRetention: TimeInterval = 7 * 24 * 3600
+    private static let corruptAttemptsFileName = ".corrupt-attempts"
 
     public let rootURL: URL
     public init(rootURL: URL) { self.rootURL = rootURL }
     public var pendingURL: URL { rootURL.appendingPathComponent("pending", isDirectory: true) }
+    public var quarantineURL: URL { rootURL.appendingPathComponent("quarantine", isDirectory: true) }
     public var contextSnapshotURL: URL { rootURL.appendingPathComponent("context.json", isDirectory: false) }
 
     public static func isSafePathComponent(_ value: String) -> Bool {
@@ -107,6 +116,9 @@ public struct ShareExtensionQueue: Sendable {
         try fm.createDirectory(at: pendingURL, withIntermediateDirectories: true)
         let stagingDir = pendingURL.appendingPathComponent(".staging-\(id)", isDirectory: true)
         let finalDir = pendingURL.appendingPathComponent(id, isDirectory: true)
+        guard !fm.fileExists(atPath: finalDir.path) else {
+            throw ShareExtensionQueueError.duplicateBatchID
+        }
         if fm.fileExists(atPath: stagingDir.path) { try fm.removeItem(at: stagingDir) }
         try fm.createDirectory(at: stagingDir, withIntermediateDirectories: true)
         do {
@@ -127,8 +139,11 @@ public struct ShareExtensionQueue: Sendable {
             )
             let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601
             try encoder.encode(batch).write(to: stagingDir.appendingPathComponent("manifest.json"), options: .atomic)
-            if fm.fileExists(atPath: finalDir.path) { try fm.removeItem(at: finalDir) }
-            try fm.moveItem(at: stagingDir, to: finalDir)
+            do {
+                try fm.moveItem(at: stagingDir, to: finalDir)
+            } catch let error as CocoaError where error.code == .fileWriteFileExists {
+                throw ShareExtensionQueueError.duplicateBatchID
+            }
             return batch
         } catch {
             try? fm.removeItem(at: stagingDir)
@@ -136,20 +151,23 @@ public struct ShareExtensionQueue: Sendable {
         }
     }
 
+    private func decodeValidBatch(in dir: URL, decoder: JSONDecoder) -> ShareExtensionBatch? {
+        let name = dir.lastPathComponent
+        guard Self.isSafePathComponent(name), !name.hasPrefix("."),
+              let data = try? Data(contentsOf: dir.appendingPathComponent("manifest.json")),
+              let batch = try? decoder.decode(ShareExtensionBatch.self, from: data),
+              batch.id == name, !batch.images.isEmpty, batch.images.count <= Self.maxImages,
+              batch.images.allSatisfy({ Self.isSafePathComponent($0.fileName) }) else { return nil }
+        return batch
+    }
+
     public func pendingBatches() -> [ShareExtensionBatch] {
         guard let children = try? FileManager.default.contentsOfDirectory(
             at: pendingURL, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]
         ) else { return [] }
         let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
-        return children.compactMap { dir in
-            let name = dir.lastPathComponent
-            guard Self.isSafePathComponent(name), !name.hasPrefix("."),
-                  let data = try? Data(contentsOf: dir.appendingPathComponent("manifest.json")),
-                  let batch = try? decoder.decode(ShareExtensionBatch.self, from: data),
-                  batch.id == name, !batch.images.isEmpty, batch.images.count <= Self.maxImages,
-                  batch.images.allSatisfy({ Self.isSafePathComponent($0.fileName) }) else { return nil }
-            return batch
-        }.sorted { $0.createdAt != $1.createdAt ? $0.createdAt < $1.createdAt : $0.id < $1.id }
+        return children.compactMap { decodeValidBatch(in: $0, decoder: decoder) }
+            .sorted { $0.createdAt != $1.createdAt ? $0.createdAt < $1.createdAt : $0.id < $1.id }
     }
 
     public func imageFileURL(batchID: String, fileName: String) -> URL? {
@@ -164,16 +182,109 @@ public struct ShareExtensionQueue: Sendable {
         if FileManager.default.fileExists(atPath: dir.path) { try FileManager.default.removeItem(at: dir) }
     }
 
+    /// Records a structurally corrupt payload failure for `batchID`. Once
+    /// attempts reach `maxAttempts`, moves the batch out of `pending/` into
+    /// bounded `quarantine/` so poison batches cannot retry forever.
+    @discardableResult
+    public func recordCorruptAttempt(
+        batchID: String,
+        maxAttempts: Int = maxCorruptBatchAttempts,
+        now: Date = .now
+    ) -> Bool {
+        TestDataIsolationGuard.assertSafeFileURL(rootURL, purpose: "ShareExtensionQueue.recordCorruptAttempt")
+        guard Self.isSafePathComponent(batchID), !batchID.hasPrefix(".") else { return false }
+        let dir = pendingURL.appendingPathComponent(batchID, isDirectory: true)
+        guard FileManager.default.fileExists(atPath: dir.path) else { return false }
+        let attemptsURL = dir.appendingPathComponent(Self.corruptAttemptsFileName, isDirectory: false)
+        let previous = (try? String(contentsOf: attemptsURL, encoding: .utf8))
+            .flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) } ?? 0
+        let next = previous + 1
+        if next >= max(1, maxAttempts) {
+            return quarantineBatch(id: batchID, now: now)
+        }
+        try? Data("\(next)".utf8).write(to: attemptsURL, options: .atomic)
+        return false
+    }
+
+    /// Moves a poison batch from `pending/<id>` into bounded `quarantine/`,
+    /// pruning oldest entries beyond `maxQuarantinedBatches`.
+    @discardableResult
+    public func quarantineBatch(id: String, now: Date = .now) -> Bool {
+        TestDataIsolationGuard.assertSafeFileURL(rootURL, purpose: "ShareExtensionQueue.quarantineBatch")
+        guard Self.isSafePathComponent(id), !id.hasPrefix(".") else { return false }
+        let fm = FileManager.default
+        let source = pendingURL.appendingPathComponent(id, isDirectory: true)
+        guard fm.fileExists(atPath: source.path) else { return false }
+        do {
+            try fm.createDirectory(at: quarantineURL, withIntermediateDirectories: true)
+            var destination = quarantineURL.appendingPathComponent(id, isDirectory: true)
+            if fm.fileExists(atPath: destination.path) {
+                let uniqueName = "\(id)-\(UUID().uuidString.prefix(8))"
+                destination = quarantineURL.appendingPathComponent(uniqueName, isDirectory: true)
+            }
+            try fm.moveItem(at: source, to: destination)
+            try? fm.setAttributes([.modificationDate: now], ofItemAtPath: destination.path)
+            pruneQuarantine(maxCount: Self.maxQuarantinedBatches)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    public func quarantinedBatchIDs() -> [String] {
+        guard let children = try? FileManager.default.contentsOfDirectory(
+            at: quarantineURL, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
+        ) else { return [] }
+        return children.map(\.lastPathComponent).sorted()
+    }
+
+    private func pruneQuarantine(maxCount: Int) {
+        let fm = FileManager.default
+        guard let children = try? fm.contentsOfDirectory(
+            at: quarantineURL, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles]
+        ), children.count > maxCount else { return }
+        let sorted = children.sorted { lhs, rhs in
+            let lDate = (try? lhs.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+            let rDate = (try? rhs.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+            return lDate != rDate ? lDate < rDate : lhs.lastPathComponent < rhs.lastPathComponent
+        }
+        for excess in sorted.prefix(sorted.count - maxCount) {
+            try? fm.removeItem(at: excess)
+        }
+    }
+
+    /// Sweeps abandoned `.staging-*` folders, stale unreadable/corrupt
+    /// `pending/<id>` folders older than `lifetime`, and expired `quarantine/`
+    /// folders older than `quarantineRetention`.
     @discardableResult
     public func sweepOrphanedStaging(olderThan lifetime: TimeInterval = staleStagingLifetime, now: Date = .now) -> Int {
         TestDataIsolationGuard.assertSafeFileURL(rootURL, purpose: "ShareExtensionQueue.sweepOrphanedStaging")
         let fm = FileManager.default
-        guard let children = try? fm.contentsOfDirectory(at: pendingURL, includingPropertiesForKeys: [.contentModificationDateKey]) else { return 0 }
         let cutoff = now.addingTimeInterval(-lifetime)
+        let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
         var removed = 0
-        for dir in children where dir.lastPathComponent.hasPrefix(".staging-") {
-            let modified = (try? dir.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
-            if modified < cutoff, (try? fm.removeItem(at: dir)) != nil { removed += 1 }
+        if let children = try? fm.contentsOfDirectory(at: pendingURL, includingPropertiesForKeys: [.contentModificationDateKey]) {
+            for dir in children {
+                let name = dir.lastPathComponent
+                let modified = (try? dir.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+                guard modified < cutoff else { continue }
+                let shouldSweep: Bool
+                if name.hasPrefix(".staging-") {
+                    shouldSweep = true
+                } else {
+                    shouldSweep = decodeValidBatch(in: dir, decoder: decoder) == nil
+                }
+                if shouldSweep, (try? fm.removeItem(at: dir)) != nil { removed += 1 }
+            }
+        }
+        let quarantineCutoff = now.addingTimeInterval(-Self.quarantineRetention)
+        if let quarantined = try? fm.contentsOfDirectory(
+            at: quarantineURL, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles]
+        ) {
+            for dir in quarantined {
+                let modified = (try? dir.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+                if modified < quarantineCutoff, (try? fm.removeItem(at: dir)) != nil { removed += 1 }
+            }
         }
         return removed
     }
