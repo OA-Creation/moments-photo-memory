@@ -514,4 +514,153 @@ final class MomentsTabTests: XCTestCase {
         }
         return session.shelf.isBuilt
     }
+
+    func testSealedPartnerMemoryDoesNotLeakIntoIPhoneMomentsOrChaptersSearch() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let context = container.mainContext
+        let captureDate = Date(timeIntervalSince1970: 1_765_800_000)
+
+        let trip = Trip(id: "trip-blind", name: "Quiet Harbor", startDate: captureDate, endDate: captureDate, updatedAt: captureDate)
+        let photo = MediaItem(
+            id: "photo-blind",
+            captureDate: captureDate,
+            width: 800,
+            height: 600,
+            trip: trip,
+            localDayKey: "2025-12-15"
+        )
+        let partnerSealed = Memory(
+            id: "mem-phone-sealed",
+            text: "SecretIPhoneBlindBoxWord",
+            author: .partner,
+            authorAccountID: "_partner",
+            mediaItem: photo,
+            sealedUntilBothWritten: true
+        )
+        let partnerComment = Comment(
+            id: "cmt-phone-sealed",
+            memoryID: partnerSealed.id,
+            text: "SecretIPhoneCommentWord",
+            authorAccountID: "_partner"
+        )
+        context.insert(trip)
+        context.insert(photo)
+        context.insert(partnerSealed)
+        context.insert(partnerComment)
+        try context.save()
+
+        // Verify MemoryRecord and TimelineItemSnapshot preserve isSealedUntilBothWritten.
+        let directSnapshot = TimelineItemSnapshot(item: photo)
+        XCTAssertEqual(directSnapshot.memories.first?.isSealedUntilBothWritten, true)
+        XCTAssertTrue(directSnapshot.searchableMemories.isEmpty)
+
+        let recordSnapshot = TimelineItemSnapshot(
+            record: PhotoRecord(photo),
+            memories: [MemoryRecord(partnerSealed)]
+        )
+        XCTAssertEqual(recordSnapshot.memories.first?.isSealedUntilBothWritten, true)
+        XCTAssertTrue(recordSnapshot.searchableMemories.isEmpty)
+
+        // 1. iPhone Moments tab search (MomentsGridProjection + PhotoSearchIndex) must not match sealed partner text or comment.
+        let chapterTrip = TimelineTrip(
+            id: trip.id,
+            name: trip.effectiveName,
+            days: [TimelineDay(
+                id: "d1",
+                date: captureDate,
+                events: [.place(TimelinePlace(id: "pl1", date: captureDate, name: "Harbor", cityName: nil, items: [directSnapshot]))],
+                memoryKey: "2025-12-15"
+            )],
+            startDate: captureDate
+        )
+        let card = ChapterCard(chapter: chapterTrip, isShared: true)
+        let sealedSnapshot = MomentsProjectionSourceSnapshot(
+            bundles: [.init(
+                card: card,
+                chapter: chapterTrip,
+                offlinePlaceNames: [],
+                chapterMemories: [],
+                dayMemoriesByDayKey: [:]
+            )],
+            dailyLifeTitle: "Daily Life",
+            commentsByMemory: [partnerSealed.id: [partnerComment.text]],
+            favoritePhotoIDs: [],
+            livePhotoIDs: [],
+            personIDsByPhoto: [:],
+            personTermsByID: [:],
+            includeComments: true
+        )
+        let sealedInputs = MomentsGridProjection.buildInputs(from: sealedSnapshot)
+        let sealedIndex = MomentsGridProjection.buildSearchIndex(from: sealedInputs)
+        XCTAssertTrue(MomentsGridProjection.sections(from: sealedInputs, searchQuery: "SecretIPhoneBlindBoxWord", searchIndex: sealedIndex).isEmpty)
+        XCTAssertTrue(MomentsGridProjection.sections(from: sealedInputs, searchQuery: "SecretIPhoneCommentWord", searchIndex: sealedIndex).isEmpty)
+        XCTAssertEqual(sealedInputs.first?.photos.first?.writers, .partner, "Badge still reflects partner wrote")
+
+        // 2. iPhone Chapters tab search (ChaptersPage.makeSearchDocument) must not match sealed partner text or comment.
+        let sealedChapterDoc = ChaptersPage.makeSearchDocument(
+            for: card,
+            chapter: chapterTrip,
+            commentsByMemory: [partnerSealed.id: [partnerComment.text]]
+        )
+        XCTAssertFalse(sealedChapterDoc.matches(query: "SecretIPhoneBlindBoxWord"))
+        XCTAssertFalse(sealedChapterDoc.matches(query: "SecretIPhoneCommentWord"))
+
+        // 3. Once the viewer writes an own memory, both Moments search and Chapters search match partner's memory and comment.
+        let ownMemory = Memory(
+            id: "mem-phone-own",
+            text: "MyIPhoneOwnWords",
+            author: .me,
+            authorAccountID: MomentsAccount.localID,
+            mediaItem: photo
+        )
+        context.insert(ownMemory)
+        try context.save()
+
+        let openedSnapshot = TimelineItemSnapshot(item: photo)
+        let openedTrip = TimelineTrip(
+            id: trip.id,
+            name: trip.effectiveName,
+            days: [TimelineDay(
+                id: "d1",
+                date: captureDate,
+                events: [.place(TimelinePlace(id: "pl1", date: captureDate, name: "Harbor", cityName: nil, items: [openedSnapshot]))],
+                memoryKey: "2025-12-15"
+            )],
+            startDate: captureDate
+        )
+        let openedCard = ChapterCard(chapter: openedTrip, isShared: true)
+        let openedSource = MomentsProjectionSourceSnapshot(
+            bundles: [.init(
+                card: openedCard,
+                chapter: openedTrip,
+                offlinePlaceNames: [],
+                chapterMemories: [],
+                dayMemoriesByDayKey: [:]
+            )],
+            dailyLifeTitle: "Daily Life",
+            commentsByMemory: [partnerSealed.id: [partnerComment.text]],
+            favoritePhotoIDs: [],
+            livePhotoIDs: [],
+            personIDsByPhoto: [:],
+            personTermsByID: [:],
+            includeComments: true
+        )
+        let openedInputs = MomentsGridProjection.buildInputs(from: openedSource)
+        let openedIndex = MomentsGridProjection.buildSearchIndex(from: openedInputs)
+        XCTAssertEqual(
+            MomentsGridProjection.sections(from: openedInputs, searchQuery: "SecretIPhoneBlindBoxWord", searchIndex: openedIndex).flatMap(\.photos).map(\.id),
+            ["photo-blind"]
+        )
+        XCTAssertEqual(
+            MomentsGridProjection.sections(from: openedInputs, searchQuery: "SecretIPhoneCommentWord", searchIndex: openedIndex).flatMap(\.photos).map(\.id),
+            ["photo-blind"]
+        )
+        let openedChapterDoc = ChaptersPage.makeSearchDocument(
+            for: openedCard,
+            chapter: openedTrip,
+            commentsByMemory: [partnerSealed.id: [partnerComment.text]]
+        )
+        XCTAssertTrue(openedChapterDoc.matches(query: "SecretIPhoneBlindBoxWord"))
+        XCTAssertTrue(openedChapterDoc.matches(query: "SecretIPhoneCommentWord"))
+    }
 }
