@@ -47,7 +47,7 @@ final class SyncStateRestoreTests: XCTestCase {
     func testTheSettingsStayAndHowFarSyncingHadGotIsForgotten() throws {
         let (folder, settings) = try account(SyncFixtures.ownerAccount, role: .owner)
         let engineFolder: URL = SyncStateStore.engineFolder(accountFolder: folder, role: .owner)
-        XCTAssertEqual(try contents(engineFolder), ["bases", "engine-private.state", "names.json", "pending.json"])
+        XCTAssertEqual(try contents(engineFolder), ["bases", "engine-private.state", "names", "pending.json"])
 
         try SyncStateStore.forgetProgressAfterRestore(root: root, restoredAt: SyncFixtures.at(3_600))
 
@@ -176,7 +176,7 @@ final class SyncStateRestoreTests: XCTestCase {
         let failing = FailingFileManager(cannotList: root)
 
         XCTAssertThrowsError(try SyncStateStore.forgetProgressAfterRestore(root: root, restoredAt: SyncFixtures.at(3_600), fileManager: failing))
-        XCTAssertEqual(try contents(engineFolder), ["bases", "engine-private.state", "names.json", "pending.json"], "nothing was touched")
+        XCTAssertEqual(try contents(engineFolder), ["bases", "engine-private.state", "names", "pending.json"], "nothing was touched")
     }
 
     /// The mark goes in first and the engine's state goes first: a forget
@@ -214,6 +214,55 @@ final class SyncStateRestoreTests: XCTestCase {
     func testALibraryThatNeverSharedHasNothingToForget() throws {
         try SyncStateStore.forgetProgressAfterRestore(root: root, restoredAt: SyncFixtures.at(3_600))
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.path), "nothing is created")
+    }
+
+    /// Legacy 1.0.2-format engine folders with single-file `names.json` are
+    /// both migrated to `names/<00..ff>.json` (with `names.json` cleaned up)
+    /// when opened under the default-on scale path and completely wiped by
+    /// ``SyncStateStore/forgetProgressAfterRestore(root:restoredAt:fileManager:)``.
+    func testLegacyNamesFileIsMigratedAndCleanedUpAndForgottenOnRestore() throws {
+        let folder: URL = SyncStateStore.accountFolder(root: root, accountID: SyncFixtures.ownerAccount)
+        let settings = SyncStateStore.Settings(
+            scope: .selectedTrips(["t1"]),
+            partnerAccountID: SyncFixtures.partnerAccount,
+            role: .owner
+        )
+        try SyncStateStore(folder: folder, scaleEnabled: false).saveSettings(settings)
+        let engineFolder: URL = SyncStateStore.engineFolder(accountFolder: folder, role: .owner)
+        let legacyEngine = try SyncStateStore(folder: engineFolder, scaleEnabled: false)
+        try legacyEngine.saveEngineState(Data("engine".utf8), for: .privateDatabase)
+        var queue = SyncPendingQueue()
+        queue.enqueueSave(SyncRecordKey(.memory, "mem1"))
+        try legacyEngine.savePending(queue)
+        let unsafe: SyncRecord = SyncFixtures.trip("Zürich legacy trip")
+        let hashedName = SyncRecordName.make(type: .trip, id: unsafe.id)
+        legacyEngine.setBase(unsafe, recordName: hashedName, systemFields: Data("tag-legacy".utf8))
+        try legacyEngine.flushBases()
+        XCTAssertEqual(try contents(engineFolder), ["bases", "engine-private.state", "names.json", "pending.json"])
+
+        // Opening with default-on SyncStateStore migrates names.json -> names/<xx>.json and removes names.json.
+        let upgraded = try SyncStateStore(folder: engineFolder)
+        XCTAssertEqual(upgraded.key(type: .trip, hashedRecordName: hashedName), unsafe.key)
+        try upgraded.flushBases()
+        XCTAssertEqual(try contents(engineFolder), ["bases", "engine-private.state", "names", "pending.json"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: engineFolder.appendingPathComponent("names.json").path))
+
+        // Restore still forgets a legacy engine folder that still has an unmigrated names.json on disk.
+        let legacyRoot = SyncFixtures.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: legacyRoot) }
+        let legacyAccount = SyncStateStore.accountFolder(root: legacyRoot, accountID: SyncFixtures.ownerAccount)
+        try SyncStateStore(folder: legacyAccount, scaleEnabled: false).saveSettings(settings)
+        let unmigratedFolder = SyncStateStore.engineFolder(accountFolder: legacyAccount, role: .owner)
+        let unmigrated = try SyncStateStore(folder: unmigratedFolder, scaleEnabled: false)
+        try unmigrated.saveEngineState(Data("engine".utf8), for: .privateDatabase)
+        try unmigrated.savePending(queue)
+        unmigrated.setBase(unsafe, recordName: hashedName, systemFields: nil)
+        try unmigrated.flushBases()
+        XCTAssertEqual(try contents(unmigratedFolder), ["bases", "engine-private.state", "names.json", "pending.json"])
+
+        try SyncStateStore.forgetProgressAfterRestore(root: legacyRoot, restoredAt: SyncFixtures.at(3_600))
+        XCTAssertEqual(try contents(unmigratedFolder), ["restored-from-backup.json"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: unmigratedFolder.appendingPathComponent("names.json").path))
     }
 }
 

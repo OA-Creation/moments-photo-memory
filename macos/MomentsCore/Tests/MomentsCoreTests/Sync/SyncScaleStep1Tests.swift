@@ -33,19 +33,24 @@ final class SyncScaleStep1Tests: XCTestCase {
 
     // MARK: 1. SyncScaleFlag (isolated UserDefaults suite, never .standard)
 
-    func testSyncScaleFlagDefaultsOffAndReadsIsolatedSuite() {
-        XCTAssertFalse(SyncScaleFlag.defaultEnabled)
+    func testSyncScaleFlagDefaultsOnAndSupportsKillSwitchInIsolatedSuite() {
+        XCTAssertTrue(SyncScaleFlag.defaultEnabled)
         let suiteName = "moments.tests.sync-scale.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
-        XCTAssertFalse(SyncScaleFlag.isEnabled(in: defaults))
-        SyncScaleFlag.setEnabled(true, in: defaults)
         XCTAssertTrue(SyncScaleFlag.isEnabled(in: defaults))
         SyncScaleFlag.setEnabled(false, in: defaults)
         XCTAssertFalse(SyncScaleFlag.isEnabled(in: defaults))
-        SyncScaleFlag.setEnabled(nil, in: defaults)
+        SyncScaleFlag.setEnabled(true, in: defaults)
+        XCTAssertTrue(SyncScaleFlag.isEnabled(in: defaults))
+        // Simulate `-MomentsSyncScale NO` / `-MomentsSyncScale YES` launch argument strings.
+        defaults.set("NO", forKey: SyncScaleFlag.defaultsKey)
         XCTAssertFalse(SyncScaleFlag.isEnabled(in: defaults))
+        defaults.set("YES", forKey: SyncScaleFlag.defaultsKey)
+        XCTAssertTrue(SyncScaleFlag.isEnabled(in: defaults))
+        SyncScaleFlag.setEnabled(nil, in: defaults)
+        XCTAssertTrue(SyncScaleFlag.isEnabled(in: defaults))
     }
 
     // MARK: 2. Flag OFF strict equivalence
