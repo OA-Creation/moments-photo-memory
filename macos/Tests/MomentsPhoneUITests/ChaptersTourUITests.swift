@@ -5,7 +5,7 @@ import XCTest
 /// empty state.
 final class ChaptersTourUITests: PhoneTourCase {
     func test03Chapters() {
-        begin("03", "篇章")
+        begin("03", "篇章", more: ["-MomentsCoupleRituals", "NO"])
         if openTab("tab.chapters") {
             shot("01", "篇章（三个篇章）", when: "chapters.card", else: "「篇章」里没有篇章卡")
             if let footprintsBar = find("chapters.footprints.bar", timeout: 5) {
@@ -76,7 +76,7 @@ final class ChaptersTourUITests: PhoneTourCase {
             missing("08", "添加一个想去的地方", "未能打开足迹地图")
         }
         if app.state != .notRunning { app.terminate() }
-        launch(language: language, more: ["-MomentsUITestRecapHintDate", "2000-12-15", "-MomentsPhoneUITestRecapSamples"])
+        launch(language: language, more: ["-MomentsCoupleRituals", "NO", "-MomentsUITestRecapHintDate", "2000-12-15", "-MomentsPhoneUITestRecapSamples"])
         if openTab("tab.chapters"), let switcher = find("chapters.modePicker", timeout: 5), switcher.buttons.count >= 2 {
             switcher.buttons.element(boundBy: 1).tap()
             shot("09", "篇章 · 年度回顾与三组自动专题", when: "recap.page", else: "切到「回顾」后没有显示年度回顾页")

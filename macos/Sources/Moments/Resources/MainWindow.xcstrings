@@ -1918,6 +1918,28 @@
         }
       }
     },
+    "Photo filmstrip" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fotoleiste"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Photo filmstrip"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "照片缩略图条"
+          }
+        }
+      }
+    },
     "Pick one or more" : {
       "localizations" : {
         "de" : {

@@ -167,7 +167,10 @@ public enum MemoryBookMarkdown {
     static func memoryList(_ memories: [MemoryBookMemory], strings: MemoryBookStrings) -> [String] {
         var lines: [String] = []
         for memory in memories {
-            lines.append(contentsOf: item(escape(strings.author(memory.isOwn)) + ": " + escape(memory.text), indent: 0))
+            let body = memory.isVoiceTranscript
+                ? escape(MemoryBookLayout.voiceQuoteText(memory.text))
+                : escape(memory.text)
+            lines.append(contentsOf: item(escape(strings.author(memory.isOwn)) + ": " + body, indent: 0))
             for comment in memory.comments {
                 let label = escape(strings.comment(strings.author(comment.isOwn)))
                 lines.append(contentsOf: item(label + ": " + escape(comment.text), indent: 1 + min(max(comment.depth, 0), 1)))

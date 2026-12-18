@@ -232,7 +232,7 @@ enum CalendarBrowseBuilder {
             for memory in memories where memory.isOwn {
                 guard let mediaID = memory.mediaID, photoIDSet.contains(mediaID) else { continue }
                 guard !memory.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
-                if let existing = ownByMediaID[mediaID], existing.updatedAt >= memory.updatedAt { continue }
+                if let existing = ownByMediaID[mediaID], existing.updatedAt.isOnOrAfter(memory.updatedAt) { continue }
                 ownByMediaID[mediaID] = memory
             }
         }

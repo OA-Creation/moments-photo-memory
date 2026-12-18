@@ -83,6 +83,7 @@ private let writtenTextEntityNames: Set<String> = [
     String(describing: Memory.self),
     String(describing: Comment.self),
     String(describing: PhotoNote.self),
+    String(describing: VoiceMemory.self),
     String(describing: CollectionMemory.self),
     String(describing: PlaceNote.self),
     String(describing: Trip.self),

@@ -43,6 +43,7 @@ public enum MemoryBookTextStyle: String, Equatable, Sendable, CaseIterable {
     case caption
     case comment
     case footer
+    case voiceQuote
 }
 
 /// A stretch of text in one look. An author run is drawn in that
@@ -399,7 +400,12 @@ public enum MemoryBookLayout {
         pieces.append(MemoryBookPiece(content: .text(captionText), frame: MemoryBookRect(x: captionX, y: captionY, width: captionWidth, height: captionHeight)))
         var blocks = [Block(height: captionY + captionHeight, pieces: pieces, keepsWithNext: !photo.memories.isEmpty)]
         for memory in photo.memories {
-            blocks.append(contentsOf: noteBlocks(memory.text, author: input.strings.author(memory.isOwn), isOwn: memory.isOwn, style: .body, x: 0, width: width, measure: measure))
+            let indent = memory.isVoiceTranscript ? (metrics.commentIndent * 0.75).rounded(.down) : 0
+            let style: MemoryBookTextStyle = memory.isVoiceTranscript ? .voiceQuote : .body
+            blocks.append(contentsOf: noteBlocks(
+                memory.text, author: input.strings.author(memory.isOwn), isOwn: memory.isOwn,
+                style: style, quote: memory.isVoiceTranscript, x: indent, width: width - indent, measure: measure
+            ))
             for comment in memory.comments {
                 let indent = metrics.commentIndent * Double(1 + min(max(comment.depth, 0), 1))
                 let name = input.strings.author(comment.isOwn)
@@ -446,13 +452,18 @@ public enum MemoryBookLayout {
         for (memoryIndex, memory) in photo.memories.enumerated() {
             let paragraphs = MemoryBookPlan.paragraphs(memory.text)
             let author = input.strings.author(memory.isOwn)
+            let style: MemoryBookTextStyle = memory.isVoiceTranscript ? .voiceQuote : .body
+            let indent = memory.isVoiceTranscript ? min((metrics.commentIndent * 0.75).rounded(.down), rightWidth * 0.15) : 0
             for (index, paragraph) in paragraphs.enumerated() {
-                var runs: [MemoryBookRun] = [.plain(paragraph)]
+                let text = memory.isVoiceTranscript
+                    ? voiceQuoteParagraph(paragraph, isFirst: index == 0, isLast: index == paragraphs.count - 1)
+                    : paragraph
+                var runs: [MemoryBookRun] = [.plain(text)]
                 if index == paragraphs.count - 1 {
                     runs.append(.author(" — " + author, isOwn: memory.isOwn))
                 }
                 let gap = (memoryIndex == 0 && index == 0) ? 0.0 : (index == 0 ? metrics.blockSpacing : metrics.innerSpacing)
-                lines.append(EditorialLine(text: MemoryBookText(runs, style: .body), indent: 0, spacingBefore: gap))
+                lines.append(EditorialLine(text: MemoryBookText(runs, style: style), indent: indent, spacingBefore: gap))
             }
             for comment in memory.comments {
                 let indent = metrics.commentIndent * Double(1 + min(max(comment.depth, 0), 1))
@@ -535,7 +546,10 @@ public enum MemoryBookLayout {
             stack.photo(photo.id, width: columnWidth, height: sharedHeight, fills: false)
             stack.text(caption(photo, input), measure)
             for memory in photo.memories {
-                stack.text(authored(memory.text, author: input.strings.author(memory.isOwn), isOwn: memory.isOwn, style: .body), measure)
+                let text = memory.isVoiceTranscript
+                    ? authored(voiceQuoteText(memory.text), author: input.strings.author(memory.isOwn), isOwn: memory.isOwn, style: .voiceQuote)
+                    : authored(memory.text, author: input.strings.author(memory.isOwn), isOwn: memory.isOwn, style: .body)
+                stack.text(text, indent: memory.isVoiceTranscript ? 8 : 0, measure)
             }
             pieces.append(contentsOf: stack.pieces)
             height = max(height, stack.height)
@@ -565,6 +579,7 @@ public enum MemoryBookLayout {
         author: String,
         isOwn: Bool,
         style: MemoryBookTextStyle,
+        quote: Bool = false,
         x: Double,
         width: Double,
         measure: Measure
@@ -573,7 +588,8 @@ public enum MemoryBookLayout {
         return paragraphs.enumerated().map { (index: Int, paragraph: String) -> Block in
             var runs: [MemoryBookRun] = []
             if index == 0, let lead { runs.append(.bold(lead + "  ")) }
-            runs.append(.plain(paragraph))
+            let body = quote ? voiceQuoteParagraph(paragraph, isFirst: index == 0, isLast: index == paragraphs.count - 1) : paragraph
+            runs.append(.plain(body))
             if index == paragraphs.count - 1, !author.isEmpty { runs.append(.author(" — " + author, isOwn: isOwn)) }
             return textBlock(MemoryBookText(runs, style: style), x: x, width: width, measure: measure, keepsWithNext: index < paragraphs.count - 1)
         }
@@ -581,6 +597,24 @@ public enum MemoryBookLayout {
 
     static func authored(_ text: String, author: String, isOwn: Bool, style: MemoryBookTextStyle) -> MemoryBookText {
         MemoryBookText([.plain(MemoryBookPlan.paragraphs(text).joined(separator: "\n")), .author(" — " + author, isOwn: isOwn)], style: style)
+    }
+
+    /// Wraps a voice transcript in typographic quotation marks unless already quoted.
+    public static func voiceQuoteText(_ text: String) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return trimmed }
+        if (trimmed.hasPrefix("“") && trimmed.hasSuffix("”")) || (trimmed.hasPrefix("「") && trimmed.hasSuffix("」")) {
+            return trimmed
+        }
+        return "“" + trimmed + "”"
+    }
+
+    private static func voiceQuoteParagraph(_ paragraph: String, isFirst: Bool, isLast: Bool) -> String {
+        if isFirst && isLast { return voiceQuoteText(paragraph) }
+        let trimmed = paragraph.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lead = (isFirst && !trimmed.hasPrefix("“") && !trimmed.hasPrefix("「")) ? "“" : ""
+        let tail = (isLast && !trimmed.hasSuffix("”") && !trimmed.hasSuffix("」")) ? "”" : ""
+        return lead + trimmed + tail
     }
 
     static func caption(_ photo: MemoryBookPhoto, _ input: Input) -> MemoryBookText {
@@ -643,10 +677,11 @@ public enum MemoryBookLayout {
             needsSpacing = true
         }
 
-        mutating func text(_ text: MemoryBookText, _ measure: Measure) {
+        mutating func text(_ text: MemoryBookText, indent: Double = 0, _ measure: Measure) {
             if needsSpacing { height += spacing }
-            let textHeight = measure(text, width).rounded(.up)
-            pieces.append(MemoryBookPiece(content: .text(text), frame: MemoryBookRect(x: x, y: height, width: width, height: textHeight)))
+            let boxWidth = max(20, width - indent)
+            let textHeight = measure(text, boxWidth).rounded(.up)
+            pieces.append(MemoryBookPiece(content: .text(text), frame: MemoryBookRect(x: x + indent, y: height, width: boxWidth, height: textHeight)))
             height += textHeight
             needsSpacing = true
         }
