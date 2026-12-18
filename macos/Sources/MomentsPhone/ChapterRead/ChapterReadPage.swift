@@ -364,13 +364,14 @@ struct ChapterReadPage: View {
                         if !visibleDays.isEmpty {
                             PhoneChapterRouteSection(chapter: chapter, visibleDays: visibleDays, shelfRevision: shelf.revision, calendar: calendar) { (dayID: String) in
                                 let anchorID = PhoneChapterRoutePolicy.dayAnchorID(dayID)
+                                let jumpAnchor = PhoneChapterRoutePolicy.dayJumpAnchor(safeTop: safeTop, containerHeight: containerHeight)
                                 if scrollTracker.dayPositions[dayID] != nil {
-                                    withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) { scrollProxy.scrollTo(anchorID, anchor: .top) }
+                                    withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) { scrollProxy.scrollTo(anchorID, anchor: jumpAnchor) }
                                 } else {
                                     scrollProxy.scrollTo(dayID, anchor: .center)
                                     Task { @MainActor in
-                                        await Task.yield()
-                                        withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) { scrollProxy.scrollTo(anchorID, anchor: .top) }
+                                        try? await Task.sleep(for: .milliseconds(50))
+                                        withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) { scrollProxy.scrollTo(anchorID, anchor: jumpAnchor) }
                                     }
                                 }
                             }
@@ -462,7 +463,7 @@ struct ChapterReadPage: View {
                                         scrollTracker.updateDayPosition(dayID: day.id, minY: minY)
                                     }
                                     .id(day.id)
-                                    .phoneChapterRouteDayAnchor(dayID: day.id, topClearance: PhoneChapterRoutePolicy.dayJumpTopClearance(safeTop: safeTop))
+                                    .phoneChapterRouteDayAnchor(dayID: day.id)
                                 }
                             }
                         }

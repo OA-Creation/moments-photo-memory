@@ -14,6 +14,12 @@ enum PhoneChapterRoutePolicy {
     /// Top clearance so a jumped day's header sits cleanly below the collapsed `ChapterReadTopBar`
     /// (`safeTop + 6 top padding + 44 control + 10 bottom padding + 12 breathing room`).
     static func dayJumpTopClearance(safeTop: Double) -> CGFloat { CGFloat(safeTop) + PhoneMetrics.control + 28 }
+    /// UnitPoint for scrolling a 1 pt top-edge day anchor so the day header lands
+    /// `dayJumpTopClearance(safeTop:)` points below the top edge of the `ScrollView`.
+    static func dayJumpAnchor(safeTop: Double, containerHeight: Double) -> UnitPoint {
+        let fraction = min(0.45, max(0.08, Double(dayJumpTopClearance(safeTop: safeTop)) / max(containerHeight, 1)))
+        return UnitPoint(x: 0.5, y: fraction)
+    }
     static func dayAnchorID(_ dayID: String) -> String { "chapter.route.dayAnchor.\(dayID)" }
 }
 
@@ -292,13 +298,11 @@ enum PhoneChapterRouteCache {
 }
 
 extension View {
-    /// Positions a 1 pt scroll-target anchor `topClearance` points above a day
-    /// section so `ScrollViewReader.scrollTo(dayAnchorID, anchor: .top)` lands
-    /// the day header cleanly below the collapsed top bar without adding spacing.
-    func phoneChapterRouteDayAnchor(dayID: String, topClearance: CGFloat) -> some View {
+    /// Attaches a 1 pt top-edge scroll target so `ScrollViewReader.scrollTo(anchorID, anchor: dayJumpAnchor)`
+    /// aligns the day header cleanly below the collapsed top bar regardless of section height.
+    func phoneChapterRouteDayAnchor(dayID: String) -> some View {
         overlay(alignment: .top) {
-            Color.clear.frame(width: 1, height: 1)
-                .alignmentGuide(.top) { _ in topClearance }
+            Color.clear.frame(height: 1)
                 .allowsHitTesting(false)
                 .id(PhoneChapterRoutePolicy.dayAnchorID(dayID))
         }

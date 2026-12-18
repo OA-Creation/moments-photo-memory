@@ -231,10 +231,12 @@ final class PhoneChapterRouteCardTests: XCTestCase {
     }
 
     func testDayJumpTopClearanceClearsCollapsedTopBar() {
-        let safeTop = 59.0
+        let safeTop = 59.0, containerHeight = 874.0
         let clearance = PhoneChapterRoutePolicy.dayJumpTopClearance(safeTop: safeTop)
         let collapsedTopBarHeight = CGFloat(safeTop) + 6 + PhoneMetrics.control + 10
         XCTAssertGreaterThan(clearance, collapsedTopBarHeight, "Day jump top clearance must leave breathing room below collapsed top bar")
+        let anchor = PhoneChapterRoutePolicy.dayJumpAnchor(safeTop: safeTop, containerHeight: containerHeight)
+        XCTAssertEqual(anchor.y * containerHeight, Double(clearance), accuracy: 0.5)
         XCTAssertEqual(PhoneChapterRoutePolicy.dayAnchorID("day-3"), "chapter.route.dayAnchor.day-3")
     }
 }
