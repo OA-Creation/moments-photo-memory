@@ -195,4 +195,82 @@ final class PhoneWishlistCB2Tests: XCTestCase {
             "Dark-mode Add to footprints CTA must meet WCAG AA 4.5:1 contrast"
         )
     }
+
+    @MainActor
+    func testFootprintsMapRetainsWishlistStoreAcrossParentRerender() {
+        let priorFlag = UserDefaults.standard.object(forKey: CoupleRitualsFlag.defaultsKey) as? Bool
+        CoupleRitualsFlag.setEnabled(true)
+        defer { CoupleRitualsFlag.setEnabled(priorFlag) }
+
+        final class RecordingStore: PhoneWishlistStoring {
+            let inner = LocalDecisionWishlistStore(store: InMemoryDecisionStore())
+            var loadCalls = 0
+            func loadPlaces() -> [PhoneWishlistItem] { loadCalls += 1; return inner.loadPlaces() }
+            func addWish(displayName: String, cityName: String?, countryCode: String?, point: GeoPoint?, proposedByAccountID: String, reason: String?, now: Date) -> PhoneWishlistItem? {
+                inner.addWish(displayName: displayName, cityName: cityName, countryCode: countryCode, point: point, proposedByAccountID: proposedByAccountID, reason: reason, now: now)
+            }
+            func markVisited(id: String, visitedAt: Date, tripID: String?, now: Date) -> Bool { inner.markVisited(id: id, visitedAt: visitedAt, tripID: tripID, now: now) }
+            func reopen(id: String, now: Date) -> Bool { inner.reopen(id: id, now: now) }
+            func remove(id: String) -> Bool { inner.remove(id: id) }
+            func readDismissalState() -> WishlistDismissalState { inner.readDismissalState() }
+            func dismissArrival(_ match: WishlistArrivalMatch, now: Date) -> WishlistDismissalState { inner.dismissArrival(match, now: now) }
+            func clearDismissal(wishID: String) -> WishlistDismissalState { inner.clearDismissal(wishID: wishID) }
+        }
+
+        final class Driver: ObservableObject {
+            @Published var world: PhoneFootprintsWorld
+            @Published var isOffline = false
+            init(world: PhoneFootprintsWorld) { self.world = world }
+        }
+
+        struct ParentHost: View {
+            @ObservedObject var driver: Driver
+            let makeStore: () -> RecordingStore
+            var body: some View {
+                PhoneFootprintsMapView(
+                    world: driver.world, isOffline: driver.isOffline, selfAvatar: nil, partnerAvatar: nil,
+                    wishlistStore: makeStore(), onOpenChapter: { _ in }, onClose: {}
+                )
+            }
+        }
+
+        func makeWorld(photoID: String) -> PhoneFootprintsWorld {
+            PhoneFootprintsWorld(
+                compactBarState: FootprintsCompactBarState(isVisible: true, allCountries: 1, allCities: 1, togetherCountries: nil, wishlistCount: nil),
+                showsTogetherToggle: false, allView: .empty, togetherView: .empty,
+                wishlistPhotos: [WishlistPhotoEvidence(id: photoID, capturedAt: .now, countryCode: "JP", cityName: "Otaru", coordinate: GeoPoint(latitude: 43.1907, longitude: 140.9947), tripID: nil)]
+            )
+        }
+
+        var created: [RecordingStore] = []
+        let driver = Driver(world: makeWorld(photoID: "p1"))
+        let host = UIHostingController(rootView: ParentHost(driver: driver) {
+            let store = RecordingStore()
+            created.append(store)
+            return store
+        })
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+
+        RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+        XCTAssertGreaterThanOrEqual(created.count, 1)
+        let firstStore = created[0]
+        let loadsAfterMount = firstStore.loadCalls
+        XCTAssertGreaterThanOrEqual(loadsAfterMount, 1, "Initial mount should load from the first store")
+        _ = firstStore.addWish(displayName: "Otaru", cityName: "Otaru", countryCode: "JP", point: nil, proposedByAccountID: MomentsAccount.localID, reason: nil, now: .now)
+
+        // Force parent re-render that calls PhoneFootprintsMapView.init with a newly created store.
+        driver.isOffline = true
+        driver.world = makeWorld(photoID: "p2")
+        RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+
+        XCTAssertGreaterThanOrEqual(created.count, 2, "Parent re-render must invoke PhoneFootprintsMapView.init again")
+        XCTAssertGreaterThan(firstStore.loadCalls, loadsAfterMount, "Retained @State store must handle subsequent world updates")
+        for replacement in created.dropFirst() {
+            XCTAssertEqual(replacement.loadCalls, 0, "Replacement store passed to init on parent re-render must never replace @State wishlistStore")
+        }
+        XCTAssertEqual(firstStore.inner.loadPlaces().map(\.displayName), ["Otaru"])
+    }
 }

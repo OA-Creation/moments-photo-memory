@@ -12,7 +12,7 @@ struct PhoneFootprintsMapView: View {
     let selfAvatar, partnerAvatar: Image?
     let onOpenChapter: (String) -> Void
     let onClose: () -> Void
-    private let wishlistStore: any PhoneWishlistStoring
+    @State private var wishlistStore: any PhoneWishlistStoring
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(AuthorNames.myNameKey) private var myName = ""
@@ -28,7 +28,7 @@ struct PhoneFootprintsMapView: View {
          wishlistStore: (any PhoneWishlistStoring)? = nil,
          onOpenChapter: @escaping (String) -> Void, onClose: @escaping () -> Void) {
         self.world = world; self.isOffline = isOffline; self.selfAvatar = selfAvatar; self.partnerAvatar = partnerAvatar
-        self.wishlistStore = wishlistStore ?? PhoneWishlistDefaults.makeStore(chaptersByID: world.chaptersByID)
+        _wishlistStore = State(initialValue: wishlistStore ?? PhoneWishlistDefaults.makeStore(chaptersByID: world.chaptersByID))
         self.onOpenChapter = onOpenChapter; self.onClose = onClose
         _cameraPosition = State(initialValue: Self.overviewCameraPosition(for: world.allView.cameraTarget, mapSize: .zero))
         _wishlist = State(initialValue: PhoneWishlistUIState(showsPins: PhoneWishlistDefaults.initialShowsPins()))
@@ -76,6 +76,7 @@ struct PhoneFootprintsMapView: View {
                 .presentationBackgroundInteraction(.enabled(upThrough: .medium))
             }
             .onAppear { if isWishlistAvailable { wishlist.reload(from: wishlistStore) } }
+            .onChange(of: world) { _, _ in if isWishlistAvailable { wishlist.reload(from: wishlistStore) } }
             .onDisappear { wishlist.confirmationTask?.cancel() }
             .onChange(of: wishlist.showsPins) { _, next in PhoneWishlistDefaults.saveShowsPins(next) }
             .onChange(of: scope) { _, _ in
