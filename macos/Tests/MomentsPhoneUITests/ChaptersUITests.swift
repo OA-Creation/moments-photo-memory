@@ -619,4 +619,60 @@ final class ChaptersUITests: PhoneUITestCase {
         expect("recap.page", "Recap must remain permanently accessible outside Dec–Jan")
         expect("recap.heading", "Missing Year Recap heading")
     }
+
+    func testChaptersContextMenuOffersShareOnlyForOwnChaptersNotPartner() {
+        launch(language: "zh-Hans", more: ["-MomentsPhoneSharingDemo", "ownerMixedChapters"])
+        XCTAssertTrue(openTab("tab.chapters"), "the tab bar has no Chapters tab")
+        _ = expect("chapters.card", "Chapters did not show any chapter card")
+        let cards = app.descendants(matching: .any).matching(identifier: "chapters.card")
+        XCTAssertGreaterThanOrEqual(cards.count, 3, "ownerMixedChapters should show 3 chapters")
+
+        // Card 0 (journeyC): own + already shared -> offers "不再共享此篇章…", not "共享此篇章".
+        cards.element(boundBy: 0).press(forDuration: 1.2)
+        let unshareItem = app.buttons["不再共享此篇章…"].firstMatch
+        XCTAssertTrue(unshareItem.waitForExistence(timeout: timeout), "shared own chapter should offer Stop sharing this chapter…")
+        XCTAssertFalse(app.buttons["共享此篇章"].firstMatch.exists, "already-shared own chapter must not offer Share this chapter")
+        unshareItem.tap()
+        let confirmUnshare = app.buttons["不再共享"].firstMatch
+        XCTAssertTrue(confirmUnshare.waitForExistence(timeout: timeout), "Stop sharing this chapter… must open confirmation dialog")
+        let dismissRegion = app.otherElements["PopoverDismissRegion"].firstMatch
+        if dismissRegion.exists {
+            dismissRegion.tap()
+        } else if app.buttons["取消"].firstMatch.exists {
+            app.buttons["取消"].firstMatch.tap()
+        }
+        settle(0.4)
+
+        // Card 1 (journeyB): own + unshared -> offers "共享此篇章", tapping shares it.
+        cards.element(boundBy: 1).press(forDuration: 1.2)
+        let shareItem = app.buttons["共享此篇章"].firstMatch
+        XCTAssertTrue(shareItem.waitForExistence(timeout: timeout), "unshared own chapter should offer Share this chapter")
+        XCTAssertFalse(app.buttons["不再共享此篇章…"].firstMatch.exists, "unshared own chapter must not offer Stop sharing this chapter…")
+        shareItem.tap()
+        settle(0.4)
+        cards.element(boundBy: 1).press(forDuration: 1.2)
+        let unshareAfterShare = app.buttons["不再共享此篇章…"].firstMatch
+        XCTAssertTrue(unshareAfterShare.waitForExistence(timeout: timeout), "chapter should show Stop sharing after sharing it from context menu")
+        app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.18)).tap()
+        XCTAssertTrue(unshareAfterShare.waitForNonExistence(timeout: timeout), "context menu did not dismiss before inspecting partner chapter")
+
+        // Card 2 (journeyA): partner-only chapter -> neither share nor unshare appears.
+        app.swipeUp()
+        let partnerCard = cards.element(boundBy: 2)
+        partnerCard.press(forDuration: 1.2)
+        let partnerRename = app.buttons["重命名"].firstMatch
+        XCTAssertTrue(partnerRename.waitForExistence(timeout: timeout), "context menu did not open on partner chapter")
+        XCTAssertFalse(app.buttons["共享此篇章"].firstMatch.exists, "partner chapter must never offer Share this chapter")
+        XCTAssertFalse(app.buttons["不再共享此篇章…"].firstMatch.exists, "partner chapter must never offer Stop sharing this chapter…")
+        app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.18)).tap()
+
+        // Partner role: never sees share/unshare items on any chapter.
+        app.terminate()
+        launch(language: "zh-Hans", more: ["-MomentsPhoneSharingDemo", "partnerClean"])
+        XCTAssertTrue(openTab("tab.chapters"), "the tab bar has no Chapters tab")
+        expect("chapters.card", "Chapters did not show any chapter card").press(forDuration: 1.2)
+        XCTAssertTrue(app.buttons["重命名"].firstMatch.waitForExistence(timeout: timeout), "context menu did not open in partner role")
+        XCTAssertFalse(app.buttons["共享此篇章"].firstMatch.exists, "partner role must never see Share this chapter")
+        XCTAssertFalse(app.buttons["不再共享此篇章…"].firstMatch.exists, "partner role must never see Stop sharing this chapter…")
+    }
 }
