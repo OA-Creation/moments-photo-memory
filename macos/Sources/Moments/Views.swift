@@ -651,6 +651,7 @@ struct PartnerActivityItem: Identifiable, Equatable, Sendable {
     let mediaID: String?
     let tripID: String?
     let isUnread: Bool
+    var isSealedBlindBox: Bool = false
 }
 
 enum PartnerActivityFeed {
@@ -664,6 +665,7 @@ enum PartnerActivityFeed {
         let timestamp: Date
         let mediaID: String?
         let tripID: String?
+        var isSealedBlindBox: Bool = false
     }
 
     struct CommentInput: Sendable {
@@ -735,7 +737,8 @@ enum PartnerActivityFeed {
                 timestamp: entry.timestamp,
                 mediaID: entry.mediaID,
                 tripID: entry.tripID,
-                isUnread: !readIDs.contains(id)
+                isUnread: !readIDs.contains(id),
+                isSealedBlindBox: entry.isSealedBlindBox
             ))
         }
         for entry in comments {
@@ -781,12 +784,24 @@ enum PartnerActivityFeed {
     nonisolated static func fetchFromStore(
         container: ModelContainer,
         readIDs: Set<String>,
-        limit: Int = 30
+        limit: Int = 30,
+        ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled
     ) async -> [PartnerActivityItem] {
         await Task.detached(priority: .utility) {
             let context = ModelContext(container)
             let allMemories = (try? context.fetch(FetchDescriptor<Memory>())) ?? []
+            var ownTextByMediaID: [String: String] = [:]
+            if ritualsEnabled {
+                for memory in allMemories where memory.isOwn {
+                    let trimmed = memory.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty, let media = memory.mediaItem, media.deletedAt == nil else { continue }
+                    if ownTextByMediaID[media.id] == nil {
+                        ownTextByMediaID[media.id] = trimmed
+                    }
+                }
+            }
             var mediaByMemoryID: [String: (mediaID: String, tripID: String?)] = [:]
+            var maskedMemoryIDs: Set<String> = []
             var memoryInputs: [MemoryInput] = []
             for memory in allMemories {
                 if let media = memory.mediaItem, media.deletedAt == nil {
@@ -794,18 +809,28 @@ enum PartnerActivityFeed {
                 }
                 guard !memory.isOwn else { continue }
                 guard let media = memory.mediaItem, media.deletedAt == nil else { continue }
+                let isMasked = BlindBoxVisibility.shouldMaskPartner(
+                    partnerText: memory.text,
+                    partnerSealed: memory.isSealedUntilBothWritten,
+                    ownText: ownTextByMediaID[media.id],
+                    surface: .recentFeed,
+                    enabled: ritualsEnabled
+                )
+                if isMasked { maskedMemoryIDs.insert(memory.id) }
                 memoryInputs.append(MemoryInput(
                     id: memory.id,
                     authorAccountID: memory.authorAccountID ?? "partner",
-                    text: memory.text,
+                    text: isMasked ? BlindBoxVisibility.sealedPartnerPlaceholder : memory.text,
                     timestamp: memory.updatedAt,
                     mediaID: media.id,
-                    tripID: media.tripID
+                    tripID: media.tripID,
+                    isSealedBlindBox: isMasked
                 ))
             }
             let allComments = (try? context.fetch(FetchDescriptor<Comment>())) ?? []
             var commentInputs: [CommentInput] = []
             for comment in allComments where !AuthorNames.isLocal(comment.authorAccountID) {
+                guard !maskedMemoryIDs.contains(comment.memoryID) else { continue }
                 guard let linked = mediaByMemoryID[comment.memoryID] else { continue }
                 commentInputs.append(CommentInput(
                     id: comment.id,
@@ -929,7 +954,8 @@ final class PartnerActivityModel {
                 timestamp: entry.timestamp,
                 mediaID: entry.mediaID,
                 tripID: entry.tripID,
-                isUnread: false
+                isUnread: false,
+                isSealedBlindBox: entry.isSealedBlindBox
             )
         }
     }
@@ -1180,16 +1206,31 @@ struct PartnerActivityRow: View {
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(Paper.muted)
                     }
-                    TranslatedTextBlock(
-                        itemID: entry.id,
-                        text: entry.text,
-                        author: .partner,
-                        glossary: TranslationGlossary.fromAuthorNames(myName: myName, partnerName: partnerName),
-                        presentation: .compact(lineLimit: 2),
-                        font: PaperType.comment,
-                        foregroundStyle: Paper.ink
-                    )
-                    .multilineTextAlignment(.leading)
+                    if entry.isSealedBlindBox {
+                        HStack(alignment: .top, spacing: 5) {
+                            Image(systemName: "envelope")
+                                .font(.caption)
+                                .foregroundStyle(Paper.partner)
+                                .inlineIcon()
+                                .accessibilityHidden(true)
+                            Text(entry.text)
+                                .font(.caption)
+                                .foregroundStyle(Paper.muted)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
+                        }
+                    } else {
+                        TranslatedTextBlock(
+                            itemID: entry.id,
+                            text: entry.text,
+                            author: .partner,
+                            glossary: TranslationGlossary.fromAuthorNames(myName: myName, partnerName: partnerName),
+                            presentation: .compact(lineLimit: 2),
+                            font: PaperType.comment,
+                            foregroundStyle: Paper.ink
+                        )
+                        .multilineTextAlignment(.leading)
+                    }
                 }
             }
             .padding(8)
