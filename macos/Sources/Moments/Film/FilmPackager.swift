@@ -53,14 +53,25 @@ enum FilmPackager {
 
     // MARK: Words, days, places and people
 
+    /// Resolves the chapter's real title from SwiftData so a partner's private
+    /// chapter name can never leak into a film package or the shared Film Relay.
+    static func realTitleForSharing(chapterID: String, fallback: String, container: ModelContainer) -> String {
+        let context = ModelContext(container)
+        var descriptor = FetchDescriptor<Trip>(predicate: #Predicate { $0.id == chapterID })
+        descriptor.fetchLimit = 1
+        guard let trip = try? context.fetch(descriptor).first else { return fallback }
+        return ChapterDisplayTitleResolver.realTitleForSharing(trip)
+    }
+
     /// Reads the chapter on a context of its own. `isRelayOwner`: this Mac set
     /// up the relay, so its person is "A" in every film (the partner's "B").
     static func prepare(_ trip: TimelineTrip, title: String, kind: String, isRelayOwner: Bool, character: FilmJSON?,
                         container: ModelContainer, relations: PersonRelations = PeopleRelationStore.relations(),
                         knownPlaces: KnownPlaceBook = KnownPlaceStore.book(),
                         ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled) throws -> Prepared {
+        let sharingTitle = realTitleForSharing(chapterID: trip.id, fallback: title, container: container)
         let book = try MemoryBookCollector.book(
-            trip, title: title, startDate: nil, endDate: nil,
+            trip, title: sharingTitle, startDate: nil, endDate: nil,
             container: container, ritualsEnabled: ritualsEnabled
         )
         let context = ModelContext(container)
@@ -156,7 +167,7 @@ enum FilmPackager {
         for note in book.document.chapterMemories { memories.append(.init(scope: .chapter, by: author(note.isOwn), text: note.text)) }
 
         let input = FilmPackage.Input(
-            title: title, kind: kind,
+            title: sharingTitle, kind: kind,
             startDate: book.document.startDate, endDate: book.document.endDate,
             people: people, days: days, route: routePoints,
             photos: photos, memories: memories, placeNotes: placeNotes,

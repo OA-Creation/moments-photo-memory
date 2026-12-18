@@ -633,13 +633,14 @@ final class FilmDirector {
         let relations = PeopleRelationStore.relations()
         let knownPlaces = KnownPlaceStore.book()
         let share = Self.isShared(chapterID: trip.id, container: container)
+        let sharingTitle = FilmPackager.realTitleForSharing(chapterID: trip.id, fallback: title, container: container)
         let chosenModel = model ?? studio.effectiveModelID
         let workTask = Task<(FilmJob, FilmPackage.Plan)?, Never> { @MainActor [weak self] in
             guard let self else { return nil }
             do {
                 try Task.checkCancellation()
                 let prepared = try await Task.detached(priority: .userInitiated) {
-                    try FilmPackager.prepare(trip, title: title, kind: kind.rawValue, isRelayOwner: isOwner, character: character,
+                    try FilmPackager.prepare(trip, title: sharingTitle, kind: kind.rawValue, isRelayOwner: isOwner, character: character,
                                              container: container, relations: relations, knownPlaces: knownPlaces)
                 }.value
                 try Task.checkCancellation()
@@ -650,7 +651,7 @@ final class FilmDirector {
                     }
                 }
                 try Task.checkCancellation()
-                let made = try await client.createJob(.init(kind: kind, title: title, style: style, note: note, model: chosenModel,
+                let made = try await client.createJob(.init(kind: kind, title: sharingTitle, style: style, note: note, model: chosenModel,
                                                             chapter: kind == .character ? nil : trip.id, share: share && kind != .character))
                 do {
                     try Task.checkCancellation()
