@@ -40,6 +40,31 @@ enum ChapterSlideshowMacPolicy {
     }
 }
 
+/// Unmodified keyboard shortcuts handled by the Mac slideshow window.
+enum ChapterSlideshowKeyAction: Equatable {
+    case dismiss, togglePlayPause, previousSlide, nextSlide, toggleMute, toggleLightsOut
+
+    static func resolve(
+        keyCode: UInt16,
+        charactersIgnoringModifiers: String?,
+        modifierFlags: NSEvent.ModifierFlags
+    ) -> ChapterSlideshowKeyAction? {
+        guard modifierFlags.intersection([.command, .option, .control]).isEmpty else { return nil }
+        switch keyCode {
+        case 53: return .dismiss
+        case 49: return .togglePlayPause
+        case 123: return .previousSlide
+        case 124: return .nextSlide
+        default:
+            switch charactersIgnoringModifiers?.lowercased() {
+            case "m": return .toggleMute
+            case "l": return .toggleLightsOut
+            default: return nil
+            }
+        }
+    }
+}
+
 /// Toolbar button in Mac chapter detail that opens the instant local slideshow.
 struct ChapterSlideshowToolbarButton: View {
     let action: () -> Void
@@ -804,19 +829,21 @@ private final class ChapterSlideshowWindowController: NSObject, NSWindowDelegate
     func windowDidExitFullScreen(_ notification: Notification) { model?.isNativeFullScreen = false }
 
     private func handleKey(_ event: NSEvent) -> Bool {
-        guard let model else { return false }
-        switch event.keyCode {
-        case 53: dismiss(); return true
-        case 49: model.togglePlayPause(); return true
-        case 123: model.previousSlide(); return true
-        case 124: model.nextSlide(); return true
-        default:
-            switch event.charactersIgnoringModifiers?.lowercased() {
-            case "m": model.toggleMute(); return true
-            case "l": model.toggleLightsOut(); return true
-            default: return false
-            }
+        guard let model,
+              let action = ChapterSlideshowKeyAction.resolve(
+                keyCode: event.keyCode,
+                charactersIgnoringModifiers: event.charactersIgnoringModifiers,
+                modifierFlags: event.modifierFlags
+              ) else { return false }
+        switch action {
+        case .dismiss: dismiss()
+        case .togglePlayPause: model.togglePlayPause()
+        case .previousSlide: model.previousSlide()
+        case .nextSlide: model.nextSlide()
+        case .toggleMute: model.toggleMute()
+        case .toggleLightsOut: model.toggleLightsOut()
         }
+        return true
     }
 
     private func finishDismiss() {

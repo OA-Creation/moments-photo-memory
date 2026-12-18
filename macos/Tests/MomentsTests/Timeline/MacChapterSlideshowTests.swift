@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import MomentsCore
 import XCTest
@@ -339,6 +340,23 @@ final class MacChapterSlideshowTests: XCTestCase {
         XCTAssertEqual(model.elapsedOnCurrentSlide(at: tStop.addingTimeInterval(30)), 2.0, accuracy: 0.01)
         model.advanceIfElapsed(at: tStop.addingTimeInterval(60))
         XCTAssertEqual(model.currentIndex, 0, "Stopped slideshow must never auto-advance")
+    }
+
+    func testKeyboardShortcutsIgnoreCommandOptionAndControlModifiers() {
+        XCTAssertEqual(ChapterSlideshowKeyAction.resolve(keyCode: 53, charactersIgnoringModifiers: "\u{1b}", modifierFlags: []), .dismiss)
+        XCTAssertEqual(ChapterSlideshowKeyAction.resolve(keyCode: 49, charactersIgnoringModifiers: " ", modifierFlags: []), .togglePlayPause)
+        XCTAssertEqual(ChapterSlideshowKeyAction.resolve(keyCode: 123, charactersIgnoringModifiers: nil, modifierFlags: []), .previousSlide)
+        XCTAssertEqual(ChapterSlideshowKeyAction.resolve(keyCode: 124, charactersIgnoringModifiers: nil, modifierFlags: []), .nextSlide)
+        XCTAssertEqual(ChapterSlideshowKeyAction.resolve(keyCode: 46, charactersIgnoringModifiers: "m", modifierFlags: []), .toggleMute)
+        XCTAssertEqual(ChapterSlideshowKeyAction.resolve(keyCode: 37, charactersIgnoringModifiers: "l", modifierFlags: []), .toggleLightsOut)
+
+        // System shortcuts with Command, Option, or Control modifiers must pass through untouched.
+        XCTAssertNil(ChapterSlideshowKeyAction.resolve(keyCode: 46, charactersIgnoringModifiers: "m", modifierFlags: [.command]))
+        XCTAssertNil(ChapterSlideshowKeyAction.resolve(keyCode: 37, charactersIgnoringModifiers: "l", modifierFlags: [.command]))
+        XCTAssertNil(ChapterSlideshowKeyAction.resolve(keyCode: 49, charactersIgnoringModifiers: " ", modifierFlags: [.command]))
+        XCTAssertNil(ChapterSlideshowKeyAction.resolve(keyCode: 123, charactersIgnoringModifiers: nil, modifierFlags: [.option]))
+        XCTAssertNil(ChapterSlideshowKeyAction.resolve(keyCode: 124, charactersIgnoringModifiers: nil, modifierFlags: [.control]))
+        XCTAssertNil(ChapterSlideshowKeyAction.resolve(keyCode: 53, charactersIgnoringModifiers: "\u{1b}", modifierFlags: [.command]))
     }
 
     func testBuildInputsPrioritizesCoverTripQuoteAndOurPeople() {
