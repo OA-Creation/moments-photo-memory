@@ -819,6 +819,34 @@ final class LibraryPinchTextRenderer {
         )
     }
 
+    struct PinchOtherMemoryDisplay: Equatable {
+        let isMasked: Bool
+        let text: String
+        let showsRevisions: Bool
+        let showsComments: Bool
+    }
+
+    static func otherMemoryDisplay(
+        for memory: Memory,
+        own: Memory?,
+        ritualsEnabled: Bool = MacCoupleRitualPolicy.isEnabled
+    ) -> PinchOtherMemoryDisplay {
+        if MacCoupleRitualPolicy.shouldMaskPartner(memory, own: own, surface: .gridPreview, enabled: ritualsEnabled) {
+            return PinchOtherMemoryDisplay(
+                isMasked: true,
+                text: MacCoupleRitualPolicy.blindBoxMaskText(for: .blindBoxWaitingForViewer),
+                showsRevisions: false,
+                showsComments: false
+            )
+        }
+        return PinchOtherMemoryDisplay(
+            isMasked: false,
+            text: memory.text,
+            showsRevisions: !memory.revisions.isEmpty,
+            showsComments: true
+        )
+    }
+
     /// Measures the exact print footer height below the mat (`PhotoPlaceLine`
     /// + `10 pt` spacing + `PhotoMemories`), matching SwiftUI within ~1 pt.
     func measureFooterHeight(item: MediaItem, width: Double, context: LibraryPinchCanvasContext) -> Double {
@@ -860,17 +888,28 @@ final class LibraryPinchTextRenderer {
             if parts.ownCommentCount > 0 { height += 2 + captionLineHeight }
         } else {
             for memory in parts.others {
-                let hasByline = parts.showsNames || !memory.revisions.isEmpty
+                let display = Self.otherMemoryDisplay(for: memory, own: parts.ownMemory)
+                let hasByline = parts.showsNames || display.showsRevisions
                 if hasByline { height += captionLineHeight + 2 }
-                let textH = measuredWrappedHeight(
-                    text: memory.text,
-                    font: serifBodyFont,
-                    width: cardWidth,
-                    maxLines: MemoryEditor.gridLines
-                )
-                height += textH
-                if let count = context.commentCounts[memory.id], count > 0 {
-                    height += 2 + captionLineHeight
+                if display.isMasked {
+                    let previewTextH = measuredWrappedHeight(
+                        text: display.text,
+                        font: captionFont,
+                        width: max(cardWidth - 16, 24),
+                        maxLines: MemoryEditor.gridLines
+                    )
+                    height += max(previewTextH, captionLineHeight) + 12
+                } else {
+                    let textH = measuredWrappedHeight(
+                        text: display.text,
+                        font: serifBodyFont,
+                        width: cardWidth,
+                        maxLines: MemoryEditor.gridLines
+                    )
+                    height += textH
+                    if display.showsComments, let count = context.commentCounts[memory.id], count > 0 {
+                        height += 2 + captionLineHeight
+                    }
                 }
                 height += 8 // VStack(spacing: 8) between blocks
             }
@@ -924,7 +963,8 @@ final class LibraryPinchTextRenderer {
             // 2. Partner memories (rare)
             if !parts.others.isEmpty {
                 for memory in parts.others {
-                    let hasByline = parts.showsNames || !memory.revisions.isEmpty
+                    let display = Self.otherMemoryDisplay(for: memory, own: parts.ownMemory)
+                    let hasByline = parts.showsNames || display.showsRevisions
                     if hasByline {
                         let author = parts.showsNames
                             ? AuthorNames.label(isOwn: memory.isOwn, myName: context.myName, partnerName: context.partnerName)
@@ -933,24 +973,50 @@ final class LibraryPinchTextRenderer {
                             showsName: parts.showsNames,
                             name: author,
                             isOwn: memory.isOwn,
-                            hasRevisions: !memory.revisions.isEmpty,
+                            hasRevisions: display.showsRevisions,
                             y: y,
                             width: w
                         )
                         y += captionLineHeight + 2
                     }
-                    let textH = measuredWrappedHeight(
-                        text: memory.text,
-                        font: serifBodyFont,
-                        width: w,
-                        maxLines: MemoryEditor.gridLines
-                    )
-                    drawSerifText(memory.text, color: inkColor, rect: CGRect(x: 0, y: y, width: w, height: textH))
-                    y += textH
-                    if let count = context.commentCounts[memory.id], count > 0 {
-                        y += 2
-                        drawReplyCount(count, y: y, width: w)
-                        y += captionLineHeight
+                    if display.isMasked {
+                        let innerW = max(w - 16, 24)
+                        let previewTextH = measuredWrappedHeight(
+                            text: display.text,
+                            font: captionFont,
+                            width: innerW,
+                            maxLines: MemoryEditor.gridLines
+                        )
+                        let cardH = max(previewTextH, captionLineHeight) + 12
+                        let cardRect = CGRect(x: 0, y: y, width: w, height: cardH)
+                        let radius = PaperRadius.control
+                        ctx.addPath(CGPath(roundedRect: cardRect, cornerWidth: radius, cornerHeight: radius, transform: nil))
+                        ctx.setFillColor(wellCGColor)
+                        ctx.fillPath()
+                        let previewAttr = NSAttributedString(string: display.text, attributes: [
+                            .font: captionFont,
+                            .foregroundColor: mutedColor,
+                            .paragraphStyle: wrappingParagraph
+                        ])
+                        previewAttr.draw(
+                            with: CGRect(x: 8, y: y + 6, width: innerW, height: max(previewTextH, captionLineHeight)),
+                            options: [.usesLineFragmentOrigin, .usesFontLeading, .truncatesLastVisibleLine]
+                        )
+                        y += cardH
+                    } else {
+                        let textH = measuredWrappedHeight(
+                            text: display.text,
+                            font: serifBodyFont,
+                            width: w,
+                            maxLines: MemoryEditor.gridLines
+                        )
+                        drawSerifText(display.text, color: inkColor, rect: CGRect(x: 0, y: y, width: w, height: textH))
+                        y += textH
+                        if display.showsComments, let count = context.commentCounts[memory.id], count > 0 {
+                            y += 2
+                            drawReplyCount(count, y: y, width: w)
+                            y += captionLineHeight
+                        }
                     }
                     y += 8
                 }
