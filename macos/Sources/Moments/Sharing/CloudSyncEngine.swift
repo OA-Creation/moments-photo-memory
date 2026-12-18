@@ -3869,12 +3869,48 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         return wantsZoneSave
     }
 
-    private func completeDirectReadTokenListing(for slot: ZoneSlot, missing: Int) {
-        guard missing == 0 else { MomentsLog.notice(.sharing, "direct-read-records-missing", count: missing); return }
-        slot.coordinator.zoneIsComplete = true
-        if slot.formats?.needsUpdate != true { slot.status.isInitialFetch = false }
-        zoneReadToTheEnd(for: slot, fromStart: true)
-        if !slot.fetchedSinceStart, slot.formats?.needsUpdate != true { fetchFinished(for: slot) }
+    nonisolated static func directReadLibraryMissingCount(
+        present: Set<String>,
+        listedRecordNames: Set<String>,
+        failedRecordNames: Set<String>
+    ) -> Int {
+        present.subtracting(listedRecordNames).union(failedRecordNames).count
+    }
+
+    @discardableResult
+    private func completeDirectReadTokenListing(
+        for slot: ZoneSlot,
+        missing: Int,
+        libraryMissing: Int = 0,
+        drainedAllPages: Bool = true,
+        didApplyChanges: Bool = false
+    ) -> Bool {
+        let formatsComplete = drainedAllPages && missing == 0
+        let zoneListingComplete = formatsComplete && libraryMissing == 0 && !libraryOwesASave && slot.formats?.needsUpdate != true
+        var clearedInitialFetch = false
+        if zoneListingComplete {
+            slot.coordinator.zoneIsComplete = true
+            if slot.status.isInitialFetch {
+                finishInitialFetchIfNeeded(for: slot)
+                clearedInitialFetch = true
+            }
+        }
+        if formatsComplete, !libraryOwesASave {
+            zoneReadToTheEnd(for: slot, fromStart: true)
+        } else if missing > 0 {
+            MomentsLog.notice(.sharing, "direct-read-records-missing", count: missing)
+        }
+        if libraryMissing > 0 {
+            MomentsLog.notice(.sharing, "direct-read-library-records-missing", count: libraryMissing)
+        }
+        if clearedInitialFetch {
+            publish(slot: slot)
+        }
+        if (didApplyChanges || (zoneListingComplete && !slot.fetchedSinceStart)),
+           slot.formats?.needsUpdate != true {
+            fetchFinished(for: slot)
+        }
+        return zoneListingComplete
     }
 
     private func takeDirectReadTokenCore(for slot: ZoneSlot) async -> Error? {
@@ -3894,6 +3930,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         let generationAtStart = engineGeneration
         let batches = (fetchedBatches, sentBatches)
         var token: CKServerChangeToken?
+        var zoneListingComplete = false
         var listed: [CKRecord] = []
         var present = Set<String>()
         let keys: [CKRecord.FieldKey] = slot.formats == nil ? [] : [SyncSchema.formatField]
@@ -3917,7 +3954,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             for start in stride(from: 0, to: changed.count, by: 200) {
                 let ids = Array(changed[start..<min(start + 200, changed.count)])
                 let results = try await database.records(for: ids)
-                for (id, result) in results {
+                for id in ids {
+                    guard let result = results[id] else {
+                        failed.append(id)
+                        continue
+                    }
                     switch result {
                     case .success(let record):
                         fetched.append(record)
@@ -3926,6 +3967,13 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     }
                 }
             }
+            let listedNames = Set(listed.map(\.recordID.recordName))
+            let failedNames = Set(failed.map(\.recordName))
+            let libraryMissing = Self.directReadLibraryMissingCount(
+                present: present,
+                listedRecordNames: listedNames,
+                failedRecordNames: failedNames
+            )
             let missing: Int = slot.formats.map { registry in
                 let names: [SyncDeviceRegistry.ListedRecord] = listed.map { record in
                     SyncDeviceRegistry.ListedRecord(
@@ -3934,20 +3982,26 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                         format: CloudKitRecordCoding.format(of: record)
                     )
                 }
-                return registry.missedByListing(present: present, listed: names, failed: Set(failed.map(\.recordName)))
+                return registry.missedByListing(present: present, listed: names, failed: failedNames)
             } ?? 0
             guard isSameDirectReadEngine(engineAtStart: engineAtStart, generationAtStart: generationAtStart),
                   engine != nil, !engineFetching,
                   slotsByZoneID[slot.zoneID] === slot,
                   batches == (fetchedBatches, sentBatches) else { return nil }
-            if !fetched.isEmpty || !deletions.isEmpty {
+            let didApplyChanges = !fetched.isEmpty || !deletions.isEmpty
+            if didApplyChanges {
                 MomentsLog.notice(.sharing, "direct-read-caught-up", count: fetched.count + deletions.count)
                 applyFetched(modifications: fetched, deletions: deletions)
                 guard isSameDirectReadEngine(engineAtStart: engineAtStart, generationAtStart: generationAtStart),
                       engine != nil, slotsByZoneID[slot.zoneID] === slot else { return nil }
-                fetchFinished(for: slot)
             }
-            completeDirectReadTokenListing(for: slot, missing: missing)
+            zoneListingComplete = completeDirectReadTokenListing(
+                for: slot,
+                missing: missing,
+                libraryMissing: libraryMissing,
+                drainedAllPages: token != nil,
+                didApplyChanges: didApplyChanges
+            )
             slot.troubles.ended(.fetch)
             fetchEnded = true
             publishIfTroubleChanged()
@@ -3960,7 +4014,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             }
             return error
         }
-        guard let token else { return nil }
+        guard zoneListingComplete, let token else { return nil }
         do {
             try slot.directReadToken.save(token)
         } catch {
@@ -4696,7 +4750,23 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     func testNoteSavedZones(_ zoneIDs: [CKRecordZone.ID]) { noteSavedZones(zoneIDs) }
     func testNoteDeletedZones(_ zoneIDs: [CKRecordZone.ID]) { noteDeletedZones(zoneIDs) }
     func testCanTakeDirectReadToken(for space: SyncSpace) -> Bool { slot(space: space).map(canTakeDirectReadToken(for:)) ?? false }
-    func testCompleteDirectReadTokenListing(for space: SyncSpace, missing: Int = 0) { if let s = slot(space: space) { completeDirectReadTokenListing(for: s, missing: missing) } }
+    @discardableResult
+    func testCompleteDirectReadTokenListing(
+        for space: SyncSpace,
+        missing: Int = 0,
+        libraryMissing: Int = 0,
+        drainedAllPages: Bool = true,
+        didApplyChanges: Bool = false
+    ) -> Bool {
+        guard let s = slot(space: space) else { return false }
+        return completeDirectReadTokenListing(
+            for: s,
+            missing: missing,
+            libraryMissing: libraryMissing,
+            drainedAllPages: drainedAllPages,
+            didApplyChanges: didApplyChanges
+        )
+    }
     @discardableResult
     func testHandleDirectReadTokenFailure(_ error: Error, in space: SyncSpace) async -> Bool { guard let s = slot(space: space) else { return false }; return await handleDirectReadTokenFailure(error, in: s) }
     func testStartTakingDirectReadToken(for space: SyncSpace) -> Bool { guard let s = slot(space: space) else { return false }; return startTakingDirectReadToken(for: s) }

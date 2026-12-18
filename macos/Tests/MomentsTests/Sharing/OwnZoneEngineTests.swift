@@ -1127,6 +1127,253 @@ final class OwnZoneEngineTests: XCTestCase {
         let afterForget = await forgetEngine.testCanTakeDirectReadToken(for: .own)
         XCTAssertFalse(afterForget, "stopAndForget() must reset zoneSavedByEngine")
     }
+
+    @MainActor
+    func testIncompleteLibraryListingKeepsZoneIncompleteAndBlocksStrayPreviewCleanup() async throws {
+        let modelContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(modelContainer)
+
+        let key = Data(repeating: 0x68, count: 32)
+        let ownZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+        let ownFolder = folder.appending(path: "incomplete-lib-own", directoryHint: .isDirectory)
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: modelContainer,
+            scope: .privateDatabase,
+            zones: [
+                CloudSyncEngine.ZoneRegistration(
+                    space: .own,
+                    zoneID: ownZoneID,
+                    stateFolder: ownFolder,
+                    recordNameKey: key
+                )
+            ],
+            accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: nil),
+            previews: SharedPreviewFiles(folder: folder.appending(path: "incomplete-lib-previews", directoryHint: .isDirectory)),
+            deviceID: "dev-incomplete-lib"
+        )
+
+        let maybeCoord = await engine.testCoordinator(for: .own)
+        let coordinator = try XCTUnwrap(maybeCoord)
+        coordinator.zoneIsComplete = false
+
+        let settledCount = OSAllocatedUnfairLock(initialState: 0)
+        await engine.setFetchSettledHandler { settledCount.withLock { $0 += 1 } }
+
+        // Prove the exact divergence between SyncDeviceRegistry.missedByListing (0)
+        // and directReadLibraryMissingCount (3) when library records fail to list or fetch.
+        let present: Set<String> = ["device-other", "ok-trip-1", "ok-media-1", "ok-media-unlisted"]
+        let listed: [SyncDeviceRegistry.ListedRecord] = [
+            .init(recordName: "device-other", recordType: SyncSchema.deviceRecordType, format: 1),
+            .init(recordName: "ok-trip-1", recordType: "OwnTrip", format: 1),
+            .init(recordName: "ok-media-1", recordType: "OwnMediaItem", format: 1)
+        ]
+        let failed: Set<String> = ["ok-trip-1", "ok-media-1"]
+        let registry = SyncDeviceRegistry(
+            file: folder.appending(path: "incomplete-devices.json"),
+            deviceID: "dev-incomplete-lib",
+            appVersion: "1.0"
+        )
+        let formatMissing = registry.missedByListing(present: present, listed: listed, failed: failed)
+        XCTAssertEqual(formatMissing, 0)
+        let libraryMissing = CloudSyncEngine.directReadLibraryMissingCount(
+            present: present,
+            listedRecordNames: Set(listed.map(\.recordName)),
+            failedRecordNames: failed
+        )
+        XCTAssertEqual(libraryMissing, 3)
+
+        // 1. libraryMissing > 0 (even with formatMissing == 0): zoneIsComplete, isInitialFetch,
+        //    token persistence gate, and allowStrayPreviewCleanup must all remain guarded.
+        let libMissingComplete = await engine.testCompleteDirectReadTokenListing(
+            for: .own,
+            missing: formatMissing,
+            libraryMissing: libraryMissing,
+            drainedAllPages: true,
+            didApplyChanges: false
+        )
+        XCTAssertFalse(libMissingComplete, "incomplete library listing must not allow saving the direct-read token")
+        let completeAfterLibMissing = await engine.testIsZoneComplete(for: .own)
+        XCTAssertFalse(completeAfterLibMissing, "failed or unlisted library records must keep zoneIsComplete false")
+        let initialAfterLibMissing = await engine.testStatus(for: .own)?.isInitialFetch
+        XCTAssertEqual(initialAfterLibMissing, true, "failed or unlisted library records must keep isInitialFetch true")
+        XCTAssertEqual(settledCount.withLock { $0 }, 0)
+        let reconcileAfterLibMissing = await engine.reconcile(sharingScope: nil)
+        XCTAssertFalse(reconcileAfterLibMissing.allowStrayPreviewCleanup, "must never prune own cloud previews after an incomplete listing")
+
+        // 2. drainedAllPages == false: must not mark zone complete, save token, or clear isInitialFetch.
+        let partialPagesComplete = await engine.testCompleteDirectReadTokenListing(
+            for: .own,
+            missing: 0,
+            libraryMissing: 0,
+            drainedAllPages: false,
+            didApplyChanges: false
+        )
+        XCTAssertFalse(partialPagesComplete, "undrained pages must not allow saving the direct-read token")
+        let completeAfterPartialPages = await engine.testIsZoneComplete(for: .own)
+        XCTAssertFalse(completeAfterPartialPages, "undrained pages must keep zoneIsComplete false")
+        let initialAfterPartialPages = await engine.testStatus(for: .own)?.isInitialFetch
+        XCTAssertEqual(initialAfterPartialPages, true)
+
+        // 3. libraryOwesASave == true (failed saveLocal during applyFetched): must keep zone incomplete.
+        await engine.testSetInjectSaveError { NSError(domain: "TestSave", code: 1) }
+        var validTrip = SyncRecord(type: .trip, id: "t-save-fail")
+        validTrip["name"] = .string("Unsaved Trip")
+        validTrip["updatedAt"] = .date(t0)
+        validTrip[SyncSchema.idField] = .string("t-save-fail")
+        validTrip[SyncSchema.formatField] = .int(1)
+        let validCK = try XCTUnwrap(
+            CloudKitRecordCoding.ckRecord(
+                from: validTrip,
+                space: .own,
+                recordName: OwnZoneRecordName.make(type: .trip, wireID: "t-save-fail", key: key),
+                zoneID: ownZoneID,
+                systemFields: nil,
+                assetFile: { _ in nil }
+            )
+        )
+        await engine.testApplyFetched(modifications: [validCK], finishFetch: false)
+        let owesSaveComplete = await engine.testCompleteDirectReadTokenListing(
+            for: .own,
+            missing: 0,
+            libraryMissing: 0,
+            drainedAllPages: true,
+            didApplyChanges: false
+        )
+        XCTAssertFalse(owesSaveComplete, "libraryOwesASave must not allow saving the direct-read token")
+        let completeWhileOwesSave = await engine.testIsZoneComplete(for: .own)
+        XCTAssertFalse(completeWhileOwesSave, "libraryOwesASave must keep zoneIsComplete false")
+        let initialWhileOwesSave = await engine.testStatus(for: .own)?.isInitialFetch
+        XCTAssertEqual(initialWhileOwesSave, true)
+
+        // 4. Once save succeeds and listing is complete with 0 missing and all pages drained,
+        //    zoneIsComplete flips true, isInitialFetch flips false (and publishes), token may save, and stray cleanup is allowed.
+        let publishedWithFormats = OSAllocatedUnfairLock<[Bool]>(initialState: [])
+        await engine.setSpaceStatusHandler { space, status in
+            if space == .own { publishedWithFormats.withLock { $0.append(status.isInitialFetch) } }
+        }
+        await engine.testSetInjectSaveError(nil)
+        await engine.testApplyFetched(modifications: [validCK], finishFetch: false)
+        let fullComplete = await engine.testCompleteDirectReadTokenListing(
+            for: .own,
+            missing: 0,
+            libraryMissing: 0,
+            drainedAllPages: true,
+            didApplyChanges: true
+        )
+        XCTAssertTrue(fullComplete)
+        let completeAfterFull = await engine.testIsZoneComplete(for: .own)
+        XCTAssertTrue(completeAfterFull)
+        let initialAfterFull = await engine.testStatus(for: .own)?.isInitialFetch
+        XCTAssertEqual(initialAfterFull, false)
+        XCTAssertEqual(publishedWithFormats.withLock { $0.last }, false, "clearing isInitialFetch must publish when slot.formats is present too")
+        XCTAssertEqual(settledCount.withLock { $0 }, 1, "unified fetchFinished must fire exactly once")
+        let reconcileAfterFull = await engine.reconcile(sharingScope: nil)
+        XCTAssertTrue(reconcileAfterFull.allowStrayPreviewCleanup)
+    }
+
+    @MainActor
+    func testCompleteDirectReadTokenListingOrdersZoneCompleteBeforeFetchFinishedAndSuppressesOnNeedsUpdate() async throws {
+        let modelContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(modelContainer)
+
+        let key = Data(repeating: 0x69, count: 32)
+        let sharedZoneID = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: CKCurrentUserDefaultName)
+        let ownZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+
+        // Part A: Multi-slot private engine where .own sees format-2 while .partnerShared stays format-1.
+        // Even with didApplyChanges == true, needsUpdate must suppress fetchFinished and keep isInitialFetch true.
+        let multiEngine = try CloudSyncEngine.makeForTesting(
+            container: modelContainer,
+            scope: .privateDatabase,
+            zones: [
+                CloudSyncEngine.ZoneRegistration(
+                    space: .shared,
+                    zoneID: sharedZoneID,
+                    stateFolder: folder.appending(path: "multi-fmt2-shared", directoryHint: .isDirectory)
+                ),
+                CloudSyncEngine.ZoneRegistration(
+                    space: .own,
+                    zoneID: ownZoneID,
+                    stateFolder: folder.appending(path: "multi-fmt2-own", directoryHint: .isDirectory),
+                    recordNameKey: key
+                )
+            ],
+            accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: "_synthetic-partner"),
+            previews: SharedPreviewFiles(folder: folder.appending(path: "multi-fmt2-previews", directoryHint: .isDirectory)),
+            deviceID: "dev-multi-fmt2"
+        )
+        let multiSettled = OSAllocatedUnfairLock(initialState: 0)
+        await multiEngine.setFetchSettledHandler { multiSettled.withLock { $0 += 1 } }
+        var futureRecord = SyncRecord(type: .trip, id: "t-multi-future")
+        futureRecord["name"] = .string("Multi Future")
+        futureRecord["updatedAt"] = .date(t0)
+        futureRecord[SyncSchema.idField] = .string("t-multi-future")
+        futureRecord[SyncSchema.formatField] = .int(2)
+        let futureCK = try XCTUnwrap(
+            CloudKitRecordCoding.ckRecord(
+                from: futureRecord,
+                space: .own,
+                recordName: OwnZoneRecordName.make(type: .trip, wireID: "t-multi-future", key: key),
+                zoneID: ownZoneID,
+                systemFields: nil,
+                assetFile: { _ in nil }
+            )
+        )
+        await multiEngine.testApplyFetched(modifications: [futureCK], finishFetch: false)
+        let multiComplete = await multiEngine.testCompleteDirectReadTokenListing(
+            for: .own,
+            missing: 0,
+            libraryMissing: 0,
+            drainedAllPages: true,
+            didApplyChanges: true
+        )
+        XCTAssertFalse(multiComplete, "needsUpdate must block saving the direct-read token")
+        let ownStatus = await multiEngine.status(for: .own)
+        XCTAssertTrue(ownStatus.needsUpdate)
+        XCTAssertTrue(ownStatus.isInitialFetch)
+        XCTAssertEqual(multiSettled.withLock { $0 }, 0, "didApplyChanges must not invoke fetchFinished when needsUpdate is true")
+
+        // Part B: Ordering — zoneIsComplete is ALREADY true when onFetchSettled fires on didApplyChanges == true,
+        // and when slot.formats == nil, clearing isInitialFetch still publishes updated status.
+        let noFormatsEngine = try CloudSyncEngine.makeForTesting(
+            container: modelContainer,
+            scope: .privateDatabase,
+            zones: [
+                CloudSyncEngine.ZoneRegistration(
+                    space: .own,
+                    zoneID: ownZoneID,
+                    stateFolder: folder.appending(path: "nofmt-own", directoryHint: .isDirectory),
+                    recordNameKey: key
+                )
+            ],
+            accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: nil),
+            previews: SharedPreviewFiles(folder: folder.appending(path: "nofmt-previews", directoryHint: .isDirectory)),
+            deviceID: nil
+        )
+        let maybeNoFmtCoord = await noFormatsEngine.testCoordinator(for: .own)
+        let noFmtCoord = try XCTUnwrap(maybeNoFmtCoord)
+        noFmtCoord.zoneIsComplete = false
+        let observedZoneCompleteAtSettle = OSAllocatedUnfairLock<Bool?>(initialState: nil)
+        let settledTotal = OSAllocatedUnfairLock(initialState: 0)
+        let publishedInitialFlags = OSAllocatedUnfairLock<[Bool]>(initialState: [])
+        await noFormatsEngine.setSpaceStatusHandler { space, status in
+            if space == .own { publishedInitialFlags.withLock { $0.append(status.isInitialFetch) } }
+        }
+        await noFormatsEngine.setFetchSettledHandler {
+            settledTotal.withLock { $0 += 1 }
+            observedZoneCompleteAtSettle.withLock { $0 = noFmtCoord.zoneIsComplete }
+        }
+        await noFormatsEngine.testCompleteDirectReadTokenListing(
+            for: .own,
+            missing: 0,
+            libraryMissing: 0,
+            drainedAllPages: true,
+            didApplyChanges: true
+        )
+        XCTAssertEqual(settledTotal.withLock { $0 }, 1, "fetchFinished must run once on complete listing with changes")
+        XCTAssertEqual(observedZoneCompleteAtSettle.withLock { $0 }, true, "zoneIsComplete must be updated before fetchFinished / onFetchSettled fires")
+        XCTAssertEqual(publishedInitialFlags.withLock { $0.last }, false, "clearing isInitialFetch must publish even when slot.formats is nil")
+    }
 }
 
 // MARK: - Test Doubles
