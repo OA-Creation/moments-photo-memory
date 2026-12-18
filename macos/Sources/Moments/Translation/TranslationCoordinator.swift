@@ -1,6 +1,7 @@
 import Foundation
 import MomentsCore
 import Observation
+import os
 
 /// Input describing one translatable piece of content (a `Memory`, `Comment`,
 /// `CollectionMemory`, `PlaceNote`, or title) passed to `TranslationCoordinator`.
@@ -188,6 +189,7 @@ final class TranslationCoordinator {
 
     @ObservationIgnored private var settingsObserver: NSObjectProtocol?
     @ObservationIgnored private var localeObserver: NSObjectProtocol?
+    @ObservationIgnored private let cacheObserverTeardown = CoordinatorCacheObserverBox()
 
     /// Mirrors `TranslationSettings.isAutoTranslateEnabled`, completely
     /// decoupled from `AISettings.enabled`.
@@ -269,9 +271,24 @@ final class TranslationCoordinator {
                 self?.refreshTargetLanguage()
             }
         }
+
+        let cacheObserverToken = cache.addChangeObserver { [weak self] event in
+            guard case .cleared = event else { return }
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    self?.clearInMemoryState()
+                }
+            } else {
+                Task { @MainActor [weak self] in
+                    self?.clearInMemoryState()
+                }
+            }
+        }
+        cacheObserverTeardown.set(token: cacheObserverToken, on: cache)
     }
 
     deinit {
+        cacheObserverTeardown.cleanup()
         if let settingsObserver {
             NotificationCenter.default.removeObserver(settingsObserver)
         }
@@ -966,15 +983,22 @@ final class TranslationCoordinator {
         statesByLookupKey[key] = .translated(result)
     }
 
-    /// Clears all cached translations and resets in-memory observable state.
-    func resetCache() {
-        let slots = inFlightByLookupKey.values
+    /// Clears in-memory observable state and cancels in-flight translation tasks
+    /// without re-clearing the backing cache (used both by `resetCache()` and
+    /// when `TranslationCache` broadcasts `.cleared` externally).
+    func clearInMemoryState() {
+        let slots = Array(inFlightByLookupKey.values)
         inFlightByLookupKey.removeAll()
         generationByLookupKey.removeAll()
         for slot in slots {
             slot.cancelUnderlying()
         }
         statesByLookupKey.removeAll()
+    }
+
+    /// Clears all cached translations and resets in-memory observable state.
+    func resetCache() {
+        clearInMemoryState()
         cache.clearAll()
     }
 
@@ -1119,5 +1143,36 @@ final class TranslationCoordinator {
             ordered.append(source)
         }
         return ordered
+    }
+}
+
+/// Thread-safe teardown holder so `TranslationCoordinator.deinit` unregisters
+/// its `TranslationCache` observer from any isolation context without retaining
+/// the coordinator or cache.
+private final class CoordinatorCacheObserverBox: @unchecked Sendable {
+    private struct State {
+        weak var cache: TranslationCache?
+        var token: UUID?
+    }
+
+    private let lock = OSAllocatedUnfairLock(initialState: State())
+
+    func set(token: UUID, on cache: TranslationCache) {
+        lock.withLock { state in
+            state.cache = cache
+            state.token = token
+        }
+    }
+
+    func cleanup() {
+        let pending = lock.withLock { state -> (TranslationCache?, UUID?) in
+            let result = (state.cache, state.token)
+            state.cache = nil
+            state.token = nil
+            return result
+        }
+        if let cache = pending.0, let token = pending.1 {
+            cache.removeChangeObserver(token)
+        }
     }
 }

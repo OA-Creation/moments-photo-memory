@@ -173,11 +173,13 @@ final class YearRecapPDFModel {
     nonisolated static func collectYearData(
         year: Int, container: ModelContainer, couple: RecapCouplePeople = RecapCouplePeople(),
         myPhotoIDs: Set<String> = [], partnerPhotoIDs: Set<String> = [], coverIDs: Set<String> = [],
-        myName: String = "", partnerName: String = "", calendar: Calendar = .autoupdatingCurrent
+        myName: String = "", partnerName: String = "", calendar: Calendar = .autoupdatingCurrent,
+        ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled
     ) async -> YearRecapPDFData? {
         let snapshot = await YearRecapLoader.loadFromContainer(
             container: container, couple: couple, myPhotoIDs: myPhotoIDs,
-            partnerPhotoIDs: partnerPhotoIDs, coverIDs: coverIDs, calendar: calendar
+            partnerPhotoIDs: partnerPhotoIDs, coverIDs: coverIDs, calendar: calendar,
+            ritualsEnabled: ritualsEnabled
         )
         return await Task.detached(priority: .userInitiated) {
             guard let recap = YearRecapBuilder.build(year: year, from: snapshot.moments, couple: couple, calendar: calendar) else { return nil }
@@ -195,14 +197,18 @@ final class YearRecapPDFModel {
                     itemsByID[item.id] = item
                 }
             }
-            let memoryIDs = Set(itemsByID.values.flatMap(\.writtenMemories).map(\.id))
+            let memoryIDs = Set(itemsByID.values.flatMap {
+                BlindBoxVisibility.unmaskedWrittenMemories(of: $0, surface: .detail, enabled: ritualsEnabled)
+            }.map(\.id))
             let commentsByMemory = (try? MemoryBookCollector.commentsByMemory(memoryIDs, context: context)) ?? [:]
             var photosByID: [String: MemoryBookPhoto] = [:]
             var sources: [String: MemoryBookImages.Source] = [:]
             var tzOffsets: [String: Int] = [:]
             var rawStops: [(Date, String, Double, Double)] = []
             for item in itemsByID.values {
-                let memories: [MemoryBookMemory] = item.writtenMemories.map { mem in
+                let memories: [MemoryBookMemory] = BlindBoxVisibility.unmaskedWrittenMemories(
+                    of: item, surface: .detail, enabled: ritualsEnabled
+                ).map { mem in
                     MemoryBookMemory(text: mem.text, isOwn: mem.isOwn, comments: commentsByMemory[mem.id] ?? [])
                 }
                 let placeName = item.place.flatMap(PlaceDisplayName.preferredCityName(of:)) ?? item.namedPlace

@@ -99,6 +99,8 @@ targets:
       - path: Sources/Moments/Places/PlaceSearch.swift
       - path: Sources/Moments/Places/PlacesViewModel.swift
       - path: Sources/Moments/Postcards/DailyShareCardRenderer.swift
+      - path: Sources/Moments/Postcards/PostcardRenderer.swift
+      - path: Sources/Moments/Postcards/StoryCardRenderer.swift
       - path: Sources/Moments/Sharing/CircleSharingManager.swift
       - path: Sources/Moments/Sharing/CloudKitRecordCoding.swift
       - path: Sources/Moments/Sharing/CloudSyncEngine.swift
@@ -118,6 +120,7 @@ targets:
       - path: Sources/Moments/Sharing/SyncModelApplying.swift
       - path: Sources/Moments/Sharing/SyncModelCoding.swift
       - path: Sources/Moments/Sharing/SyncSaveFilter.swift
+      - path: Sources/Moments/Sharing/WidgetSnapshotCoordinator.swift
       - path: Sources/Moments/Sharing/WidgetSnapshotWriter.swift
       - path: Sources/Moments/Sharing/ZoneDirectRead.swift
       - path: Sources/Moments/Stacks/PhotoStackAnalysis.swift
@@ -153,6 +156,10 @@ targets:
       - path: Sources/Moments/Translation/TranslationSessionHost.swift
       - path: Sources/Moments/Translation/TranslationSettings.swift
       - path: Sources/Moments/Translation/TranslationSyncBridge.swift
+      - path: Sources/Moments/Voice/VoiceAudioStore.swift
+      - path: Sources/Moments/Voice/VoicePlayer.swift
+      - path: Sources/Moments/Voice/VoiceRecorder.swift
+      - path: Sources/Moments/Voice/VoiceTranscriber.swift
       - path: Sources/Moments/Weather/WeatherBadge.swift
       - path: Sources/Moments/Weather/WeatherCache.swift
       - path: Sources/Moments/Weather/WeatherKitService.swift

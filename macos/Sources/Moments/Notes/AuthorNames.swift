@@ -1,4 +1,5 @@
 import Foundation
+import MomentsCore
 
 /// What the two people are called next to what they wrote. Each Mac keeps
 /// its own pair in UserDefaults (Settings › Sharing); nothing here is stored
@@ -70,5 +71,124 @@ extension MediaItem {
 
     var hasPartnerWrittenMemory: Bool {
         memories.contains { !$0.isOwn && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+}
+
+/// Shared blind-box masking policy backed by `MomentsCore.BlindBoxRules` and
+/// gated by `CoupleRitualsFlag`. Reused across Chapters/Timeline, Year Recap,
+/// exports, and Recent so sealed partner memories are never spoiled, translated,
+/// or exported until this person also saves a non-empty memory on the same photo.
+enum BlindBoxVisibility {
+    /// Approved spoiler-free placeholder localized in `Recent.xcstrings` (`P-Couple-A`).
+    static var sealedPartnerPlaceholder: String {
+        String(localized: "Already written — yours and theirs open together", table: "Recent")
+    }
+
+    static func shouldMaskPartner(
+        partnerText: String,
+        partnerSealed: Bool,
+        ownText: String?,
+        ownSealed: Bool = false,
+        surface: MemoryDisplaySurface,
+        enabled: Bool = CoupleRitualsFlag.isEnabled,
+        policy: CoupleRitualPolicy = .default
+    ) -> Bool {
+        guard enabled else { return false }
+        let input = BlindBoxInput(
+            ownText: ownText,
+            partnerText: partnerText,
+            ownSealed: ownSealed,
+            partnerSealed: partnerSealed
+        )
+        return BlindBoxRules.shouldMaskPartnerText(
+            state: BlindBoxRules.evaluate(input),
+            surface: surface,
+            policy: policy
+        )
+    }
+
+    static func shouldMask(
+        _ memory: Memory,
+        among siblings: [Memory],
+        surface: MemoryDisplaySurface,
+        enabled: Bool = CoupleRitualsFlag.isEnabled,
+        policy: CoupleRitualPolicy = .default
+    ) -> Bool {
+        guard enabled, !memory.isOwn else { return false }
+        let own = siblings.first { $0.isOwn && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        return shouldMaskPartner(
+            partnerText: memory.text,
+            partnerSealed: memory.isSealedUntilBothWritten,
+            ownText: own?.text,
+            ownSealed: own?.isSealedUntilBothWritten ?? false,
+            surface: surface,
+            enabled: enabled,
+            policy: policy
+        )
+    }
+
+    static func shouldMask(
+        _ memory: MemoryRecord,
+        among siblings: [MemoryRecord],
+        surface: MemoryDisplaySurface,
+        enabled: Bool = CoupleRitualsFlag.isEnabled,
+        policy: CoupleRitualPolicy = .default
+    ) -> Bool {
+        guard enabled, !memory.isOwn else { return false }
+        let own = siblings.first { $0.isOwn && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        return shouldMaskPartner(
+            partnerText: memory.text,
+            partnerSealed: memory.isSealedUntilBothWritten,
+            ownText: own?.text,
+            ownSealed: own?.isSealedUntilBothWritten ?? false,
+            surface: surface,
+            enabled: enabled,
+            policy: policy
+        )
+    }
+
+    static func shouldMask(
+        _ snippet: TimelineMemorySnippet,
+        among siblings: [TimelineMemorySnippet],
+        surface: MemoryDisplaySurface,
+        enabled: Bool = CoupleRitualsFlag.isEnabled,
+        policy: CoupleRitualPolicy = .default
+    ) -> Bool {
+        guard enabled, !snippet.isOwn else { return false }
+        let own = siblings.first { $0.isOwn && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        return shouldMaskPartner(
+            partnerText: snippet.text,
+            partnerSealed: snippet.isSealedUntilBothWritten,
+            ownText: own?.text,
+            ownSealed: own?.isSealedUntilBothWritten ?? false,
+            surface: surface,
+            enabled: enabled,
+            policy: policy
+        )
+    }
+
+    /// Returns written memories on `item` whose text may safely be displayed or
+    /// exported. Returns `item.writtenMemories` unchanged when `enabled` is false.
+    static func unmaskedWrittenMemories(
+        of item: MediaItem,
+        surface: MemoryDisplaySurface = .detail,
+        enabled: Bool = CoupleRitualsFlag.isEnabled,
+        policy: CoupleRitualPolicy = .default
+    ) -> [Memory] {
+        let written = item.writtenMemories
+        guard enabled else { return written }
+        return written.filter { !shouldMask($0, among: written, surface: surface, enabled: true, policy: policy) }
+    }
+
+    /// True when `item` has at least one sealed partner memory currently masked on `surface`.
+    static func hasMaskedPartnerMemory(
+        on item: MediaItem,
+        surface: MemoryDisplaySurface = .detail,
+        enabled: Bool = CoupleRitualsFlag.isEnabled,
+        policy: CoupleRitualPolicy = .default
+    ) -> Bool {
+        guard enabled else { return false }
+        let written = item.writtenMemories
+        return written.contains { shouldMask($0, among: written, surface: surface, enabled: true, policy: policy) }
     }
 }

@@ -95,4 +95,12 @@ class MomentsAppDelegate: NSObject, NSApplicationDelegate {
             }
         }
     }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        MainActor.assumeIsolated {
+            for url in urls {
+                if MacNotificationRouter.shared.handleDeepLinkURL(url) { break }
+            }
+        }
+    }
 }

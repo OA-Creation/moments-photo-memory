@@ -275,6 +275,7 @@ struct WritingPage: View {
     @State private var photoBrightness: Double?
     @State private var isShowingPlaceDescription = false
     @State private var isShowingExpandedEditor = false
+    @State private var isShowingPostcard = false
     @State private var skipNextPlaceAnimation = false
     @State private var presentingVersions: WritingMemoryVersionHistory?
     @State private var activeCommentTarget: CommentsComposerTarget?
@@ -684,6 +685,7 @@ struct WritingPage: View {
                         isFavorite: isFavorite,
                         hasPhoto: hasDisplayablePhoto,
                         showsFavorite: photo != nil,
+                        showsPostcard: photo != nil && photo?.kindRaw != MediaKind.video.rawValue,
                         glass: topBarGlass
                     )
                         .padding(.horizontal, PhoneMetrics.screenInset)
@@ -967,6 +969,18 @@ struct WritingPage: View {
         .sheet(isPresented: Binding(get: { externalShareItems != nil }, set: { if !$0 { externalShareItems = nil } })) {
             if let items = externalShareItems {
                 WritingExternalShareSheet(items: items) { externalShareItems = nil }
+            }
+        }
+        .sheet(isPresented: $isShowingPostcard) {
+            if let photo = activeLibraryPhoto {
+                let memories = orderedMemories(for: photo, localDeckPhoto: activeDeckPhoto)
+                PhonePostcardSheet(
+                    photoID: photo.id,
+                    date: photo.date,
+                    placeName: photo.placeHint,
+                    initialMessage: memories.first?.text ?? ""
+                )
+                .presentationDetents([.fraction(0.75), .large])
             }
         }
     }
@@ -1273,7 +1287,7 @@ struct WritingPage: View {
 
     // MARK: Top glass controls
 
-    private func topBar(isFavorite: Bool, hasPhoto: Bool, showsFavorite: Bool, glass: PhoneGlass) -> some View {
+    private func topBar(isFavorite: Bool, hasPhoto: Bool, showsFavorite: Bool, showsPostcard: Bool = false, glass: PhoneGlass) -> some View {
         let showBackImmediately: Bool = !hasPhoto && shelf.isBuilt
         return HStack(spacing: 12) {
             PhoneGlassButton("Back", symbol: "chevron.backward", glass: glass, iconOnly: true) {
@@ -1316,7 +1330,7 @@ struct WritingPage: View {
                 .scaleEffect(trailingShown || reduceMotion ? 1 : MotionTiming.minimumEntryScale)
                 .opacity(trailingShown ? 1 : 0)
             } else if hasPhoto, showsFavorite {
-                trailingControl(isFavorite: isFavorite, glass: glass)
+                trailingControl(isFavorite: isFavorite, showsPostcard: showsPostcard, glass: glass)
                     .scaleEffect(trailingShown || reduceMotion ? 1 : MotionTiming.minimumEntryScale)
                     .opacity(trailingShown ? 1 : 0)
             }
@@ -1391,19 +1405,39 @@ struct WritingPage: View {
     }
 
     @ViewBuilder
-    private func trailingControl(isFavorite: Bool, glass: PhoneGlass) -> some View {
+    private func trailingControl(isFavorite: Bool, showsPostcard: Bool, glass: PhoneGlass) -> some View {
         let favoriteKey: LocalizedStringKey = isFavorite ? "Unfavorite" : "Favorite"
-        PhoneGlassButton(
-            favoriteKey,
-            symbol: isFavorite ? "heart.fill" : "heart",
-            glass: glass,
-            iconOnly: true
-        ) {
-            toggleFavorite()
+        GlassEffectContainer(spacing: 8) {
+            HStack(spacing: 8) {
+                PhoneGlassButton(
+                    favoriteKey,
+                    symbol: isFavorite ? "heart.fill" : "heart",
+                    glass: glass,
+                    iconOnly: true
+                ) {
+                    toggleFavorite()
+                }
+                .scaleEffect(favoritePulse && !reduceMotion ? 1.15 : 1)
+                .accessibilityIdentifier("writing.favorite")
+                .accessibilityAddTraits(isFavorite ? .isSelected : [])
+
+                if showsPostcard {
+                    Menu {
+                        Button { isShowingPostcard = true } label: {
+                            Label { Text("Make Postcard…", tableName: "Review") } icon: { Image(systemName: "photo.artframe") }
+                        }
+                        .accessibilityIdentifier("writing.more.postcard")
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .imageScale(.large).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                            .font(.subheadline.weight(.semibold)).foregroundStyle(glass.foreground)
+                            .frame(minWidth: PhoneMetrics.control, minHeight: PhoneMetrics.control).contentShape(Capsule())
+                    }
+                    .glassEffect(glass.glass(interactive: true), in: Capsule())
+                    .accessibilityLabel("More").accessibilityIdentifier("writing.more")
+                }
+            }
         }
-        .scaleEffect(favoritePulse && !reduceMotion ? 1.15 : 1)
-        .accessibilityIdentifier("writing.favorite")
-        .accessibilityAddTraits(isFavorite ? .isSelected : [])
     }
 
     // MARK: Floating Bottom Overlay (Claude 1→6 Line Capsule & Reading Card)

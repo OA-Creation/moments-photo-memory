@@ -24,6 +24,7 @@ final class PhoneSession {
     let actions: PhoneActions
     let people: PhonePeople
     let daily: PhoneDailyStore
+    let exportService: PhoneExportService
     let translationSessionHost: TranslationSessionHostController
     let translationCoordinator: TranslationCoordinator
     /// Sharing and sync; nil for an in-memory library, which never reaches
@@ -50,6 +51,7 @@ final class PhoneSession {
     private var sharePreviews: SharedPreviewFiles?
     private var network: NetworkWatch?
     private var accountObserver: NSObjectProtocol?
+    private var widgetSnapshotCoordinator: WidgetSnapshotCoordinator = .shared
     private var lookUp: @MainActor () async -> PhoneAccount.Check = { await PhoneAccount.lookUp() }
     private var acceptShare: AcceptShare = PhoneSession.acceptWithSharing
     /// True only when a unit test supplied a stand-in acceptor instead of
@@ -133,6 +135,7 @@ final class PhoneSession {
             defaults: dailyDefaults, dailyCirclesEnabled: dailyCirclesEnabled,
             onLocalSave: reportSave
         )
+        exportService = PhoneExportService(container: container, store: store, shelf: shelf, thumbnails: thumbnails)
         status.onRetryJoining = { [weak self] in
             await self?.retryJoining()
         }
@@ -199,6 +202,7 @@ final class PhoneSession {
             defaults: dailyDefaults, dailyCirclesEnabled: dailyCirclesEnabled,
             onLocalSave: reportSave
         )
+        exportService = PhoneExportService(container: container, store: store, shelf: shelf, thumbnails: thumbnails)
         status.onRetryJoining = { [weak self] in
             await self?.retryJoining()
         }
@@ -253,6 +257,23 @@ final class PhoneSession {
     /// library's (`LibraryOwnership.waitsLonger`).
     static let switchWait: Duration = .seconds(8)
 
+    /// Uses `TranslationCache.shared` when opening the live library folder so
+    /// `TranslationCoordinator`, `TranslationSyncBridge.shared`,
+    /// `PartnerNotifier`, and `TranslationSearchFeeder.shared` share one L0
+    /// in-memory cache and one observer bus; falls back to an isolated cache
+    /// for temporary test library folders.
+    static func resolveTranslationCache(
+        forStoreFolder storeFolder: URL,
+        liveDirectoryURL: URL = TranslationCache.liveDirectoryURL(),
+        sharedCache: () -> TranslationCache = { .shared }
+    ) -> TranslationCache {
+        let requestedDirectory = TranslationCache.directoryURL(storeFolder: storeFolder).standardizedFileURL
+        if requestedDirectory == liveDirectoryURL.standardizedFileURL {
+            return sharedCache()
+        }
+        return TranslationCache(directoryURL: requestedDirectory)
+    }
+
     /// Opens the library on this phone. Before it opens, a library iCloud
     /// says belongs to another account is moved aside and a new one starts;
     /// without an answer in time it opens as it is. Sharing connects only
@@ -265,8 +286,12 @@ final class PhoneSession {
         acceptShare: AcceptShare? = nil,
         shareInbox: ShareExtensionInbox? = nil,
         sharePreviews: SharedPreviewFiles? = nil,
-        dailyCirclesEnabled: (@MainActor () -> Bool)? = nil
+        dailyCirclesEnabled: (@MainActor () -> Bool)? = nil,
+        translationCacheDirectoryMatch: URL = TranslationCache.liveDirectoryURL(),
+        sharedTranslationCache: () -> TranslationCache = { .shared },
+        widgetSnapshotCoordinator: WidgetSnapshotCoordinator? = nil
     ) async throws -> PhoneSession {
+        let widgetCoordinator = widgetSnapshotCoordinator ?? .shared
         try library.prepare()
         let ask: @MainActor () async -> PhoneAccount.Check = lookUp ?? { await PhoneAccount.lookUp(defaults: defaults) }
         let lookup: Task<PhoneAccount.Check, Never> = Task { @MainActor in await ask() }
@@ -289,9 +314,21 @@ final class PhoneSession {
         if case .signedIn(let mark) = answer { account = mark }
         let decision: LibraryOwnership.Decision = LibraryOwnership.decide(owner: library.owner, account: account)
         if try library.apply(decision) != nil {
+            widgetCoordinator.stop(clearSnapshot: true)
             MomentsLog.notice(.backup, "phone-library-moved-aside")
         }
         let container: ModelContainer = try library.open(notices: defaults)
+        let translationSessionHost = TranslationSessionHostController()
+        let translationCache = Self.resolveTranslationCache(
+            forStoreFolder: library.folder,
+            liveDirectoryURL: translationCacheDirectoryMatch,
+            sharedCache: sharedTranslationCache
+        )
+        _ = translationCache.reconcileLibraryIdentity(storeFolder: library.folder, defaults: defaults)
+        let translationCoordinator = TranslationCoordinator(
+            engine: AppleTranslationEngine(hostBridge: translationSessionHost),
+            cache: translationCache
+        )
         // The phone's library starts empty: no decisions to bring over from
         // settings, and no words saved before memories existed.
         LibraryDecisions.shared.configure(container: container, importingFrom: nil)
@@ -306,15 +343,6 @@ final class PhoneSession {
         let status = PhoneStatus(sharing: sharing, network: network)
         status.accountHint = PhoneSession.hint(answer)
         let avatarFiles = PersonAvatarFiles(folder: library.folder.appending(path: "PersonAvatars", directoryHint: .isDirectory))
-        let translationSessionHost = TranslationSessionHostController()
-        let translationCache = TranslationCache(
-            directoryURL: TranslationCache.directoryURL(storeFolder: library.folder)
-        )
-        _ = translationCache.reconcileLibraryIdentity(storeFolder: library.folder, defaults: defaults)
-        let translationCoordinator = TranslationCoordinator(
-            engine: AppleTranslationEngine(hostBridge: translationSessionHost),
-            cache: translationCache
-        )
         let resolvedDailyCirclesEnabled: @MainActor () -> Bool = dailyCirclesEnabled ?? { DailyCirclesFlag.isEnabled }
         let dailySendPendingURL = DailySendQueue.pendingStoreURL(
             accountFolder: library.folder.appending(path: "Sync", directoryHint: .isDirectory)
@@ -363,6 +391,7 @@ final class PhoneSession {
         session.sharePreviews = sharePreviews ?? SharedPreviewFiles.standard
         session.network = network
         session.lookUp = ask
+        session.widgetSnapshotCoordinator = widgetCoordinator
         sharing.onForeignAccountDetected = { [weak session] foreignAccountID in
             session?.handleForeignAccountDetected(mark: PhoneAccount.mark(of: foreignAccountID))
         }
@@ -415,6 +444,46 @@ final class PhoneSession {
             let check: PhoneAccount.Check = await ask()
             self?.answered(check)
         }
+    }
+
+    /// True when this session belongs to the active account (not frozen at
+    /// `.otherAccount` or locked after a foreign account switch) and may write
+    /// snapshots into the shared App Group widget container.
+    var allowsWidgetSnapshots: Bool {
+        guard status.connection != .otherAccount, sharing?.lockedForAccountSwitch != true else { return false }
+        if let owner = library?.owner, !owner.isEmpty,
+           let lastSeen = PhoneAccount.lastSeen(in: defaults), !lastSeen.isEmpty,
+           !LibraryOwnership.maySync(owner: owner, account: lastSeen) {
+            return false
+        }
+        return true
+    }
+
+    /// Starts the shared widget snapshot coordinator for this session's store,
+    /// or stops and clears snapshots when this session is locked to another account.
+    func configureWidgetSnapshots() {
+        guard allowsWidgetSnapshots else {
+            widgetSnapshotCoordinator.stop(clearSnapshot: true)
+            return
+        }
+        widgetSnapshotCoordinator.configure(container: container, authorNamesDefaults: defaults)
+    }
+
+    func requestWidgetSnapshotRefresh() {
+        guard allowsWidgetSnapshots else {
+            widgetSnapshotCoordinator.stop(clearSnapshot: true)
+            return
+        }
+        widgetSnapshotCoordinator.requestRefresh()
+    }
+
+    @discardableResult
+    func refreshWidgetSnapshotNow() async -> Bool {
+        guard allowsWidgetSnapshots else {
+            widgetSnapshotCoordinator.stop(clearSnapshot: true)
+            return false
+        }
+        return await widgetSnapshotCoordinator.refreshNow()
     }
 
     /// Asks iCloud again while sharing is not connected: the account
@@ -477,12 +546,16 @@ final class PhoneSession {
     func handleForeignAccountDetected(mark: String) {
         defaults.set(mark, forKey: PhoneAccount.lastSeenKey)
         guard let library else { return }
-        if !LibraryOwnership.maySync(owner: library.owner, account: mark),
-           status.connection != .otherAccount {
-            status.connection = .otherAccount
-            if status.invitationState == .pending { status.invitationState = .idle }
-            daily.quickSend?.clearForAccountSwitch()
-            MomentsLog.notice(.sharing, "phone-library-of-another-account")
+        if !LibraryOwnership.maySync(owner: library.owner, account: mark) {
+            if status.connection != .otherAccount {
+                status.connection = .otherAccount
+                if status.invitationState == .pending { status.invitationState = .idle }
+                translationCoordinator.resetCache()
+                TranslationSyncBridge.invalidateSharedForShareOrAccountReset()
+                daily.quickSend?.clearForAccountSwitch()
+                MomentsLog.notice(.sharing, "phone-library-of-another-account")
+            }
+            widgetSnapshotCoordinator.stop(clearSnapshot: true)
         }
     }
 
@@ -529,10 +602,13 @@ final class PhoneSession {
                 Task { @MainActor [weak self] in
                     await self?.drainShareInbox()
                 }
-            } else if status.connection != .otherAccount {
-                status.connection = .otherAccount
-                if status.invitationState == .pending { status.invitationState = .idle }
-                MomentsLog.notice(.sharing, "phone-library-of-another-account")
+            } else {
+                if status.connection != .otherAccount {
+                    status.connection = .otherAccount
+                    if status.invitationState == .pending { status.invitationState = .idle }
+                    MomentsLog.notice(.sharing, "phone-library-of-another-account")
+                }
+                widgetSnapshotCoordinator.stop(clearSnapshot: true)
             }
         case .signedOut:
             // Another account's library stays aside from sync either way
@@ -1325,13 +1401,17 @@ final class PhoneApp {
     @ObservationIgnored private var pendingInvitation: ShareInvitation?
     /// Stand-in session opener for tests; nil opens the real `PhoneSession`.
     @ObservationIgnored private let openSession: (@MainActor (PhoneLaunch) async throws -> PhoneSession)?
+    /// Optional widget snapshot refresh hook for tests; nil awaits `WidgetSnapshotCoordinator.shared.refreshNow()`.
+    @ObservationIgnored private let refreshWidgetSnapshot: (@MainActor () async -> Bool)?
 
     init(
         launch: PhoneLaunch,
-        openSession: (@MainActor (PhoneLaunch) async throws -> PhoneSession)? = nil
+        openSession: (@MainActor (PhoneLaunch) async throws -> PhoneSession)? = nil,
+        refreshWidgetSnapshot: (@MainActor () async -> Bool)? = nil
     ) {
         self.launch = launch
         self.openSession = openSession
+        self.refreshWidgetSnapshot = refreshWidgetSnapshot
         if let link = launch.link { router.hold(link) }
     }
 
@@ -1355,6 +1435,9 @@ final class PhoneApp {
             do {
                 let session: PhoneSession = try await opener(launch)
                 self?.state = .open(session)
+                if !launch.isUnitTestHost {
+                    session.configureWidgetSnapshots()
+                }
                 if let invitation = self?.pendingInvitation {
                     self?.pendingInvitation = nil
                     session.acceptInvitation(invitation)
@@ -1406,16 +1489,40 @@ final class PhoneApp {
         await reopenIfFailed()
         await session?.drainShareInbox()
         await session?.sharing?.appBecameActive()
+        if !launch.isUnitTestHost, let session {
+            session.requestWidgetSnapshotRefresh()
+        }
+    }
+
+    /// Awaits a direct widget snapshot refresh when the session is active,
+    /// allowed to write widgets (not locked to another account), and the
+    /// enclosing task has not been cancelled.
+    func refreshWidgetSnapshotIfAllowed() async {
+        guard !Task.isCancelled, !launch.isUnitTestHost, let session else { return }
+        guard session.allowsWidgetSnapshots else {
+            _ = await session.refreshWidgetSnapshotNow()
+            return
+        }
+        if let refreshWidgetSnapshot {
+            _ = await refreshWidgetSnapshot()
+        } else {
+            _ = await session.refreshWidgetSnapshotNow()
+        }
     }
 
     /// A background refresh the system grants now and then: books the
-    /// next, opens the session if this launch has not yet, then fetches and
-    /// sends once (`PhoneBackground`).
+    /// next, opens the session if this launch has not yet, fetches and
+    /// sends once (`PhoneBackground`), then awaits the widget snapshot write
+    /// before returning (exiting promptly if the task expires/cancels).
     func refreshInBackground() async {
         PhoneBackground.bookRefresh()
+        guard !Task.isCancelled else { return }
         await reopenIfFailed()
+        guard !Task.isCancelled else { return }
         await start()
+        guard !Task.isCancelled else { return }
         await session?.syncOnce(within: PhoneBackground.refreshBudget, readsZone: true)
+        await refreshWidgetSnapshotIfAllowed()
     }
 
     /// Opens a link from a notification: now if the chapters hold it, else
@@ -1426,5 +1533,13 @@ final class PhoneApp {
             return
         }
         router.open(link, in: session.shelf, dailyCirclesEnabled: session.daily.isDailyCirclesEnabled)
+    }
+
+    /// Parses a `moments://open/<PageLink path>` widget deep link and routes it.
+    @discardableResult
+    func handleDeepLinkURL(_ url: URL) -> Bool {
+        guard let link = WidgetDeepLink.pageLink(from: url) else { return false }
+        open(link)
+        return true
     }
 }
