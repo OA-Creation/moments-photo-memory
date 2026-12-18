@@ -704,12 +704,12 @@ final class PersonRecipientBindingTests: XCTestCase {
         var b = try PersonRecipientBindings()
             .setting(.partner, autoSend: true, for: "p-partner", relation: .kind(.partner), updatedAt: t0)
         b = try b.setting(.partner, autoSend: false, for: "p-mom", relation: .kind(.mother), updatedAt: t0)
-        b = try b.setting(.circle("c-family"), autoSend: false, for: "p-sis", relation: .kind(.sister), updatedAt: t0)
+        b = try b.setting(.circle("c-family"), autoSend: false, for: "p-friend", relation: .kind(.friend), updatedAt: t0)
 
         let after = b.removingPartner()
         XCTAssertNil(after.binding(for: "p-partner"))
         XCTAssertNil(after.binding(for: "p-mom"))
-        XCTAssertEqual(after.binding(for: "p-sis")?.target, .circle("c-family"))
+        XCTAssertEqual(after.binding(for: "p-friend")?.target, .circle("c-family"))
         XCTAssertEqual(after.values.count, 1)
     }
 
