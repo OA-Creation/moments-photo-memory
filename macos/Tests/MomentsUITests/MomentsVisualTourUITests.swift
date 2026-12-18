@@ -1588,6 +1588,36 @@ final class MomentsVisualTourUITests: XCTestCase {
         finish()
     }
 
+    /// Mac light daily feed inside Recent (S6-Mac) and small groups sheet.
+    func test16MacDailyFeed() {
+        begin("16", "日常流", arguments: ["-MomentsDailyCircles", "YES", "-MomentsUITestTranslation", "-MomentsUITestMacDailyFeed"])
+        guard find("recent.daily", timeout: 20) != nil else {
+            missing("01", "最近页：日常流与译文注脚", "没有显示日常流")
+            return finish()
+        }
+        settle(1.0)
+        shot("01", "最近页：日常流与译文注脚")
+
+        if let groups = find("recent.daily.manageGroups", timeout: 4) {
+            groups.click()
+            if find("daily.groups.sheet", timeout: 4) != nil {
+                settle(0.6)
+                shot("02", "小群管理弹窗")
+                if let done = find("daily.groups.done", timeout: 3) {
+                    done.click()
+                } else {
+                    escape()
+                }
+                waitForNoSheet()
+            } else {
+                missing("02", "小群管理弹窗", "点小群没有打开弹窗")
+            }
+        } else {
+            missing("02", "小群管理弹窗", "没有找到小群按钮")
+        }
+        finish()
+    }
+
     /// The system asks for Photos access over the sheet. Left open, the
     /// question stays on screen over the next language's first shots, so
     /// the tour says no (the workflow also closes it between languages).
