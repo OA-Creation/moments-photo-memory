@@ -2239,6 +2239,21 @@ class PhoneShareScenario:
     def _photos(snap: dict, trip_id: str) -> list[str]:
         return list((trip(snap, trip_id) or {}).get("photos") or [])
 
+    def _wait_ready(self, device: Device, *, expect_phone_push_only: bool, expect_own_zone: bool = False) -> dict:
+        deadline, snap = self.clock() + min(120.0, self.wait_timeout), device.send("ping")
+        while (snap.get("phase") in {"checking", None} or (expect_own_zone and not own_zone_active(snap))) and self.clock() < deadline:
+            if snap.get("phase") in {"unavailable", "signedOut"}:
+                break
+            self.sleep(self.poll)
+            snap = device.send("ping")
+        self._req(snap.get("environment") == "development", f"{device.name}: expected development, got {snap.get('environment')!r}")
+        self._req(snap.get("phase") not in {"checking", "unavailable", "signedOut", None}, f"{device.name}: not ready (phase {snap.get('phase')}, error {snap.get('lastError')})")
+        self._req(snap.get("phonePushOnly") is expect_phone_push_only,
+                  f"{device.name}: expected phonePushOnly={str(expect_phone_push_only).lower()}, got {snap.get('phonePushOnly')!r}")
+        if expect_own_zone:
+            self._req(own_zone_active(snap), f"{device.name}: ownZoneActive is false")
+        return snap
+
     def _owner(self, profile: str) -> Device:
         if profile == "mac" and self.owner_mac is not None:
             return self.owner_mac
@@ -2247,7 +2262,9 @@ class PhoneShareScenario:
         self._req(self.switch_owner is not None, "owner-mac: no owner-mac device or profile switcher available")
         if self._owner_profile != profile:
             self._owner_profile = profile
-            return self.switch_owner(profile)
+            dev = self.switch_owner(profile)
+            self._wait_ready(dev, expect_phone_push_only=(profile == "phone"), expect_own_zone=True)
+            return dev
         return self.owner_phone
 
     def _send_retrying(self, device: Device, op: str, **args: str) -> dict:
@@ -2297,17 +2314,10 @@ class PhoneShareScenario:
         return self.report
 
     def step_ready(self) -> str:
-        out = []
-        for dev in (self.owner_phone, self.partner_phone):
-            deadline, snap = self.clock() + min(120.0, self.wait_timeout), dev.send("ping")
-            while snap.get("phase") in {"checking", None} and self.clock() < deadline:
-                self.sleep(self.poll); snap = dev.send("ping")
-            self._req(snap.get("environment") == "development", f"{dev.name}: expected development, got {snap.get('environment')!r}")
-            self._req(snap.get("phase") not in {"checking", "unavailable", "signedOut", None}, f"{dev.name}: not ready (phase {snap.get('phase')}, error {snap.get('lastError')})")
-            self._req(snap.get("phonePushOnly") is True, f"{dev.name}: expected phonePushOnly=true, got {snap.get('phonePushOnly')!r}")
-            if dev is self.owner_phone: self._req(own_zone_active(snap), "owner-phone: ownZoneActive is false")
-            out.append(f"{dev.name} {snap.get('phase')} (phonePushOnly=true)")
-        return ", ".join(out)
+        owner_snap = self._wait_ready(self.owner_phone, expect_phone_push_only=True, expect_own_zone=True)
+        partner_snap = self._wait_ready(self.partner_phone, expect_phone_push_only=True, expect_own_zone=False)
+        return (f"{self.owner_phone.name} {owner_snap.get('phase')} (phonePushOnly=true), "
+                f"{self.partner_phone.name} {partner_snap.get('phase')} (phonePushOnly=true)")
 
     def step_clean(self) -> str:
         for dev in (self.owner_phone, self.partner_phone): self._send_retrying(dev, "wipeCloud")
@@ -2370,9 +2380,7 @@ class PhoneShareScenario:
 
     def step_owner_mac_reconcile(self) -> str:
         mac = self._owner("mac")
-        ping = mac.send("ping")
-        self._req(ping.get("phonePushOnly") is False, f"owner-mac: expected phonePushOnly=false, got {ping.get('phonePushOnly')!r}")
-        self._req(own_zone_active(ping), "owner-mac: ownZoneActive is false")
+        self._wait_ready(mac, expect_phone_push_only=False, expect_own_zone=True)
         self._wait_for(
             mac, "syncing lab-phone-private and lab-phone-shared from moments-own + moments-shared",
             lambda s: (s.get("phase") == "sharedOwner" and "lab-phone-shared" in (s.get("sharedTrips") or [])

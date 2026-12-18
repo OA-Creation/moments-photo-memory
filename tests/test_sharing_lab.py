@@ -3663,14 +3663,20 @@ class PhoneShareScenarioTests(unittest.TestCase):
             self.previews_cached = set()
             self.pending_memories = []
             self.mac_syncs = 0
+            self.checking_pings_left = 0
 
         def send(self, op, **args):
             if op == 'ping':
                 ppo = self.phone_push_only
                 if 'wrong-phone-mode' in self.faults:
                     ppo = not ppo
+                if self.checking_pings_left > 0:
+                    self.checking_pings_left -= 1
+                    return {'environment': 'development', 'phase': 'checking',
+                            'ownZoneActive': False, 'phonePushOnly': ppo}
+                own_active = 'own-zone-never-active' not in self.faults
                 return {'environment': 'development', 'phase': self.phase,
-                        'ownZoneActive': True, 'phonePushOnly': ppo}
+                        'ownZoneActive': own_active, 'phonePushOnly': ppo}
             if op == 'wipeCloud':
                 self.cloud.clear()
                 self.phase = 'notShared'
@@ -3730,6 +3736,8 @@ class PhoneShareScenarioTests(unittest.TestCase):
                 self.cloud['partner_accepted'] = True
                 return {'phase': self.phase}
             if op == 'shareTrip':
+                if self.checking_pings_left > 0:
+                    raise lab.LabError(f'{self.name} shareTrip: changed nothing (phase checking)')
                 tid = args['trip']
                 self.shared_trips.add(tid)
                 if tid in self.trips:
@@ -3737,6 +3745,8 @@ class PhoneShareScenarioTests(unittest.TestCase):
                 self.cloud['owner_scope'] = set(self.shared_trips)
                 return {'phase': self.phase, 'sharedTrips': sorted(self.shared_trips)}
             if op == 'unshareTrip':
+                if self.checking_pings_left > 0:
+                    raise lab.LabError(f'{self.name} unshareTrip: changed nothing (phase checking)')
                 tid = args['trip']
                 self.shared_trips.discard(tid)
                 if tid in self.trips:
@@ -3911,6 +3921,34 @@ class PhoneShareScenarioTests(unittest.TestCase):
         self.assertTrue(report.passed, [(s.name, s.status, s.detail) for s in report.steps])
         self.assertEqual(switches, ['mac', 'phone', 'mac', 'phone', 'mac', 'phone', 'mac'])
 
+    def test_phone_share_waits_for_checking_and_own_zone_after_profile_switch(self):
+        """Regression for real lab run 20261218-111758: after switch_app boots a
+        fresh profile, the first ping(s) report phase=checking and ownZoneActive=false
+        until checkAccount + discoverRole + OwnZoneKeychain finish. Waiting in
+        _wait_ready lets both Owner-Mac and Owner-iPhone activate before acting."""
+        cloud = {}
+        profiles = {
+            'phone': self._FakePeer('owner', cloud, phone_push_only=True),
+            'mac': self._FakePeer('owner', cloud, phone_push_only=False),
+        }
+        profiles['phone'].checking_pings_left = 2
+
+        def switch_owner(profile):
+            dev = profiles[profile]
+            dev.checking_pings_left = 2
+            return dev
+
+        partner = self._FakePeer('partner', cloud, phone_push_only=True)
+        partner.checking_pings_left = 1
+        report = lab.PhoneShareScenario(
+            profiles['phone'], partner, 'partner@example.invalid',
+            switch_owner=switch_owner, run_id='test-delayed-ready', wait_timeout=2, poll=0.0,
+            direct_read_gap=0.0, sleep=lambda _: None,
+        ).run()
+        self.assertTrue(report.passed, [(s.name, s.status, s.detail) for s in report.steps])
+        self.assertEqual(profiles['mac'].checking_pings_left, 0)
+        self.assertEqual(profiles['phone'].checking_pings_left, 0)
+
     def test_phone_share_waits_past_direct_read_gate_before_negative_checks(self):
         sleeps = []
         report, _, _, _ = self._run(sleep=sleeps.append)
@@ -3926,6 +3964,7 @@ class PhoneShareScenarioTests(unittest.TestCase):
             (set(), set(), {'allow-partner-rename'}, 'owner_edit_and_q3_guard', 'Q3 violation'),
             (set(), set(), {'mutate-partner-title-on-refuse'}, 'owner_edit_and_q3_guard', 'Q3 violation'),
             (set(), {'wrong-phone-mode'}, set(), 'owner_mac_reconcile', 'phonePushOnly=false'),
+            (set(), {'own-zone-never-active'}, set(), 'owner_mac_reconcile', 'ownZoneActive is false'),
             (set(), {'own-preview-fetch-fails'}, set(), 'owner_mac_reconcile', 'failed to fetch phone-uploaded own preview'),
             (set(), {'mac-reconcile-drops-scope'}, set(), 'owner_mac_reconcile', 'reconcile dropped lab-phone-shared'),
             (set(), {'mac-reconcile-deletes-shared'}, set(), 'owner_mac_reconcile', 'reconcile deleted lab-phone-shared'),
