@@ -60,7 +60,7 @@ final class RecentTourUITests: PhoneTourCase {
         }
 
         // S6-iOS: long-press bind menu on Recent people avatars.
-        relaunchWithArgs(scenario: "threeChapters", more: ["-MomentsPhoneUITestPersonBindings"])
+        relaunchWithArgs(scenario: "threeChapters", more: ["-MomentsDailyCircles", "YES", "-MomentsPhoneUITestPersonBindings"])
         if openTab("tab.recent"),
            let avatar = find("recent.people.avatar.demo-person-alex", timeout: 8) {
             avatar.press(forDuration: 1.2)

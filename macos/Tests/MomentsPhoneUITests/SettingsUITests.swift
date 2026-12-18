@@ -156,8 +156,28 @@ final class SettingsUITests: PhoneUITestCase {
         XCTAssertEqual(killedSwitch.value as? String, "0", "Weather kill switch -MomentsWeather NO must force OFF")
     }
 
-    func testSettingsPersonBindingsGroupsAutoSendAddAndSwipeUnbind() {
+    func testSettingsPersonBindingsHiddenWhenDailyCirclesFlagIsOff() {
         launch(more: ["-MomentsPhoneUITestPersonBindings"])
+        expect("settings.open", "the settings button is missing").tap()
+        _ = expect("settings", "settings did not open")
+
+        let list: XCUIElement = app.collectionViews["settings"].firstMatch
+        let scrollTarget: XCUIElement = list.exists ? list : app
+        for _ in 0..<4 {
+            XCTAssertNil(
+                find("settings.personBindings", timeout: 0.5),
+                "Memories & Daily › Who photos auto-send to must stay hidden while DailyCirclesFlag is off"
+            )
+            scrollTarget.swipeUp()
+        }
+        XCTAssertNil(
+            find("settings.personBindings", timeout: 0.5),
+            "Memories & Daily › Who photos auto-send to must stay hidden while DailyCirclesFlag is off"
+        )
+    }
+
+    func testSettingsPersonBindingsGroupsAutoSendAddAndSwipeUnbind() {
+        launch(more: ["-MomentsDailyCircles", "YES", "-MomentsPhoneUITestPersonBindings"])
         expect("settings.open", "the settings button is missing").tap()
         _ = expect("settings", "settings did not open")
 

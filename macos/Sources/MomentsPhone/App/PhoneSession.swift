@@ -884,7 +884,7 @@ final class PhoneSession {
                 transitionGate: nil
             )
         }
-        if arguments.contains("-MomentsPhoneUITestPersonBindings") {
+        if isDailyEnabled() && arguments.contains("-MomentsPhoneUITestPersonBindings") {
             try Self.seedPersonBindingSamples(context: container.mainContext)
         }
         let session = PhoneSession(
@@ -904,7 +904,7 @@ final class PhoneSession {
             demo: demo
         )
         if startsStore {
-            if arguments.contains("-MomentsPhoneUITestPersonBindings") {
+            if isDailyEnabled() && arguments.contains("-MomentsPhoneUITestPersonBindings") {
                 session.people.refresh()
             }
             session.daily.refresh()

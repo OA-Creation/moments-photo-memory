@@ -31,7 +31,7 @@ final class SettingsTourUITests: PhoneTourCase {
 
         // S6-iOS: People auto-send bindings table (partner/other groups + local-only note).
         if app.state != .notRunning { app.terminate() }
-        launch(scenario: nil, open: nil, language: language, more: ["-MomentsPhoneUITestPersonBindings"])
+        launch(scenario: nil, open: nil, language: language, more: ["-MomentsDailyCircles", "YES", "-MomentsPhoneUITestPersonBindings"])
         if let button = find("settings.open") {
             button.tap()
             if let bindings = scrollToFind("settings.personBindings", swipeUp: true) {

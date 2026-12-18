@@ -277,7 +277,9 @@ struct SettingsPage: View {
                 sharingSection(model)
                 backupSection
                 aiSection
-                memoriesAndDailySection
+                if daily?.isDailyCirclesEnabled == true {
+                    memoriesAndDailySection
+                }
                 languageSection
                 weatherSection
                 widgetsSection
@@ -304,7 +306,9 @@ struct SettingsPage: View {
                     translationSettings.reload()
                 })
             case .personBindings:
-                PersonBindingSettingsView()
+                if daily?.isDailyCirclesEnabled == true {
+                    PersonBindingSettingsView()
+                }
             case .diagnostics(let shown):
                 PhoneSendDiagnosticsSheet(report: shown.report, isPushed: true)
             }
@@ -318,10 +322,14 @@ struct SettingsPage: View {
             }
             partnerAutoSave.refreshFromStore()
             translationSettings.reload()
-            daily?.reloadPersonBindings()
+            if daily?.isDailyCirclesEnabled == true {
+                daily?.reloadPersonBindings()
+            }
             weatherEnabled = WeatherSettings.isEnabled(in: weatherDefaults, arguments: weatherArguments)
             alwaysHideWidgetLockScreenText = widgetWriter.alwaysHideTextOnLockScreen
-            if router?.consumePendingSettingsSubpageRequest() == .personBindings, path.last != .personBindings {
+            if router?.consumePendingSettingsSubpageRequest() == .personBindings,
+               daily?.isDailyCirclesEnabled == true,
+               path.last != .personBindings {
                 path.append(.personBindings)
             }
         }

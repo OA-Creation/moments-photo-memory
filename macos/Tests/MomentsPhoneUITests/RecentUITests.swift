@@ -487,8 +487,28 @@ final class RecentUITests: PhoneUITestCase {
         _ = expectRootTitle(for: "tab.moments", "Moments heading should be visible after dismissing the People filter subpage")
     }
 
+    func testRecentPeopleAvatarHidesBindMenuWhenDailyCirclesFlagIsOff() {
+        launch(scenario: "threeChapters", more: ["-MomentsPhonePhotosAccess", "authorized"])
+        _ = expectRootTitle(for: "tab.recent", "the Recent heading did not appear")
+        _ = expect("recent.people.strip", "people strip did not appear")
+
+        let firstAvatar = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH 'recent.people.avatar.'"))
+            .firstMatch
+        XCTAssertTrue(firstAvatar.waitForExistence(timeout: timeout), "expected at least one avatar in Recent people strip")
+        firstAvatar.press(forDuration: 1.2)
+        XCTAssertFalse(
+            app.buttons["Us two"].firstMatch.waitForExistence(timeout: 1.0),
+            "bind context menu must stay hidden while DailyCirclesFlag is off"
+        )
+        XCTAssertFalse(
+            app.buttons["Manage people bindings…"].firstMatch.exists,
+            "manage people bindings action must stay hidden while DailyCirclesFlag is off"
+        )
+    }
+
     func testRecentPeopleAvatarLongPressBindsAndUnbinds() {
-        launch(scenario: "threeChapters", more: ["-MomentsPhoneUITestPersonBindings"])
+        launch(scenario: "threeChapters", more: ["-MomentsDailyCircles", "YES", "-MomentsPhoneUITestPersonBindings"])
         _ = expectRootTitle(for: "tab.recent", "the Recent heading did not appear")
         _ = expect("recent.people.strip", "people strip did not appear")
 

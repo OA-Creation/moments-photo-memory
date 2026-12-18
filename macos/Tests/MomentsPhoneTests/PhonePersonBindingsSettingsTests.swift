@@ -18,7 +18,8 @@ final class PhonePersonBindingsSettingsTests: XCTestCase {
             onLocalSave: { saved, deleted in
                 if !saved.isEmpty { savedBatches.append(saved) }
                 if !deleted.isEmpty { deletedBatches.append(deleted) }
-            }
+            },
+            dailyCirclesEnabled: { true }
         )
 
         let context = session.container.mainContext
@@ -98,6 +99,78 @@ final class PhonePersonBindingsSettingsTests: XCTestCase {
         session.daily.removePersonBinding(for: "p-partner")
         XCTAssertTrue(session.daily.personBindings.isEmpty)
         XCTAssertEqual(deletedBatches.last, [bindingSyncKey])
+    }
+
+    func testDailyCirclesFlagOffBlocksBindingReadsWritesAndClearsState() throws {
+        var flagEnabled = false
+        var saveCount = 0
+        let session = try PhoneSession.openInMemory(
+            scenario: .threeChapters,
+            startsStore: false,
+            onLocalSave: { saved, deleted in
+                if !saved.isEmpty || !deleted.isEmpty { saveCount += 1 }
+            },
+            dailyCirclesEnabled: { flagEnabled }
+        )
+
+        let context = session.container.mainContext
+        context.insert(DailyCircle(
+            id: "c-friends",
+            zoneName: "moments-circle-c-friends",
+            name: "Friends",
+            kind: .group
+        ))
+        try context.save()
+
+        // Flag OFF: refresh reads nothing, getters return nil, and mutations neither persist nor notify sync.
+        session.daily.refresh()
+        XCTAssertTrue(session.daily.bindingCircles.isEmpty)
+        XCTAssertTrue(session.daily.personBindings.isEmpty)
+        XCTAssertNil(session.daily.circleName(for: "c-friends"))
+        XCTAssertNil(session.daily.binding(for: "p-partner"))
+
+        let setResult = try session.daily.setPersonBinding(
+            for: "p-partner",
+            target: .partner,
+            autoSend: true,
+            relation: .kind(.partner)
+        )
+        XCTAssertTrue(setResult.isEmpty)
+        XCTAssertEqual(saveCount, 0)
+        XCTAssertTrue(PersonBindingStore.bindings(LibraryDecisions.shared).isEmpty)
+
+        let toggleResult = try session.daily.setPartnerAutoSend(true, for: "p-partner", relation: .kind(.partner))
+        XCTAssertTrue(toggleResult.isEmpty)
+        XCTAssertEqual(saveCount, 0)
+
+        let removeResult = session.daily.removePersonBinding(for: "p-partner")
+        XCTAssertTrue(removeResult.isEmpty)
+        XCTAssertEqual(saveCount, 0)
+
+        // Flip flag ON -> populates circles & bindings -> flip OFF -> refresh clears them cleanly.
+        flagEnabled = true
+        session.daily.refresh()
+        XCTAssertEqual(session.daily.bindingCircles.map(\.id), ["c-friends"])
+        XCTAssertEqual(session.daily.circleName(for: "c-friends"), "Friends")
+        try session.daily.setPersonBinding(for: "p-partner", target: .partner, autoSend: true, relation: .kind(.partner))
+        XCTAssertNotNil(session.daily.binding(for: "p-partner"))
+        let savedWhileOn = saveCount
+
+        flagEnabled = false
+        let revisionBeforeClear = session.daily.bindingsRevision
+        session.daily.refresh()
+        XCTAssertTrue(session.daily.bindingCircles.isEmpty)
+        XCTAssertTrue(session.daily.personBindings.isEmpty)
+        XCTAssertNil(session.daily.binding(for: "p-partner"))
+        XCTAssertNil(session.daily.circleName(for: "c-friends"))
+        XCTAssertGreaterThan(session.daily.bindingsRevision, revisionBeforeClear)
+
+        // Mutations remain blocked after flipping OFF (persisted store stays untouched, no new sync notification).
+        _ = session.daily.removePersonBinding(for: "p-partner")
+        XCTAssertEqual(saveCount, savedWhileOn)
+        XCTAssertNotNil(PersonBindingStore.bindings(LibraryDecisions.shared).binding(for: "p-partner"))
+        // Clean up seeded decision key so sibling tests start empty.
+        PersonBindingStore.save(PersonRecipientBindings(), defaults: LibraryDecisions.shared)
     }
 
     func testPhoneRouterConsumesPendingPersonBindingsSettingsRequestOnce() {
