@@ -100,7 +100,6 @@ final class CoupleRitualEngineGateAndLeaveTests: XCTestCase {
             value: try XCTUnwrap(LibraryDecisions.encode(try XCTUnwrap(CrossDeviceSyncKeys.encodeStringSet(["cap-opened-1"])))),
             updatedAt: t0
         )
-        for model in [sharedTrip, privateTrip] as [AnyObject] { _ = model }
         ctx.insert(sharedTrip)
         ctx.insert(privateTrip)
         ctx.insert(sharedPhoto)
@@ -306,17 +305,25 @@ final class CoupleRitualEngineGateAndLeaveTests: XCTestCase {
 
         let keptCapsules = try verify.fetch(FetchDescriptor<TimeCapsule>()).sorted { $0.id < $1.id }
         XCTAssertEqual(keptCapsules.map(\.id), ["cap-own-dangling-trip", "cap-own-keep"])
-        XCTAssertNil(keptCapsules.first { $0.id == "cap-own-dangling-trip" }?.tripID)
+        let clearedCap = try XCTUnwrap(keptCapsules.first { $0.id == "cap-own-dangling-trip" })
+        XCTAssertNil(clearedCap.tripID)
+        XCTAssertGreaterThan(clearedCap.updatedAt, t0)
         XCTAssertEqual(keptCapsules.first { $0.id == "cap-own-keep" }?.tripID, "t-own")
 
         let keptMilestones = try verify.fetch(FetchDescriptor<MilestoneDate>()).sorted { $0.id < $1.id }
         XCTAssertEqual(keptMilestones.map(\.id), ["ms-own-dangling", "ms-own-keep"])
-        XCTAssertNil(keptMilestones.first { $0.id == "ms-own-dangling" }?.linkedTripID)
+        let clearedMs = try XCTUnwrap(keptMilestones.first { $0.id == "ms-own-dangling" })
+        XCTAssertNil(clearedMs.linkedTripID)
+        XCTAssertGreaterThan(clearedMs.updatedAt, t0)
+        XCTAssertEqual(clearedMs.updatedBy, MomentsAccount.localID)
         XCTAssertEqual(keptMilestones.first { $0.id == "ms-own-keep" }?.linkedTripID, "t-own")
 
         let keptWishes = try verify.fetch(FetchDescriptor<WishlistPlace>()).sorted { $0.id < $1.id }
         XCTAssertEqual(keptWishes.map(\.id), ["wp-own-dangling", "wp-own-keep"])
-        XCTAssertNil(keptWishes.first { $0.id == "wp-own-dangling" }?.visitedTripID)
+        let clearedWish = try XCTUnwrap(keptWishes.first { $0.id == "wp-own-dangling" })
+        XCTAssertNil(clearedWish.visitedTripID)
+        XCTAssertGreaterThan(clearedWish.updatedAt, t0)
+        XCTAssertEqual(clearedWish.updatedBy, MomentsAccount.localID)
         XCTAssertEqual(keptWishes.first { $0.id == "wp-own-keep" }?.visitedTripID, "t-own")
     }
 
@@ -672,5 +679,125 @@ final class CoupleRitualEngineGateAndLeaveTests: XCTestCase {
         let phoneOwnBackOn = await phoneEngine.testPendingKeys(for: ownZoneID)
         XCTAssertTrue(phoneSharedBackOn.saves.contains(msKey), "phonePushOnly .shared must resume uploading after OFF -> ON")
         XCTAssertTrue(phoneOwnBackOn.saves.contains(openedKey), "phonePushOnly .own must resume uploading openedIDs after OFF -> ON")
+    }
+
+    // MARK: - 7. Review Fix (3): OwnZoneGhostEviction flag-OFF protection & fail-closed fetch error
+
+    func testOwnZoneGhostEvictionFlagOffPreservesAllRitualsAndFetchErrorFailsClosed() async throws {
+        struct SimulatedFetchError: Error {}
+
+        // Part A: Flag OFF must NEVER evict MemoryStamp, empty TimeCapsule, MilestoneDate,
+        // WishlistPlace, or LocalDecision(capsuleOpenedIDs) even when a ghost photo is evicted.
+        let offContainer = try makeContainer()
+        let offCtx = offContainer.mainContext
+        let ghostPhoto = MediaItem(id: "m-ghost-off", captureDate: t0, width: 800, height: 600, source: .file, updatedAt: t0)
+        ghostPhoto.sourceRaw = SyncModelCoding.sharedSourceRaw
+        ghostPhoto.ownerAccountID = SyncAccountMap.localAlias
+        let emptyMem = Memory(id: "mem-empty-off", text: "   ", authorAccountID: SyncAccountMap.localAlias, createdAt: t0, updatedAt: t0, mediaItem: ghostPhoto)
+        let stampOff = MemoryStamp(memoryID: "mem-empty-off", accountID: SyncAccountMap.localAlias, stampKindRaw: MemoryStampKind.love.rawValue, changedAt: t0)
+        let emptyCapOff = TimeCapsule(id: "cap-empty-off", mediaID: "m-ghost-off", text: "   ", unlockDayKey: "2028-06-15", sealedAt: t0, createdAt: t0, updatedAt: t0)
+        let msOff = MilestoneDate(id: "ms-off", title: "Off Milestone", kind: .custom, dayKey: "2024-05-01", createdAt: t0, updatedAt: t0)
+        let wpOff = WishlistPlace(id: "wp-off", displayName: "Off Harbor", createdAt: t0, updatedAt: t0)
+        let openedOff = LocalDecision(
+            key: CrossDeviceSyncKeys.capsuleOpenedIDsKey,
+            value: try XCTUnwrap(LibraryDecisions.encode(try XCTUnwrap(CrossDeviceSyncKeys.encodeStringSet(["cap-off-1"])))),
+            updatedAt: t0
+        )
+        offCtx.insert(ghostPhoto)
+        offCtx.insert(emptyMem)
+        offCtx.insert(stampOff)
+        offCtx.insert(emptyCapOff)
+        offCtx.insert(msOff)
+        offCtx.insert(wpOff)
+        offCtx.insert(openedOff)
+        try offCtx.save()
+
+        let offOutcome = try await OwnZoneGhostEviction.evictUnbackedGhosts(
+            in: offCtx,
+            ownZoneBaseKeys: [
+                SyncRecordKey(.mediaItem, "m-ghost-off"),
+                SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.capsuleOpenedIDsRecordID),
+            ],
+            otherZonesHold: { _ in false },
+            previews: nil,
+            avatars: nil,
+            photosSource: nil,
+            coupleRitualsEnabled: false
+        )
+        try offCtx.save()
+        XCTAssertEqual(offOutcome.evictedMediaCount, 1)
+        XCTAssertEqual(try offCtx.fetch(FetchDescriptor<MemoryStamp>()).map(\.id), [stampOff.id], "flag OFF must not evict MemoryStamp")
+        XCTAssertEqual(try offCtx.fetch(FetchDescriptor<TimeCapsule>()).map(\.id), ["cap-empty-off"], "flag OFF must not evict empty TimeCapsule")
+        XCTAssertEqual(try offCtx.fetch(FetchDescriptor<MilestoneDate>()).map(\.id), ["ms-off"], "flag OFF must not evict MilestoneDate")
+        XCTAssertEqual(try offCtx.fetch(FetchDescriptor<WishlistPlace>()).map(\.id), ["wp-off"], "flag OFF must not evict WishlistPlace")
+        XCTAssertEqual(try offCtx.fetch(FetchDescriptor<LocalDecision>()).map(\.key), [CrossDeviceSyncKeys.capsuleOpenedIDsKey], "flag OFF must not evict openedIDs decision")
+
+        // Part B: Flag ON with surviving own standalone rituals preserves all rituals AND keeps
+        // `hasAnySurvivingOwnContent == true` so `moments.capsule.openedIDs` is NOT evicted.
+        let onContainer = try makeContainer()
+        let onCtx = onContainer.mainContext
+        onCtx.insert(TimeCapsule(id: "cap-own-standalone", text: "Standalone", unlockDayKey: "2028-06-15", sealedAt: t0, createdAt: t0, updatedAt: t0))
+        onCtx.insert(MilestoneDate(id: "ms-own-keep", title: "Keep", kind: .custom, dayKey: "2024-06-15", createdAt: t0, updatedAt: t0))
+        onCtx.insert(WishlistPlace(id: "wp-own-keep", displayName: "Keep Bay", createdAt: t0, updatedAt: t0))
+        onCtx.insert(LocalDecision(
+            key: CrossDeviceSyncKeys.capsuleOpenedIDsKey,
+            value: try XCTUnwrap(LibraryDecisions.encode(try XCTUnwrap(CrossDeviceSyncKeys.encodeStringSet(["cap-own-standalone"])))),
+            updatedAt: t0
+        ))
+        try onCtx.save()
+
+        let onOutcome = try await OwnZoneGhostEviction.evictUnbackedGhosts(
+            in: onCtx,
+            ownZoneBaseKeys: [SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.capsuleOpenedIDsRecordID)],
+            otherZonesHold: { _ in false },
+            previews: nil,
+            avatars: nil,
+            photosSource: nil,
+            coupleRitualsEnabled: true
+        )
+        try onCtx.save()
+        XCTAssertEqual(onOutcome.evictedDecisionCount, 0, "surviving own rituals must keep hasAnySurvivingOwnContent true and preserve openedIDs")
+        XCTAssertEqual(try onCtx.fetch(FetchDescriptor<TimeCapsule>()).map(\.id), ["cap-own-standalone"])
+        XCTAssertEqual(try onCtx.fetch(FetchDescriptor<MilestoneDate>()).map(\.id), ["ms-own-keep"])
+        XCTAssertEqual(try onCtx.fetch(FetchDescriptor<WishlistPlace>()).map(\.id), ["wp-own-keep"])
+        XCTAssertEqual(try onCtx.fetch(FetchDescriptor<LocalDecision>()).map(\.key), [CrossDeviceSyncKeys.capsuleOpenedIDsKey])
+
+        // Part C: Failed MilestoneDate/WishlistPlace fetch while flag ON must fail closed (throw
+        // before mutating context, evicting ZERO media or decisions).
+        let errContainer = try makeContainer()
+        let errCtx = errContainer.mainContext
+        let errGhost = MediaItem(id: "m-ghost-err", captureDate: t0, width: 800, height: 600, source: .file, updatedAt: t0)
+        errGhost.sourceRaw = SyncModelCoding.sharedSourceRaw
+        errGhost.ownerAccountID = SyncAccountMap.localAlias
+        errCtx.insert(errGhost)
+        errCtx.insert(LocalDecision(
+            key: CrossDeviceSyncKeys.capsuleOpenedIDsKey,
+            value: try XCTUnwrap(LibraryDecisions.encode(try XCTUnwrap(CrossDeviceSyncKeys.encodeStringSet(["cap-err-1"])))),
+            updatedAt: t0
+        ))
+        try errCtx.save()
+
+        var threwFetchError = false
+        do {
+            _ = try await OwnZoneGhostEviction.evictUnbackedGhosts(
+                in: errCtx,
+                ownZoneBaseKeys: [
+                    SyncRecordKey(.mediaItem, "m-ghost-err"),
+                    SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.capsuleOpenedIDsRecordID),
+                ],
+                otherZonesHold: { _ in false },
+                previews: nil,
+                avatars: nil,
+                photosSource: nil,
+                coupleRitualsEnabled: true,
+                fetchCoupleRituals: { _ in throw SimulatedFetchError() }
+            )
+        } catch is SimulatedFetchError {
+            threwFetchError = true
+        }
+        XCTAssertTrue(threwFetchError, "failed MilestoneDate/WishlistPlace fetch must propagate instead of swallowing with try?")
+        XCTAssertFalse(errCtx.hasChanges, "failed fetch must abort before mutating ModelContext")
+        XCTAssertEqual(try errCtx.fetch(FetchDescriptor<MediaItem>()).map(\.id), ["m-ghost-err"])
+        XCTAssertEqual(try errCtx.fetch(FetchDescriptor<LocalDecision>()).map(\.key), [CrossDeviceSyncKeys.capsuleOpenedIDsKey])
     }
 }

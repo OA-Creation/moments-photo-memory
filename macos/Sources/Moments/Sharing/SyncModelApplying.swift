@@ -1524,7 +1524,8 @@ enum OwnZoneGhostEviction {
         avatars: PersonAvatarFiles?,
         photosSource: (any PhotosAssetSource)?,
         dailyCirclesEnabled: Bool = DailyCirclesFlag.isEnabled,
-        coupleRitualsEnabled: Bool = CoupleRitualsFlag.isEnabled
+        coupleRitualsEnabled: Bool = CoupleRitualsFlag.isEnabled,
+        fetchCoupleRituals: ((ModelContext) throws -> (milestones: [MilestoneDate], wishlist: [WishlistPlace]))? = nil
     ) async throws -> Result {
         var result = Result()
 
@@ -1556,6 +1557,21 @@ enum OwnZoneGhostEviction {
             writtenMediaIDs.insert(note.mediaID)
         }
         let allTimeCapsules = try context.fetch(FetchDescriptor<TimeCapsule>())
+        let allMilestones: [MilestoneDate]
+        let allWishlistPlaces: [WishlistPlace]
+        if coupleRitualsEnabled {
+            if let fetchCoupleRituals {
+                let fetched = try fetchCoupleRituals(context)
+                allMilestones = fetched.milestones
+                allWishlistPlaces = fetched.wishlist
+            } else {
+                allMilestones = try context.fetch(FetchDescriptor<MilestoneDate>())
+                allWishlistPlaces = try context.fetch(FetchDescriptor<WishlistPlace>())
+            }
+        } else {
+            allMilestones = []
+            allWishlistPlaces = []
+        }
         for capsule in allTimeCapsules where hasNonEmptyText(capsule.text) {
             if let mediaID = capsule.mediaID, !mediaID.isEmpty {
                 writtenMediaIDs.insert(mediaID)
@@ -1697,14 +1713,16 @@ enum OwnZoneGhostEviction {
             where evictedMediaIDs.contains(scan.id) {
                 context.delete(scan)
             }
-            if !evictedMemoryIDs.isEmpty {
-                for stamp in try context.fetch(FetchDescriptor<MemoryStamp>())
-                where evictedMemoryIDs.contains(stamp.memoryID) {
-                    context.delete(stamp)
+            if coupleRitualsEnabled {
+                if !evictedMemoryIDs.isEmpty {
+                    for stamp in try context.fetch(FetchDescriptor<MemoryStamp>())
+                    where evictedMemoryIDs.contains(stamp.memoryID) {
+                        context.delete(stamp)
+                    }
                 }
-            }
-            for capsule in allTimeCapsules where capsule.mediaID.map(evictedMediaIDs.contains) == true {
-                context.delete(capsule)
+                for capsule in allTimeCapsules where capsule.mediaID.map(evictedMediaIDs.contains) == true {
+                    context.delete(capsule)
+                }
             }
             for item in evictedItems {
                 context.delete(item)
@@ -1870,12 +1888,12 @@ enum OwnZoneGhostEviction {
             let survivingCapsules = allTimeCapsules.contains {
                 AuthorNames.isLocal($0.authorAccountID) && $0.mediaID.map(evictedMediaIDs.contains) != true
             }
-            let survivingMilestones = (try? context.fetch(FetchDescriptor<MilestoneDate>()))?.contains {
+            let survivingMilestones = allMilestones.contains {
                 AuthorNames.isLocal($0.createdByAccountID)
-            } ?? false
-            let survivingWishlist = (try? context.fetch(FetchDescriptor<WishlistPlace>()))?.contains {
+            }
+            let survivingWishlist = allWishlistPlaces.contains {
                 AuthorNames.isLocal($0.proposedByAccountID)
-            } ?? false
+            }
             hasSurvivingOwnCoupleRituals = survivingCapsules || survivingMilestones || survivingWishlist
         } else {
             hasSurvivingOwnCoupleRituals = false

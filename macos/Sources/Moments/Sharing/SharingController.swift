@@ -242,13 +242,6 @@ final class SharingController {
         #endif
     }
 
-    private var effectiveCoupleRitualsEnabled: Bool {
-        #if DEBUG
-        if let override = debugCoupleRitualsOverride.withLock({ $0 }) { return override }
-        #endif
-        return CoupleRitualsFlag.isEnabled
-    }
-
     private func makeCoupleRitualsEnabledProvider() -> @Sendable () -> Bool {
         #if DEBUG
         let overrideLock = debugCoupleRitualsOverride
@@ -2377,12 +2370,14 @@ final class SharingController {
             }
         }
 
+        let clearedAt = Date.now
         for capsule in try context.fetch(FetchDescriptor<TimeCapsule>()) {
             if !AuthorNames.isLocal(capsule.authorAccountID)
                 || capsule.mediaID.map(removedMediaIDs.contains) == true {
                 context.delete(capsule)
             } else if let tripID = capsule.tripID, removedTripIDs.contains(tripID) {
                 capsule.tripID = nil
+                capsule.updatedAt = clearedAt
             }
         }
 
@@ -2391,6 +2386,8 @@ final class SharingController {
                 context.delete(milestone)
             } else if let tripID = milestone.linkedTripID, removedTripIDs.contains(tripID) {
                 milestone.linkedTripID = nil
+                milestone.updatedAt = clearedAt
+                milestone.updatedBy = MomentsAccount.localID
             }
         }
 
@@ -2399,6 +2396,8 @@ final class SharingController {
                 context.delete(place)
             } else if let tripID = place.visitedTripID, removedTripIDs.contains(tripID) {
                 place.visitedTripID = nil
+                place.updatedAt = clearedAt
+                place.updatedBy = MomentsAccount.localID
             }
         }
 

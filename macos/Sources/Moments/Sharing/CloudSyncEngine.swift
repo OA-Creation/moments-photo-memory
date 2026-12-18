@@ -3784,6 +3784,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         var missing: [(id: CKRecord.ID, type: CKRecord.RecordType)] = []
         let keys = slot.state.allBaseKeys()
         for key in keys {
+            if !isCoupleRitualsEnabled && SyncCoordinator.isCoupleRitualKey(key) { continue }
             guard let entry = slot.state.baseEntry(for: key), !present.contains(entry.recordName),
                   let wireType = SyncWireNames.recordTypeName(key.type, in: slot.space) else { continue }
             let deletion = (id: CKRecord.ID(recordName: entry.recordName, zoneID: slot.zoneID), type: wireType)
