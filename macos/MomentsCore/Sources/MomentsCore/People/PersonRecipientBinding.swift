@@ -203,6 +203,10 @@ public struct PersonRecipientBindings: Equatable, Sendable {
         return PersonRecipientBindings(copy)
     }
 
+    public func removingPartner() -> PersonRecipientBindings {
+        PersonRecipientBindings(values.filter { $0.value.target != .partner })
+    }
+
     public func removingCircle(_ circleID: String) -> PersonRecipientBindings {
         let target = PersonRecipientTarget.circle(circleID)
         return PersonRecipientBindings(values.filter { $0.value.target != target })

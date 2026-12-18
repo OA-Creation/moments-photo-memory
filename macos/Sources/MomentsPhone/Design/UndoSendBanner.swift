@@ -26,7 +26,7 @@ struct UndoSendBanner: View {
         let subtitle = Self.subtitleKind(for: state)
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                DailyRecipientBadge(initials: state.avatarInitials, avatars: avatars, side: 28, isCouple: state.recipientNames.count == 1)
+                DailyRecipientBadge(initials: state.avatarInitials, avatars: avatars, side: 28, isCouple: state.isCoupleOnly)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Sent to \(formattedRecipientList)", tableName: "Recent")

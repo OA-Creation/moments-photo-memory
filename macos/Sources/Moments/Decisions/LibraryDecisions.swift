@@ -206,6 +206,54 @@ final class LibraryDecisions: DecisionStore, @unchecked Sendable {
         }
     }
 
+    /// Updates a single key in the in-memory cache after it has already been
+    /// persisted directly to `LocalDecision`, clearing any pending `dirty` flag
+    /// for that key so an earlier queued `writeDirty()` cannot overwrite the
+    /// newer store write. Never scans unrelated `LocalDecision` rows.
+    @MainActor
+    func applyPersistedValue(
+        _ value: Any?,
+        forKey key: String,
+        container: ModelContainer? = nil,
+        postNotification: Bool = false
+    ) {
+        let matchesConfiguredStore: Bool
+        if let container, let configuredContainer = context?.container {
+            matchesConfiguredStore = configuredContainer === container
+        } else {
+            matchesConfiguredStore = true
+        }
+        if matchesConfiguredStore {
+            lock.lock()
+            dirty.remove(key)
+            if let value {
+                values[key] = value
+            } else {
+                values.removeValue(forKey: key)
+            }
+            lock.unlock()
+        }
+        if postNotification {
+            NotificationCenter.default.post(name: .libraryDecisionChanged, object: key)
+        }
+    }
+
+    /// Reloads a single `LocalDecision` key from the configured store without
+    /// scanning unrelated rows, clearing any stale `dirty` entry for that key.
+    @MainActor
+    func reloadKeyFromStore(_ key: String, postNotification: Bool = true) {
+        guard let context else {
+            if postNotification {
+                NotificationCenter.default.post(name: .libraryDecisionChanged, object: key)
+            }
+            return
+        }
+        var descriptor = FetchDescriptor<LocalDecision>(predicate: #Predicate { $0.key == key })
+        descriptor.fetchLimit = 1
+        let storedValue = (try? context.fetch(descriptor))?.first.flatMap { Self.decode($0.value) }
+        applyPersistedValue(storedValue, forKey: key, postNotification: postNotification)
+    }
+
     @MainActor
     private func writeDirty() {
         lock.lock()

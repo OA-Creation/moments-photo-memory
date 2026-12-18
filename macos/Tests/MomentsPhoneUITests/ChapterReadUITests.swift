@@ -402,4 +402,108 @@ final class ChapterReadUITests: PhoneUITestCase {
             "ChapterRead cover height changed after Back tap (before=\(beforeCoverHeight), after=\(tapSettledCoverHeight))"
         )
     }
+
+    func testChapterRouteCardVisibleSwitchesStopAndExpandsLargeMap() {
+        let captureAppearance = ProcessInfo.processInfo.environment["M4_APPEARANCE"]
+        let shouldCapture = ProcessInfo.processInfo.environment["M4_CAPTURE_SHOTS"] == "1"
+        if let captureAppearance {
+            XCUIDevice.shared.appearance = captureAppearance == "dark" ? .dark : .light
+        }
+        defer {
+            if captureAppearance != nil { XCUIDevice.shared.appearance = .light }
+        }
+        func attachShot(_ name: String) {
+            guard shouldCapture else { return }
+            settle(0.8)
+            let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+        let suffix = captureAppearance == "dark" ? "dark" : "light"
+
+        launch(open: "chapter/journeyB", language: "zh-Hans", more: ["-MomentsPhoneUITestChapterRouteSamples"])
+
+        let routeCard: XCUIElement = expect("chapter.route.card", "the compact route card did not appear below the chapter cover")
+        XCTAssertGreaterThanOrEqual(routeCard.frame.height, 122, "Compact route card height should be >= 122 pt, got \(routeCard.frame.height)")
+        XCTAssertLessThanOrEqual(routeCard.frame.height, 148, "Compact route card height should be <= 148 pt, got \(routeCard.frame.height)")
+
+        let summary: XCUIElement = expect("chapter.route.selectedSummary", "selected stop summary missing on route card")
+        XCTAssertTrue(summary.label.contains("京都"), "Default selected stop should be 京都: \(summary.label)")
+        XCTAssertTrue(summary.label.contains("1–2"), "Default selected stop should show day range 1–2: \(summary.label)")
+        attachShot("m4-route-card-\(suffix)")
+
+        let stop2: XCUIElement = expect("chapter.route.stop.2", "second route stop marker missing on compact card")
+        stop2.tap()
+        settle(0.3)
+        XCTAssertTrue(summary.label.contains("宇治"), "Tapping stop 2 should switch summary to 宇治: \(summary.label)")
+
+        let expandButton: XCUIElement = expect("chapter.route.expand", "Expand Map button missing on route card")
+        expandButton.tap()
+
+        expect("chapter.route.map", "tapping Expand Map did not open the large route map")
+        let headline: XCUIElement = expect("chapter.route.map.headline", "route headline missing on expanded map")
+        XCTAssertTrue(headline.label.contains("京都") && headline.label.contains("大阪"), "Unexpected route headline: \(headline.label)")
+        attachShot("m4-route-map-\(suffix)")
+
+        let chip3: XCUIElement = expect("chapter.route.map.chip.3", "stop 3 chip missing on expanded map")
+        chip3.tap()
+        settle(0.8)
+        let detail: XCUIElement = expect("chapter.route.map.selectedDetail", "selected stop detail missing on expanded map")
+        XCTAssertTrue(detail.label.contains("大阪"), "Tapping stop 3 chip should update detail to 大阪: \(detail.label)")
+
+        // Focusing Osaka (span 0.14°) moves Kyoto (~0.32° away) off-screen; tapping fitAll must bring both back on-screen.
+        let windowFrame: CGRect = app.windows.firstMatch.frame
+        let pin1: XCUIElement = app.descendants(matching: .any)["chapter.route.map.pin.1"].firstMatch
+        let pin3: XCUIElement = app.descendants(matching: .any)["chapter.route.map.pin.3"].firstMatch
+        XCTAssertTrue(
+            !pin1.exists || !windowFrame.intersects(pin1.frame),
+            "Focusing Osaka should move Kyoto pin off-screen before testing fitAll (pin1=\(pin1.frame), window=\(windowFrame))"
+        )
+
+        expect("chapter.route.map.fitAll", "All (fitAll) button missing on expanded route map").tap()
+        settle(0.9)
+        XCTAssertTrue(pin1.waitForExistence(timeout: timeout), "Tapping fitAll did not bring Kyoto pin back")
+        XCTAssertTrue(pin3.waitForExistence(timeout: timeout), "Tapping fitAll lost Osaka pin")
+        XCTAssertTrue(windowFrame.intersects(pin1.frame), "Tapping fitAll did not frame Kyoto pin on-screen (pin1=\(pin1.frame))")
+        XCTAssertTrue(windowFrame.intersects(pin3.frame), "Tapping fitAll did not frame Osaka pin on-screen (pin3=\(pin3.frame))")
+
+        expect("chapter.route.map.close", "Close button missing on expanded route map").tap()
+        XCTAssertTrue(
+            app.descendants(matching: .any)["chapter.route.map"].waitForNonExistence(timeout: timeout),
+            "Expanded route map did not dismiss cleanly"
+        )
+        expect("chapter.route.card", "compact route card did not remain visible after closing large map")
+
+        // Re-open, select stop 2 (宇治 -> Day 3 / 2月3日), tap Jump to day, and verify day header sits cleanly below the collapsed top bar.
+        expect("chapter.route.expand", "Expand Map button missing before jumpToDay test").tap()
+        expect("chapter.route.map", "re-opening large route map failed")
+        expect("chapter.route.map.chip.2", "stop 2 chip missing on expanded map").tap()
+        settle(0.4)
+        expect("chapter.route.map.jumpToDay", "Jump to day button missing on expanded map").tap()
+        XCTAssertTrue(
+            app.descendants(matching: .any)["chapter.route.map"].waitForNonExistence(timeout: timeout),
+            "Tapping Jump to day did not dismiss the large route map"
+        )
+        settle(0.8)
+
+        let topBarTitle: XCUIElement = expect("chapter.bar.title", "Jumping to Day 3 should collapse the chapter top bar")
+        let targetDayHeader: XCUIElement = app.descendants(matching: .any)
+            .matching(identifier: "chapter.day")
+            .staticTexts
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "2月3日"))
+            .firstMatch
+        XCTAssertTrue(targetDayHeader.waitForExistence(timeout: timeout), "Jumping to Day 3 did not bring 2月3日 day header into view")
+        XCTAssertGreaterThanOrEqual(
+            targetDayHeader.frame.minY,
+            topBarTitle.frame.maxY - 2,
+            "Jumped day header must sit below the collapsed top bar (dayMinY=\(targetDayHeader.frame.minY), topBarMaxY=\(topBarTitle.frame.maxY))"
+        )
+        XCTAssertLessThan(
+            targetDayHeader.frame.minY,
+            windowFrame.height * 0.7,
+            "Jumped day header should sit in the upper viewport (dayMinY=\(targetDayHeader.frame.minY))"
+        )
+        attachShot("m4-route-jump-\(suffix)")
+    }
 }
