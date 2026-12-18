@@ -325,6 +325,10 @@ struct TranslatedTextBlock: View {
     let font: Font
     /// Ink color (defaults to `Paper.ink`).
     let foregroundStyle: Color
+    /// Muted ink for the quiet translation footnote (defaults to `Paper.muted`).
+    let footnoteMutedStyle: Color
+    /// Accent color for footnote toggle/download actions (defaults to `Paper.accent`).
+    let footnoteAccentStyle: Color
     /// Line spacing for serif reading rhythm.
     let lineSpacing: CGFloat
     /// Optional `InkReveal` key for newly arrived partner memories.
@@ -381,6 +385,8 @@ struct TranslatedTextBlock: View {
         presentation: TranslatedTextPresentation = .expanded,
         font: Font = PaperType.memory,
         foregroundStyle: Color = Paper.ink,
+        footnoteMutedStyle: Color = Paper.muted,
+        footnoteAccentStyle: Color = Paper.accent,
         lineSpacing: CGFloat = 2,
         inkRevealKey: String? = nil,
         textSelectionEnabled: Bool = false,
@@ -402,6 +408,8 @@ struct TranslatedTextBlock: View {
         self.presentation = presentation
         self.font = font
         self.foregroundStyle = foregroundStyle
+        self.footnoteMutedStyle = footnoteMutedStyle
+        self.footnoteAccentStyle = footnoteAccentStyle
         self.lineSpacing = lineSpacing
         self.inkRevealKey = inkRevealKey
         self.textSelectionEnabled = textSelectionEnabled
@@ -646,16 +654,16 @@ struct TranslatedTextBlock: View {
             case .showingTranslation(let provider, _):
                 HStack(spacing: 4) {
                     Text(String(localized: "Translated by \(provider)", table: "Translation"))
-                        .foregroundStyle(Paper.muted)
+                        .foregroundStyle(footnoteMutedStyle)
                         .modifier(OptionalAccessibilityID(id: accessibilityIDPrefix.map { "\($0).footnote" }))
                     Text(verbatim: "·")
-                        .foregroundStyle(Paper.muted)
+                        .foregroundStyle(footnoteMutedStyle)
                         .accessibilityHidden(true)
                     Button {
                         toggleOriginal()
                     } label: {
                         Text("Show original", tableName: "Translation")
-                            .foregroundStyle(Paper.accent)
+                            .foregroundStyle(footnoteAccentStyle)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -666,16 +674,16 @@ struct TranslatedTextBlock: View {
                 let langName = TranslatedTextFormatting.localizedLanguageName(for: sourceLanguage)
                 HStack(spacing: 4) {
                     Text(String(localized: "\(langName) original", table: "Translation"))
-                        .foregroundStyle(Paper.muted)
+                        .foregroundStyle(footnoteMutedStyle)
                         .modifier(OptionalAccessibilityID(id: accessibilityIDPrefix.map { "\($0).footnote" }))
                     Text(verbatim: "·")
-                        .foregroundStyle(Paper.muted)
+                        .foregroundStyle(footnoteMutedStyle)
                         .accessibilityHidden(true)
                     Button {
                         toggleOriginal()
                     } label: {
                         Text("Show translation", tableName: "Translation")
-                            .foregroundStyle(Paper.accent)
+                            .foregroundStyle(footnoteAccentStyle)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -694,7 +702,7 @@ struct TranslatedTextBlock: View {
                                 .inlineIcon()
                             Text("Tap to download language", tableName: "Translation")
                         }
-                        .foregroundStyle(Paper.accent)
+                        .foregroundStyle(footnoteAccentStyle)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
