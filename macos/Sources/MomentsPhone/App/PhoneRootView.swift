@@ -492,6 +492,10 @@ private struct PhoneSessionView: View {
             case .photo(let photoID, let memoryID, let opensForWriting):
                 WritingPage(photoID: photoID, memoryID: memoryID, opensForWriting: opensForWriting)
                     .phoneInteractivePopEnabled()
+            case .dailyFeed(let momentID):
+                DailyFeedPage(initialMomentID: momentID)
+                    .phoneInteractivePopEnabled()
+                    .phoneSidewaysSwipeGuard()
             case .recentLocalPhoto(let localPhotoID):
                 WritingPage(
                     photoID: localPhotoID,
@@ -768,7 +772,7 @@ enum PhonePartnerActivityTracker {
             return currentID == photoID
         case .recentLocalPhoto(let localID):
             return localID == photoID || router.recentLocalDeck?.photo(for: localID)?.libraryPhotoID == photoID
-        case .chapter, nil:
+        case .chapter, .dailyFeed, nil:
             return false
         }
     }

@@ -49,7 +49,7 @@ extension SyncRecordType {
             return [.shared, .ownPreviews]
         case .place, .tag, .trip, .mediaItem, .memory, .memoryRevision, .mediaTag, .favorite, .placeOverride,
              .userGroup, .userGroupItem, .photoNote, .placeNote, .collectionMemory, .comment,
-             .memoryStamp, .timeCapsule:
+             .memoryStamp, .timeCapsule, .milestoneDate, .wishlistPlace:
             return [.shared, .own]
         case .person, .peopleGroup, .knownPlaceBook, .faceObservation:
             return [.own]
@@ -296,6 +296,10 @@ public struct OwnZoneScope: Sendable {
         switch record.type {
         case .mediaItem, .userGroup:
             return accounts.role(of: record.fields["ownerAccountID"]?.stringValue) == .me
+        case .milestoneDate:
+            return accounts.role(of: record.fields["createdByAccountID"]?.stringValue) == .me
+        case .wishlistPlace:
+            return accounts.role(of: record.fields["proposedByAccountID"]?.stringValue) == .me
         case .trip:
             return !othersTrips.contains(record.id)
         case .mediaTag, .userGroupItem:
@@ -347,7 +351,8 @@ public struct OwnZoneScope: Sendable {
             return [types.map { (type: SyncRecordType) -> SyncRecordKey in SyncRecordKey(type, id) }]
         case .mediaItem, .trip, .userGroup, .placeNote, .place, .tag, .previewAsset,
              .person, .peopleGroup, .knownPlaceBook,
-             .circleMeta, .dailyMoment, .dailyReply, .dailyReaction:
+             .circleMeta, .dailyMoment, .dailyReply, .dailyReaction,
+             .milestoneDate, .wishlistPlace:
             return []
         }
     }
