@@ -1215,7 +1215,7 @@ final class SyncModelCodingTests: XCTestCase {
             )
 
             // Reject invalid MilestoneDate dayKey & empty WishlistPlace displayName on insert.
-            for (idx, badDay) in ([nil, "", "   ", "2027-13-40"] as [String?]).enumerated() {
+            for (idx, badDay) in ([nil, "", "   ", "2027-13-40", "2025-02-29", "2026-04-31", "2022-6-5"] as [String?]).enumerated() {
                 var fields: [String: SyncValue] = [
                     "title": .string("Bad"),
                     "kindRaw": .string("custom"),
@@ -1240,6 +1240,15 @@ final class SyncModelCodingTests: XCTestCase {
             XCTAssertTrue(try context.fetch(FetchDescriptor<WishlistPlace>()).isEmpty)
 
             // Valid insert, then update attempting to corrupt dayKey/displayName & immutable creator/proposer/createdAt.
+            XCTAssertTrue(receiver.applyCheckingPresence(SyncRecord(type: .milestoneDate, id: "ms-custom-1", fields: [
+                "title": .string("Anniversary"),
+                "kindRaw": .string("anniversary"),
+                "dayKey": .string("2022-06-15"),
+                "repeatsYearly": .bool(true),
+                "createdByAccountID": .string(partnerAccount),
+                "createdAt": .date(t0),
+                "updatedAt": .date(t0),
+            ])))
             XCTAssertTrue(receiver.applyCheckingPresence(SyncRecord(type: .milestoneDate, id: MilestoneDate.togetherStartID, fields: [
                 "title": .string("Together"),
                 "kindRaw": .string("togetherStart"),
@@ -1259,13 +1268,23 @@ final class SyncModelCodingTests: XCTestCase {
             try receiver.save()
 
             let t1 = t0.addingTimeInterval(120)
-            XCTAssertTrue(receiver.applyCheckingPresence(SyncRecord(type: .milestoneDate, id: MilestoneDate.togetherStartID, fields: [
+            XCTAssertTrue(receiver.applyCheckingPresence(SyncRecord(type: .milestoneDate, id: "ms-custom-1", fields: [
                 "title": .string("Our Start"),
                 "kindRaw": .string("invalidKind"),
                 "dayKey": .string("not-a-date"),
                 "repeatsYearly": .bool(false),
                 "createdByAccountID": .string(ownerAccount),
                 "createdAt": .date(t1),
+                "updatedAt": .date(t1),
+                "updatedBy": .string(ownerAccount),
+            ])))
+            // Partial singleton update omitting createdAt and blanking createdByAccountID must preserve existing values.
+            XCTAssertTrue(receiver.applyCheckingPresence(SyncRecord(type: .milestoneDate, id: MilestoneDate.togetherStartID, fields: [
+                "title": .string("Together Still"),
+                "kindRaw": .string("invalidKind"),
+                "dayKey": .string("2025-02-29"),
+                "repeatsYearly": .bool(true),
+                "createdByAccountID": .string("   "),
                 "updatedAt": .date(t1),
                 "updatedBy": .string(ownerAccount),
             ])))
@@ -1281,13 +1300,22 @@ final class SyncModelCodingTests: XCTestCase {
             ])))
             try receiver.save()
 
-            let ms = try XCTUnwrap(try context.fetch(FetchDescriptor<MilestoneDate>()).first)
+            let customID = "ms-custom-1"
+            let ms = try XCTUnwrap(try context.fetch(FetchDescriptor<MilestoneDate>(predicate: #Predicate { $0.id == customID })).first)
             XCTAssertEqual(ms.dayKey, "2022-06-15")
-            XCTAssertEqual(ms.kindRaw, MilestoneDate.Kind.togetherStart.rawValue)
+            XCTAssertEqual(ms.kindRaw, MilestoneDate.Kind.anniversary.rawValue)
             XCTAssertEqual(ms.createdByAccountID, partnerAccount)
             XCTAssertEqual(ms.createdAt, t0)
             XCTAssertEqual(ms.title, "Our Start")
             XCTAssertFalse(ms.repeatsYearly)
+
+            let singletonID = MilestoneDate.togetherStartID
+            let singleton = try XCTUnwrap(try context.fetch(FetchDescriptor<MilestoneDate>(predicate: #Predicate { $0.id == singletonID })).first)
+            XCTAssertEqual(singleton.dayKey, "2022-06-15")
+            XCTAssertEqual(singleton.kindRaw, MilestoneDate.Kind.togetherStart.rawValue)
+            XCTAssertEqual(singleton.createdByAccountID, partnerAccount)
+            XCTAssertEqual(singleton.createdAt, t0)
+            XCTAssertEqual(singleton.title, "Together Still")
 
             let wp = try XCTUnwrap(try context.fetch(FetchDescriptor<WishlistPlace>()).first)
             XCTAssertEqual(wp.displayName, "Synthetic Harbor")
@@ -1298,11 +1326,201 @@ final class SyncModelCodingTests: XCTestCase {
             XCTAssertEqual(wp.visitedTripID, "t1")
 
             // Deletion cleans both cleanly.
+            XCTAssertEqual(receiver.applyDeletion(SyncRecordKey(.milestoneDate, "ms-custom-1")), [SyncRecordKey(.milestoneDate, "ms-custom-1")])
             XCTAssertEqual(receiver.applyDeletion(SyncRecordKey(.milestoneDate, MilestoneDate.togetherStartID)), [SyncRecordKey(.milestoneDate, MilestoneDate.togetherStartID)])
             XCTAssertEqual(receiver.applyDeletion(SyncRecordKey(.wishlistPlace, "wp-1")), [SyncRecordKey(.wishlistPlace, "wp-1")])
             try receiver.save()
             XCTAssertTrue(try context.fetch(FetchDescriptor<MilestoneDate>()).isEmpty)
             XCTAssertTrue(try context.fetch(FetchDescriptor<WishlistPlace>()).isEmpty)
         }
+    }
+
+    func testTogetherStartSingletonConvergesAcrossTwoSwiftDataStoresWithoutPingPong() throws {
+        let tempRoot = FileManager.default.temporaryDirectory.standardizedFileURL
+        let tempDir = tempRoot
+            .appendingPathComponent("SyncModelCodingTests-togetherStart-\(UUID().uuidString)", isDirectory: true)
+        guard tempDir.path.hasPrefix(tempRoot.path) else {
+            XCTFail("Test directory must live inside temporary directory")
+            return
+        }
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let tOwner = t0
+        let tPartnerCreated = t0.addingTimeInterval(60)
+        let tPartnerUpdated = t0.addingTimeInterval(180)
+        let server = InMemorySyncServer()
+
+        // Owner and partner each create `"couple:together-start"` independently before syncing.
+        let ownerContext = try makeContext()
+        ownerContext.insert(MilestoneDate(
+            id: MilestoneDate.togetherStartID,
+            title: "Together",
+            kind: .togetherStart,
+            dayKey: "2022-06-15",
+            repeatsYearly: true,
+            createdByAccountID: SyncAccountMap.localAlias,
+            createdAt: tOwner,
+            updatedAt: tOwner,
+            updatedBy: SyncAccountMap.localAlias
+        ))
+        try ownerContext.save()
+
+        let partnerContext = try makeContext()
+        partnerContext.insert(MilestoneDate(
+            id: MilestoneDate.togetherStartID,
+            title: "Together",
+            kind: .togetherStart,
+            dayKey: "2022-06-16",
+            repeatsYearly: true,
+            createdByAccountID: SyncAccountMap.localAlias,
+            createdAt: tPartnerCreated,
+            updatedAt: tPartnerUpdated,
+            updatedBy: SyncAccountMap.localAlias
+        ))
+        try partnerContext.save()
+
+        let ownerAccounts = SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount)
+        let partnerAccounts = SyncAccountMap(currentAccountID: partnerAccount, partnerAccountID: ownerAccount)
+        let ownerStore = SwiftDataSyncStore(
+            context: ownerContext,
+            accounts: ownerAccounts,
+            orphans: SyncOrphanLinks(file: nil),
+            coupleRitualsEnabled: { true }
+        )
+        let partnerStore = SwiftDataSyncStore(
+            context: partnerContext,
+            accounts: partnerAccounts,
+            orphans: SyncOrphanLinks(file: nil),
+            coupleRitualsEnabled: { true }
+        )
+        let ownerCoord = SyncCoordinator(
+            accounts: ownerAccounts,
+            state: try SyncStateStore(folder: tempDir.appendingPathComponent("owner-state")),
+            database: .privateDatabase,
+            space: .shared,
+            local: ownerStore
+        )
+        let partnerCoord = SyncCoordinator(
+            accounts: partnerAccounts,
+            state: try SyncStateStore(folder: tempDir.appendingPathComponent("partner-state")),
+            database: .sharedDatabase,
+            space: .shared,
+            local: partnerStore
+        )
+        ownerCoord.coupleRitualsEnabled = { true }
+        partnerCoord.coupleRitualsEnabled = { true }
+        let ownerDriver = InMemorySyncDriver(coordinator: ownerCoord, server: server)
+        let partnerDriver = InMemorySyncDriver(coordinator: partnerCoord, server: server)
+
+        // Owner uploads first (first-write-wins for createdByAccountID & createdAt).
+        let ownerInitial = try ownerStore.allRecords()
+        ownerCoord.updateSharedKeys(SharingScopeResolver.includedKeys(scope: .selectedTrips([]), records: ownerInitial, coupleRitualsEnabled: true))
+        ownerDriver.send()
+        try ownerStore.save()
+
+        // Partner syncs, merges newer dayKey with server's first-write-wins creator/createdAt, and pushes.
+        let partnerInitial = try partnerStore.allRecords()
+        partnerCoord.updateSharedKeys(SharingScopeResolver.includedKeys(scope: .selectedTrips([]), records: partnerInitial, coupleRitualsEnabled: true))
+        partnerDriver.fetch()
+        try partnerStore.save()
+        partnerDriver.send()
+        try partnerStore.save()
+
+        // Owner fetches partner's newer dayKey.
+        ownerDriver.fetch()
+        try ownerStore.save()
+
+        // Both SwiftData stores must hold one identical singleton with owner's first-write-wins metadata.
+        let ownerRows = try ownerContext.fetch(FetchDescriptor<MilestoneDate>())
+        let partnerRows = try partnerContext.fetch(FetchDescriptor<MilestoneDate>())
+        XCTAssertEqual(ownerRows.count, 1)
+        XCTAssertEqual(partnerRows.count, 1)
+        let ownerRow = try XCTUnwrap(ownerRows.first)
+        let partnerRow = try XCTUnwrap(partnerRows.first)
+        XCTAssertEqual(ownerRow.dayKey, "2022-06-16")
+        XCTAssertEqual(partnerRow.dayKey, "2022-06-16")
+        XCTAssertEqual(ownerRow.createdByAccountID, SyncAccountMap.localAlias)
+        XCTAssertEqual(partnerRow.createdByAccountID, ownerAccount, "partner must adopt server first-write-wins creator")
+        XCTAssertEqual(ownerRow.createdAt, tOwner)
+        XCTAssertEqual(partnerRow.createdAt, tOwner, "partner must adopt server first-write-wins createdAt")
+
+        // Subsequent reconciles on BOTH devices must produce zero pending saves (zero ping-pong).
+        ownerCoord.reconcile(localRecords: try ownerStore.allRecords())
+        partnerCoord.reconcile(localRecords: try partnerStore.allRecords())
+        XCTAssertTrue(ownerCoord.pending.isEmpty, "owner reconcile must not ping-pong couple:together-start")
+        XCTAssertTrue(partnerCoord.pending.isEmpty, "partner reconcile must not ping-pong couple:together-start")
+    }
+
+    func testWishlistDismissalDecisionStaysLocalOnlyEvenWhenCoupleRitualsEnabled() throws {
+        // Q5: wishlist arrived/ignored state (`moments.wishlist.dismissedArrivals`) is strictly local-only.
+        XCTAssertFalse(CrossDeviceSyncKeys.isSyncedDecisionKey(
+            WishlistDismissalState.decisionKey,
+            dailyCirclesEnabled: false,
+            coupleRitualsEnabled: false
+        ))
+        XCTAssertFalse(CrossDeviceSyncKeys.isSyncedDecisionKey(
+            WishlistDismissalState.decisionKey,
+            dailyCirclesEnabled: true,
+            coupleRitualsEnabled: true
+        ))
+
+        let context = try makeContext()
+        var dismissal = WishlistDismissalState.empty
+        dismissal.dismiss(wishID: "wish-q5", cityKey: "jp:synthetic-harbor", at: t0)
+        let encodedDismissal = dismissal.encoded()
+        context.insert(LocalDecision(
+            key: WishlistDismissalState.decisionKey,
+            value: try XCTUnwrap(LibraryDecisions.encode(encodedDismissal)),
+            updatedAt: t0
+        ))
+        // Positive controls: WishlistPlace and capsuleOpenedIDs DO sync when CoupleRitualsFlag is ON.
+        context.insert(WishlistPlace(
+            id: "wish-q5",
+            displayName: "Synthetic Harbor",
+            proposedByAccountID: SyncAccountMap.localAlias,
+            reason: "Quiet bay",
+            createdAt: t0,
+            updatedAt: t0,
+            updatedBy: SyncAccountMap.localAlias
+        ))
+        let encodedOpened = try XCTUnwrap(CrossDeviceSyncKeys.encodeStringSet(["cap-q5"]))
+        context.insert(LocalDecision(
+            key: CrossDeviceSyncKeys.capsuleOpenedIDsKey,
+            value: try XCTUnwrap(LibraryDecisions.encode(encodedOpened)),
+            updatedAt: t0
+        ))
+        try context.save()
+
+        let storeOn = SwiftDataSyncStore(
+            context: context,
+            accounts: SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount),
+            orphans: SyncOrphanLinks(file: nil),
+            dailyCirclesEnabled: { true },
+            coupleRitualsEnabled: { true }
+        )
+        let dismissalRecordID = CrossDeviceSyncKeys.syncedDecisionRecordID(forKey: WishlistDismissalState.decisionKey)
+        let dismissalKey = SyncRecordKey(.peopleGroup, dismissalRecordID)
+
+        let all = try storeOn.allRecords()
+        XCTAssertTrue(all.contains { $0.key == SyncRecordKey(.wishlistPlace, "wish-q5") })
+        XCTAssertTrue(all.contains { $0.key == SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.capsuleOpenedIDsRecordID) })
+        XCTAssertFalse(all.contains { $0.key == dismissalKey }, "wishlist dismissal decision must never be emitted for sync")
+        XCTAssertNil(storeOn.record(for: dismissalKey))
+
+        // Forged inbound apply/delete of a wishlist-dismissal decision envelope must leave local row untouched.
+        let forged = SyncModelCoding.syncedDecisionRecord(
+            key: WishlistDismissalState.decisionKey,
+            payload: "{}",
+            updatedAt: t0.addingTimeInterval(60)
+        )
+        XCTAssertFalse(storeOn.applyCheckingPresence(forged))
+        XCTAssertTrue(storeOn.applyDeletion(dismissalKey).isEmpty)
+        try storeOn.save()
+
+        let key = WishlistDismissalState.decisionKey
+        let storedRow = try XCTUnwrap(try context.fetch(FetchDescriptor<LocalDecision>(predicate: #Predicate { $0.key == key })).first)
+        let storedState = WishlistDismissalState.decode(LibraryDecisions.decode(storedRow.value) as? String)
+        XCTAssertTrue(storedState.contains(wishID: "wish-q5"), "local wishlist dismissal state must survive forged sync apply/delete")
     }
 }

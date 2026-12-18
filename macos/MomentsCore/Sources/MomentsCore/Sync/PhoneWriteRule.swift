@@ -166,6 +166,13 @@ public struct PhoneWriteRule {
             }
         }
         guard isPhoneEditable(record) else { return false }
+        if case .own(let belongs) = zone, requiresOwnZoneBelongsWhenHeld(record) {
+            guard belongs(record) else { return false }
+            if let held = zoneCopy.zoneRecord(for: record.key) {
+                return isPhoneEditable(held) && belongs(held)
+            }
+            return true
+        }
         if let held = zoneCopy.zoneRecord(for: record.key) { return isPhoneEditable(held) }
         switch zone {
         case .own(let belongs):
@@ -217,7 +224,8 @@ public struct PhoneWriteRule {
                key.type.spaces.contains(zone.syncSpace),
                (!SyncCoordinator.isCoupleRitualKey(key) || coupleRitualsEnabled),
                let base = zoneCopy.zoneRecord(for: key),
-               isPhoneEditable(base) {
+               isPhoneEditable(base),
+               ownZoneAllowsHeld(base) {
                 result = restsOn(base).allSatisfy { (anchor: SyncRecordKey) -> Bool in
                     !deleted.contains(anchor) || sends(anchor, depth: depth + 1)
                 }
@@ -226,6 +234,25 @@ public struct PhoneWriteRule {
             return result
         }
         return deleted.filter { sends($0, depth: 0) }.sorted()
+    }
+
+    /// In `.own`, `.shared`-ownership couple-ritual records (`MilestoneDate`,
+    /// `WishlistPlace`) are editable by either partner in the shared zone, so
+    /// `isPhoneEditable` does not verify creator/proposer ownership. They rest
+    /// on no photo (`OwnZoneScope` never returns `.undecided`), so the phone
+    /// must always verify `belongs` in `.own`, even when the zone already holds
+    /// a copy or is deleting one. Photo-anchored records keep the `held != nil`
+    /// fast path so deleting a phone's own memory after evicting its photo still
+    /// clears `.own`.
+    private func requiresOwnZoneBelongsWhenHeld(_ record: SyncRecord) -> Bool {
+        record.type == .milestoneDate || record.type == .wishlistPlace
+    }
+
+    private func ownZoneAllowsHeld(_ held: SyncRecord) -> Bool {
+        guard case .own(let belongs) = zone, requiresOwnZoneBelongsWhenHeld(held) else {
+            return true
+        }
+        return belongs(held)
     }
 
     // MARK: Where a record rests
@@ -413,7 +440,7 @@ public final class PhoneSyncWriter {
                 if let base = coordinator.state.base(for: record.key) {
                     if SyncCoordinator.comparable(record).digest == SyncCoordinator.comparable(base).digest { continue }
                     if Self.isOlder(record, than: base) {
-                        if rule.isOwnWords(base) || rule.isPhoneCoupleRitualWrite(base) {
+                        if rule.maySend(record, in: pass ?? coordinator) {
                             coordinator.resolveOlderLocalCopy(record, against: base)
                         }
                         continue

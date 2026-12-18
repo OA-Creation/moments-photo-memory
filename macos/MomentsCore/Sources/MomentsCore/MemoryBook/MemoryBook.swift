@@ -10,10 +10,14 @@ public struct MemoryBookNote: Equatable, Sendable {
     public var text: String
     /// Written by the person using this Mac (`false`: by the other person).
     public var isOwn: Bool
+    /// When `false`, the layout omits the trailing `" — <author>"` byline
+    /// (used for auto-generated summaries such as Year Footprints).
+    public var showsAuthor: Bool
 
-    public init(text: String, isOwn: Bool) {
+    public init(text: String, isOwn: Bool, showsAuthor: Bool = true) {
         self.text = text
         self.isOwn = isOwn
+        self.showsAuthor = showsAuthor
     }
 }
 

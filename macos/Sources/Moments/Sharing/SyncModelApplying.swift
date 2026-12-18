@@ -1055,6 +1055,15 @@ struct SyncModelApplier {
             milestone.repeatsYearly = r.bool("repeatsYearly") ?? milestone.repeatsYearly
             milestone.note = r.string("note")
             milestone.linkedTripID = r.string("linkedTripID")
+            if id == MilestoneDate.togetherStartID {
+                if let creator = local(r.string("createdByAccountID"))?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !creator.isEmpty {
+                    milestone.createdByAccountID = creator
+                }
+                if let createdAt = r.date("createdAt") {
+                    milestone.createdAt = createdAt
+                }
+            }
             milestone.updatedAt = r.date("updatedAt") ?? .now
             milestone.updatedBy = local(r.string("updatedBy"))
         } else {
