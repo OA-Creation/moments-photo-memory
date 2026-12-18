@@ -168,6 +168,11 @@ struct MomentsProjectionSourceSnapshot: Sendable {
         let relationExactWords: [String]
     }
 
+    struct VoiceTranscriptSearchEntry: Equatable, Sendable {
+        let text: String
+        let isOwn: Bool
+    }
+
     let bundles: [ChapterBundle]
     let dailyLifeTitle: String
     let commentsByMemory: [String: [String]]
@@ -177,6 +182,7 @@ struct MomentsProjectionSourceSnapshot: Sendable {
     let personTermsByID: [String: PersonSearchTerms]
     let includeComments: Bool
     var translatedTermsBySourceHash: [String: [String]] = [:]
+    var voiceTranscriptsByPhotoID: [String: [VoiceTranscriptSearchEntry]] = [:]
 }
 
 /// Pure grouping, sorting, searching, filtering, and routing helpers for the
@@ -271,6 +277,20 @@ enum MomentsGridProjection {
             ))
         }
 
+        var voiceTranscriptsByPhotoID: [String: [MomentsProjectionSourceSnapshot.VoiceTranscriptSearchEntry]] = [:]
+        if actions.isVoiceMemoriesEnabled {
+            for (photoID, records) in actions.voiceRecordsByPhotoID() {
+                let entries = records.compactMap { rec -> MomentsProjectionSourceSnapshot.VoiceTranscriptSearchEntry? in
+                    guard let trimmed = rec.transcript?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+                    return .init(text: trimmed, isOwn: rec.isOwn)
+                }
+                guard !entries.isEmpty else { continue }
+                for targetID in Set([photoID] + shelf.foldedPhotoIDs(for: photoID)) {
+                    voiceTranscriptsByPhotoID[targetID, default: []].append(contentsOf: entries)
+                }
+            }
+        }
+
         return MomentsProjectionSourceSnapshot(
             bundles: bundles,
             dailyLifeTitle: String(localized: "Daily life"),
@@ -280,7 +300,8 @@ enum MomentsGridProjection {
             personIDsByPhoto: mergedPersonIDsByPhoto,
             personTermsByID: personTermsByID,
             includeComments: includeComments,
-            translatedTermsBySourceHash: translatedTermsBySourceHash
+            translatedTermsBySourceHash: translatedTermsBySourceHash,
+            voiceTranscriptsByPhotoID: voiceTranscriptsByPhotoID
         )
     }
 
@@ -416,7 +437,14 @@ enum MomentsGridProjection {
                         }
                         let writers: PhoneWriters? = resolveWriters(from: written)
                         let searchable: [TimelineMemorySnippet] = item.searchableMemories
-                        let memoryTexts: [String] = searchable.map(\.text)
+                        var memoryTexts: [String] = searchable.map(\.text)
+                        if let voiceEntries = snapshot.voiceTranscriptsByPhotoID[item.id], !voiceEntries.isEmpty {
+                            let masksPartnerVoice = !written.contains(where: \.isOwn)
+                                && written.contains { !$0.isOwn && $0.isSealedUntilBothWritten }
+                            for entry in voiceEntries where entry.isOwn || !masksPartnerVoice {
+                                memoryTexts.append(entry.text)
+                            }
+                        }
                         var commentTexts: [String] = []
                         if snapshot.includeComments {
                             for memory in searchable where !memory.memoryID.isEmpty {
