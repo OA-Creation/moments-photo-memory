@@ -68,6 +68,25 @@ public struct PhoneWriteRule {
         }
     }
 
+    /// Stage-3 policy for `.shared`-ownership library records (saves only; `.disabled` by default).
+    public struct LibraryWritePolicy {
+        public let isEnabled: Bool
+        private let isOwnerProvider: () -> Bool
+        private let ownerSharedTripIDsProvider: () -> Set<String>
+        public var isOwner: Bool { isOwnerProvider() }
+        public var ownerSharedTripIDs: Set<String> { isOwner ? ownerSharedTripIDsProvider() : [] }
+        public static let disabled = LibraryWritePolicy(isEnabled: false)
+        public init(isEnabled: Bool, isOwner: @escaping () -> Bool = { false }, ownerSharedTripIDs: @escaping () -> Set<String> = { [] }) {
+            self.isEnabled = isEnabled; self.isOwnerProvider = isOwner; self.ownerSharedTripIDsProvider = ownerSharedTripIDs
+        }
+        public static func stage3(isOwner: @escaping () -> Bool, ownerSharedTripIDs: @escaping () -> Set<String> = { [] }) -> LibraryWritePolicy {
+            LibraryWritePolicy(isEnabled: true, isOwner: isOwner, ownerSharedTripIDs: ownerSharedTripIDs)
+        }
+        public static func stage3(isOwner: Bool = false, ownerSharedTripIDs: Set<String> = []) -> LibraryWritePolicy {
+            LibraryWritePolicy(isEnabled: true, isOwner: { isOwner }, ownerSharedTripIDs: { ownerSharedTripIDs })
+        }
+    }
+
     public let accounts: SyncAccountMap
     public let zone: Zone
     /// Confirms that a daily record (`DailyMoment` / `DailyReply` /
@@ -75,6 +94,7 @@ public struct PhoneWriteRule {
     /// than a friend circle. Fail-closed (`nil` rejects new daily records in
     /// `.shared`) so friend-circle posts can never leak into `moments-shared`.
     public let sharedDailyBelongs: ((SyncRecord) -> Bool)?
+    public let libraryWritePolicy: LibraryWritePolicy
     private let coupleRitualsEnabledProvider: () -> Bool
     private let voiceMemoriesEnabledProvider: () -> Bool
     /// Gates V13 couple-ritual phone writes (`MemoryStamp`, `TimeCapsule`,
@@ -91,13 +111,15 @@ public struct PhoneWriteRule {
         zone: Zone,
         sharedDailyBelongs: ((SyncRecord) -> Bool)? = nil,
         coupleRitualsEnabled: @escaping () -> Bool,
-        voiceMemoriesEnabled: @escaping () -> Bool = { false }
+        voiceMemoriesEnabled: @escaping () -> Bool = { false },
+        libraryWritePolicy: LibraryWritePolicy = .disabled
     ) {
         self.accounts = accounts
         self.zone = zone
         self.sharedDailyBelongs = sharedDailyBelongs
         self.coupleRitualsEnabledProvider = coupleRitualsEnabled
         self.voiceMemoriesEnabledProvider = voiceMemoriesEnabled
+        self.libraryWritePolicy = libraryWritePolicy
     }
 
     public init(
@@ -105,28 +127,26 @@ public struct PhoneWriteRule {
         zone: Zone,
         sharedDailyBelongs: ((SyncRecord) -> Bool)? = nil,
         coupleRitualsEnabled: Bool = false,
-        voiceMemoriesEnabled: Bool = false
+        voiceMemoriesEnabled: Bool = false,
+        libraryWritePolicy: LibraryWritePolicy = .disabled
     ) {
         self.init(
             accounts: accounts,
             zone: zone,
             sharedDailyBelongs: sharedDailyBelongs,
             coupleRitualsEnabled: { coupleRitualsEnabled },
-            voiceMemoriesEnabled: { voiceMemoriesEnabled }
+            voiceMemoriesEnabled: { voiceMemoriesEnabled },
+            libraryWritePolicy: libraryWritePolicy
         )
     }
 
-    /// The order the phone considers records in: words on other words (a
-    /// comment, an earlier version, a daily reply or reaction) after the
-    /// record they rest on, so both go in the same pass.
+    /// Parents before children by ``SyncRecordType/uploadRank``; comments/stamps
+    /// after memories and revisions after the notes/comments they rest on.
     static func wordsFirst(_ a: SyncRecordKey, _ b: SyncRecordKey) -> Bool {
-        func onWords(_ key: SyncRecordKey) -> Int {
-            switch key.type {
-            case .comment, .memoryRevision, .dailyReply, .dailyReaction, .memoryStamp: return 1
-            default: return 0
-            }
+        func tier(_ type: SyncRecordType) -> Int {
+            type == .memoryRevision ? 2 : ((type == .comment || type == .memoryStamp) ? 1 : 0)
         }
-        return (onWords(a), a) < (onWords(b), b)
+        return (a.type.uploadRank, tier(a.type), a) < (b.type.uploadRank, tier(b.type), b)
     }
 
     /// Words or a choice this device's person made: the only records the
@@ -179,6 +199,97 @@ public struct PhoneWriteRule {
         isOwnWords(record) || isPhoneCoupleRitualWrite(record)
     }
 
+    /// Q3 A (provisional): only the owner edits an existing shared trip; 1-line flip for Q3 B.
+    private var canEditExistingSharedTrip: Bool { libraryWritePolicy.isOwner }
+    func isOwnMediaItem(_ record: SyncRecord) -> Bool {
+        record.type == .mediaItem && record.fields["deletedAt"] == nil && accounts.role(of: record.fields["ownerAccountID"]?.stringValue) == .me
+    }
+    func hasValidPreviewAsset(_ record: SyncRecord) -> Bool {
+        guard record.type == .previewAsset, case .asset(let ref)? = record.fields["preview"] else { return false }
+        return ref.byteCount > 0
+    }
+    func isPhoneLibraryCandidate(_ record: SyncRecord) -> Bool {
+        libraryWritePolicy.isEnabled && (record.type == .trip || record.type == .mediaItem || record.type == .previewAsset || record.type == .place)
+    }
+
+    /// Stage-3 allowlist for `.shared`-ownership library saves (NEVER used for deletes).
+    public func isPhoneLibraryWrite(_ record: SyncRecord, in zoneCopy: SyncZoneCopy) -> Bool {
+        guard libraryWritePolicy.isEnabled, record.type.spaces.contains(zone.syncSpace) else { return false }
+        switch zone {
+        case .circle: return false
+        case .own(let belongs):
+            switch record.type {
+            case .trip: return (zoneCopy.zoneRecord(for: record.key).map(belongs) ?? true) && belongs(record)
+            case .mediaItem:
+                guard isOwnMediaItem(record) else { return false }
+                return zoneCopy.zoneRecord(for: record.key).map { accounts.role(of: $0.fields["ownerAccountID"]?.stringValue) == .me } ?? belongs(record)
+            case .place: return zoneCopy.isPassAllowedLibraryKey(record.key) || isReferencedByQueuedOwnMediaPlace(record.id, in: zoneCopy)
+            default: return false
+            }
+        case .shared:
+            switch record.type {
+            case .trip:
+                return zoneCopy.zoneRecord(for: record.key) != nil ? canEditExistingSharedTrip
+                    : (libraryWritePolicy.isOwner && libraryWritePolicy.ownerSharedTripIDs.contains(record.id))
+            case .mediaItem:
+                guard isOwnMediaItem(record), let tripID = record.fields["tripID"]?.stringValue else { return false }
+                if let held = zoneCopy.zoneRecord(for: record.key), accounts.role(of: held.fields["ownerAccountID"]?.stringValue) != .me { return false }
+                let tripKey = SyncRecordKey(.trip, tripID)
+                return zoneCopy.isInZone(tripKey) || isAllowedQueuedSharedParent(tripKey, in: zoneCopy)
+            case .previewAsset:
+                guard hasValidPreviewAsset(record), let mediaID = record.fields["mediaID"]?.stringValue else { return false }
+                let mediaKey = SyncRecordKey(.mediaItem, mediaID)
+                guard let media = zoneCopy.zoneRecord(for: mediaKey) ?? zoneCopy.queuedRecord(for: mediaKey), isOwnMediaItem(media) else { return false }
+                return zoneCopy.isInZone(mediaKey) || isAllowedQueuedSharedParent(mediaKey, in: zoneCopy)
+            case .place: return zoneCopy.isPassAllowedLibraryKey(record.key) || isReferencedByQueuedOwnMediaPlace(record.id, in: zoneCopy)
+            case .mediaTag: return isAllowedShareCompanionJoin(record, targetField: "tagID", targetType: .tag, in: zoneCopy)
+            case .tag: return isAllowedShareCompanionTarget(record, field: "tagID", joinType: .mediaTag, in: zoneCopy)
+            case .userGroupItem: return isAllowedShareCompanionJoin(record, targetField: "groupID", targetType: .userGroup, in: zoneCopy)
+            case .userGroup: return isAllowedShareCompanionTarget(record, field: "groupID", joinType: .userGroupItem, in: zoneCopy)
+            default: return false
+            }
+        }
+    }
+
+    static func placeChain(startingAt startID: String?, lookup: (SyncRecordKey) -> SyncRecord?) -> Set<String> {
+        var current = startID, visited = Set<String>()
+        while let id = current, visited.insert(id).inserted { current = lookup(SyncRecordKey(.place, id))?.fields["parentID"]?.stringValue }
+        return visited
+    }
+
+    private func isReferencedByQueuedOwnMediaPlace(_ placeID: String, in zoneCopy: SyncZoneCopy) -> Bool {
+        zoneCopy.queuedSaveRecords().contains { media in
+            isOwnMediaItem(media) && Self.placeChain(startingAt: media.fields["placeID"]?.stringValue) {
+                zoneCopy.queuedRecord(for: $0) ?? zoneCopy.zoneRecord(for: $0)
+            }.contains(placeID)
+        }
+    }
+
+    private func isAllowedShareCompanionTarget(_ record: SyncRecord, field: String, joinType: SyncRecordType, in zoneCopy: SyncZoneCopy) -> Bool {
+        guard libraryWritePolicy.isOwner else { return false }
+        if zoneCopy.isPassAllowedLibraryKey(record.key) { return true }
+        guard zoneCopy.isQueuedToSave(record.key) else { return false }
+        return zoneCopy.queuedSaveRecords().contains { join in
+            guard join.type == joinType, join.fields[field]?.stringValue == record.id,
+                  let mediaID = join.fields["mediaID"]?.stringValue else { return false }
+            let mediaKey = SyncRecordKey(.mediaItem, mediaID)
+            return zoneCopy.isInZone(mediaKey) || isAllowedQueuedSharedParent(mediaKey, in: zoneCopy)
+        }
+    }
+
+    private func isAllowedShareCompanionJoin(_ record: SyncRecord, targetField: String, targetType: SyncRecordType, in zoneCopy: SyncZoneCopy) -> Bool {
+        guard libraryWritePolicy.isOwner, zoneCopy.isPassAllowedLibraryKey(record.key) || zoneCopy.isQueuedToSave(record.key),
+              let mediaID = record.fields["mediaID"]?.stringValue, let targetID = record.fields[targetField]?.stringValue else { return false }
+        let mediaKey = SyncRecordKey(.mediaItem, mediaID), targetKey = SyncRecordKey(targetType, targetID)
+        return (zoneCopy.isInZone(mediaKey) || isAllowedQueuedSharedParent(mediaKey, in: zoneCopy))
+            && (zoneCopy.isInZone(targetKey) || zoneCopy.isQueuedToSave(targetKey) || zoneCopy.isPassAllowedLibraryKey(targetKey))
+    }
+
+    func mayDeleteLocally(_ record: SyncRecord) -> Bool {
+        record.type.spaces.contains(zone.syncSpace) && (!SyncCoordinator.isCoupleRitualKey(record.key) || coupleRitualsEnabled)
+            && (!record.type.isVoiceMemoryType || voiceMemoriesEnabled) && isPhoneEditable(record) && ownZoneAllowsHeld(record)
+    }
+
     /// Whether the phone may send `record` to the zone: a save of it, or,
     /// with the zone's copy, its deletion. A record the zone holds must be
     /// this person's there too, so a copy on the phone that lost its author
@@ -194,7 +305,7 @@ public struct PhoneWriteRule {
         if record.type.isVoiceMemoryType {
             guard voiceMemoriesEnabled else { return false }
         }
-        guard isPhoneEditable(record) else { return false }
+        if !isPhoneEditable(record) { return isPhoneLibraryWrite(record, in: zoneCopy) }
         if case .own(let belongs) = zone, requiresOwnZoneBelongsWhenHeld(record) {
             guard belongs(record) else { return false }
             if let held = zoneCopy.zoneRecord(for: record.key) {
@@ -303,29 +414,45 @@ public struct PhoneWriteRule {
     /// version can go just before its place note, and the Macs link
     /// versions by ID). Only words count that way: a photo or chapter is
     /// never the phone's to send.
+    private func isAllowedQueuedSharedParent(_ key: SyncRecordKey, in zoneCopy: SyncZoneCopy) -> Bool {
+        guard libraryWritePolicy.isEnabled, zoneCopy.isQueuedToSave(key) else { return false }
+        switch key.type {
+        case .trip: return libraryWritePolicy.isOwner && libraryWritePolicy.ownerSharedTripIDs.contains(key.id)
+        case .mediaItem:
+            guard let media = zoneCopy.queuedRecord(for: key), isOwnMediaItem(media),
+                  let tripID = media.fields["tripID"]?.stringValue else { return false }
+            let tripKey = SyncRecordKey(.trip, tripID)
+            return zoneCopy.isInZone(tripKey) || isAllowedQueuedSharedParent(tripKey, in: zoneCopy)
+        case .place:
+            return zoneCopy.queuedRecord(for: key) != nil && (zoneCopy.isPassAllowedLibraryKey(key) || isReferencedByQueuedOwnMediaPlace(key.id, in: zoneCopy))
+        default: return false
+        }
+    }
+
     private func restsOnSharedRecord(_ record: SyncRecord, in zoneCopy: SyncZoneCopy) -> Bool {
         func there(_ key: SyncRecordKey) -> Bool {
             if zoneCopy.isInZone(key) { return true }
-            if case .shared = key.type.spec.ownership { return false }
+            if case .shared = key.type.spec.ownership { return isAllowedQueuedSharedParent(key, in: zoneCopy) }
             return zoneCopy.isQueuedToSave(key)
         }
         func ref(_ field: String) -> String? { record.fields[field]?.stringValue }
-        func fromNote() -> Bool {
-            ref("sourceNoteID").map { there(SyncRecordKey(.photoNote, $0)) } ?? false
-        }
+        func fromNote() -> Bool { ref("sourceNoteID").map { there(SyncRecordKey(.photoNote, $0)) } ?? false }
         switch record.type {
         case .memoryRevision:
             return restsOn(record).contains(where: there)
         case .collectionMemory:
             let key = ref("scopeKey") ?? ""
             switch ref("scopeRaw") {
-            case "trip": return zoneCopy.isInZone(SyncRecordKey(.trip, key))
-            case "day": return zoneCopy.zoneDayKeys().contains(key)
+            case "trip": return there(SyncRecordKey(.trip, key))
+            case "day":
+                return zoneCopy.zoneDayKeys().contains(key) || (libraryWritePolicy.isEnabled && zoneCopy.queuedSaveRecords().contains { $0.type == .mediaItem && $0.fields["localDayKey"]?.stringValue == key })
             default: return fromNote()
             }
         case .placeNote:
             if fromNote() { return true }
-            return ref("placeKey").map { zoneCopy.zonePlaceNoteKeys().contains($0) } ?? false
+            return ref("placeKey").map { key in
+                zoneCopy.zonePlaceNoteKeys().contains(key) || (libraryWritePolicy.isEnabled && zoneCopy.queuedSaveRecords().contains { $0.type == .place && $0.fields["name"]?.stringValue.map(SharingScopeResolver.placeNoteKey) == key })
+            } ?? false
         default:
             let anchors = restsOn(record)
             return !anchors.isEmpty && anchors.allSatisfy(there)
@@ -345,6 +472,15 @@ public protocol SyncZoneCopy: AnyObject {
     /// The zone's places, as place notes name them
     /// (``SharingScopeResolver/placeNoteKey(_:)``).
     func zonePlaceNoteKeys() -> Set<String>
+    func queuedRecord(for key: SyncRecordKey) -> SyncRecord?
+    func queuedSaveRecords() -> [SyncRecord]
+    func isPassAllowedLibraryKey(_ key: SyncRecordKey) -> Bool
+}
+
+public extension SyncZoneCopy {
+    func queuedRecord(for key: SyncRecordKey) -> SyncRecord? { nil }
+    func queuedSaveRecords() -> [SyncRecord] { [] }
+    func isPassAllowedLibraryKey(_ key: SyncRecordKey) -> Bool { false }
 }
 
 extension SyncCoordinator: SyncZoneCopy {
@@ -363,6 +499,9 @@ extension SyncCoordinator: SyncZoneCopy {
     public func zonePlaceNoteKeys() -> Set<String> {
         Set(zoneRecords(of: .place).compactMap { $0.fields["name"]?.stringValue.map(SharingScopeResolver.placeNoteKey) })
     }
+
+    public func queuedRecord(for key: SyncRecordKey) -> SyncRecord? { pending.hasPendingSave(key) ? local.record(for: key) : nil }
+    public func queuedSaveRecords() -> [SyncRecord] { isPhoneMode ? pending.keys(for: .save).compactMap { local.record(for: $0) } : [] }
 
     private func zoneRecords(of type: SyncRecordType) -> [SyncRecord] {
         let keys = state.allBaseKeys().filter { $0.type == type }
@@ -396,14 +535,16 @@ public final class PhoneSyncWriter {
         zone: PhoneWriteRule.Zone,
         sharedDailyBelongs: ((SyncRecord) -> Bool)? = nil,
         coupleRitualsEnabled: @escaping () -> Bool,
-        voiceMemoriesEnabled: @escaping () -> Bool = { false }
+        voiceMemoriesEnabled: @escaping () -> Bool = { false },
+        libraryWritePolicy: PhoneWriteRule.LibraryWritePolicy = .disabled
     ) {
         let rule = PhoneWriteRule(
             accounts: coordinator.accounts,
             zone: zone,
             sharedDailyBelongs: sharedDailyBelongs,
             coupleRitualsEnabled: coupleRitualsEnabled,
-            voiceMemoriesEnabled: voiceMemoriesEnabled
+            voiceMemoriesEnabled: voiceMemoriesEnabled,
+            libraryWritePolicy: libraryWritePolicy
         )
         self.rule = rule
         self.coordinator = coordinator
@@ -413,6 +554,7 @@ public final class PhoneSyncWriter {
         coordinator.pushOnly = { [unowned coordinator, weak self] (record: SyncRecord) -> Bool in
             rule.maySend(record, in: self?.pass ?? coordinator)
         }
+        coordinator.pushOnlyDelete = { rule.mayDeleteLocally($0) }
     }
 
     public convenience init(
@@ -420,14 +562,16 @@ public final class PhoneSyncWriter {
         zone: PhoneWriteRule.Zone,
         sharedDailyBelongs: ((SyncRecord) -> Bool)? = nil,
         coupleRitualsEnabled: Bool = false,
-        voiceMemoriesEnabled: Bool = false
+        voiceMemoriesEnabled: Bool = false,
+        libraryWritePolicy: PhoneWriteRule.LibraryWritePolicy = .disabled
     ) {
         self.init(
             coordinator: coordinator,
             zone: zone,
             sharedDailyBelongs: sharedDailyBelongs,
             coupleRitualsEnabled: { coupleRitualsEnabled },
-            voiceMemoriesEnabled: { voiceMemoriesEnabled }
+            voiceMemoriesEnabled: { voiceMemoriesEnabled },
+            libraryWritePolicy: libraryWritePolicy
         )
     }
 
@@ -438,8 +582,10 @@ public final class PhoneSyncWriter {
     /// acted here. Parents go first, so words written together with what
     /// they rest on go up together.
     public func saved(_ saved: Set<SyncRecordKey>, deleted: Set<SyncRecordKey>) {
-        inPass {
-            for key in saved.sorted(by: PhoneWriteRule.wordsFirst) where !deleted.contains(key) {
+        let liveSaved = saved.subtracting(deleted)
+        let allowedPlaces = rule.libraryWritePolicy.isEnabled ? referencedPlaceKeys(for: liveSaved) : []
+        inPass(allowedLibraryKeys: allowedPlaces) {
+            for key in liveSaved.sorted(by: PhoneWriteRule.wordsFirst) {
                 coordinator.localRecordChanged(key)
             }
             let sent = Set(rule.deletionsToSend(deleted, in: coordinator))
@@ -482,11 +628,12 @@ public final class PhoneSyncWriter {
     /// or an older store) is resolved as a conflict: the zone's words win on
     /// the phone and the phone's words are kept as an earlier version.
     public func catchUp(localRecords: [SyncRecord]) {
-        inPass {
+        let allowedPlaces = rule.libraryWritePolicy.isEnabled ? referencedPlaceKeys(for: Set(localRecords.map(\.key))) : []
+        inPass(allowedLibraryKeys: allowedPlaces) {
             let ordered = localRecords.sorted { (a: SyncRecord, b: SyncRecord) -> Bool in
                 PhoneWriteRule.wordsFirst(a.key, b.key)
             }
-            for record in ordered where (rule.isOwnWords(record) || rule.isPhoneCoupleRitualWrite(record))
+            for record in ordered where (rule.isOwnWords(record) || rule.isPhoneCoupleRitualWrite(record) || rule.isPhoneLibraryCandidate(record))
                 && (!SyncCoordinator.isCoupleRitualKey(record.key) || rule.coupleRitualsEnabled)
                 && (!record.type.isVoiceMemoryType || rule.voiceMemoriesEnabled) {
                 guard coordinator.pending.pending(record.key) == nil else { continue }
@@ -504,6 +651,93 @@ public final class PhoneSyncWriter {
         }
     }
 
+    /// Owner-only explicit push of chosen trips and their `SharingScopeResolver`
+    /// subgraph into `moments-shared`. Caller must include `tripIDs` in
+    /// `libraryWritePolicy.ownerSharedTripIDs` beforehand.
+    @discardableResult
+    public func shareTrips(_ tripIDs: Set<String>, localRecords: [SyncRecord]) -> Set<SyncRecordKey> {
+        guard case .shared = rule.zone, rule.libraryWritePolicy.isEnabled, rule.libraryWritePolicy.isOwner,
+              coordinator.database == .privateDatabase, coordinator.space == .shared else { return [] }
+        let targetTrips = tripIDs.intersection(rule.libraryWritePolicy.ownerSharedTripIDs)
+        guard !targetTrips.isEmpty else { return [] }
+        let eligible = localRecords.filter {
+            if $0.type == .mediaItem { return rule.isOwnMediaItem($0) }
+            if $0.type == .previewAsset { return rule.hasValidPreviewAsset($0) }
+            return true
+        }
+        let byKey = Dictionary(eligible.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+        let subgraph = SharingScopeResolver.includedKeys(scope: .selectedTrips(targetTrips), records: eligible, sharedDailyMomentIDs: [], coupleRitualsEnabled: rule.coupleRitualsEnabled, voiceMemoriesEnabled: rule.voiceMemoriesEnabled)
+            .filter { $0.type != .milestoneDate && $0.type != .wishlistPlace && !($0.type == .timeCapsule && byKey[$0]?.fields["mediaID"] == nil) }
+        var queued = Set<SyncRecordKey>()
+        inPass(allowedLibraryKeys: subgraph) {
+            for key in subgraph.sorted(by: PhoneWriteRule.wordsFirst) {
+                if coordinator.pending.pending(key)?.operation != .delete, let base = coordinator.state.base(for: key), let localRec = coordinator.local.record(for: key),
+                   SyncCoordinator.comparable(localRec).digest == SyncCoordinator.comparable(base).digest { continue }
+                coordinator.localRecordChanged(key)
+                if coordinator.isQueuedToSave(key) { queued.insert(key) }
+            }
+        }
+        return queued
+    }
+
+    /// Owner-only explicit removal of chosen trips from `moments-shared` ONLY
+    /// (never deletes locally or in `moments-own`), preserving partner photos/words,
+    /// daily posts, standalone couple rituals, and shared references of remaining trips.
+    @discardableResult
+    public func unshareTrips(_ tripIDs: Set<String>, remainingSharedTripIDs: Set<String>, sharedDailyMomentIDs: Set<String> = []) -> Set<SyncRecordKey> {
+        guard case .shared = rule.zone, rule.libraryWritePolicy.isEnabled, rule.libraryWritePolicy.isOwner,
+              coordinator.database == .privateDatabase, coordinator.space == .shared, !tripIDs.isEmpty else { return [] }
+        let baseRecords = coordinator.state.allBaseKeys().compactMap { coordinator.state.base(for: $0) }
+        let baseByKey = Dictionary(baseRecords.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+        let pendingSaveKeys = coordinator.pending.keys(for: .save)
+        let combined = baseRecords + pendingSaveKeys.compactMap { baseByKey[$0] == nil ? coordinator.local.record(for: $0) : nil }
+        let effectiveRemaining = remainingSharedTripIDs.union(Set(baseRecords.filter { $0.type == .trip }.map(\.id))).subtracting(tripIDs)
+        func scopeKeys(_ trips: Set<String>, in records: [SyncRecord], daily: Set<String>) -> Set<SyncRecordKey> {
+            SharingScopeResolver.includedKeys(scope: .selectedTrips(trips), records: records, sharedDailyMomentIDs: daily, coupleRitualsEnabled: true, voiceMemoriesEnabled: true)
+        }
+        let partnerPhotos = Set(combined.compactMap { (r: SyncRecord) -> String? in
+            r.type == .mediaItem && coordinator.accounts.role(of: r.fields["ownerAccountID"]?.stringValue) != .me ? r.id : nil
+        })
+        let partnerPhotoMems = Set(combined.compactMap { (r: SyncRecord) -> String? in
+            r.type == .memory && (r.fields["mediaID"]?.stringValue.map { partnerPhotos.contains($0) } ?? false) ? r.id : nil
+        })
+        func isProtected(_ r: SyncRecord) -> Bool {
+            switch r.type {
+            case .dailyMoment, .dailyReply, .dailyReaction, .milestoneDate, .wishlistPlace: return true
+            case .timeCapsule where r.fields["mediaID"] == nil: return true
+            case .mediaItem: return partnerPhotos.contains(r.id)
+            default:
+                return !coordinator.accounts.canEdit(r)
+                    || (r.fields["mediaID"]?.stringValue.map { partnerPhotos.contains($0) } ?? false)
+                    || (r.fields["memoryID"]?.stringValue.map { partnerPhotoMems.contains($0) } ?? false)
+            }
+        }
+        let dropAll = scopeKeys(tripIDs, in: combined, daily: []).subtracting(scopeKeys(effectiveRemaining, in: combined, daily: sharedDailyMomentIDs))
+        for key in pendingSaveKeys where dropAll.contains(key) {
+            if coordinator.local.record(for: key).map(isProtected) == true { continue }
+            coordinator.discardUnsentSave(key)
+        }
+        let dropBase = scopeKeys(tripIDs, in: baseRecords, daily: []).subtracting(scopeKeys(effectiveRemaining, in: baseRecords, daily: sharedDailyMomentIDs))
+        return coordinator.removeFromSharedZoneOnly(dropBase.filter { baseByKey[$0].map { !isProtected($0) } ?? false })
+    }
+
+    private func referencedPlaceKeys(for candidateKeys: Set<SyncRecordKey>) -> Set<SyncRecordKey> {
+        var allowed = Set<SyncRecordKey>()
+        for key in candidateKeys where key.type == .mediaItem {
+            guard let media = coordinator.local.record(for: key), rule.isOwnMediaItem(media) else { continue }
+            switch rule.zone {
+            case .circle: continue
+            case .own(let belongs): guard coordinator.isInZone(key) || belongs(media) else { continue }
+            case .shared:
+                guard let tripID = media.fields["tripID"]?.stringValue else { continue }
+                let tripKey = SyncRecordKey(.trip, tripID)
+                guard coordinator.isInZone(tripKey) || (rule.libraryWritePolicy.isOwner && rule.libraryWritePolicy.ownerSharedTripIDs.contains(tripID) && candidateKeys.contains(tripKey)) else { continue }
+            }
+            for placeID in PhoneWriteRule.placeChain(startingAt: media.fields["placeID"]?.stringValue, lookup: coordinator.local.record(for:)) { allowed.insert(SyncRecordKey(.place, placeID)) }
+        }
+        return allowed
+    }
+
     private static func isOlder(_ record: SyncRecord, than base: SyncRecord) -> Bool {
         let field = record.type.spec.stampField
         guard let mine = record.fields[field]?.dateValue,
@@ -511,8 +745,8 @@ public final class PhoneSyncWriter {
         return mine < zones
     }
 
-    private func inPass(_ work: () -> Void) {
-        pass = PassZoneView(coordinator)
+    private func inPass(allowedLibraryKeys: Set<SyncRecordKey> = [], _ work: () -> Void) {
+        pass = PassZoneView(coordinator, allowedLibraryKeys: allowedLibraryKeys)
         defer { pass = nil }
         work()
     }
@@ -521,11 +755,13 @@ public final class PhoneSyncWriter {
 /// The coordinator's zone copy, with its days and places read once.
 private final class PassZoneView: SyncZoneCopy {
     private unowned let coordinator: SyncCoordinator
+    private let allowedLibraryKeys: Set<SyncRecordKey>
     private lazy var days: Set<String> = coordinator.zoneDayKeys()
     private lazy var places: Set<String> = coordinator.zonePlaceNoteKeys()
 
-    init(_ coordinator: SyncCoordinator) {
+    init(_ coordinator: SyncCoordinator, allowedLibraryKeys: Set<SyncRecordKey> = []) {
         self.coordinator = coordinator
+        self.allowedLibraryKeys = allowedLibraryKeys
     }
 
     func isInZone(_ key: SyncRecordKey) -> Bool { coordinator.isInZone(key) }
@@ -533,4 +769,7 @@ private final class PassZoneView: SyncZoneCopy {
     func isQueuedToSave(_ key: SyncRecordKey) -> Bool { coordinator.isQueuedToSave(key) }
     func zoneDayKeys() -> Set<String> { days }
     func zonePlaceNoteKeys() -> Set<String> { places }
+    func queuedRecord(for key: SyncRecordKey) -> SyncRecord? { coordinator.queuedRecord(for: key) }
+    func queuedSaveRecords() -> [SyncRecord] { coordinator.queuedSaveRecords() }
+    func isPassAllowedLibraryKey(_ key: SyncRecordKey) -> Bool { allowedLibraryKeys.contains(key) }
 }

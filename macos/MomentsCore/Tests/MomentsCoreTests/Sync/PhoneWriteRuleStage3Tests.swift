@@ -1,0 +1,637 @@
+import Foundation
+import XCTest
+@testable import MomentsCore
+
+/// Stage-3 ``PhoneWriteRule`` and ``PhoneSyncWriter`` tests (PS-1):
+/// parent-before-child ordering, private `.own` library writes without leaking
+/// to `.shared`/`.circle`, same-pass queued shared parents, local-delete and
+/// soft-delete (`deletedAt`) blocks, explicit owner `shareTrips`/`unshareTrips`
+/// with restart-persistent `authorizedZoneRemovals`, partner role restrictions,
+/// and 29-type `.circle` / `.shared` privacy exhaustiveness. All synthetic data.
+final class PhoneWriteRuleStage3Tests: XCTestCase {
+    private let ownerAccounts = SyncAccountMap(
+        currentAccountID: SyncFixtures.ownerAccount,
+        partnerAccountID: SyncFixtures.partnerAccount
+    )
+    private let partnerAccounts = SyncAccountMap(
+        currentAccountID: SyncFixtures.partnerAccount,
+        partnerAccountID: SyncFixtures.ownerAccount
+    )
+    private var tempFolders: [URL] = []
+
+    override func tearDown() {
+        for folder in tempFolders { try? FileManager.default.removeItem(at: folder) }
+        tempFolders.removeAll()
+    }
+
+    private func makeFolder() -> URL {
+        let folder = SyncFixtures.temporaryFolder()
+        tempFolders.append(folder)
+        return folder
+    }
+
+    private func preview(_ mediaID: String, byteCount: Int = 2048) -> SyncRecord {
+        SyncRecord(type: .previewAsset, id: mediaID, fields: [
+            "mediaID": .reference(mediaID),
+            "preview": .asset(SyncAssetRef(sha256: "synthetic-sha-\(mediaID)", byteCount: byteCount, pixelWidth: 800, pixelHeight: 600)),
+            "updatedAt": .date(SyncFixtures.t0)
+        ])
+    }
+
+    private func voiceMemory(_ id: String, media: String, author: String = SyncAccountMap.localAlias) -> SyncRecord {
+        SyncRecord(type: .voiceMemory, id: id, fields: [
+            "mediaID": .reference(media),
+            "authorAccountID": .string(author),
+            "audio": .asset(SyncAssetRef(sha256: "voice-sha-\(id)", byteCount: 1024, pixelWidth: 0, pixelHeight: 0)),
+            "durationSeconds": .double(3.5),
+            "createdAt": .date(SyncFixtures.t0),
+            "updatedAt": .date(SyncFixtures.t0)
+        ])
+    }
+
+    private func dailyMoment(_ id: String, author: String = SyncAccountMap.localAlias) -> SyncRecord {
+        SyncRecord(type: .dailyMoment, id: id, fields: [
+            "authorAccountID": .string(author),
+            "caption": .string("synthetic daily"),
+            "createdAt": .date(SyncFixtures.t0),
+            "updatedAt": .date(SyncFixtures.t0)
+        ])
+    }
+
+    // MARK: 1. wordsFirst ordering
+
+    func testWordsFirstOrdersParentsBeforeChildrenAcrossAllTypes() {
+        let shuffled: [SyncRecordKey] = [
+            SyncRecordKey(.memoryRevision, "rev1"),
+            SyncRecordKey(.comment, "c1"),
+            SyncRecordKey(.placeNote, "pl1"),
+            SyncRecordKey(.memory, "mem1"),
+            SyncRecordKey(.previewAsset, "m1"),
+            SyncRecordKey(.voiceMemory, "vm1"),
+            SyncRecordKey(.mediaItem, "m1"),
+            SyncRecordKey(.trip, "t1"),
+            SyncRecordKey(.place, "p1")
+        ]
+        let ordered = shuffled.sorted(by: PhoneWriteRule.wordsFirst)
+        func index(_ type: SyncRecordType) -> Int { ordered.firstIndex { $0.type == type }! }
+
+        XCTAssertLessThan(index(.place), index(.trip))
+        XCTAssertLessThan(index(.trip), index(.mediaItem))
+        XCTAssertLessThan(index(.mediaItem), index(.previewAsset))
+        XCTAssertLessThan(index(.mediaItem), index(.memory))
+        XCTAssertLessThan(index(.mediaItem), index(.voiceMemory))
+        XCTAssertLessThan(index(.memory), index(.comment))
+        XCTAssertLessThan(index(.placeNote), index(.memoryRevision))
+        XCTAssertLessThan(index(.comment), index(.memoryRevision))
+    }
+
+    // MARK: 2. Private trip & photo -> .own only, never .shared or .circle
+
+    func testOwnerPhoneCreatesPrivateTripAndMediaGoesToOwnOnlyNeverShared() throws {
+        let ownState = try SyncStateStore(folder: makeFolder())
+        let sharedState = try SyncStateStore(folder: makeFolder())
+        let circleState = try SyncStateStore(folder: makeFolder())
+        let local = InMemorySyncLocalStore()
+
+        let ownCoord = SyncCoordinator(accounts: ownerAccounts, state: ownState, database: .privateDatabase, space: .own, local: local)
+        let sharedCoord = SyncCoordinator(accounts: ownerAccounts, state: sharedState, database: .privateDatabase, space: .shared, local: local)
+        let circleCoord = SyncCoordinator(accounts: ownerAccounts, state: circleState, database: .privateDatabase, space: .circle, local: local)
+
+        let ownScope = OwnZoneScope(accounts: ownerAccounts, othersTrips: [])
+        let ownWriter = PhoneSyncWriter(
+            coordinator: ownCoord,
+            zone: .own(belongs: { ownScope.verdict(for: $0, lookup: local.record(for:)) == .belongs }),
+            libraryWritePolicy: .stage3(isOwner: true)
+        )
+        let sharedWriter = PhoneSyncWriter(
+            coordinator: sharedCoord,
+            zone: .shared,
+            libraryWritePolicy: .stage3(isOwner: true, ownerSharedTripIDs: [])
+        )
+        let circleWriter = PhoneSyncWriter(
+            coordinator: circleCoord,
+            zone: .circle(id: "c1", belongs: { _ in true }),
+            libraryWritePolicy: .stage3(isOwner: true)
+        )
+
+        let placeParent = SyncFixtures.place("p-city", name: "Synthetic City")
+        let placeSpot = SyncFixtures.place("p-spot", name: "Synthetic Spot", parent: "p-city")
+        let trip = SyncFixtures.trip("t-private", name: "Private Trip")
+        let media = SyncFixtures.media("m-private", trip: "t-private", place: "p-spot", day: "2026-05-01")
+        let override = PhoneRuleFixtures.placeName(media: "m-private", place: "p-spot")
+        let mem = SyncFixtures.memory("mem-private", media: "m-private", text: "private note")
+        let standalonePlace = SyncFixtures.place("p-unused", name: "Unused Place")
+
+        let all = [placeParent, placeSpot, trip, media, override, mem, standalonePlace]
+        for rec in all { local.write(rec) }
+        let keys = Set(all.map(\.key))
+
+        ownWriter.saved(keys, deleted: [])
+        sharedWriter.saved(keys, deleted: [])
+        circleWriter.saved(keys, deleted: [])
+
+        let ownQueued = Set(ownCoord.pending.keys(for: .save))
+        XCTAssertEqual(ownQueued, [placeParent.key, placeSpot.key, trip.key, media.key, override.key, mem.key])
+        XCTAssertFalse(ownQueued.contains(standalonePlace.key), "standalone Place edits stay forbidden in .own")
+        XCTAssertTrue(sharedCoord.pending.isEmpty, "private trip/media must never leak into .shared")
+        XCTAssertTrue(circleCoord.pending.isEmpty, "library records must never leak into .circle")
+
+        // Verify outgoingBatch keeps all 6 records intact (including referenced Places).
+        let out = ownCoord.outgoingBatch()
+        XCTAssertEqual(out.count, 6)
+    }
+
+    // MARK: 3. Adding photo + preview + memory + voice + day/place notes to shared trip in one pass
+
+    func testOwnerPhoneAddsPhotoToSharedTripGoesToBothOwnAndSharedWithQueuedParent() throws {
+        let sharedServer = InMemorySyncServer()
+        let ownerShared = try SyncStateStore(folder: makeFolder())
+        let ownerOwn = try SyncStateStore(folder: makeFolder())
+        let local = InMemorySyncLocalStore([SyncFixtures.trip("t1", name: "Shared Trip")])
+
+        let sharedCoord = SyncCoordinator(accounts: ownerAccounts, state: ownerShared, database: .privateDatabase, space: .shared, local: local)
+        let ownCoord = SyncCoordinator(accounts: ownerAccounts, state: ownerOwn, database: .privateDatabase, space: .own, local: local)
+        let sharedDriver = InMemorySyncDriver(coordinator: sharedCoord, server: sharedServer)
+
+        // Seed t1 into shared zone first.
+        var sharedTripIDs: Set<String> = ["t1"]
+        let sharedWriter = PhoneSyncWriter(
+            coordinator: sharedCoord,
+            zone: .shared,
+            voiceMemoriesEnabled: true,
+            libraryWritePolicy: .stage3(isOwner: { true }, ownerSharedTripIDs: { sharedTripIDs })
+        )
+        let ownScope = OwnZoneScope(accounts: ownerAccounts, othersTrips: [], voiceMemoriesEnabled: true)
+        let ownWriter = PhoneSyncWriter(
+            coordinator: ownCoord,
+            zone: .own(belongs: { ownScope.verdict(for: $0, lookup: local.record(for:)) == .belongs }),
+            voiceMemoriesEnabled: true,
+            libraryWritePolicy: .stage3(isOwner: true)
+        )
+        sharedWriter.shareTrips(["t1"], localRecords: Array(local.records.values))
+        sharedDriver.send()
+        XCTAssertTrue(sharedCoord.isInZone(SyncRecordKey(.trip, "t1")))
+
+        // Now add new own photo + place + preview + memory + comment + voice + dayNote + placeNote in ONE pass.
+        let place = SyncFixtures.place("p1", name: "Harbor Point")
+        let media = SyncFixtures.media("m-new", trip: "t1", place: "p1", day: "2026-06-12")
+        let prev = preview("m-new")
+        let emptyPrev = preview("m-new-empty", byteCount: 0)
+        let mem = SyncFixtures.memory("mem-new", media: "m-new", text: "on queued photo")
+        let comment = SyncFixtures.comment("c-new", memory: "mem-new", text: "reply")
+        let voice = voiceMemory("vm-new", media: "m-new")
+        let dayNote = PhoneRuleFixtures.dayNote("dn-new", day: "2026-06-12")
+        let placeNote = PhoneRuleFixtures.placeNote("pn-new", placeKey: "harbor point")
+
+        let written = [place, media, prev, emptyPrev, mem, comment, voice, dayNote, placeNote]
+        for rec in written { local.write(rec) }
+        let keys = Set(written.map(\.key))
+
+        sharedWriter.saved(keys, deleted: [])
+        ownWriter.saved(keys, deleted: [])
+
+        let sharedQueued = Set(sharedCoord.pending.keys(for: .save))
+        XCTAssertEqual(sharedQueued, [place.key, media.key, prev.key, mem.key, comment.key, voice.key, dayNote.key, placeNote.key])
+        XCTAssertFalse(sharedQueued.contains(emptyPrev.key), "empty PreviewAsset must be rejected")
+
+        let ownQueued = Set(ownCoord.pending.keys(for: .save))
+        XCTAssertTrue(ownQueued.isSuperset(of: [place.key, media.key, mem.key, comment.key, voice.key]))
+        XCTAssertFalse(ownQueued.contains(prev.key), "PreviewAsset never enters .own")
+
+        // outgoingBatch passes re-validation for every record including queued parents.
+        let batch = sharedCoord.outgoingBatch()
+        XCTAssertEqual(batch.count, 8)
+        sharedTripIDs.insert("t1")
+    }
+
+    // MARK: 4. Local deletes & soft deletes (deletedAt) never leave phone
+
+    func testPhoneLocalDeleteOfTripOrMediaNeverLeavesDeviceInOwnOrShared() throws {
+        let server = InMemorySyncServer()
+        let sharedState = try SyncStateStore(folder: makeFolder())
+        let ownState = try SyncStateStore(folder: makeFolder())
+        let trip = SyncFixtures.trip("t1")
+        let media = SyncFixtures.media("m1", trip: "t1")
+        let prev = preview("m1")
+        let mem = SyncFixtures.memory("mem1", media: "m1", text: "mine")
+        let local = InMemorySyncLocalStore([trip, media, prev, mem])
+
+        let sharedCoord = SyncCoordinator(accounts: ownerAccounts, state: sharedState, database: .privateDatabase, space: .shared, local: local)
+        let ownCoord = SyncCoordinator(accounts: ownerAccounts, state: ownState, database: .privateDatabase, space: .own, local: local)
+        let sharedDriver = InMemorySyncDriver(coordinator: sharedCoord, server: server)
+
+        let sharedWriter = PhoneSyncWriter(
+            coordinator: sharedCoord,
+            zone: .shared,
+            libraryWritePolicy: .stage3(isOwner: true, ownerSharedTripIDs: ["t1"])
+        )
+        let ownWriter = PhoneSyncWriter(
+            coordinator: ownCoord,
+            zone: .own(belongs: { _ in true }),
+            libraryWritePolicy: .stage3(isOwner: true)
+        )
+
+        // Push initial records into both zones so state.base holds them.
+        sharedWriter.shareTrips(["t1"], localRecords: Array(local.records.values))
+        sharedDriver.send()
+        XCTAssertTrue(sharedCoord.isInZone(media.key))
+        XCTAssertTrue(sharedCoord.isInZone(trip.key))
+
+        ownWriter.saved([trip.key, media.key, mem.key], deleted: [])
+        let ownServer = InMemorySyncServer()
+        InMemorySyncDriver(coordinator: ownCoord, server: ownServer).send()
+        XCTAssertTrue(ownCoord.isInZone(media.key))
+        XCTAssertTrue(ownCoord.isInZone(trip.key))
+
+        // 1) Local cascade delete of trip/media/preview/memory -> 0 deletes in BOTH .shared and .own!
+        let cascade: Set<SyncRecordKey> = [trip.key, media.key, prev.key, mem.key]
+        XCTAssertEqual(sharedWriter.rule.deletionsToSend(cascade, in: sharedCoord), [])
+        XCTAssertEqual(ownWriter.rule.deletionsToSend(cascade, in: ownCoord), [])
+        sharedWriter.saved([], deleted: cascade)
+        ownWriter.saved([], deleted: cascade)
+        XCTAssertTrue(sharedCoord.pending.isEmpty)
+        XCTAssertTrue(ownCoord.pending.isEmpty)
+
+        // 2) Direct coordinator.localRecordDeleted on Trip/MediaItem is ALSO blocked by pushOnlyDelete!
+        sharedCoord.localRecordDeleted(trip.key)
+        sharedCoord.localRecordDeleted(media.key)
+        ownCoord.localRecordDeleted(trip.key)
+        ownCoord.localRecordDeleted(media.key)
+        XCTAssertTrue(sharedCoord.pending.isEmpty, "pushOnlyDelete must block direct localRecordDeleted on Trip/MediaItem")
+        XCTAssertTrue(ownCoord.pending.isEmpty)
+
+        // 3) Soft-delete (deletedAt != nil) on MediaItem is blocked by maySend in BOTH .shared and .own!
+        var softDeleted = media
+        softDeleted["deletedAt"] = .date(SyncFixtures.at(50))
+        XCTAssertFalse(sharedWriter.rule.maySend(softDeleted, in: sharedCoord))
+        XCTAssertFalse(ownWriter.rule.maySend(softDeleted, in: ownCoord))
+
+        // 4) reconcile & updateSharedKeys remain strictly no-op in isPhoneMode!
+        sharedCoord.updateSharedKeys([])
+        sharedCoord.reconcile(localRecords: [])
+        ownCoord.updateSharedKeys([])
+        ownCoord.reconcile(localRecords: [])
+        XCTAssertTrue(sharedCoord.pending.isEmpty)
+        XCTAssertTrue(ownCoord.pending.isEmpty)
+    }
+
+    // MARK: 5. Explicit shareTrips & unshareTrips (zone-only, shared refs, partner photo, restart persistence)
+
+    func testOwnerExplicitShareTripPushesFullSubgraphAndUnshareRemovesZoneOnlyKeepingSharedReferences() throws {
+        let server = InMemorySyncServer()
+        let stateFolder = makeFolder()
+        let state = try SyncStateStore(folder: stateFolder)
+
+        let pShared = SyncFixtures.place("p-shared", name: "Shared Park")
+        let pOnly1 = SyncFixtures.place("p-only1", name: "T1 Only Spot")
+        let tagShared = SyncFixtures.tag("tag-shared", name: "Travel")
+        let tagOnly1 = SyncFixtures.tag("tag-only1", name: "Solo1")
+        let groupShared = SyncFixtures.group("g-shared", name: "Best")
+        let t1 = SyncFixtures.trip("t1", name: "Trip One")
+        let t2 = SyncFixtures.trip("t2", name: "Trip Two")
+        let m1 = SyncFixtures.media("m1", trip: "t1", place: "p-only1", day: "2026-01-01")
+        let m1SharedPlace = SyncFixtures.media("m1s", trip: "t1", place: "p-shared", day: "2026-01-02")
+        let m2 = SyncFixtures.media("m2", trip: "t2", place: "p-shared", day: "2026-02-01")
+        let prev1 = preview("m1")
+        let prev2 = preview("m2")
+        let mt1Shared = SyncFixtures.mediaTag(media: "m1", tag: "tag-shared")
+        let mt1Only = SyncFixtures.mediaTag(media: "m1", tag: "tag-only1")
+        let mt2Shared = SyncFixtures.mediaTag(media: "m2", tag: "tag-shared")
+        let gi1 = SyncFixtures.groupItem(group: "g-shared", media: "m1")
+        let gi2 = SyncFixtures.groupItem(group: "g-shared", media: "m2")
+        let ownMem1 = SyncFixtures.memory("mem1", media: "m1", text: "his words on t1")
+        let partnerMem1 = SyncFixtures.memory("her-mem1", media: "m1", text: "her words on t1", author: SyncFixtures.partnerAccount)
+        var partnerPhoto1 = SyncFixtures.media("her-m1", trip: "t1", place: "p-only1", day: "2026-01-03")
+        partnerPhoto1["ownerAccountID"] = .string(SyncFixtures.partnerAccount)
+        let partnerPrev1 = preview("her-m1")
+        let coupleDaily = dailyMoment("daily-1")
+        let milestone = SyncRecord(type: .milestoneDate, id: "ms-1", fields: ["title": .string("Anniversary"), "updatedAt": .date(SyncFixtures.t0)])
+
+        let local = InMemorySyncLocalStore([
+            pShared, pOnly1, tagShared, tagOnly1, groupShared, t1, t2,
+            m1, m1SharedPlace, m2, prev1, prev2, mt1Shared, mt1Only, mt2Shared, gi1, gi2, ownMem1, coupleDaily, milestone
+        ])
+        var sharedTrips: Set<String> = ["t1", "t2"]
+        let coord = SyncCoordinator(accounts: ownerAccounts, state: state, database: .privateDatabase, space: .shared, local: local)
+        let writer = PhoneSyncWriter(
+            coordinator: coord,
+            zone: .shared,
+            sharedDailyBelongs: { $0.id == "daily-1" },
+            coupleRitualsEnabled: true,
+            libraryWritePolicy: .stage3(isOwner: { true }, ownerSharedTripIDs: { sharedTrips })
+        )
+        let driver = InMemorySyncDriver(coordinator: coord, server: server)
+
+        // Share t1 and t2 explicitly, plus couple daily & milestone.
+        let queued = writer.shareTrips(["t1", "t2"], localRecords: Array(local.records.values))
+        XCTAssertTrue(queued.contains(t1.key))
+        XCTAssertTrue(queued.contains(m1.key))
+        XCTAssertTrue(queued.contains(prev1.key))
+        XCTAssertTrue(queued.contains(tagOnly1.key))
+        XCTAssertTrue(queued.contains(mt1Only.key))
+        XCTAssertTrue(queued.contains(ownMem1.key))
+        XCTAssertFalse(queued.contains(milestone.key), "shareTrips stays scoped to trip subgraph")
+        writer.saved([coupleDaily.key, milestone.key], deleted: [])
+        driver.send()
+
+        // Partner adds a photo, preview, and memory on t1 via server.
+        let partnerState = try SyncStateStore(folder: makeFolder())
+        let partnerLocal = InMemorySyncLocalStore()
+        let partnerCoord = SyncCoordinator(accounts: partnerAccounts, state: partnerState, database: .sharedDatabase, space: .shared, local: partnerLocal)
+        let partnerDriver = InMemorySyncDriver(coordinator: partnerCoord, server: server)
+        partnerDriver.fetch()
+        var herPhotoLocal = partnerPhoto1
+        herPhotoLocal["ownerAccountID"] = .string(SyncAccountMap.localAlias)
+        var herMemLocal = partnerMem1
+        herMemLocal["authorAccountID"] = .string(SyncAccountMap.localAlias)
+        partnerLocal.write(herPhotoLocal)
+        partnerLocal.write(partnerPrev1)
+        partnerLocal.write(herMemLocal)
+        let partnerWriter = PhoneSyncWriter(coordinator: partnerCoord, zone: .shared, libraryWritePolicy: .stage3(isOwner: false))
+        partnerWriter.saved([herPhotoLocal.key, partnerPrev1.key, herMemLocal.key], deleted: [])
+        partnerDriver.send()
+        driver.fetch()
+        XCTAssertTrue(coord.isInZone(partnerPhoto1.key))
+        XCTAssertTrue(coord.isInZone(partnerMem1.key))
+
+        // Owner unshares t1 ONLY (t2 remains shared), flushes, and restarts BEFORE sending deletes!
+        sharedTrips = ["t2"]
+        let dropped = writer.unshareTrips(["t1"], remainingSharedTripIDs: ["t2"], sharedDailyMomentIDs: ["daily-1"])
+        XCTAssertTrue(dropped.contains(t1.key))
+        XCTAssertTrue(dropped.contains(m1.key))
+        XCTAssertTrue(dropped.contains(prev1.key))
+        XCTAssertTrue(dropped.contains(pOnly1.key))
+        XCTAssertTrue(dropped.contains(tagOnly1.key))
+        XCTAssertTrue(dropped.contains(mt1Only.key))
+        XCTAssertTrue(dropped.contains(ownMem1.key))
+
+        // Shared references, partner items, daily posts, and standalone couple rituals MUST stay!
+        XCTAssertFalse(dropped.contains(t2.key))
+        XCTAssertFalse(dropped.contains(m2.key))
+        XCTAssertFalse(dropped.contains(pShared.key), "Place shared with t2 must stay")
+        XCTAssertFalse(dropped.contains(tagShared.key), "Tag shared with t2 must stay")
+        XCTAssertFalse(dropped.contains(groupShared.key), "UserGroup shared with t2 must stay")
+        XCTAssertFalse(dropped.contains(partnerPhoto1.key), "partner photo must not be deleted by owner")
+        XCTAssertFalse(dropped.contains(partnerPrev1.key), "partner preview must not be deleted by owner")
+        XCTAssertFalse(dropped.contains(partnerMem1.key), "partner memory must not be deleted by owner")
+        XCTAssertFalse(dropped.contains(coupleDaily.key), "couple daily moment must stay")
+        XCTAssertFalse(dropped.contains(milestone.key), "standalone milestone must stay")
+
+        // Local store is 100% untouched (zero local deletions!).
+        XCTAssertNotNil(local.record(for: t1.key))
+        XCTAssertNotNil(local.record(for: m1.key))
+        XCTAssertNotNil(local.record(for: ownMem1.key))
+
+        // Flush and simulate app restart: authorizedZoneRemovals must survive and drain cleanly.
+        try coord.flush(force: true)
+        let restartedState = try SyncStateStore(folder: stateFolder)
+        let restartedCoord = SyncCoordinator(accounts: ownerAccounts, state: restartedState, database: .privateDatabase, space: .shared, local: local)
+        _ = PhoneSyncWriter(
+            coordinator: restartedCoord,
+            zone: .shared,
+            coupleRitualsEnabled: true,
+            libraryWritePolicy: .stage3(isOwner: true, ownerSharedTripIDs: ["t2"])
+        )
+        XCTAssertEqual(restartedCoord.authorizedZoneRemovals, dropped)
+
+        let restartedDriver = InMemorySyncDriver(coordinator: restartedCoord, server: server)
+        restartedDriver.send()
+        XCTAssertTrue(restartedCoord.pending.isEmpty)
+        XCTAssertTrue(restartedCoord.authorizedZoneRemovals.isEmpty, "authorizedZoneRemovals clears after server ack")
+        XCTAssertFalse(restartedCoord.isInZone(t1.key))
+        XCTAssertFalse(restartedCoord.isInZone(m1.key))
+        XCTAssertTrue(restartedCoord.isInZone(t2.key))
+        XCTAssertTrue(restartedCoord.isInZone(pShared.key))
+        XCTAssertTrue(restartedCoord.isInZone(tagShared.key))
+        XCTAssertTrue(restartedCoord.isInZone(partnerPhoto1.key))
+        XCTAssertTrue(restartedCoord.isInZone(coupleDaily.key))
+        XCTAssertTrue(restartedCoord.isInZone(milestone.key))
+    }
+
+    // MARK: 6. Partner cannot share, unshare, rename shared trip (Q3 A), or edit owner's photo
+
+    func testParticipantPhoneCannotShareUnshareOrEditPartnerPhoto() throws {
+        let server = InMemorySyncServer()
+        let ownerLocal = InMemorySyncLocalStore([
+            SyncFixtures.trip("t1", name: "Owner Trip"),
+            SyncFixtures.media("m-owner", trip: "t1")
+        ])
+        let ownerCoord = SyncCoordinator(accounts: ownerAccounts, state: try SyncStateStore(folder: makeFolder()), database: .privateDatabase, space: .shared, local: ownerLocal)
+        let ownerWriter = PhoneSyncWriter(coordinator: ownerCoord, zone: .shared, libraryWritePolicy: .stage3(isOwner: true, ownerSharedTripIDs: ["t1"]))
+        ownerWriter.shareTrips(["t1"], localRecords: Array(ownerLocal.records.values))
+        InMemorySyncDriver(coordinator: ownerCoord, server: server).send()
+
+        let partnerLocal = InMemorySyncLocalStore()
+        let partnerCoord = SyncCoordinator(accounts: partnerAccounts, state: try SyncStateStore(folder: makeFolder()), database: .sharedDatabase, space: .shared, local: partnerLocal)
+        let partnerDriver = InMemorySyncDriver(coordinator: partnerCoord, server: server)
+        partnerDriver.fetch()
+        let partnerWriter = PhoneSyncWriter(
+            coordinator: partnerCoord,
+            zone: .shared,
+            libraryWritePolicy: .stage3(isOwner: false, ownerSharedTripIDs: ["t1", "t-partner"])
+        )
+
+        // Fail-closed: ownerSharedTripIDs returns empty when !isOwner.
+        XCTAssertTrue(partnerWriter.rule.libraryWritePolicy.ownerSharedTripIDs.isEmpty)
+
+        // Partner cannot call shareTrips or unshareTrips.
+        let partnerTrip = SyncFixtures.trip("t-partner", name: "Partner Trip")
+        partnerLocal.write(partnerTrip)
+        XCTAssertTrue(partnerWriter.shareTrips(["t-partner"], localRecords: Array(partnerLocal.records.values)).isEmpty)
+        XCTAssertTrue(partnerWriter.unshareTrips(["t1"], remainingSharedTripIDs: []).isEmpty)
+        XCTAssertTrue(partnerCoord.removeFromSharedZoneOnly([SyncRecordKey(.trip, "t1")]).isEmpty)
+
+        // Partner cannot rename existing shared trip (Q3 A), cannot create new trip in .shared, cannot edit owner photo.
+        var renamed = SyncFixtures.trip("t1", name: "Hijacked")
+        renamed["updatedAt"] = .date(SyncFixtures.at(20))
+        var tamperedPhoto = partnerLocal.record(for: SyncRecordKey(.mediaItem, "m-owner"))!
+        tamperedPhoto["localDayKey"] = .string("1999-01-01")
+        partnerLocal.write(renamed)
+        partnerLocal.write(tamperedPhoto)
+        partnerWriter.saved([partnerTrip.key, renamed.key, tamperedPhoto.key], deleted: [])
+        XCTAssertTrue(partnerCoord.pending.isEmpty)
+
+        // Partner CAN add her OWN photo + preview + memory into the existing shared trip t1 (Q3 A).
+        let herOwnPhoto = SyncFixtures.media("m-hers", trip: "t1", day: "2026-07-01")
+        let herPreview = preview("m-hers")
+        let herMem = SyncFixtures.memory("mem-hers", media: "m-hers", text: "added by partner")
+        partnerLocal.write(herOwnPhoto)
+        partnerLocal.write(herPreview)
+        partnerLocal.write(herMem)
+        partnerWriter.saved([herOwnPhoto.key, herPreview.key, herMem.key], deleted: [])
+        XCTAssertEqual(Set(partnerCoord.pending.keys(for: .save)), [herOwnPhoto.key, herPreview.key, herMem.key])
+    }
+
+    // MARK: 7. Exhaustive 29-type .circle sealing & .shared privacy redlines
+
+    func testCircleZoneRemains100PercentSealedAndPrivateTypesNeverEnterSharedAcrossAllRecordTypes() {
+        let circleRule = PhoneWriteRule(
+            accounts: ownerAccounts,
+            zone: .circle(id: "c1", belongs: { _ in true }),
+            coupleRitualsEnabled: true,
+            voiceMemoriesEnabled: true,
+            libraryWritePolicy: .stage3(isOwner: true, ownerSharedTripIDs: ["t1"])
+        )
+        let sharedRule = PhoneWriteRule(
+            accounts: ownerAccounts,
+            zone: .shared,
+            sharedDailyBelongs: { _ in true },
+            coupleRitualsEnabled: true,
+            voiceMemoriesEnabled: true,
+            libraryWritePolicy: .stage3(isOwner: true, ownerSharedTripIDs: ["t1"])
+        )
+        let zone = FakeZoneCopy([
+            SyncFixtures.trip("t1"),
+            SyncFixtures.media("m1", trip: "t1"),
+            SyncFixtures.memory("mem1", media: "m1", text: "hi"),
+            dailyMoment("dm1")
+        ])
+
+        let allowedCircleTypes: Set<SyncRecordType> = [.circleMeta, .dailyMoment, .dailyReply, .dailyReaction]
+        let ownOnlyPrivateTypes: Set<SyncRecordType> = [.person, .peopleGroup, .knownPlaceBook, .faceObservation]
+
+        XCTAssertEqual(SyncRecordType.allCases.count, 29)
+        for type in SyncRecordType.allCases {
+            let record = syntheticRecord(of: type)
+            let circleAllowed = circleRule.maySend(record, in: zone)
+            XCTAssertEqual(
+                circleAllowed,
+                allowedCircleTypes.contains(type),
+                ".circle must allow only daily types; mismatch on \(type.rawValue)"
+            )
+            if ownOnlyPrivateTypes.contains(type) || type == .circleMeta {
+                XCTAssertFalse(sharedRule.maySend(record, in: zone), "\(type.rawValue) must never enter .shared")
+            }
+        }
+    }
+
+    // MARK: 8. Legal vs illegal queued MediaItem parents, offline unshare/reshare, and Stage-3 catchUp
+
+    func testQueuedSharedParentRejectsIllegalOrPartnerMediaAndAcceptsLegalOwnMedia() throws {
+        let local = InMemorySyncLocalStore()
+        let coord = SyncCoordinator(accounts: ownerAccounts, state: try SyncStateStore(folder: makeFolder()), database: .privateDatabase, space: .shared, local: local)
+        let writer = PhoneSyncWriter(
+            coordinator: coord,
+            zone: .shared,
+            libraryWritePolicy: .stage3(isOwner: true, ownerSharedTripIDs: ["t-shared"])
+        )
+        let sharedTrip = SyncFixtures.trip("t-shared")
+        let legalOwnMedia = SyncFixtures.media("m-legal", trip: "t-shared")
+        let privateMedia = SyncFixtures.media("m-private", trip: "t-private")
+        var partnerMedia = SyncFixtures.media("m-partner", trip: "t-shared")
+        partnerMedia["ownerAccountID"] = .string(SyncFixtures.partnerAccount)
+        var deletedMedia = SyncFixtures.media("m-deleted", trip: "t-shared")
+        deletedMedia["deletedAt"] = .date(SyncFixtures.at(10))
+
+        for r in [sharedTrip, legalOwnMedia, privateMedia, partnerMedia, deletedMedia] { local.write(r) }
+        writer.saved([sharedTrip.key, legalOwnMedia.key, privateMedia.key, partnerMedia.key, deletedMedia.key], deleted: [])
+
+        // Legal own queued photo lets a memory rest on it; partner / private / soft-deleted never do.
+        XCTAssertTrue(writer.rule.maySend(SyncFixtures.memory("mem-ok", media: "m-legal", text: "ok"), in: coord))
+        XCTAssertFalse(writer.rule.maySend(SyncFixtures.memory("mem-priv", media: "m-private", text: "no"), in: coord))
+        XCTAssertFalse(writer.rule.maySend(SyncFixtures.memory("mem-part", media: "m-partner", text: "no"), in: coord))
+        XCTAssertFalse(writer.rule.maySend(SyncFixtures.memory("mem-del", media: "m-deleted", text: "no"), in: coord))
+    }
+
+    func testOfflineUnshareDiscardsUnsentSavesAndReshareClearsAuthorizedZoneRemovals() throws {
+        let server = InMemorySyncServer()
+        let t1 = SyncFixtures.trip("t1")
+        let m1 = SyncFixtures.media("m1", trip: "t1")
+        let t2 = SyncFixtures.trip("t2")
+        let m2 = SyncFixtures.media("m2", trip: "t2")
+        let local = InMemorySyncLocalStore([t1, m1, t2, m2])
+        var sharedTrips: Set<String> = ["t1"]
+        let coord = SyncCoordinator(accounts: ownerAccounts, state: try SyncStateStore(folder: makeFolder()), database: .privateDatabase, space: .shared, local: local)
+        let writer = PhoneSyncWriter(
+            coordinator: coord,
+            zone: .shared,
+            libraryWritePolicy: .stage3(isOwner: { true }, ownerSharedTripIDs: { sharedTrips })
+        )
+        let driver = InMemorySyncDriver(coordinator: coord, server: server)
+
+        // Push t1 to server.
+        writer.shareTrips(["t1"], localRecords: Array(local.records.values))
+        driver.send()
+        XCTAssertTrue(coord.isInZone(t1.key))
+
+        // Share t2 while offline (unsent), then unshare t2 before sending -> unsent saves discarded cleanly.
+        sharedTrips = ["t1", "t2"]
+        writer.shareTrips(["t2"], localRecords: Array(local.records.values))
+        XCTAssertTrue(coord.isQueuedToSave(t2.key))
+        XCTAssertTrue(coord.isQueuedToSave(m2.key))
+        sharedTrips = ["t1"]
+        writer.unshareTrips(["t2"], remainingSharedTripIDs: ["t1"])
+        XCTAssertFalse(coord.isQueuedToSave(t2.key))
+        XCTAssertFalse(coord.isQueuedToSave(m2.key))
+        XCTAssertTrue(coord.authorizedZoneRemovals.isEmpty)
+
+        // Unshare t1 while offline, then re-share t1 before sending -> authorizedZoneRemovals clears!
+        sharedTrips = []
+        let dropped = writer.unshareTrips(["t1"], remainingSharedTripIDs: [])
+        XCTAssertEqual(dropped, [t1.key, m1.key])
+        XCTAssertEqual(coord.authorizedZoneRemovals, [t1.key, m1.key])
+
+        sharedTrips = ["t1"]
+        writer.shareTrips(["t1"], localRecords: Array(local.records.values))
+        XCTAssertTrue(coord.authorizedZoneRemovals.isEmpty, "re-sharing must revoke pending zone-removal authorization")
+        XCTAssertEqual(coord.pending.pending(t1.key)?.operation, .save)
+        XCTAssertEqual(coord.pending.pending(m1.key)?.operation, .save)
+    }
+
+    func testCatchUpSendsOfflineStage3LibraryWritesWithoutDeletingMissingRecords() throws {
+        let local = InMemorySyncLocalStore()
+        let coord = SyncCoordinator(accounts: ownerAccounts, state: try SyncStateStore(folder: makeFolder()), database: .privateDatabase, space: .own, local: local)
+        let ownScope = OwnZoneScope(accounts: ownerAccounts, othersTrips: [])
+        let writer = PhoneSyncWriter(
+            coordinator: coord,
+            zone: .own(belongs: { ownScope.verdict(for: $0, lookup: local.record(for:)) == .belongs }),
+            libraryWritePolicy: .stage3(isOwner: true)
+        )
+        let place = SyncFixtures.place("p-off", name: "Offline Spot")
+        let trip = SyncFixtures.trip("t-off", name: "Offline Trip")
+        let media = SyncFixtures.media("m-off", trip: "t-off", place: "p-off")
+        for r in [place, trip, media] { local.write(r) }
+
+        writer.catchUp(localRecords: Array(local.records.values))
+        XCTAssertEqual(Set(coord.pending.keys(for: .save)), [place.key, trip.key, media.key])
+        XCTAssertTrue(coord.pending.keys(for: .delete).isEmpty)
+    }
+
+    private func syntheticRecord(of type: SyncRecordType) -> SyncRecord {
+        switch type {
+        case .circleMeta:
+            return SyncRecord(type: .circleMeta, id: "c1", fields: ["ownerAccountID": .string(SyncAccountMap.localAlias), "name": .string("Friends")])
+        case .dailyMoment:
+            return dailyMoment("dm-new")
+        case .dailyReply:
+            return SyncRecord(type: .dailyReply, id: "dr1", fields: ["dailyMomentID": .reference("dm1"), "authorAccountID": .string(SyncAccountMap.localAlias), "text": .string("hi")])
+        case .dailyReaction:
+            return SyncRecord(type: .dailyReaction, id: "dm1:\(SyncAccountMap.localAlias)", fields: ["dailyMomentID": .reference("dm1"), "accountID": .string(SyncAccountMap.localAlias), "emoji": .string("heart")])
+        case .trip: return SyncFixtures.trip("t1")
+        case .mediaItem: return SyncFixtures.media("m2", trip: "t1")
+        case .previewAsset: return preview("m1")
+        case .place: return SyncFixtures.place("p1", name: "Spot")
+        case .tag: return SyncFixtures.tag("tag1", name: "Tag")
+        case .mediaTag: return SyncFixtures.mediaTag(media: "m1", tag: "tag1")
+        case .userGroup: return SyncFixtures.group("g1", name: "Group")
+        case .userGroupItem: return SyncFixtures.groupItem(group: "g1", media: "m1")
+        case .memory: return SyncFixtures.memory("mem2", media: "m1", text: "words")
+        case .memoryRevision: return PhoneRuleFixtures.revision("rev1", of: "mem1", by: SyncAccountMap.localAlias)
+        case .comment: return SyncFixtures.comment("com1", memory: "mem1", text: "c")
+        case .favorite: return SyncFixtures.favorite(media: "m1", on: true)
+        case .placeOverride: return PhoneRuleFixtures.placeName(media: "m1", place: "p1")
+        case .photoNote: return PhoneRuleFixtures.photoNote("pn1", media: "m1")
+        case .placeNote: return PhoneRuleFixtures.placeNote("pl1", placeKey: "spot")
+        case .collectionMemory: return PhoneRuleFixtures.chapterNote("cm1", trip: "t1")
+        case .person: return SyncRecord(type: .person, id: "per1", fields: ["ownerAccountID": .string(SyncAccountMap.localAlias), "name": .string("Alex")])
+        case .peopleGroup: return SyncRecord(type: .peopleGroup, id: "pg1", fields: ["ownerAccountID": .string(SyncAccountMap.localAlias)])
+        case .knownPlaceBook: return SyncRecord(type: .knownPlaceBook, id: "kpb1", fields: ["ownerAccountID": .string(SyncAccountMap.localAlias)])
+        case .faceObservation: return SyncRecord(type: .faceObservation, id: "fo1", fields: ["ownerAccountID": .string(SyncAccountMap.localAlias)])
+        case .memoryStamp: return SyncRecord(type: .memoryStamp, id: "mem1:\(SyncAccountMap.localAlias)", fields: ["memoryID": .reference("mem1"), "accountID": .string(SyncAccountMap.localAlias)])
+        case .timeCapsule: return SyncRecord(type: .timeCapsule, id: "tc1", fields: ["authorAccountID": .string(SyncAccountMap.localAlias)])
+        case .milestoneDate: return SyncRecord(type: .milestoneDate, id: "ms1", fields: ["title": .string("Day")])
+        case .wishlistPlace: return SyncRecord(type: .wishlistPlace, id: "wp1", fields: ["name": .string("Place")])
+        case .voiceMemory: return voiceMemory("vm1", media: "m1")
+        }
+    }
+}

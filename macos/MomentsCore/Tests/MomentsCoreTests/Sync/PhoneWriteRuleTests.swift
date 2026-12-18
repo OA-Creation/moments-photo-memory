@@ -112,6 +112,10 @@ final class PhoneWriteRuleTests: XCTestCase {
         XCTAssertTrue(rule.maySend(SyncFixtures.memory("mem", media: "m1", text: "edited"), in: zone))
         XCTAssertFalse(rule.maySend(SyncFixtures.memory("her", media: "m1", text: "tampered", author: partner), in: zone))
         XCTAssertFalse(rule.maySend(SyncFixtures.trip("t1", name: "renamed on a phone"), in: zone))
+        let ownerStage3 = PhoneWriteRule(accounts: his, zone: .shared, libraryWritePolicy: .stage3(isOwner: true))
+        let partnerStage3 = PhoneWriteRule(accounts: hers, zone: .shared, libraryWritePolicy: .stage3(isOwner: false))
+        XCTAssertTrue(ownerStage3.maySend(SyncFixtures.trip("t1", name: "renamed on a phone"), in: zone))
+        XCTAssertFalse(partnerStage3.maySend(SyncFixtures.trip("t1", name: "renamed on a phone"), in: zone))
         var lostItsAuthor: SyncRecord = SyncFixtures.memory("her", media: "m1", text: "hers")
         lostItsAuthor["authorAccountID"] = nil
         XCTAssertTrue(rule.isOwnWords(lostItsAuthor), "on the phone, no author reads as this person's")
@@ -123,7 +127,19 @@ final class PhoneWriteRuleTests: XCTestCase {
         let rule = PhoneWriteRule(accounts: his, zone: .own(belongs: { (record: SyncRecord) -> Bool in record.id == "in-scope" }))
         XCTAssertTrue(rule.maySend(SyncFixtures.memory("in-scope", media: "m9", text: "his"), in: zone))
         XCTAssertFalse(rule.maySend(SyncFixtures.memory("out", media: "m9", text: "his"), in: zone))
-        XCTAssertFalse(rule.maySend(SyncFixtures.trip("in-scope"), in: zone), "never a chapter, whatever the scope says")
+        XCTAssertFalse(rule.maySend(SyncFixtures.trip("in-scope"), in: zone), "stage 1/2 default never sends a chapter")
+        let stage3Own = PhoneWriteRule(
+            accounts: his,
+            zone: .own(belongs: { (record: SyncRecord) -> Bool in record.id == "in-scope" }),
+            libraryWritePolicy: .stage3()
+        )
+        XCTAssertTrue(stage3Own.maySend(SyncFixtures.trip("in-scope"), in: zone), "stage 3 sends own chapter in scope")
+        XCTAssertFalse(stage3Own.maySend(SyncFixtures.trip("partner-trip"), in: zone), "partner/out-of-scope chapter stays out")
+        XCTAssertEqual(
+            stage3Own.deletionsToSend([SyncRecordKey(.trip, "in-scope")], in: FakeZoneCopy([SyncFixtures.trip("in-scope")])),
+            [],
+            "chapter deletions never leave the phone"
+        )
     }
 
     /// The phone puts a new record in the shared zone exactly when the
