@@ -14,6 +14,7 @@ list exactly the directories that hold Swift sources.
 | Logic with no UI or Apple frameworks: trip finding, places, people maths, sync rules, search, layouts, motion tempos | `macos/MomentsCore` (Swift package) | Linux in every PR (`linux.yml`), and the Mac |
 | The Mac app: SwiftUI screens, the SwiftData store, Vision, MapKit, PhotoKit, CloudKit | `macos/Sources/Moments` | the Mac only (`macos.yml`, `ui-tests.yml`) |
 | The iPhone app's own screens | `macos/Sources/MomentsPhone`, its unit tests in `macos/Tests/MomentsPhoneTests` | the Mac, on an iPhone simulator (`ios.yml`) |
+| The iPhone Share Extension | `macos/Sources/MomentsShareExtension` (embedded into `MomentsPhone`; stages 1–9 images into the shared App Group inbox for `ShareExtensionInbox`) | the Mac, on an iPhone simulator (`ios.yml`) |
 | App files the iPhone app shares with the Mac app | listed in `macos/ios-shared-sources.txt`; `scripts/ios_shared_sources.py` writes them into `macos/MomentsPhone-shared.yml` for the project | built into both apps (`macos.yml`, `ios.yml`); `ios.yml`'s Debug and Release builds catch a Mac-only API in them |
 | Unit tests of the package | `macos/MomentsCore/Tests/MomentsCoreTests`, one folder per package folder | Linux and the Mac |
 | Unit tests of the app | `macos/Tests/MomentsTests`, mostly in a folder named after the app folder they test | the Mac |
