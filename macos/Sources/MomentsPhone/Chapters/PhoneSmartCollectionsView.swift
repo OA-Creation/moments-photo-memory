@@ -124,10 +124,9 @@ struct PhoneSmartCollectionsView: View {
                         }
                         .padding(.horizontal, 6).padding(.vertical, 4)
                         .background(Paper.shadow.opacity(0.62), in: Capsule()).padding(6).accessibilityHidden(true)
-                    } else if kind == .fullOfStories, let writers = Self.writers(for: moment) {
-                        PhoneWriterDot(writers: writers).padding(8)
                     }
                 }
+                .writerDot(kind == .fullOfStories ? Self.writers(for: moment) : nil)
                 VStack(alignment: .leading, spacing: 2) {
                     if let titleText, !titleText.isEmpty {
                         Text(titleText).font(moment?.featuredMemoryText != nil ? PaperType.comment : .subheadline.weight(.medium))

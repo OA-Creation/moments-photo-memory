@@ -24,11 +24,11 @@ struct PhoneYearRecapView: View {
     @State private var hasLoaded = false
     @State private var openedCollection: SmartCollectionKind?
 
-    private var taskKey: Int {
-        PhoneRecapBuilder.taskKey(
+    private var dataTaskKey: Int {
+        PhoneRecapBuilder.dataTaskKey(
             shelfRev: shelf.revision, decisionRev: shelf.decisionRevision,
-            favRev: actions.favoritesRevision, commentsRev: actions.commentsRevision,
-            peopleRev: people?.revision ?? 0, year: selectedYear
+            favRev: actions.syncedFavoritesRevision, commentsRev: actions.syncedCommentsRevision,
+            peopleRev: people?.revision ?? 0
         )
     }
 
@@ -67,15 +67,22 @@ struct PhoneYearRecapView: View {
                 .accessibilityIdentifier("recap.empty")
             }
         }
-        .task(id: taskKey) {
-            let input = PhoneRecapBuilder.collectInput(
+        .task(id: dataTaskKey) {
+            let raw = PhoneRecapBuilder.captureRawInput(
                 shelf: shelf, actions: actions, people: people,
                 partnerFavoritePhotoIDs: partnerFavoritePhotoIDs, calendar: calendar
             )
-            let built = await PhoneRecapBuilder.buildAsync(input: input, requestedYear: selectedYear)
-            guard !Task.isCancelled else { return }
+            guard let built = await PhoneRecapBuilder.buildRawAsync(raw: raw, requestedYear: selectedYear),
+                  !Task.isCancelled else { return }
             snapshot = built; hasLoaded = true
-            if selectedYear == nil || !built.availableYears.contains(selectedYear ?? -1) { selectedYear = built.selectedYear }
+            if selectedYear != built.selectedYear { selectedYear = built.selectedYear }
+        }
+        .task(id: selectedYear) {
+            guard hasLoaded, let year = selectedYear, year != snapshot.selectedYear,
+                  snapshot.availableYears.contains(year) else { return }
+            guard let yearRecap = await PhoneRecapBuilder.buildYearAsync(year: year, from: snapshot.base),
+                  !Task.isCancelled else { return }
+            snapshot = PhoneRecapSnapshot(base: snapshot.base, selectedYear: year, recap: yearRecap)
         }
     }
 

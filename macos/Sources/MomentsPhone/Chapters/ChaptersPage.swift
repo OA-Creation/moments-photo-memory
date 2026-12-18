@@ -19,6 +19,7 @@ struct ChaptersPage: View {
 
     @State private var mode: PhoneChaptersMode = .shelf
     @State private var selectedRecapYear: Int?
+    @State private var availableRecapYears: Set<Int> = []
     @State private var dismissedRecapHintYears: Set<Int> = PhoneYearRecapHintStore.dismissedYears()
     @State private var filter: ChapterFilter = .none
     @State private var isShowingFilter = false
@@ -109,6 +110,9 @@ struct ChaptersPage: View {
             guard !Task.isCancelled else { return }
             footprintsWorld = built
         }
+        .task(id: shelf.revision) {
+            availableRecapYears = Set(PhoneYearRecapHintStore.availableYears(in: shelf, calendar: calendar))
+        }
         .onChange(of: searchText) { (_: String, updated: String) in
             searchController.updateQuery(updated)
         }
@@ -157,9 +161,8 @@ struct ChaptersPage: View {
     }
 
     private var activeRecapHint: YearRecapShelfHint? {
-        let years = Set(PhoneYearRecapHintStore.availableYears(in: shelf, calendar: calendar))
-        return PhoneYearRecapHintStore.activeHint(
-            availableYears: years,
+        PhoneYearRecapHintStore.activeHint(
+            availableYears: availableRecapYears,
             surface: .chaptersShelf,
             calendar: calendar,
             dismissedYears: dismissedRecapHintYears

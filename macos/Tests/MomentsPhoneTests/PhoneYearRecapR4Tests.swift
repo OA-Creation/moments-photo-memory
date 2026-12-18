@@ -88,7 +88,7 @@ final class PhoneYearRecapR4Tests: XCTestCase {
         XCTAssertLessThan(abs(invalid.timeIntervalSinceNow), 60)
     }
 
-    func testBuildProducesYearRecapAndAllThreeSmartCollectionsReusingMomentsCore() async {
+    func testBuildProducesYearRecapAndAllThreeSmartCollectionsReusingMomentsCore() async throws {
         let couple = RecapCouplePeople(mePersonID: "me", partnerPersonID: "partner")
         let moments: [RecapMomentInput] = [
             RecapMomentInput(
@@ -128,7 +128,8 @@ final class PhoneYearRecapR4Tests: XCTestCase {
         ]
 
         let input = PhoneRecapBuildInput(moments: moments, couple: couple, calendar: utcCalendar)
-        let snap2026 = await PhoneRecapBuilder.buildAsync(input: input, requestedYear: nil)
+        let built2026 = await PhoneRecapBuilder.buildAsync(input: input, requestedYear: nil)
+        let snap2026 = try XCTUnwrap(built2026)
 
         XCTAssertEqual(snap2026.availableYears, [2026, 2025])
         XCTAssertEqual(snap2026.selectedYear, 2026)
@@ -215,14 +216,91 @@ final class PhoneYearRecapR4Tests: XCTestCase {
         let undatedHeading = PhoneSmartCollectionsView.sectionHeading(year: nil, countText: "2 moments")
         XCTAssertTrue(undatedHeading.contains("2 moments"))
 
-        let baseKey = PhoneRecapBuilder.taskKey(shelfRev: 1, decisionRev: 1, favRev: 1, commentsRev: 1, peopleRev: 1, year: 2026)
-        XCTAssertNotEqual(baseKey, PhoneRecapBuilder.taskKey(shelfRev: 2, decisionRev: 1, favRev: 1, commentsRev: 1, peopleRev: 1, year: 2026))
-        XCTAssertNotEqual(baseKey, PhoneRecapBuilder.taskKey(shelfRev: 1, decisionRev: 1, favRev: 2, commentsRev: 1, peopleRev: 1, year: 2026))
-        XCTAssertNotEqual(baseKey, PhoneRecapBuilder.taskKey(shelfRev: 1, decisionRev: 1, favRev: 1, commentsRev: 1, peopleRev: 1, year: 2025))
+        let baseKey = PhoneRecapBuilder.dataTaskKey(shelfRev: 1, decisionRev: 1, favRev: 1, commentsRev: 1, peopleRev: 1, ritualsEnabled: true)
+        XCTAssertNotEqual(baseKey, PhoneRecapBuilder.dataTaskKey(shelfRev: 2, decisionRev: 1, favRev: 1, commentsRev: 1, peopleRev: 1, ritualsEnabled: true))
+        XCTAssertNotEqual(baseKey, PhoneRecapBuilder.dataTaskKey(shelfRev: 1, decisionRev: 1, favRev: 2, commentsRev: 1, peopleRev: 1, ritualsEnabled: true))
+        XCTAssertNotEqual(baseKey, PhoneRecapBuilder.dataTaskKey(shelfRev: 1, decisionRev: 1, favRev: 1, commentsRev: 1, peopleRev: 1, ritualsEnabled: false))
+    }
+
+    func testSealedBlindBoxPartnerMemoryAndRepliesAreMaskedUntilOwnMemoryWritten() throws {
+        let secret = "Secret surprise birthday dinner by the harbor"
+        let partnerMem = TimelineMemorySnippet(
+            id: "p1-m0", text: secret, authorRaw: "partner", isOwn: false,
+            memoryID: "mem-partner-sealed", isSealedUntilBothWritten: true
+        )
+        let reply = PhoneComment(
+            id: "c1", memoryID: "mem-partner-sealed", parentCommentID: nil,
+            text: "Reply text", isOwn: true, createdAt: makeDate(2026, 10, 12), updatedAt: makeDate(2026, 10, 12)
+        )
+        func makeChapter(memories: [TimelineMemorySnippet]) -> PhoneRecapRawInput.ChapterEntry {
+            let date = makeDate(2026, 10, 12)
+            let item = TimelineItemSnapshot(id: "p1", date: date, memories: memories, dayKey: "2026-10-12")
+            let place = TimelinePlace(id: "pl1", date: date, name: "Kyoto", cityName: "Kyoto", items: [item])
+            let day = TimelineDay(id: "d1", date: date, events: [.place(place)])
+            let trip = TimelineTrip(id: "ch1", name: "Kyoto", days: [day], startDate: date)
+            return .init(id: "ch1", coverIDs: ["p1"], chapter: trip)
+        }
+
+        // Before own memory is written: sealed partner text and replies must stay hidden.
+        let sealedRaw = PhoneRecapRawInput(
+            chapters: [makeChapter(memories: [partnerMem])],
+            commentsByMemory: ["mem-partner-sealed": [reply]],
+            calendar: utcCalendar, ritualsEnabled: true
+        )
+        let sealedInput = try XCTUnwrap(PhoneRecapBuilder.assembleInput(from: sealedRaw))
+        let sealedSnap = PhoneRecapBuilder.build(input: sealedInput, requestedYear: 2026)
+        XCTAssertNil(sealedSnap.momentByID["p1"]?.featuredMemoryText, "Sealed partner text must never leak into recap snippet")
+        XCTAssertEqual(sealedSnap.momentByID["p1"]?.ownReplyCount, 0, "Replies under sealed partner memory must be withheld")
+        XCTAssertNil(sealedSnap.recap?.months.first?.highlightSnippet, "Sealed partner text must not leak into month card highlight")
+        let sealedStories = sealedSnap.collections.first { $0.kind == .fullOfStories }
+        XCTAssertEqual(sealedStories?.photoIDs, [], "Replies under sealed partner memory must not qualify photo for Full of Stories")
+
+        // Once own memory is written: blind box opens, text and replies become visible.
+        let ownMem = TimelineMemorySnippet(id: "p1-m1", text: "My own memory", authorRaw: "me", isOwn: true, memoryID: "mem-own")
+        let revealedRaw = PhoneRecapRawInput(
+            chapters: [makeChapter(memories: [partnerMem, ownMem])],
+            commentsByMemory: ["mem-partner-sealed": [reply]],
+            calendar: utcCalendar, ritualsEnabled: true
+        )
+        let revealedInput = try XCTUnwrap(PhoneRecapBuilder.assembleInput(from: revealedRaw))
+        let revealedSnap = PhoneRecapBuilder.build(input: revealedInput, requestedYear: 2026)
+        XCTAssertEqual(revealedSnap.momentByID["p1"]?.featuredMemoryText, secret)
+        XCTAssertEqual(revealedSnap.momentByID["p1"]?.ownReplyCount, 1)
+        let revealedStories = revealedSnap.collections.first { $0.kind == .fullOfStories }
+        XCTAssertEqual(revealedStories?.photoIDs, ["p1"])
+    }
+
+    func testBuildRawAsyncHonorsCancellationAndYearSwitchReusesCachedBase() async throws {
+        let d26 = makeDate(2026, 6, 1)
+        let d25 = makeDate(2025, 6, 1)
+        let item2026 = TimelineItemSnapshot(id: "p26", date: d26, dayKey: "2026-06-01")
+        let item2025 = TimelineItemSnapshot(id: "p25", date: d25, dayKey: "2025-06-01")
+        let trip = TimelineTrip(id: "ch", name: "Trips", days: [
+            TimelineDay(id: "d26", date: d26, events: [.place(TimelinePlace(id: "pl26", date: d26, name: "Kyoto", cityName: "Kyoto", items: [item2026]))]),
+            TimelineDay(id: "d25", date: d25, events: [.place(TimelinePlace(id: "pl25", date: d25, name: "Paris", cityName: "Paris", items: [item2025]))]),
+        ], startDate: d25)
+        let raw = PhoneRecapRawInput(chapters: [.init(id: "ch", coverIDs: [], chapter: trip)], calendar: utcCalendar)
+
+        // Pre-cancelled caller propagates cancellation into detached task and returns nil.
+        let cancelledTask = Task<PhoneRecapSnapshot?, Never> {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await PhoneRecapBuilder.buildRawAsync(raw: raw, requestedYear: nil)
+        }
+        let cancelledResult = await cancelledTask.value
+        XCTAssertNil(cancelledResult)
+
+        // Normal build + year switch reuses cached base without re-scanning library.
+        let built2026 = await PhoneRecapBuilder.buildRawAsync(raw: raw, requestedYear: nil)
+        let snap2026 = try XCTUnwrap(built2026)
+        XCTAssertEqual(snap2026.selectedYear, 2026)
+        let built2025 = await PhoneRecapBuilder.buildYearAsync(year: 2025, from: snap2026.base)
+        let recap2025 = try XCTUnwrap(built2025)
+        XCTAssertEqual(recap2025.summary.year, 2025)
+        XCTAssertEqual(recap2025.summary.cities, ["Paris"])
     }
 
     @MainActor
-    func testPartnerFavoritePhotoIDsPopulatesBothFavoritedCollectionInMemory() async throws {
+    func testPartnerFavoriteCacheInvalidationAndImmediateUnfavoriteFreshness() async throws {
         let wasEnabled = PhotoReplica.isEnabled
         PhotoReplica.isEnabled = true
         defer { PhotoReplica.isEnabled = wasEnabled }
@@ -235,21 +313,36 @@ final class PhoneYearRecapR4Tests: XCTestCase {
         }
         let firstPhotoID = try XCTUnwrap(session.shelf.cards.first?.coverPhotoIDs.first)
 
-        // Mark the same photo as favorited by both local user and partner in the in-memory store.
+        // Mark favorited by both local user and partner, then rebuild shelf so shelf.isMergedFavorite caches true.
+        let revBeforeFav = session.actions.syncedFavoritesRevision
         XCTAssertTrue(session.actions.setFavorite(true, for: firstPhotoID))
+        XCTAssertNotEqual(session.actions.syncedFavoritesRevision, revBeforeFav)
         let item = try XCTUnwrap(session.store.liveItem(id: firstPhotoID))
-        let partnerFav = Favorite(mediaID: firstPhotoID, accountID: "partner-account-r4-test", isFavorite: true, mediaItem: item)
-        session.container.mainContext.insert(partnerFav)
+        session.container.mainContext.insert(Favorite(mediaID: firstPhotoID, accountID: "partner-account-r4-test", isFavorite: true, mediaItem: item))
         try session.container.mainContext.save()
+        _ = await session.shelf.refresh()
 
         let partnerIDs = session.actions.partnerFavoritePhotoIDs()
         XCTAssertTrue(partnerIDs.contains(firstPhotoID))
 
-        let input = PhoneRecapBuilder.collectInput(
-            shelf: session.shelf, actions: session.actions, people: session.people, calendar: utcCalendar
+        let rawFav = PhoneRecapBuilder.captureRawInput(shelf: session.shelf, actions: session.actions, people: session.people, calendar: utcCalendar)
+        let builtFav = await PhoneRecapBuilder.buildRawAsync(raw: rawFav, requestedYear: nil)
+        let snapFav = try XCTUnwrap(builtFav)
+        XCTAssertEqual(snapFav.collections.first { $0.kind == .bothFavorited }?.photoIDs, [firstPhotoID])
+
+        // Local unfavorite WITHOUT refreshing ChapterShelf must drop the photo from Both Favorited immediately.
+        XCTAssertTrue(session.actions.setFavorite(false, for: firstPhotoID))
+        let rawUnfav = PhoneRecapBuilder.captureRawInput(shelf: session.shelf, actions: session.actions, people: session.people, calendar: utcCalendar)
+        let builtUnfav = await PhoneRecapBuilder.buildRawAsync(raw: rawUnfav, requestedYear: nil)
+        let snapUnfav = try XCTUnwrap(builtUnfav)
+        XCTAssertEqual(snapUnfav.collections.first { $0.kind == .bothFavorited }?.photoIDs, [], "Stale shelf.isMergedFavorite must not keep unfavorited photo in Both Favorited")
+
+        // Changing localAccountID must invalidate partnerFavoritePhotoIDs cache (fails if cache key hardcodes "partner").
+        XCTAssertFalse(
+            session.actions.partnerFavoritePhotoIDs(localAccountID: "partner-account-r4-test").contains(firstPhotoID),
+            "partnerFavoritePhotoIDs cache key must invalidate when local account ID changes"
         )
-        let snap = PhoneRecapBuilder.build(input: input, requestedYear: nil)
-        let bothFav = snap.collections.first { $0.kind == .bothFavorited }
-        XCTAssertEqual(bothFav?.photoIDs, [firstPhotoID])
+        // Re-querying with default localID must re-populate partner favorite cleanly.
+        XCTAssertTrue(session.actions.partnerFavoritePhotoIDs().contains(firstPhotoID))
     }
 }

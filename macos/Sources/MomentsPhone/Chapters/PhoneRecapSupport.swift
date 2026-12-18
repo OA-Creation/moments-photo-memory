@@ -6,9 +6,7 @@ import SwiftUI
 enum PhoneChaptersMode: String, CaseIterable, Identifiable, Sendable {
     case shelf, recap
     var id: String { rawValue }
-    var label: String {
-        self == .shelf ? String(localized: "Shelf", table: "Review") : String(localized: "Recap", table: "Review")
-    }
+    var label: String { self == .shelf ? String(localized: "Shelf", table: "Review") : String(localized: "Recap", table: "Review") }
 }
 
 /// Compact native segmented switch (`Shelf | Recap`) for iPhone Chapters.
@@ -19,8 +17,7 @@ struct PhoneChaptersModePicker: View {
             ForEach(PhoneChaptersMode.allCases) { Text($0.label).tag($0) }
         }
         .pickerStyle(.segmented).labelsHidden()
-        .accessibilityLabel(String(localized: "Chapters view", table: "Review"))
-        .accessibilityIdentifier("chapters.modePicker")
+        .accessibilityLabel(String(localized: "Chapters view", table: "Review")).accessibilityIdentifier("chapters.modePicker")
     }
 }
 
@@ -32,8 +29,7 @@ struct PhoneChaptersModeRow: View {
         HStack {
             if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 0) }
             PhoneChaptersModePicker(selection: $selection).frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : 168)
-        }
-        .padding(.horizontal, PhoneMetrics.screenInset)
+        }.padding(.horizontal, PhoneMetrics.screenInset)
     }
 }
 
@@ -42,8 +38,7 @@ struct PhoneRecapPillSurface: ViewModifier {
     var fill: Color = Paper.raised
     @Environment(\.colorScheme) private var colorScheme
     func body(content: Content) -> some View {
-        content
-            .background(fill, in: Capsule())
+        content.background(fill, in: Capsule())
             .overlay(Capsule().strokeBorder(Paper.ink.opacity(colorScheme == .dark ? 0.08 : 0.06), lineWidth: 0.5))
             .contentShape(Capsule())
     }
@@ -67,8 +62,7 @@ enum PhoneYearRecapHintStore {
 
     static func referenceDate(arguments: [String] = ProcessInfo.processInfo.arguments, calendar: Calendar = .autoupdatingCurrent) -> Date {
         #if DEBUG
-        if let i = arguments.firstIndex(of: testDateArgument), i + 1 < arguments.count,
-           let parsed = parseDay(arguments[i + 1], calendar: calendar) { return parsed }
+        if let i = arguments.firstIndex(of: testDateArgument), i + 1 < arguments.count, let parsed = parseDay(arguments[i + 1], calendar: calendar) { return parsed }
         #endif
         return Date()
     }
@@ -78,10 +72,7 @@ enum PhoneYearRecapHintStore {
         calendar: Calendar = .autoupdatingCurrent, policy: YearRecapHintPolicy = .default,
         dismissedYears: Set<Int>? = nil, store: any DecisionStore = LibraryDecisions.shared
     ) -> YearRecapShelfHint? {
-        policy.hint(
-            for: surface, on: date ?? referenceDate(calendar: calendar),
-            availableYears: availableYears, dismissedYears: dismissedYears ?? self.dismissedYears(from: store), calendar: calendar
-        )
+        policy.hint(for: surface, on: date ?? referenceDate(calendar: calendar), availableYears: availableYears, dismissedYears: dismissedYears ?? self.dismissedYears(from: store), calendar: calendar)
     }
 
     @MainActor
@@ -116,8 +107,7 @@ struct PhoneYearRecapHintBar: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        let p = hint.policy, night = colorScheme == .dark
-        let shape = RoundedRectangle(cornerRadius: PhoneRadius.field, style: .continuous)
+        let p = hint.policy, night = colorScheme == .dark, shape = RoundedRectangle(cornerRadius: PhoneRadius.field, style: .continuous)
         HStack(spacing: 8) {
             Image(systemName: "sparkles").font(.subheadline).foregroundStyle(Paper.accent).accessibilityHidden(true)
             Text(PhoneYearRecapHintStore.localized(p.shelfHintKey, table: p.stringTable, year: hint.year))
@@ -126,15 +116,11 @@ struct PhoneYearRecapHintBar: View {
                 HStack(spacing: 2) {
                     Text(PhoneYearRecapHintStore.localized(p.openRecapActionKey, table: p.stringTable)).lineLimit(1)
                     Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).accessibilityHidden(true)
-                }
-                .font(.footnote.weight(.semibold)).foregroundStyle(Paper.accent).fixedSize()
+                }.font(.footnote.weight(.semibold)).foregroundStyle(Paper.accent).fixedSize()
             }.buttonStyle(.plain).accessibilityIdentifier("chapters.recapHint.open")
             Button { onDismiss(hint.year) } label: {
-                Image(systemName: "xmark").font(.caption.weight(.semibold)).foregroundStyle(Paper.muted)
-                    .frame(width: 28, height: 28).contentShape(Circle())
-            }.buttonStyle(.plain)
-                .accessibilityLabel(PhoneYearRecapHintStore.localized(p.dismissActionKey, table: p.stringTable))
-                .accessibilityIdentifier("chapters.recapHint.dismiss")
+                Image(systemName: "xmark").font(.caption.weight(.semibold)).foregroundStyle(Paper.muted).frame(width: 28, height: 28).contentShape(Circle())
+            }.buttonStyle(.plain).accessibilityLabel(PhoneYearRecapHintStore.localized(p.dismissActionKey, table: p.stringTable)).accessibilityIdentifier("chapters.recapHint.dismiss")
         }
         .padding(.horizontal, 14).padding(.vertical, 10).frame(maxWidth: .infinity, alignment: .leading)
         .background(Paper.raised, in: shape)
@@ -145,62 +131,92 @@ struct PhoneYearRecapHintBar: View {
 }
 
 extension SmartCollectionKind {
-    var symbol: String {
-        switch self { case .bothOfUsInFrame: "person.2"; case .bothFavorited: "heart"; case .fullOfStories: "text.bubble" }
-    }
-    var tint: Color {
-        switch self { case .bothOfUsInFrame: Paper.accent; case .bothFavorited: Paper.partner; case .fullOfStories: Paper.positive }
-    }
+    var symbol: String { switch self { case .bothOfUsInFrame: "person.2"; case .bothFavorited: "heart"; case .fullOfStories: "text.bubble" } }
+    var tint: Color { switch self { case .bothOfUsInFrame: Paper.accent; case .bothFavorited: Paper.partner; case .fullOfStories: Paper.positive } }
+}
+
+/// Lightweight `Sendable` snapshot captured O(chapters) on `@MainActor`; all item iteration,
+/// blind-box masking, and `OfflinePlaces.shipped` lookups run off-main in `PhoneRecapBuilder`.
+struct PhoneRecapRawInput: Sendable {
+    struct ChapterEntry: Sendable { let id: String; let coverIDs: Set<String>; let chapter: TimelineTrip }
+    var chapters: [ChapterEntry]; var couple: RecapCouplePeople = RecapCouplePeople()
+    var ownFavorites: Set<String> = []; var partnerFavorites: Set<String> = []
+    var commentsByMemory: [String: [PhoneComment]] = [:]; var facesByPhoto: [String: Set<String>] = [:]
+    var aspectRatios: [String: Double] = [:]; var duplicateResolution: CrossPartnerDuplicateResolution = .empty
+    var calendar: Calendar = .autoupdatingCurrent; var policy: SmartCollectionsPolicy = .default
+    var ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled; var applySyntheticSamples: Bool = false
 }
 
 struct PhoneRecapBuildInput: Sendable {
-    var moments: [RecapMomentInput]
-    var couple: RecapCouplePeople = RecapCouplePeople()
-    var calendar: Calendar = .autoupdatingCurrent
-    var policy: SmartCollectionsPolicy = .default
+    var moments: [RecapMomentInput]; var couple: RecapCouplePeople = RecapCouplePeople()
+    var calendar: Calendar = .autoupdatingCurrent; var policy: SmartCollectionsPolicy = .default
+}
+
+/// Cached revision-scoped recap base so switching years only runs `YearRecapBuilder`.
+struct PhoneRecapBaseSnapshot: Equatable, Sendable {
+    let moments: [RecapMomentInput]; let couple: RecapCouplePeople; let calendar: Calendar
+    let availableYears: [Int]; let collections: [SmartCollectionResult]; let momentByID: [String: RecapMomentInput]
+    static let empty = PhoneRecapBaseSnapshot(moments: [], couple: RecapCouplePeople(), calendar: .autoupdatingCurrent, availableYears: [], collections: [], momentByID: [:])
 }
 
 struct PhoneRecapSnapshot: Equatable, Sendable {
-    let availableYears: [Int]; let selectedYear: Int?; let recap: YearRecap?
-    let collections: [SmartCollectionResult]; let momentByID: [String: RecapMomentInput]
-    static let empty = PhoneRecapSnapshot(availableYears: [], selectedYear: nil, recap: nil, collections: [], momentByID: [:])
+    let base: PhoneRecapBaseSnapshot; let selectedYear: Int?; let recap: YearRecap?
+    var availableYears: [Int] { base.availableYears }; var collections: [SmartCollectionResult] { base.collections }; var momentByID: [String: RecapMomentInput] { base.momentByID }
+    static let empty = PhoneRecapSnapshot(base: .empty, selectedYear: nil, recap: nil)
 }
 
-/// Collects shelf signals and builds year recap + three automatic collections
-/// off `@MainActor`, reusing `MomentsCore.YearRecapBuilder` and `SmartCollectionsBuilder`.
+/// Captures O(chapters) inputs on `@MainActor` and builds year recap + three automatic collections
+/// off-main with task cancellation propagation, reusing `MomentsCore` builders directly.
 enum PhoneRecapBuilder {
     #if DEBUG
     static let syntheticSamplesArgument = "-MomentsPhoneUITestRecapSamples"
     #endif
 
     @MainActor
-    static func collectInput(
+    static func captureRawInput(
         shelf: ChapterShelf, actions: PhoneActions, people: PhonePeople?,
         partnerFavoritePhotoIDs: Set<String>? = nil, calendar: Calendar = .autoupdatingCurrent,
-        policy: SmartCollectionsPolicy = .default
-    ) -> PhoneRecapBuildInput {
-        let entries = people?.people ?? [], facesByPhoto = people?.personIDsByPhoto ?? [:]
-        var couple = RecapCouplePeople(
+        policy: SmartCollectionsPolicy = .default, ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled
+    ) -> PhoneRecapRawInput {
+        let entries = people?.people ?? []
+        let couple = RecapCouplePeople(
             mePersonID: entries.first(where: { $0.relation?.role == .me })?.id,
             partnerPersonID: entries.first(where: { $0.relation?.role == .partner })?.id
         )
-        let ownFavs = actions.favoritePhotoIDs(), partnerFavs = partnerFavoritePhotoIDs ?? actions.partnerFavoritePhotoIDs()
-        let commentsByMemory = actions.commentsByMemoryID(), offline = OfflinePlaces.shipped
-        var countryCache: [Int: String?] = [:], seen = Set<String>(), moments: [RecapMomentInput] = []
+        let chapters: [PhoneRecapRawInput.ChapterEntry] = shelf.cards.compactMap { card in
+            shelf.chapter(id: card.id).map { .init(id: card.id, coverIDs: Set(card.coverPhotoIDs), chapter: $0) }
+        }
+        #if DEBUG
+        let synthetic = ProcessInfo.processInfo.arguments.contains(syntheticSamplesArgument)
+        #else
+        let synthetic = false
+        #endif
+        return PhoneRecapRawInput(
+            chapters: chapters, couple: couple, ownFavorites: actions.favoritePhotoIDs(),
+            partnerFavorites: partnerFavoritePhotoIDs ?? actions.partnerFavoritePhotoIDs(),
+            commentsByMemory: actions.commentsByMemoryID(), facesByPhoto: people?.personIDsByPhoto ?? [:],
+            aspectRatios: shelf.aspectRatiosSnapshot, duplicateResolution: shelf.duplicateResolutionSnapshot,
+            calendar: calendar, policy: policy, ritualsEnabled: ritualsEnabled, applySyntheticSamples: synthetic
+        )
+    }
 
-        for card in shelf.cards {
-            let covers = Set(card.coverPhotoIDs)
-            guard let chapter = shelf.chapter(id: card.id) else { continue }
-            for day in chapter.days {
+    nonisolated static func assembleInput(from raw: PhoneRecapRawInput) -> PhoneRecapBuildInput? {
+        let offline = OfflinePlaces.shipped
+        var couple = raw.couple, countryCache: [Int: String?] = [:], seen = Set<String>(), moments: [RecapMomentInput] = []
+        for entry in raw.chapters {
+            if Task.isCancelled { return nil }
+            for day in entry.chapter.days {
+                if Task.isCancelled { return nil }
                 for place in day.places {
                     let placeCity = cleaned(place.cityName) ?? cleaned(place.name)
                     for item in place.items where seen.insert(item.id).inserted {
-                        let folded = shelf.foldedPhotoIDs(for: item.id)
+                        let folded = raw.duplicateResolution.allIDs(for: item.id)
                         var hasOwn = false, hasPartner = false, ownR = 0, partnerR = 0, snippet: String?
                         for mem in item.memories {
                             let trimmed = mem.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                            if !trimmed.isEmpty { if mem.isOwn { hasOwn = true } else { hasPartner = true }; if snippet == nil { snippet = trimmed } }
-                            for reply in commentsByMemory[mem.memoryID] ?? [] { if reply.isOwn { ownR += 1 } else { partnerR += 1 } }
+                            let isMasked = item.isMasked(mem, surface: .chapterRead, enabled: raw.ritualsEnabled)
+                            if !trimmed.isEmpty { if mem.isOwn { hasOwn = true } else { hasPartner = true }; if snippet == nil, !isMasked { snippet = trimmed } }
+                            if !isMasked { for reply in raw.commentsByMemory[mem.memoryID] ?? [] { if reply.isOwn { ownR += 1 } else { partnerR += 1 } } }
                         }
                         var country: String?
                         if let lat = item.latitude, let lon = item.longitude, lat.isFinite, lon.isFinite, let offline {
@@ -210,19 +226,18 @@ enum PhoneRecapBuilder {
                         moments.append(RecapMomentInput(
                             id: item.id, captureDate: item.date, localDayKey: item.dayKey,
                             isVideo: item.kindRaw == MediaKind.video.rawValue,
-                            isOwnFavorite: shelf.isMergedFavorite(photoID: item.id) || folded.contains(where: ownFavs.contains),
-                            isPartnerFavorite: folded.contains(where: partnerFavs.contains),
+                            isOwnFavorite: folded.contains(where: raw.ownFavorites.contains),
+                            isPartnerFavorite: folded.contains(where: raw.partnerFavorites.contains),
                             hasOwnMemory: hasOwn, hasPartnerMemory: hasPartner, ownReplyCount: ownR, partnerReplyCount: partnerR,
                             featuredMemoryText: snippet, countryKey: country, cityName: placeCity ?? cleaned(item.placeHint),
-                            chapterID: card.id, personIDs: facesByPhoto[item.id] ?? [], isChapterCover: covers.contains(item.id),
-                            isPortrait: (shelf.aspectRatio(for: item.id) ?? 1.33) < 1.0
+                            chapterID: entry.id, personIDs: folded.reduce(into: Set<String>()) { $0.formUnion(raw.facesByPhoto[$1] ?? []) },
+                            isChapterCover: entry.coverIDs.contains(item.id), isPortrait: (raw.aspectRatios[item.id] ?? 1.33) < 1.0
                         ))
                     }
                 }
             }
         }
-        #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains(syntheticSamplesArgument) {
+        if raw.applySyntheticSamples {
             let me = couple.mePersonID ?? "ui-recap-me", partner = couple.partnerPersonID ?? "ui-recap-partner"
             couple = RecapCouplePeople(mePersonID: me, partnerPersonID: partner)
             for i in moments.indices {
@@ -231,17 +246,29 @@ enum PhoneRecapBuilder {
                 if i < 2 { moments[i].hasOwnMemory = true; moments[i].hasPartnerMemory = true; moments[i].ownReplyCount = max(1, moments[i].ownReplyCount); moments[i].partnerReplyCount = max(1, moments[i].partnerReplyCount) }
             }
         }
-        #endif
-        return PhoneRecapBuildInput(moments: moments, couple: couple, calendar: calendar, policy: policy)
+        return PhoneRecapBuildInput(moments: moments, couple: couple, calendar: raw.calendar, policy: raw.policy)
     }
 
-    static func taskKey(shelfRev: Int, decisionRev: Int, favRev: Int, commentsRev: Int, peopleRev: Int, year: Int?) -> Int {
-        var h = Hasher(); h.combine(shelfRev); h.combine(decisionRev); h.combine(favRev); h.combine(commentsRev); h.combine(peopleRev); h.combine(year)
+    static func dataTaskKey(shelfRev: Int, decisionRev: Int, favRev: Int, commentsRev: Int, peopleRev: Int, ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled) -> Int {
+        var h = Hasher(); h.combine(shelfRev); h.combine(decisionRev); h.combine(favRev); h.combine(commentsRev); h.combine(peopleRev); h.combine(ritualsEnabled)
         return h.finalize()
     }
 
-    static func buildAsync(input: PhoneRecapBuildInput, requestedYear: Int?) async -> PhoneRecapSnapshot {
-        await Task.detached(priority: .userInitiated) { build(input: input, requestedYear: requestedYear) }.value
+    private static func runOffMain<T: Sendable>(_ work: @escaping @Sendable () -> T?) async -> T? {
+        let task = Task.detached(priority: .userInitiated) { () -> T? in Task.isCancelled ? nil : work() }
+        return await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+    }
+
+    static func buildRawAsync(raw: PhoneRecapRawInput, requestedYear: Int?) async -> PhoneRecapSnapshot? {
+        await runOffMain { assembleInput(from: raw).flatMap { Task.isCancelled ? nil : build(input: $0, requestedYear: requestedYear) } }
+    }
+
+    static func buildYearAsync(year: Int, from base: PhoneRecapBaseSnapshot) async -> YearRecap? {
+        await runOffMain { YearRecapBuilder.build(year: year, from: base.moments, couple: base.couple, calendar: base.calendar) }
+    }
+
+    static func buildAsync(input: PhoneRecapBuildInput, requestedYear: Int?) async -> PhoneRecapSnapshot? {
+        await runOffMain { build(input: input, requestedYear: requestedYear) }
     }
 
     nonisolated static func build(input: PhoneRecapBuildInput, requestedYear: Int?) -> PhoneRecapSnapshot {
@@ -249,10 +276,11 @@ enum PhoneRecapBuilder {
         let target = requestedYear.flatMap { years.contains($0) ? $0 : nil } ?? years.first
         let recap = target.flatMap { YearRecapBuilder.build(year: $0, from: input.moments, couple: input.couple, calendar: input.calendar) }
         let collections = SmartCollectionsBuilder.buildAll(from: input.moments, couple: input.couple, year: nil, calendar: input.calendar, policy: input.policy)
-        return PhoneRecapSnapshot(
-            availableYears: years, selectedYear: target, recap: recap, collections: collections,
-            momentByID: Dictionary(input.moments.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let base = PhoneRecapBaseSnapshot(
+            moments: input.moments, couple: input.couple, calendar: input.calendar, availableYears: years,
+            collections: collections, momentByID: Dictionary(input.moments.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         )
+        return PhoneRecapSnapshot(base: base, selectedYear: target, recap: recap)
     }
 
     static func momentCountText(_ count: Int, locale: Locale = .current) -> String {
@@ -264,26 +292,24 @@ enum PhoneRecapBuilder {
         return (1...cal.shortMonthSymbols.count).contains(month) ? cal.shortMonthSymbols[month - 1] : "\(month)"
     }
 
-    static func summarySentence(_ summary: YearRecapSummary, locale: Locale = .current) -> String {
-        let m = summary.photoCount + summary.videoCount, mem = summary.memoryCount, c = summary.cityCount
-        let res: LocalizedStringResource
-        if let f = summary.firstHighlightCity, let l = summary.lastHighlightCity, f != l, c > 0 {
-            res = mem > 0
+    static func summarySentence(_ s: YearRecapSummary, locale: Locale = .current) -> String {
+        let m = s.photoCount + s.videoCount, mem = s.memoryCount, c = s.cityCount
+        if let f = s.firstHighlightCity, let l = s.lastHighlightCity, f != l, c > 0 {
+            return String(localized: mem > 0
                 ? LocalizedStringResource("From \(f) to \(l), \(m) moments and \(mem) memories across \(c) cities.", table: "Review", locale: locale)
-                : LocalizedStringResource("From \(f) to \(l), \(m) moments across \(c) cities.", table: "Review", locale: locale)
-        } else if c > 0 {
-            res = mem > 0
-                ? LocalizedStringResource("\(m) moments and \(mem) memories across \(c) cities this year.", table: "Review", locale: locale)
-                : LocalizedStringResource("\(m) moments across \(c) cities this year.", table: "Review", locale: locale)
-        } else {
-            res = mem > 0
-                ? LocalizedStringResource("\(m) moments and \(mem) memories this year.", table: "Review", locale: locale)
-                : LocalizedStringResource("\(m) moments this year.", table: "Review", locale: locale)
+                : LocalizedStringResource("From \(f) to \(l), \(m) moments across \(c) cities.", table: "Review", locale: locale))
         }
-        return String(localized: res)
+        if c > 0 {
+            return String(localized: mem > 0
+                ? LocalizedStringResource("\(m) moments and \(mem) memories across \(c) cities this year.", table: "Review", locale: locale)
+                : LocalizedStringResource("\(m) moments across \(c) cities this year.", table: "Review", locale: locale))
+        }
+        return String(localized: mem > 0
+            ? LocalizedStringResource("\(m) moments and \(mem) memories this year.", table: "Review", locale: locale)
+            : LocalizedStringResource("\(m) moments this year.", table: "Review", locale: locale))
     }
 
-    private static func cleaned(_ raw: String?) -> String? {
+    nonisolated private static func cleaned(_ raw: String?) -> String? {
         guard let t = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty else { return nil }; return t
     }
 }

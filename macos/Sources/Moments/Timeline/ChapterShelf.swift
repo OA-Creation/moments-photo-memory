@@ -779,6 +779,10 @@ final class ChapterShelf {
         return aspectRatios[photoID]
     }
 
+    /// O(1) CoW snapshots for off-main consumers (e.g. Recap builder) so they never scan items on `@MainActor`.
+    var aspectRatiosSnapshot: [String: Double] { _ = revision; return aspectRatios }
+    var duplicateResolutionSnapshot: CrossPartnerDuplicateResolution { _ = revision; return duplicateResolution }
+
     /// Collapsed burst-stack slots for one chapter day (with cross-partner
     /// duplicate counterparts folded silently with zero stack count badge).
     func daySlots(
