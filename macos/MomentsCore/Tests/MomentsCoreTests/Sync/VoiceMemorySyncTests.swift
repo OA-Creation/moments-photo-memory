@@ -270,10 +270,11 @@ final class VoiceMemorySyncTests: XCTestCase {
         let partnerVoice = makeVoice(id: "v-partner", mediaID: "m1", author: partner, transcript: "Partner words", at: 110)
         let partnerWire = SyncAccountMap(currentAccountID: partner, partnerAccountID: SyncFixtures.ownerAccount).toWire(partnerVoice)
         let partnerWireName = SyncRecordName.make(type: .voiceMemory, id: partnerVoice.id)
+        XCTAssertNil(coordinator.arrival(of: partnerWire), "flag OFF must emit no arrival")
         XCTAssertNil(coordinator.fetched(partnerWire, recordName: partnerWireName, systemFields: nil))
         XCTAssertNil(local.record(for: partnerVoice.key))
 
-        // Flag ON: sends own voice, receives partner voice, emits zero arrivals in V14-4.
+        // Flag ON: sends own voice, receives partner voice, emits `.voiceMemory` arrival in V14-5a.
         flagEnabled = true
         coordinator.reconcile(localRecords: [photo, voice])
         XCTAssertEqual(coordinator.pending.pending(voice.key)?.operation, SyncPendingChange.Operation.save)
@@ -287,7 +288,10 @@ final class VoiceMemorySyncTests: XCTestCase {
         coordinator.didSave(sentChange, serverRecord: sentRecord, recordName: sentName, systemFields: nil)
         XCTAssertTrue(coordinator.isInZone(voice.key))
 
-        XCTAssertNil(coordinator.arrival(of: partnerWire), "V14-4 leaves SyncArrivals unchanged; VoiceMemory emits no arrival until V14-5a")
+        XCTAssertEqual(
+            coordinator.arrival(of: partnerWire),
+            SyncArrival(kind: .voiceMemory, recordID: partnerVoice.id, memoryID: nil, text: "Partner words")
+        )
         _ = coordinator.fetched(partnerWire, recordName: partnerWireName, systemFields: nil)
         XCTAssertEqual(local.record(for: partnerVoice.key)?["transcript"], SyncValue.string("Partner words"))
 
@@ -393,7 +397,51 @@ final class VoiceMemorySyncTests: XCTestCase {
         XCTAssertFalse(ownWriter.rule.maySend(partnerVoice, in: ownCoord))
     }
 
-    // MARK: - 7. Partner restore catch-up includes VoiceMemory so deleted voice does not resurrect
+    // MARK: - 7. Partner arrival notifications for VoiceMemory
+
+    func testVoiceMemoryArrivalEmitsForPartnerOnlyAndRespectsFlag() throws {
+        let folder = try validatedTempFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let state = try SyncStateStore(folder: folder.appendingPathComponent("arrivals"))
+        let coord = SyncCoordinator(
+            accounts: accounts,
+            state: state,
+            database: .sharedDatabase,
+            space: .shared,
+            local: InMemorySyncLocalStore([])
+        )
+        var voiceEnabled = false
+        coord.voiceMemoriesEnabled = { voiceEnabled }
+
+        let partnerSpeech = makeVoice(id: "v-arr-speech", mediaID: "m-1", author: partner, transcript: "  Ocean breeze  ")
+        let partnerAmbient = makeVoice(id: "v-arr-ambient", mediaID: "m-1", author: partner, transcript: nil)
+        let ownVoice = makeVoice(id: "v-arr-own", mediaID: "m-1", author: me, transcript: "My own voice")
+
+        // Flag OFF -> nil
+        XCTAssertNil(coord.arrival(of: partnerSpeech))
+        XCTAssertNil(coord.arrival(of: partnerAmbient))
+
+        // Flag ON -> partner speech and partner ambient emit `.voiceMemory`; own returns nil.
+        voiceEnabled = true
+        let speech = try XCTUnwrap(coord.arrival(of: partnerSpeech))
+        XCTAssertEqual(speech.kind, .voiceMemory)
+        XCTAssertEqual(speech.recordID, "v-arr-speech")
+        XCTAssertEqual(speech.text, "Ocean breeze")
+        XCTAssertFalse(speech.isDaily)
+
+        let ambient = try XCTUnwrap(coord.arrival(of: partnerAmbient))
+        XCTAssertEqual(ambient.kind, .voiceMemory)
+        XCTAssertEqual(ambient.recordID, "v-arr-ambient")
+        XCTAssertEqual(ambient.text, "")
+
+        XCTAssertNil(coord.arrival(of: ownVoice), "own voice must never trigger a partner arrival")
+
+        // Already-known record must not re-announce on edits.
+        state.setBase(partnerSpeech, recordName: SyncRecordName.make(type: .voiceMemory, id: partnerSpeech.id), systemFields: nil)
+        XCTAssertNil(coord.arrival(of: partnerSpeech), "edited/already-known voice must not announce again")
+    }
+
+    // MARK: - 8. Partner restore catch-up includes VoiceMemory so deleted voice does not resurrect
 
     func testPartnerRestoreCatchUpDeletesVoiceMemoryWithoutResurrecting() throws {
         let root = try validatedTempFolder()

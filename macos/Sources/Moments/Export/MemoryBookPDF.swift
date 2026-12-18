@@ -1,4 +1,12 @@
+#if os(macOS)
 import AppKit
+private typealias PlatformFont = NSFont
+private typealias PlatformFontWeight = NSFont.Weight
+#elseif os(iOS)
+import UIKit
+private typealias PlatformFont = UIFont
+private typealias PlatformFontWeight = UIFont.Weight
+#endif
 import CoreText
 import ImageIO
 import MomentsCore
@@ -21,7 +29,7 @@ enum MemoryBookPDF {
     static let rule = Paper.cgColor(Paper.rule)
     static let placeholder = Paper.cgColor(Paper.well)
 
-    private static func font(_ style: MemoryBookTextStyle) -> NSFont {
+    private static func font(_ style: MemoryBookTextStyle) -> PlatformFont {
         switch style {
         case .coverTitle: return serif(28, weight: .semibold)
         case .coverDetail: return .systemFont(ofSize: 10)
@@ -50,13 +58,28 @@ enum MemoryBookPDF {
         }
     }
 
-    private static func serif(_ size: CGFloat, weight: NSFont.Weight = .regular) -> NSFont {
+    private static func serif(_ size: CGFloat, weight: PlatformFontWeight = .regular) -> PlatformFont {
         // design-allow: font-size 画进 A4 PDF 的固定字号，不跟系统字号走
-        let base = NSFont.systemFont(ofSize: size, weight: weight)
-        if let descriptor = base.fontDescriptor.withDesign(.serif), let font = NSFont(descriptor: descriptor, size: size) {
-            return font
+        let base = PlatformFont.systemFont(ofSize: size, weight: weight)
+        if let descriptor = base.fontDescriptor.withDesign(.serif) {
+            #if os(macOS)
+            if let font = NSFont(descriptor: descriptor, size: size) { return font }
+            #else
+            return UIFont(descriptor: descriptor, size: size)
+            #endif
         }
         return base
+    }
+
+    private static func boldFont(_ base: PlatformFont) -> PlatformFont {
+        #if os(macOS)
+        return NSFontManager.shared.convert(base, toHaveTrait: .boldFontMask)
+        #else
+        if let descriptor = base.fontDescriptor.withSymbolicTraits(base.fontDescriptor.symbolicTraits.union(.traitBold)) {
+            return UIFont(descriptor: descriptor, size: base.pointSize)
+        }
+        return base
+        #endif
     }
 
     /// CoreText's own colour key, which takes a CGColor.
@@ -78,7 +101,7 @@ enum MemoryBookPDF {
             case .plain:
                 break
             case .bold:
-                attributes[.font] = NSFontManager.shared.convert(base, toHaveTrait: .boldFontMask)
+                attributes[.font] = boldFont(base)
             case let .author(_, isOwn):
                 attributes[foregroundColor] = isOwn ? ownColor : partnerColor
             }
@@ -406,17 +429,25 @@ extension MemoryBookImages {
     /// the original or Photos' copy, else the shared preview, else the
     /// thumbnail the app keeps.
     static func load(_ source: Source) async -> (image: CGImage?, quality: Quality) {
+        #if os(macOS)
         if source.original.photosLocalIdentifier != nil || source.original.bookmarkData != nil,
            let image = await PeopleImageLoader.load(source.original, allowDownload: false) {
             return (image, .original)
         }
+        #endif
         if let url = source.sharedPreview, let image = decoded(url: url, maxPixelSize: 2_000) {
             return (image, .sharedPreview)
         }
         let thumbnail = await ThumbnailCache.shared.image(for: source.thumbnail, width: 1_024, height: 1_024)
+        #if os(macOS)
         if let image = thumbnail?.cgImage(forProposedRect: nil, context: nil, hints: nil) {
             return (image, .thumbnail)
         }
+        #else
+        if let image = thumbnail?.cgImage {
+            return (image, .thumbnail)
+        }
+        #endif
         return (nil, .missing)
     }
 
@@ -520,10 +551,12 @@ enum YearRecapPDFContentScope: String, CaseIterable, Identifiable, Sendable {
 /// Centralized defaults and limits so copy or scope adjustments stay one-line edits.
 struct YearRecapPDFPolicy: Equatable, Sendable {
     static let `default` = YearRecapPDFPolicy()
+    static let iOSDefault = YearRecapPDFPolicy(maxTotalPhotos: MemoryBookPlan.iOSMaxPhotos)
     var defaultScope: YearRecapPDFContentScope = .monthlyAndCollections
     var defaultIncludesPartnerWriting = true, defaultIncludesFootprintsSummary = true
     var defaultPageSize: MemoryBookPageSize = .a5
     var maxPhotosPerMonth = 4, maxPhotosPerCollection = 6, maxCoverPlaces = 5
+    var maxTotalPhotos: Int? = nil
 }
 
 struct YearRecapPDFOptions: Equatable, Sendable {
@@ -558,6 +591,7 @@ struct YearRecapPDFPlan: Sendable {
     let pages: [MemoryBookPage]
     let routeStops: [TripRouteStop]
     let uniquePhotoCount, previewPageNumber: Int
+    let omittedPhotoCount: Int
     let estimatedBytes: Int64
     let previewMonthHeading, previewDateCaption, previewPhotoID: String?
     let previewLines: [YearRecapPDFPreviewLine]
@@ -597,11 +631,16 @@ extension MemoryBookPDF {
             return card.placeName.map { "\(name) · \($0)" } ?? name
         }
 
+        var omittedPhotoCount = 0
         for card in data.recap.months {
             let monthMoments = (byMonth[card.month] ?? []).sorted(by: chronological)
-            let pickedIDs: [String] = options.scope == .allWithMemories
+            var pickedIDs: [String] = options.scope == .allWithMemories
                 ? monthMoments.compactMap { m in data.photosByID[m.id].flatMap { filteredPhoto($0, includePartner: options.includesPartnerWriting).hasMemory ? m.id : nil } }
                 : pickMonthHighlights(representativeID: card.representativePhotoID, moments: monthMoments, limit: policy.maxPhotosPerMonth)
+            if options.scope == .allWithMemories, let cap = policy.maxTotalPhotos {
+                let remaining = max(0, cap - usedPhotoIDs.count)
+                if pickedIDs.count > remaining { omittedPhotoCount += pickedIDs.count - remaining; pickedIDs = Array(pickedIDs.prefix(remaining)) }
+            }
             guard !pickedIDs.isEmpty else { continue }
             usedPhotoIDs.formUnion(pickedIDs)
             addSection(id: "month-\(year)-\(card.month)", heading: monthHeading(card),
@@ -652,7 +691,7 @@ extension MemoryBookPDF {
         var chapterMemories: [MemoryBookNote] = []
         if options.includesFootprintsSummary {
             var lines = [
-                YearRecapView.summarySentence(summary, locale: locale),
+                yearRecapSummarySentence(summary, locale: locale),
                 String(localized: LocalizedStringResource("Countries: \(summary.countryCount) · Cities: \(summary.cityCount) · Memories: \(summary.memoryCount) · Replies: \(summary.replyCount)", table: "Review", locale: locale)),
             ]
             if !summary.cities.isEmpty {
@@ -721,7 +760,8 @@ extension MemoryBookPDF {
         return YearRecapPDFPlan(
             title: title, document: document, strings: strings, metrics: metrics, pages: pages,
             routeStops: includesRouteMap ? data.routeStops : [], uniquePhotoCount: uniquePhotoIDs.count,
-            previewPageNumber: previewPage, estimatedBytes: 80_000 + Int64(uniquePhotoIDs.count) * options.pageSize.estimatedBytesPerPhoto,
+            previewPageNumber: previewPage, omittedPhotoCount: omittedPhotoCount,
+            estimatedBytes: 80_000 + Int64(uniquePhotoIDs.count) * options.pageSize.estimatedBytesPerPhoto,
             previewMonthHeading: previewDay?.number.flatMap { sectionTitles[$0] },
             previewDateCaption: previewPhoto?.date.map { $0.formatted(.dateTime.month(.abbreviated).day().locale(locale)) },
             previewPhotoID: previewPhoto?.id ?? coverID,
@@ -733,7 +773,9 @@ extension MemoryBookPDF {
     /// writing atomically so cancelling never leaves a partial file behind.
     static func exportYearRecap(
         _ plan: YearRecapPDFPlan, sources: [String: MemoryBookImages.Source], to destination: URL,
-        coverFocus: CoverFocus? = nil, progress: @escaping @Sendable (MemoryBookProgress) -> Void
+        coverFocus: CoverFocus? = nil,
+        imageLoader: (@Sendable (String) async -> (image: CGImage?, quality: MemoryBookImages.Quality))? = nil,
+        progress: @escaping @Sendable (MemoryBookProgress) -> Void
     ) async throws -> MemoryBookExporter.Result {
         try Task.checkCancellation()
         let fm = FileManager.default
@@ -746,9 +788,15 @@ extension MemoryBookPDF {
         let total = max(plan.pages.count, 1)
         progress(MemoryBookProgress(done: 0, total: total, dayLabel: plan.title))
 
+        let loadImage: @Sendable (String) async -> (image: CGImage?, quality: MemoryBookImages.Quality) = { id in
+            if let imageLoader { return await imageLoader(id) }
+            guard let source = sources[id] else { return (nil, .missing) }
+            return await MemoryBookImages.load(source)
+        }
+
         var focus = coverFocus
-        if focus == nil, let coverID = plan.pages.first?.photoIDs.first, let src = sources[coverID],
-           let img = await MemoryBookImages.load(src).image {
+        if focus == nil, let coverID = plan.pages.first?.photoIDs.first,
+           let img = await loadImage(coverID).image {
             focus = await VisionLane.run { ChapterCoverLooks.focus(of: img) }
             try Task.checkCancellation()
         }
@@ -757,8 +805,7 @@ extension MemoryBookPDF {
         try await write(
             plan.pages, title: plan.title, to: work, metrics: plan.metrics, coverFocus: focus, routeStops: plan.routeStops,
             image: { id, frame, fills in
-                guard let source = sources[id] else { return nil }
-                let loaded = await MemoryBookImages.load(source)
+                let loaded = await loadImage(id)
                 if counted.insert(id).inserted, loaded.quality == .thumbnail || loaded.quality == .missing { thumbnails += 1 }
                 return loaded.image.flatMap { MemoryBookImages.forPDF($0, frame: frame, fills: fills) }
             },
@@ -771,6 +818,28 @@ extension MemoryBookPDF {
         if fm.fileExists(atPath: destination.path) { _ = try fm.replaceItemAt(destination, withItemAt: work) }
         else { try fm.moveItem(at: work, to: destination) }
         return MemoryBookExporter.Result(url: destination, thumbnailsUsed: thumbnails)
+    }
+
+    static func yearRecapSummarySentence(_ summary: YearRecapSummary, locale: Locale = .current) -> String {
+        let moments = summary.photoCount + summary.videoCount
+        let memories = summary.memoryCount
+        let cities = summary.cityCount
+        if let first = summary.firstHighlightCity, let last = summary.lastHighlightCity, first != last, cities > 0 {
+            if memories > 0 {
+                return String(localized: LocalizedStringResource("From \(first) to \(last), \(moments) moments and \(memories) memories across \(cities) cities.", table: "Review", locale: locale))
+            }
+            return String(localized: LocalizedStringResource("From \(first) to \(last), \(moments) moments across \(cities) cities.", table: "Review", locale: locale))
+        }
+        if cities > 0 {
+            if memories > 0 {
+                return String(localized: LocalizedStringResource("\(moments) moments and \(memories) memories across \(cities) cities this year.", table: "Review", locale: locale))
+            }
+            return String(localized: LocalizedStringResource("\(moments) moments across \(cities) cities this year.", table: "Review", locale: locale))
+        }
+        if memories > 0 {
+            return String(localized: LocalizedStringResource("\(moments) moments and \(memories) memories this year.", table: "Review", locale: locale))
+        }
+        return String(localized: LocalizedStringResource("\(moments) moments this year.", table: "Review", locale: locale))
     }
 
     private static func filteredPhoto(_ photo: MemoryBookPhoto, includePartner: Bool) -> MemoryBookPhoto {

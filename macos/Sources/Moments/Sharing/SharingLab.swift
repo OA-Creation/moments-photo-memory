@@ -1,5 +1,6 @@
 // high-risk: sharing: the sharing lab's hooks, which drive the whole sharing flow in a debug build
 #if DEBUG
+import AVFoundation
 import CloudKit
 import CoreGraphics
 import Foundation
@@ -129,6 +130,8 @@ final class SharingLabRemote {
     private let previews: SharedPreviewFiles?
     /// Where own-zone person avatars live; a temporary folder in tests.
     private let avatars: PersonAvatarFiles?
+    /// Where voice memory audio files (`Own/` and `Cache/`) live.
+    private let voiceAudioRoot: URL
     /// The CloudKit environment of this build; tests set it.
     private let environment: () -> String
     /// The library the `backup` and `restoreBackup` steps work on: the
@@ -164,6 +167,7 @@ final class SharingLabRemote {
         let remote = SharingLabRemote(
             mailbox: mailbox, sharing: sharing, container: container, originals: originals,
             previews: SharedPreviewFiles.standard, avatars: PersonAvatarFiles.standard,
+            voiceAudioRoot: VoiceAudioStore.shared.rootFolder,
             environment: { SharingLab.cloudEnvironment },
             library: try? LibraryLocation.live()
         )
@@ -178,6 +182,7 @@ final class SharingLabRemote {
         originals: URL,
         previews: SharedPreviewFiles?,
         avatars: PersonAvatarFiles? = nil,
+        voiceAudioRoot: URL? = nil,
         environment: @escaping () -> String,
         library: LibraryLocation? = nil
     ) {
@@ -187,6 +192,7 @@ final class SharingLabRemote {
         self.originals = originals
         self.previews = previews
         self.avatars = avatars
+        self.voiceAudioRoot = voiceAudioRoot ?? VoiceAudioStore.shared.rootFolder
         self.environment = environment
         self.library = library
     }
@@ -417,6 +423,20 @@ final class SharingLabRemote {
             let enabled = try Self.parseBool(command.argument("enabled"), name: "enabled")
             sharing.testDailyCirclesEnabled = enabled
             var result = status(); result["dailyCirclesEnabled"] = .bool(enabled); return result
+        case "setVoiceMemories":
+            let enabled = try Self.parseBool(command.argument("enabled"), name: "enabled")
+            sharing.testVoiceMemoriesEnabled = enabled
+            var result = status(); result["voiceMemoriesEnabled"] = .bool(enabled); return result
+        case "seedVoiceMemory":
+            try seedVoiceMemory(command); return snapshot()
+        case "editVoiceTranscript":
+            try editVoiceTranscript(command); return snapshot()
+        case "evictVoiceCache":
+            VoiceAudioStore.removeAudioFiles(voiceIDs: [try command.argument("id")], bucket: .cache, in: voiceAudioRoot)
+            return snapshot()
+        case "fetchVoiceAudio":
+            try requireDevelopment()
+            return try await fetchVoiceAudio(command)
         case "writeComment":
             try writeComment(memoryID: command.argument("memory"), text: command.argument("text"), id: command.args["id"])
             return snapshot()
@@ -546,6 +566,7 @@ final class SharingLabRemote {
             "sharedTrips": .array(sharing.sharedTripIDs.sorted().map { .string($0) }),
             "ownZoneActive": .bool(sharing.isOwnZoneActive),
             "dailyCirclesEnabled": .bool(sharing.labDailyCirclesEnabled),
+            "voiceMemoriesEnabled": .bool(sharing.labVoiceMemoriesEnabled),
             "joining": .optional(sharing.joining.map { (joining: SharingController.Joining) -> String in Self.joiningName(joining) }),
             "lastError": .optional(sharing.lastError),
             // The script reads this Mac's own lines from the system log by
@@ -744,6 +765,23 @@ final class SharingLabRemote {
             let targetLabel: String = { switch b.target { case .partner: return "partner"; case .circle(let id): return "circle:\(id)" } }()
             return .object(["personID": .string(b.personID), "target": .string(targetLabel), "autoSend": .bool(b.autoSend)])
         }
+        let voiceRoot = self.voiceAudioRoot
+        let voiceValues: [SharingLabValue] = ((try? context.fetch(FetchDescriptor<VoiceMemory>())) ?? [])
+            .sorted { $0.id < $1.id }
+            .map { v in
+                let found = VoiceAudioStore.existingAudioFileURL(for: v.id, in: voiceRoot)
+                return .object([
+                    "id": .string(v.id),
+                    "mediaID": .string(v.mediaID),
+                    "durationSeconds": .number(v.durationSeconds),
+                    "byteCount": .int(v.byteCount),
+                    "audioSHA256": .string(v.audioSHA256),
+                    "transcript": .optional(v.transcript),
+                    "hasAudio": .bool(found != nil),
+                    "hasCachedAudio": .bool(found?.bucket == .cache),
+                    "mine": .bool(AuthorNames.isLocal(v.authorAccountID)),
+                ])
+            }
         var result = status()
         result["trips"] = .array(tripValues)
         result["memories"] = .array(memoryValues)
@@ -764,6 +802,7 @@ final class SharingLabRemote {
         result["dailyReplies"] = .array(dailyReplyValues)
         result["dailyReactions"] = .array(dailyReactionValues)
         result["personBindings"] = .array(bindingValues)
+        result["voiceMemories"] = .array(voiceValues)
         return result
     }
 
@@ -841,6 +880,103 @@ final class SharingLabRemote {
             updatedBy: MomentsAccount.localID
         ))
         try context.save()
+    }
+
+    private func seedVoiceMemory(_ command: SharingLabCommand) throws {
+        let id = try command.argument("id")
+        let photoID = try command.argument("photo")
+        let transcript = command.args["transcript"].flatMap { $0.isEmpty ? nil : $0 }
+        let duration = command.args["duration"].flatMap(Double.init) ?? 1.2
+        try FileManager.default.createDirectory(at: originals, withIntermediateDirectories: true)
+        let tempM4A = originals.appending(path: "voice-\(id).m4a")
+        try Self.writeSyntheticM4A(to: tempM4A, durationSeconds: duration)
+        defer { try? FileManager.default.removeItem(at: tempM4A) }
+        let stored = try VoiceAudioStore.storeSyncedAudio(
+            from: tempM4A, voiceID: id, bucket: .own, in: voiceAudioRoot
+        )
+        let now = Date()
+        let context = container.mainContext
+        let targetID = id
+        if let existing = try context.fetch(FetchDescriptor<VoiceMemory>(predicate: #Predicate { $0.id == targetID })).first {
+            existing.mediaID = photoID
+            existing.durationSeconds = duration
+            existing.codecRaw = VoiceMemoryRules.defaultCodecRaw
+            existing.byteCount = stored.byteCount
+            existing.audioSHA256 = stored.sha256
+            existing.transcript = transcript
+            existing.transcriptLocale = transcript == nil ? nil : "en-US"
+            existing.transcriptStatusRaw = transcript == nil ? VoiceTranscriptState.ambient.rawValue : VoiceTranscriptState.ready.rawValue
+            existing.updatedAt = now
+        } else {
+            context.insert(VoiceMemory(
+                id: id,
+                mediaID: photoID,
+                authorAccountID: MomentsAccount.localID,
+                durationSeconds: duration,
+                codecRaw: VoiceMemoryRules.defaultCodecRaw,
+                byteCount: stored.byteCount,
+                audioSHA256: stored.sha256,
+                waveformBins: WaveformBins.silent,
+                transcript: transcript,
+                transcriptLocale: transcript == nil ? nil : "en-US",
+                transcriptStatusRaw: transcript == nil ? VoiceTranscriptState.ambient.rawValue : VoiceTranscriptState.ready.rawValue,
+                createdAt: now,
+                updatedAt: now
+            ))
+        }
+        try context.save()
+    }
+
+    private func editVoiceTranscript(_ command: SharingLabCommand) throws {
+        let id = try command.argument("id")
+        let transcript = try command.argument("transcript")
+        let context = container.mainContext
+        guard let voice = try context.fetch(FetchDescriptor<VoiceMemory>(predicate: #Predicate { $0.id == id })).first else {
+            throw SharingLabError.notFound("voice memory \(id)")
+        }
+        voice.transcript = transcript
+        voice.transcriptStatus = .edited
+        voice.updatedAt = Date()
+        try context.save()
+    }
+
+    private func fetchVoiceAudio(_ command: SharingLabCommand) async throws -> [String: SharingLabValue] {
+        let id = try command.argument("id")
+        let context = ModelContext(container)
+        guard let voice = try context.fetch(FetchDescriptor<VoiceMemory>(predicate: #Predicate { $0.id == id })).first else {
+            throw SharingLabError.notFound("voice memory \(id)")
+        }
+        let fetched = await VoiceAudioStore.shared.fetchAudioOnDemand(
+            voiceID: voice.id,
+            expectedSHA256: voice.audioSHA256,
+            isOwn: AuthorNames.isLocal(voice.authorAccountID)
+        )
+        var result = snapshot()
+        result["fetched"] = .bool(fetched != nil)
+        return result
+    }
+
+    private static func writeSyntheticM4A(to url: URL, durationSeconds: Double) throws {
+        let sampleRate = VoiceMemoryRules.sampleRateHz
+        let frames = AVAudioFrameCount(max(1, Int((sampleRate * max(0.5, durationSeconds)).rounded())))
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1),
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames) else {
+            throw SharingLabError.refused("could not allocate synthetic audio buffer")
+        }
+        buffer.frameLength = frames
+        if let channel = buffer.floatChannelData?[0] {
+            let omega = 2.0 * Double.pi * 440.0 / sampleRate
+            for idx in 0..<Int(frames) { channel[idx] = Float(sin(omega * Double(idx)) * 0.25) }
+        }
+        if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+        let settings: [String: Any] = [
+            AVFormatIDKey: Int(kAudioFormatMPEG4AAC),
+            AVSampleRateKey: sampleRate,
+            AVNumberOfChannelsKey: 1,
+            AVEncoderBitRateKey: VoiceMemoryRules.targetBitRateBps,
+        ]
+        let file = try AVAudioFile(forWriting: url, settings: settings, commonFormat: .pcmFormatFloat32, interleaved: false)
+        try file.write(from: buffer)
     }
 
     private func writeComment(memoryID: String, text: String, id: String?) throws {

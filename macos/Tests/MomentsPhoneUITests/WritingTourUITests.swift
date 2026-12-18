@@ -91,7 +91,6 @@ final class WritingTourUITests: PhoneTourCase {
 
         relaunch(open: "photo/D0028")
         shot("11", "底部缩略图条 · 未写干净浏览", when: "writing.filmstrip", else: "未写回忆干净浏览态没显示底部缩略图条")
-
         // Batch 5 CA3: five memory stamps, frosted blind-box veil, and opt-in Reveal together toggle.
         relaunch(open: "photo/D0017", more: ["-MomentsCoupleRituals", "YES", "-MomentsUITestBlindBoxSeed", "-MomentsUITestCoupleStamps"])
         if let trigger = find("memory.stamps.trigger.demo-memory-D0017-partner") {

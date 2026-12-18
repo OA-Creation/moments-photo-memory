@@ -176,61 +176,11 @@ final class YearRecapPDFModel {
         myName: String = "", partnerName: String = "", calendar: Calendar = .autoupdatingCurrent,
         ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled
     ) async -> YearRecapPDFData? {
-        let snapshot = await YearRecapLoader.loadFromContainer(
-            container: container, couple: couple, myPhotoIDs: myPhotoIDs,
-            partnerPhotoIDs: partnerPhotoIDs, coverIDs: coverIDs, calendar: calendar,
-            ritualsEnabled: ritualsEnabled
+        await MemoryBookCollector.collectYearRecapData(
+            year: year, container: container, couple: couple, myPhotoIDs: myPhotoIDs,
+            partnerPhotoIDs: partnerPhotoIDs, coverIDs: coverIDs, myName: myName,
+            partnerName: partnerName, calendar: calendar, ritualsEnabled: ritualsEnabled
         )
-        return await Task.detached(priority: .userInitiated) {
-            guard let recap = YearRecapBuilder.build(year: year, from: snapshot.moments, couple: couple, calendar: calendar) else { return nil }
-            let collections = SmartCollectionsBuilder.buildAll(from: snapshot.moments, couple: couple, year: year, calendar: calendar)
-            let yearMoments = snapshot.moments.filter {
-                $0.isEligible && MemoryBookPDF.resolvedYear(of: $0, calendar: calendar) == year
-            }
-            let context = ModelContext(container)
-            let names = MemoryBookCollector.resolvedAuthorNames(myName: myName, partnerName: partnerName, container: container)
-            let ids = yearMoments.map(\.id)
-            var itemsByID: [String: MediaItem] = [:]
-            for start in stride(from: 0, to: ids.count, by: 400) {
-                let chunk = Array(ids[start..<min(ids.count, start + 400)])
-                for item in (try? context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { chunk.contains($0.id) }))) ?? [] where item.deletedAt == nil {
-                    itemsByID[item.id] = item
-                }
-            }
-            let memoryIDs = Set(itemsByID.values.flatMap {
-                BlindBoxVisibility.unmaskedWrittenMemories(of: $0, surface: .detail, enabled: ritualsEnabled)
-            }.map(\.id))
-            let commentsByMemory = (try? MemoryBookCollector.commentsByMemory(memoryIDs, context: context)) ?? [:]
-            var photosByID: [String: MemoryBookPhoto] = [:]
-            var sources: [String: MemoryBookImages.Source] = [:]
-            var tzOffsets: [String: Int] = [:]
-            var rawStops: [(Date, String, Double, Double)] = []
-            for item in itemsByID.values {
-                let memories: [MemoryBookMemory] = BlindBoxVisibility.unmaskedWrittenMemories(
-                    of: item, surface: .detail, enabled: ritualsEnabled
-                ).map { mem in
-                    MemoryBookMemory(text: mem.text, isOwn: mem.isOwn, comments: commentsByMemory[mem.id] ?? [])
-                }
-                let placeName = item.place.flatMap(PlaceDisplayName.preferredCityName(of:)) ?? item.namedPlace
-                photosByID[item.id] = MemoryBookPhoto(id: item.id, date: item.effectiveCaptureDate, placeName: placeName, memories: memories)
-                sources[item.id] = MemoryBookCollector.source(for: item)
-                if let offset = item.localTimeZoneOffsetMinutes { tzOffsets[item.id] = offset }
-                if let lat = item.latitude, let lon = item.longitude, let placeName, let date = item.effectiveCaptureDate {
-                    rawStops.append((date, placeName, lat, lon))
-                }
-            }
-            var routeStops: [TripRouteStop] = []
-            var seenCities: Set<String> = []
-            for stop in rawStops.sorted(by: { $0.0 < $1.0 }) where seenCities.insert(stop.1.lowercased()).inserted {
-                routeStops.append(TripRouteStop(name: stop.1, latitude: stop.2, longitude: stop.3))
-                if routeStops.count >= 12 { break }
-            }
-            return YearRecapPDFData(
-                year: year, recap: recap, moments: yearMoments, collections: collections,
-                photosByID: photosByID, sources: sources, photoTimeZoneOffsets: tzOffsets,
-                routeStops: routeStops, myName: names.myName, partnerName: names.partnerName
-            )
-        }.value
     }
 }
 

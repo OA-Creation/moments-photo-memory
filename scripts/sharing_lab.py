@@ -1657,6 +1657,185 @@ class CoupleRitualsScenario:
         return "cleaned"
 
 
+class VoiceMemoriesScenario:
+    """Two-account CloudKit Development scenario (`voice-memories`) for V14-5a:
+    verifies VoiceMemoriesFlag OFF blocks voice sync (0 sent / 0 received),
+    flag ON syncs shared-photo voice + audio while isolating private-photo voice,
+    transcript edits sync without losing audio, evicted cache audio re-fetches on
+    demand with SHA-256 verification, and leaving sharing removes partner voice
+    rows and cache files while keeping 100% of own voice."""
+
+    name = "voice-memories"
+
+    def __init__(self, owner: Device, partner: Device, partner_account: str, *,
+                 run_id: str | None = None,
+                 wait_timeout: float = 300.0, poll: float = 3.0,
+                 clock: Callable[[], float] = time.monotonic,
+                 sleep: Callable[[float], None] = time.sleep):
+        self.owner = owner
+        self.partner = partner
+        self.partner_account = partner_account
+        self.run_id = run_id or _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+        self.wait_timeout = wait_timeout
+        self.poll = poll
+        self.clock = clock
+        self.sleep = sleep
+        self.report = Report(run_id=self.run_id, started=_dt.datetime.now().isoformat(timespec="seconds"))
+
+    def _voice_by_id(self, snap: dict) -> dict[str, dict]:
+        return {row["id"]: row for row in snap.get("voiceMemories", []) if isinstance(row, dict) and "id" in row}
+
+    def _wait_for(self, device: Device, want: str, predicate: Callable[[dict], bool],
+                  sync_peer: Device | None = None) -> dict:
+        deadline = self.clock() + self.wait_timeout
+        while True:
+            if sync_peer is not None:
+                sync_peer.send("sync")
+            device.send("sync")
+            last = device.send("snapshot")
+            if predicate(last):
+                return last
+            if self.clock() >= deadline:
+                raise LabError(f"{device.name}: timed out waiting for {want}")
+            self.sleep(self.poll)
+
+    def run(self) -> Report:
+        steps = [
+            ("ready", "Both accounts ready", self.step_ready),
+            ("clean", "Clean cloud state", self.step_clean),
+            ("seed_share", "Seed trips, invite, and share lab-trip-1", self.step_seed_and_share),
+            ("flag_off_gate", "VoiceMemoriesFlag OFF sends 0 and receives 0 voice memories", self.step_flag_off_gate),
+            ("flag_on_sync", "VoiceMemoriesFlag ON syncs shared voice + audio and isolates private voice", self.step_flag_on_sync),
+            ("transcript_and_refetch", "Transcript edit syncs and evicted voice audio re-fetches on demand", self.step_transcript_and_refetch),
+            ("leave_cleanup", "Leaving sharing removes partner voice rows/cache and preserves own voice", self.step_leave_cleanup),
+            ("cleanup", "Stop sharing and wipe cloud", self.step_cleanup),
+        ]
+        failed = False
+        for name, title, fn in steps:
+            step = Step(name=name, title=title)
+            self.report.steps.append(step)
+            if failed and name != "cleanup":
+                step.status = "skipped"
+                continue
+            started = self.clock()
+            try:
+                step.detail = fn() or ""
+                step.status = "passed"
+            except (LabError, OSError) as error:
+                step.status = "failed"
+                step.detail = str(error)
+                failed = True
+            step.seconds = self.clock() - started
+        return self.report
+
+    def step_ready(self) -> str:
+        out = []
+        for dev in (self.owner, self.partner):
+            deadline = self.clock() + 120
+            snap = dev.send("ping")
+            while snap.get("phase") in {"checking", None} and self.clock() < deadline:
+                self.sleep(self.poll)
+                snap = dev.send("ping")
+            if snap.get("environment") != "development":
+                raise LabError(f"{dev.name}: expected development, got {snap.get('environment')!r}")
+            if snap.get("phase") in {"checking", "unavailable", "signedOut", None}:
+                raise LabError(f"{dev.name}: not ready (phase {snap.get('phase')}, error {snap.get('lastError')})")
+            out.append(f"{dev.name} {snap.get('phase')}")
+        return ", ".join(out)
+
+    def step_clean(self) -> str:
+        for dev in (self.owner, self.partner):
+            dev.send("setVoiceMemories", enabled="false")
+            dev.send("wipeCloud")
+        for dev in (self.owner, self.partner):
+            deadline = self.clock() + 60
+            while dev.send("ping").get("phase") != "notShared" and self.clock() < deadline:
+                self.sleep(self.poll)
+        return "clean"
+
+    def step_seed_and_share(self) -> str:
+        self.owner.send("seed", trips=json.dumps(OWNER_TRIPS))
+        self.partner.send("seed", trips=json.dumps(PARTNER_TRIPS))
+        invited = self.owner.send("invite", account=self.partner_account, trips="lab-trip-1")
+        url = invited.get("url")
+        if not url:
+            raise LabError("owner: invite returned no share url")
+        for attempt in range(4):
+            try:
+                self.partner.send("accept", url=url)
+                break
+            except LabError as error:
+                if attempt == 3 or ("33/8013" not in str(error) and not PASSING_CKERROR.search(str(error))):
+                    raise
+                self.sleep(5)
+        self._wait_for(self.partner, "receiving lab-trip-1",
+                       lambda s: trip(s, "lab-trip-1") is not None, sync_peer=self.owner)
+        return "lab-trip-1 synced"
+
+    def step_flag_off_gate(self) -> str:
+        self.owner.send("seedVoiceMemory", id="owner-v14-shared", photo="lab-trip-1-p1",
+                        transcript="Synthetic harbor wind")
+        self.owner.send("seedVoiceMemory", id="owner-v14-private", photo="lab-private-p1",
+                        transcript="Synthetic private note")
+        self.owner.send("sync")
+        self.partner.send("sync")
+        p_voices = self.partner.send("snapshot").get("voiceMemories", [])
+        if p_voices:
+            raise LabError(f"partner received voiceMemories while VoiceMemoriesFlag was OFF: {p_voices}")
+        return "0 voice memories crossed while flag OFF"
+
+    def step_flag_on_sync(self) -> str:
+        self.owner.send("setVoiceMemories", enabled="true")
+        self.partner.send("setVoiceMemories", enabled="true")
+        p_snap = self._wait_for(
+            self.partner, "receiving owner shared voice memory with audio",
+            lambda s: (
+                (row := self._voice_by_id(s).get("owner-v14-shared")) is not None
+                and row.get("hasAudio") is True
+                and row.get("transcript") == "Synthetic harbor wind"
+            ),
+            sync_peer=self.owner,
+        )
+        if "owner-v14-private" in self._voice_by_id(p_snap):
+            raise LabError("privacy leak: owner's private-photo VoiceMemory reached partner")
+        return "shared voice + audio synced; private-photo voice isolated"
+
+    def step_transcript_and_refetch(self) -> str:
+        self.owner.send("editVoiceTranscript", id="owner-v14-shared",
+                        transcript="Synthetic harbor wind edited")
+        self._wait_for(
+            self.partner, "receiving edited voice transcript",
+            lambda s: self._voice_by_id(s).get("owner-v14-shared", {}).get("transcript") == "Synthetic harbor wind edited",
+            sync_peer=self.owner,
+        )
+        evicted = self.partner.send("evictVoiceCache", id="owner-v14-shared")
+        if self._voice_by_id(evicted).get("owner-v14-shared", {}).get("hasAudio"):
+            raise LabError("partner audio still present after evictVoiceCache")
+        fetched = self.partner.send("fetchVoiceAudio", id="owner-v14-shared")
+        if not fetched.get("fetched") or not self._voice_by_id(fetched).get("owner-v14-shared", {}).get("hasAudio"):
+            raise LabError(f"partner on-demand fetchVoiceAudio failed: {fetched.get('voiceMemories')}")
+        return "transcript edit synced and evicted audio re-fetched on demand"
+
+    def step_leave_cleanup(self) -> str:
+        self.partner.send("seedVoiceMemory", id="partner-own-voice", photo="lab-partner-own-p0",
+                          transcript="Partner own voice")
+        self.partner.send("leave", sendFirst="false")
+        p_snap = self.partner.send("snapshot")
+        voices = self._voice_by_id(p_snap)
+        if "owner-v14-shared" in voices:
+            raise LabError("partner still holds received VoiceMemory after leave")
+        own = voices.get("partner-own-voice")
+        if own is None or not own.get("hasAudio"):
+            raise LabError(f"partner lost own voice memory or audio during leave cleanup: {own}")
+        return "partner voice removed; own voice and audio 100% preserved"
+
+    def step_cleanup(self) -> str:
+        for dev in (self.owner, self.partner):
+            dev.send("setVoiceMemories", enabled="false")
+            dev.send("wipeCloud")
+        return "cleaned"
+
+
 class DailyCircleScenario:
     """Two-account CloudKit Development scenario (`daily-circle`) for S7:
     verifies 5-second undo sends 0 records, circle creation/invite never
@@ -2775,6 +2954,14 @@ def run_scenario(lab, args, *, launch: bool, poll: float = 0.25, step_poll: floa
             wait_timeout=args.wait,
             poll=step_poll,
         )
+    elif getattr(args, "scenario", "two-person") == VoiceMemoriesScenario.name:
+        scenario = VoiceMemoriesScenario(
+            devices["owner"],
+            devices["partner"],
+            account,
+            wait_timeout=args.wait,
+            poll=step_poll,
+        )
     else:
         scenario = Scenario(devices["owner"], devices["partner"], account, wait_timeout=args.wait, poll=step_poll,
                             push_wait=args.push_wait, reopen=reopen)
@@ -2837,7 +3024,7 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--keep-running", action="store_true", help="leave both apps running afterwards")
         p.add_argument("--scenario",
                        choices=("two-person", OwnZoneMacIPhoneScenario.name, CoupleRitualsScenario.name,
-                                DailyCircleScenario.name),
+                                DailyCircleScenario.name, VoiceMemoriesScenario.name),
                        default="two-person",
                        help="which lab scenario to run (default: two-person)")
         p.add_argument("--iphone-mailbox", default=None,
