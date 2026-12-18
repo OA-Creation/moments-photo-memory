@@ -2209,6 +2209,264 @@ class DailyCircleScenario:
         return "cleaned"
 
 
+class PhoneShareScenario:
+    """Two-account CloudKit Dev scenario (`phone-share`) for PS-3: Owner-iPhone
+    (`-MomentsPhonePushOnly`), Owner-Mac (`phonePushOnly=false`), Partner-iPhone."""
+
+    name = "phone-share"
+
+    def __init__(self, owner_phone: Device, partner_phone: Device, partner_account: str, *,
+                 owner_mac: Device | None = None, switch_owner: Callable[[str], Device] | None = None,
+                 run_id: str | None = None, wait_timeout: float = 300.0, poll: float = 3.0,
+                 direct_read_gap: float = 16.0,
+                 clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep):
+        self.owner_phone, self.partner_phone, self.partner_account = owner_phone, partner_phone, partner_account
+        self.owner_mac, self.switch_owner, self._owner_profile = owner_mac, switch_owner, "phone"
+        self.run_id = run_id or _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+        self.wait_timeout, self.poll, self.direct_read_gap = wait_timeout, poll, direct_read_gap
+        self.clock, self.sleep = clock, sleep
+        self.report = Report(run_id=self.run_id, started=_dt.datetime.now().isoformat(timespec="seconds"))
+        self.url: str | None = None
+        self.owner_memory = f"Owner phone memory {self.run_id}"
+        self.renamed_title = f"Lab Phone Shared Renamed {self.run_id}"
+
+    @staticmethod
+    def _req(ok: bool, msg: str) -> None:
+        if not ok:
+            raise LabError(msg)
+
+    @staticmethod
+    def _photos(snap: dict, trip_id: str) -> list[str]:
+        return list((trip(snap, trip_id) or {}).get("photos") or [])
+
+    def _owner(self, profile: str) -> Device:
+        if profile == "mac" and self.owner_mac is not None:
+            return self.owner_mac
+        if profile == "phone" and self.switch_owner is None:
+            return self.owner_phone
+        self._req(self.switch_owner is not None, "owner-mac: no owner-mac device or profile switcher available")
+        if self._owner_profile != profile:
+            self._owner_profile = profile
+            return self.switch_owner(profile)
+        return self.owner_phone
+
+    def _send_retrying(self, device: Device, op: str, **args: str) -> dict:
+        for attempt in range(4):
+            try:
+                return device.send(op, **args)
+            except LabError as error:
+                if attempt == 3 or ("33/8013" not in str(error) and not PASSING_CKERROR.search(str(error))):
+                    raise
+                self.sleep(5)
+        raise AssertionError("unreachable")
+
+    def _wait_for(self, device: Device, want: str, predicate: Callable[[dict], bool],
+                  sync_peer: Device | None = None, timeout: float | None = None) -> dict:
+        deadline = self.clock() + (self.wait_timeout if timeout is None else timeout)
+        while True:
+            if sync_peer is not None: sync_peer.send("sync")
+            device.send("sync")
+            last = device.send("snapshot")
+            if predicate(last): return last
+            if self.clock() >= deadline:
+                raise LabError(f"{device.name}: timed out waiting for {want} (phase {last.get('phase')}, error {last.get('lastError')})")
+            self.sleep(min(self.poll, max(deadline - self.clock(), 0.0)))
+
+    def run(self) -> Report:
+        steps = [
+            ("ready", "Owner-iPhone and Partner-iPhone ready in phonePushOnly mode", self.step_ready),
+            ("clean", "Clean cloud state", self.step_clean),
+            ("phone_create_and_share", "Owner-iPhone creates shared + private chapters and invites partner", self.step_phone_create_and_share),
+            ("partner_receive", "Partner-iPhone receives shared chapter + previews + memory and 0 private chapter", self.step_partner_receive),
+            ("owner_edit_and_q3_guard", "Partner rename of real title refused (Q3); owner renames and adds photo", self.step_owner_edit_and_q3_guard),
+            ("owner_mac_reconcile", "Owner-Mac syncs private + preview + shared and reconcile keeps shared chapter", self.step_owner_mac_reconcile),
+            ("phone_unshare_mac_keeps", "Owner-iPhone unshares; partner loses it; Owner-Mac keeps data and does not re-push", self.step_phone_unshare_mac_keeps),
+            ("phone_delete_guard", "Owner-iPhone local photo delete never deletes Owner-Mac or moments-own photo", self.step_phone_delete_guard),
+            ("reshare_offline_leave", "Re-share, Partner-iPhone offline memory + leave guard, then sync-first leave", self.step_reshare_offline_leave),
+            ("rejoin_and_stop", "Partner rejoins; Owner-iPhone stops sharing; partner cleared, owner data intact", self.step_rejoin_and_stop),
+            ("cleanup", "Wipe cloud zones", self.step_cleanup),
+        ]
+        failed = False
+        for name, title, fn in steps:
+            step = Step(name=name, title=title); self.report.steps.append(step)
+            if failed and name != "cleanup": step.status = "skipped"; continue
+            started = self.clock()
+            try: step.detail, step.status = fn() or "", "passed"
+            except (LabError, OSError) as error: step.status, step.detail, failed = "failed", str(error), True
+            step.seconds = self.clock() - started
+        return self.report
+
+    def step_ready(self) -> str:
+        out = []
+        for dev in (self.owner_phone, self.partner_phone):
+            deadline, snap = self.clock() + min(120.0, self.wait_timeout), dev.send("ping")
+            while snap.get("phase") in {"checking", None} and self.clock() < deadline:
+                self.sleep(self.poll); snap = dev.send("ping")
+            self._req(snap.get("environment") == "development", f"{dev.name}: expected development, got {snap.get('environment')!r}")
+            self._req(snap.get("phase") not in {"checking", "unavailable", "signedOut", None}, f"{dev.name}: not ready (phase {snap.get('phase')}, error {snap.get('lastError')})")
+            self._req(snap.get("phonePushOnly") is True, f"{dev.name}: expected phonePushOnly=true, got {snap.get('phonePushOnly')!r}")
+            if dev is self.owner_phone: self._req(own_zone_active(snap), "owner-phone: ownZoneActive is false")
+            out.append(f"{dev.name} {snap.get('phase')} (phonePushOnly=true)")
+        return ", ".join(out)
+
+    def step_clean(self) -> str:
+        for dev in (self.owner_phone, self.partner_phone): self._send_retrying(dev, "wipeCloud")
+        for dev in (self.owner_phone, self.partner_phone):
+            self._wait_for(dev, "notShared after wipe", lambda s: s.get("phase") == "notShared", timeout=min(60.0, self.wait_timeout))
+        return "cleaned"
+
+    def step_phone_create_and_share(self) -> str:
+        owner = self._owner("phone")
+        owner.send("phoneCreatePrivateChapter", trip="lab-phone-shared", name="Lab Phone Shared", photos="2", index="0", memory=self.owner_memory)
+        snap = owner.send("phoneCreatePrivateChapter", trip="lab-phone-private", name="Lab Phone Private", photos="2", index="1")
+        want_prev = {"lab-phone-shared-p0", "lab-phone-shared-p1", "lab-phone-private-p0", "lab-phone-private-p1"}
+        self._req(want_prev.issubset(own_previews_cached(snap)), f"owner-phone: missing local previews after create: {sorted(want_prev - own_previews_cached(snap))}")
+        invited = self._send_retrying(owner, "invite", account=self.partner_account, trips="lab-phone-shared")
+        self.url = invited.get("url")
+        self._req(bool(self.url), "owner-phone: invite returned no share url")
+        self._req(invited.get("phase") in {"invited", "sharedOwner"}, f"owner-phone: unexpected phase {invited.get('phase')!r} after invite")
+        shared_ids = invited.get("sharedTrips") or []
+        self._req("lab-phone-shared" in shared_ids and "lab-phone-private" not in shared_ids, f"owner-phone: unexpected sharedTrips {shared_ids}")
+        owner.send("sync")
+        return "created 2 chapters with previews and invited partner to lab-phone-shared"
+
+    def step_partner_receive(self) -> str:
+        assert self.url
+        owner = self._owner("phone")
+        accepted = self._send_retrying(self.partner_phone, "accept", url=self.url)
+        self._req(accepted.get("phase") == "sharedPartner", f"partner-phone: phase {accepted.get('phase')!r} after accept")
+        self._wait_for(owner, "sharedOwner", lambda s: s.get("phase") == "sharedOwner", sync_peer=self.partner_phone)
+        p_snap = self._wait_for(
+            self.partner_phone, "receiving lab-phone-shared with 2 photos, previews, and memory",
+            lambda s: ((t := trip(s, "lab-phone-shared")) is not None and len(t.get("photos") or []) == 2
+                       and t.get("fromPartner") == 2 and t.get("partnerPreviews") == 2 and wrote(s, "lab-phone-shared-p0", self.owner_memory, mine=False)),
+            sync_peer=owner,
+        )
+        self._req(trip(p_snap, "lab-phone-private") is None, "privacy leak: partner-phone received unshared lab-phone-private")
+        return "partner received lab-phone-shared (2 photos + 2 previews + memory) and 0 private chapters"
+
+    def step_owner_edit_and_q3_guard(self) -> str:
+        owner = self._owner("phone")
+        # Q3 (12-18): owner alone renames a shared chapter's real title; once PS-6 lands
+        # partner private aliases in moments-own, extend to assert the alias never crosses.
+        try:
+            self.partner_phone.send("phoneRenameTrip", trip="lab-phone-shared", name=f"Partner Forbidden Rename {self.run_id}")
+        except LabError:
+            pass
+        else:
+            raise LabError("Q3 violation: partner-phone was allowed to rename shared chapter real title")
+        self._req((trip(self.partner_phone.send("snapshot"), "lab-phone-shared") or {}).get("name") == "Lab Phone Shared",
+                  "Q3 violation: partner-phone local real title mutated despite refusal")
+        owner.send("phoneRenameTrip", trip="lab-phone-shared", name=self.renamed_title)
+        owner.send("phoneAddMediaToTrip", trip="lab-phone-shared", photo="lab-phone-shared-p2")
+        self._wait_for(
+            self.partner_phone, "receiving renamed shared chapter and 3rd photo with preview",
+            lambda s: ((t := trip(s, "lab-phone-shared")) is not None and t.get("name") == self.renamed_title
+                       and "lab-phone-shared-p2" in (t.get("photos") or []) and len(t.get("photos") or []) == 3 and t.get("partnerPreviews") == 3),
+            sync_peer=owner,
+        )
+        owner.send("sync")
+        return "partner rename refused (Q3); owner rename + 3rd photo + preview reached partner"
+
+    def step_owner_mac_reconcile(self) -> str:
+        mac = self._owner("mac")
+        ping = mac.send("ping")
+        self._req(ping.get("phonePushOnly") is False, f"owner-mac: expected phonePushOnly=false, got {ping.get('phonePushOnly')!r}")
+        self._req(own_zone_active(ping), "owner-mac: ownZoneActive is false")
+        self._wait_for(
+            mac, "syncing lab-phone-private and lab-phone-shared from moments-own + moments-shared",
+            lambda s: (s.get("phase") == "sharedOwner" and "lab-phone-shared" in (s.get("sharedTrips") or [])
+                       and "lab-phone-private" not in (s.get("sharedTrips") or []) and len(self._photos(s, "lab-phone-private")) == 2
+                       and (trip(s, "lab-phone-shared") or {}).get("name") == self.renamed_title and len(self._photos(s, "lab-phone-shared")) == 3),
+        )
+        fetched = mac.send("fetchOwnPreview", photo="lab-phone-private-p0")
+        self._req(bool(fetched.get("fetched")) and "lab-phone-private-p0" in own_previews_cached(fetched),
+                  "owner-mac: failed to fetch phone-uploaded own preview lab-phone-private-p0")
+        mac.send("sync"); self.sleep(self.direct_read_gap); self.partner_phone.send("sync")
+        p_snap, m_snap = self.partner_phone.send("snapshot"), mac.send("snapshot")
+        self._req("lab-phone-shared" in (m_snap.get("sharedTrips") or []), "owner-mac: reconcile dropped lab-phone-shared from owner sharedTrips")
+        self._req(len(self._photos(p_snap, "lab-phone-shared")) == 3, "owner-mac: reconcile deleted lab-phone-shared from moments-shared")
+        return "Owner-Mac pulled private + preview + shared and reconcile preserved lab-phone-shared"
+
+    def step_phone_unshare_mac_keeps(self) -> str:
+        owner = self._owner("phone")
+        self._req("lab-phone-shared" not in (owner.send("unshareTrip", trip="lab-phone-shared").get("sharedTrips") or []),
+                  "owner-phone: lab-phone-shared still in sharedTrips after unshare")
+        self._wait_for(self.partner_phone, "removing unshared lab-phone-shared", lambda s: trip(s, "lab-phone-shared") is None, sync_peer=owner)
+        o_snap = owner.send("snapshot")
+        self._req(len(self._photos(o_snap, "lab-phone-shared")) == 3 and trip(o_snap, "lab-phone-private") is not None, "owner-phone: unshare deleted local chapter data")
+        mac = self._owner("mac")
+        self._wait_for(mac, "adopting unshared scope from moments-own", lambda s: "lab-phone-shared" not in (s.get("sharedTrips") or []))
+        mac.send("sync"); self.sleep(self.direct_read_gap); self.partner_phone.send("sync")
+        m_snap = mac.send("snapshot")
+        self._req(len(self._photos(m_snap, "lab-phone-shared")) == 3 and trip(m_snap, "lab-phone-private") is not None, "owner-mac: unshare deleted local chapter data on Mac")
+        self._req(trip(self.partner_phone.send("snapshot"), "lab-phone-shared") is None, "owner-mac: reconcile re-pushed unshared lab-phone-shared back to partner")
+        return "unshared from partner; both owner devices kept data; Owner-Mac did not re-push"
+
+    def step_phone_delete_guard(self) -> str:
+        owner = self._owner("phone")
+        after_del = owner.send("phoneLocalDeleteMedia", photo="lab-phone-private-p1")
+        self._req("lab-phone-private-p1" not in self._photos(after_del, "lab-phone-private"), "owner-phone: phoneLocalDeleteMedia did not delete photo locally")
+        owner.send("sync")
+        mac = self._owner("mac")
+        self.sleep(self.direct_read_gap); mac.send("sync")
+        self._req("lab-phone-private-p1" in self._photos(mac.send("snapshot"), "lab-phone-private"),
+                  "delete guard broken: phone local photo deletion propagated to Owner-Mac / moments-own")
+        return "Owner-Mac and moments-own kept lab-phone-private-p1 intact"
+
+    def step_reshare_offline_leave(self) -> str:
+        owner = self._owner("phone")
+        self._req("lab-phone-shared" in (owner.send("shareTrip", trip="lab-phone-shared").get("sharedTrips") or []), "owner-phone: failed to re-share lab-phone-shared")
+        self._wait_for(self.partner_phone, "receiving re-shared lab-phone-shared", lambda s: len(self._photos(s, "lab-phone-shared")) == 3, sync_peer=owner)
+        offline_note = f"Partner phone offline memory {self.run_id}"
+        self.partner_phone.send("pretendOffline", offline="true")
+        try:
+            self.partner_phone.send("writeMemory", photo="lab-phone-shared-p0", text=offline_note)
+            unsent = self.partner_phone.send("leavePrompt").get("unsent") or 0
+            self._req(unsent >= 1, f"partner-phone: expected unsentChanges >= 1 while offline, got {unsent}")
+            for sf in ("true", "false"):
+                tried = self.partner_phone.send("leave", sendFirst=sf)
+                self._req(tried.get("phase") == "sharedPartner" and tried.get("exitProblem") == "offline",
+                          f"partner-phone: offline leave(sendFirst={sf}) was not refused (phase={tried.get('phase')}, exitProblem={tried.get('exitProblem')})")
+        finally:
+            self.partner_phone.send("pretendOffline", offline="false")
+        left = self.partner_phone.send("leave", sendFirst="true")
+        self._req(not left.get("exitProblem"), f"partner-phone: online leave(sendFirst=true) failed: {left.get('exitProblem')}")
+        self._wait_for(self.partner_phone, "notShared with received data cleared after leave",
+                       lambda s: s.get("phase") == "notShared" and trip(s, "lab-phone-shared") is None, timeout=min(120.0, self.wait_timeout))
+        self._wait_for(owner, "receiving partner offline memory and seeing partner left",
+                       lambda s: s.get("phase") in {"invited", "notShared"} and wrote(s, "lab-phone-shared-p0", offline_note, mine=False))
+        return f"offline leave refused ({unsent} unsent); online sync-first leave delivered memory and cleared partner"
+
+    def step_rejoin_and_stop(self) -> str:
+        owner = self._owner("phone")
+        url = self._send_retrying(owner, "invite", account=self.partner_account, trips="lab-phone-shared").get("url")
+        self._req(bool(url), "owner-phone: re-invite returned no url")
+        self._send_retrying(self.partner_phone, "accept", url=url)
+        self._wait_for(owner, "sharedOwner after rejoin", lambda s: s.get("phase") == "sharedOwner", sync_peer=self.partner_phone)
+        self._wait_for(self.partner_phone, "receiving lab-phone-shared after rejoin", lambda s: trip(s, "lab-phone-shared") is not None, sync_peer=owner)
+        stopped = owner.send("stopSharing")
+        self._req(stopped.get("phase") == "notShared" and not stopped.get("exitProblem"),
+                  f"owner-phone: stopSharing failed (phase={stopped.get('phase')}, exitProblem={stopped.get('exitProblem')})")
+        self._wait_for(self.partner_phone, "clearing received data after owner stopSharing", lambda s: s.get("phase") == "notShared" and trip(s, "lab-phone-shared") is None)
+        o_snap = owner.send("snapshot")
+        self._req(own_zone_active(o_snap) and len(self._photos(o_snap, "lab-phone-shared")) == 3 and trip(o_snap, "lab-phone-private") is not None,
+                  "owner-phone: stopSharing disturbed local chapters or own zone")
+        mac = self._owner("mac")
+        m_snap = self._wait_for(mac, "notShared after owner-phone stopSharing", lambda s: s.get("phase") == "notShared")
+        self._req(own_zone_active(m_snap) and len(self._photos(m_snap, "lab-phone-shared")) == 3 and len(self._photos(m_snap, "lab-phone-private")) == 2,
+                  "owner-mac: stopSharing disturbed Mac chapters or own zone")
+        return "stopSharing destroyed moments-shared, cleared partner, kept both owner devices and moments-own intact"
+
+    def step_cleanup(self) -> str:
+        for dev in ([self.partner_phone, self.owner_phone] + ([self.owner_mac] if self.owner_mac is not None else [])):
+            try:
+                self._send_retrying(dev, "wipeCloud")
+            except (LabError, OSError) as error:
+                self.report.notes.append(f"cleanup on {dev.name}: {error}")
+        return "cleaned"
+
+
 # MARK: The test users
 
 
@@ -2461,14 +2719,19 @@ class Lab:
         raise LabError(f"{role}: the older helper in {self.user(role)!r} did not restart within {timeout:.0f} s; "
                        "in that user, paste the install line again")
 
-    def launch(self, role: str) -> None:
+    def launch(self, role: str, *, phone_push_only: bool = False) -> None:
         """Moments from the build, from an empty library, listening."""
-        self.ask(role, "launch", timeout=180)
+        self.ask(role, "launch", "phone" if phone_push_only else "", timeout=180)
 
     def reopen(self, role: str) -> None:
         """Quits Moments in that test user and starts it again with its
         library and sync state as they are."""
         self.ask(role, "reopen", timeout=180)
+
+    def switch_profile(self, role: str, profile: str) -> None:
+        """Switches a test user between saved 'phone' (-MomentsPhonePushOnly)
+        and 'mac' lab profiles on the same Apple Account."""
+        self.ask(role, "switch", profile, timeout=180)
 
     def keep_before_reopen(self, role: str, device: Device, number: int, minutes: int) -> None:
         """Before the app that missed a change is quit: its own log (it
@@ -2784,7 +3047,7 @@ ROLES = ("owner", "partner")
 SETUP_TITLE = "Test users logged in, app started and listening / 测试用户在线、App 启动并开始听命令"
 
 
-def prepare(lab, devices: dict[str, Device], *, launch: bool) -> str:
+def prepare(lab, devices: dict[str, Device], *, launch: bool, phone_push_only: bool = False) -> str:
     """Gets both apps listening. With `launch`, the build goes to the shared
     folder and each test user's helper starts it from an empty library with
     an empty mailbox; without it, the apps already running are asked for a
@@ -2804,9 +3067,19 @@ def prepare(lab, devices: dict[str, Device], *, launch: bool) -> str:
             lab.check_helper(role)
         for role in ROLES:
             devices[role].reset()
-            lab.launch(role)
+            if phone_push_only:
+                lab.launch(role, phone_push_only=True)
+            else:
+                lab.launch(role)
         for role in ROLES:
             hellos[role] = devices[role].wait_hello(timeout=180)
+            if phone_push_only and hellos[role].get("phonePushOnly") is not True:
+                # A helper that just replaced itself may have answered the first
+                # launch before restarting; retry once so -MomentsPhonePushOnly applies.
+                lab.sleep(4)
+                devices[role].reset()
+                lab.launch(role, phone_push_only=True)
+                hellos[role] = devices[role].wait_hello(timeout=180)
     else:
         for role in ROLES:
             devices[role].read_hello()  # raises if the app refused the lab
@@ -2927,7 +3200,24 @@ def run_scenario(lab, args, *, launch: bool, poll: float = 0.25, step_poll: floa
         device.transcript.append({"op": "reopen", "args": {}, "ok": True, "error": None,
                                   "seconds": round(time.monotonic() - began, 1)})
 
-    if getattr(args, "scenario", "two-person") == OwnZoneMacIPhoneScenario.name:
+    def switch_owner(profile: str) -> Device:
+        reopens[0] += 1
+        owner_dev, began = devices["owner"], time.monotonic()
+        try: lab.keep_before_reopen("owner", owner_dev, reopens[0], int((began - started) / 60) + 5)
+        except OSError as error: scenario.report.notes.append(f"owner: its log before switch to {profile} was not kept: {error}")
+        owner_dev.reset()
+        try:
+            lab.switch_profile("owner", profile)
+            owner_dev.wait_hello(timeout=180)
+        except (LabError, OSError) as error:
+            owner_dev.transcript.append({"op": "switch", "args": {"profile": profile}, "ok": False, "error": str(error), "seconds": round(time.monotonic() - began, 1)})
+            raise
+        owner_dev.transcript.append({"op": "switch", "args": {"profile": profile}, "ok": True, "error": None, "seconds": round(time.monotonic() - began, 1)})
+        return owner_dev
+
+    selected_scenario = getattr(args, "scenario", "two-person")
+    phone_push_only = selected_scenario == PhoneShareScenario.name
+    if selected_scenario == OwnZoneMacIPhoneScenario.name:
         iphone_mailbox = Path(getattr(args, "iphone_mailbox", None) or (Path(lab.config["shared"]) / "iphone"))
         iphone = Device("iphone", iphone_mailbox, poll=poll)
         scenario = OwnZoneMacIPhoneScenario(
@@ -2938,7 +3228,7 @@ def run_scenario(lab, args, *, launch: bool, poll: float = 0.25, step_poll: floa
             wait_timeout=args.wait,
             poll=step_poll,
         )
-    elif getattr(args, "scenario", "two-person") == CoupleRitualsScenario.name:
+    elif selected_scenario == CoupleRitualsScenario.name:
         scenario = CoupleRitualsScenario(
             devices["owner"],
             devices["partner"],
@@ -2946,7 +3236,7 @@ def run_scenario(lab, args, *, launch: bool, poll: float = 0.25, step_poll: floa
             wait_timeout=args.wait,
             poll=step_poll,
         )
-    elif getattr(args, "scenario", "two-person") == DailyCircleScenario.name:
+    elif selected_scenario == DailyCircleScenario.name:
         scenario = DailyCircleScenario(
             devices["owner"],
             devices["partner"],
@@ -2954,7 +3244,7 @@ def run_scenario(lab, args, *, launch: bool, poll: float = 0.25, step_poll: floa
             wait_timeout=args.wait,
             poll=step_poll,
         )
-    elif getattr(args, "scenario", "two-person") == VoiceMemoriesScenario.name:
+    elif selected_scenario == VoiceMemoriesScenario.name:
         scenario = VoiceMemoriesScenario(
             devices["owner"],
             devices["partner"],
@@ -2962,6 +3252,12 @@ def run_scenario(lab, args, *, launch: bool, poll: float = 0.25, step_poll: floa
             wait_timeout=args.wait,
             poll=step_poll,
         )
+    elif selected_scenario == PhoneShareScenario.name:
+        mac_mailbox = getattr(args, "owner_mac_mailbox", None)
+        owner_mac = Device("owner-mac", Path(mac_mailbox), poll=poll) if mac_mailbox else None
+        scenario = PhoneShareScenario(devices["owner"], devices["partner"], account, owner_mac=owner_mac,
+                                      switch_owner=None if owner_mac is not None else switch_owner,
+                                      wait_timeout=args.wait, poll=step_poll)
     else:
         scenario = Scenario(devices["owner"], devices["partner"], account, wait_timeout=args.wait, poll=step_poll,
                             push_wait=args.push_wait, reopen=reopen)
@@ -2971,7 +3267,7 @@ def run_scenario(lab, args, *, launch: bool, poll: float = 0.25, step_poll: floa
     out = None
     try:
         try:
-            setup.detail = prepare(lab, devices, launch=launch)
+            setup.detail = prepare(lab, devices, launch=launch, phone_push_only=phone_push_only)
             setup.status = "passed"
         except (LabError, subprocess.SubprocessError, OSError, SystemExit) as error:
             setup.status = "failed"
@@ -3024,11 +3320,13 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--keep-running", action="store_true", help="leave both apps running afterwards")
         p.add_argument("--scenario",
                        choices=("two-person", OwnZoneMacIPhoneScenario.name, CoupleRitualsScenario.name,
-                                DailyCircleScenario.name, VoiceMemoriesScenario.name),
+                                DailyCircleScenario.name, VoiceMemoriesScenario.name, PhoneShareScenario.name),
                        default="two-person",
                        help="which lab scenario to run (default: two-person)")
         p.add_argument("--iphone-mailbox", default=None,
                        help="mailbox folder for the same-account iPhone device in own-zone-mac-iphone")
+        p.add_argument("--owner-mac-mailbox", default=None,
+                       help="optional separate mailbox folder for Owner-Mac in phone-share")
         p.set_defaults(func=func)
     sub.add_parser("stop", help="quit Moments in both test users").set_defaults(func=cmd_stop)
     p = sub.add_parser("crashes", help="fetch Moments' crash reports from both test users")

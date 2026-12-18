@@ -157,7 +157,9 @@ quit_app() {
 # sync state, listening to this role's mailbox. The last run's library is
 # kept aside (one copy), never just deleted.
 launch_app() {
-  local role="$1" problem
+  local role="$1" mode="${2:-mac}" problem
+  [ -z "$mode" ] && mode="mac"
+  [ "$mode" = "mac" ] || [ "$mode" = "phone" ] || { echo "error: unknown launch mode $mode"; return; }
   problem="$(lab_problem)"
   if [ -n "$problem" ]; then
     echo "error: $problem"
@@ -168,21 +170,23 @@ launch_app() {
     echo "error: no build at $SHARED/build/Moments.app"
     return
   fi
-  rm -rf "$LAB_HOME/previous-library"
+  rm -rf "$LAB_HOME/previous-library" "$LAB_HOME/profiles"
   if [ -d "$HOME/Library/Application Support/Moments" ]; then
     mv "$HOME/Library/Application Support/Moments" "$LAB_HOME/previous-library"
   fi
   rm -rf "$LAB_HOME/originals" \
     "$HOME/Library/Saved Application State/$BUNDLE_ID.savedState" "$HOME/Library/Caches/$BUNDLE_ID"
   defaults delete "$BUNDLE_ID" >/dev/null 2>&1 || true
-  mkdir -p "$HOME/Applications"
+  mkdir -p "$LAB_HOME" "$HOME/Applications"
+  printf '%s\n' "$mode" > "$LAB_HOME/launch-mode"
+  printf '%s\n' "$mode" > "$LAB_HOME/active-profile"
   rm -rf "$HOME/Applications/Moments.app"
   if ! ditto "$SHARED/build/Moments.app" "$HOME/Applications/Moments.app"; then
     echo "error: could not copy the build"
     return
   fi
   rm -f "$SHARED/$role/logs/stuck.log"
-  start_app "$role"
+  start_app "$role" "$mode"
 }
 
 # Quits Moments and starts it again with its library, settings and sync
@@ -190,7 +194,10 @@ launch_app() {
 # engine fetches at launch, so a change whose push has not come arrives
 # then (sharing_lab.py asks for this only after waiting for the push).
 reopen_app() {
-  local role="$1" problem
+  local role="$1" mode="${2:-}" problem
+  [ -z "$mode" ] && [ -f "$LAB_HOME/launch-mode" ] && mode="$(cat "$LAB_HOME/launch-mode" 2>/dev/null || echo mac)"
+  [ -z "$mode" ] && mode="mac"
+  [ "$mode" = "mac" ] || [ "$mode" = "phone" ] || { echo "error: unknown launch mode $mode"; return; }
   problem="$(lab_problem)"
   if [ -n "$problem" ]; then
     echo "error: $problem"
@@ -201,11 +208,33 @@ reopen_app() {
     return
   fi
   quit_app >/dev/null
+  printf '%s\n' "$mode" > "$LAB_HOME/launch-mode"
   # Quit by a signal, the app leaves its window state behind, and macOS
   # would then ask whether to reopen its windows, which blocks the launch
   # with nobody in this session to answer. The library stays as it is.
   rm -rf "$HOME/Library/Saved Application State/$BUNDLE_ID.savedState"
-  start_app "$role"
+  start_app "$role" "$mode"
+}
+
+# Switches between saved lab profiles ("phone" with -MomentsPhonePushOnly and
+# "mac" without it) on the same Apple Account, keeping each library separate.
+switch_app() {
+  local role="$1" target="${2:-}" current problem
+  [ "$target" = "mac" ] || [ "$target" = "phone" ] || { echo "error: unknown profile $target"; return; }
+  problem="$(lab_problem)"; [ -n "$problem" ] && { echo "error: $problem"; return; }
+  [ -d "$HOME/Applications/Moments.app" ] || { echo "error: Moments was never launched in this user"; return; }
+  quit_app >/dev/null
+  current="$(cat "$LAB_HOME/active-profile" 2>/dev/null || echo mac)"
+  if [ "$current" != "$target" ]; then
+    mkdir -p "$LAB_HOME/profiles" "$HOME/Library/Application Support"
+    rm -rf "$LAB_HOME/profiles/$current"
+    [ -d "$HOME/Library/Application Support/Moments" ] && mv "$HOME/Library/Application Support/Moments" "$LAB_HOME/profiles/$current"
+    [ -d "$LAB_HOME/profiles/$target" ] && mv "$LAB_HOME/profiles/$target" "$HOME/Library/Application Support/Moments"
+  fi
+  printf '%s\n' "$target" > "$LAB_HOME/active-profile"
+  printf '%s\n' "$target" > "$LAB_HOME/launch-mode"
+  rm -rf "$HOME/Library/Saved Application State/$BUNDLE_ID.savedState" "$HOME/Library/Caches/$BUNDLE_ID"
+  start_app "$role" "$target"
 }
 
 # Opens the copied build, listening to this role's mailbox. Not hidden
@@ -214,10 +243,11 @@ reopen_app() {
 # background. When the main thread stops answering for 3 s, the app writes
 # where it was to stuck.log, which the run copies to its results.
 start_app() {
-  local role="$1" i=0
+  local role="$1" mode="${2:-mac}" i=0
   mkdir -p "$SHARED/$role/logs"
-  open -n -g "$HOME/Applications/Moments.app" --args -MomentsSharingLab "$SHARED/$role" \
-    -MomentsUITestStuckLog "$SHARED/$role/logs/stuck.log"
+  set -- -MomentsSharingLab "$SHARED/$role" -MomentsUITestStuckLog "$SHARED/$role/logs/stuck.log"
+  [ "$mode" = "phone" ] && set -- "$@" -MomentsPhonePushOnly
+  open -n -g "$HOME/Applications/Moments.app" --args "$@"
   while [ -z "$(app_pid)" ] && [ "$i" -lt 30 ]; do
     sleep 1
     i=$((i + 1))
@@ -300,8 +330,9 @@ serve() {
         ( while true; do sleep 10; beat "$role" ""; done ) &
         beating=$!
         case "$name" in
-          launch) result="$(launch_app "$role" 2>&1)" ;;
-          reopen) result="$(reopen_app "$role" 2>&1)" ;;
+          launch) result="$(launch_app "$role" "$argument" 2>&1)" ;;
+          reopen) result="$(reopen_app "$role" "$argument" 2>&1)" ;;
+          switch) result="$(switch_app "$role" "$argument" 2>&1)" ;;
           quit) result="$(quit_app 2>&1)" ;;
           logs) result="$(save_log "$role" "$argument" 2>&1)" ;;
           crashes) result="$(save_crashes "$role" "$argument" 2>&1)" ;;
