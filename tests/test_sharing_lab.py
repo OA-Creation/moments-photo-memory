@@ -3276,11 +3276,17 @@ class DailyCircleScenarioTests(unittest.TestCase):
                 self.trips[tid] = t_row
                 if 'promote-shares-back' in self.faults:
                     self.cloud['leaked_promoted_trip'] = t_row
+                if 'promote-leaks-orphan-media' in self.faults:
+                    self.cloud['promote-leaks-orphan-media'] = True
+                if 'promote-leaks-memory' in self.faults:
+                    self.cloud['promote-leaks-memory'] = True
                 snap = self.send('snapshot')
                 snap.update({'promotedTripID': tid, 'promotedMediaID': media_id, 'createdNewChapter': True, 'alreadyPromoted': False})
                 return snap
             if op == 'leaveCircle':
                 cid = args['circle']
+                if cid == 'lab-circle-1':
+                    self.cloud['left_lab_circle_1'] = True
                 if 'leave-keeps-circle-records' not in self.faults:
                     self.circles.pop(cid, None)
                     removed_mids = {mid for mid, m in self.daily_moments.items() if m['circleID'] == cid}
@@ -3311,6 +3317,11 @@ class DailyCircleScenarioTests(unittest.TestCase):
                     if 'leaked_promoted_trip' in self.cloud:
                         t_row = self.cloud['leaked_promoted_trip']
                         self.trips[t_row['id']] = t_row
+                    if 'promote-leaks-orphan-media' in self.cloud:
+                        self.cloud['owner_extra_media'] = 1
+                    if 'promote-leaks-memory' in self.cloud:
+                        if not any(m['id'] == 'leaked-promoted-mem' for m in self.memories):
+                            self.memories.append({'id': 'leaked-promoted-mem', 'photo': 'lab-promoted-media-1', 'text': 'leaked', 'mine': False})
                 else:
                     if self.phase == 'sharedPartner':
                         for t in self.cloud.get('partner_share', {}).get('trips', []):
@@ -3320,6 +3331,8 @@ class DailyCircleScenarioTests(unittest.TestCase):
                                 self.memories.append(dict(m))
                     if 'binding-leaks-to-partner' in self.faults and self.phase == 'sharedPartner':
                         self.bindings['lab-person-1'] = {'personID': 'lab-person-1', 'target': 'partner', 'autoSend': False}
+                    if 'leave-reappears-on-sync' in self.faults and 'left_lab_circle_1' in self.cloud:
+                        self.circles['lab-circle-1'] = {'id': 'lab-circle-1', 'zoneName': 'moments-circle-lab-circle-1', 'isSharedDatabase': True, 'kind': 'group', 'mine': False}
                 for cid in list(self.circles.keys()):
                     zone = self.cloud.get('circles', {}).get(cid, {})
                     for mid, m in zone.get('moments', {}).items():
@@ -3329,10 +3342,19 @@ class DailyCircleScenarioTests(unittest.TestCase):
                     for rxid, rx in zone.get('reactions', {}).items():
                         self.daily_reactions.setdefault(rxid, dict(rx))
                 if self.name == 'partner':
+                    if 'late-undo-arrival' in self.faults and 'lab-daily-1' in self.daily_moments:
+                        self.daily_moments['lab-undo-1'] = {
+                            'id': 'lab-undo-1', 'circleID': 'lab-circle-1', 'mediaKind': 'photo',
+                            'hasRemark': True, 'hasPreview': True, 'promotedMediaID': None, 'promotedTripID': None, 'mine': False,
+                        }
                     if 'leak-trip' in self.faults:
                         self.trips['leaked-trip'] = {'id': 'leaked-trip', 'name': 'Leaked', 'photos': [], 'shared': False}
+                    if 'leak-memory' in self.faults:
+                        self.memories = [{'id': 'leaked-mem', 'photo': 'p', 'text': 'leaked', 'mine': False}]
                     if 'leak-comment' in self.faults:
                         self.comments = [{'id': 'leaked-c', 'memory': 'm'}]
+                    if 'leak-person' in self.faults:
+                        self.people = [{'id': 'leaked-p', 'hasAvatar': False, 'faceCount': 0}]
                     if 'leak-face' in self.faults:
                         self.faces = 1
                 return {'phase': self.phase}
@@ -3342,7 +3364,8 @@ class DailyCircleScenarioTests(unittest.TestCase):
                 moments_out = [dict(v) for v in self.daily_moments.values()]
                 if 'expose-remark-text' in self.faults and moments_out:
                     moments_out[0]['remarkText'] = 'leaked private remark'
-                media_count = sum(len(t['photos']) for t in self.trips.values()) + (1 if 'leak-media' in self.faults else 0)
+                extra_media = (1 if 'leak-media' in self.faults else 0) + (self.cloud.get('owner_extra_media', 0) if self.name == 'owner' else 0)
+                media_count = sum(len(t['photos']) for t in self.trips.values()) + extra_media
                 return {
                     'phase': self.phase, 'sharedTrips': sorted(self.shared_trips),
                     'ownZoneActive': True, 'dailyCirclesEnabled': self.enabled,
@@ -3356,13 +3379,13 @@ class DailyCircleScenarioTests(unittest.TestCase):
                 }
             raise AssertionError(f'unexpected op {op}')
 
-    def _run(self, owner_faults=(), partner_faults=()):
+    def _run(self, owner_faults=(), partner_faults=(), *, sleep=None):
         cloud = {}
         owner = self._FakePeer('owner', cloud, faults=owner_faults)
         partner = self._FakePeer('partner', cloud, faults=partner_faults)
         report = lab.DailyCircleScenario(
             owner, partner, 'partner@example.invalid',
-            run_id='test-daily', wait_timeout=2, poll=0.0, sleep=lambda _: None,
+            run_id='test-daily', wait_timeout=2, poll=0.0, sleep=sleep or (lambda _: None),
         ).run()
         return report, owner, partner
 
@@ -3378,18 +3401,73 @@ class DailyCircleScenarioTests(unittest.TestCase):
         self.assertFalse(owner.enabled)
         self.assertFalse(partner.enabled)
 
+    def test_daily_circle_waits_for_undo_expiry_and_direct_read_gate(self):
+        events = []
+
+        class _TracingPeer(self._FakePeer):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self._depth = 0
+
+            def send(self, op, **args):
+                if self._depth == 0:
+                    events.append((self.name, op))
+                self._depth += 1
+                try:
+                    return super().send(op, **args)
+                finally:
+                    self._depth -= 1
+
+        cloud = {}
+        owner = _TracingPeer('owner', cloud)
+        partner = _TracingPeer('partner', cloud)
+        sleeps = []
+
+        def record_sleep(seconds):
+            sleeps.append(seconds)
+            events.append(('sleep', seconds))
+
+        report = lab.DailyCircleScenario(
+            owner, partner, 'partner@example.invalid',
+            run_id='test-timing', wait_timeout=2, poll=0.0, sleep=record_sleep,
+        ).run()
+        self.assertTrue(report.passed, [(s.name, s.status, s.detail) for s in report.steps])
+        # Undo settle wait (> 5.0 s) must occur after sendDailyMoment(undo) and before owner/partner sync.
+        self.assertTrue(any(s >= 5.0 and s < 15.0 for s in sleeps), sleeps)
+        # At least four > 15 s direct-read waits: undo, promote, post-leave, person-binding.
+        direct_read_waits = [s for s in sleeps if s >= 15.0]
+        self.assertGreaterEqual(len(direct_read_waits), 4, sleeps)
+        # Verify ordering: promoteDailyMoment -> partner sync -> sleep >= 15 -> owner sync.
+        p_idx = events.index(('partner', 'promoteDailyMoment'))
+        self.assertEqual(events[p_idx + 1], ('partner', 'sync'))
+        self.assertEqual(events[p_idx + 2][0], 'sleep')
+        self.assertGreaterEqual(events[p_idx + 2][1], 15.0)
+        self.assertEqual(events[p_idx + 3], ('owner', 'sync'))
+        # Verify post-leave sync occurs after sleep >= 15.
+        l_idx = events.index(('partner', 'leaveCircle'))
+        self.assertEqual(events[l_idx + 1][0], 'sleep')
+        self.assertGreaterEqual(events[l_idx + 1][1], 15.0)
+        self.assertEqual(events[l_idx + 2], ('partner', 'sync'))
+
     def test_daily_circle_fault_injection_catches_every_invariant(self):
         cases = [
             ({'undo-leaks'}, set(), 'undo_5s_zero_records', 'undone daily moment'),
+            (set(), {'late-undo-arrival'}, 'circle_sync_and_isolation', 'arrived late'),
             (set(), {'leak-trip'}, 'circle_sync_and_isolation', 'Trip(1)'),
             (set(), {'leak-media'}, 'circle_sync_and_isolation', 'MediaItem(1)'),
+            (set(), {'leak-memory'}, 'circle_sync_and_isolation', 'Memory(1)'),
             (set(), {'leak-comment'}, 'circle_sync_and_isolation', 'Comment(1)'),
+            (set(), {'leak-person'}, 'circle_sync_and_isolation', 'Person(1)'),
             (set(), {'leak-face'}, 'circle_sync_and_isolation', 'FaceObservation(1)'),
             (set(), {'expose-remark-text'}, 'circle_sync_and_isolation', 'exposed private/sealed field'),
             (set(), {'promote-shares-back'}, 'promote_no_reshare', 'shared back to circle owner'),
+            (set(), {'promote-leaks-orphan-media'}, 'promote_no_reshare', 'mediaItemCount grew'),
+            (set(), {'promote-leaks-memory'}, 'promote_no_reshare', 'promoted memory shared back'),
             (set(), {'leave-keeps-circle-records'}, 'leave_circle_cleanup', 'still present after leaveCircle'),
+            (set(), {'leave-reappears-on-sync'}, 'leave_circle_cleanup', 'after post-leave sync'),
             (set(), {'leave-deletes-promoted'}, 'leave_circle_cleanup', 'deleted promoter'),
-            (set(), {'overwrite-partner-share'}, 'circle_keeps_partner_share', 'overwrote partner share'),
+            ({'overwrite-partner-share'}, set(), 'circle_keeps_partner_share', 'owner: circle creation/invite overwrote partner share'),
+            (set(), {'overwrite-partner-share'}, 'circle_keeps_partner_share', 'partner: accepting circle invite overwrote partner share'),
             ({'binding-plaintext'}, set(), 'person_binding_own_zone', 'plaintext fields'),
             ({'binding-non-keyed'}, set(), 'person_binding_own_zone', 'non-HMAC record name'),
             ({'binding-in-shared'}, set(), 'person_binding_own_zone', 'moments-shared or moments-circle'),

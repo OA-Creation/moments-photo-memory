@@ -868,7 +868,11 @@ final class SharingLabRemote {
             if ms > 0 { try? await Task.sleep(for: .milliseconds(ms)) }
             let restored = dailySendQueue.undo(draftID: draftID)
             await dailySendQueue.waitForInFlightCommits()
-            var result = snapshot(); result["undone"] = .bool(restored != nil); result["sent"] = .bool(false); return result
+            let didSend: Bool = {
+                guard let status = dailySendQueue.items.first(where: { $0.id == draftID })?.status, case .sent = status else { return false }
+                return true
+            }()
+            var result = snapshot(); result["undone"] = .bool(restored != nil); result["sent"] = .bool(didSend); return result
         }
         if try Self.parseBool(command.args["commitNow"] ?? "true", name: "commitNow") {
             dailySendQueue.commitImmediately(draftID: draftID)

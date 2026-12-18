@@ -199,4 +199,74 @@ final class DailyCircleSharingLabTests: XCTestCase {
             XCTAssertFalse(rawJSON.contains(secret), "Snapshot exposed forbidden content: \(secret)")
         }
     }
+
+    func testInspectOwnZoneBindingRecordHandlesEncryptedValuesAndCatchesLeaks() throws {
+        let bindings = try PersonRecipientBindings().setting(
+            .partner,
+            autoSend: false,
+            for: "lab-person-1",
+            relation: .kind(.partner),
+            updatedAt: Date(timeIntervalSince1970: 1_750_000_000)
+        )
+        let payload = try XCTUnwrap(bindings.encodeJSONString())
+        let syncRecord = SyncModelCoding.syncedDecisionRecord(
+            key: CrossDeviceSyncKeys.personRecipientBindingsKey,
+            payload: payload,
+            updatedAt: Date(timeIntervalSince1970: 1_750_000_000)
+        )
+        var ownRecord = syncRecord
+        ownRecord.set(SyncSchema.idField, syncRecord.id)
+        ownRecord.set(SyncSchema.formatField, SyncFormat.current)
+        let key = Data(repeating: 0x5A, count: 32)
+        let ownZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+        let keyedName = OwnZoneRecordName.make(type: .peopleGroup, wireID: syncRecord.id, key: key)
+        let encryptedCK = try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+            from: ownRecord,
+            space: .own,
+            recordName: keyedName,
+            zoneID: ownZoneID,
+            systemFields: nil,
+            assetFile: { _ in nil }
+        ))
+
+        // CloudKit's CKRecord.allKeys() includes encryptedValues keys; inspection must not treat them as plaintext.
+        XCTAssertEqual(encryptedCK.allKeys().count, 7)
+        let clean = SharingController.inspectOwnZoneBindingRecord(encryptedCK)
+        XCTAssertTrue(clean.presentInOwnZone)
+        XCTAssertTrue(clean.isKeyedRecordName)
+        XCTAssertEqual(clean.recordType, "OwnPeopleGroup")
+        XCTAssertEqual(clean.plaintextFields, [])
+        XCTAssertEqual(clean.encryptedFieldCount, 7)
+        XCTAssertFalse(clean.presentInSharedOrCircle)
+
+        // An unkeyed sibling copy in moments-own must fail isKeyedRecordName.
+        let withUnkeyedSibling = SharingController.inspectOwnZoneBindingRecord(
+            encryptedCK,
+            hasUnkeyedCopyInOwnZone: true
+        )
+        XCTAssertFalse(withUnkeyedSibling.isKeyedRecordName)
+
+        // Moving an encrypted key to plaintext or adding an extra plaintext key must surface in plaintextFields.
+        encryptedCK.encryptedValues["name"] = nil
+        encryptedCK["name"] = "plaintext-leak" as NSString
+        encryptedCK["extraPlain"] = "leak" as NSString
+        let leakedPlain = SharingController.inspectOwnZoneBindingRecord(encryptedCK)
+        XCTAssertEqual(leakedPlain.plaintextFields, ["extraPlain", "name"])
+        XCTAssertEqual(leakedPlain.encryptedFieldCount, 6)
+
+        // An unkeyed record name must fail isKeyedRecordName immediately.
+        let plainName = SyncRecordName.make(type: .peopleGroup, id: syncRecord.id)
+        let unkeyedCK = try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+            from: ownRecord,
+            space: .own,
+            recordName: plainName,
+            zoneID: ownZoneID,
+            systemFields: nil,
+            assetFile: { _ in nil }
+        ))
+        let unkeyedResult = SharingController.inspectOwnZoneBindingRecord(unkeyedCK)
+        XCTAssertTrue(unkeyedResult.presentInOwnZone)
+        XCTAssertFalse(unkeyedResult.isKeyedRecordName)
+        XCTAssertEqual(unkeyedResult.plaintextFields, [])
+    }
 }
