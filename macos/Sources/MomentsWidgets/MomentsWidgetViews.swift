@@ -121,7 +121,7 @@ struct OnThisDayWidgetView: View {
                         PrintPhotoCard(image: entry.thumbnailImage(filename: item.thumbnailFilename), scheme: scheme)
                         VStack(alignment: .leading, spacing: 5) {
                             Text(yearsAgoLabel(item.yearsAgo)).font(.caption.weight(.semibold).monospacedDigit()).foregroundStyle(WidgetPalette.accent(scheme))
-                            if let line = item.ownMemory ?? item.partnerMemory {
+                            if let line = [item.ownMemory, item.partnerMemory].compactMap({ $0 }).first(where: { !$0.isBlindBoxMasked }) {
                                 Text(verbatim: line.snippet).font(.system(.subheadline, design: .serif)).foregroundStyle(WidgetPalette.ink(scheme)).lineLimit(3).privacySensitive()
                             }
                             Spacer(minLength: 0)
@@ -137,7 +137,7 @@ struct OnThisDayWidgetView: View {
                             Text(verbatim: item.placeTitle).font(.caption).foregroundStyle(WidgetPalette.muted(scheme)).lineLimit(1).privacySensitive()
                         }
                         PrintPhotoCard(image: entry.thumbnailImage(filename: item.thumbnailFilename), scheme: scheme, borderPadding: 5).frame(maxWidth: .infinity)
-                        ForEach([item.partnerMemory, item.ownMemory].compactMap { $0 }, id: \.isOwn) { line in
+                        ForEach([item.partnerMemory, item.ownMemory].compactMap { $0 }.filter { !$0.isBlindBoxMasked }, id: \.isOwn) { line in
                             HStack(alignment: .top, spacing: 7) {
                                 AuthorBadge(initial: line.authorInitial, isOwn: line.isOwn, scheme: scheme).privacySensitive()
                                 Text(verbatim: line.snippet).font(.system(.footnote, design: .serif)).foregroundStyle(WidgetPalette.ink(scheme)).lineLimit(2).privacySensitive()
@@ -181,7 +181,7 @@ struct OnThisDayWidgetView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(otd.map { yearsAgoLabel($0.yearsAgo) } ?? String(localized: "On This Day")).font(.caption2.weight(.semibold))
                 if let otd {
-                    if let snippet = otd.ownMemory?.snippet ?? otd.partnerMemory?.snippet {
+                    if let snippet = [otd.ownMemory, otd.partnerMemory].compactMap({ $0 }).first(where: { !$0.isBlindBoxMasked })?.snippet {
                         Text(verbatim: snippet).font(.caption).lineLimit(2).privacySensitive()
                     } else if let city = otd.coarseCity, !city.isEmpty {
                         Text(verbatim: city).font(.caption).lineLimit(1)
@@ -289,7 +289,7 @@ struct PartnerLatestWidgetView: View {
                                 Text(verbatim: header).font(.caption.weight(.semibold)).foregroundStyle(WidgetPalette.partner(scheme)).lineLimit(1).privacySensitive()
                             }
                             if p.isBlindBoxMasked {
-                                Text("Write yours to open together").font(.system(.subheadline, design: .serif)).foregroundStyle(WidgetPalette.muted(scheme)).lineLimit(3)
+                                Text("Already written — yours and theirs open together").font(.system(.subheadline, design: .serif)).foregroundStyle(WidgetPalette.muted(scheme)).lineLimit(3)
                             } else if let snippet = p.memorySnippet {
                                 Text(verbatim: snippet).font(.system(.subheadline, design: .serif)).foregroundStyle(WidgetPalette.ink(scheme)).lineLimit(family == .systemLarge ? 5 : 3).privacySensitive()
                             }
@@ -336,7 +336,7 @@ struct PartnerLatestWidgetView: View {
                 if let p {
                     let title = [partnerName(p.partnerDisplayName), p.placeTitle].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
                     Text(verbatim: title).font(.caption2.weight(.semibold)).lineLimit(1).privacySensitive()
-                    if p.isBlindBoxMasked { Text("Write yours to open together").font(.caption).lineLimit(2) }
+                    if p.isBlindBoxMasked { Text("Already written — yours and theirs open together").font(.caption).lineLimit(2) }
                     else if let snippet = p.memorySnippet { Text(verbatim: snippet).font(.caption).lineLimit(2).privacySensitive() }
                 } else {
                     Text("Moments · New").font(.caption2.weight(.semibold))

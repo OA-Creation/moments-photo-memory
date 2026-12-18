@@ -595,7 +595,7 @@ struct RecentPage: View {
         actions.markRecentActivitiesRead(row.itemIDs)
         switch row {
         case .single(let item):
-            router.recentPath.append(.photo(item.photoID, memoryID: item.memoryID))
+            router.recentPath.append(.photo(item.photoID, memoryID: item.isMasked ? nil : item.memoryID))
         case .chapterSummary(let summary):
             router.recentPath.append(.chapter(summary.chapterID))
         }
@@ -761,37 +761,17 @@ struct RecentPage: View {
                 onThisDayCandidates.append(OnThisDayPicker.Candidate(
                     photoID: photo.id, chapterID: chapter.id, chapterName: chapter.name, placeName: photo.placeHint,
                     captureDate: photo.date, localDayKey: photo.dayKey,
-                    memoryLines: photo.memories.map { OnThisDayPicker.MemoryLine(text: $0.text, isOwn: $0.isOwn) }
+                    memoryLines: PhoneRecentBlindBoxSupport.onThisDayMemoryLines(for: photo)
                 ))
 
-                for memory in photo.memories {
-                    let resolvedMemoryID: String = memory.memoryID.isEmpty ? memory.id : memory.memoryID
-                    if !memory.isOwn {
-                        let writtenAt: Date? = memory.memoryID.isEmpty ? nil : memoryDates[memory.memoryID]
-                        activities.append(RecentActivityInput(
-                            id: resolvedMemoryID,
-                            kind: .memory,
-                            isOwn: false,
-                            chapterID: chapter.id,
-                            chapterName: chapter.name,
-                            photoID: photo.id,
-                            memoryID: resolvedMemoryID,
-                            text: memory.text,
-                            writtenAt: writtenAt,
-                            sortDate: photo.date ?? chapter.startDate
-                        ))
-                    }
-                    guard !memory.memoryID.isEmpty else { continue }
-                    let comments: [PhoneComment] = commentsByMemory[memory.memoryID] ?? []
-                    activities.append(contentsOf: RecentPartnerCommentActivity.activities(
-                        from: comments,
-                        memoryID: memory.memoryID,
-                        memoryIsOwn: memory.isOwn,
-                        chapterID: chapter.id,
-                        chapterName: chapter.name,
-                        photoID: photo.id
-                    ))
-                }
+                activities.append(contentsOf: PhoneRecentBlindBoxSupport.partnerActivities(
+                    for: photo,
+                    chapterID: chapter.id,
+                    chapterName: chapter.name,
+                    chapterStartDate: chapter.startDate,
+                    memoryDates: memoryDates,
+                    commentsByMemory: commentsByMemory
+                ))
             }
 
             chapters.append(RecentChapterInput(
@@ -871,6 +851,68 @@ struct RecentLibraryPhotoLink: Equatable, Sendable {
     let isVideo: Bool
     var duration: Double? = nil
     var isLivePhoto: Bool = false
+}
+
+/// Shared blind-box helpers for Recent ("What's new" & "On This Day") and
+/// `PhoneRootView`'s all-tab partner arrival tracker (`MemoryDisplaySurface.recentFeed`).
+enum PhoneRecentBlindBoxSupport {
+    static func onThisDayMemoryLines(
+        for photo: TimelineItemSnapshot,
+        ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled
+    ) -> [OnThisDayPicker.MemoryLine] {
+        photo.memories.map { (snippet: TimelineMemorySnippet) -> OnThisDayPicker.MemoryLine in
+            let masked = photo.isMasked(snippet, surface: .recentFeed, enabled: ritualsEnabled)
+            return OnThisDayPicker.MemoryLine(
+                text: masked ? BlindBoxVisibility.sealedPartnerPlaceholder : snippet.text,
+                isOwn: snippet.isOwn,
+                isMasked: masked
+            )
+        }
+    }
+
+    static func partnerActivities(
+        for photo: TimelineItemSnapshot,
+        chapterID: String,
+        chapterName: String,
+        chapterStartDate: Date?,
+        memoryDates: [String: Date],
+        commentsByMemory: [String: [PhoneComment]],
+        ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled
+    ) -> [RecentActivityInput] {
+        var activities: [RecentActivityInput] = []
+        for memory in photo.memories {
+            let masked = photo.isMasked(memory, surface: .recentFeed, enabled: ritualsEnabled)
+            let resolvedMemoryID: String = memory.memoryID.isEmpty ? memory.id : memory.memoryID
+            if !memory.isOwn {
+                let writtenAt: Date? = memory.memoryID.isEmpty ? nil : memoryDates[memory.memoryID]
+                activities.append(RecentActivityInput(
+                    id: resolvedMemoryID,
+                    kind: .memory,
+                    isOwn: false,
+                    chapterID: chapterID,
+                    chapterName: chapterName,
+                    photoID: photo.id,
+                    memoryID: resolvedMemoryID,
+                    text: masked ? BlindBoxVisibility.sealedPartnerPlaceholder : memory.text,
+                    writtenAt: writtenAt,
+                    sortDate: photo.date ?? chapterStartDate,
+                    isMasked: masked
+                ))
+            }
+            if masked { continue }
+            guard !memory.memoryID.isEmpty else { continue }
+            let comments: [PhoneComment] = commentsByMemory[memory.memoryID] ?? []
+            activities.append(contentsOf: RecentPartnerCommentActivity.activities(
+                from: comments,
+                memoryID: memory.memoryID,
+                memoryIsOwn: memory.isOwn,
+                chapterID: chapterID,
+                chapterName: chapterName,
+                photoID: photo.id
+            ))
+        }
+        return activities
+    }
 }
 
 /// Pure selection of partner comments and nested replies for `Recent` "What's

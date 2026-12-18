@@ -21,6 +21,7 @@ enum PhoneWritingTranslationSupport {
     ) -> [TranslationItemInput] {
         var items: [TranslationItemInput] = []
         for memory in memories {
+            if memory.isMasked { continue }
             if !memory.isOwn,
                !memory.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 items.append(
@@ -109,6 +110,53 @@ enum PhoneWritingTranslationSupport {
             },
             authorRoleDescription: "partner memory",
             coarsePlaceName: coarsePlaceName
+        )
+    }
+}
+
+/// Pure blind-box display helper for `WritingPage` (`MemoryDisplaySurface.detail`):
+/// masks sealed partner memories with the approved `Recent.xcstrings` placeholder
+/// until this person saves a non-empty own memory on the same photo, reusing
+/// `BlindBoxVisibility` / `TimelineItemSnapshot.isMasked` with zero forked rules.
+enum PhoneWritingBlindBoxSupport {
+    static func orderedMemories(
+        for photo: TimelineItemSnapshot,
+        ownMemoryText: String?,
+        savedOwnMemoryText: String?,
+        unsentMemoryIDs: Set<String>,
+        openedMemoryID: String?,
+        ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled
+    ) -> [WritingMemoryItem] {
+        let trimmedSavedOwn: String? = {
+            let value = savedOwnMemoryText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return value.isEmpty ? nil : value
+        }()
+        let stored: [WritingMemoryInput] = photo.memories.map { (snippet: TimelineMemorySnippet) in
+            let masked: Bool = {
+                guard ritualsEnabled, !snippet.isOwn else { return false }
+                if let trimmedSavedOwn {
+                    return BlindBoxVisibility.shouldMaskPartner(
+                        partnerText: snippet.text,
+                        partnerSealed: snippet.isSealedUntilBothWritten,
+                        ownText: trimmedSavedOwn,
+                        surface: .detail,
+                        enabled: true
+                    )
+                }
+                return photo.isMasked(snippet, surface: .detail, enabled: true)
+            }()
+            return WritingMemoryInput(
+                memoryID: snippet.memoryID,
+                text: masked ? BlindBoxVisibility.sealedPartnerPlaceholder : snippet.text,
+                isOwn: snippet.isOwn,
+                isMasked: masked
+            )
+        }
+        return WritingPageLayout.orderedMemories(
+            from: stored,
+            ownMemoryText: ownMemoryText,
+            unsentMemoryIDs: unsentMemoryIDs,
+            openedMemoryID: openedMemoryID
         )
     }
 }
@@ -1992,13 +2040,15 @@ struct WritingPage: View {
         aiStatusMark: WritingAIStatusMarkState,
         aiLastOrganizedAt: Date?
     ) -> some View {
+        let effectiveArrival: CommentsNotificationArrival? = item.isMasked ? nil : arrival
+        let effectiveHistory: WritingMemoryVersionHistory? = item.isMasked ? nil : history
         let identifier: String = item.isOpened
             ? "writing.memory.opened"
             : (item.isOwn ? "writing.memory.own" : "writing.memory.partner")
         let authorRow = ViewThatFits(in: .horizontal) {
             HStack(alignment: .center, spacing: 6) {
-                authorNameAndDot(item: item, arrival: arrival)
-                earlierVersionsButton(item: item, history: history)
+                authorNameAndDot(item: item, arrival: effectiveArrival)
+                earlierVersionsButton(item: item, history: effectiveHistory)
                 Spacer(minLength: 4)
                 if item.isOwn {
                     WritingAIStatusMark(
@@ -2009,7 +2059,7 @@ struct WritingPage: View {
             }
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .center, spacing: 6) {
-                    authorNameAndDot(item: item, arrival: arrival)
+                    authorNameAndDot(item: item, arrival: effectiveArrival)
                     Spacer(minLength: 4)
                     if item.isOwn {
                         WritingAIStatusMark(
@@ -2018,7 +2068,7 @@ struct WritingPage: View {
                         )
                     }
                 }
-                earlierVersionsButton(item: item, history: history)
+                earlierVersionsButton(item: item, history: effectiveHistory)
             }
         }
 
@@ -2051,6 +2101,24 @@ struct WritingPage: View {
                         )
                         .padding(.top, 2)
                     }
+                } else if item.isMasked {
+                    HStack(alignment: .top, spacing: 6) {
+                        Image(systemName: "envelope")
+                            .font(.footnote)
+                            .foregroundStyle(Paper.partner)
+                            .inlineIcon()
+                            .accessibilityHidden(true)
+                        Text(verbatim: item.text)
+                            .font(.footnote)
+                            .foregroundStyle(Paper.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Paper.well, in: RoundedRectangle(cornerRadius: PhoneRadius.field, style: .continuous))
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("writing.memory.masked")
                 } else {
                     let translationItemID: String = PhoneWritingTranslationSupport.memoryItemID(for: item)
                     TranslatedTextBlock(
@@ -2094,12 +2162,12 @@ struct WritingPage: View {
                 }
             }
 
-            if !item.memoryID.isEmpty {
+            if !item.memoryID.isEmpty && !item.isMasked {
                 MemoryCommentsBlock(
                     memoryID: item.memoryID,
-                    highlight: arrival?.highlight ?? .none,
-                    alwaysShowsComposer: arrival != nil,
-                    defaultComposerTarget: arrival?.composerTarget,
+                    highlight: effectiveArrival?.highlight ?? .none,
+                    alwaysShowsComposer: effectiveArrival != nil,
+                    defaultComposerTarget: effectiveArrival?.composerTarget,
                     showsAuthorAvatar: true,
                     coarsePlaceName: coarsePlaceName,
                     glossary: translationGlossary,
@@ -2120,7 +2188,7 @@ struct WritingPage: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
 
-        if arrival != nil {
+        if effectiveArrival != nil {
             content
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("comments.notificationCard")
@@ -2199,12 +2267,10 @@ struct WritingPage: View {
     ) -> [WritingMemoryItem] {
         if let photo {
             let writingTargetID: String = ownWritingTargetID
-            let stored: [WritingMemoryInput] = photo.memories.map { (snippet: TimelineMemorySnippet) in
-                WritingMemoryInput(memoryID: snippet.memoryID, text: snippet.text, isOwn: snippet.isOwn)
-            }
-            return WritingPageLayout.orderedMemories(
-                from: stored,
+            return PhoneWritingBlindBoxSupport.orderedMemories(
+                for: photo,
                 ownMemoryText: actions.memoryText(for: writingTargetID),
+                savedOwnMemoryText: actions.savedOwnMemoryText(for: writingTargetID),
                 unsentMemoryIDs: status.unsentMemoryIDs,
                 openedMemoryID: activeMemoryID
             )

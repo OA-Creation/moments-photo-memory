@@ -33,6 +33,9 @@ public struct RecentActivityInput: Equatable, Hashable, Sendable {
     /// Fallback date used only for ordering when `writtenAt` is nil (for
     /// example the photo's capture date). Never shown as the written time.
     public let sortDate: Date?
+    /// True when this entry represents a sealed partner blind-box memory whose
+    /// preview holds the spoiler-free placeholder and must never be translated.
+    public let isMasked: Bool
 
     public init(
         id: String,
@@ -44,7 +47,8 @@ public struct RecentActivityInput: Equatable, Hashable, Sendable {
         memoryID: String,
         text: String,
         writtenAt: Date? = nil,
-        sortDate: Date? = nil
+        sortDate: Date? = nil,
+        isMasked: Bool = false
     ) {
         self.id = id
         self.kind = kind
@@ -56,6 +60,7 @@ public struct RecentActivityInput: Equatable, Hashable, Sendable {
         self.text = text
         self.writtenAt = writtenAt
         self.sortDate = sortDate
+        self.isMasked = isMasked
     }
 
     var effectiveOrderDate: Date {
@@ -104,6 +109,9 @@ public enum RecentUpdateRow: Identifiable, Equatable, Hashable, Sendable {
         public let preview: String
         public let date: Date?
         public let isUnread: Bool
+        /// True when `preview` is the sealed blind-box placeholder and must
+        /// stay untranslated across read/unread state updates.
+        public let isMasked: Bool
 
         public init(
             id: String,
@@ -114,7 +122,8 @@ public enum RecentUpdateRow: Identifiable, Equatable, Hashable, Sendable {
             memoryID: String,
             preview: String,
             date: Date?,
-            isUnread: Bool
+            isUnread: Bool,
+            isMasked: Bool = false
         ) {
             self.id = id
             self.kind = kind
@@ -125,6 +134,7 @@ public enum RecentUpdateRow: Identifiable, Equatable, Hashable, Sendable {
             self.preview = preview
             self.date = date
             self.isUnread = isUnread
+            self.isMasked = isMasked
         }
     }
 
@@ -756,7 +766,8 @@ public struct RecentFeed: Equatable, Sendable {
                 memoryID: item.memoryID,
                 preview: previewLine(item.text),
                 date: item.writtenAt,
-                isUnread: isUnread(item)
+                isUnread: isUnread(item),
+                isMasked: item.isMasked
             ))
         }
 
