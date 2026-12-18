@@ -110,7 +110,7 @@ private struct PhoneSessionView: View {
                     session.syncSharedChapterIDs()
                     await session.shelf.refresh()
                     session.noteChaptersLoaded()
-                    router.retryPending(in: session.shelf)
+                    router.retryPending(in: session.shelf, dailyCirclesEnabled: session.daily.isDailyCirclesEnabled)
                     checkForNewPartnerActivity()
                 }
                 .task(id: session.people.buildKey) {
@@ -478,20 +478,26 @@ private struct PhoneSessionView: View {
     private func destination(_ route: PhoneRoute, in tab: PhoneTab) -> some View {
         Group {
             switch route {
-            case .chapter(let chapterID):
+            case .chapter(let chapterID, let searchQuery):
                 if tab == .chapters {
-                    ChapterReadPage(chapterID: chapterID)
+                    ChapterReadPage(chapterID: chapterID, initialSearchQuery: searchQuery)
                         .navigationTransition(.zoom(sourceID: chapterID, in: chapterZoomNamespace))
                         .phoneInteractivePopEnabled()
                         .phoneSidewaysSwipeGuard()
                 } else {
-                    ChapterReadPage(chapterID: chapterID)
+                    ChapterReadPage(chapterID: chapterID, initialSearchQuery: searchQuery)
                         .phoneInteractivePopEnabled()
                         .phoneSidewaysSwipeGuard()
                 }
             case .photo(let photoID, let memoryID, let opensForWriting):
                 WritingPage(photoID: photoID, memoryID: memoryID, opensForWriting: opensForWriting)
                     .phoneInteractivePopEnabled()
+            case .dailyFeed(let momentID):
+                if session.daily.isDailyCirclesEnabled {
+                    DailyFeedPage(initialMomentID: momentID)
+                        .phoneInteractivePopEnabled()
+                        .phoneSidewaysSwipeGuard()
+                }
             case .recentLocalPhoto(let localPhotoID):
                 WritingPage(
                     photoID: localPhotoID,
@@ -768,7 +774,7 @@ enum PhonePartnerActivityTracker {
             return currentID == photoID
         case .recentLocalPhoto(let localID):
             return localID == photoID || router.recentLocalDeck?.photo(for: localID)?.libraryPhotoID == photoID
-        case .chapter, nil:
+        case .chapter, .dailyFeed, nil:
             return false
         }
     }

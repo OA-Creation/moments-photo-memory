@@ -82,6 +82,7 @@ final class PhoneSession {
         autosaveDelay: Duration = PhoneActions.defaultAutosaveDelay,
         onLocalSave: ((Set<SyncRecordKey>, Set<SyncRecordKey>) -> Void)? = nil,
         dailyPreviews: SharedPreviewFiles? = nil,
+        dailySendPendingStoreURL: URL? = nil,
         dailyDefaults: UserDefaults = .standard,
         dailyCirclesEnabled: @escaping @MainActor () -> Bool = { DailyCirclesFlag.isEnabled },
         translationSessionHost: TranslationSessionHostController,
@@ -128,7 +129,8 @@ final class PhoneSession {
         )
         daily = Self.makeDailyStore(
             container: container, shelf: shelf, sharing: sharing,
-            previews: dailyPreviews, defaults: dailyDefaults, dailyCirclesEnabled: dailyCirclesEnabled,
+            previews: dailyPreviews, pendingStoreURL: dailySendPendingStoreURL,
+            defaults: dailyDefaults, dailyCirclesEnabled: dailyCirclesEnabled,
             onLocalSave: reportSave
         )
         status.onRetryJoining = { [weak self] in
@@ -148,6 +150,7 @@ final class PhoneSession {
         commentDraftsDefaults: UserDefaults? = nil,
         autosaveDelay: Duration = PhoneActions.defaultAutosaveDelay,
         dailyPreviews: SharedPreviewFiles? = nil,
+        dailySendPendingStoreURL: URL? = nil,
         dailyDefaults: UserDefaults = .standard,
         dailyCirclesEnabled: @escaping @MainActor () -> Bool = { DailyCirclesFlag.isEnabled },
         translationSessionHost: TranslationSessionHostController,
@@ -192,7 +195,8 @@ final class PhoneSession {
         )
         daily = Self.makeDailyStore(
             container: container, shelf: shelf, sharing: sharing,
-            previews: dailyPreviews, defaults: dailyDefaults, dailyCirclesEnabled: dailyCirclesEnabled,
+            previews: dailyPreviews, pendingStoreURL: dailySendPendingStoreURL,
+            defaults: dailyDefaults, dailyCirclesEnabled: dailyCirclesEnabled,
             onLocalSave: reportSave
         )
         status.onRetryJoining = { [weak self] in
@@ -203,11 +207,11 @@ final class PhoneSession {
 
     private static func makeDailyStore(
         container: ModelContainer, shelf: ChapterShelf, sharing: SharingController?,
-        previews: SharedPreviewFiles?, defaults: UserDefaults = .standard,
+        previews: SharedPreviewFiles?, pendingStoreURL: URL? = nil, defaults: UserDefaults = .standard,
         dailyCirclesEnabled: @escaping @MainActor () -> Bool = { DailyCirclesFlag.isEnabled },
         onLocalSave: @escaping (Set<SyncRecordKey>, Set<SyncRecordKey>) -> Void = { _, _ in }
     ) -> PhoneDailyStore {
-        PhoneDailyStore(
+        let store = PhoneDailyStore(
             container: container, shelf: shelf, previews: previews, defaults: defaults,
             sharingScope: { [weak sharing, weak shelf] in
                 if let sharing { return .selectedTrips(sharing.effectiveSharedTripIDs) }
@@ -216,6 +220,14 @@ final class PhoneSession {
             dailyCirclesEnabled: dailyCirclesEnabled,
             onLocalSave: onLocalSave
         )
+        store.quickSend = PhoneDailyQuickSend(
+            container: container, sharing: sharing, previews: previews,
+            pendingStoreURL: pendingStoreURL,
+            currentAccountMark: { PhoneAccount.lastSeen(in: defaults) },
+            dailyCirclesEnabled: dailyCirclesEnabled,
+            onMomentsChanged: { [weak store] in store?.refresh() }
+        )
+        return store
     }
 
     /// Opens what this launch asks for.
@@ -241,6 +253,23 @@ final class PhoneSession {
     /// library's (`LibraryOwnership.waitsLonger`).
     static let switchWait: Duration = .seconds(8)
 
+    /// Uses `TranslationCache.shared` when opening the live library folder so
+    /// `TranslationCoordinator`, `TranslationSyncBridge.shared`,
+    /// `PartnerNotifier`, and `TranslationSearchFeeder.shared` share one L0
+    /// in-memory cache and one observer bus; falls back to an isolated cache
+    /// for temporary test library folders.
+    static func resolveTranslationCache(
+        forStoreFolder storeFolder: URL,
+        liveDirectoryURL: URL = TranslationCache.liveDirectoryURL(),
+        sharedCache: () -> TranslationCache = { .shared }
+    ) -> TranslationCache {
+        let requestedDirectory = TranslationCache.directoryURL(storeFolder: storeFolder).standardizedFileURL
+        if requestedDirectory == liveDirectoryURL.standardizedFileURL {
+            return sharedCache()
+        }
+        return TranslationCache(directoryURL: requestedDirectory)
+    }
+
     /// Opens the library on this phone. Before it opens, a library iCloud
     /// says belongs to another account is moved aside and a new one starts;
     /// without an answer in time it opens as it is. Sharing connects only
@@ -253,7 +282,9 @@ final class PhoneSession {
         acceptShare: AcceptShare? = nil,
         shareInbox: ShareExtensionInbox? = nil,
         sharePreviews: SharedPreviewFiles? = nil,
-        dailyCirclesEnabled: (@MainActor () -> Bool)? = nil
+        dailyCirclesEnabled: (@MainActor () -> Bool)? = nil,
+        translationCacheDirectoryMatch: URL = TranslationCache.liveDirectoryURL(),
+        sharedTranslationCache: () -> TranslationCache = { .shared }
     ) async throws -> PhoneSession {
         try library.prepare()
         let ask: @MainActor () async -> PhoneAccount.Check = lookUp ?? { await PhoneAccount.lookUp(defaults: defaults) }
@@ -280,6 +311,17 @@ final class PhoneSession {
             MomentsLog.notice(.backup, "phone-library-moved-aside")
         }
         let container: ModelContainer = try library.open(notices: defaults)
+        let translationSessionHost = TranslationSessionHostController()
+        let translationCache = Self.resolveTranslationCache(
+            forStoreFolder: library.folder,
+            liveDirectoryURL: translationCacheDirectoryMatch,
+            sharedCache: sharedTranslationCache
+        )
+        _ = translationCache.reconcileLibraryIdentity(storeFolder: library.folder, defaults: defaults)
+        let translationCoordinator = TranslationCoordinator(
+            engine: AppleTranslationEngine(hostBridge: translationSessionHost),
+            cache: translationCache
+        )
         // The phone's library starts empty: no decisions to bring over from
         // settings, and no words saved before memories existed.
         LibraryDecisions.shared.configure(container: container, importingFrom: nil)
@@ -294,16 +336,10 @@ final class PhoneSession {
         let status = PhoneStatus(sharing: sharing, network: network)
         status.accountHint = PhoneSession.hint(answer)
         let avatarFiles = PersonAvatarFiles(folder: library.folder.appending(path: "PersonAvatars", directoryHint: .isDirectory))
-        let translationSessionHost = TranslationSessionHostController()
-        let translationCache = TranslationCache(
-            directoryURL: TranslationCache.directoryURL(storeFolder: library.folder)
-        )
-        _ = translationCache.reconcileLibraryIdentity(storeFolder: library.folder, defaults: defaults)
-        let translationCoordinator = TranslationCoordinator(
-            engine: AppleTranslationEngine(hostBridge: translationSessionHost),
-            cache: translationCache
-        )
         let resolvedDailyCirclesEnabled: @MainActor () -> Bool = dailyCirclesEnabled ?? { DailyCirclesFlag.isEnabled }
+        let dailySendPendingURL = DailySendQueue.pendingStoreURL(
+            accountFolder: library.folder.appending(path: "Sync", directoryHint: .isDirectory)
+        )
         #if DEBUG
         let session = PhoneSession(
             container: container,
@@ -316,6 +352,7 @@ final class PhoneSession {
             authorNamesDefaults: defaults,
             commentDraftsDefaults: defaults,
             dailyPreviews: SharedPreviewFiles.standard,
+            dailySendPendingStoreURL: dailySendPendingURL,
             dailyDefaults: defaults,
             dailyCirclesEnabled: resolvedDailyCirclesEnabled,
             translationSessionHost: translationSessionHost,
@@ -334,6 +371,7 @@ final class PhoneSession {
             authorNamesDefaults: defaults,
             commentDraftsDefaults: defaults,
             dailyPreviews: SharedPreviewFiles.standard,
+            dailySendPendingStoreURL: dailySendPendingURL,
             dailyDefaults: defaults,
             dailyCirclesEnabled: resolvedDailyCirclesEnabled,
             translationSessionHost: translationSessionHost,
@@ -464,6 +502,9 @@ final class PhoneSession {
            status.connection != .otherAccount {
             status.connection = .otherAccount
             if status.invitationState == .pending { status.invitationState = .idle }
+            translationCoordinator.resetCache()
+            TranslationSyncBridge.invalidateSharedForShareOrAccountReset()
+            daily.quickSend?.clearForAccountSwitch()
             MomentsLog.notice(.sharing, "phone-library-of-another-account")
         }
     }
@@ -1407,6 +1448,6 @@ final class PhoneApp {
             router.hold(link)
             return
         }
-        router.open(link, in: session.shelf)
+        router.open(link, in: session.shelf, dailyCirclesEnabled: session.daily.isDailyCirclesEnabled)
     }
 }

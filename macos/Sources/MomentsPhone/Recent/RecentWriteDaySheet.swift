@@ -60,10 +60,21 @@ struct RecentWriteDraftSession: Equatable {
     var text: String
     private(set) var didExplicitlyFinish = false
     private(set) var didBackgroundFlush = false
+    private(set) var uneditedSuggestionText: String?
 
     init(initialText: String) {
         self.baseline = initialText
         self.text = initialText
+    }
+
+    /// Applies an optional suggestion prefill into the editable draft without
+    /// ever auto-saving it (even on backgrounding) until the user edits or
+    /// explicitly saves.
+    mutating func applySuggestionPrefill(_ prefill: JournalingSuggestionPrefill) {
+        let merged: String = JournalingSuggestionDraftBuilder.merge(prefill: prefill, into: text)
+        guard merged != text else { return }
+        text = merged
+        uneditedSuggestionText = merged
     }
 
     var hasUnsavedChanges: Bool {
@@ -79,6 +90,9 @@ struct RecentWriteDraftSession: Equatable {
     }
 
     mutating func handleBackground() -> String? {
+        if let uneditedSuggestionText, text == uneditedSuggestionText {
+            return nil
+        }
         guard RecentWriteClosePolicy.shouldFlushOnBackground(
             draft: text,
             initial: baseline,
@@ -275,6 +289,10 @@ struct RecentWriteDaySheet: View {
                 in: RoundedRectangle(cornerRadius: PhoneRadius.field, style: .continuous)
             )
             .accessibilityIdentifier("recent.writeDay.editor")
+
+            PhoneJournalingSuggestionsEntry(dayDate: dayGroup.date) { (prefill: JournalingSuggestionPrefill) in
+                session.applySuggestionPrefill(prefill)
+            }
         }
     }
 

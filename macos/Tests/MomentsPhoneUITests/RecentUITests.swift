@@ -10,6 +10,10 @@ final class RecentUITests: PhoneUITestCase {
     func testRecentShowsWhatsNewAndUnwrittenAndOpensPhoto() {
         launch()
         expectRootTitle(for: "tab.recent", "the Recent heading did not appear")
+        XCTAssertFalse(
+            app.descendants(matching: .any).matching(identifier: "recent.daily.card").firstMatch.exists,
+            "Recent daily preview card must stay hidden when DailyCirclesFlag is off"
+        )
         expect("recent.whatsNew.card", "the What's new card did not appear")
         expect("recent.unwritten.heading", "the Not written yet heading did not appear")
 
@@ -228,6 +232,93 @@ final class RecentUITests: PhoneUITestCase {
             app.descendants(matching: .any).matching(identifier: "recent.day.savedMemory").firstMatch.exists,
             "discarded draft must not appear as a saved day memory"
         )
+    }
+
+    func testRecentStage2WriteDayHidesJournalSuggestionsWhenUnavailable() {
+        XCUIDevice.shared.appearance = .light
+        launch(scenario: "empty", more: ["-MomentsPhonePhotosAccess", "authorized", "-MomentsPhoneNoRecentPeople"])
+        expect("recent.days.list", "day-grouped photos did not appear in stage 2")
+
+        expect("recent.day.writeButton", "Write about this day button did not appear").tap()
+        _ = expect("recent.writeDay.editor", "Write Day text editor did not appear")
+
+        // On simulator / unavailable environments, the Journaling Suggestions entry
+        // must be completely hidden so there is never a dead button or crash.
+        XCTAssertFalse(
+            app.descendants(matching: .any).matching(identifier: "recent.writeDay.journalSuggestions").firstMatch.exists,
+            "Journaling Suggestions entry must stay hidden when unavailable on simulator"
+        )
+        XCTAssertFalse(
+            app.descendants(matching: .any).matching(identifier: "recent.writeDay.journalHint").firstMatch.exists,
+            "Journaling Suggestions hint must not appear when unavailable"
+        )
+        attachScreen("p24-hidden-unavailable-light")
+
+        expect("recent.writeDay.close", "Close button missing in Write Day sheet").tap()
+        XCTAssertTrue(
+            app.descendants(matching: .any).matching(identifier: "recent.writeDay.editor").firstMatch
+                .waitForNonExistence(timeout: timeout),
+            "closing unchanged Write Day sheet should dismiss cleanly"
+        )
+    }
+
+    func testRecentStage2WriteDayJournalSuggestionPreviewPrefillsWithoutAutoSaving() {
+        XCUIDevice.shared.appearance = .light
+        defer { XCUIDevice.shared.appearance = .light }
+
+        launch(
+            scenario: "empty",
+            more: [
+                "-MomentsPhonePhotosAccess", "authorized",
+                "-MomentsPhoneNoRecentPeople",
+                "-MomentsPhonePreviewJournalSuggestions"
+            ]
+        )
+        expect("recent.days.list", "day-grouped photos did not appear in stage 2")
+
+        expect("recent.day.writeButton", "Write about this day button did not appear").tap()
+        let editor: XCUIElement = expect("recent.writeDay.editor", "Write Day text editor did not appear")
+        let entry: XCUIElement = expect(
+            "recent.writeDay.journalSuggestions",
+            "Journaling Suggestions preview entry did not appear"
+        )
+        attachScreen("p24-entry-visible-light")
+        entry.tap()
+
+        _ = expect("recent.writeDay.journalHint", "applied suggestion hint did not appear after picking a suggestion")
+        attachScreen("p24-prefilled-draft-light")
+        XCUIDevice.shared.appearance = .dark
+        attachScreen("p24-prefilled-draft-dark")
+        XCUIDevice.shared.appearance = .light
+
+        let editorText: String = (editor.value as? String) ?? ""
+        XCTAssertTrue(
+            editorText.contains("Afternoon walk by the harbor"),
+            "picking a suggestion should prefill the editable editor, got: \(editorText)"
+        )
+
+        // Closing after prefill must ask before discarding and never auto-save.
+        expect("recent.writeDay.close", "Close button missing in Write Day sheet").tap()
+        let discard: XCUIElement = expect("recent.writeDay.confirmDiscard", "Discard choice missing after suggestion prefill")
+        discard.tap()
+
+        XCTAssertTrue(
+            app.descendants(matching: .any).matching(identifier: "recent.writeDay.editor").firstMatch
+                .waitForNonExistence(timeout: timeout),
+            "tapping Discard should dismiss the Write Day sheet"
+        )
+        XCTAssertFalse(
+            app.descendants(matching: .any).matching(identifier: "recent.day.savedMemory").firstMatch.exists,
+            "discarded suggestion prefill must never auto-save as a day memory"
+        )
+    }
+
+    private func attachScreen(_ name: String) {
+        settle(0.4)
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 
     func testRecentStage2PhotosLimitedBannerShowsActionsAndSelectedPhotos() {
@@ -485,6 +576,110 @@ final class RecentUITests: PhoneUITestCase {
             "tapping Done on People filter subpage did not dismiss the filter sheet"
         )
         _ = expectRootTitle(for: "tab.moments", "Moments heading should be visible after dismissing the People filter subpage")
+    }
+
+    /// Verifies S5b Daily preview card on Recent (unread dot + "All ›"), pushing
+    /// `DailyFeedPage`, circle filtering, `TranslatedTextBlock`, like toggling,
+    /// and sending an inline reply.
+    func testRecentDailyPreviewOpensFeedFiltersAndInteracts() {
+        launch(more: ["-MomentsDailyCircles", "YES", "-MomentsDailyFeedDemo", "YES", "-MomentsPhoneUITestTranslation"])
+        _ = expectRootTitle(for: "tab.recent", "the Recent heading did not appear")
+        _ = expect("recent.daily.card", "the Recent top daily preview card did not appear")
+        _ = expect("recent.daily.row.demo-daily-partner-1", "partner daily preview row missing")
+        let allButton: XCUIElement = expect("recent.daily.all", "All button missing on Recent daily preview card")
+        allButton.tap()
+
+        _ = expect("daily.feed.list", "DailyFeedPage list did not open after tapping All")
+        _ = expect("daily.card.demo-daily-partner-1", "partner daily card missing in feed")
+        _ = expect("daily.remark.demo-daily-partner-1.toggle", "TranslatedTextBlock toggle missing on German partner daily card")
+
+        // Unvisited Good Friends circle keeps its unread badge on DailyFeedPage appear
+        // until the user selects or scrolls to it.
+        let friendChip: XCUIElement = expect("daily.filter.circle.demo-circle-friends", "Good Friends filter chip missing")
+        XCTAssertEqual(
+            friendChip.value as? String, "1",
+            "opening DailyFeedPage must preserve the unread indicator on an unvisited circle chip"
+        )
+        friendChip.tap()
+        _ = expect("daily.card.demo-daily-friend-1", "friend daily card missing under Good Friends filter")
+        XCTAssertTrue(
+            app.descendants(matching: .any).matching(identifier: "daily.card.demo-daily-partner-1").firstMatch
+                .waitForNonExistence(timeout: timeout),
+            "partner couple card should be filtered out under Good Friends circle"
+        )
+
+        // Switching back to All confirms Good Friends unread badge is now cleared, then return to Good Friends.
+        expect("daily.filter.all", "All filter chip missing").tap()
+        XCTAssertEqual(
+            friendChip.value as? String ?? "", "",
+            "visiting Good Friends circle should clear its unread badge"
+        )
+        friendChip.tap()
+        _ = expect("daily.card.demo-daily-friend-1", "friend daily card missing after returning to Good Friends filter")
+
+        // Toggle like on friend card and send an inline reply.
+        let likeButton: XCUIElement = expect("daily.card.like.demo-daily-friend-1", "like button missing on friend card")
+        likeButton.tap()
+        XCTAssertEqual(likeButton.value as? String, "1", "tapping like should increment like count to 1")
+
+        let replyButton: XCUIElement = expect("daily.card.replyButton.demo-daily-friend-1", "reply button missing")
+        replyButton.tap()
+        let replyField: XCUIElement = expect("daily.reply.field.demo-daily-friend-1", "inline reply field did not appear")
+        replyField.tap()
+        replyField.typeText("So cute!")
+        let sendButton: XCUIElement = expect("daily.reply.send.demo-daily-friend-1", "inline reply Send button missing")
+        sendButton.tap()
+        XCTAssertTrue(
+            app.staticTexts["So cute!"].waitForExistence(timeout: timeout),
+            "sent reply text did not appear on the daily card"
+        )
+    }
+
+    /// Verifies S4-2b / S5b one-tap "+ Keep in Chapter" on an own daily moment:
+    /// opens `DailyPromoteSheet` with date-suggested chapter, submits, transitions
+    /// the card pill to sage-green "Kept in …", and jumps to the chapter on tap.
+    func testRecentDailyPromoteOwnMomentIntoChapter() {
+        launch(more: ["-MomentsDailyCircles", "YES", "-MomentsDailyFeedDemo", "YES"])
+        _ = expectRootTitle(for: "tab.recent", "the Recent heading did not appear")
+        let allButton: XCUIElement = expect("recent.daily.all", "All button missing on Recent daily preview card")
+        allButton.tap()
+
+        _ = expect("daily.feed.list", "DailyFeedPage list did not open")
+        XCTAssertFalse(
+            app.descendants(matching: .any).matching(identifier: "daily.card.promote.demo-daily-partner-1").firstMatch.exists,
+            "partner daily moment must not show + Keep in Chapter"
+        )
+        let coupleChip: XCUIElement = expect("daily.filter.couple", "Us filter chip missing")
+        coupleChip.tap()
+
+        scrollToElement("daily.card.promote.demo-daily-own-1")
+        let promoteButton: XCUIElement = expect("daily.card.promote.demo-daily-own-1", "+ Keep in Chapter button missing on own daily moment")
+        promoteButton.tap()
+
+        _ = expect("daily.promote.sheet", "DailyPromoteSheet did not open")
+        _ = expect("daily.promote.chapter.journeyB", "date-suggested chapter journeyB missing in promote sheet")
+        let submitButton: XCUIElement = expect("daily.promote.submit", "Keep in Chapter submit CTA missing")
+        submitButton.tap()
+
+        XCTAssertTrue(
+            app.descendants(matching: .any).matching(identifier: "daily.promote.sheet").firstMatch
+                .waitForNonExistence(timeout: timeout),
+            "DailyPromoteSheet did not dismiss after promoting"
+        )
+        let promotedPill: XCUIElement = expect("daily.card.promoted.demo-daily-own-1", "promoted chapter pill did not replace + Keep in Chapter")
+        promotedPill.tap()
+        _ = expect("chapter.back", "tapping promoted chapter pill did not open the chapter")
+    }
+
+    /// Verifies S5b daily notification deep link (`-MomentsPhoneOpen daily/<id>`)
+    /// routes straight into `DailyFeedPage` with the target card visible.
+    func testDailyNotificationDeepLinkOpensDailyFeed() {
+        launch(
+            open: "daily/demo-daily-partner-1",
+            more: ["-MomentsDailyCircles", "YES", "-MomentsDailyFeedDemo", "YES"]
+        )
+        _ = expect("daily.feed.list", "daily deep link did not open DailyFeedPage")
+        _ = expect("daily.card.demo-daily-partner-1", "target daily card missing after deep link launch")
     }
 
     private func scrollToElement(_ identifier: String, maxSwipes: Int = 6) {

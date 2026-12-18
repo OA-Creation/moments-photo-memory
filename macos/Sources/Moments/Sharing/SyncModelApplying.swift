@@ -110,6 +110,8 @@ struct SyncModelApplier {
         case .dailyReaction: try applyDailyReaction(record)
         case .memoryStamp: try applyMemoryStamp(record)
         case .timeCapsule: try applyTimeCapsule(record)
+        case .milestoneDate: try applyMilestoneDate(record)
+        case .wishlistPlace: try applyWishlistPlace(record)
         case .previewAsset: break
         }
     }
@@ -206,6 +208,8 @@ struct SyncModelApplier {
             return [key]
         case .memoryStamp: return try deleteModel(MemoryStamp.self, #Predicate { $0.id == id }, key)
         case .timeCapsule: return try deleteModel(TimeCapsule.self, #Predicate { $0.id == id }, key)
+        case .milestoneDate: return try deleteModel(MilestoneDate.self, #Predicate { $0.id == id }, key)
+        case .wishlistPlace: return try deleteModel(WishlistPlace.self, #Predicate { $0.id == id }, key)
         case .previewAsset: return []
         }
     }
@@ -1038,6 +1042,83 @@ struct SyncModelApplier {
         }
     }
 
+    private func applyMilestoneDate(_ r: SyncRecord) throws {
+        let id = r.id
+        let validDayKey: String? = r.string("dayKey")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .flatMap { CalendarDay(isoString: $0)?.isoString }
+        let kindRaw = r.string("kindRaw").flatMap { MilestoneDate.Kind(rawValue: $0)?.rawValue }
+        if let milestone = try find(MilestoneDate.self, #Predicate { $0.id == id }) {
+            milestone.title = r.string("title") ?? milestone.title
+            if let kindRaw { milestone.kindRaw = kindRaw }
+            if let validDayKey { milestone.dayKey = validDayKey }
+            milestone.repeatsYearly = r.bool("repeatsYearly") ?? milestone.repeatsYearly
+            milestone.note = r.string("note")
+            milestone.linkedTripID = r.string("linkedTripID")
+            if id == MilestoneDate.togetherStartID {
+                if let creator = local(r.string("createdByAccountID"))?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !creator.isEmpty {
+                    milestone.createdByAccountID = creator
+                }
+                if let createdAt = r.date("createdAt") {
+                    milestone.createdAt = createdAt
+                }
+            }
+            milestone.updatedAt = r.date("updatedAt") ?? .now
+            milestone.updatedBy = local(r.string("updatedBy"))
+        } else {
+            guard let dayKey = validDayKey else { return }
+            let kind = kindRaw.flatMap(MilestoneDate.Kind.init(rawValue:)) ?? .custom
+            _ = insert(MilestoneDate(
+                id: id,
+                title: r.string("title") ?? "",
+                kind: kind,
+                dayKey: dayKey,
+                repeatsYearly: r.bool("repeatsYearly") ?? true,
+                note: r.string("note"),
+                linkedTripID: r.string("linkedTripID"),
+                createdByAccountID: local(r.string("createdByAccountID")) ?? SyncAccountMap.localAlias,
+                createdAt: r.date("createdAt") ?? .now,
+                updatedAt: r.date("updatedAt") ?? .now,
+                updatedBy: local(r.string("updatedBy"))
+            ))
+        }
+    }
+
+    private func applyWishlistPlace(_ r: SyncRecord) throws {
+        let id = r.id
+        let trimmedName = r.string("displayName")?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let place = try find(WishlistPlace.self, #Predicate { $0.id == id }) {
+            if let trimmedName, !trimmedName.isEmpty { place.displayName = trimmedName }
+            place.cityName = r.string("cityName")
+            place.countryCode = r.string("countryCode")
+            place.latitude = r.double("latitude")
+            place.longitude = r.double("longitude")
+            place.reason = r.string("reason")
+            place.visitedAt = r.date("visitedAt")
+            place.visitedTripID = r.string("visitedTripID")
+            place.updatedAt = r.date("updatedAt") ?? .now
+            place.updatedBy = local(r.string("updatedBy"))
+        } else {
+            guard let displayName = trimmedName, !displayName.isEmpty else { return }
+            _ = insert(WishlistPlace(
+                id: id,
+                displayName: displayName,
+                cityName: r.string("cityName"),
+                countryCode: r.string("countryCode"),
+                latitude: r.double("latitude"),
+                longitude: r.double("longitude"),
+                proposedByAccountID: local(r.string("proposedByAccountID")) ?? SyncAccountMap.localAlias,
+                reason: r.string("reason"),
+                visitedAt: r.date("visitedAt"),
+                visitedTripID: r.string("visitedTripID"),
+                createdAt: r.date("createdAt") ?? .now,
+                updatedAt: r.date("updatedAt") ?? .now,
+                updatedBy: local(r.string("updatedBy"))
+            ))
+        }
+    }
+
     private func deletePerson(_ id: String, _ key: SyncRecordKey) throws -> Set<SyncRecordKey> {
         let existing = try find(Person.self, #Predicate { $0.id == id })
         if let existing { context.delete(existing) }
@@ -1442,7 +1523,9 @@ enum OwnZoneGhostEviction {
         previews: SharedPreviewFiles?,
         avatars: PersonAvatarFiles?,
         photosSource: (any PhotosAssetSource)?,
-        dailyCirclesEnabled: Bool = DailyCirclesFlag.isEnabled
+        dailyCirclesEnabled: Bool = DailyCirclesFlag.isEnabled,
+        coupleRitualsEnabled: Bool = CoupleRitualsFlag.isEnabled,
+        fetchCoupleRituals: ((ModelContext) throws -> (milestones: [MilestoneDate], wishlist: [WishlistPlace]))? = nil
     ) async throws -> Result {
         var result = Result()
 
@@ -1472,6 +1555,27 @@ enum OwnZoneGhostEviction {
         }
         for note in allPhotoNotes where hasNonEmptyText(note.text) {
             writtenMediaIDs.insert(note.mediaID)
+        }
+        let allTimeCapsules = try context.fetch(FetchDescriptor<TimeCapsule>())
+        let allMilestones: [MilestoneDate]
+        let allWishlistPlaces: [WishlistPlace]
+        if coupleRitualsEnabled {
+            if let fetchCoupleRituals {
+                let fetched = try fetchCoupleRituals(context)
+                allMilestones = fetched.milestones
+                allWishlistPlaces = fetched.wishlist
+            } else {
+                allMilestones = try context.fetch(FetchDescriptor<MilestoneDate>())
+                allWishlistPlaces = try context.fetch(FetchDescriptor<WishlistPlace>())
+            }
+        } else {
+            allMilestones = []
+            allWishlistPlaces = []
+        }
+        for capsule in allTimeCapsules where hasNonEmptyText(capsule.text) {
+            if let mediaID = capsule.mediaID, !mediaID.isEmpty {
+                writtenMediaIDs.insert(mediaID)
+            }
         }
 
         var tripIDsWithWrittenMemories = Set<String>()
@@ -1608,6 +1712,17 @@ enum OwnZoneGhostEviction {
             for scan in try context.fetch(FetchDescriptor<FaceScanRecord>())
             where evictedMediaIDs.contains(scan.id) {
                 context.delete(scan)
+            }
+            if coupleRitualsEnabled {
+                if !evictedMemoryIDs.isEmpty {
+                    for stamp in try context.fetch(FetchDescriptor<MemoryStamp>())
+                    where evictedMemoryIDs.contains(stamp.memoryID) {
+                        context.delete(stamp)
+                    }
+                }
+                for capsule in allTimeCapsules where capsule.mediaID.map(evictedMediaIDs.contains) == true {
+                    context.delete(capsule)
+                }
             }
             for item in evictedItems {
                 context.delete(item)
@@ -1768,12 +1883,28 @@ enum OwnZoneGhostEviction {
         //     keyFaces / groups, deleted trip covers, and synced cache decisions
         //     when zero surviving own content remains). Never deletes pre-import
         //     user drafts (`moments.recent.draft.*`).
+        let hasSurvivingOwnCoupleRituals: Bool
+        if coupleRitualsEnabled {
+            let survivingCapsules = allTimeCapsules.contains {
+                AuthorNames.isLocal($0.authorAccountID) && $0.mediaID.map(evictedMediaIDs.contains) != true
+            }
+            let survivingMilestones = allMilestones.contains {
+                AuthorNames.isLocal($0.createdByAccountID)
+            }
+            let survivingWishlist = allWishlistPlaces.contains {
+                AuthorNames.isLocal($0.proposedByAccountID)
+            }
+            hasSurvivingOwnCoupleRituals = survivingCapsules || survivingMilestones || survivingWishlist
+        } else {
+            hasSurvivingOwnCoupleRituals = false
+        }
         let hasAnySurvivingOwnContent = survivingOwnMediaCount > 0
             || survivingPersonCount > 0
             || survivingOwnTripCount > 0
             || survivingUserGroupCount > 0
             || hasAnyWrittenCollectionMemory
             || hasAnyWrittenPlaceNote
+            || hasSurvivingOwnCoupleRituals
 
         let decisionsOutcome = cleanSyncedDecisions(
             allDecisions,
@@ -1783,6 +1914,7 @@ enum OwnZoneGhostEviction {
             ownZoneBaseKeys: ownZoneBaseKeys,
             hasAnySurvivingOwnContent: hasAnySurvivingOwnContent,
             dailyCirclesEnabled: dailyCirclesEnabled,
+            coupleRitualsEnabled: coupleRitualsEnabled,
             in: context
         )
         result.evictedDecisionCount = decisionsOutcome.deletedCount
@@ -1855,6 +1987,7 @@ enum OwnZoneGhostEviction {
         ownZoneBaseKeys: Set<SyncRecordKey>,
         hasAnySurvivingOwnContent: Bool,
         dailyCirclesEnabled: Bool,
+        coupleRitualsEnabled: Bool,
         in context: ModelContext
     ) -> (deletedCount: Int, modified: Bool) {
         var deletedCount = 0
@@ -2001,7 +2134,11 @@ enum OwnZoneGhostEviction {
                 deleteDecision(bookRow)
             }
 
-            for row in rows where CrossDeviceSyncKeys.isSyncedDecisionKey(row.key, dailyCirclesEnabled: dailyCirclesEnabled) {
+            for row in rows where CrossDeviceSyncKeys.isSyncedDecisionKey(
+                row.key,
+                dailyCirclesEnabled: dailyCirclesEnabled,
+                coupleRitualsEnabled: coupleRitualsEnabled
+            ) {
                 // Never delete pre-import user-written drafts.
                 if row.key.hasPrefix(CrossDeviceSyncKeys.recentDraftPrefix) { continue }
                 let recordID = CrossDeviceSyncKeys.syncedDecisionRecordID(forKey: row.key)
