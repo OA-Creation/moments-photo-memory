@@ -490,6 +490,10 @@ final class RecentUITests: PhoneUITestCase {
         allButton.tap()
 
         _ = expect("daily.feed.list", "DailyFeedPage list did not open")
+        XCTAssertFalse(
+            app.descendants(matching: .any).matching(identifier: "daily.card.promote.demo-daily-partner-1").firstMatch.exists,
+            "partner daily moment must not show + Keep in Chapter"
+        )
         let coupleChip: XCUIElement = expect("daily.filter.couple", "Us filter chip missing")
         coupleChip.tap()
 

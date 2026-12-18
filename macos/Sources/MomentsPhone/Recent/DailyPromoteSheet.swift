@@ -12,7 +12,6 @@ struct DailyPromoteSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var picker = DailyPromotionPickerModel(options: [])
-    @State private var hasLoaded = false
     @State private var errorMessage: String?
 
     var body: some View {
@@ -29,11 +28,17 @@ struct DailyPromoteSheet: View {
                         )
                     }
 
-                    chapterSection(
-                        title: String(localized: "Recent chapters", table: "Recent"),
-                        options: picker.recentChapters,
-                        includesNewChapterRow: true
-                    )
+                    if picker.recentChapters.isEmpty {
+                        newChapterRow
+                            .clipShape(RoundedRectangle(cornerRadius: PhoneRadius.group, style: .continuous))
+                            .phoneGroup()
+                    } else {
+                        chapterSection(
+                            title: String(localized: "Recent chapters", table: "Recent"),
+                            options: picker.recentChapters,
+                            includesNewChapterRow: true
+                        )
+                    }
 
                     if let errorMessage {
                         PaperStatus(.problem, errorMessage)
@@ -65,10 +70,14 @@ struct DailyPromoteSheet: View {
         .presentationDetents([.medium, .large])
         .accessibilityIdentifier("daily.promote.sheet")
         .task(id: moment.id) {
-            guard !hasLoaded else { return }
-            hasLoaded = true
-            let options = (try? daily.chapterOptions(for: moment.id)) ?? []
-            picker = DailyPromotionPickerModel(options: options)
+            do {
+                let options = try daily.chapterOptions(for: moment.id)
+                picker = DailyPromotionPickerModel(options: options)
+                errorMessage = nil
+            } catch {
+                picker = DailyPromotionPickerModel(options: [])
+                errorMessage = String(localized: "Could not keep this photo in the chapter. Try again.", table: "Recent")
+            }
         }
     }
 
@@ -134,6 +143,7 @@ struct DailyPromoteSheet: View {
                     newChapterRow
                 }
             }
+            .clipShape(RoundedRectangle(cornerRadius: PhoneRadius.group, style: .continuous))
             .phoneGroup()
         }
     }
@@ -220,6 +230,7 @@ struct DailyPromoteSheet: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityAddTraits(isExpanded ? .isSelected : [])
             .accessibilityIdentifier("daily.promote.newChapter")
 
             if isExpanded {
