@@ -52,9 +52,12 @@ public enum SharingScopeResolver {
     public static func includedKeys(
         scope: SharingScope,
         records: [SyncRecord],
-        sharedDailyMomentIDs: Set<String> = []
+        sharedDailyMomentIDs: Set<String> = [],
+        coupleRitualsEnabled: Bool = false
     ) -> Set<SyncRecordKey> {
-        let records = records.filter { $0.type.spaces.contains(.shared) }
+        let records = records.filter {
+            $0.type.spaces.contains(.shared) && (!$0.type.isCoupleRitualType || coupleRitualsEnabled)
+        }
         func dailyKeys(in source: [SyncRecord]) -> Set<SyncRecordKey> {
             guard !sharedDailyMomentIDs.isEmpty else { return [] }
             var found = Set<SyncRecordKey>()
@@ -180,6 +183,20 @@ public enum SharingScopeResolver {
         }
         for record in all(.memoryRevision) where isIn(ref(record, "memoryID"), writtenAbout) {
             included.insert(record.key)
+        }
+        if coupleRitualsEnabled {
+            for record in all(.memoryStamp) where isIn(ref(record, "memoryID"), memories) {
+                included.insert(record.key)
+            }
+            for record in all(.timeCapsule) {
+                if let mediaID = ref(record, "mediaID") {
+                    if media.contains(mediaID) { included.insert(record.key) }
+                } else {
+                    included.insert(record.key)
+                }
+            }
+            for record in all(.milestoneDate) { included.insert(record.key) }
+            for record in all(.wishlistPlace) { included.insert(record.key) }
         }
         // Couple daily stream records live in `moments-shared` independently of
         // shared trips, strictly filtered by `sharedDailyMomentIDs` so friend

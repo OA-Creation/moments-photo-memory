@@ -1,9 +1,9 @@
 import MomentsCore
 import SwiftUI
 
-/// Pure decision rules for closing or committing a "Write about this day…" or
-/// local-photo writing sheet (Product #14): unchanged drafts dismiss right
-/// away, while unsaved changes ask a light native keep/discard question.
+/// Pure decision rules for closing or committing a "Write about this day…"
+/// sheet (Product #14): unchanged drafts dismiss right away, while unsaved
+/// changes ask a light native keep/discard question.
 enum RecentWriteClosePolicy {
     enum CloseAction: Equatable {
         case dismissImmediately
@@ -40,11 +40,11 @@ enum RecentWriteClosePolicy {
     }
 }
 
-/// Pure session state for `RecentWriteDaySheet` and `RecentLocalPhotoSheet`
-/// (Product #14). Freezes `baseline` once when the sheet opens so parent
-/// re-renders after a background safety flush never overwrite the pre-edit
-/// baseline, and tracks whether a prior background flush must be rolled back
-/// when discarding or dismissing back at baseline.
+/// Pure session state for `RecentWriteDaySheet` (Product #14). Freezes
+/// `baseline` once when the sheet opens so parent re-renders after a
+/// background safety flush never overwrite the pre-edit baseline, and tracks
+/// whether a prior background flush must be rolled back when discarding or
+/// dismissing back at baseline.
 struct RecentWriteDraftSession: Equatable {
     enum CloseTapOutcome: Equatable {
         case askConfirmation
@@ -340,177 +340,5 @@ enum RecentNotImportedHintPolicy {
             localized: "Saved here for now — once imported on Mac, it merges into a chapter automatically.",
             table: "Recent"
         )
-    }
-}
-
-/// Writing sheet for a local iPhone Photos asset that is not yet part of a
-/// shared chapter in `ChapterShelf`, so tapping any phone photo lets the person
-/// write a memory immediately instead of hitting an empty shared-shelf lookup.
-struct RecentLocalPhotoSheet: View {
-    let photo: RecentLocalPhoto
-    let photosController: RecentPhotosController
-    var isVideo: Bool = false
-    var isImportedToLibrary: Bool = false
-    let onSave: (String) -> Void
-
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var session: RecentWriteDraftSession
-    @State private var showsCloseConfirmation = false
-    @State private var sentTrigger = 0
-    @FocusState private var isEditorFocused: Bool
-
-    /// Stable maximum decode height so keyboard focus transitions resize the
-    /// preview smoothly without triggering a redundant thumbnail reload.
-    private static let expandedPreviewHeight: CGFloat = 220
-    private static let focusedPreviewHeight: CGFloat = 132
-
-    init(
-        photo: RecentLocalPhoto,
-        initialText: String,
-        photosController: RecentPhotosController,
-        isVideo: Bool = false,
-        isImportedToLibrary: Bool = false,
-        onSave: @escaping (String) -> Void
-    ) {
-        self.photo = photo
-        self.photosController = photosController
-        self.isVideo = isVideo
-        self.isImportedToLibrary = isImportedToLibrary
-        self.onSave = onSave
-        _session = State(initialValue: RecentWriteDraftSession(initialText: initialText))
-    }
-
-    var body: some View {
-        let title: String = photo.date?.formatted(.dateTime.month(.abbreviated).day().hour().minute())
-            ?? String(localized: "Recent")
-        let previewHeight: CGFloat = isEditorFocused ? Self.focusedPreviewHeight : Self.expandedPreviewHeight
-        PhoneNavigationSheet {
-            PhoneSheetPage {
-                VStack(alignment: .leading, spacing: 16) {
-                    GeometryReader { (proxy: GeometryProxy) in
-                        RecentPhotoTileView(
-                            photo: photo,
-                            size: CGSize(width: max(120, proxy.size.width), height: Self.expandedPreviewHeight),
-                            cornerRadius: PhoneRadius.photo,
-                            photosController: photosController,
-                            isVideo: isVideo
-                        )
-                        .frame(width: proxy.size.width, height: previewHeight)
-                        .clipShape(RoundedRectangle(cornerRadius: PhoneRadius.photo, style: .continuous))
-                    }
-                    .frame(height: previewHeight)
-                    .animation(Motion.animation(Motion.quick, reduceMotion: reduceMotion), value: isEditorFocused)
-
-                    TextField(
-                        String(localized: "Write a memory…"),
-                        text: $session.text,
-                        axis: .vertical
-                    )
-                    .font(PaperType.memory)
-                    .foregroundStyle(Paper.ink)
-                    .lineLimit(4...10)
-                    .focused($isEditorFocused)
-                    .padding(14)
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
-                    .background(
-                        Paper.well,
-                        in: RoundedRectangle(cornerRadius: PhoneRadius.field, style: .continuous)
-                    )
-                    .accessibilityIdentifier("recent.localPhoto.editor")
-
-                    if RecentNotImportedHintPolicy.shouldShow(isImportedToLibrary: isImportedToLibrary) {
-                        PaperStatus(.info, RecentNotImportedHintPolicy.message)
-                            .font(.footnote).fixedSize(horizontal: false, vertical: true)
-                            .padding(.horizontal, 14).padding(.vertical, 10)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Paper.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: PhoneRadius.field, style: .continuous))
-                            .accessibilityIdentifier("recent.localPhoto.notImportedHint")
-                    }
-                }
-            }
-            .navigationTitle(title)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button(role: .close) {
-                        handleCloseTap()
-                    }
-                    .accessibilityIdentifier("recent.localPhoto.close")
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") {
-                        saveAndClose()
-                    }
-                    .fontWeight(.semibold)
-                    .disabled(!session.canCommit)
-                    .accessibilityIdentifier("recent.localPhoto.done")
-                }
-            }
-        }
-        .interactiveDismissDisabled(session.hasUnsavedChanges)
-        .confirmationDialog(
-            String(localized: "Keep what you wrote?", table: "Recent"),
-            isPresented: $showsCloseConfirmation,
-            titleVisibility: .visible
-        ) {
-            Button(String(localized: "Save Draft", table: "Recent")) {
-                saveAndClose()
-            }
-            .accessibilityIdentifier("recent.localPhoto.confirmSave")
-
-            Button(String(localized: "Discard", table: "Recent"), role: .destructive) {
-                discardAndClose()
-            }
-            .accessibilityIdentifier("recent.localPhoto.confirmDiscard")
-
-            Button(String(localized: "Keep Writing", table: "Recent"), role: .cancel) {}
-                .accessibilityIdentifier("recent.localPhoto.confirmKeepWriting")
-        }
-        .phoneFeedback(.memorySent, trigger: sentTrigger)
-        .onAppear {
-            if RecentWriteClosePolicy.normalized(session.baseline).isEmpty {
-                isEditorFocused = true
-            }
-        }
-        .onChange(of: scenePhase) { (_: ScenePhase, phase: ScenePhase) in
-            if phase == .background, let flushed = session.handleBackground() {
-                onSave(flushed)
-            }
-        }
-        .onDisappear {
-            if let restore = session.handleDisappear() {
-                onSave(restore)
-            }
-        }
-    }
-
-    private func handleCloseTap() {
-        switch session.handleCloseTap() {
-        case .askConfirmation:
-            isEditorFocused = false
-            showsCloseConfirmation = true
-        case .dismiss(let restoreText):
-            if let restoreText {
-                onSave(restoreText)
-            }
-            dismiss()
-        }
-    }
-
-    private func discardAndClose() {
-        if let restoreText = session.handleDiscard() {
-            onSave(restoreText)
-        }
-        dismiss()
-    }
-
-    private func saveAndClose() {
-        guard let outcome = session.handleCommit() else { return }
-        if outcome.playsSentFeedback {
-            sentTrigger += 1
-        }
-        onSave(outcome.savedText)
-        dismiss()
     }
 }

@@ -46,6 +46,7 @@ struct TripsScreen: View {
     @Environment(SelectionModel.self) private var selection
     @Environment(\.modelContext) private var modelContext
     @Environment(\.undoManager) private var undoManager
+    @Environment(\.openSettings) private var openSettings
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(SharingController.self) private var sharing: SharingController?
     @Environment(ChapterFlight.self) private var flight: ChapterFlight?
@@ -158,6 +159,9 @@ struct TripsScreen: View {
     @State private var selectedRecapYear: Int?
     @State private var availableRecapYears: [Int] = []
     @State private var dismissedRecapHintYears: Set<Int> = YearRecapHintStore.dismissedYears()
+    @State private var openSmartCollection: SmartCollectionKind?
+    @State private var dismissedShareSuggestionIDs: Set<String> = SmartShareSuggestionStore.dismissedChapterIDs()
+    @State private var shareSuggestion: SmartShareSuggestion?
 
     private final class ShelfCompanionsCache {
         var byTripID: [String: [PeopleStripEntry]] = [:]
@@ -185,6 +189,7 @@ struct TripsScreen: View {
             let newPhotoOffersHash: Int
             let showsManualAIControls: Bool
             let recapHintYear: Int?
+            let shareSuggestionID: String?
         }
 
         struct Snapshot {
@@ -513,11 +518,13 @@ struct TripsScreen: View {
     private func shelfRenderToken(
         chapters: [TimelineTrip],
         covers: [String: String],
-        recapHintYear: Int?
+        recapHintYear: Int?,
+        shareSuggestionID: String?
     ) -> Int {
         var hasher = Hasher()
         hasher.combine(documentKey)
         hasher.combine(recapHintYear)
+        hasher.combine(shareSuggestionID)
         hasher.combine(coverStore)
         hasher.combine(coverFocusStore)
         hasher.combine(store.writtenTextRevision)
@@ -567,15 +574,21 @@ struct TripsScreen: View {
         return hasher.finalize()
     }
 
+    private var activeShelfBannerSlot: ChapterBannerQueue.ShelfBannerSlot? {
+        ChapterBannerQueue.shelfBanner(
+            hasNewPlace: newPlace != nil,
+            isJudgeRunning: judge.isRunning,
+            hasJudgeMisses: judgeMisses != nil,
+            hasChapterQuestions: !questionTrips.isEmpty,
+            hasShareSuggestion: shareSuggestion != nil && selection.filteredItemIDs == nil
+        )
+    }
+
     @ViewBuilder
     private var shelfBanners: some View {
         let misses = judgeMisses
-        let slot = ChapterBannerQueue.shelfBanner(
-            hasNewPlace: newPlace != nil,
-            isJudgeRunning: judge.isRunning,
-            hasJudgeMisses: misses != nil,
-            hasChapterQuestions: !questionTrips.isEmpty
-        )
+        let slot = activeShelfBannerSlot
+        let showsInsetBanner = slot != nil && slot != .shareSuggestion
         Group {
             switch slot {
             case .newPlace:
@@ -608,12 +621,12 @@ struct TripsScreen: View {
                     },
                     onLater: deferQuestions
                 )
-            case nil:
+            case .shareSuggestion, nil:
                 EmptyView()
             }
         }
         .padding(.horizontal, 24)
-        .padding(.top, slot != nil ? 12 : 0)
+        .padding(.top, showsInsetBanner ? 12 : 0)
         .transition(.opacity)
     }
 
@@ -655,7 +668,11 @@ struct TripsScreen: View {
                     availableYears: Set(docYears),
                     dismissedYears: dismissedRecapHintYears
                 )
-                let shelf = resolvedShelfSnapshot(recapHintYear: recapHint?.year)
+                let activeShareSuggestion = activeShelfBannerSlot == .shareSuggestion ? shareSuggestion : nil
+                let shelf = resolvedShelfSnapshot(
+                    recapHintYear: recapHint?.year,
+                    shareSuggestionID: activeShareSuggestion?.chapterID
+                )
                 let tripsByID: [String: Trip] = shelf.tripsByID
                 let chapters: [TimelineTrip] = shelf.chapters
                 let resolvedCovers: [String: String] = shelf.resolvedCovers
@@ -693,6 +710,14 @@ struct TripsScreen: View {
                     onDismissRecapHint: { year in
                         withAnimation(Motion.animation(Motion.quick, reduceMotion: motionReduced)) {
                             dismissedRecapHintYears = YearRecapHintStore.dismiss(year: year)
+                        }
+                    },
+                    shareSuggestion: activeShareSuggestion,
+                    onShareSuggestedTrip: shareSuggestedTrip,
+                    onDismissShareSuggestion: { chapterID in
+                        withAnimation(Motion.animation(Motion.quick, reduceMotion: motionReduced)) {
+                            dismissedShareSuggestionIDs = SmartShareSuggestionStore.dismiss(chapterID: chapterID)
+                            shareSuggestion = nil
                         }
                     },
                     onCompanionsResolved: { resolved in
@@ -737,13 +762,32 @@ struct TripsScreen: View {
                         onOpenOuting: openChapter
                     )
                     .transition(motionReduced ? ChapterMotion.fade : (flight?.isEntering(trip.id) == true ? ChapterMotion.pageUnderCover : ChapterMotion.page))
+                } else if chaptersMode == .recap, let smartKind = openSmartCollection {
+                    SmartCollectionsDetailView(
+                        selectedKind: Binding(
+                            get: { openSmartCollection ?? smartKind },
+                            set: { openSmartCollection = $0 }
+                        ),
+                        coverIDs: Set(resolvedCovers.values),
+                        itemByID: itemByID,
+                        onBack: {
+                            withAnimation(Motion.animation(Motion.quick, reduceMotion: motionReduced)) {
+                                openSmartCollection = nil
+                            }
+                        }
+                    )
                 } else {
                     if chaptersMode == .recap {
                         YearRecapView(
                             coverIDs: Set(resolvedCovers.values),
                             itemByID: itemByID,
                             selectedYear: $selectedRecapYear,
-                            availableYears: $availableRecapYears
+                            availableYears: $availableRecapYears,
+                            onOpenSmartCollection: { kind in
+                                withAnimation(Motion.animation(Motion.quick, reduceMotion: motionReduced)) {
+                                    openSmartCollection = kind
+                                }
+                            }
                         )
                     }
                     TripShelfChrome(
@@ -918,6 +962,8 @@ struct TripsScreen: View {
             case SameTripImport.offersKey, SameTripImport.datesByHandKey: refreshNewPhotoOffers()
             case YearRecapHintPolicy.dismissalDecisionKey:
                 dismissedRecapHintYears = YearRecapHintStore.dismissedYears()
+            case SmartShareSuggestionPolicy.dismissalDecisionKey:
+                dismissedShareSuggestionIDs = SmartShareSuggestionStore.dismissedChapterIDs()
             default: break
             }
         }
@@ -973,9 +1019,57 @@ struct TripsScreen: View {
         }
         .task(id: joinOfferKey) { await findJoinOffers() }
         .task(id: coverPickKey) { await pickCovers() }
+        .task(id: shareSuggestionKey) { await refreshShareSuggestion() }
         // After every change to the library, as the photos offered may have
         // moved, gone or come back.
         .task(id: wantedBuild) { refreshNewPhotoOffers() }
+        .onChange(of: chaptersMode) { _, mode in
+            if mode != .recap { openSmartCollection = nil }
+        }
+        #if DEBUG
+        .task(id: inputKey) {
+            SmartRecapUITestFixture.applyIfRequested(store: store, context: modelContext)
+        }
+        #endif
+    }
+
+    private var shareSuggestionKey: Int {
+        var hasher = Hasher()
+        hasher.combine(store.serial)
+        hasher.combine(documentKey)
+        hasher.combine(store.photoFaceRevision)
+        hasher.combine(store.relationRevision)
+        hasher.combine(dismissedShareSuggestionIDs)
+        hasher.combine(receivedTripIDs)
+        hasher.combine(sharing?.canOfferSharing ?? false)
+        hasher.combine(sharing?.effectiveSharedTripIDs ?? [])
+        return hasher.finalize()
+    }
+
+    private func refreshShareSuggestion() async {
+        guard !items.isEmpty, documentKey != 0 else { shareSuggestion = nil; return }
+        let candidates = SmartShareSuggestionLoader.candidates(
+            from: document.trips,
+            knownTripIDs: Set(tripByID.keys),
+            sharedTripIDs: (sharing?.effectiveSharedTripIDs ?? []).union(receivedTripIDs),
+            isShared: { sharing?.isShared(tripID: $0) == true }
+        )
+        let available = SmartShareSuggestionStore.isSharingAvailable(canOfferSharing: sharing?.canOfferSharing ?? false)
+        let found = await SmartShareSuggestionLoader.evaluate(
+            key: shareSuggestionKey, candidates: candidates, store: store,
+            dismissedChapterIDs: dismissedShareSuggestionIDs, isSharingAvailable: available
+        )
+        guard !Task.isCancelled else { return }
+        if found != shareSuggestion { shareSuggestion = found }
+    }
+
+    private func shareSuggestedTrip(_ chapterID: String) {
+        if SmartShareSuggestionStore.confirmShare(chapterID: chapterID, sharing: sharing, openSettings: { openSettings() }) {
+            withAnimation(Motion.animation(Motion.quick, reduceMotion: motionReduced)) {
+                dismissedShareSuggestionIDs = SmartShareSuggestionStore.dismiss(chapterID: chapterID)
+                shareSuggestion = nil
+            }
+        }
     }
 
     /// True when the active cloud plan requires explicit user triggers for
@@ -1687,7 +1781,7 @@ struct TripsScreen: View {
     /// Returns cached shelf collections and render token when no data input
     /// changed (e.g. toggling `selection.openTripID` on open/close), bypassing
     /// O(N) sorting and hashing on Frame 0.
-    private func resolvedShelfSnapshot(recapHintYear: Int?) -> ShelfMemo.Snapshot {
+    private func resolvedShelfSnapshot(recapHintYear: Int?, shareSuggestionID: String?) -> ShelfMemo.Snapshot {
         var pickedHasher = Hasher()
         for key in pickedCovers.keys.sorted() {
             pickedHasher.combine(key)
@@ -1729,7 +1823,8 @@ struct TripsScreen: View {
             joinOffersHash: joinHasher.finalize(),
             newPhotoOffersHash: newOffersHasher.finalize(),
             showsManualAIControls: showsManualAIControls,
-            recapHintYear: recapHintYear
+            recapHintYear: recapHintYear,
+            shareSuggestionID: shareSuggestionID
         )
         if !store.hasUnsavedEdits, shelfMemo.key == memoKey, let cached = shelfMemo.snapshot {
             return cached
@@ -1752,7 +1847,8 @@ struct TripsScreen: View {
         let renderToken: Int = shelfRenderToken(
             chapters: chapters,
             covers: resolvedCovers,
-            recapHintYear: recapHintYear
+            recapHintYear: recapHintYear,
+            shareSuggestionID: shareSuggestionID
         )
         let built = ShelfMemo.Snapshot(
             tripsByID: tripsByID,
@@ -3164,6 +3260,9 @@ private struct TripShelfView: View, Equatable {
     var recapHint: YearRecapShelfHint? = nil
     var onOpenRecap: (Int) -> Void = { _ in }
     var onDismissRecapHint: (Int) -> Void = { _ in }
+    var shareSuggestion: SmartShareSuggestion? = nil
+    var onShareSuggestedTrip: (String) -> Void = { _ in }
+    var onDismissShareSuggestion: (String) -> Void = { _ in }
     var onCompanionsResolved: ([String: [PeopleStripEntry]]) -> Void = { _ in }
     let onOpen: (TimelineTrip) -> Void
     /// Opens a chapter by its id: a trip listed under a long stay.
@@ -3237,6 +3336,14 @@ private struct TripShelfView: View, Equatable {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .center, spacing: 20) {
+                    if let shareSuggestion, selection.filteredItemIDs == nil, !shownTrips.isEmpty {
+                        SmartShareSuggestionBanner(
+                            suggestion: shareSuggestion,
+                            onShare: onShareSuggestedTrip,
+                            onDismiss: onDismissShareSuggestion
+                        )
+                        .transition(.opacity)
+                    }
                     if let recapHint, selection.filteredItemIDs == nil, !shownTrips.isEmpty {
                         YearRecapShelfHintBar(
                             hint: recapHint,
@@ -5841,6 +5948,7 @@ enum ChapterBannerQueue {
         case judgeProgress
         case judgeMiss
         case chapterQuestions
+        case shareSuggestion
     }
 
     enum DetailBannerSlot: Equatable {
@@ -5858,12 +5966,14 @@ enum ChapterBannerQueue {
         hasNewPlace: Bool,
         isJudgeRunning: Bool,
         hasJudgeMisses: Bool,
-        hasChapterQuestions: Bool
+        hasChapterQuestions: Bool,
+        hasShareSuggestion: Bool = false
     ) -> ShelfBannerSlot? {
         if hasNewPlace { return .newPlace }
         if isJudgeRunning { return .judgeProgress }
         if hasJudgeMisses { return .judgeMiss }
         if hasChapterQuestions { return .chapterQuestions }
+        if hasShareSuggestion { return .shareSuggestion }
         return nil
     }
 

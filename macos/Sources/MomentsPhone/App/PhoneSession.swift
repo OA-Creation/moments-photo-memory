@@ -46,6 +46,8 @@ final class PhoneSession {
 
     private var library: PhoneLibrary?
     private var defaults: UserDefaults = .standard
+    private var shareInbox: ShareExtensionInbox?
+    private var sharePreviews: SharedPreviewFiles?
     private var network: NetworkWatch?
     private var accountObserver: NSObjectProtocol?
     private var lookUp: @MainActor () async -> PhoneAccount.Check = { await PhoneAccount.lookUp() }
@@ -249,6 +251,8 @@ final class PhoneSession {
         defaults: UserDefaults = .standard,
         lookUp: (@MainActor () async -> PhoneAccount.Check)? = nil,
         acceptShare: AcceptShare? = nil,
+        shareInbox: ShareExtensionInbox? = nil,
+        sharePreviews: SharedPreviewFiles? = nil,
         dailyCirclesEnabled: (@MainActor () -> Bool)? = nil
     ) async throws -> PhoneSession {
         try library.prepare()
@@ -338,6 +342,8 @@ final class PhoneSession {
         #endif
         session.library = library
         session.defaults = defaults
+        session.shareInbox = shareInbox ?? ShareExtensionInbox.live()
+        session.sharePreviews = sharePreviews ?? SharedPreviewFiles.standard
         session.network = network
         session.lookUp = ask
         sharing.onForeignAccountDetected = { [weak session] foreignAccountID in
@@ -483,6 +489,10 @@ final class PhoneSession {
             status.connection = .connected
             sharing.configure(container: container)
             drainPendingInvitation()
+            publishShareInboxContext()
+            Task { @MainActor [weak self] in
+                await self?.drainShareInbox()
+            }
         case .signedIn(let mark):
             defaults.set(mark, forKey: PhoneAccount.lastSeenKey)
             if library.owner == nil {
@@ -497,6 +507,10 @@ final class PhoneSession {
                 status.connection = .connected
                 sharing.configure(container: container, expectedAccountMark: library.owner)
                 drainPendingInvitation()
+                publishShareInboxContext()
+                Task { @MainActor [weak self] in
+                    await self?.drainShareInbox()
+                }
             } else if status.connection != .otherAccount {
                 status.connection = .otherAccount
                 if status.invitationState == .pending { status.invitationState = .idle }
@@ -561,11 +575,55 @@ final class PhoneSession {
     /// Clears the post-accept joining state once shared chapters have
     /// arrived and no sync pass is currently running.
     func noteChaptersLoaded() {
+        publishShareInboxContext()
         guard case .awaitingFirstChapters = status.invitationState else { return }
         let isSyncing: Bool = sharing?.sync.isSyncing ?? false
         if shelf.mayHoldChapters && !isSyncing {
             status.invitationState = .idle
         }
+    }
+
+    /// True when this session owns the open library and is allowed to drain
+    /// staged Share Extension batches into SwiftData.
+    var canDrainShareInbox: Bool {
+        guard status.connection != .otherAccount else { return false }
+        if let sharing {
+            guard !sharing.lockedForAccountSwitch, status.connection == .connected else { return false }
+        }
+        return true
+    }
+
+    /// Drains any pending batches staged by the iOS Share Extension into
+    /// SwiftData, scrubbed previews and daily sync.
+    @discardableResult
+    func drainShareInbox() async -> ShareExtensionDrainResult {
+        guard canDrainShareInbox, let shareInbox, let previews = sharePreviews else {
+            return ShareExtensionDrainResult()
+        }
+        let myName = AuthorNames.label(
+            isOwn: true,
+            myName: defaults.string(forKey: AuthorNames.myNameKey) ?? "",
+            partnerName: ""
+        )
+        let result = await shareInbox.drain(
+            container: container,
+            previews: previews,
+            sharing: sharing,
+            authorDisplayName: myName
+        )
+        if result.didImportAnything {
+            daily.refresh()
+            await shelf.refresh()
+        }
+        return result
+    }
+
+    /// Publishes lightweight chapter summaries into the App Group inbox so the
+    /// Share Extension can show chapters without opening SwiftData.
+    func publishShareInboxContext() {
+        guard canDrainShareInbox else { return }
+        let partnerName = defaults.string(forKey: AuthorNames.partnerNameKey) ?? ""
+        shareInbox?.publishContextSnapshot(chapters: shelf.cards, partnerDisplayName: partnerName)
     }
 
     private func drainPendingInvitation() {
@@ -1328,6 +1386,7 @@ final class PhoneApp {
     /// shared, or the account not yet confirmed) nothing is asked.
     func cameToFront() async {
         await reopenIfFailed()
+        await session?.drainShareInbox()
         await session?.sharing?.appBecameActive()
     }
 

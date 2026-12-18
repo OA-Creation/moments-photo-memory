@@ -27,6 +27,10 @@ public enum SyncMerger {
     public static let conflictReason = "conflict"
     public static let deleteConflictReason = "deleteConflict"
     public static let restoreReason = "restore"
+    /// `LocalDecision` key storing the current user's opened time-capsule IDs,
+    /// synced per person through encrypted `OwnPeopleGroup` behind ``CoupleRitualsFlag``.
+    public static let capsuleOpenedIDsDecisionKey = "moments.capsule.openedIDs"
+    public static let capsuleOpenedIDsRecordID = "moments.decision:moments.capsule.openedIDs"
 
     /// Canonical `MemoryRevision.reason` for a concurrent edit conflict on `type`.
     public static func conflictReason(for type: SyncRecordType) -> String {
@@ -99,9 +103,10 @@ public enum SyncMerger {
                 if localValue == serverValue {
                     value = localValue
                 } else if local.type == .peopleGroup,
-                          local.id == "moments.decision:moments.recent.readActivityIDs",
+                          (local.id == "moments.decision:moments.recent.readActivityIDs"
+                              || local.id == Self.capsuleOpenedIDsRecordID),
                           name == "memberPersonIDs",
-                          let unioned = unionReadActivityIDs(localValue, serverValue) {
+                          let unioned = unionStringIDs(localValue, serverValue) {
                     value = unioned
                 } else if local.type == .peopleGroup,
                           local.id == PersonRecipientBindings.syncedRecordID,
@@ -227,10 +232,10 @@ public enum SyncMerger {
         return aInt >= bInt ? a : b
     }
 
-    /// Monotonically unions synced partner read-activity ID arrays during a
-    /// concurrent merge so reading item A on Mac and item B on iPhone keeps
-    /// both marked read across devices.
-    private static func unionReadActivityIDs(_ a: SyncValue?, _ b: SyncValue?) -> SyncValue? {
+    /// Monotonically unions synced string-ID arrays (read activity IDs, opened
+    /// time-capsule IDs) during a concurrent merge so marking item A on Mac and
+    /// item B on iPhone keeps both across devices.
+    private static func unionStringIDs(_ a: SyncValue?, _ b: SyncValue?) -> SyncValue? {
         func parse(_ value: SyncValue?) -> Set<String> {
             guard let raw = value?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !raw.isEmpty else { return [] }
