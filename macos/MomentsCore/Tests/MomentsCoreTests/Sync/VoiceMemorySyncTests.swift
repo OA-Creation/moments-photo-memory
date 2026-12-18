@@ -397,6 +397,8 @@ final class VoiceMemorySyncTests: XCTestCase {
         XCTAssertFalse(ownWriter.rule.maySend(partnerVoice, in: ownCoord))
     }
 
+    // MARK: - 7. Partner arrival notifications for VoiceMemory
+
     func testVoiceMemoryArrivalEmitsForPartnerOnlyAndRespectsFlag() throws {
         let folder = try validatedTempFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -439,7 +441,7 @@ final class VoiceMemorySyncTests: XCTestCase {
         XCTAssertNil(coord.arrival(of: partnerSpeech), "edited/already-known voice must not announce again")
     }
 
-    // MARK: - 7. Partner restore catch-up includes VoiceMemory so deleted voice does not resurrect
+    // MARK: - 8. Partner restore catch-up includes VoiceMemory so deleted voice does not resurrect
 
     func testPartnerRestoreCatchUpDeletesVoiceMemoryWithoutResurrecting() throws {
         let root = try validatedTempFolder()

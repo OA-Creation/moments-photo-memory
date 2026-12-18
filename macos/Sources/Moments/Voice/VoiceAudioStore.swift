@@ -116,6 +116,7 @@ actor VoiceAudioStore {
     private var sharedBackend: (any VoiceAudioCloudBackend)?
     private var sharedZoneID: CKRecordZone.ID?
     private var inFlightFetches: [String: Task<URL?, Never>] = [:]
+    private var configGeneration: UInt64 = 0
 
     init(storeFolder: URL? = nil, platform: VoiceCachePolicy.Platform = currentPlatform, isEnabled: @escaping @Sendable () -> Bool = { VoiceMemoriesFlag.isEnabled }) {
         let base = storeFolder ?? Self.defaultStoreFolderURL()
@@ -134,6 +135,10 @@ actor VoiceAudioStore {
         sharedZoneID: CKRecordZone.ID? = nil,
         isEnabled: (@Sendable () -> Bool)? = nil
     ) {
+        configGeneration &+= 1
+        let pending = Array(inFlightFetches.values)
+        inFlightFetches.removeAll(keepingCapacity: false)
+        for task in pending { task.cancel() }
         self.ownBackend = ownBackend
         self.ownZoneID = ownZoneID
         self.ownNameKey = ownNameKey
@@ -232,28 +237,26 @@ actor VoiceAudioStore {
         if let existing = inFlightFetches[trimmedID] {
             return await existing.value
         }
-        let targetRoot = rootFolder
-        let targetPlatform = platform
+        let generation = configGeneration
         let task = Task<URL?, Never> {
             for target in targets {
+                if Task.isCancelled { return nil }
                 do {
                     guard let record = try await target.backend.fetchVoiceAudioRecord(
                         with: target.recordID,
                         desiredKeys: [Self.audioAssetFieldKey]
                     ),
+                          !Task.isCancelled,
                           let asset = record[Self.audioAssetFieldKey] as? CKAsset,
                           let assetURL = asset.fileURL else {
                         continue
                     }
-                    let stored = try Self.storeSyncedAudio(
+                    return try await self.commitFetchedAudioIfCurrent(
                         from: assetURL,
                         voiceID: trimmedID,
-                        bucket: .cache,
                         expectedSHA256: expectedLower,
-                        in: targetRoot,
-                        platform: targetPlatform
+                        generation: generation
                     )
-                    return stored.fileURL
                 } catch let error as VoiceAudioStoreError {
                     MomentsLog.error(.sharing, "voiceAudioOnDemandRejected", error: error)
                     return nil
@@ -265,12 +268,30 @@ actor VoiceAudioStore {
         }
         inFlightFetches[trimmedID] = task
         let result = await task.value
-        inFlightFetches.removeValue(forKey: trimmedID)
-        if result != nil {
-            voiceIDByFileName[VoiceCachePolicy.fileName(for: trimmedID)] = trimmedID
-            touchAccessDate(for: trimmedID)
+        if configGeneration == generation {
+            inFlightFetches.removeValue(forKey: trimmedID)
         }
         return result
+    }
+
+    private func commitFetchedAudioIfCurrent(
+        from assetURL: URL,
+        voiceID: String,
+        expectedSHA256: String,
+        generation: UInt64
+    ) throws -> URL? {
+        guard !Task.isCancelled, configGeneration == generation, isEnabled() else { return nil }
+        let stored = try Self.storeSyncedAudio(
+            from: assetURL,
+            voiceID: voiceID,
+            bucket: .cache,
+            expectedSHA256: expectedSHA256,
+            in: rootFolder,
+            platform: platform
+        )
+        voiceIDByFileName[VoiceCachePolicy.fileName(for: voiceID)] = voiceID
+        touchAccessDate(for: voiceID)
+        return stored.fileURL
     }
 
     // MARK: - Synchronous Helpers for Sync Engine, Leave Cleanup & Ghost Eviction

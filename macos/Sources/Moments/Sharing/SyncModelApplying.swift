@@ -1592,6 +1592,7 @@ enum OwnZoneGhostEviction {
         var evictedTagCount = 0
         var evictedUserGroupCount = 0
         var evictedVoiceMemoryCount = 0
+        var evictedVoiceMemoryIDs: Set<String> = []
         var evictedDecisionCount = 0
         var modifiedDecisions = false
 
@@ -1617,7 +1618,6 @@ enum OwnZoneGhostEviction {
         photosSource: (any PhotosAssetSource)?,
         dailyCirclesEnabled: Bool = DailyCirclesFlag.isEnabled,
         coupleRitualsEnabled: Bool = CoupleRitualsFlag.isEnabled,
-        voiceAudioRoot: URL? = nil,
         voiceMemoriesEnabled: Bool = VoiceMemoriesFlag.isEnabled,
         fetchCoupleRituals: ((ModelContext) throws -> (milestones: [MilestoneDate], wishlist: [WishlistPlace]))? = nil
     ) async throws -> Result {
@@ -1832,24 +1832,23 @@ enum OwnZoneGhostEviction {
             PartnerAssetBindingStore.shared.evictInMemory(mediaIDs: evictedMediaIDs)
         }
 
-        // 4b. Delete orphan synced VoiceMemory rows and their cached audio files when enabled.
+        // 4b. Delete orphan synced VoiceMemory rows when enabled (caller removes
+        //     matching Own/ and Cache/ audio files only after SwiftData save commits).
         var evictedVoiceIDs = Set<String>()
         if voiceMemoriesEnabled && !allVoiceMemories.isEmpty {
             for voice in allVoiceMemories {
-                let onEvictedMedia = evictedMediaIDs.contains(voice.mediaID)
                 let key = SyncRecordKey(.voiceMemory, voice.id)
+                guard !otherZonesHold(key) else { continue }
+                let onEvictedMedia = evictedMediaIDs.contains(voice.mediaID)
                 let isDanglingSynced = !survivingMediaIDs.contains(voice.mediaID)
                     && ownZoneBaseKeys.contains(key)
-                    && !otherZonesHold(key)
                 if onEvictedMedia || isDanglingSynced {
                     evictedVoiceIDs.insert(voice.id)
                     context.delete(voice)
                     result.evictedVoiceMemoryCount += 1
                 }
             }
-            if let voiceAudioRoot, !evictedVoiceIDs.isEmpty {
-                VoiceAudioStore.removeAudioFiles(voiceIDs: evictedVoiceIDs, bucket: .cache, in: voiceAudioRoot)
-            }
+            result.evictedVoiceMemoryIDs = evictedVoiceIDs
         }
 
         // 5. Delete dangling FaceObservations (belonging to evicted ghost media,
@@ -2047,6 +2046,14 @@ enum OwnZoneGhostEviction {
         result.modifiedDecisions = decisionsOutcome.modified
 
         return result
+    }
+
+    /// Removes local `.m4a` files (both `Own/` and `Cache/`) for voice memories
+    /// evicted by ``evictUnbackedGhosts``. Call strictly AFTER `context.save()`
+    /// succeeds so a failed save never orphans or deletes audio on disk.
+    static func removeEvictedVoiceAudioFiles(for result: Result, in voiceAudioRoot: URL?) {
+        guard let voiceAudioRoot, !result.evictedVoiceMemoryIDs.isEmpty else { return }
+        VoiceAudioStore.removeAudioFiles(voiceIDs: result.evictedVoiceMemoryIDs, bucket: nil, in: voiceAudioRoot)
     }
 
     private static func isLocallyBackedOrWritten(

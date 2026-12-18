@@ -235,9 +235,10 @@ final class VoiceEngineGateAndLeaveTests: XCTestCase {
         // Tampered inbound audio (declared SHA does not match bytes) must NOT write to Cache/.
         let tampered = try makeIncomingVoiceCKRecord(
             id: "v-partner-tampered", mediaID: "m-shared", authorAccountID: partnerAccount,
-            audioURL: ambientFixture.url, sha256: partnerFixture.sha256, byteCount: ambientFixture.data.count,
+            audioURL: ambientFixture.url, sha256: ambientFixture.sha256, byteCount: ambientFixture.data.count,
             transcript: "Bad audio", space: .shared
         )
+        tampered["audioSHA256"] = partnerFixture.sha256 as NSString
         await engineOn.testApplyFetched(modifications: [incomingShared, incomingAmbient, tampered])
 
         let verifyOn = ModelContext(container)
@@ -245,8 +246,10 @@ final class VoiceEngineGateAndLeaveTests: XCTestCase {
         XCTAssertEqual(VoiceAudioStore.existingAudioFileURL(for: "v-from-partner", in: voiceRoot)?.bucket, .cache)
         XCTAssertEqual(VoiceAudioStore.existingAudioFileURL(for: "v-partner-ambient", in: voiceRoot)?.bucket, .cache)
         XCTAssertNil(VoiceAudioStore.existingAudioFileURL(for: "v-partner-tampered", in: voiceRoot), "mismatched SHA-256 inbound audio must not write to cache")
+        XCTAssertNil(try SyncModelCoding.find(VoiceMemory.self, #Predicate { $0.id == "v-partner-tampered" }, in: verifyOn), "mismatched SHA-256 inbound record must not insert SwiftData row")
 
         let arrivals = arrivedOn.withLock { $0 }
+        XCTAssertFalse(arrivals.contains { $0.recordID == "v-partner-tampered" }, "mismatched SHA-256 inbound record must not fire arrival notification")
         let speechArrival = try XCTUnwrap(arrivals.first { $0.recordID == "v-from-partner" })
         XCTAssertEqual(speechArrival.kind, .voiceMemory)
         XCTAssertEqual(speechArrival.text, "Hallo vom Meer")
@@ -347,7 +350,9 @@ final class VoiceEngineGateAndLeaveTests: XCTestCase {
         let fixture = try writeSyntheticFixture(name: "leave-audio")
         let pOnPartner = try VoiceAudioStore.storeSyncedAudio(from: fixture.url, voiceID: "v-partner-on-p", bucket: .cache, in: voiceRoot)
         let pOnOwn = try VoiceAudioStore.storeSyncedAudio(from: fixture.url, voiceID: "v-partner-on-own", bucket: .cache, in: voiceRoot)
-        let ownOnPartner = try VoiceAudioStore.storeSyncedAudio(from: fixture.url, voiceID: "v-own-on-p", bucket: .cache, in: voiceRoot)
+        // Own recording on partner's photo lives in `.own` on Mac; leaving sharing deletes
+        // both the orphan row and its `.own` audio while keeping surviving own voices intact.
+        let ownOnPartner = try VoiceAudioStore.storeSyncedAudio(from: fixture.url, voiceID: "v-own-on-p", bucket: .own, in: voiceRoot)
         let ownOnOwn = try VoiceAudioStore.storeSyncedAudio(from: fixture.url, voiceID: "v-own-keep", bucket: .own, in: voiceRoot)
 
         ctx.insert(partnerTrip); ctx.insert(ownTrip)
@@ -390,12 +395,16 @@ final class VoiceEngineGateAndLeaveTests: XCTestCase {
             ownZoneBaseKeys: [SyncRecordKey(.voiceMemory, "v-dangling-off")],
             otherZonesHold: { _ in false },
             previews: nil, avatars: nil, photosSource: nil,
-            voiceAudioRoot: rootOff, voiceMemoriesEnabled: false
+            voiceMemoriesEnabled: false
         )
         XCTAssertEqual(resultOff.evictedVoiceMemoryCount, 0, "flag OFF must evict 0 voice memories")
+        XCTAssertTrue(resultOff.evictedVoiceMemoryIDs.isEmpty)
         XCTAssertNotNil(VoiceAudioStore.existingAudioFileURL(for: "v-dangling-off", in: rootOff))
 
-        // 4B) Flag ON: voice-attached unbacked photo is protected; dangling synced voice + cache file are evicted.
+        // 4B) Flag ON: voice-attached unbacked photo is protected; voice held by another zone
+        //     (`otherZonesHold == true`) is never evicted; dangling synced voice in Own/ is
+        //     recorded in `evictedVoiceMemoryIDs` and its Mac Own/ file is removed ONLY when
+        //     `removeEvictedVoiceAudioFiles` runs after `ctx.save()`.
         let containerOn = try makeContainer()
         let ctx = containerOn.mainContext
         let rootOn = VoiceAudioStore.rootFolder(in: tempFolder.appending(path: "ghost-on", directoryHint: .isDirectory))
@@ -403,26 +412,42 @@ final class VoiceEngineGateAndLeaveTests: XCTestCase {
         protectedPhoto.sourceRaw = SyncModelCoding.sharedSourceRaw
         protectedPhoto.ownerAccountID = SyncAccountMap.localAlias
         let storedKeep = try VoiceAudioStore.storeSyncedAudio(from: fixture.url, voiceID: "v-keep-photo", bucket: .own, in: rootOn)
-        let storedOrphan = try VoiceAudioStore.storeSyncedAudio(from: fixture.url, voiceID: "v-orphan", bucket: .cache, in: rootOn)
+        let storedOrphan = try VoiceAudioStore.storeSyncedAudio(from: fixture.url, voiceID: "v-orphan", bucket: .own, in: rootOn)
+        let storedSharedHeld = try VoiceAudioStore.storeSyncedAudio(from: fixture.url, voiceID: "v-shared-held", bucket: .own, in: rootOn)
         ctx.insert(protectedPhoto)
         ctx.insert(VoiceMemory(id: "v-keep-photo", mediaID: "m-voice-protected", authorAccountID: SyncAccountMap.localAlias, durationSeconds: 0.8, byteCount: storedKeep.byteCount, audioSHA256: storedKeep.sha256, createdAt: t0, updatedAt: t0))
         ctx.insert(VoiceMemory(id: "v-orphan", mediaID: "m-already-gone", authorAccountID: SyncAccountMap.localAlias, durationSeconds: 0.8, byteCount: storedOrphan.byteCount, audioSHA256: storedOrphan.sha256, createdAt: t0, updatedAt: t0))
+        ctx.insert(VoiceMemory(id: "v-shared-held", mediaID: "m-shared-held-photo", authorAccountID: SyncAccountMap.localAlias, durationSeconds: 0.8, byteCount: storedSharedHeld.byteCount, audioSHA256: storedSharedHeld.sha256, createdAt: t0, updatedAt: t0))
         try ctx.save()
 
+        let sharedHeldKey = SyncRecordKey(.voiceMemory, "v-shared-held")
         let resultOn = try await OwnZoneGhostEviction.evictUnbackedGhosts(
             in: ctx,
-            ownZoneBaseKeys: [SyncRecordKey(.mediaItem, "m-voice-protected"), SyncRecordKey(.voiceMemory, "v-orphan")],
-            otherZonesHold: { _ in false },
+            ownZoneBaseKeys: [
+                SyncRecordKey(.mediaItem, "m-voice-protected"),
+                SyncRecordKey(.voiceMemory, "v-orphan"),
+                sharedHeldKey,
+            ],
+            otherZonesHold: { $0 == sharedHeldKey },
             previews: nil, avatars: nil, photosSource: nil,
-            voiceAudioRoot: rootOn, voiceMemoriesEnabled: true
+            voiceMemoriesEnabled: true
         )
+        // Before `ctx.save()` + post-save cleanup, the Mac Own/ file must still exist on disk.
+        XCTAssertEqual(VoiceAudioStore.existingAudioFileURL(for: "v-orphan", in: rootOn)?.bucket, .own,
+                       "evictUnbackedGhosts must not delete audio files before save commits")
         try ctx.save()
+        OwnZoneGhostEviction.removeEvictedVoiceAudioFiles(for: resultOn, in: rootOn)
+
         XCTAssertEqual(resultOn.evictedMediaCount, 0, "photo with VoiceMemory must be protected from ghost eviction")
         XCTAssertEqual(resultOn.evictedVoiceMemoryCount, 1)
+        XCTAssertEqual(resultOn.evictedVoiceMemoryIDs, ["v-orphan"])
         let remaining = try ModelContext(containerOn).fetch(FetchDescriptor<VoiceMemory>())
-        XCTAssertEqual(remaining.map(\.id), ["v-keep-photo"])
-        XCTAssertNil(VoiceAudioStore.existingAudioFileURL(for: "v-orphan", in: rootOn))
+        XCTAssertEqual(Set(remaining.map(\.id)), Set(["v-keep-photo", "v-shared-held"]),
+                       "voice held by another zone (.shared) must never be evicted")
+        XCTAssertNil(VoiceAudioStore.existingAudioFileURL(for: "v-orphan", in: rootOn),
+                     "post-save ghost cleanup must remove Mac Own/ audio file")
         XCTAssertEqual(VoiceAudioStore.existingAudioFileURL(for: "v-keep-photo", in: rootOn)?.bucket, .own)
+        XCTAssertEqual(VoiceAudioStore.existingAudioFileURL(for: "v-shared-held", in: rootOn)?.bucket, .own)
     }
 
     // MARK: - 5. Evicted audio on-demand re-fetch (`desiredKeys: ["audio"]`) + SHA-256 rejection
@@ -563,5 +588,462 @@ final class VoiceEngineGateAndLeaveTests: XCTestCase {
         }
         XCTAssertTrue(pendingAfter.saves.contains(SyncRecordKey(.comment, "c-after-voices")),
                       "valid comment behind the slice remains queued for the next batch")
+    }
+
+    // MARK: - 7. Round A Must-Fix #1: Inbound missing SHA rejected & forged SHA never overwrites Own/
+
+    func testInboundVoiceSecurityRejectsTamperedMissingSHAAndNeverOverwritesOwn() async throws {
+        let container = try makeContainer()
+        let ctx = container.mainContext
+        let voiceRoot = VoiceAudioStore.rootFolder(in: tempFolder.appending(path: "sec-store", directoryHint: .isDirectory))
+
+        let trip = Trip(id: "t-sec", name: "Sec Trip", updatedAt: t0)
+        let photo = MediaItem(id: "m-sec", captureDate: t0, width: 640, height: 480, trip: trip, updatedAt: t0)
+        let goodFixture = try writeSyntheticFixture(name: "sec-good", frequencyHz: 440)
+        let evilFixture = try writeSyntheticFixture(name: "sec-evil", frequencyHz: 880)
+        XCTAssertNotEqual(goodFixture.sha256, evilFixture.sha256)
+
+        let storedGood = try VoiceAudioStore.storeSyncedAudio(from: goodFixture.url, voiceID: "v-good-own", bucket: .own, in: voiceRoot)
+        ctx.insert(trip); ctx.insert(photo)
+        ctx.insert(VoiceMemory(
+            id: "v-good-own", mediaID: "m-sec", authorAccountID: SyncAccountMap.localAlias,
+            durationSeconds: 0.8, byteCount: storedGood.byteCount, audioSHA256: storedGood.sha256,
+            transcript: "Original good recording", createdAt: t0, updatedAt: t0
+        ))
+        try ctx.save()
+
+        let engine = try makeEngine(container: container, folderName: "sec-engine", voiceAudioRoot: voiceRoot, voiceMemoriesEnabled: { true })
+        await engine.testCompleteFetchPass(forZoneID: sharedZoneID)
+        await engine.testCompleteFetchPass(forZoneID: ownZoneID)
+        let arrived = OSAllocatedUnfairLock<[SyncArrival]>(initialState: [])
+        await engine.setArrivalsHandler { batch in arrived.withLock { $0.append(contentsOf: batch) } }
+
+        // 1A) Missing/nil audioSHA256 on inbound CKRecord: 0 disk write, 0 SwiftData row, 0 arrival.
+        let missingSHA = try makeIncomingVoiceCKRecord(
+            id: "v-missing-sha", mediaID: "m-sec", authorAccountID: partnerAccount,
+            audioURL: evilFixture.url, sha256: evilFixture.sha256, byteCount: evilFixture.data.count,
+            transcript: "Missing SHA", space: .shared
+        )
+        missingSHA["audioSHA256"] = nil
+
+        // 1B) Forged audioSHA256 matching evil bytes against existing local Own/ voice: must NOT overwrite Own/.
+        let forgedOwn = try makeIncomingVoiceCKRecord(
+            id: "v-good-own", mediaID: "m-sec", authorAccountID: ownerAccount,
+            audioURL: evilFixture.url, sha256: evilFixture.sha256, byteCount: evilFixture.data.count,
+            transcript: "Forged overwrite", space: .own
+        )
+
+        await engine.testApplyFetched(modifications: [missingSHA, forgedOwn])
+
+        let verifyCtx = ModelContext(container)
+        XCTAssertNil(VoiceAudioStore.existingAudioFileURL(for: "v-missing-sha", in: voiceRoot), "missing audioSHA256 must write 0 bytes to disk")
+        XCTAssertNil(try SyncModelCoding.find(VoiceMemory.self, #Predicate { $0.id == "v-missing-sha" }, in: verifyCtx), "missing audioSHA256 must insert 0 rows")
+        XCTAssertTrue(arrived.withLock { $0 }.isEmpty, "rejected inbound records must emit 0 arrivals")
+
+        let intactURL = try XCTUnwrap(VoiceAudioStore.existingAudioFileURL(for: "v-good-own", in: voiceRoot))
+        XCTAssertEqual(intactURL.bucket, .own)
+        XCTAssertEqual(try Data(contentsOf: intactURL.url), goodFixture.data, "forged inbound audioSHA256 must never overwrite intact Own/ audio")
+        let intactRow = try XCTUnwrap(try SyncModelCoding.find(VoiceMemory.self, #Predicate { $0.id == "v-good-own" }, in: verifyCtx))
+        XCTAssertEqual(intactRow.audioSHA256, goodFixture.sha256)
+        XCTAssertEqual(intactRow.transcript, "Original good recording")
+    }
+
+    // MARK: - 8. Round A Must-Fix #2: Real ownerName systemFields evicted edit + serverRecordChanged keeps base["audio"]
+
+    func testEvictedAudioTranscriptEditWithRealOwnerNameSystemFieldsAndServerConflictPreservesAudio() async throws {
+        let container = try makeContainer()
+        let ctx = container.mainContext
+        let voiceRoot = VoiceAudioStore.rootFolder(in: tempFolder.appending(path: "mf2-store", directoryHint: .isDirectory))
+
+        let trip = Trip(id: "t-mf2", name: "MF2 Trip", updatedAt: t0)
+        let photo = MediaItem(id: "m-mf2", captureDate: t0, width: 640, height: 480, trip: trip, updatedAt: t0)
+        let fixture = try writeSyntheticFixture(name: "mf2-audio", frequencyHz: 440)
+        let stored = try VoiceAudioStore.storeSyncedAudio(from: fixture.url, voiceID: "v-mf2", bucket: .cache, in: voiceRoot)
+        let voice = VoiceMemory(
+            id: "v-mf2", mediaID: "m-mf2", authorAccountID: SyncAccountMap.localAlias,
+            durationSeconds: 0.8, byteCount: stored.byteCount, audioSHA256: stored.sha256,
+            transcript: "Original", createdAt: t0, updatedAt: t0
+        )
+        ctx.insert(trip); ctx.insert(photo); ctx.insert(voice)
+        try ctx.save()
+
+        let engine = try makeEngine(container: container, folderName: "mf2-engine", voiceAudioRoot: voiceRoot, voiceMemoriesEnabled: { true })
+        await engine.testMarkZoneComplete(forZoneID: sharedZoneID)
+        await engine.testMarkZoneComplete(forZoneID: ownZoneID)
+        await engine.reconcile(sharingScope: .selectedTrips(["t-mf2"]))
+        _ = await engine.testSendAndConfirmNextBatch(for: .shared)
+
+        // Simulate CloudKit returning a server record whose zoneID.ownerName is the real
+        // `ownerAccount` (`_<id>`) rather than `CKCurrentUserDefaultName`, updating base systemFields.
+        let realOwnerZoneID = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: ownerAccount)
+        let serverVoiceID = CKRecord.ID(recordName: SyncRecordName.make(type: .voiceMemory, id: "v-mf2"), zoneID: realOwnerZoneID)
+        let serverSnapshot = CKRecord(recordType: "VoiceMemory", recordID: serverVoiceID)
+        serverSnapshot[SyncSchema.idField] = "v-mf2" as NSString
+        serverSnapshot["mediaID"] = "m-mf2" as NSString
+        serverSnapshot["authorAccountID"] = ownerAccount as NSString
+        serverSnapshot["durationSeconds"] = NSNumber(value: 0.8)
+        serverSnapshot["codecRaw"] = VoiceMemoryRules.defaultCodecRaw as NSString
+        serverSnapshot["byteCount"] = NSNumber(value: stored.byteCount)
+        serverSnapshot["audioSHA256"] = stored.sha256 as NSString
+        serverSnapshot["waveformBins"] = WaveformBins.silent as NSData
+        serverSnapshot["transcript"] = "Original" as NSString
+        serverSnapshot["createdAt"] = t0 as NSDate
+        serverSnapshot["updatedAt"] = t0 as NSDate
+        serverSnapshot["audio"] = CKAsset(fileURL: fixture.url)
+        await engine.testApplyFetched(modifications: [serverSnapshot])
+
+        // 2A) Evict local .m4a, edit transcript, and verify encodeNextBatch succeeds (0 refused, no audio upload!).
+        VoiceAudioStore.removeAudioFiles(voiceIDs: ["v-mf2"], bucket: nil, in: voiceRoot)
+        XCTAssertNil(VoiceAudioStore.existingAudioFileURL(for: "v-mf2", in: voiceRoot))
+
+        voice.transcript = "Edited after eviction"
+        voice.updatedAt = t0.addingTimeInterval(30)
+        try ctx.save()
+        await engine.reconcile(sharingScope: .selectedTrips(["t-mf2"]), localChanges: .unknown)
+
+        let encoded = await engine.testEncodeNextBatch(for: .shared)
+        XCTAssertTrue(encoded.refusedRecordNames.isEmpty, "evicted-audio transcript edit with real ownerName systemFields must not be refused")
+        let editedCK = try XCTUnwrap(encoded.saves.first { $0.recordType == "VoiceMemory" })
+        XCTAssertEqual(editedCK["transcript"] as? String, "Edited after eviction")
+        XCTAssertFalse(editedCK.changedKeys().contains("audio"), "metadata edit must never write or clear immutable audio asset")
+
+        // 2B) Server wins conflict (`serverRecordChanged`) with NO downloaded CKAsset.fileURL:
+        // must converge with needsUpload == false and keep base["audio"] != nil.
+        voice.transcript = "Stale local edit"
+        voice.updatedAt = t0.addingTimeInterval(40)
+        try ctx.save()
+        await engine.reconcile(sharingScope: .selectedTrips(["t-mf2"]), localChanges: .unknown)
+
+        let newerServer = CKRecord(recordType: "VoiceMemory", recordID: serverVoiceID)
+        newerServer[SyncSchema.idField] = "v-mf2" as NSString
+        newerServer["mediaID"] = "m-mf2" as NSString
+        newerServer["authorAccountID"] = ownerAccount as NSString
+        newerServer["durationSeconds"] = NSNumber(value: 0.8)
+        newerServer["codecRaw"] = VoiceMemoryRules.defaultCodecRaw as NSString
+        newerServer["byteCount"] = NSNumber(value: stored.byteCount)
+        newerServer["audioSHA256"] = stored.sha256 as NSString
+        newerServer["waveformBins"] = WaveformBins.silent as NSData
+        newerServer["transcript"] = "Newer server transcript" as NSString
+        newerServer["createdAt"] = t0 as NSDate
+        newerServer["updatedAt"] = t0.addingTimeInterval(120) as NSDate
+        // Intentionally omit `newerServer["audio"]` to mirror CKError.serverRecordChanged without downloaded CKAsset.
+
+        let rawConflict = await engine.testSimulateServerRecordConflict(serverRecord: newerServer, for: .shared)
+        let conflict = try XCTUnwrap(rawConflict)
+        XCTAssertFalse(conflict.needsUpload, "when server wins transcript conflict, missing CKAsset must not trigger spurious re-upload")
+        XCTAssertTrue(conflict.baseHasAudio, "base['audio'] must be preserved across asset-less serverRecordChanged")
+
+        await engine.reconcile(sharingScope: .selectedTrips(["t-mf2"]), localChanges: .unknown)
+        let pendingAfter = await engine.testPendingKeys(for: sharedZoneID)
+        XCTAssertFalse(pendingAfter.saves.contains(SyncRecordKey(.voiceMemory, "v-mf2")), "reconcile after server-won conflict must queue 0 fake diffs")
+    }
+
+    // MARK: - 9. Round A Must-Fix #3: configure() and flag-off cancel/abort in-flight fetchAudioOnDemand
+
+    func testVoiceAudioStoreConfigureAndFlagOffCancelInFlightFetchWithZeroCacheWrite() async throws {
+        let fixture = try writeSyntheticFixture(name: "race-audio", frequencyHz: 440)
+        let recordID = CKRecord.ID(recordName: SyncRecordName.make(type: .voiceMemory, id: "v-race"), zoneID: sharedZoneID)
+        let serverRec = CKRecord(recordType: "VoiceMemory", recordID: recordID)
+        serverRec["audio"] = CKAsset(fileURL: fixture.url)
+
+        actor BlockingVoiceBackend: VoiceAudioCloudBackend {
+            private var fetchStarted: CheckedContinuation<Void, Never>?
+            private var fetchRelease: CheckedContinuation<CKRecord?, Never>?
+            private var started = false
+            private var response: CKRecord?
+
+            func setResponse(_ rec: CKRecord?) { response = rec }
+
+            func waitUntilStarted() async {
+                if started { return }
+                await withCheckedContinuation { cont in fetchStarted = cont }
+            }
+
+            func release() {
+                fetchRelease?.resume(returning: response)
+                fetchRelease = nil
+            }
+
+            func fetchVoiceAudioRecord(with id: CKRecord.ID, desiredKeys: [CKRecord.FieldKey]) async throws -> CKRecord? {
+                started = true
+                fetchStarted?.resume()
+                fetchStarted = nil
+                return await withCheckedContinuation { cont in fetchRelease = cont }
+            }
+        }
+
+        // Case A: configure() called mid-flight (leave sharing / account switch) cancels & writes 0 bytes.
+        let storeAFolder = tempFolder.appending(path: "race-store-a", directoryHint: .isDirectory)
+        let storeA = VoiceAudioStore(storeFolder: storeAFolder, platform: .macOS, isEnabled: { true })
+        let backendA = BlockingVoiceBackend()
+        await backendA.setResponse(serverRec)
+        await storeA.configure(sharedBackend: backendA, sharedZoneID: sharedZoneID)
+
+        let fetchTaskA = Task { await storeA.fetchAudioOnDemand(voiceID: "v-race", expectedSHA256: fixture.sha256, isOwn: false) }
+        await backendA.waitUntilStarted()
+        await storeA.configure() // Simulates leave-sharing / account switch teardown.
+        await backendA.release()
+        let resultA = await fetchTaskA.value
+        XCTAssertNil(resultA, "in-flight fetch cancelled by configure() must return nil")
+        XCTAssertNil(VoiceAudioStore.existingAudioFileURL(for: "v-race", in: VoiceAudioStore.rootFolder(in: storeAFolder)),
+                     "cancelled fetch must write 0 bytes to Cache/")
+
+        // Case B: VoiceMemoriesFlag flipped OFF mid-flight aborts before writing to Cache/.
+        let storeBFolder = tempFolder.appending(path: "race-store-b", directoryHint: .isDirectory)
+        let enabledLock = OSAllocatedUnfairLock<Bool>(initialState: true)
+        let storeB = VoiceAudioStore(storeFolder: storeBFolder, platform: .macOS, isEnabled: { enabledLock.withLock { $0 } })
+        let backendB = BlockingVoiceBackend()
+        await backendB.setResponse(serverRec)
+        await storeB.configure(sharedBackend: backendB, sharedZoneID: sharedZoneID)
+
+        let fetchTaskB = Task { await storeB.fetchAudioOnDemand(voiceID: "v-race", expectedSHA256: fixture.sha256, isOwn: false) }
+        await backendB.waitUntilStarted()
+        enabledLock.withLock { $0 = false }
+        await backendB.release()
+        let resultB = await fetchTaskB.value
+        XCTAssertNil(resultB, "in-flight fetch when flag turns OFF must return nil")
+        XCTAssertNil(VoiceAudioStore.existingAudioFileURL(for: "v-race", in: VoiceAudioStore.rootFolder(in: storeBFolder)),
+                     "flag-off fetch must write 0 bytes to Cache/")
+    }
+
+    // MARK: - 10. Round B Must-Fix #4: Mac Own/ audio removed on ghost eviction & remote deletion ONLY after save commits
+
+    func testOwnZoneGhostEvictionAndRemoteDeletionRemoveMacOwnAudioOnlyAfterSaveCommits() async throws {
+        struct SimulatedSaveError: Error {}
+        let fixture = try writeSyntheticFixture(name: "mf4-own-audio", frequencyHz: 440)
+
+        // Helper that creates an engine with a synced `.own` voice stored in `Own/`.
+        func setupSyncedOwnVoice(
+            prefix: String,
+            voiceID: String,
+            dropPhotoAfterSync: Bool
+        ) async throws -> (container: ModelContainer, engine: CloudSyncEngine, voiceRoot: URL) {
+            let container = try makeContainer()
+            let ctx = container.mainContext
+            let voiceRoot = VoiceAudioStore.rootFolder(in: tempFolder.appending(path: "\(prefix)-store", directoryHint: .isDirectory))
+            let trip = Trip(id: "\(prefix)-trip", name: "Own Trip", updatedAt: t0)
+            let photo = MediaItem(id: "\(prefix)-photo", captureDate: t0, width: 640, height: 480, trip: trip, updatedAt: t0)
+            let stored = try VoiceAudioStore.storeSyncedAudio(from: fixture.url, voiceID: voiceID, bucket: .own, in: voiceRoot)
+            let voice = VoiceMemory(
+                id: voiceID, mediaID: photo.id, authorAccountID: SyncAccountMap.localAlias,
+                durationSeconds: 0.8, byteCount: stored.byteCount, audioSHA256: stored.sha256,
+                transcript: "Mac own recording", createdAt: t0, updatedAt: t0
+            )
+            ctx.insert(trip); ctx.insert(photo); ctx.insert(voice)
+            try ctx.save()
+
+            let engine = try makeEngine(container: container, folderName: "\(prefix)-engine", voiceAudioRoot: voiceRoot, voiceMemoriesEnabled: { true })
+            await engine.testMarkZoneComplete(forZoneID: sharedZoneID)
+            await engine.testMarkZoneComplete(forZoneID: ownZoneID)
+            await engine.reconcile(sharingScope: .selectedTrips([]))
+            let sentOwn = await engine.testSendAndConfirmNextBatch(for: .own)
+            XCTAssertTrue(sentOwn.contains(OwnZoneRecordName.make(type: .voiceMemory, wireID: voiceID, key: ownKey)))
+
+            if dropPhotoAfterSync {
+                ctx.delete(photo)
+                try ctx.save()
+            }
+            return (container, engine, voiceRoot)
+        }
+
+        // 10A) `handleOwnZoneRemotelyDeleted`: failed save preserves Own/ file; committed save removes Own/ file.
+        let ghostFail = try await setupSyncedOwnVoice(prefix: "mf4-ghost-fail", voiceID: "v-ghost-fail", dropPhotoAfterSync: true)
+        await ghostFail.engine.testSetInjectSaveError { SimulatedSaveError() }
+        let ghostFailResult = await ghostFail.engine.testHandleOwnZoneRemotelyDeleted()
+        XCTAssertEqual(ghostFailResult.evictedVoiceMemoryCount, 1)
+        XCTAssertEqual(VoiceAudioStore.existingAudioFileURL(for: "v-ghost-fail", in: ghostFail.voiceRoot)?.bucket, .own,
+                       "failed saveLibrary() during ghost eviction must NOT delete Mac Own/ audio")
+
+        let ghostOK = try await setupSyncedOwnVoice(prefix: "mf4-ghost-ok", voiceID: "v-ghost-ok", dropPhotoAfterSync: true)
+        let ghostOKResult = await ghostOK.engine.testHandleOwnZoneRemotelyDeleted()
+        XCTAssertEqual(ghostOKResult.evictedVoiceMemoryCount, 1)
+        XCTAssertNil(try SyncModelCoding.find(VoiceMemory.self, #Predicate { $0.id == "v-ghost-ok" }, in: ModelContext(ghostOK.container)))
+        XCTAssertNil(VoiceAudioStore.existingAudioFileURL(for: "v-ghost-ok", in: ghostOK.voiceRoot),
+                     "committed ghost eviction must remove Mac Own/ audio file")
+
+        // 10B) `applyFetched` remote deletion of `OwnVoiceMemory`: failed save preserves Own/ file; committed save removes Own/ file.
+        let delFail = try await setupSyncedOwnVoice(prefix: "mf4-del-fail", voiceID: "v-del-fail", dropPhotoAfterSync: false)
+        await delFail.engine.testSetInjectSaveError { SimulatedSaveError() }
+        let delFailName = OwnZoneRecordName.make(type: .voiceMemory, wireID: "v-del-fail", key: ownKey)
+        await delFail.engine.testApplyFetched(
+            modifications: [],
+            deletions: [(id: CKRecord.ID(recordName: delFailName, zoneID: ownZoneID), type: "OwnVoiceMemory")]
+        )
+        XCTAssertEqual(VoiceAudioStore.existingAudioFileURL(for: "v-del-fail", in: delFail.voiceRoot)?.bucket, .own,
+                       "failed saveLocal() during remote deletion must NOT delete Mac Own/ audio")
+
+        let delOK = try await setupSyncedOwnVoice(prefix: "mf4-del-ok", voiceID: "v-del-ok", dropPhotoAfterSync: false)
+        let delOKName = OwnZoneRecordName.make(type: .voiceMemory, wireID: "v-del-ok", key: ownKey)
+        await delOK.engine.testApplyFetched(
+            modifications: [],
+            deletions: [(id: CKRecord.ID(recordName: delOKName, zoneID: ownZoneID), type: "OwnVoiceMemory")]
+        )
+        XCTAssertNil(try SyncModelCoding.find(VoiceMemory.self, #Predicate { $0.id == "v-del-ok" }, in: ModelContext(delOK.container)))
+        XCTAssertNil(VoiceAudioStore.existingAudioFileURL(for: "v-del-ok", in: delOK.voiceRoot),
+                     "committed remote deletion must remove Mac Own/ audio file")
+    }
+
+    // MARK: - 11. Round B Must-Fix #5: flushQueuedArrivalsIfReady drops queued .voiceMemory when flag turns OFF mid-batch
+
+    func testFlushQueuedArrivalsDropsVoiceMemoryWhenFlagTurnsOffMidBatch() async throws {
+        let container = try makeContainer()
+        let ctx = container.mainContext
+        let voiceRoot = VoiceAudioStore.rootFolder(in: tempFolder.appending(path: "mf5-store", directoryHint: .isDirectory))
+
+        let trip = Trip(id: "t-mf5", name: "Batch Trip", updatedAt: t0)
+        let photo = MediaItem(id: "m-mf5", captureDate: t0, width: 640, height: 480, trip: trip, updatedAt: t0)
+        ctx.insert(trip); ctx.insert(photo)
+        try ctx.save()
+
+        let flagLock = OSAllocatedUnfairLock<Bool>(initialState: true)
+        let engine = try makeEngine(
+            container: container, folderName: "mf5-engine", voiceAudioRoot: voiceRoot,
+            voiceMemoriesEnabled: { flagLock.withLock { $0 } }
+        )
+        await engine.testCompleteFetchPass(forZoneID: sharedZoneID)
+        await engine.testCompleteFetchPass(forZoneID: ownZoneID)
+        let arrived = OSAllocatedUnfairLock<[SyncArrival]>(initialState: [])
+        await engine.setArrivalsHandler { batch in arrived.withLock { $0.append(contentsOf: batch) } }
+
+        let fixture = try writeSyntheticFixture(name: "mf5-partner-audio", frequencyHz: 520)
+        let incomingDropped = try makeIncomingVoiceCKRecord(
+            id: "v-batch-dropped", mediaID: "m-mf5", authorAccountID: partnerAccount,
+            audioURL: fixture.url, sha256: fixture.sha256, byteCount: fixture.data.count,
+            transcript: "Should drop on flag OFF", space: .shared
+        )
+
+        // Open arrival batch while ON, fetch partner voice (queued), flip flag OFF, then end batch.
+        await engine.testBeginFetchArrivalBatch()
+        await engine.testApplyFetched(modifications: [incomingDropped])
+        XCTAssertTrue(arrived.withLock { $0 }.isEmpty, "arrivals remain queued while fetch batch is open")
+
+        flagLock.withLock { $0 = false }
+        await engine.testEndFetchArrivalBatch()
+        XCTAssertTrue(arrived.withLock { $0 }.isEmpty,
+                      "flushQueuedArrivalsIfReady must drop queued .voiceMemory arrivals when VoiceMemoriesFlag turns OFF mid-batch")
+
+        // Falsifiability control: with flag ON through end of batch, a second voice arrival IS emitted.
+        flagLock.withLock { $0 = true }
+        let incomingDelivered = try makeIncomingVoiceCKRecord(
+            id: "v-batch-delivered", mediaID: "m-mf5", authorAccountID: partnerAccount,
+            audioURL: fixture.url, sha256: fixture.sha256, byteCount: fixture.data.count,
+            transcript: "Delivered while ON", space: .shared
+        )
+        await engine.testBeginFetchArrivalBatch()
+        await engine.testApplyFetched(modifications: [incomingDelivered])
+        await engine.testEndFetchArrivalBatch()
+        let delivered = arrived.withLock { $0 }
+        XCTAssertEqual(delivered.map(\.recordID), ["v-batch-delivered"])
+        XCTAssertEqual(delivered.first?.kind, .voiceMemory)
+    }
+
+    // MARK: - 12. Round B Nit #4: phonePushOnly engine respects live VoiceMemoriesFlag OFF -> ON -> OFF toggle
+
+    func testPhonePushOnlyEngineRespectsLiveVoiceMemoriesFlagToggle() async throws {
+        let container = try makeContainer()
+        let ctx = container.mainContext
+        let voiceRoot = VoiceAudioStore.rootFolder(in: tempFolder.appending(path: "phone-push-store", directoryHint: .isDirectory))
+
+        let sharedTrip = Trip(id: "t-phone-shared", name: "Phone Shared", updatedAt: t0)
+        let privateTrip = Trip(id: "t-phone-private", name: "Phone Private", updatedAt: t0)
+        let sharedPhoto = MediaItem(id: "m-phone-shared", captureDate: t0, width: 640, height: 480, trip: sharedTrip, updatedAt: t0)
+        let privatePhoto = MediaItem(id: "m-phone-private", captureDate: t0, width: 640, height: 480, trip: privateTrip, updatedAt: t0)
+        let fixture = try writeSyntheticFixture(name: "phone-voice", frequencyHz: 440)
+        let storedShared = try VoiceAudioStore.storeSyncedAudio(from: fixture.url, voiceID: "v-phone-shared", bucket: .cache, in: voiceRoot)
+        let storedPrivate = try VoiceAudioStore.storeSyncedAudio(from: fixture.url, voiceID: "v-phone-private", bucket: .cache, in: voiceRoot)
+
+        let vShared = VoiceMemory(
+            id: "v-phone-shared", mediaID: "m-phone-shared", authorAccountID: SyncAccountMap.localAlias,
+            durationSeconds: 0.8, byteCount: storedShared.byteCount, audioSHA256: storedShared.sha256,
+            transcript: "Phone shared voice", createdAt: t0, updatedAt: t0
+        )
+        let vPrivate = VoiceMemory(
+            id: "v-phone-private", mediaID: "m-phone-private", authorAccountID: SyncAccountMap.localAlias,
+            durationSeconds: 0.8, byteCount: storedPrivate.byteCount, audioSHA256: storedPrivate.sha256,
+            transcript: "Phone private voice", createdAt: t0, updatedAt: t0
+        )
+        ctx.insert(sharedTrip); ctx.insert(privateTrip)
+        ctx.insert(sharedPhoto); ctx.insert(privatePhoto)
+        ctx.insert(vShared); ctx.insert(vPrivate)
+        try ctx.save()
+
+        let flagLock = OSAllocatedUnfairLock<Bool>(initialState: false)
+        let root = tempFolder.appending(path: "phone-push-engine", directoryHint: .isDirectory)
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: container,
+            scope: .privateDatabase,
+            zones: [
+                .init(space: .shared, zoneID: sharedZoneID, stateFolder: root.appending(path: "shared", directoryHint: .isDirectory), phonePushOnly: true),
+                .init(space: .own, zoneID: ownZoneID, stateFolder: root.appending(path: "own", directoryHint: .isDirectory), phonePushOnly: true, recordNameKey: ownKey),
+            ],
+            accounts: SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount),
+            previews: SharedPreviewFiles(folder: root.appending(path: "previews", directoryHint: .isDirectory)),
+            voiceAudioRoot: voiceRoot,
+            voiceMemoriesEnabled: { flagLock.withLock { $0 } }
+        )
+        await engine.testMarkZoneComplete(forZoneID: sharedZoneID)
+        await engine.testMarkZoneComplete(forZoneID: ownZoneID)
+
+        // Seed `m-phone-shared` into `.shared` zone base (as synced from Mac) so PhoneWriteRule recognizes it as shared.
+        let sharedPhotoRecord = SyncRecord(type: .mediaItem, id: "m-phone-shared", fields: [
+            SyncSchema.idField: .string("m-phone-shared"),
+            "captureDate": .date(t0),
+            "width": .int(640),
+            "height": .int(480),
+            "updatedAt": .date(t0),
+        ])
+        let sharedPhotoCK = try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+            from: sharedPhotoRecord, space: .shared,
+            recordName: SyncRecordName.make(type: .mediaItem, id: "m-phone-shared"),
+            zoneID: sharedZoneID, systemFields: nil, assetFileByField: { _, _ in nil }
+        ))
+        await engine.testApplyFetched(modifications: [sharedPhotoCK])
+
+        let sharedKey = SyncRecordKey(.voiceMemory, "v-phone-shared")
+        let privateKey = SyncRecordKey(.voiceMemory, "v-phone-private")
+
+        // 1) Flag OFF: both phonePushOnly slots queue 0 voice saves.
+        await engine.phoneSyncPrepare(saved: [sharedKey, privateKey], deleted: [])
+        await engine.testPhoneCatchUp(for: .shared)
+        await engine.testPhoneCatchUp(for: .own)
+        let sharedOff = await engine.testPendingKeys(for: sharedZoneID)
+        let ownOff = await engine.testPendingKeys(for: ownZoneID)
+        XCTAssertTrue(sharedOff.saves.filter { $0.type == .voiceMemory }.isEmpty, "phonePushOnly .shared must queue 0 voice saves while OFF")
+        XCTAssertTrue(ownOff.saves.filter { $0.type == .voiceMemory }.isEmpty, "phonePushOnly .own must queue 0 voice saves while OFF")
+
+        // 2) Flip OFF -> ON on SAME live engine: shared voice goes to .shared + .own; private voice goes to .own only.
+        flagLock.withLock { $0 = true }
+        await engine.phoneSyncPrepare(saved: [sharedKey, privateKey], deleted: [])
+        await engine.testPhoneCatchUp(for: .shared)
+        await engine.testPhoneCatchUp(for: .own)
+        let sharedOn = await engine.testPendingKeys(for: sharedZoneID)
+        let ownOn = await engine.testPendingKeys(for: ownZoneID)
+        XCTAssertTrue(sharedOn.saves.contains(sharedKey), "phonePushOnly .shared must upload shared-photo voice after OFF -> ON")
+        XCTAssertFalse(sharedOn.saves.contains(privateKey), "phonePushOnly .shared must never upload private-photo voice")
+        XCTAssertTrue(ownOn.saves.contains(sharedKey), "phonePushOnly .own must upload shared-photo voice after OFF -> ON")
+        XCTAssertTrue(ownOn.saves.contains(privateKey), "phonePushOnly .own must upload private-photo voice after OFF -> ON")
+
+        _ = await engine.testSendAndConfirmNextBatch(for: .shared)
+        _ = await engine.testSendAndConfirmNextBatch(for: .own)
+
+        // 3) Flip ON -> OFF on SAME live engine: new voice writes are blocked again and 0 deletes are queued.
+        flagLock.withLock { $0 = false }
+        let storedOffAgain = try VoiceAudioStore.storeSyncedAudio(from: fixture.url, voiceID: "v-phone-off-again", bucket: .cache, in: voiceRoot)
+        ctx.insert(VoiceMemory(
+            id: "v-phone-off-again", mediaID: "m-phone-shared", authorAccountID: SyncAccountMap.localAlias,
+            durationSeconds: 0.8, byteCount: storedOffAgain.byteCount, audioSHA256: storedOffAgain.sha256,
+            transcript: "Blocked after ON -> OFF", createdAt: t0.addingTimeInterval(60), updatedAt: t0.addingTimeInterval(60)
+        ))
+        try ctx.save()
+        let offAgainKey = SyncRecordKey(.voiceMemory, "v-phone-off-again")
+        await engine.phoneSyncPrepare(saved: [offAgainKey], deleted: [])
+        await engine.testPhoneCatchUp(for: .shared)
+        await engine.testPhoneCatchUp(for: .own)
+        let sharedOffAgain = await engine.testPendingKeys(for: sharedZoneID)
+        let ownOffAgain = await engine.testPendingKeys(for: ownZoneID)
+        XCTAssertFalse(sharedOffAgain.saves.contains(offAgainKey), "phonePushOnly .shared must block new voice after ON -> OFF")
+        XCTAssertFalse(ownOffAgain.saves.contains(offAgainKey), "phonePushOnly .own must block new voice after ON -> OFF")
+        XCTAssertTrue(sharedOffAgain.deletes.filter { $0.type == .voiceMemory }.isEmpty)
+        XCTAssertTrue(ownOffAgain.deletes.filter { $0.type == .voiceMemory }.isEmpty)
     }
 }

@@ -1817,7 +1817,7 @@ class VoiceMemoriesScenario:
         return "transcript edit synced and evicted audio re-fetched on demand"
 
     def step_leave_cleanup(self) -> str:
-        self.partner.send("seedVoiceMemory", id="partner-own-voice", photo="lab-partner-1-p0",
+        self.partner.send("seedVoiceMemory", id="partner-own-voice", photo="lab-partner-own-p0",
                           transcript="Partner own voice")
         self.partner.send("leave", sendFirst="false")
         p_snap = self.partner.send("snapshot")
