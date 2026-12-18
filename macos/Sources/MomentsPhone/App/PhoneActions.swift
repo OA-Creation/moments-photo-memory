@@ -445,9 +445,16 @@ final class PhoneActions {
     /// one is open, else the saved own memory, else empty.
     func memoryText(for photoID: String) -> String {
         if let draft = memoryDrafts[photoID] { return draft }
+        return savedOwnMemoryText(for: photoID) ?? ""
+    }
+
+    /// Persisted own memory text for `photoID` (never reads unsaved in-progress
+    /// drafts so typing before saving never unseals a partner's blind box).
+    func savedOwnMemoryText(for photoID: String) -> String? {
         _ = store.chapterSourcesRevision
         _ = store.writtenTextRevision
-        return liveItem(id: photoID)?.ownMemory?.text ?? ""
+        let text: String = liveItem(id: photoID)?.ownMemory?.text ?? ""
+        return text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : text
     }
 
     /// True while a writing sitting is open for `photoID`.
@@ -494,11 +501,40 @@ final class PhoneActions {
         return notes.lastOrganizedAt(for: item)
     }
 
+    /// Returns `false` when `CoupleRitualsFlag` is on and the author's saved
+    /// memory is sealed waiting for the partner (`BlindBoxState.waitingForPartner`),
+    /// preventing AI organize from sending sealed prose or emitting unsealed
+    /// synced `PhotoNote`, `CollectionMemory`, or `PlaceNote` rows.
+    static func shouldOrganizeAddedWords(
+        storedMemory: Memory?,
+        hasPartnerWrittenMemory: Bool,
+        ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled
+    ) -> Bool {
+        guard ritualsEnabled, let storedMemory, storedMemory.isSealedUntilBothWritten else { return true }
+        let state = BlindBoxRules.evaluate(BlindBoxInput(
+            ownText: storedMemory.text,
+            partnerText: hasPartnerWrittenMemory ? "partner" : nil,
+            ownSealed: true,
+            partnerSealed: false
+        ))
+        return state != .waitingForPartner
+    }
+
     /// Retries a failed or offline-queued AI organize pass for `photoID`
     /// immediately in the background without blocking the UI.
     @discardableResult
-    func retryOrganizing(for photoID: String) -> Bool {
+    func retryOrganizing(
+        for photoID: String,
+        ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled
+    ) -> Bool {
         guard let item = liveItem(id: photoID) else { return false }
+        guard Self.shouldOrganizeAddedWords(
+            storedMemory: item.ownMemory,
+            hasPartnerWrittenMemory: item.hasPartnerWrittenMemory,
+            ritualsEnabled: ritualsEnabled
+        ) else {
+            return false
+        }
         return notes.retry(for: item, context: context)
     }
 
@@ -554,11 +590,24 @@ final class PhoneActions {
 
     /// Read-only earlier version history for one memory (`MemoryRevision`),
     /// sorted newest first via `WritingEarlierVersionLayout`.
-    func memoryVersionHistory(for memoryID: String) -> WritingMemoryVersionHistory? {
+    /// Returns `nil` for a sealed partner blind-box memory until both write.
+    func memoryVersionHistory(
+        for memoryID: String,
+        ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled
+    ) -> WritingMemoryVersionHistory? {
         _ = store.writtenTextRevision
         var descriptor = FetchDescriptor<Memory>(predicate: #Predicate<Memory> { $0.id == memoryID })
         descriptor.fetchLimit = 1
         guard let memory = try? context.fetch(descriptor).first else { return nil }
+        let siblings: [Memory] = memory.mediaItem?.writtenMemories ?? [memory]
+        if BlindBoxVisibility.shouldMask(
+            memory,
+            among: siblings,
+            surface: .detail,
+            enabled: ritualsEnabled
+        ) {
+            return nil
+        }
         let revisions: [WritingEarlierVersion] = memory.revisions.map { (revision: MemoryRevision) -> WritingEarlierVersion in
             WritingEarlierVersion(
                 id: revision.id,
@@ -602,17 +651,24 @@ final class PhoneActions {
     /// Read-only supplementary data for `WritingPage` (exact pre-override
     /// place origin, `PlaceNote` description, and per-memory earlier versions).
     /// Backed by a revision-keyed in-memory cache so repeated lookups hit RAM.
-    func writingSupplementary(for photoID: String) -> WritingSupplementaryData {
+    func writingSupplementary(
+        for photoID: String,
+        ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled
+    ) -> WritingSupplementaryData {
+        let usesDefaultFlag: Bool = ritualsEnabled == CoupleRitualsFlag.isEnabled
         let key = currentSupplementaryCacheKey
-        if cachedSupplementaryKey != key {
-            cachedSupplementaryKey = key
-            cachedSupplementaryByPhotoID.removeAll(keepingCapacity: true)
+        if usesDefaultFlag {
+            if cachedSupplementaryKey != key {
+                cachedSupplementaryKey = key
+                cachedSupplementaryByPhotoID.removeAll(keepingCapacity: true)
+            }
+            let currentFix: PhotoNoteService.PlaceFix? = placeFix(for: photoID)
+            if let entry = cachedSupplementaryByPhotoID[photoID],
+               entry.placeFixNoteID == currentFix?.noteID {
+                return entry.data
+            }
         }
         let currentFix: PhotoNoteService.PlaceFix? = placeFix(for: photoID)
-        if let entry = cachedSupplementaryByPhotoID[photoID],
-           entry.placeFixNoteID == currentFix?.noteID {
-            return entry.data
-        }
         writingSupplementaryFetchCount &+= 1
         let item: MediaItem? = liveItem(id: photoID)
         let origin: String? = placeCorrectionOrigin(for: photoID)
@@ -620,7 +676,7 @@ final class PhoneActions {
         let description: WritingPlaceDescription? = placeDescription(forPlace: activePlace)
         var versions: [String: WritingMemoryVersionHistory] = [:]
         for memory in item?.memories ?? [] {
-            if let history = memoryVersionHistory(for: memory.id) {
+            if let history = memoryVersionHistory(for: memory.id, ritualsEnabled: ritualsEnabled) {
                 versions[memory.id] = history
             }
         }
@@ -629,10 +685,12 @@ final class PhoneActions {
             placeDescription: description,
             versionsByMemoryID: versions
         )
-        cachedSupplementaryByPhotoID[photoID] = CachedWritingSupplementaryEntry(
-            placeFixNoteID: currentFix?.noteID,
-            data: data
-        )
+        if usesDefaultFlag {
+            cachedSupplementaryByPhotoID[photoID] = CachedWritingSupplementaryEntry(
+                placeFixNoteID: currentFix?.noteID,
+                data: data
+            )
+        }
         return data
     }
 
@@ -825,7 +883,10 @@ final class PhoneActions {
     /// the trimmed text actually changed. Leaving without changes closes quietly
     /// with zero side effects (no save, no finish counter bump, no AI request).
     @discardableResult
-    func finishWriting(for photoID: String) -> Bool {
+    func finishWriting(
+        for photoID: String,
+        ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled
+    ) -> Bool {
         writingSessions[photoID]?.saveTask?.cancel()
         writingSessions[photoID]?.saveTask = nil
         guard let session = writingSessions[photoID] else {
@@ -865,7 +926,12 @@ final class PhoneActions {
             }
             writingSessions.removeValue(forKey: photoID)
             memoryFinishedCount[photoID, default: 0] += 1
-            if let item = liveItem(id: photoID) {
+            if let item = liveItem(id: photoID),
+               Self.shouldOrganizeAddedWords(
+                   storedMemory: item.ownMemory,
+                   hasPartnerWrittenMemory: item.hasPartnerWrittenMemory,
+                   ritualsEnabled: ritualsEnabled
+               ) {
                 notes.organize(addedWords, for: item, context: context)
             }
             return true

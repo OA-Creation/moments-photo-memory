@@ -211,24 +211,44 @@ struct RecentUpdateRowView: View {
     private var subtitleLine: some View {
         switch row {
         case .single(let item):
-            TranslatedTextBlock(
-                itemID: item.id,
-                text: item.preview,
-                author: .partner,
-                glossary: glossary,
-                presentation: RecentUpdateTranslationSupport.presentation(
-                    isAccessibilitySize: dynamicTypeSize.isAccessibilitySize
-                ),
-                font: PaperType.comment,
-                foregroundStyle: Paper.muted,
-                lineSpacing: 0,
-                translationContext: {
-                    RecentUpdateTranslationSupport.context(for: item)
-                },
-                accessibilityIDPrefix: "recent.update.preview"
-            )
-            .multilineTextAlignment(.leading)
-            .truncationMode(.tail)
+            if item.isMasked {
+                HStack(alignment: .top, spacing: 5) {
+                    Image(systemName: "envelope")
+                        .font(.caption)
+                        .foregroundStyle(Paper.partner)
+                        .inlineIcon()
+                        .accessibilityHidden(true)
+                    Text(verbatim: item.preview)
+                        .font(.caption)
+                        .foregroundStyle(Paper.muted)
+                        .lineLimit(RecentUpdateTranslationSupport.lineLimit(
+                            isAccessibilitySize: dynamicTypeSize.isAccessibilitySize
+                        ))
+                        .multilineTextAlignment(.leading)
+                        .truncationMode(.tail)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("recent.update.preview.masked")
+            } else {
+                TranslatedTextBlock(
+                    itemID: item.id,
+                    text: item.preview,
+                    author: .partner,
+                    glossary: glossary,
+                    presentation: RecentUpdateTranslationSupport.presentation(
+                        isAccessibilitySize: dynamicTypeSize.isAccessibilitySize
+                    ),
+                    font: PaperType.comment,
+                    foregroundStyle: Paper.muted,
+                    lineSpacing: 0,
+                    translationContext: {
+                        RecentUpdateTranslationSupport.context(for: item)
+                    },
+                    accessibilityIDPrefix: "recent.update.preview"
+                )
+                .multilineTextAlignment(.leading)
+                .truncationMode(.tail)
+            }
         case .chapterSummary(let summary):
             if isPartnerNamedChapter {
                 TranslatedTextBlock(
@@ -1444,9 +1464,24 @@ struct RecentOnThisDayCardView: View {
                         let author = line.isOwn ? myName : partnerName
                         let prefix = Text(verbatim: "\(author): ").fontWeight(.medium).foregroundStyle(line.isOwn ? Paper.accent : Paper.partner)
                         let snippet = Text(verbatim: line.text).foregroundStyle(Paper.muted)
-                        Text("\(prefix)\(snippet)")
-                            .font(PaperType.comment).lineLimit(highlight.memoryLines.count > 1 ? 1 : 2)
-                            .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true).truncationMode(.tail)
+                        if line.isMasked {
+                            HStack(alignment: .top, spacing: 5) {
+                                Image(systemName: "envelope")
+                                    .font(.caption)
+                                    .foregroundStyle(Paper.partner)
+                                    .inlineIcon()
+                                    .accessibilityHidden(true)
+                                Text("\(prefix)\(snippet)")
+                                    .font(.caption).lineLimit(highlight.memoryLines.count > 1 ? 1 : 2)
+                                    .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true).truncationMode(.tail)
+                            }
+                            .accessibilityElement(children: .combine)
+                            .accessibilityIdentifier("recent.onThisDay.memory.masked")
+                        } else {
+                            Text("\(prefix)\(snippet)")
+                                .font(PaperType.comment).lineLimit(highlight.memoryLines.count > 1 ? 1 : 2)
+                                .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true).truncationMode(.tail)
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)

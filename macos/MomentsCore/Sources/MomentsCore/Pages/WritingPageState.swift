@@ -16,6 +16,7 @@ public struct WritingMemoryItem: Identifiable, Equatable, Sendable {
     public let isOwn: Bool
     public let isUnsent: Bool
     public let isOpened: Bool
+    public let isMasked: Bool
 
     public init(
         id: String,
@@ -23,7 +24,8 @@ public struct WritingMemoryItem: Identifiable, Equatable, Sendable {
         text: String,
         isOwn: Bool,
         isUnsent: Bool,
-        isOpened: Bool
+        isOpened: Bool,
+        isMasked: Bool = false
     ) {
         self.id = id
         self.memoryID = memoryID
@@ -31,6 +33,7 @@ public struct WritingMemoryItem: Identifiable, Equatable, Sendable {
         self.isOwn = isOwn
         self.isUnsent = isUnsent
         self.isOpened = isOpened
+        self.isMasked = isMasked
     }
 }
 
@@ -40,11 +43,13 @@ public struct WritingMemoryInput: Equatable, Sendable {
     public let memoryID: String
     public let text: String
     public let isOwn: Bool
+    public let isMasked: Bool
 
-    public init(memoryID: String, text: String, isOwn: Bool) {
+    public init(memoryID: String, text: String, isOwn: Bool, isMasked: Bool = false) {
         self.memoryID = memoryID
         self.text = text
         self.isOwn = isOwn
+        self.isMasked = isMasked
     }
 }
 
@@ -128,7 +133,8 @@ public enum WritingPageLayout {
                 text: entry.text,
                 isOwn: false,
                 isUnsent: unsentMemoryIDs.contains(entry.memoryID),
-                isOpened: openedMemoryID != nil && entry.memoryID == openedMemoryID
+                isOpened: !entry.isMasked && openedMemoryID != nil && entry.memoryID == openedMemoryID,
+                isMasked: entry.isMasked
             ))
         }
 

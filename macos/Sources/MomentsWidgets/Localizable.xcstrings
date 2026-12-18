@@ -97,6 +97,22 @@
         }
       }
     },
+    "Already written — yours and theirs open together" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Schon geschrieben – ihr öffnet beide zusammen"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "对方已经写好了，等你也写完再一起打开"
+          }
+        }
+      }
+    },
     "Latest from Your Partner" : {
       "localizations" : {
         "de" : {
@@ -205,22 +221,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "解锁后查看内容"
-          }
-        }
-      }
-    },
-    "Write yours to open together" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Schreib deine Erinnerung, um gemeinsam zu öffnen"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "写完你的回忆即可一起拆开"
           }
         }
       }

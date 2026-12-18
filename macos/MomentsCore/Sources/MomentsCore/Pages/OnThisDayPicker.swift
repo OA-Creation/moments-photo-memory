@@ -22,8 +22,10 @@ public enum OnThisDayPicker {
     }
 
     public struct MemoryLine: Equatable, Hashable, Sendable {
-        public let text: String; public let isOwn: Bool
-        public init(text: String, isOwn: Bool) { self.text = text; self.isOwn = isOwn }
+        public let text: String; public let isOwn: Bool; public let isMasked: Bool
+        public init(text: String, isOwn: Bool, isMasked: Bool = false) {
+            self.text = text; self.isOwn = isOwn; self.isMasked = isMasked
+        }
     }
 
     public struct Candidate: Equatable, Hashable, Sendable {
@@ -175,7 +177,7 @@ public enum OnThisDayPicker {
         guard maxLines > 0 else { return [] }
         let cleaned = raw.compactMap { line -> MemoryLine? in
             let first = line.text.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty } ?? ""
-            return first.isEmpty ? nil : MemoryLine(text: first, isOwn: line.isOwn)
+            return first.isEmpty ? nil : MemoryLine(text: first, isOwn: line.isOwn, isMasked: line.isMasked)
         }
         if maxLines >= 2, let partner = cleaned.first(where: { !$0.isOwn }), let own = cleaned.first(where: \.isOwn) { return [partner, own] }
         return Array(cleaned.prefix(maxLines))
