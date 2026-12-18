@@ -47,8 +47,10 @@ final class PhoneDailyStore {
     private(set) var readMomentIDs: Set<String>
     private(set) var revision = 0
     private(set) var bindingsRevision = 0
+    private(set) var isLockedForForeignAccount = false
 
     var isDailyCirclesEnabled: Bool { dailyCirclesEnabledProvider() }
+    var isBindingsAvailable: Bool { isDailyCirclesEnabled && !isLockedForForeignAccount && !isAccountLockedProvider() }
 
     @ObservationIgnored private let container: ModelContainer
     @ObservationIgnored private let shelf: ChapterShelf
@@ -56,10 +58,12 @@ final class PhoneDailyStore {
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let sharingScopeProvider: @MainActor () -> SharingScope
     @ObservationIgnored private let dailyCirclesEnabledProvider: @MainActor () -> Bool
-    @ObservationIgnored private let decisionStore: any DecisionStore
+    @ObservationIgnored private let isAccountLockedProvider: @MainActor () -> Bool
+    @ObservationIgnored private let decisionStore: (any DecisionStore)?
     @ObservationIgnored private let calendar: Calendar
     @ObservationIgnored private let onLocalSave: (Set<SyncRecordKey>, Set<SyncRecordKey>) -> Void
     @ObservationIgnored private let onPromoted: (@MainActor (DailyPromotionResult) -> Void)?
+    @ObservationIgnored nonisolated(unsafe) private var decisionObserver: (any NSObjectProtocol)?
     @ObservationIgnored var reactionLookup: (String, String, ModelContext) throws -> DailyReaction? = { momentID, accountID, context in
         try DailyReaction.lookup(dailyMomentID: momentID, accountID: accountID, in: context)
     }
@@ -71,7 +75,8 @@ final class PhoneDailyStore {
         defaults: UserDefaults = .standard,
         sharingScope: @escaping @MainActor () -> SharingScope = { .selectedTrips([]) },
         dailyCirclesEnabled: @escaping @MainActor () -> Bool = { DailyCirclesFlag.isEnabled },
-        decisionStore: any DecisionStore = LibraryDecisions.shared,
+        isAccountLocked: @escaping @MainActor () -> Bool = { false },
+        decisionStore: (any DecisionStore)? = nil,
         calendar: Calendar = .current,
         onLocalSave: @escaping (Set<SyncRecordKey>, Set<SyncRecordKey>) -> Void = { _, _ in },
         onPromoted: (@MainActor (DailyPromotionResult) -> Void)? = nil
@@ -79,8 +84,37 @@ final class PhoneDailyStore {
         self.container = container; self.shelf = shelf; self.previews = previews; self.defaults = defaults
         self.readMomentIDs = Set(defaults.stringArray(forKey: Self.readMomentIDsKey) ?? [])
         self.sharingScopeProvider = sharingScope; self.dailyCirclesEnabledProvider = dailyCirclesEnabled
+        self.isAccountLockedProvider = isAccountLocked
         self.decisionStore = decisionStore; self.calendar = calendar
         self.onLocalSave = onLocalSave; self.onPromoted = onPromoted
+        self.decisionObserver = NotificationCenter.default.addObserver(
+            forName: .libraryDecisionChanged,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            if let key = notification.object as? String, key != PeopleDecisionKeys.recipientBindings {
+                return
+            }
+            MainActor.assumeIsolated {
+                self?.reloadPersonBindings()
+            }
+        }
+    }
+
+    deinit {
+        if let decisionObserver {
+            NotificationCenter.default.removeObserver(decisionObserver)
+        }
+    }
+
+    /// Freezes and clears daily/binding state immediately when a foreign iCloud
+    /// account is observed mid-session so stale bindings can neither display nor mutate.
+    func lockForForeignAccountSwitch() {
+        isLockedForForeignAccount = true
+        if !moments.isEmpty || !circles.isEmpty { moments = []; circles = []; revision &+= 1 }
+        if !bindingCircles.isEmpty || !personBindings.isEmpty {
+            bindingCircles = []; personBindings = PersonRecipientBindings(); bindingsRevision &+= 1
+        }
     }
 
     var preview: DailyFeedPreview {
@@ -108,7 +142,7 @@ final class PhoneDailyStore {
     }
 
     func refresh() {
-        guard isDailyCirclesEnabled else {
+        guard isBindingsAvailable else {
             if !moments.isEmpty || !circles.isEmpty { moments = []; circles = []; revision &+= 1 }
             if !bindingCircles.isEmpty || !personBindings.isEmpty {
                 bindingCircles = []; personBindings = PersonRecipientBindings(); bindingsRevision &+= 1
@@ -455,21 +489,21 @@ final class PhoneDailyStore {
     }
 
     func reloadPersonBindings() {
-        let loaded = PersonBindingStore.activeBindings(decisionStore, dailyCirclesEnabled: isDailyCirclesEnabled)
+        let loaded = isBindingsAvailable ? readStoredPersonBindings() : PersonRecipientBindings()
         if personBindings != loaded { personBindings = loaded; bindingsRevision &+= 1 }
-        if !isDailyCirclesEnabled, !bindingCircles.isEmpty {
+        if !isBindingsAvailable, !bindingCircles.isEmpty {
             bindingCircles = []; bindingsRevision &+= 1
         }
     }
 
     func binding(for personID: String) -> PersonRecipientBinding? {
-        guard isDailyCirclesEnabled else { return nil }
+        guard isBindingsAvailable else { return nil }
         _ = bindingsRevision
         return personBindings.binding(for: personID)
     }
 
     func circleName(for circleID: String) -> String? {
-        guard isDailyCirclesEnabled else { return nil }
+        guard isBindingsAvailable else { return nil }
         return bindingCircles.first(where: { $0.id == circleID })?.name
             ?? circles.first(where: { $0.id == circleID })?.name
     }
@@ -478,11 +512,11 @@ final class PhoneDailyStore {
     func setPersonBinding(
         for personID: String, target: PersonRecipientTarget, autoSend: Bool = false, relation: PersonRelation?, now: Date = .now
     ) throws -> PersonRecipientBindings {
-        guard isDailyCirclesEnabled else { return PersonRecipientBindings() }
-        let relations = PersonRelations(relation.map { [personID: $0] } ?? [:])
-        let updated = try PersonBindingStore.setBinding(
-            for: personID, target: target, autoSend: autoSend, relations: relations, defaults: decisionStore, now: now
+        guard isBindingsAvailable else { return PersonRecipientBindings() }
+        let updated = try readStoredPersonBindings().setting(
+            target, autoSend: autoSend, for: personID, relation: relation, updatedAt: now
         )
+        guard persistPersonBindings(updated, now: now) else { return personBindings }
         personBindings = updated; bindingsRevision &+= 1
         onLocalSave([SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.personRecipientBindingsRecordID)], [])
         return updated
@@ -490,7 +524,7 @@ final class PhoneDailyStore {
 
     @discardableResult
     func setPartnerAutoSend(_ enabled: Bool, for personID: String, relation: PersonRelation?, now: Date = .now) throws -> PersonRecipientBindings {
-        guard isDailyCirclesEnabled else { return PersonRecipientBindings() }
+        guard isBindingsAvailable else { return PersonRecipientBindings() }
         guard let existing = personBindings.binding(for: personID),
               PersonRecipientBindings.canEnableAutoSend(relation: relation, target: existing.target) else { return personBindings }
         return try setPersonBinding(for: personID, target: existing.target, autoSend: enabled, relation: relation, now: now)
@@ -498,14 +532,41 @@ final class PhoneDailyStore {
 
     @discardableResult
     func removePersonBinding(for personID: String) -> PersonRecipientBindings {
-        guard isDailyCirclesEnabled else { return PersonRecipientBindings() }
-        let before = personBindings
-        let updated = PersonBindingStore.removeBinding(for: personID, defaults: decisionStore)
-        guard updated != before else { return updated }
+        guard isBindingsAvailable else { return PersonRecipientBindings() }
+        let before = readStoredPersonBindings()
+        let updated = before.removing(personID: personID)
+        guard updated != before else {
+            if personBindings != updated { personBindings = updated; bindingsRevision &+= 1 }
+            return updated
+        }
+        guard persistPersonBindings(updated, now: .now) else { return personBindings }
         personBindings = updated; bindingsRevision &+= 1
         let syncKey = SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.personRecipientBindingsRecordID)
         onLocalSave(updated.isEmpty ? [] : [syncKey], updated.isEmpty ? [syncKey] : [])
         return updated
+    }
+
+    private func readStoredPersonBindings() -> PersonRecipientBindings {
+        if let decisionStore {
+            return PersonBindingStore.activeBindings(decisionStore, dailyCirclesEnabled: isBindingsAvailable)
+        }
+        return PersonBindingStore.bindings(in: ModelContext(container))
+    }
+
+    private func persistPersonBindings(_ updated: PersonRecipientBindings, now: Date) -> Bool {
+        if let decisionStore {
+            PersonBindingStore.save(updated, defaults: decisionStore)
+            return true
+        }
+        let writeContext = ModelContext(container)
+        writeContext.autosaveEnabled = false
+        PersonBindingStore.write(updated, in: writeContext, now: now)
+        guard writeContext.saveOrReport() else {
+            writeContext.rollback()
+            return false
+        }
+        LibraryDecisions.shared.reloadFromStore()
+        return true
     }
 
     private func refreshBindingCircles(in readContext: ModelContext) {

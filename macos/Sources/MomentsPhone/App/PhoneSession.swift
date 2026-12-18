@@ -125,7 +125,7 @@ final class PhoneSession {
             onLocalSave: reportSave
         )
         daily = Self.makeDailyStore(
-            container: container, shelf: shelf, sharing: sharing,
+            container: container, shelf: shelf, status: status, sharing: sharing,
             previews: dailyPreviews, defaults: dailyDefaults, dailyCirclesEnabled: dailyCirclesEnabled,
             onLocalSave: reportSave
         )
@@ -189,7 +189,7 @@ final class PhoneSession {
             onLocalSave: reportSave
         )
         daily = Self.makeDailyStore(
-            container: container, shelf: shelf, sharing: sharing,
+            container: container, shelf: shelf, status: status, sharing: sharing,
             previews: dailyPreviews, defaults: dailyDefaults, dailyCirclesEnabled: dailyCirclesEnabled,
             onLocalSave: reportSave
         )
@@ -200,7 +200,7 @@ final class PhoneSession {
     #endif
 
     private static func makeDailyStore(
-        container: ModelContainer, shelf: ChapterShelf, sharing: SharingController?,
+        container: ModelContainer, shelf: ChapterShelf, status: PhoneStatus, sharing: SharingController?,
         previews: SharedPreviewFiles?, defaults: UserDefaults = .standard,
         dailyCirclesEnabled: @escaping @MainActor () -> Bool = { DailyCirclesFlag.isEnabled },
         onLocalSave: @escaping (Set<SyncRecordKey>, Set<SyncRecordKey>) -> Void = { _, _ in }
@@ -212,6 +212,7 @@ final class PhoneSession {
                 return shelf?.sharedChapterIDs.map(SharingScope.selectedTrips) ?? .wholeLibrary
             },
             dailyCirclesEnabled: dailyCirclesEnabled,
+            isAccountLocked: { [weak status] in status?.connection == .otherAccount },
             onLocalSave: onLocalSave
         )
     }
@@ -457,6 +458,7 @@ final class PhoneSession {
         if !LibraryOwnership.maySync(owner: library.owner, account: mark),
            status.connection != .otherAccount {
             status.connection = .otherAccount
+            daily.lockForForeignAccountSwitch()
             if status.invitationState == .pending { status.invitationState = .idle }
             MomentsLog.notice(.sharing, "phone-library-of-another-account")
         }
@@ -499,6 +501,7 @@ final class PhoneSession {
                 drainPendingInvitation()
             } else if status.connection != .otherAccount {
                 status.connection = .otherAccount
+                daily.lockForForeignAccountSwitch()
                 if status.invitationState == .pending { status.invitationState = .idle }
                 MomentsLog.notice(.sharing, "phone-library-of-another-account")
             }
@@ -938,11 +941,11 @@ final class PhoneSession {
         for (id, name) in [("demo-circle-friends", "Friends"), ("demo-circle-family", "Family")] where !existingCircles.contains(id) {
             context.insert(DailyCircle(id: id, zoneName: "moments-circle-\(id)", name: name, kind: .group))
         }
-        try context.save()
         let relations = PersonRelations(stored: relationMap), now = Date(timeIntervalSince1970: 1_750_000_000)
         var initial = try PersonRecipientBindings().setting(.partner, autoSend: true, for: "demo-person-alex", relation: relations.relation(of: "demo-person-alex"), updatedAt: now)
         initial = try initial.setting(.circle("demo-circle-friends"), autoSend: false, for: "demo-person-sam", relation: relations.relation(of: "demo-person-sam"), updatedAt: now)
-        PersonBindingStore.save(initial, defaults: LibraryDecisions.shared)
+        PersonBindingStore.write(initial, in: context, now: now)
+        try context.save()
     }
 
     private static func seedTranslationSamples(context: ModelContext) throws {

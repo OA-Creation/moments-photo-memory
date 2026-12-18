@@ -353,7 +353,13 @@ final class CircleSharingManager {
         _ = try? await context.unregisterSlot(zoneID, isSharedDatabase, true)
         try? SyncStateStore(folder: SyncStateStore.circleEngineFolder(accountFolder: context.accountFolder, circleID: circleID)).reset()
         Self.removeAccountIndex(circleID: circleID, accountFolder: context.accountFolder)
-        return try Self.purgeLocalCircleData(circleID: circleID, in: context.modelContainer)
+        let hadCircleBindings = PersonBindingStore.bindings(in: ModelContext(context.modelContainer))
+            .values.values.contains { $0.target == .circle(circleID) }
+        let purged = try Self.purgeLocalCircleData(circleID: circleID, in: context.modelContainer)
+        if hadCircleBindings {
+            context.scheduleSync(false)
+        }
+        return purged
     }
     @discardableResult
     static func purgeLocalCircleData(circleID: String, in container: ModelContainer) throws -> Int {
@@ -366,7 +372,11 @@ final class CircleSharingManager {
             for moment in moments { context.delete(moment) }
         }
         for circle in try context.fetch(FetchDescriptor<DailyCircle>(predicate: #Predicate { $0.id == validID })) { context.delete(circle) }
+        let (_, bindingsChanged) = PersonBindingStore.removeCircleBindings(circleID: validID, in: context)
         try context.save()
+        if bindingsChanged {
+            PersonBindingStore.notifyBindingsChangedInStore()
+        }
         return moments.count
     }
     static func validateCircleID(_ rawID: String) throws -> String {

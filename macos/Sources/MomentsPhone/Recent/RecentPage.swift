@@ -443,7 +443,7 @@ struct RecentPage: View {
     }
 
     private func makePersonBindingMenuState() -> RecentPersonBindingMenuState? {
-        guard let daily, daily.isDailyCirclesEnabled else { return nil }
+        guard let daily, daily.isBindingsAvailable else { return nil }
         _ = daily.bindingsRevision
         let entries = people?.people ?? []
         let summaries = entries.map { PersonBindingPersonSummary(id: $0.id, name: $0.name, relation: $0.relation, photoCount: $0.photoCount) }

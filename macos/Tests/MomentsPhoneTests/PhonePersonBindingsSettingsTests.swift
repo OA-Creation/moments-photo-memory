@@ -137,7 +137,7 @@ final class PhonePersonBindingsSettingsTests: XCTestCase {
         )
         XCTAssertTrue(setResult.isEmpty)
         XCTAssertEqual(saveCount, 0)
-        XCTAssertTrue(PersonBindingStore.bindings(LibraryDecisions.shared).isEmpty)
+        XCTAssertTrue(PersonBindingStore.bindings(in: ModelContext(session.container)).isEmpty)
 
         let toggleResult = try session.daily.setPartnerAutoSend(true, for: "p-partner", relation: .kind(.partner))
         XCTAssertTrue(toggleResult.isEmpty)
@@ -168,9 +168,151 @@ final class PhonePersonBindingsSettingsTests: XCTestCase {
         // Mutations remain blocked after flipping OFF (persisted store stays untouched, no new sync notification).
         _ = session.daily.removePersonBinding(for: "p-partner")
         XCTAssertEqual(saveCount, savedWhileOn)
-        XCTAssertNotNil(PersonBindingStore.bindings(LibraryDecisions.shared).binding(for: "p-partner"))
-        // Clean up seeded decision key so sibling tests start empty.
-        PersonBindingStore.save(PersonRecipientBindings(), defaults: LibraryDecisions.shared)
+        XCTAssertNotNil(PersonBindingStore.bindings(in: ModelContext(session.container)).binding(for: "p-partner"))
+    }
+
+    func testPersonBindingsPersistInLocalDecisionAndDoNotLeakAcrossSessions() throws {
+        let sessionA = try PhoneSession.openInMemory(
+            scenario: .threeChapters,
+            startsStore: false,
+            dailyCirclesEnabled: { true }
+        )
+        try sessionA.daily.setPersonBinding(
+            for: "p-partner",
+            target: .partner,
+            autoSend: true,
+            relation: .kind(.partner)
+        )
+
+        // Synchronous LocalDecision persistence in session A's container (no async flush needed).
+        let persistedInA = PersonBindingStore.bindings(in: ModelContext(sessionA.container))
+        XCTAssertEqual(persistedInA.binding(for: "p-partner")?.target, .partner)
+        XCTAssertEqual(persistedInA.binding(for: "p-partner")?.autoSend, true)
+
+        // Opening a second session in the same process must never inherit session A's bindings.
+        let sessionB = try PhoneSession.openInMemory(
+            scenario: .threeChapters,
+            startsStore: false,
+            dailyCirclesEnabled: { true }
+        )
+        sessionB.daily.refresh()
+        XCTAssertTrue(sessionB.daily.personBindings.isEmpty)
+        XCTAssertNil(sessionB.daily.binding(for: "p-partner"))
+        XCTAssertTrue(PersonBindingStore.bindings(in: ModelContext(sessionB.container)).isEmpty)
+    }
+
+    func testLeaveSharingAndCirclePurgeClearMatchingBindingsAndNotifyStore() throws {
+        let session = try PhoneSession.openInMemory(
+            scenario: .threeChapters,
+            startsStore: false,
+            dailyCirclesEnabled: { true }
+        )
+        let context = session.container.mainContext
+        context.insert(DailyCircle(id: "c-friends", zoneName: "moments-circle-c-friends", name: "Friends", kind: .group))
+        context.insert(DailyCircle(id: "c-family", zoneName: "moments-circle-c-family", name: "Family", kind: .group))
+        try context.save()
+        session.daily.refresh()
+
+        try session.daily.setPersonBinding(for: "p-partner", target: .partner, autoSend: true, relation: .kind(.partner))
+        try session.daily.setPersonBinding(for: "p-friend", target: .circle("c-friends"), autoSend: false, relation: .kind(.friend))
+        try session.daily.setPersonBinding(for: "p-mom", target: .circle("c-family"), autoSend: false, relation: .kind(.mother))
+
+        // Leaving / dissolving a circle purges its bindings from LocalDecision and notifies PhoneDailyStore.
+        _ = try CircleSharingManager.purgeLocalCircleData(circleID: "c-friends", in: session.container)
+        XCTAssertNil(PersonBindingStore.bindings(in: ModelContext(session.container)).binding(for: "p-friend"))
+        XCTAssertNil(session.daily.binding(for: "p-friend"))
+        XCTAssertEqual(session.daily.binding(for: "p-partner")?.target, .partner)
+        XCTAssertEqual(session.daily.binding(for: "p-mom")?.target, .circle("c-family"))
+
+        // Leaving couple sharing (removeReceivedRecords) clears `.partner` bindings while keeping remaining circles.
+        try SharingController.removeReceivedRecords(in: session.container, previews: nil, removeThumbnails: false)
+        XCTAssertNil(PersonBindingStore.bindings(in: ModelContext(session.container)).binding(for: "p-partner"))
+        XCTAssertNil(session.daily.binding(for: "p-partner"))
+        XCTAssertEqual(session.daily.binding(for: "p-mom")?.target, .circle("c-family"))
+
+        // Owner stopping sharing (`clearPartnerBindings`) also removes `.partner` bindings cleanly.
+        try session.daily.setPersonBinding(for: "p-partner", target: .partner, autoSend: true, relation: .kind(.partner))
+        let cleared = SharingController.clearPartnerBindings(in: session.container)
+        XCTAssertTrue(cleared.changed)
+        XCTAssertNil(cleared.updated.binding(for: "p-partner"))
+        XCTAssertEqual(cleared.updated.binding(for: "p-mom")?.target, .circle("c-family"))
+    }
+
+    func testForeignAccountSwitchClearsAndBlocksPhoneDailyStoreBindings() throws {
+        var saveCount = 0
+        let session = try PhoneSession.openInMemory(
+            scenario: .threeChapters,
+            startsStore: false,
+            onLocalSave: { saved, deleted in
+                if !saved.isEmpty || !deleted.isEmpty { saveCount += 1 }
+            },
+            dailyCirclesEnabled: { true }
+        )
+        let context = session.container.mainContext
+        context.insert(DailyCircle(id: "c-friends", zoneName: "moments-circle-c-friends", name: "Friends", kind: .group))
+        try context.save()
+        session.daily.refresh()
+        try session.daily.setPersonBinding(for: "p-partner", target: .partner, autoSend: true, relation: .kind(.partner))
+        XCTAssertTrue(session.daily.isBindingsAvailable)
+        XCTAssertNotNil(session.daily.binding(for: "p-partner"))
+        let savesBeforeLock = saveCount
+
+        // Setting status.connection = .otherAccount immediately blocks reads/writes via PhoneSession's isAccountLocked bridge.
+        session.status.connection = .otherAccount
+        XCTAssertFalse(session.daily.isBindingsAvailable)
+        XCTAssertNil(session.daily.binding(for: "p-partner"))
+        let blockedByStatus = try session.daily.setPersonBinding(for: "p-status", target: .circle("c-friends"), autoSend: false, relation: .kind(.friend))
+        XCTAssertTrue(blockedByStatus.isEmpty)
+        XCTAssertEqual(saveCount, savesBeforeLock)
+        session.status.connection = .connected
+
+        // Mid-session foreign account switch locks and clears in-memory state immediately.
+        session.daily.lockForForeignAccountSwitch()
+        XCTAssertFalse(session.daily.isBindingsAvailable)
+        XCTAssertTrue(session.daily.personBindings.isEmpty)
+        XCTAssertTrue(session.daily.bindingCircles.isEmpty)
+        XCTAssertNil(session.daily.binding(for: "p-partner"))
+        XCTAssertNil(session.daily.circleName(for: "c-friends"))
+
+        // Refresh and all mutations are blocked while locked.
+        session.daily.refresh()
+        XCTAssertTrue(session.daily.personBindings.isEmpty)
+        XCTAssertTrue(session.daily.bindingCircles.isEmpty)
+        let setRes = try session.daily.setPersonBinding(for: "p-new", target: .circle("c-friends"), autoSend: false, relation: .kind(.friend))
+        XCTAssertTrue(setRes.isEmpty)
+        _ = session.daily.removePersonBinding(for: "p-partner")
+        XCTAssertEqual(saveCount, savesBeforeLock)
+        XCTAssertNil(PersonBindingStore.bindings(in: ModelContext(session.container)).binding(for: "p-new"))
+    }
+
+    func testRemoteLibraryDecisionChangedReloadsPhoneDailyStoreBindings() throws {
+        let session = try PhoneSession.openInMemory(
+            scenario: .threeChapters,
+            startsStore: false,
+            dailyCirclesEnabled: { true }
+        )
+        session.daily.refresh()
+        XCTAssertTrue(session.daily.personBindings.isEmpty)
+
+        // Unrelated decision key must not disturb bindingsRevision.
+        let revisionBeforeNoise = session.daily.bindingsRevision
+        NotificationCenter.default.post(name: .libraryDecisionChanged, object: "moments.unrelated.key")
+        XCTAssertEqual(session.daily.bindingsRevision, revisionBeforeNoise)
+
+        // Simulate CloudSyncEngine applying remote recipientBindings into LocalDecision and posting `.libraryDecisionChanged`.
+        let remoteContext = ModelContext(session.container)
+        let remoteBindings = try PersonRecipientBindings().setting(
+            .circle("c-family"),
+            autoSend: false,
+            for: "p-remote",
+            relation: .kind(.mother)
+        )
+        PersonBindingStore.write(remoteBindings, in: remoteContext)
+        try remoteContext.save()
+
+        NotificationCenter.default.post(name: .libraryDecisionChanged, object: PeopleDecisionKeys.recipientBindings)
+        XCTAssertEqual(session.daily.binding(for: "p-remote")?.target, .circle("c-family"))
+        XCTAssertGreaterThan(session.daily.bindingsRevision, revisionBeforeNoise)
     }
 
     func testPhoneRouterConsumesPendingPersonBindingsSettingsRequestOnce() {

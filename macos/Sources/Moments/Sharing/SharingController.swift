@@ -1405,14 +1405,28 @@ final class SharingController {
             try? SyncStateStore(folder: SyncStateStore.engineFolder(accountFolder: store.folder, role: previousRole)).reset()
         }
         sync = CloudSyncEngine.Status()
+        var clearedPartnerBindings: PersonRecipientBindings?
         if removingReceived {
+            let hadPartnerBindings = modelContainer.map {
+                PersonBindingStore.bindings(in: ModelContext($0)).values.values.contains { $0.target == .partner }
+            } ?? false
             do {
                 try removeReceivedRecords()
+                if hadPartnerBindings, let modelContainer {
+                    clearedPartnerBindings = PersonBindingStore.bindings(in: ModelContext(modelContainer))
+                }
             } catch {
                 noteFailure(error)
             }
             if effectiveSyncScaleEnabled {
                 partnerTripsEpoch.withLock { $0 &+= 1 }
+            }
+        }
+        if clearedPartnerBindings == nil, let modelContainer {
+            let cleared = Self.clearPartnerBindings(in: modelContainer)
+            if cleared.changed {
+                clearedPartnerBindings = cleared.updated
+                PersonBindingStore.notifyBindingsChangedInStore()
             }
         }
         settings = SyncStateStore.Settings()
@@ -1434,6 +1448,30 @@ final class SharingController {
         } else {
             await OnDemandCloudMediaStore.shared.configure()
         }
+        if let updatedBindings = clearedPartnerBindings {
+            let syncKey = SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.personRecipientBindingsRecordID)
+            if phonePushOnly {
+                notePhoneSave(
+                    saved: updatedBindings.isEmpty ? [] : [syncKey],
+                    deleted: updatedBindings.isEmpty ? [syncKey] : []
+                )
+            } else {
+                scheduleSync(after: 2)
+            }
+        }
+    }
+
+    @discardableResult
+    static func clearPartnerBindings(in modelContainer: ModelContainer) -> (updated: PersonRecipientBindings, changed: Bool) {
+        let context = ModelContext(modelContainer)
+        context.autosaveEnabled = false
+        let result = PersonBindingStore.removePartnerBindings(in: context)
+        guard result.changed else { return result }
+        guard context.saveOrReport() else {
+            context.rollback()
+            return (PersonBindingStore.bindings(in: context), false)
+        }
+        return result
     }
 
     /// Before sync state is forgotten: a reconcile under way finishes, as it
@@ -2359,8 +2397,13 @@ final class SharingController {
         if !removedMediaIDs.isEmpty {
             try? PartnerAssetBindingStore.removeBindings(forMediaIDs: removedMediaIDs, in: context)
         }
+        let (_, partnerBindingsChanged) = PersonBindingStore.removePartnerBindings(in: context)
 
         try context.save()
+
+        if partnerBindingsChanged {
+            PersonBindingStore.notifyBindingsChangedInStore()
+        }
 
         if !removedMediaIDs.isEmpty {
             PartnerAssetBindingStore.shared.evictInMemory(mediaIDs: removedMediaIDs)
