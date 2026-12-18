@@ -62,6 +62,7 @@ struct PhoneLibrary {
             syncStateURL,
             folder.appending(path: "SharedPreviews", directoryHint: .isDirectory),
             folder.appending(path: "PersonAvatars", directoryHint: .isDirectory),
+            folder.appending(path: VoiceCachePolicy.rootFolderName, directoryHint: .isDirectory),
             folder.appending(path: storeURL.lastPathComponent + ".replica"),
         ]
     }

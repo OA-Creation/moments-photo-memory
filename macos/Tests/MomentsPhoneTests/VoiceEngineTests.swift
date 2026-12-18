@@ -145,4 +145,30 @@ final class VoiceEngineTests: XCTestCase {
         XCTAssertEqual(downloads, 0)
         XCTAssertTrue(FileManager.default.fileExists(atPath: stored.fileURL.path))
     }
+
+    @MainActor
+    func testPhoneAccountSwitchMovesVoiceMemoriesFolderAsideWithoutDeleting() throws {
+        let library = PhoneLibrary(folder: tempDir.appendingPathComponent("phone-lib", isDirectory: true))
+        try library.prepare()
+        try library.mark(owner: "account-a")
+
+        let voiceRoot = VoiceAudioStore.rootFolder(in: library.folder)
+        let ownDir = voiceRoot.appendingPathComponent(VoiceCachePolicy.ownFolderName, isDirectory: true)
+        let cacheDir = voiceRoot.appendingPathComponent(VoiceCachePolicy.cacheFolderName, isDirectory: true)
+        try FileManager.default.createDirectory(at: ownDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+        let ownFile = ownDir.appendingPathComponent("own-sample.m4a")
+        let cacheFile = cacheDir.appendingPathComponent("cache-sample.m4a")
+        try Data("own-bytes".utf8).write(to: ownFile)
+        try Data("cache-bytes".utf8).write(to: cacheFile)
+
+        XCTAssertTrue(library.companionURLs.contains { $0.lastPathComponent == VoiceCachePolicy.rootFolderName })
+        let moved = try XCTUnwrap(library.apply(.moveAside(newOwner: "account-b")))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: voiceRoot.path), "old account VoiceMemories/ must move out of active library")
+        let movedOwn = moved.appendingPathComponent("\(VoiceCachePolicy.rootFolderName)/\(VoiceCachePolicy.ownFolderName)/own-sample.m4a")
+        let movedCache = moved.appendingPathComponent("\(VoiceCachePolicy.rootFolderName)/\(VoiceCachePolicy.cacheFolderName)/cache-sample.m4a")
+        XCTAssertEqual(try Data(contentsOf: movedOwn), Data("own-bytes".utf8))
+        XCTAssertEqual(try Data(contentsOf: movedCache), Data("cache-bytes".utf8))
+        XCTAssertEqual(library.owner, "account-b")
+    }
 }
