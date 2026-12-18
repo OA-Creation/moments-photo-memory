@@ -202,8 +202,9 @@ final class PhoneDailyQuickSendTests: XCTestCase {
         var isWorking = false
         var errorMessage: String?
         let failedResult = await CircleManageSheet.runMutation(
-            isWorking: &isWorking,
-            errorMessage: &errorMessage,
+            isWorking: { isWorking },
+            setWorking: { isWorking = $0 },
+            setError: { errorMessage = $0 },
             fallbackError: "Update failed"
         ) {
             throw CircleSharingError.notReady
@@ -215,8 +216,9 @@ final class PhoneDailyQuickSendTests: XCTestCase {
         isWorking = true
         var ranWhileBusy = false
         let skipped = await CircleManageSheet.runMutation(
-            isWorking: &isWorking,
-            errorMessage: &errorMessage,
+            isWorking: { isWorking },
+            setWorking: { isWorking = $0 },
+            setError: { errorMessage = $0 },
             fallbackError: "Update failed"
         ) {
             ranWhileBusy = true

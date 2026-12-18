@@ -96,20 +96,21 @@ struct CircleManageSheet: View {
     /// into a user-facing message instead of silently swallowing them.
     @MainActor
     static func runMutation(
-        isWorking: inout Bool,
-        errorMessage: inout String?,
+        isWorking: () -> Bool,
+        setWorking: (Bool) -> Void,
+        setError: (String?) -> Void,
         fallbackError: String,
         operation: () async throws -> Void
     ) async -> Bool {
-        guard !isWorking else { return false }
-        isWorking = true
-        errorMessage = nil
-        defer { isWorking = false }
+        guard !isWorking() else { return false }
+        setWorking(true)
+        setError(nil)
+        defer { setWorking(false) }
         do {
             try await operation()
             return true
         } catch {
-            errorMessage = fallbackError
+            setError(fallbackError)
             return false
         }
     }
@@ -171,8 +172,9 @@ struct CircleManageSheet: View {
         guard !isWorking, case .valid(let trimmed) = DailyCircleNameValidator.validate(circleName) else { return }
         Task { @MainActor in
             let ok = await Self.runMutation(
-                isWorking: &isWorking,
-                errorMessage: &errorMessage,
+                isWorking: { isWorking },
+                setWorking: { isWorking = $0 },
+                setError: { errorMessage = $0 },
                 fallbackError: String(localized: "Could not create circle. Check iCloud and try again.", table: "Recent")
             ) { _ = try await onCreate(trimmed) }
             if ok { onClose() }
@@ -183,8 +185,9 @@ struct CircleManageSheet: View {
         guard !isWorking else { return }
         Task { @MainActor in
             _ = await Self.runMutation(
-                isWorking: &isWorking,
-                errorMessage: &errorMessage,
+                isWorking: { isWorking },
+                setWorking: { isWorking = $0 },
+                setError: { errorMessage = $0 },
                 fallbackError: String(localized: "Could not open invite link. Check iCloud and try again.", table: "Recent")
             ) { try await onInvite(circleID) }
         }
@@ -194,8 +197,9 @@ struct CircleManageSheet: View {
         guard !isWorking else { return }
         Task { @MainActor in
             _ = await Self.runMutation(
-                isWorking: &isWorking,
-                errorMessage: &errorMessage,
+                isWorking: { isWorking },
+                setWorking: { isWorking = $0 },
+                setError: { errorMessage = $0 },
                 fallbackError: String(localized: "Could not update circle. Check iCloud and try again.", table: "Recent")
             ) { try await onRemoveMember(accountID, circleID) }
         }
@@ -206,8 +210,9 @@ struct CircleManageSheet: View {
         guard !isWorking else { return }
         Task { @MainActor in
             _ = await Self.runMutation(
-                isWorking: &isWorking,
-                errorMessage: &errorMessage,
+                isWorking: { isWorking },
+                setWorking: { isWorking = $0 },
+                setError: { errorMessage = $0 },
                 fallbackError: String(localized: "Could not update circle. Check iCloud and try again.", table: "Recent")
             ) {
                 if circle.isOwnedByMe { try await onDissolve(circle.id) }
