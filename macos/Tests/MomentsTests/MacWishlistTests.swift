@@ -152,6 +152,42 @@ final class MacWishlistTests: XCTestCase {
         XCTAssertEqual(afterDismiss.dismissedMatches.count, 1)
     }
 
+    func testZoomedInPinTapUsesPinPopoverAndNeverSticksStatsPopoverTrue() {
+        var state = MacWishlistUIState()
+
+        // World view tap anchors on stats bar.
+        state.handlePinTap(wishID: "wish-lisbon", showsWorldSummary: true)
+        XCTAssertTrue(state.showingPopover)
+        XCTAssertNil(state.pinPopoverID)
+        XCTAssertTrue(state.isAnyPopoverOpen)
+
+        // Zooming in hides worldSummary and must clear showingPopover so it cannot stick true.
+        state.handleWorldSummaryVisibilityChange(isShown: false)
+        XCTAssertFalse(state.showingPopover)
+        XCTAssertFalse(state.isAnyPopoverOpen)
+
+        // Tapping a dashed pin while zoomed in anchors on the pin instead of stranding showingPopover.
+        state.handlePinTap(wishID: "wish-lisbon", showsWorldSummary: false)
+        XCTAssertFalse(state.showingPopover)
+        XCTAssertEqual(state.pinPopoverID, "wish-lisbon")
+        XCTAssertEqual(state.highlightedID, "wish-lisbon")
+        XCTAssertTrue(state.isAnyPopoverOpen)
+
+        // Returning to Whole world clears the pin popover and must not unexpectedly pop open stats popover.
+        state.handleWorldSummaryVisibilityChange(isShown: true)
+        XCTAssertFalse(state.showingPopover)
+        XCTAssertNil(state.pinPopoverID)
+        XCTAssertFalse(state.isAnyPopoverOpen)
+
+        // Hiding pins or removing the anchored wish closes any pin popover cleanly.
+        state.handlePinTap(wishID: "wish-lisbon", showsWorldSummary: false)
+        state.handleWishRemovedFromPins(wishID: "wish-lisbon")
+        XCTAssertNil(state.pinPopoverID)
+        state.handlePinTap(wishID: "wish-chiangmai", showsWorldSummary: false)
+        state.handlePinsVisibilityChange(showsPins: false)
+        XCTAssertNil(state.pinPopoverID)
+    }
+
     func testHelpersFormatLocalizedCountryAndProposerInitial() {
         XCTAssertEqual(MacWishlistBridge.localizedCountryName(for: "jp", locale: Locale(identifier: "en_US")), "Japan")
         XCTAssertNil(MacWishlistBridge.localizedCountryName(for: "   ", locale: Locale(identifier: "en_US")))

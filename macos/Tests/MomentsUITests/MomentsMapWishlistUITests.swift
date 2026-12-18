@@ -172,6 +172,48 @@ final class MomentsMapWishlistUITests: XCTestCase {
         XCTAssertFalse(scope.frame.intersects(toolbar.frame), "Scope overlaps toolbar in small German window")
     }
 
+    func testZoomedInWishlistPinClickOpensPopoverAndReturnsCleanlyToWorldView() {
+        let app = launch(
+            language: "zh-Hans",
+            extraArguments: [
+                "-MomentsCoupleRituals", "YES",
+                "-MomentsUITestPlacesOffline",
+                "-MomentsUITestPlaceSamples",
+                "-MomentsUITestWishlistSamples"
+            ]
+        )
+        openFootprints(app)
+
+        let wishlistStat = element(in: app, identifier: "map.stats.wishlist")
+        XCTAssertTrue(wishlistStat.waitForExistence(timeout: 30))
+        wishlistStat.click()
+
+        let popover = app.popovers.firstMatch
+        XCTAssertTrue(popover.waitForExistence(timeout: timeout))
+        let lisbonRow = element(in: app, identifier: "map.wishlist.row.demo-wish-lisbon")
+        XCTAssertTrue(lisbonRow.waitForExistence(timeout: timeout))
+        lisbonRow.click()
+
+        // Selecting Lisbon zooms below worldDistanceMetres so top-left worldSummary unmounts.
+        XCTAssertTrue(wishlistStat.waitForNonExistence(timeout: timeout), "Expected zoomed-in camera to hide worldSummary")
+
+        let lisbonPin = element(in: app, identifier: "map.wishlist.pin.demo-wish-lisbon")
+        XCTAssertTrue(lisbonPin.waitForExistence(timeout: timeout), "Dashed Lisbon pin missing while zoomed in")
+        lisbonPin.click()
+
+        XCTAssertTrue(popover.waitForExistence(timeout: timeout), "Zoomed-in wishlist pin click must open popover")
+        XCTAssertTrue(element(in: app, identifier: "map.wishlist.row.demo-wish-lisbon").waitForExistence(timeout: timeout), "Zoomed-in popover missing Lisbon row")
+
+        // Close popover, return to Whole world, and verify stats popover is NOT stuck open and arrival banner is visible.
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(popover.waitForNonExistence(timeout: timeout))
+
+        element(in: app, identifier: "map.globe").click()
+        XCTAssertTrue(wishlistStat.waitForExistence(timeout: timeout), "Whole world did not restore stats bar")
+        XCTAssertFalse(popover.exists, "Stats popover must not pop open unexpectedly when returning to Whole world")
+        XCTAssertTrue(element(in: app, identifier: "map.wishlist.arrival").waitForExistence(timeout: timeout), "Arrival banner must remain visible after returning to Whole world")
+    }
+
     // MARK: Helpers
 
     private func launch(language: String, smallWindow: Bool = false, extraArguments: [String] = []) -> XCUIApplication {

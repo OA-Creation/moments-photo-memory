@@ -22,12 +22,37 @@ struct MacWishlistPolicy: Equatable, Sendable {
 }
 
 struct MacWishlistUIState {
-    var showingPopover = false; var showingAddSheet = false
+    var showingPopover = false; var pinPopoverID: String?
+    var showingAddSheet = false
     var highlightedID: String?; var dismissalState = MacWishlistBridge.readDismissalState()
     var litUpNotice: (id: String, name: String)?
     var litUpPin: (id: String, name: String, point: GeoPoint)?
     var tripNames: [String: String] = [:]
     var confirmationTask: Task<Void, Never>?
+
+    var isAnyPopoverOpen: Bool { showingPopover || pinPopoverID != nil }
+
+    mutating func handlePinTap(wishID: String, showsWorldSummary: Bool) {
+        highlightedID = wishID
+        if showsWorldSummary { pinPopoverID = nil; showingPopover = true }
+        else { showingPopover = false; pinPopoverID = wishID }
+    }
+
+    mutating func handleWorldSummaryVisibilityChange(isShown: Bool) {
+        if isShown { pinPopoverID = nil } else { showingPopover = false }
+    }
+
+    mutating func handlePinsVisibilityChange(showsPins: Bool) {
+        if !showsPins { pinPopoverID = nil }
+    }
+
+    mutating func handleWishRemovedFromPins(wishID: String) {
+        if pinPopoverID == wishID { pinPopoverID = nil }
+    }
+
+    mutating func toggleStatsPopover() { pinPopoverID = nil; showingPopover.toggle() }
+    mutating func closeAllPopovers() { showingPopover = false; pinPopoverID = nil }
+    mutating func openAddSheet() { closeAllPopovers(); showingAddSheet = true }
 }
 
 /// Pure, headless-testable bridge connecting SwiftData `WishlistPlace`, `MapScreen` geocoding,
@@ -356,7 +381,10 @@ struct MacAddWishlistSheet: View {
                     Text("Which city or place", tableName: "MainWindow").font(.caption.weight(.medium)).foregroundStyle(Paper.muted)
                     TextField(String(localized: "Search a city or place", table: "MainWindow"), text: $query)
                         .textFieldStyle(.paper).accessibilityIdentifier("map.wishlist.add.query")
-                        .onChange(of: query) { _, next in if selected?.displayName != next { selected = nil }; scheduleSearch(for: next) }
+                        .onChange(of: query) { _, next in
+                            if selected?.displayName == next { return }
+                            selected = nil; scheduleSearch(for: next)
+                        }
                     if !candidates.isEmpty {
                         VStack(alignment: .leading, spacing: 2) {
                             ForEach(candidates) { c in
