@@ -210,8 +210,10 @@ extension SyncRecord {
             // Per photo, or (with no photo) a whole place.
             if let mediaID = string("mediaID") { return [SyncRecordKey(.mediaItem, mediaID)] }
             return string("placeID").map { [SyncRecordKey(.place, $0)] } ?? []
-        case .comment:
+        case .comment, .memoryStamp:
             return string("memoryID").map { [SyncRecordKey(.memory, $0)] } ?? []
+        case .timeCapsule:
+            return string("mediaID").map { [SyncRecordKey(.mediaItem, $0)] } ?? []
         case .dailyReply, .dailyReaction:
             return string("dailyMomentID").map { [SyncRecordKey(.dailyMoment, $0)] } ?? []
         case .memoryRevision:
@@ -221,7 +223,8 @@ extension SyncRecord {
             } ?? []
         case .place, .tag, .trip, .userGroup, .placeNote, .collectionMemory,
              .person, .peopleGroup, .knownPlaceBook,
-             .circleMeta, .dailyMoment:
+             .circleMeta, .dailyMoment,
+             .milestoneDate, .wishlistPlace:
             return []
         }
     }

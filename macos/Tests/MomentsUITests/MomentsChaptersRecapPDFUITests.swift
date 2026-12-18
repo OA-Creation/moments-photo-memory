@@ -1,0 +1,85 @@
+import XCTest
+
+/// Verifies the Mac Year Recap PDF sheet entry button, live spread preview, options, and cancel flow (Batch 5 PR R3).
+final class MomentsChaptersRecapPDFUITests: XCTestCase {
+    private let timeout: TimeInterval = 15
+
+    override func setUp() {
+        super.setUp()
+        continueAfterFailure = false
+    }
+
+    func testYearRecapOpensPDFSheetAndCancelsInChinese() {
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "-MomentsUITesting",
+            "-AppleLanguages", "(zh-Hans)",
+            "-AppleLocale", "zh_CN",
+        ]
+        app.launch()
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: timeout))
+        XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout: timeout))
+        app.assertForeground()
+
+        let trips = element(app, "sidebar.trips")
+        XCTAssertTrue(trips.waitForExistence(timeout: timeout), "Missing sidebar.trips")
+        trips.click()
+        XCTAssertTrue(element(app, "trips.card.journeyA").waitForExistence(timeout: 25), "Missing journeyA card on Chapters shelf")
+
+        let modeControl = element(app, "trips.mode")
+        XCTAssertTrue(modeControl.waitForExistence(timeout: timeout), "Missing Shelf | Recap switch")
+        let recapSegment = segment(in: modeControl, id: "trips.mode.recap", index: 1)
+        XCTAssertTrue(recapSegment.waitForExistence(timeout: timeout), "Missing Recap segment")
+        recapSegment.click()
+
+        XCTAssertTrue(element(app, "recap.heading").waitForExistence(timeout: timeout), "Missing recap heading")
+        let exportButton = element(app, "recap.exportPDF")
+        XCTAssertTrue(exportButton.waitForExistence(timeout: timeout), "Missing Save Year as Memory Book PDF button")
+        Thread.sleep(forTimeInterval: 0.8)
+        capture(app, "r3-recap-entry-zh")
+
+        exportButton.click()
+
+        let sheet = element(app, "recapPDF.sheet")
+        XCTAssertTrue(sheet.waitForExistence(timeout: timeout), "Missing Year Recap PDF sheet")
+        XCTAssertTrue(element(app, "recapPDF.preview").waitForExistence(timeout: timeout), "Missing live spread preview")
+        XCTAssertTrue(element(app, "recapPDF.year").waitForExistence(timeout: timeout), "Missing year picker")
+        XCTAssertTrue(element(app, "recapPDF.scope").waitForExistence(timeout: timeout), "Missing scope picker")
+        XCTAssertTrue(element(app, "recapPDF.partnerToggle").waitForExistence(timeout: timeout), "Missing partner toggle")
+        XCTAssertTrue(element(app, "recapPDF.footprintsToggle").waitForExistence(timeout: timeout), "Missing footprints toggle")
+        XCTAssertTrue(element(app, "recapPDF.pageSize").waitForExistence(timeout: timeout), "Missing page size picker")
+        XCTAssertTrue(element(app, "recapPDF.privacyNote").waitForExistence(timeout: timeout), "Missing privacy note")
+        XCTAssertTrue(element(app, "recapPDF.estimate").waitForExistence(timeout: timeout), "Missing estimated file size")
+        XCTAssertTrue(element(app, "recapPDF.export").waitForExistence(timeout: timeout), "Missing Save PDF button")
+        Thread.sleep(forTimeInterval: 0.8)
+        capture(app, "r3-pdf-sheet-zh")
+
+        let cancelButton = element(app, "recapPDF.cancel")
+        XCTAssertTrue(cancelButton.waitForExistence(timeout: timeout), "Missing Cancel button")
+        cancelButton.click()
+        XCTAssertTrue(waitUntilGone(sheet, timeout: 6), "Year Recap PDF sheet should dismiss on Cancel")
+    }
+
+    private func segment(in modeControl: XCUIElement, id: String, index: Int) -> XCUIElement {
+        let byIdentifier = modeControl.radioButtons.matching(identifier: id).firstMatch
+        if byIdentifier.exists { return byIdentifier }
+        return modeControl.radioButtons.element(boundBy: index)
+    }
+
+    private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: id).firstMatch
+    }
+
+    private func waitUntilGone(_ element: XCUIElement, timeout: TimeInterval) -> Bool {
+        let predicate = NSPredicate(format: "exists == false")
+        return XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: predicate, object: element)], timeout: timeout) == .completed
+    }
+
+    private func capture(_ app: XCUIApplication, _ name: String) {
+        let attachment = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+}

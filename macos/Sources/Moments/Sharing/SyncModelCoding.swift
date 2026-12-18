@@ -374,6 +374,62 @@ enum SyncModelCoding {
         return record
     }
 
+    static func record(_ stamp: MemoryStamp) -> SyncRecord {
+        var record = SyncRecord(type: .memoryStamp, id: stamp.id)
+        record.setReference("memoryID", stamp.memoryID)
+        record.set("accountID", stamp.accountID)
+        record.set("stampKindRaw", stamp.stampKindRaw)
+        record.set("changedAt", stamp.changedAt)
+        return record
+    }
+
+    static func record(_ capsule: TimeCapsule) -> SyncRecord {
+        var record = SyncRecord(type: .timeCapsule, id: capsule.id)
+        record.set("groupID", capsule.groupID)
+        record.setReference("mediaID", capsule.mediaID)
+        record.setReference("tripID", capsule.tripID)
+        record.set("authorAccountID", capsule.authorAccountID)
+        record.set("title", capsule.title)
+        record.set("text", capsule.text)
+        record.set("unlockDayKey", capsule.unlockDayKey)
+        record.set("sealedAt", capsule.sealedAt)
+        record.set("createdAt", capsule.createdAt)
+        record.set("updatedAt", capsule.updatedAt)
+        return record
+    }
+
+    static func record(_ milestone: MilestoneDate) -> SyncRecord {
+        var record = SyncRecord(type: .milestoneDate, id: milestone.id)
+        record.set("title", milestone.title)
+        record.set("kindRaw", milestone.kindRaw)
+        record.set("dayKey", milestone.dayKey)
+        record.set("repeatsYearly", milestone.repeatsYearly)
+        record.set("note", milestone.note)
+        record.setReference("linkedTripID", milestone.linkedTripID)
+        record.set("createdByAccountID", milestone.createdByAccountID)
+        record.set("createdAt", milestone.createdAt)
+        record.set("updatedAt", milestone.updatedAt)
+        record.set("updatedBy", milestone.updatedBy)
+        return record
+    }
+
+    static func record(_ place: WishlistPlace) -> SyncRecord {
+        var record = SyncRecord(type: .wishlistPlace, id: place.id)
+        record.set("displayName", place.displayName)
+        record.set("cityName", place.cityName)
+        record.set("countryCode", place.countryCode)
+        record.set("latitude", place.latitude)
+        record.set("longitude", place.longitude)
+        record.set("proposedByAccountID", place.proposedByAccountID)
+        record.set("reason", place.reason)
+        record.set("visitedAt", place.visitedAt)
+        record.setReference("visitedTripID", place.visitedTripID)
+        record.set("createdAt", place.createdAt)
+        record.set("updatedAt", place.updatedAt)
+        record.set("updatedBy", place.updatedBy)
+        return record
+    }
+
     // MARK: LocalDecision helpers (own-zone private people & known places)
 
     /// Per-group sync metadata (`groupID -> [sortOrder, updatedAtMs]`, plus
@@ -399,7 +455,8 @@ enum SyncModelCoding {
 
     static func decisionSnapshot(
         in context: ModelContext,
-        dailyCirclesEnabled: Bool = DailyCirclesFlag.isEnabled
+        dailyCirclesEnabled: Bool = DailyCirclesFlag.isEnabled,
+        coupleRitualsEnabled: Bool = CoupleRitualsFlag.isEnabled
     ) throws -> DecisionSnapshot {
         let rows: [LocalDecision] = try context.fetch(FetchDescriptor<LocalDecision>())
         var byKey: [String: LocalDecision] = [:]
@@ -424,14 +481,16 @@ enum SyncModelCoding {
         return decisionSnapshot(
             from: byKey,
             mediaCloudEntries: cloudEntries,
-            dailyCirclesEnabled: dailyCirclesEnabled
+            dailyCirclesEnabled: dailyCirclesEnabled,
+            coupleRitualsEnabled: coupleRitualsEnabled
         )
     }
 
     static func decisionSnapshot(
         from byKey: [String: LocalDecision],
         mediaCloudEntries: [MediaCloudIdentifierEntry] = [],
-        dailyCirclesEnabled: Bool = DailyCirclesFlag.isEnabled
+        dailyCirclesEnabled: Bool = DailyCirclesFlag.isEnabled,
+        coupleRitualsEnabled: Bool = CoupleRitualsFlag.isEnabled
     ) -> DecisionSnapshot {
         var snapshot = DecisionSnapshot()
         if let row = byKey[PeopleDecisionKeys.relations],
@@ -454,7 +513,8 @@ enum SyncModelCoding {
             + syncedDecisionRecords(
                 from: byKey,
                 mediaCloudEntries: mediaCloudEntries,
-                dailyCirclesEnabled: dailyCirclesEnabled
+                dailyCirclesEnabled: dailyCirclesEnabled,
+                coupleRitualsEnabled: coupleRitualsEnabled
             )
         snapshot.knownPlaceBook = knownPlaceBookRecord(from: byKey)
         return snapshot
@@ -462,20 +522,25 @@ enum SyncModelCoding {
 
     /// Encodes own-zone synced `LocalDecision` payloads (covers, focus,
     /// pre-import drafts, read activity IDs, on-demand film manifests,
-    /// sharded `MediaItem.photosCloudIdentifier` maps, and — behind
-    /// `DailyCirclesFlag` — person recipient bindings) over the already-deployed
-    /// encrypted `OwnPeopleGroup` record type (zero CloudKit schema drift,
-    /// strictly `.own` only).
+    /// sharded `MediaItem.photosCloudIdentifier` maps, person recipient bindings
+    /// behind `DailyCirclesFlag`, and opened time-capsule IDs behind
+    /// `CoupleRitualsFlag`) over the already-deployed encrypted `OwnPeopleGroup`
+    /// record type (zero CloudKit schema drift, strictly `.own` only).
     static func syncedDecisionRecords(
         from byKey: [String: LocalDecision],
         mediaCloudEntries: [MediaCloudIdentifierEntry] = [],
-        dailyCirclesEnabled: Bool = DailyCirclesFlag.isEnabled
+        dailyCirclesEnabled: Bool = DailyCirclesFlag.isEnabled,
+        coupleRitualsEnabled: Bool = CoupleRitualsFlag.isEnabled
     ) -> [SyncRecord] {
         var records: [SyncRecord] = []
         var shardMaps: [String: [String: String]] = [:]
         var shardStamps: [String: Date] = [:]
 
-        for key in byKey.keys.sorted() where CrossDeviceSyncKeys.isSyncedDecisionKey(key, dailyCirclesEnabled: dailyCirclesEnabled) {
+        for key in byKey.keys.sorted() where CrossDeviceSyncKeys.isSyncedDecisionKey(
+            key,
+            dailyCirclesEnabled: dailyCirclesEnabled,
+            coupleRitualsEnabled: coupleRitualsEnabled
+        ) {
             guard let row = byKey[key] else { continue }
             if key.hasPrefix(CrossDeviceSyncKeys.photosCloudIDShardPrefix) {
                 if let raw = LibraryDecisions.decode(row.value) as? String {
@@ -546,6 +611,10 @@ enum SyncModelCoding {
         if key == CrossDeviceSyncKeys.recentReadActivityIDs {
             let ids = SyncedReadStateStore.decode(rawValue)
             return ids.isEmpty ? nil : SyncedReadStateStore.encode(ids)
+        }
+        if key == CrossDeviceSyncKeys.capsuleOpenedIDsKey {
+            let ids = CrossDeviceSyncKeys.decodeStringSet(rawValue)
+            return ids.isEmpty ? nil : CrossDeviceSyncKeys.encodeStringSet(Array(ids))
         }
         if let boolValue = rawValue as? Bool {
             return boolValue ? "true" : "false"
@@ -673,9 +742,14 @@ enum SyncModelCoding {
     /// attached separately by ``SwiftDataSyncStore``.
     static func allRecords(
         in context: ModelContext,
-        dailyCirclesEnabled: Bool = DailyCirclesFlag.isEnabled
+        dailyCirclesEnabled: Bool = DailyCirclesFlag.isEnabled,
+        coupleRitualsEnabled: Bool = CoupleRitualsFlag.isEnabled
     ) throws -> [SyncRecord] {
-        let decisions = try decisionSnapshot(in: context, dailyCirclesEnabled: dailyCirclesEnabled)
+        let decisions = try decisionSnapshot(
+            in: context,
+            dailyCirclesEnabled: dailyCirclesEnabled,
+            coupleRitualsEnabled: coupleRitualsEnabled
+        )
         var records: [SyncRecord] = []
         records += try context.fetch(FetchDescriptor<Place>()).map { record($0) }
         records += try context.fetch(FetchDescriptor<Tag>()).map { record($0) }
@@ -704,6 +778,10 @@ enum SyncModelCoding {
         records += try context.fetch(FetchDescriptor<DailyMoment>()).map { record($0) }
         records += try context.fetch(FetchDescriptor<DailyReply>()).map { record($0) }
         records += try context.fetch(FetchDescriptor<DailyReaction>()).map { record($0) }
+        records += try context.fetch(FetchDescriptor<MemoryStamp>()).map { record($0) }
+        records += try context.fetch(FetchDescriptor<TimeCapsule>()).map { record($0) }
+        records += try context.fetch(FetchDescriptor<MilestoneDate>()).map { record($0) }
+        records += try context.fetch(FetchDescriptor<WishlistPlace>()).map { record($0) }
         return records
     }
 
@@ -712,7 +790,8 @@ enum SyncModelCoding {
     static func record(
         for key: SyncRecordKey,
         in context: ModelContext,
-        dailyCirclesEnabled: Bool = DailyCirclesFlag.isEnabled
+        dailyCirclesEnabled: Bool = DailyCirclesFlag.isEnabled,
+        coupleRitualsEnabled: Bool = CoupleRitualsFlag.isEnabled
     ) throws -> SyncRecord? {
         let id = key.id
         switch key.type {
@@ -733,13 +812,13 @@ enum SyncModelCoding {
         case .collectionMemory: return try find(CollectionMemory.self, #Predicate { $0.id == id }, in: context).map { record($0) }
         case .person:
             guard let person = try find(Person.self, #Predicate { $0.id == id }, in: context) else { return nil }
-            let decisions = try decisionSnapshot(in: context, dailyCirclesEnabled: dailyCirclesEnabled)
+            let decisions = try decisionSnapshot(in: context, dailyCirclesEnabled: dailyCirclesEnabled, coupleRitualsEnabled: coupleRitualsEnabled)
             return record(person, relation: decisions.relations[person.id], keyFaceID: decisions.keyFaces[person.id])
         case .peopleGroup:
-            return try decisionSnapshot(in: context, dailyCirclesEnabled: dailyCirclesEnabled).peopleGroups.first { $0.id == id }
+            return try decisionSnapshot(in: context, dailyCirclesEnabled: dailyCirclesEnabled, coupleRitualsEnabled: coupleRitualsEnabled).peopleGroups.first { $0.id == id }
         case .knownPlaceBook:
             guard id == OwnZonePeopleCodec.knownPlaceBookRecordID else { return nil }
-            return try decisionSnapshot(in: context, dailyCirclesEnabled: dailyCirclesEnabled).knownPlaceBook
+            return try decisionSnapshot(in: context, dailyCirclesEnabled: dailyCirclesEnabled, coupleRitualsEnabled: coupleRitualsEnabled).knownPlaceBook
         case .faceObservation:
             return try find(FaceObservation.self, #Predicate { $0.id == id }, in: context).map { record($0) }
         case .circleMeta:
@@ -750,6 +829,14 @@ enum SyncModelCoding {
             return try find(DailyReply.self, #Predicate { $0.id == id }, in: context).map { record($0) }
         case .dailyReaction:
             return try find(DailyReaction.self, #Predicate { $0.id == id }, in: context).map { record($0) }
+        case .memoryStamp:
+            return try find(MemoryStamp.self, #Predicate { $0.id == id }, in: context).map { record($0) }
+        case .timeCapsule:
+            return try find(TimeCapsule.self, #Predicate { $0.id == id }, in: context).map { record($0) }
+        case .milestoneDate:
+            return try find(MilestoneDate.self, #Predicate { $0.id == id }, in: context).map { record($0) }
+        case .wishlistPlace:
+            return try find(WishlistPlace.self, #Predicate { $0.id == id }, in: context).map { record($0) }
         case .previewAsset:
             return nil
         }
@@ -775,8 +862,10 @@ enum CrossDeviceSyncKeys {
     static let partnerAutoSaveToPhotosKey = "moments.partner.autoSaveToPhotos"
     static let partnerMomentsAlbumCloudIDKey = "moments.partner.momentsAlbumCloudID"
     static let personRecipientBindingsKey = PeopleDecisionKeys.recipientBindings
+    static let capsuleOpenedIDsKey = SyncMerger.capsuleOpenedIDsDecisionKey
     static let syncedDecisionRecordPrefix = "moments.decision:"
     static let personRecipientBindingsRecordID = syncedDecisionRecordPrefix + personRecipientBindingsKey
+    static let capsuleOpenedIDsRecordID = SyncMerger.capsuleOpenedIDsRecordID
     static let photosCloudIDShardCount = 32
     static let partnerAssetBindingShardCount = 32
 
@@ -820,9 +909,16 @@ enum CrossDeviceSyncKeys {
         return key.isEmpty ? nil : key
     }
 
-    static func isSyncedDecisionKey(_ key: String, dailyCirclesEnabled: Bool = DailyCirclesFlag.isEnabled) -> Bool {
+    static func isSyncedDecisionKey(
+        _ key: String,
+        dailyCirclesEnabled: Bool = DailyCirclesFlag.isEnabled,
+        coupleRitualsEnabled: Bool = CoupleRitualsFlag.isEnabled
+    ) -> Bool {
         if key == personRecipientBindingsKey {
             return dailyCirclesEnabled
+        }
+        if key == capsuleOpenedIDsKey {
+            return coupleRitualsEnabled
         }
         return key == TripCoverChoice.defaultsKey
             || key == TripCoverFocusChoice.defaultsKey
@@ -833,6 +929,32 @@ enum CrossDeviceSyncKeys {
             || key.hasPrefix(filmAvailablePrefix)
             || key.hasPrefix(photosCloudIDShardPrefix)
             || key.hasPrefix(partnerAssetBindingShardPrefix)
+    }
+
+    static func encodeStringSet(_ ids: [String]) -> String? {
+        let cleaned = Array(Set(ids.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })).sorted()
+        guard !cleaned.isEmpty, let data = try? JSONEncoder().encode(cleaned) else { return nil }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    static func decodeStringSet(_ raw: Any?) -> Set<String> {
+        if let list = raw as? [String] {
+            return Set(list.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
+        }
+        let text: String?
+        if let s = raw as? String {
+            text = s
+        } else if let data = raw as? Data {
+            text = String(data: data, encoding: .utf8)
+        } else {
+            text = nil
+        }
+        guard let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return [] }
+        if trimmed.hasPrefix("["), let data = trimmed.data(using: .utf8),
+           let decoded = try? JSONDecoder().decode([String].self, from: data) {
+            return Set(decoded.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
+        }
+        return Set(trimmed.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
     }
 
     static func encodeStringMap(_ map: [String: String]) -> String? {

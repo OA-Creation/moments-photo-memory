@@ -228,6 +228,7 @@ struct WritingPage: View {
     let memoryID: String?
     let opensForWriting: Bool
     let zoomSession: PhonePhotoZoomSession?
+    let localDeck: PhoneRecentPhotoDeck?
     private let weatherService: WeatherKitService?
 
     @Environment(ChapterShelf.self) private var shelf
@@ -280,6 +281,9 @@ struct WritingPage: View {
     @State private var supplementaryByPhotoID: [String: WritingSupplementaryData] = [:]
     @State private var dayWeatherByPhotoID: [String: DayWeatherSnapshot] = [:]
     @State private var weatherSettingsToken = 0
+    @State private var localDraftText = ""
+    @State private var localDraftBaseline = ""
+    @State private var localAutosaveTask: Task<Void, Never>?
 
     @State private var backShown = false
     @State private var trailingShown = false
@@ -319,12 +323,14 @@ struct WritingPage: View {
         memoryID: String?,
         opensForWriting: Bool = false,
         zoomSession: PhonePhotoZoomSession? = nil,
+        localDeck: PhoneRecentPhotoDeck? = nil,
         weatherService: WeatherKitService? = nil
     ) {
         self.photoID = photoID
         self.memoryID = memoryID
         self.opensForWriting = opensForWriting
         self.zoomSession = zoomSession
+        self.localDeck = localDeck
         self.weatherService = weatherService
     }
 
@@ -347,14 +353,42 @@ struct WritingPage: View {
     }
 
     private var activePhotoID: String {
-        shelf.primaryPhotoID(for: currentPhotoID ?? photoID)
+        if localDeck != nil {
+            return currentPhotoID ?? photoID
+        }
+        return shelf.primaryPhotoID(for: currentPhotoID ?? photoID)
+    }
+
+    private var activeDeckPhoto: RecentLocalPhoto? {
+        localDeck?.photo(for: activePhotoID)
+    }
+
+    /// Underlying `MediaItem.id` when the active page belongs to `ChapterShelf`
+    /// (always set for regular routes, and set for library-backed photos inside
+    /// a `localDeck`). `nil` for local-only Apple Photos assets not yet in the library.
+    private var activeLibraryPhotoID: String? {
+        if let localDeck {
+            return localDeck.libraryPhotoID(for: activePhotoID, in: shelf)
+        }
+        return activePhotoID
+    }
+
+    private var activeLibraryPhoto: TimelineItemSnapshot? {
+        activeLibraryPhotoID.flatMap { shelf.photo(id: $0) }
+    }
+
+    private var isLocalOnlyPhoto: Bool {
+        activeLibraryPhoto == nil && activeDeckPhoto != nil
     }
 
     /// True target `MediaItem.id` for own-memory edits/writes: updates an
     /// existing own memory on whichever folded item owns it, and writes a
-    /// brand-new own memory to `activePhotoID` (the primary item).
+    /// brand-new own memory to `activeLibraryPhotoID` (the primary item).
     private var ownWritingTargetID: String {
-        shelf.ownWritingTargetPhotoID(for: activePhotoID)
+        if let libraryID = activeLibraryPhotoID {
+            return shelf.ownWritingTargetPhotoID(for: libraryID)
+        }
+        return activePhotoID
     }
 
     private var activeMemoryID: String? {
@@ -432,6 +466,9 @@ struct WritingPage: View {
     }
 
     private var pagingPhotoIDs: [String] {
+        if let localDeck {
+            return localDeck.orderedIDs.isEmpty ? [activePhotoID] : localDeck.orderedIDs
+        }
         switch effectivePagingScope {
         case .momentsGrid:
             // Snapshot the initial visible Moments result set (respecting active
@@ -476,22 +513,33 @@ struct WritingPage: View {
     }
 
     private var supplementaryTaskKey: String {
-        let currentID: String = activePhotoID
+        guard let libraryID = activeLibraryPhotoID else {
+            return "local|\(activePhotoID)"
+        }
         let targetID: String = ownWritingTargetID
         let finished: Int = actions.memoryFinishedCount[targetID] ?? 0
         let fixNoteID: String = actions.placeFix(for: targetID)?.noteID
-            ?? actions.placeFix(for: currentID)?.noteID
+            ?? actions.placeFix(for: libraryID)?.noteID
             ?? ""
-        return "\(currentID)|\(shelf.revision)|\(actions.aiRevision)|\(finished)|\(fixNoteID)"
+        return "\(libraryID)|\(shelf.revision)|\(actions.aiRevision)|\(finished)|\(fixNoteID)"
     }
 
     var body: some View {
         let _ = shelf.cards
         let currentID: String = activePhotoID
+        let libraryID: String? = activeLibraryPhotoID
         let writingTargetID: String = ownWritingTargetID
-        let photo: TimelineItemSnapshot? = shelf.photo(id: currentID)
-        let memories: [WritingMemoryItem] = orderedMemories(for: photo)
-        let isFavorite: Bool = shelf.foldedPhotoIDs(for: currentID).contains { actions.isFavorite(photoID: $0) }
+        let photo: TimelineItemSnapshot? = activeLibraryPhoto
+        let deckPhoto: RecentLocalPhoto? = activeDeckPhoto
+        let hasDisplayablePhoto: Bool = photo != nil || deckPhoto != nil
+        let localImageLoader: PhoneLocalPhotoImageLoader? = localDeck?.makeImageLoader(
+            thumbnails: thumbnails,
+            shelf: shelf
+        )
+        let memories: [WritingMemoryItem] = orderedMemories(for: photo, localDeckPhoto: deckPhoto)
+        let isFavorite: Bool = libraryID.map { id in
+            shelf.foldedPhotoIDs(for: id).contains { actions.isFavorite(photoID: $0) }
+        } ?? false
         let zoomChromeOpacity: Double = zoomSession?.chromeOpacity ?? 1.0
         let dragScale: CGFloat = (reduceMotion || isUsingSystemZoom) ? 1 : CGFloat(PhotoDismissDrag.scale(for: Double(dragTranslationY)))
         let dragOpacity: Double = isUsingSystemZoom ? 0.0 : PhotoDismissDrag.backdropOpacity(for: Double(dragTranslationY))
@@ -501,7 +549,7 @@ struct WritingPage: View {
         let fullscreen: Bool = isImmersiveFullscreen
         let stageBackgroundTone: Color = fullscreen ? Color.black : Paper.canvas
         let activeIDs: [String] = pagingPhotoIDs
-        let activeThumbnailEdition: Int = thumbnails.edition(of: currentID)
+        let activeThumbnailEdition: Int = libraryID.map { thumbnails.edition(of: $0) } ?? 0
         let fullViewport = WritingComposerMetrics.mediaViewportDimensions(
             screenWidth: Double(fixedWindowSize.width),
             screenHeight: Double(fixedWindowSize.height)
@@ -511,7 +559,7 @@ struct WritingPage: View {
             for: fullViewportSize,
             scale: displayScale
         )
-        let stageOffsetY: CGFloat = photo != nil
+        let stageOffsetY: CGFloat = hasDisplayablePhoto
             ? photoStageVerticalOffset(
                 activeID: currentID,
                 viewportSize: fullViewportSize,
@@ -520,7 +568,7 @@ struct WritingPage: View {
             )
             : 0
         let topBarGlass: PhoneGlass = resolvedTopBarGlass(
-            hasPhoto: photo != nil,
+            hasPhoto: hasDisplayablePhoto,
             activeID: currentID,
             viewportSize: fullViewportSize,
             photoOffsetY: stageOffsetY
@@ -544,14 +592,15 @@ struct WritingPage: View {
                             )
 
                         Group {
-                            if photo != nil {
+                            if hasDisplayablePhoto {
                                 fixedViewportMediaStage(
                                     activeID: currentID,
                                     photoIDs: activeIDs,
                                     activeThumbnailEdition: activeThumbnailEdition,
                                     viewportSize: fullViewportSize,
                                     stageOffsetY: stageOffsetY,
-                                    dragScale: dragScale
+                                    dragScale: dragScale,
+                                    customImageLoader: localImageLoader
                                 )
                             } else if !shelf.isBuilt {
                                 WaitingIndicator()
@@ -574,7 +623,7 @@ struct WritingPage: View {
                         // keyboard shrinks the safe area; while any writing/comment input
                         // is focused, trims to the upper half so edge swipe-back stays
                         // available above the card and keyboard.
-                        if photo != nil, !isZoomed, activeIDs.count > 1 {
+                        if hasDisplayablePhoto, !isZoomed, activeIDs.count > 1 {
                             let topLaneInset: CGFloat = fixedSafeTop + PhoneMetrics.control + 20
                             let bottomLaneInset: CGFloat = isAnyWritingInputFocused
                                 ? fullViewportSize.height * 0.50
@@ -588,24 +637,29 @@ struct WritingPage: View {
                     .frame(width: fullViewportSize.width, height: fullViewportSize.height, alignment: .topLeading)
                 }
                 .ignoresSafeArea(.all)
-                .task(id: PhoneMediaPlaybackTaskKey.make(photoID: currentID, info: actions.mediaPlaybackInfo(for: currentID))) {
+                .task(id: PhoneMediaPlaybackTaskKey.make(photoID: currentID, info: resolvedPlaybackInfo(for: currentID))) {
                     await resolveMediaPlayback(for: currentID, screenSize: fullViewportSize)
                 }
                 .task(id: "\(currentID)|\(activeIDs.count)|\(quantizedLongEdge)") {
-                    await prewarmAdjacentPhotos(around: currentID, in: activeIDs, longEdgePixels: quantizedLongEdge)
+                    await prewarmAdjacentPhotos(
+                        around: currentID,
+                        in: activeIDs,
+                        longEdgePixels: quantizedLongEdge,
+                        customImageLoader: localImageLoader
+                    )
                 }
 
             // Layers 2–5: Safe-area-aware chrome & floating overlays.
             ZStack {
                 // Layer 2: Paper plane sent animation centered over the unshrunk photo.
-                if photo != nil {
+                if hasDisplayablePhoto {
                     PhonePaperPlaneSent(trigger: sentPlaneTrigger, brightness: photoBrightness)
                         .allowsHitTesting(false)
                         .ignoresSafeArea(.keyboard)
                 }
 
                 // Layer 3: Fullscreen video controls (when chrome is hidden on a video).
-                if fullscreen, photo != nil, case .playableVideo = playbackMode {
+                if fullscreen, hasDisplayablePhoto, case .playableVideo = playbackMode {
                     VStack {
                         Spacer(minLength: 0)
                         videoControlsBar(dragFadeOpacity: dragFadeOpacity)
@@ -617,7 +671,12 @@ struct WritingPage: View {
 
                 // Layer 4: Top floating glass bar (respects top safe area, ignores keyboard).
                 VStack {
-                    topBar(isFavorite: isFavorite, hasPhoto: photo != nil, glass: topBarGlass)
+                    topBar(
+                        isFavorite: isFavorite,
+                        hasPhoto: hasDisplayablePhoto,
+                        showsFavorite: photo != nil,
+                        glass: topBarGlass
+                    )
                         .padding(.horizontal, PhoneMetrics.screenInset)
                         .padding(.top, 8)
                     Spacer(minLength: 0)
@@ -633,7 +692,7 @@ struct WritingPage: View {
                 // Layer 5: Floating bottom overlay (Approved 1A 1→9 line upward-growing
                 // compact card or reading card). Respects bottom safe area AND keyboard
                 // safe area ONLY here so it rides flush above the keyboard!
-                if let photo {
+                if hasDisplayablePhoto {
                     GeometryReader { (overlayProxy: GeometryProxy) in
                         let topBarReserve: CGFloat = PhoneMetrics.control + 20
                         VStack(spacing: 0) {
@@ -650,15 +709,24 @@ struct WritingPage: View {
                                         .transition(.opacity)
                                 }
 
-                                floatingBottomOverlay(
-                                    photo: photo,
-                                    memories: memories,
-                                    screenHeight: fullViewportSize.height,
-                                    availableOverlayHeight: overlayProxy.size.height
-                                )
-                                .padding(.horizontal, PhoneMetrics.screenInset)
-                                .padding(.bottom, (mode == .typing && isEditorFocused) ? 8 : 10)
+                                if let photo {
+                                    floatingBottomOverlay(
+                                        photo: photo,
+                                        memories: memories,
+                                        screenHeight: fullViewportSize.height,
+                                        availableOverlayHeight: overlayProxy.size.height
+                                    )
+                                } else if let deckPhoto {
+                                    floatingLocalBottomOverlay(
+                                        localPhoto: deckPhoto,
+                                        memories: memories,
+                                        screenHeight: fullViewportSize.height,
+                                        availableOverlayHeight: overlayProxy.size.height
+                                    )
+                                }
                             }
+                            .padding(.horizontal, PhoneMetrics.screenInset)
+                            .padding(.bottom, (mode == .typing && isEditorFocused) ? 8 : 10)
                             .offset(y: panelShown || reduceMotion ? 0 : 48)
                             .opacity(panelShown ? 1 : 0)
                             .opacity(dragFadeOpacity)
@@ -703,20 +771,18 @@ struct WritingPage: View {
             if lockedPagingScope == nil {
                 lockedPagingScope = WritingPagingScope.resolve(tab: router.tab, path: router.rootPath)
             }
-            let canonical: String = activePhotoID
-            configureIfNeeded(photo: shelf.photo(id: canonical))
+            configureIfNeeded(photo: activeLibraryPhoto, deckPhoto: activeDeckPhoto)
             syncZoomSessionState()
         }
         .onChange(of: photoID) { (_: String, updated: String) in
-            let canonical: String = shelf.primaryPhotoID(for: updated)
+            let canonical: String = localDeck != nil ? updated : shelf.primaryPhotoID(for: updated)
             if currentPhotoID != nil, activePhotoID != canonical {
                 hasConsumedInitialWriteEntry = false
                 switchToPhoto(canonical, consumeInitialWriteEntry: false)
             }
         }
-        .onChange(of: shelf.photo(id: activePhotoID)?.id) {
-            let canonical: String = activePhotoID
-            configureIfNeeded(photo: shelf.photo(id: canonical))
+        .onChange(of: activeLibraryPhoto?.id) {
+            configureIfNeeded(photo: activeLibraryPhoto, deckPhoto: activeDeckPhoto)
             syncZoomSessionState()
         }
         .onChange(of: isEditorFocused) { (wasFocused: Bool, focused: Bool) in
@@ -760,7 +826,11 @@ struct WritingPage: View {
             switch phase {
             case .inactive:
                 videoController.pause()
-                actions.saveDraft(for: ownWritingTargetID)
+                if isLocalOnlyPhoto, let deckPhoto = activeDeckPhoto {
+                    flushLocalDraftIfDirty(for: deckPhoto, markSavedIndicator: false)
+                } else {
+                    actions.saveDraft(for: ownWritingTargetID)
+                }
             case .background:
                 videoController.pause()
                 commitForBackground()
@@ -784,7 +854,9 @@ struct WritingPage: View {
             }
         }
         .task(id: supplementaryTaskKey) {
-            await loadSupplementaryAfterTransition(for: activePhotoID)
+            if let libraryID = activeLibraryPhotoID {
+                await loadSupplementaryAfterTransition(for: libraryID)
+            }
         }
         .task {
             await playEntrance()
@@ -804,7 +876,7 @@ struct WritingPage: View {
             )
         }
         .sheet(isPresented: $isShowingExpandedEditor) {
-            WritingExpandedComposerSheet(text: draftBinding)
+            WritingExpandedComposerSheet(text: activeDraftBinding)
                 .presentationDetents([.large])
         }
     }
@@ -874,7 +946,8 @@ struct WritingPage: View {
         activeThumbnailEdition: Int,
         viewportSize: CGSize,
         stageOffsetY: CGFloat,
-        dragScale: CGFloat
+        dragScale: CGFloat,
+        customImageLoader: PhoneLocalPhotoImageLoader?
     ) -> some View {
         ZStack {
             PhonePhotoPagerView(
@@ -889,10 +962,14 @@ struct WritingPage: View {
                 resetZoomToken: zoomResetToken,
                 isRightToLeft: layoutDirection == .rightToLeft,
                 thumbnails: thumbnails,
+                customImageLoader: customImageLoader,
                 activePlaybackOverlay: playbackOverlay,
                 restingVerticalOffset: stageOffsetY,
-                knownAspectRatio: { [shelf] pageID in
-                    shelf.aspectRatio(for: pageID)
+                knownAspectRatio: { [shelf, localDeck] pageID in
+                    if let libID = localDeck?.libraryPhotoID(for: pageID, in: shelf) {
+                        return shelf.aspectRatio(for: libID)
+                    }
+                    return shelf.aspectRatio(for: pageID)
                 },
                 onActivePhotoIDChange: { (nextID: String) in
                     switchToPhoto(nextID)
@@ -1017,6 +1094,19 @@ struct WritingPage: View {
         .opacity(dragFadeOpacity)
     }
 
+    private func resolvedPlaybackInfo(for pageID: String) -> PhoneMediaPlaybackInfo? {
+        if let localDeck {
+            if let libID = localDeck.libraryPhotoID(for: pageID, in: shelf) {
+                return actions.mediaPlaybackInfo(for: libID)
+            }
+            if let deckPhoto = localDeck.photo(for: pageID) {
+                return localDeck.playbackInfo(for: deckPhoto)
+            }
+            return nil
+        }
+        return actions.mediaPlaybackInfo(for: pageID)
+    }
+
     private func resolveMediaPlayback(for id: String, screenSize: CGSize) async {
         videoController.stop()
         livePhotoLoader.stop()
@@ -1025,7 +1115,7 @@ struct WritingPage: View {
         await TransitionFreezeGate.shared.waitUntilSettled()
         guard !Task.isCancelled, activePhotoID == id else { return }
 
-        let info: PhoneMediaPlaybackInfo? = actions.mediaPlaybackInfo(for: id)
+        let info: PhoneMediaPlaybackInfo? = resolvedPlaybackInfo(for: id)
         playbackInfo = info
         let localID: String?
         if let info, info.isVideo || info.isLivePhoto {
@@ -1057,7 +1147,12 @@ struct WritingPage: View {
         }
     }
 
-    private func prewarmAdjacentPhotos(around activeID: String, in photoIDs: [String], longEdgePixels: Int) async {
+    private func prewarmAdjacentPhotos(
+        around activeID: String,
+        in photoIDs: [String],
+        longEdgePixels: Int,
+        customImageLoader: PhoneLocalPhotoImageLoader?
+    ) async {
         guard longEdgePixels > 0 else { return }
         let neighbors: [String] = WritingComposerMetrics.neighborPrefetchIDs(
             around: activeID,
@@ -1067,7 +1162,11 @@ struct WritingPage: View {
         guard !neighbors.isEmpty else { return }
         await TransitionFreezeGate.shared.waitUntilSettled()
         guard !Task.isCancelled, activePhotoID == activeID else { return }
-        await thumbnails.prefetch(photoIDs: neighbors, longEdgePixels: longEdgePixels)
+        if let customImageLoader {
+            await customImageLoader.prefetch(neighbors, longEdgePixels)
+        } else {
+            await thumbnails.prefetch(photoIDs: neighbors, longEdgePixels: longEdgePixels)
+        }
     }
 
     private func loadSupplementaryAfterTransition(for id: String) async {
@@ -1084,7 +1183,7 @@ struct WritingPage: View {
 
     // MARK: Top glass controls
 
-    private func topBar(isFavorite: Bool, hasPhoto: Bool, glass: PhoneGlass) -> some View {
+    private func topBar(isFavorite: Bool, hasPhoto: Bool, showsFavorite: Bool, glass: PhoneGlass) -> some View {
         let showBackImmediately: Bool = !hasPhoto && shelf.isBuilt
         return HStack(spacing: 12) {
             PhoneGlassButton("Back", symbol: "chevron.backward", glass: glass, iconOnly: true) {
@@ -1107,7 +1206,7 @@ struct WritingPage: View {
 
             Spacer(minLength: 0)
 
-            if hasPhoto {
+            if hasPhoto, showsFavorite {
                 trailingControl(isFavorite: isFavorite, glass: glass)
                     .scaleEffect(trailingShown || reduceMotion ? 1 : MotionTiming.minimumEntryScale)
                     .opacity(trailingShown ? 1 : 0)
@@ -1225,7 +1324,7 @@ struct WritingPage: View {
         screenHeight: CGFloat,
         availableOverlayHeight: CGFloat
     ) -> some View {
-        let currentID: String = activePhotoID
+        let currentID: String = activeLibraryPhotoID ?? activePhotoID
         let writingTargetID: String = ownWritingTargetID
         // Pure O(1) RAM read — NEVER runs synchronous SwiftData queries in body!
         let supplementary: WritingSupplementaryData = supplementaryByPhotoID[currentID]
@@ -1337,10 +1436,84 @@ struct WritingPage: View {
         .animation(skipNextPlaceAnimation ? nil : Motion.fadeIn, value: placeState.displayedPlace)
     }
 
+    @ViewBuilder
+    private func floatingLocalBottomOverlay(
+        localPhoto: RecentLocalPhoto,
+        memories: [WritingMemoryItem],
+        screenHeight: CGFloat,
+        availableOverlayHeight: CGFloat
+    ) -> some View {
+        let placeState: WritingPlaceBannerState = WritingAIStateLayout.placeState(
+            photoID: localPhoto.id,
+            basePlace: nil,
+            placeFixNoteID: nil,
+            placeFixWrittenName: nil,
+            correctedFromOverride: nil,
+            description: nil
+        )
+        let dateText: String = localPhoto.date?.formatted(.dateTime.month(.abbreviated).day().hour().minute()) ?? ""
+        let notImportedHint: String? = RecentNotImportedHintPolicy.shouldShow(isImportedToLibrary: false)
+            ? RecentNotImportedHintPolicy.message
+            : nil
+        switch mode {
+        case .typing:
+            claudeFloatingComposerCapsule(
+                placeState: placeState,
+                dateText: dateText,
+                aiStatusMark: .hidden,
+                aiLastOrganizedAt: nil,
+                availableOverlayHeight: availableOverlayHeight,
+                notImportedHint: notImportedHint
+            )
+        case .reading:
+            floatingReadingCard(
+                placeState: placeState,
+                dateText: dateText,
+                dayWeather: nil,
+                memories: memories,
+                arrival: nil,
+                aiStatusMark: .hidden,
+                aiLastOrganizedAt: nil,
+                versionsByMemoryID: [:],
+                screenHeight: screenHeight,
+                notImportedHint: notImportedHint
+            )
+        }
+    }
+
+    private func notImportedFootnote(_ message: String) -> some View {
+        PaperStatus(.info, message)
+            .font(.footnote)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                Paper.accent.opacity(0.08),
+                in: RoundedRectangle(cornerRadius: PhoneRadius.field, style: .continuous)
+            )
+            .accessibilityIdentifier("recent.localPhoto.notImportedHint")
+    }
+
     // MARK: State A — Claude-Style 1→6 Line Floating Capsule (B1, N4, Item 106 Option 1)
 
     private var showsDraftSaved: Bool {
         hasSavedDraftInSitting && !draftHasUnsavedEdits
+    }
+
+    private var activeDraftBinding: Binding<String> {
+        guard isLocalOnlyPhoto, let deckPhoto = activeDeckPhoto else {
+            return draftBinding
+        }
+        return Binding(
+            get: { localDraftText },
+            set: { (newText: String) in
+                guard newText != localDraftText else { return }
+                localDraftText = newText
+                draftHasUnsavedEdits = true
+                scheduleLocalAutosave(for: deckPhoto)
+            }
+        )
     }
 
     private var draftBinding: Binding<String> {
@@ -1360,7 +1533,8 @@ struct WritingPage: View {
         dateText: String,
         aiStatusMark: WritingAIStatusMarkState,
         aiLastOrganizedAt: Date?,
-        availableOverlayHeight: CGFloat
+        availableOverlayHeight: CGFloat,
+        notImportedHint: String? = nil
     ) -> some View {
         let capsuleShape = RoundedRectangle(cornerRadius: PhoneRadius.group, style: .continuous)
         let inputWellShape = RoundedRectangle(cornerRadius: PhoneRadius.field, style: .continuous)
@@ -1426,7 +1600,7 @@ struct WritingPage: View {
                 }
             }
 
-            TextField("Write a memory…", text: draftBinding, axis: .vertical)
+            TextField("Write a memory…", text: activeDraftBinding, axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(PaperType.memory)
                 .foregroundStyle(Paper.ink)
@@ -1451,6 +1625,10 @@ struct WritingPage: View {
                     )
                     .allowsHitTesting(false)
                 )
+
+            if let notImportedHint {
+                notImportedFootnote(notImportedHint)
+            }
 
             if case .failed(let reason) = aiStatusMark,
                WritingAIStateLayout.showsFailureRowInTyping(
@@ -1531,7 +1709,8 @@ struct WritingPage: View {
         aiStatusMark: WritingAIStatusMarkState,
         aiLastOrganizedAt: Date?,
         versionsByMemoryID: [String: WritingMemoryVersionHistory],
-        screenHeight: CGFloat
+        screenHeight: CGFloat,
+        notImportedHint: String? = nil
     ) -> some View {
         let maxHeight: CGFloat = CGFloat(
             WritingComposerMetrics.readingOverlayMaxHeight(
@@ -1568,6 +1747,10 @@ struct WritingPage: View {
                 aiLastOrganizedAt: aiLastOrganizedAt,
                 versionsByMemoryID: versionsByMemoryID
             )
+
+            if let notImportedHint {
+                notImportedFootnote(notImportedHint)
+            }
         }
         .padding(.vertical, 2)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1894,17 +2077,37 @@ struct WritingPage: View {
 
     // MARK: Actions & lifecycle
 
-    private func orderedMemories(for photo: TimelineItemSnapshot?) -> [WritingMemoryItem] {
-        let writingTargetID: String = ownWritingTargetID
-        let stored: [WritingMemoryInput] = (photo?.memories ?? []).map { (snippet: TimelineMemorySnippet) in
-            WritingMemoryInput(memoryID: snippet.memoryID, text: snippet.text, isOwn: snippet.isOwn)
+    private func orderedMemories(
+        for photo: TimelineItemSnapshot?,
+        localDeckPhoto: RecentLocalPhoto?
+    ) -> [WritingMemoryItem] {
+        if let photo {
+            let writingTargetID: String = ownWritingTargetID
+            let stored: [WritingMemoryInput] = photo.memories.map { (snippet: TimelineMemorySnippet) in
+                WritingMemoryInput(memoryID: snippet.memoryID, text: snippet.text, isOwn: snippet.isOwn)
+            }
+            return WritingPageLayout.orderedMemories(
+                from: stored,
+                ownMemoryText: actions.memoryText(for: writingTargetID),
+                unsentMemoryIDs: status.unsentMemoryIDs,
+                openedMemoryID: activeMemoryID
+            )
         }
-        return WritingPageLayout.orderedMemories(
-            from: stored,
-            ownMemoryText: actions.memoryText(for: writingTargetID),
-            unsentMemoryIDs: status.unsentMemoryIDs,
-            openedMemoryID: activeMemoryID
-        )
+        if let localDeckPhoto {
+            let trimmed: String = localDraftText.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return [] }
+            return [
+                WritingMemoryItem(
+                    id: "local-own-\(localDeckPhoto.id)",
+                    memoryID: "",
+                    text: trimmed,
+                    isOwn: true,
+                    isUnsent: false,
+                    isOpened: false
+                ),
+            ]
+        }
+        return []
     }
 
     static func mergedSupplementary(
@@ -1928,60 +2131,79 @@ struct WritingPage: View {
         )
     }
 
-    private func configureIfNeeded(photo: TimelineItemSnapshot?) {
+    private func configureIfNeeded(photo: TimelineItemSnapshot?, deckPhoto: RecentLocalPhoto?) {
         let currentID: String = activePhotoID
-        let writingTargetID: String = ownWritingTargetID
-        guard configuredPhotoID != currentID, let photo else { return }
-        configuredPhotoID = currentID
-        lastFinishedCount = actions.memoryFinishedCount[writingTargetID] ?? 0
-        acknowledgedOrganizedCount = 0
-        let hasActiveDraft: Bool = actions.isWriting(photoID: writingTargetID) || actions.memoryDrafts[writingTargetID] != nil
-        let hasOwnMemory: Bool = !actions.memoryText(for: writingTargetID).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            || photo.memories.contains { (snippet: TimelineMemorySnippet) in
-                snippet.isOwn && !snippet.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard configuredPhotoID != currentID else { return }
+        if let photo {
+            let writingTargetID: String = ownWritingTargetID
+            configuredPhotoID = currentID
+            localAutosaveTask?.cancel()
+            localAutosaveTask = nil
+            lastFinishedCount = actions.memoryFinishedCount[writingTargetID] ?? 0
+            acknowledgedOrganizedCount = 0
+            let hasActiveDraft: Bool = actions.isWriting(photoID: writingTargetID) || actions.memoryDrafts[writingTargetID] != nil
+            let hasOwnMemory: Bool = !actions.memoryText(for: writingTargetID).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || photo.memories.contains { (snippet: TimelineMemorySnippet) in
+                    snippet.isOwn && !snippet.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                }
+            let explicitWriteEntry: Bool = activeOpensForWriting
+            if opensForWriting {
+                hasConsumedInitialWriteEntry = true
             }
-        let explicitWriteEntry: Bool = activeOpensForWriting
-        if opensForWriting {
-            hasConsumedInitialWriteEntry = true
-        }
-        let initial: WritingPageMode = WritingPageLayout.initialMode(
-            openedMemoryID: activeMemoryID,
-            hasActiveDraft: hasActiveDraft,
-            hasOwnMemory: hasOwnMemory,
-            opensForWriting: explicitWriteEntry
-        )
-        mode = initial
-        if initial == .typing {
-            actions.beginWriting(for: writingTargetID)
-            hasSavedDraftInSitting = hasActiveDraft && (actions.draftSavedCount[writingTargetID] ?? 0) > 0
-            draftHasUnsavedEdits = false
-            let shouldAutoFocus: Bool = WritingPageLayout.shouldAutoFocusOnOpen(
-                initialMode: initial,
+            let initial: WritingPageMode = WritingPageLayout.initialMode(
+                openedMemoryID: activeMemoryID,
+                hasActiveDraft: hasActiveDraft,
+                hasOwnMemory: hasOwnMemory,
                 opensForWriting: explicitWriteEntry
             )
-            pendingFocusOnTypingAppear = shouldAutoFocus
-            isEditorFocused = shouldAutoFocus
-            if shouldAutoFocus {
-                isChromeHidden = false
-                Task { @MainActor in
-                    await Task.yield()
-                    if mode == .typing, pendingFocusOnTypingAppear {
-                        pendingFocusOnTypingAppear = false
-                        isEditorFocused = true
+            mode = initial
+            if initial == .typing {
+                actions.beginWriting(for: writingTargetID)
+                hasSavedDraftInSitting = hasActiveDraft && (actions.draftSavedCount[writingTargetID] ?? 0) > 0
+                draftHasUnsavedEdits = false
+                let shouldAutoFocus: Bool = WritingPageLayout.shouldAutoFocusOnOpen(
+                    initialMode: initial,
+                    opensForWriting: explicitWriteEntry
+                )
+                pendingFocusOnTypingAppear = shouldAutoFocus
+                isEditorFocused = shouldAutoFocus
+                if shouldAutoFocus {
+                    isChromeHidden = false
+                    Task { @MainActor in
+                        await Task.yield()
+                        if mode == .typing, pendingFocusOnTypingAppear {
+                            pendingFocusOnTypingAppear = false
+                            isEditorFocused = true
+                        }
                     }
                 }
             }
+            return
         }
+        guard let deckPhoto, let localDeck else { return }
+        configuredPhotoID = currentID
+        localAutosaveTask?.cancel()
+        localAutosaveTask = nil
+        let initial: String = localDeck.initialDraft(for: deckPhoto, actions: actions)
+        localDraftText = initial
+        localDraftBaseline = initial
+        hasSavedDraftInSitting = false
+        draftHasUnsavedEdits = false
+        mode = .reading
     }
 
     private func switchToPhoto(_ nextPhotoID: String, consumeInitialWriteEntry: Bool = true) {
         let previousID: String = activePhotoID
-        let nextCanonicalID: String = shelf.primaryPhotoID(for: nextPhotoID)
+        let nextCanonicalID: String = localDeck != nil ? nextPhotoID : shelf.primaryPhotoID(for: nextPhotoID)
         guard nextCanonicalID != previousID else { return }
-        let previousWritingTargetID: String = shelf.ownWritingTargetPhotoID(for: previousID)
         videoController.stop()
         livePhotoLoader.stop()
-        actions.leaveWriting(for: previousWritingTargetID)
+        if isLocalOnlyPhoto, let previousDeckPhoto = activeDeckPhoto {
+            flushLocalDraftIfDirty(for: previousDeckPhoto, markSavedIndicator: false)
+        } else {
+            let previousWritingTargetID: String = ownWritingTargetID
+            actions.leaveWriting(for: previousWritingTargetID)
+        }
         photoBrightness = nil
         pendingFocusOnTypingAppear = false
         if consumeInitialWriteEntry, opensForWriting {
@@ -2001,7 +2223,7 @@ struct WritingPage: View {
         zoomSession?.isZoomed = false
         zoomSession?.isEditorFocused = false
         configuredPhotoID = nil
-        configureIfNeeded(photo: shelf.photo(id: nextCanonicalID))
+        configureIfNeeded(photo: activeLibraryPhoto, deckPhoto: activeDeckPhoto)
         syncZoomSessionState()
     }
 
@@ -2036,13 +2258,14 @@ struct WritingPage: View {
     }
 
     private func startEditing() {
-        let writingTargetID: String = ownWritingTargetID
         videoController.pause()
         focusedCommentTarget = nil
         isChromeHidden = false
         isPhotoZoomed = false
         zoomResetToken += 1
-        actions.beginWriting(for: writingTargetID)
+        if !isLocalOnlyPhoto {
+            actions.beginWriting(for: ownWritingTargetID)
+        }
         hasSavedDraftInSitting = false
         draftHasUnsavedEdits = false
         isShowingPlaceDescription = false
@@ -2060,6 +2283,35 @@ struct WritingPage: View {
         }
     }
 
+    private func scheduleLocalAutosave(for deckPhoto: RecentLocalPhoto) {
+        localAutosaveTask?.cancel()
+        let photoID: String = deckPhoto.id
+        localAutosaveTask = Task { @MainActor in
+            try? await Task.sleep(for: PhoneActions.defaultAutosaveDelay)
+            guard !Task.isCancelled, activePhotoID == photoID, let currentDeckPhoto = activeDeckPhoto else { return }
+            flushLocalDraftIfDirty(for: currentDeckPhoto, markSavedIndicator: true)
+        }
+    }
+
+    @discardableResult
+    private func flushLocalDraftIfDirty(for deckPhoto: RecentLocalPhoto, markSavedIndicator: Bool) -> Bool {
+        localAutosaveTask?.cancel()
+        localAutosaveTask = nil
+        let trimmed: String = localDraftText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let baselineTrimmed: String = localDraftBaseline.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard draftHasUnsavedEdits || trimmed != baselineTrimmed else { return false }
+        localDeck?.saveDraft(localDraftText, for: deckPhoto, actions: actions)
+        if markSavedIndicator {
+            withAnimation(Motion.fadeIn) {
+                draftHasUnsavedEdits = false
+                hasSavedDraftInSitting = true
+            }
+        } else {
+            draftHasUnsavedEdits = false
+        }
+        return true
+    }
+
     private func togglePlaceDescription() {
         withAnimation(reduceMotion ? Motion.fadeIn : Motion.move) {
             isShowingPlaceDescription.toggle()
@@ -2071,17 +2323,48 @@ struct WritingPage: View {
         skipNextPlaceAnimation = true
         isShowingPlaceDescription = false
         actions.undoAI(noteID: noteID)
-        supplementaryByPhotoID.removeValue(forKey: activePhotoID)
+        supplementaryByPhotoID.removeValue(forKey: Self.supplementaryCacheKey(
+            activeLibraryPhotoID: activeLibraryPhotoID,
+            activePhotoID: activePhotoID
+        ))
         Task { @MainActor in
             await Task.yield()
             skipNextPlaceAnimation = false
         }
     }
 
+    static func supplementaryCacheKey(activeLibraryPhotoID: String?, activePhotoID: String) -> String {
+        activeLibraryPhotoID ?? activePhotoID
+    }
+
     private func commitWritingIfNeeded(settleToReading: Bool) {
         pendingFocusOnTypingAppear = false
+        if isLocalOnlyPhoto, let deckPhoto = activeDeckPhoto {
+            let trimmed: String = localDraftText.trimmingCharacters(in: .whitespacesAndNewlines)
+            let baselineTrimmed: String = localDraftBaseline.trimmingCharacters(in: .whitespacesAndNewlines)
+            let didCommitChangedText: Bool = trimmed != baselineTrimmed
+            _ = flushLocalDraftIfDirty(for: deckPhoto, markSavedIndicator: false)
+            localDraftBaseline = localDraftText
+            if !didCommitChangedText {
+                hasSavedDraftInSitting = false
+            }
+            guard settleToReading else { return }
+            if mode != .reading {
+                if didCommitChangedText {
+                    withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) {
+                        mode = .reading
+                    }
+                } else {
+                    mode = .reading
+                }
+            }
+            if didCommitChangedText && !trimmed.isEmpty {
+                sentPlaneTrigger += 1
+            }
+            return
+        }
         let writingTargetID: String = ownWritingTargetID
-        let currentID: String = activePhotoID
+        let currentID: String = activeLibraryPhotoID ?? activePhotoID
         let saved: Bool = actions.leaveWriting(for: writingTargetID)
         guard saved else { return }
         draftHasUnsavedEdits = false
@@ -2128,8 +2411,18 @@ struct WritingPage: View {
     }
 
     private func commitForBackground() {
+        if isLocalOnlyPhoto, let deckPhoto = activeDeckPhoto {
+            _ = flushLocalDraftIfDirty(for: deckPhoto, markSavedIndicator: false)
+            localDraftBaseline = localDraftText
+            let hasOwnNow: Bool = !localDraftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            if mode == .typing && hasOwnNow {
+                isEditorFocused = false
+                mode = .reading
+            }
+            return
+        }
         let writingTargetID: String = ownWritingTargetID
-        let currentID: String = activePhotoID
+        let currentID: String = activeLibraryPhotoID ?? activePhotoID
         let saved: Bool = actions.commitForBackground(for: writingTargetID)
         guard saved else { return }
         draftHasUnsavedEdits = false
@@ -2167,7 +2460,7 @@ struct WritingPage: View {
     }
 
     private func toggleFavorite() {
-        let currentID: String = activePhotoID
+        guard let currentID: String = activeLibraryPhotoID else { return }
         let foldedIDs: [String] = shelf.foldedPhotoIDs(for: currentID)
         let favoritedIDs: [String] = foldedIDs.filter { actions.isFavorite(photoID: $0) }
         var didToggle = false
@@ -2204,7 +2497,10 @@ struct WritingPage: View {
             isEditorFocused = false
             return
         }
-        if mode == .typing && actions.hasUncommittedEdits(for: ownWritingTargetID) {
+        let hasPendingLocalEdits: Bool = draftHasUnsavedEdits
+            || localDraftText.trimmingCharacters(in: .whitespacesAndNewlines)
+                != localDraftBaseline.trimmingCharacters(in: .whitespacesAndNewlines)
+        if mode == .typing && (isLocalOnlyPhoto ? hasPendingLocalEdits : actions.hasUncommittedEdits(for: ownWritingTargetID)) {
             commitWritingIfNeeded(settleToReading: true)
             return
         }
@@ -2317,10 +2613,17 @@ struct WritingPage: View {
         if let loaded = loadedAspectRatioByPhotoID[photoID], loaded.isFinite, loaded > 0 {
             return loaded
         }
-        if let shelfRatio = shelf.aspectRatio(for: photoID), shelfRatio.isFinite, shelfRatio > 0 {
+        let libraryID: String = localDeck?.libraryPhotoID(for: photoID, in: shelf) ?? photoID
+        if let shelfRatio = shelf.aspectRatio(for: libraryID), shelfRatio.isFinite, shelfRatio > 0 {
             return shelfRatio
         }
-        if let cached = thumbnails.bestCachedImage(for: photoID),
+        let cached: UIImage?
+        if let localDeck {
+            cached = localDeck.bestCachedImage(for: photoID, thumbnails: thumbnails, shelf: shelf)
+        } else {
+            cached = thumbnails.bestCachedImage(for: libraryID)
+        }
+        if let cached,
            cached.size.width > 0, cached.size.height > 0 {
             let ratio = Double(cached.size.width / cached.size.height)
             if ratio.isFinite, ratio > 0 {

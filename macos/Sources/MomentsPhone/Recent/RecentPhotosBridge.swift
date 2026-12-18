@@ -62,6 +62,7 @@ protocol RecentPhotosProvider: AnyObject {
     func requestAuthorization() async -> RecentPhotoAuthorization
     func fetchRecentAssets(limit: Int) async -> [RecentSystemAsset]
     func cachedThumbnail(forLocalIdentifier localIdentifier: String, pixelSize: CGSize) -> UIImage?
+    func anyCachedThumbnail(forLocalIdentifier localIdentifier: String) -> UIImage?
     func thumbnail(forLocalIdentifier localIdentifier: String, pixelSize: CGSize) async -> UIImage?
     func observeChanges(_ handler: @escaping @Sendable () -> Void) -> (any PhotosChangeObservation)?
     func presentLimitedLibraryPicker()
@@ -71,6 +72,10 @@ protocol RecentPhotosProvider: AnyObject {
 
 extension RecentPhotosProvider {
     var syntheticPeople: [RecentPersonItem] { [] }
+
+    func anyCachedThumbnail(forLocalIdentifier localIdentifier: String) -> UIImage? {
+        nil
+    }
 
     func cloudIdentifiers(forLocalIdentifiers localIdentifiers: [String]) async -> [String: String] {
         [:]
@@ -242,6 +247,12 @@ final class LiveRecentPhotosProvider: RecentPhotosProvider {
     /// to protect 20k–50k photo libraries from Jetsam OOM).
     static let thumbnailCacheCostLimit = 16 * 1024 * 1024
     static let thumbnailCacheCountLimit = 160
+    /// Pixel long-edge threshold above which requests use the dedicated
+    /// full-screen cache so 2048 px pager images never thrash the 16 MB grid cache.
+    static let fullScreenThresholdPixels: CGFloat = 600
+    /// Bounded cache for full-screen local paging (active photo + 2 neighbors).
+    static let fullScreenCacheCostLimit = 48 * 1024 * 1024
+    static let fullScreenCacheCountLimit = 4
 
     private let source: any PhotosAssetSource
     nonisolated(unsafe) private let notificationCenter: NotificationCenter
@@ -251,7 +262,15 @@ final class LiveRecentPhotosProvider: RecentPhotosProvider {
         cache.totalCostLimit = LiveRecentPhotosProvider.thumbnailCacheCostLimit
         return cache
     }()
+    private let fullScreenCache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = LiveRecentPhotosProvider.fullScreenCacheCountLimit
+        cache.totalCostLimit = LiveRecentPhotosProvider.fullScreenCacheCostLimit
+        return cache
+    }()
     private var cachedKeysByLocalID: [String: Set<NSString>] = [:]
+    private var cachedFullScreenKeysByLocalID: [String: Set<NSString>] = [:]
+    private var inFlightImageTasks: [NSString: Task<UIImage?, Never>] = [:]
     nonisolated(unsafe) private var memoryWarningObserver: NSObjectProtocol?
 
     init(
@@ -279,6 +298,10 @@ final class LiveRecentPhotosProvider: RecentPhotosProvider {
 
     var thumbnailCacheTotalCostLimit: Int {
         thumbnailCache.totalCostLimit
+    }
+
+    var fullScreenCacheTotalCostLimit: Int {
+        fullScreenCache.totalCostLimit
     }
 
     var authorizationStatus: RecentPhotoAuthorization {
@@ -505,33 +528,93 @@ final class LiveRecentPhotosProvider: RecentPhotosProvider {
     }
 
     func cachedThumbnail(forLocalIdentifier localIdentifier: String, pixelSize: CGSize) -> UIImage? {
-        thumbnailCache.object(forKey: cacheKey(for: localIdentifier, pixelSize: pixelSize))
+        let key: NSString = cacheKey(for: localIdentifier, pixelSize: pixelSize)
+        if Self.isFullScreenRequest(pixelSize) {
+            return fullScreenCache.object(forKey: key)
+        }
+        return thumbnailCache.object(forKey: key)
+    }
+
+    func anyCachedThumbnail(forLocalIdentifier localIdentifier: String) -> UIImage? {
+        var best: UIImage?
+        var bestArea: CGFloat = 0
+        if let fullKeys = cachedFullScreenKeysByLocalID[localIdentifier] {
+            for key in fullKeys {
+                guard let image = fullScreenCache.object(forKey: key) else { continue }
+                let area: CGFloat = Self.pixelArea(of: image)
+                if best == nil || area > bestArea {
+                    best = image
+                    bestArea = area
+                }
+            }
+        }
+        if let keys = cachedKeysByLocalID[localIdentifier] {
+            for key in keys {
+                guard let image = thumbnailCache.object(forKey: key) else { continue }
+                let area: CGFloat = Self.pixelArea(of: image)
+                if best == nil || area > bestArea {
+                    best = image
+                    bestArea = area
+                }
+            }
+        }
+        return best
     }
 
     func thumbnail(forLocalIdentifier localIdentifier: String, pixelSize: CGSize) async -> UIImage? {
         let key: NSString = cacheKey(for: localIdentifier, pixelSize: pixelSize)
-        if let cached: UIImage = thumbnailCache.object(forKey: key) {
+        let isFullScreen: Bool = Self.isFullScreenRequest(pixelSize)
+        let targetCache: NSCache<NSString, UIImage> = isFullScreen ? fullScreenCache : thumbnailCache
+        if let cached: UIImage = targetCache.object(forKey: key) {
             return cached
         }
-        guard let cgImage: CGImage = await source.thumbnailImage(
-            forLocalIdentifier: localIdentifier,
-            targetSize: pixelSize,
-            networkAccessAllowed: true
-        ) else {
-            return nil
+        if let existingTask = inFlightImageTasks[key] {
+            return await existingTask.value
         }
-        let image = UIImage(cgImage: cgImage)
-        let cost: Int = max(1, Int(image.size.width * image.scale * image.size.height * image.scale * 4))
-        thumbnailCache.setObject(image, forKey: key, cost: cost)
-        cachedKeysByLocalID[localIdentifier, default: []].insert(key)
+        let photoSource: any PhotosAssetSource = source
+        let task = Task<UIImage?, Never> {
+            guard let cgImage: CGImage = await photoSource.thumbnailImage(
+                forLocalIdentifier: localIdentifier,
+                targetSize: pixelSize,
+                networkAccessAllowed: true
+            ) else {
+                return nil
+            }
+            if isFullScreen {
+                return await Task.detached(priority: .userInitiated) {
+                    let raw = UIImage(cgImage: cgImage)
+                    return await raw.byPreparingForDisplay() ?? raw
+                }.value
+            }
+            return UIImage(cgImage: cgImage)
+        }
+        inFlightImageTasks[key] = task
+        let image: UIImage? = await task.value
+        if inFlightImageTasks[key] == task {
+            inFlightImageTasks.removeValue(forKey: key)
+        }
+        guard let image else { return nil }
+        let cost: Int = Self.byteCost(of: image)
+        targetCache.setObject(image, forKey: key, cost: cost)
+        if isFullScreen {
+            cachedFullScreenKeysByLocalID[localIdentifier, default: []].insert(key)
+        } else {
+            cachedKeysByLocalID[localIdentifier, default: []].insert(key)
+        }
         return image
     }
 
     func evictCachedThumbnails(forLocalIdentifiers localIdentifiers: some Sequence<String>) {
         for localID in localIdentifiers {
-            guard let keys = cachedKeysByLocalID.removeValue(forKey: localID) else { continue }
-            for key in keys {
-                thumbnailCache.removeObject(forKey: key)
+            if let keys = cachedKeysByLocalID.removeValue(forKey: localID) {
+                for key in keys {
+                    thumbnailCache.removeObject(forKey: key)
+                }
+            }
+            if let fullKeys = cachedFullScreenKeysByLocalID.removeValue(forKey: localID) {
+                for key in fullKeys {
+                    fullScreenCache.removeObject(forKey: key)
+                }
             }
         }
     }
@@ -539,6 +622,23 @@ final class LiveRecentPhotosProvider: RecentPhotosProvider {
     func evictAllCachedThumbnails() {
         thumbnailCache.removeAllObjects()
         cachedKeysByLocalID.removeAll()
+        fullScreenCache.removeAllObjects()
+        cachedFullScreenKeysByLocalID.removeAll()
+    }
+
+    private static func isFullScreenRequest(_ pixelSize: CGSize) -> Bool {
+        max(pixelSize.width, pixelSize.height) > fullScreenThresholdPixels
+    }
+
+    private static func pixelArea(of image: UIImage) -> CGFloat {
+        if let cgImage = image.cgImage {
+            return CGFloat(cgImage.width * cgImage.height)
+        }
+        return image.size.width * image.scale * image.size.height * image.scale
+    }
+
+    private static func byteCost(of image: UIImage) -> Int {
+        max(1, Int(pixelArea(of: image) * 4))
     }
 
     func observeChanges(_ handler: @escaping @Sendable () -> Void) -> (any PhotosChangeObservation)? {
@@ -712,6 +812,10 @@ final class SyntheticRecentPhotosProvider: RecentPhotosProvider {
     }
 
     func cachedThumbnail(forLocalIdentifier localIdentifier: String, pixelSize: CGSize) -> UIImage? {
+        renderedCache[localIdentifier]
+    }
+
+    func anyCachedThumbnail(forLocalIdentifier localIdentifier: String) -> UIImage? {
         renderedCache[localIdentifier]
     }
 
@@ -1013,9 +1117,16 @@ final class RecentPhotosController {
         return map
     }
 
+    func cachedCloudIdentifier(forLocalIdentifier localIdentifier: String) -> String? {
+        guard let cached = assets.first(where: { $0.localIdentifier == localIdentifier })?.cloudIdentifier,
+              !cached.isEmpty else {
+            return nil
+        }
+        return cached
+    }
+
     func cloudIdentifier(forLocalIdentifier localIdentifier: String) async -> String? {
-        if let cached = assets.first(where: { $0.localIdentifier == localIdentifier })?.cloudIdentifier,
-           !cached.isEmpty {
+        if let cached = cachedCloudIdentifier(forLocalIdentifier: localIdentifier) {
             return cached
         }
         return await provider?.cloudIdentifier(forLocalIdentifier: localIdentifier)
@@ -1027,6 +1138,28 @@ final class RecentPhotosController {
         return provider.cachedThumbnail(
             forLocalIdentifier: localIdentifier,
             pixelSize: CGSize(width: pixels.width, height: pixels.height)
+        )
+    }
+
+    func anyCachedThumbnail(forLocalIdentifier localIdentifier: String) -> UIImage? {
+        provider?.anyCachedThumbnail(forLocalIdentifier: localIdentifier)
+    }
+
+    func cachedImage(forLocalIdentifier localIdentifier: String, longEdgePixels: Int) -> UIImage? {
+        guard let provider, longEdgePixels > 0 else { return nil }
+        let side = CGFloat(longEdgePixels)
+        return provider.cachedThumbnail(
+            forLocalIdentifier: localIdentifier,
+            pixelSize: CGSize(width: side, height: side)
+        )
+    }
+
+    func image(forLocalIdentifier localIdentifier: String, longEdgePixels: Int) async -> UIImage? {
+        guard let provider, longEdgePixels > 0 else { return nil }
+        let side = CGFloat(longEdgePixels)
+        return await provider.thumbnail(
+            forLocalIdentifier: localIdentifier,
+            pixelSize: CGSize(width: side, height: side)
         )
     }
 
