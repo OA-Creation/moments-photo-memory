@@ -701,6 +701,67 @@ final class PhoneWriteRuleStage3Tests: XCTestCase {
         XCTAssertTrue(coord.pending.isEmpty, "standalone Place edit must not be enqueued during catchUp")
     }
 
+    // MARK: 10. MF-3 Regressions — in-flight localRecordDeleted guard & sendRefused cleanup
+
+    func testInFlightLocalRecordDeletedOnStage3LibraryRecordEmitsZeroDeletes() throws {
+        let t1 = SyncFixtures.trip("t-inflight")
+        let m1 = SyncFixtures.media("m-inflight", trip: "t-inflight")
+        let local = InMemorySyncLocalStore([t1, m1])
+        let coord = SyncCoordinator(accounts: ownerAccounts, state: try SyncStateStore(folder: makeFolder()), database: .privateDatabase, space: .shared, local: local)
+        let writer = PhoneSyncWriter(
+            coordinator: coord,
+            zone: .shared,
+            libraryWritePolicy: .stage3(isOwner: true, ownerSharedTripIDs: ["t-inflight"])
+        )
+
+        writer.saved([t1.key, m1.key], deleted: [])
+        let firstBatch = coord.outgoingBatch(markInFlight: true)
+        XCTAssertEqual(firstBatch.count, 2)
+        XCTAssertFalse(coord.isInZone(m1.key), "first save is in-flight, state.base is still nil")
+
+        // Direct localRecordDeleted while first save is in flight MUST NOT enqueue or emit a .delete!
+        coord.localRecordDeleted(m1.key)
+        coord.localRecordDeleted(t1.key)
+        XCTAssertNotEqual(coord.pending.pending(m1.key)?.operation, .delete)
+        XCTAssertNotEqual(coord.pending.pending(t1.key)?.operation, .delete)
+
+        let secondBatch = coord.outgoingBatch(markInFlight: false)
+        let emittedDeletes = secondBatch.filter { if case .delete = $0 { return true }; return false }
+        XCTAssertTrue(emittedDeletes.isEmpty, "in-flight library delete must never leave the phone")
+    }
+
+    func testSendRefusedOnAuthorizedZoneRemovalClearsPersistedAuthorization() throws {
+        let server = InMemorySyncServer()
+        let folder = makeFolder()
+        let t1 = SyncFixtures.trip("t-refused")
+        let m1 = SyncFixtures.media("m-refused", trip: "t-refused")
+        let local = InMemorySyncLocalStore([t1, m1])
+        let coord = SyncCoordinator(accounts: ownerAccounts, state: try SyncStateStore(folder: folder), database: .privateDatabase, space: .shared, local: local)
+        let writer = PhoneSyncWriter(
+            coordinator: coord,
+            zone: .shared,
+            libraryWritePolicy: .stage3(isOwner: true, ownerSharedTripIDs: ["t-refused"])
+        )
+        writer.shareTrips(["t-refused"], localRecords: Array(local.records.values))
+        InMemorySyncDriver(coordinator: coord, server: server).send()
+
+        let dropped = writer.unshareTrips(["t-refused"], remainingSharedTripIDs: [])
+        XCTAssertEqual(dropped, [t1.key, m1.key])
+        XCTAssertEqual(coord.authorizedZoneRemovals, [t1.key, m1.key])
+
+        let batch = coord.outgoingBatch()
+        for item in batch {
+            if case .delete(_, _, let change) = item {
+                coord.sendRefused(change)
+            }
+        }
+        XCTAssertTrue(coord.pending.isEmpty)
+        XCTAssertTrue(coord.authorizedZoneRemovals.isEmpty, "sendRefused must clear authorizedZoneRemovals")
+        try coord.flush(force: true)
+        let reloaded = try SyncStateStore(folder: folder).loadAuthorizedZoneRemovals()
+        XCTAssertTrue(reloaded.isEmpty, "authorized-zone-removals.json must be cleared after sendRefused + flush")
+    }
+
     private func syntheticRecord(of type: SyncRecordType) -> SyncRecord {
         switch type {
         case .circleMeta:
