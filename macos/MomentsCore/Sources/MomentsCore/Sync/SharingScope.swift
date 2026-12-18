@@ -195,6 +195,8 @@ public enum SharingScopeResolver {
                     included.insert(record.key)
                 }
             }
+            for record in all(.milestoneDate) { included.insert(record.key) }
+            for record in all(.wishlistPlace) { included.insert(record.key) }
         }
         // Couple daily stream records live in `moments-shared` independently of
         // shared trips, strictly filtered by `sharedDailyMomentIDs` so friend

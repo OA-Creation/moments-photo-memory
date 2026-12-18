@@ -323,7 +323,7 @@ public enum MemoryBookLayout {
         if !document.chapterMemories.isEmpty {
             blocks.append(textBlock(MemoryBookText([.plain(strings.beforeWeBegin)], style: .sectionLabel), x: 0, width: width, measure: measure, keepsWithNext: true))
             for note in document.chapterMemories {
-                blocks.append(contentsOf: noteBlocks(note.text, author: strings.author(note.isOwn), isOwn: note.isOwn, style: .body, x: 0, width: width, measure: measure))
+                blocks.append(contentsOf: noteBlocks(note.text, author: note.showsAuthor ? strings.author(note.isOwn) : "", isOwn: note.isOwn, style: .body, x: 0, width: width, measure: measure))
             }
         }
 
@@ -345,7 +345,7 @@ public enum MemoryBookLayout {
 
             var leadNotes: [Block] = []
             for note in day.memories {
-                leadNotes.append(contentsOf: noteBlocks(note.text, author: strings.author(note.isOwn), isOwn: note.isOwn, style: .body, x: 0, width: width, measure: measure))
+                leadNotes.append(contentsOf: noteBlocks(note.text, author: note.showsAuthor ? strings.author(note.isOwn) : "", isOwn: note.isOwn, style: .body, x: 0, width: width, measure: measure))
             }
             for note in day.placeNotes {
                 leadNotes.append(contentsOf: noteBlocks(note.text, lead: note.placeName, author: strings.author(note.isOwn), isOwn: note.isOwn, style: .body, x: 0, width: width, measure: measure))
@@ -574,7 +574,7 @@ public enum MemoryBookLayout {
             var runs: [MemoryBookRun] = []
             if index == 0, let lead { runs.append(.bold(lead + "  ")) }
             runs.append(.plain(paragraph))
-            if index == paragraphs.count - 1 { runs.append(.author(" — " + author, isOwn: isOwn)) }
+            if index == paragraphs.count - 1, !author.isEmpty { runs.append(.author(" — " + author, isOwn: isOwn)) }
             return textBlock(MemoryBookText(runs, style: style), x: x, width: width, measure: measure, keepsWithNext: index < paragraphs.count - 1)
         }
     }

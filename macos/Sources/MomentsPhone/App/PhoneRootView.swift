@@ -152,9 +152,15 @@ private struct PhoneSessionView: View {
         .sheet(isPresented: rootSettingsSheetBinding) {
             SettingsPage(partnerFace: session.people.partnerAvatarImage())
         }
+        .onChange(of: storedPartnerName) { (_: String, _: String) in
+            session.publishShareInboxContext()
+        }
         // Back from Settings, a sign-in made there shows without a relaunch.
         .onChange(of: scenePhase) { (_: ScenePhase, phase: ScenePhase) in
-            if phase == .active { session.askAgain() }
+            if phase == .active {
+                session.askAgain()
+                Task { await session.drainShareInbox() }
+            }
         }
         // Freeze secondary decodes & fetches across route pushes for the exact
         // `MotionStep.open` duration on phone (240ms) and explicitly release
