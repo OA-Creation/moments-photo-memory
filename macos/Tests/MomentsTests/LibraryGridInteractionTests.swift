@@ -201,19 +201,25 @@ final class LibraryGridInteractionTests: XCTestCase {
     }
 
     func testZoomControlCompactsOnlyInNarrowWindows() {
-        // 900 pt minimum window hides the 90 pt slider track (keeping − / + buttons)
-        // so the toolbar search field stays expanded with its localized placeholder.
-        XCTAssertFalse(LibraryZoomControl.showsSlider(forWindowWidth: 900))
-        XCTAssertFalse(LibraryZoomControl.showsSlider(forWindowWidth: 1079))
-
-        // Regular and wide windows (plus unmeasured width 0) keep the slider track.
-        XCTAssertTrue(LibraryZoomControl.showsSlider(forWindowWidth: 0))
-        XCTAssertTrue(LibraryZoomControl.showsSlider(forWindowWidth: 1080))
-        XCTAssertTrue(LibraryZoomControl.showsSlider(forWindowWidth: 1440))
-
-        // Compact icon segments apply only in narrow Grid windows (when zoom is shown).
+        // 900–1139 pt windows compact the slider, Filter, and Grid-mode picker so Search stays expanded.
+        XCTAssertTrue(LibraryZoomControl.isCompactToolbar(forWindowWidth: 900))
+        XCTAssertTrue(LibraryZoomControl.isCompactToolbar(forWindowWidth: 1139))
+        XCTAssertEqual(LibraryZoomControl.sliderWidth(forWindowWidth: 900), 44)
         XCTAssertTrue(LibraryZoomControl.usesCompactBrowseModeSegments(forWindowWidth: 900, showsZoomControl: true))
         XCTAssertFalse(LibraryZoomControl.usesCompactBrowseModeSegments(forWindowWidth: 900, showsZoomControl: false))
-        XCTAssertFalse(LibraryZoomControl.usesCompactBrowseModeSegments(forWindowWidth: 1080, showsZoomControl: true))
+        XCTAssertFalse(LibraryZoomControl.usesPrincipalBrowseMode(forWindowWidth: 900, showsZoomControl: true))
+        XCTAssertFalse(LibraryZoomControl.usesPrincipalBrowseMode(forWindowWidth: 900, showsZoomControl: false))
+
+        // 1140+ pt restores the 90 pt slider, full text segments, and .principal in Calendar mode.
+        XCTAssertFalse(LibraryZoomControl.isCompactToolbar(forWindowWidth: 0))
+        XCTAssertFalse(LibraryZoomControl.isCompactToolbar(forWindowWidth: 1140))
+        XCTAssertEqual(LibraryZoomControl.sliderWidth(forWindowWidth: 1140), 90)
+        XCTAssertFalse(LibraryZoomControl.usesCompactBrowseModeSegments(forWindowWidth: 1140, showsZoomControl: true))
+        XCTAssertTrue(LibraryZoomControl.usesPrincipalBrowseMode(forWindowWidth: 1140, showsZoomControl: false))
+        XCTAssertFalse(LibraryZoomControl.usesPrincipalBrowseMode(forWindowWidth: 1140, showsZoomControl: true))
+
+        // Wide Grid windows (1360+ pt, plus unmeasured 0) keep .principal centered beside the 90 pt slider.
+        XCTAssertTrue(LibraryZoomControl.usesPrincipalBrowseMode(forWindowWidth: 0, showsZoomControl: true))
+        XCTAssertTrue(LibraryZoomControl.usesPrincipalBrowseMode(forWindowWidth: 1360, showsZoomControl: true))
     }
 }

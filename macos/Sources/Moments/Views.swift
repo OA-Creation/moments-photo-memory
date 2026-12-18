@@ -1009,7 +1009,7 @@ private struct AdaptiveLibraryFilterToolbarButton: View {
     let state: LibraryViewState
 
     var body: some View {
-        LibraryFilterToolbarButton(compact: !LibraryZoomControl.showsSlider(forWindowWidth: state.windowWidth))
+        LibraryFilterToolbarButton(compact: LibraryZoomControl.isCompactToolbar(forWindowWidth: state.windowWidth))
     }
 }
 

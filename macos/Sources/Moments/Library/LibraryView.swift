@@ -1030,10 +1030,7 @@ struct LibraryView: View {
                 ToolbarItem(placement: .primaryAction) { LibraryZoomControl(state: state) }
             }
             if selection.libraryScope == nil {
-                // Keep Grid | Calendar out of `.principal` so 900×600 leaves room for the expanded search field.
-                ToolbarItem(placement: .automatic) {
-                    LibraryBrowseModePicker(selection: browseModeBinding, state: state, effectiveBrowseMode: effectiveBrowseMode)
-                }
+                LibraryBrowseModeToolbarContent(selection: browseModeBinding, state: state, effectiveBrowseMode: effectiveBrowseMode)
             }
         }
         .modifier(LibrarySearchField(query: queryBinding))
@@ -4584,17 +4581,31 @@ final class LibraryRowsMemo {
     }
 }
 
-/// Isolated Grid | Calendar segmented switch so `LibraryView.body` never observes `windowWidth`.
-private struct LibraryBrowseModePicker: View {
+/// Isolates Grid | Calendar placement from `LibraryView.body`: keeps approved `.principal` on wide windows and falls back to `.automatic` only when narrow widths need room for Search.
+private struct LibraryBrowseModeToolbarContent: ToolbarContent {
     @Binding var selection: MomentsBrowseMode
     let state: LibraryViewState
     let effectiveBrowseMode: MomentsBrowseMode
 
+    var body: some ToolbarContent {
+        let showsZoom = effectiveBrowseMode.showsZoomControl
+        if LibraryZoomControl.usesPrincipalBrowseMode(forWindowWidth: state.windowWidth, showsZoomControl: showsZoom) {
+            ToolbarItem(placement: .principal) {
+                LibraryBrowseModePicker(selection: $selection, compact: false)
+            }
+        } else {
+            ToolbarItem(placement: .automatic) {
+                LibraryBrowseModePicker(selection: $selection, compact: LibraryZoomControl.usesCompactBrowseModeSegments(forWindowWidth: state.windowWidth, showsZoomControl: showsZoom))
+            }
+        }
+    }
+}
+
+private struct LibraryBrowseModePicker: View {
+    @Binding var selection: MomentsBrowseMode
+    let compact: Bool
+
     var body: some View {
-        let compact = LibraryZoomControl.usesCompactBrowseModeSegments(
-            forWindowWidth: state.windowWidth,
-            showsZoomControl: effectiveBrowseMode.showsZoomControl
-        )
         Picker(String(localized: "View mode", table: "MainWindow"), selection: $selection) {
             if compact {
                 Label(String(localized: "Grid", table: "MainWindow"), systemImage: "square.grid.2x2").labelStyle(.iconOnly).tag(MomentsBrowseMode.grid)
@@ -4607,5 +4618,6 @@ private struct LibraryBrowseModePicker: View {
         .pickerStyle(.segmented)
         .labelsHidden()
         .accessibilityIdentifier("library.browseMode")
+        .id(compact)
     }
 }

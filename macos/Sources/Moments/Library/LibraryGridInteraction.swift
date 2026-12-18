@@ -411,37 +411,44 @@ struct LibraryZoomControl: View {
         )
     }
 
-    static let compactToolbarWidthThreshold: CGFloat = 1080
+    static let compactToolbarWidthThreshold: CGFloat = 1140
+    static let principalGridToolbarWidthThreshold: CGFloat = 1360
 
-    /// Narrow windows (< 1080 pt) keep − / + zoom buttons without the 90 pt slider track.
-    static func showsSlider(forWindowWidth windowWidth: CGFloat) -> Bool {
-        windowWidth == 0 || windowWidth >= compactToolbarWidthThreshold
+    static func isCompactToolbar(forWindowWidth windowWidth: CGFloat) -> Bool {
+        windowWidth > 0 && windowWidth < compactToolbarWidthThreshold
     }
 
-    /// Narrow Grid windows use icon segments for Grid | Calendar so Search stays expanded in every locale.
+    static func sliderWidth(forWindowWidth windowWidth: CGFloat) -> CGFloat {
+        isCompactToolbar(forWindowWidth: windowWidth) ? 44 : 90
+    }
+
     static func usesCompactBrowseModeSegments(forWindowWidth windowWidth: CGFloat, showsZoomControl: Bool) -> Bool {
-        showsZoomControl && !showsSlider(forWindowWidth: windowWidth)
+        showsZoomControl && isCompactToolbar(forWindowWidth: windowWidth)
+    }
+
+    static func usesPrincipalBrowseMode(forWindowWidth windowWidth: CGFloat, showsZoomControl: Bool) -> Bool {
+        let minWidth = showsZoomControl ? principalGridToolbarWidthThreshold : compactToolbarWidthThreshold
+        return windowWidth == 0 || windowWidth >= minWidth
     }
 
     var body: some View {
         let canOut = position > 0
         let canIn = position < steps.count - 1
-        let showsSlider = Self.showsSlider(forWindowWidth: state.windowWidth)
-        HStack(spacing: showsSlider ? 6 : 2) {
+        let compact = Self.isCompactToolbar(forWindowWidth: state.windowWidth)
+        HStack(spacing: compact ? 2 : 6) {
             Button { zoom(-1) } label: { Image(systemName: "minus.magnifyingglass") }
                 .disabled(!canOut)
                 .help(String(localized: "Smaller thumbnails (⌘−)"))
                 .accessibilityLabel(String(localized: "Smaller thumbnails", table: "MainWindow"))
                 .accessibilityIdentifier("library.zoom-out")
-            if showsSlider {
-                Slider(
-                    value: Self.sliderBinding(steps: steps, position: position, chosen: chosenBinding),
-                    in: 0...Double(max(steps.count - 1, 1))
-                )
-                .frame(width: 90)
-                .accessibilityLabel(String(localized: "Thumbnail size"))
-                .accessibilityIdentifier("library.zoom")
-            }
+            Slider(
+                value: Self.sliderBinding(steps: steps, position: position, chosen: chosenBinding),
+                in: 0...Double(max(steps.count - 1, 1))
+            )
+            .controlSize(compact ? .small : .regular)
+            .frame(width: Self.sliderWidth(forWindowWidth: state.windowWidth))
+            .accessibilityLabel(String(localized: "Thumbnail size"))
+            .accessibilityIdentifier("library.zoom")
             Button { zoom(1) } label: { Image(systemName: "plus.magnifyingglass") }
                 .keyboardShortcut(shortcut("="))
                 .disabled(!canIn)
