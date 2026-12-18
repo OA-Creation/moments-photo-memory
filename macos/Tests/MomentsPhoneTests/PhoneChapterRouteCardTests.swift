@@ -43,11 +43,9 @@ final class PhoneChapterRouteCardTests: XCTestCase {
         return TimelineTrip(id: "kyoto-autumn", name: "Autumn in Kyoto", days: [day1, day2, day3, day4], startDate: d1)
     }
 
-    func testMultiCityChapterMergesStopsInVisitOrderWithDayRangesAndDistance() {
+    func testMultiCityChapterMergesStopsInVisitOrderWithDayRangesAndDistance() throws {
         let trip = makeKyotoChapter()
-        let route = PhoneChapterRoute.build(chapter: trip, calendar: Self.utcCalendar, offlinePlaces: nil, language: "en")
-        XCTAssertNotNil(route)
-        guard let route else { return }
+        let route = try XCTUnwrap(PhoneChapterRoute.build(chapter: trip, calendar: Self.utcCalendar, offlineLookup: .custom(nil), language: "en"))
 
         XCTAssertEqual(route.chapterID, "kyoto-autumn")
         XCTAssertEqual(route.stops.map(\.name), ["Kyoto", "Uji", "Osaka"])
@@ -80,14 +78,13 @@ final class PhoneChapterRouteCardTests: XCTestCase {
         XCTAssertLessThan(route.totalDistanceKilometres, 65.0)
     }
 
-    func testFilteredVisibleDaysSubsetsStopsWhileKeepingChapterDayNumbers() {
+    func testFilteredVisibleDaysSubsetsStopsWhileKeepingChapterDayNumbers() throws {
         let trip = makeKyotoChapter()
-        let filteredDays = [trip.days[2], trip.days[3]] // Days 3 & 4 (Uji & Osaka)
-        let route = PhoneChapterRoute.build(chapter: trip, visibleDays: filteredDays, calendar: Self.utcCalendar, offlinePlaces: nil, language: "en")
-        XCTAssertNotNil(route)
-        XCTAssertEqual(route?.stops.map(\.name), ["Uji", "Osaka"])
-        XCTAssertEqual(route?.stops.first?.firstDayNumber, 3)
-        XCTAssertEqual(route?.stops.last?.firstDayNumber, 4)
+        let filteredDays = [trip.days[2], trip.days[3]]
+        let route = try XCTUnwrap(PhoneChapterRoute.build(chapter: trip, visibleDays: filteredDays, calendar: Self.utcCalendar, offlineLookup: .custom(nil), language: "en"))
+        XCTAssertEqual(route.stops.map(\.name), ["Uji", "Osaka"])
+        XCTAssertEqual(route.stops.first?.firstDayNumber, 3)
+        XCTAssertEqual(route.stops.last?.firstDayNumber, 4)
     }
 
     func testChapterWithoutGeotaggedPhotosReturnsNil() {
@@ -99,19 +96,18 @@ final class PhoneChapterRouteCardTests: XCTestCase {
             ])),
         ])
         let trip = TimelineTrip(id: "no-gps", name: "Indoors", days: [day], startDate: d1)
-        XCTAssertNil(PhoneChapterRoute.build(chapter: trip, calendar: Self.utcCalendar, offlinePlaces: nil, language: "en"))
+        XCTAssertNil(PhoneChapterRoute.build(chapter: trip, calendar: Self.utcCalendar, offlineLookup: .custom(nil), language: "en"))
     }
 
-    func testSingleStopAndUndatedFallbackFormatting() {
+    func testSingleStopAndUndatedFallbackFormatting() throws {
         let day = TimelineDay(id: "undated", date: nil, events: [
             .place(TimelinePlace(id: "p1", date: nil, name: nil, cityName: nil, items: [
                 TimelineItemSnapshot(id: "u1", date: nil, latitude: 38.722, longitude: -9.139, placeHint: "Lisbon"),
             ])),
         ])
         let trip = TimelineTrip(id: "solo-stop", name: "Lisbon", days: [day], startDate: nil)
-        let route = PhoneChapterRoute.build(chapter: trip, calendar: Self.utcCalendar, offlinePlaces: nil, language: "en")
-        XCTAssertNotNil(route)
-        guard let route, let stop = route.stops.first else { return }
+        let route = try XCTUnwrap(PhoneChapterRoute.build(chapter: trip, calendar: Self.utcCalendar, offlineLookup: .custom(nil), language: "en"))
+        let stop = try XCTUnwrap(route.stops.first)
 
         XCTAssertFalse(route.hasMultipleStops)
         XCTAssertEqual(route.totalDistanceKilometres, 0, accuracy: 0.001)
@@ -123,7 +119,7 @@ final class PhoneChapterRouteCardTests: XCTestCase {
         XCTAssertTrue(detail.contains("1"))
     }
 
-    func testUnnamedCoordinateFallsBackToUnknownPlaceWhenOfflineUnavailable() {
+    func testUnnamedCoordinateFallsBackToUnknownPlaceWhenOfflineUnavailable() throws {
         let d1 = date(2026, 6, 1)
         let day = TimelineDay(id: "d1", date: d1, events: [
             .place(TimelinePlace(id: "p1", date: d1, name: nil, cityName: nil, items: [
@@ -131,12 +127,12 @@ final class PhoneChapterRouteCardTests: XCTestCase {
             ])),
         ])
         let trip = TimelineTrip(id: "unnamed", name: "Sea", days: [day], startDate: d1)
-        let route = PhoneChapterRoute.build(chapter: trip, calendar: Self.utcCalendar, offlinePlaces: nil, language: "en")
-        XCTAssertEqual(route?.stops.count, 1)
-        XCTAssertTrue(route?.stops[0].name.contains("12.34") == true)
+        let route = try XCTUnwrap(PhoneChapterRoute.build(chapter: trip, calendar: Self.utcCalendar, offlineLookup: .custom(nil), language: "en"))
+        XCTAssertEqual(route.stops.count, 1)
+        XCTAssertTrue(route.stops[0].name.contains("12.34"))
     }
 
-    func testCompactCardStopsCapsLongTripsWhilePreservingEndpoints() {
+    func testCompactCardStopsCapsLongTripsWhilePreservingEndpoints() throws {
         let d0 = date(2026, 7, 1)
         let days: [TimelineDay] = (0..<10).map { i in
             let dt = d0.addingTimeInterval(Double(i) * 86_400)
@@ -147,17 +143,17 @@ final class PhoneChapterRouteCardTests: XCTestCase {
             ])
         }
         let trip = TimelineTrip(id: "long-trip", name: "Grand Tour", days: days, startDate: d0)
-        let route = PhoneChapterRoute.build(chapter: trip, calendar: Self.utcCalendar, offlinePlaces: nil, language: "en")
-        XCTAssertEqual(route?.stops.count, 10)
-        let compact = route?.compactCardStops ?? []
+        let route = try XCTUnwrap(PhoneChapterRoute.build(chapter: trip, calendar: Self.utcCalendar, offlineLookup: .custom(nil), language: "en"))
+        XCTAssertEqual(route.stops.count, 10)
+        let compact = route.compactCardStops
         XCTAssertLessThanOrEqual(compact.count, PhoneChapterRoutePolicy.maxCompactPins)
         XCTAssertEqual(compact.first?.name, "City 1")
         XCTAssertEqual(compact.last?.name, "City 10")
     }
 
-    func testCameraRegionFramesSingleMultiAndFocusedStops() {
+    func testCameraRegionFramesSingleMultiAndFocusedStops() throws {
         let trip = makeKyotoChapter()
-        let route = PhoneChapterRoute.build(chapter: trip, calendar: Self.utcCalendar, offlinePlaces: nil, language: "en")!
+        let route = try XCTUnwrap(PhoneChapterRoute.build(chapter: trip, calendar: Self.utcCalendar, offlineLookup: .custom(nil), language: "en"))
 
         let multi = PhoneChapterRoute.cameraRegion(for: route.stops)
         XCTAssertGreaterThan(multi.span.latitudeDelta, 0.3)
@@ -175,24 +171,32 @@ final class PhoneChapterRouteCardTests: XCTestCase {
         XCTAssertGreaterThan(empty.span.latitudeDelta, 10)
     }
 
-    func testCompactLayoutKeepsPointsInBoundsClearOfExpandPillAndFansCoincidentStops() {
+    func testCompactLayoutKeepsPointsInBoundsClearOfExpandPillAndFansCoincidentStops() throws {
         let trip = makeKyotoChapter()
-        let route = PhoneChapterRoute.build(chapter: trip, calendar: Self.utcCalendar, offlinePlaces: nil, language: "en")!
+        let route = try XCTUnwrap(PhoneChapterRoute.build(chapter: trip, calendar: Self.utcCalendar, offlineLookup: .custom(nil), language: "en"))
         let cardSize = CGSize(width: 343, height: PhoneChapterRoutePolicy.mapAreaHeight)
 
-        let layout = PhoneChapterRouteLayout.compute(stops: route.compactCardStops, in: cardSize)
+        let layout = PhoneChapterRouteLayout.compute(stops: route.compactCardStops, in: cardSize, outline: WorldOutline(rings: []))
         XCTAssertEqual(layout.points.count, 3)
         for pt in layout.points {
             XCTAssertGreaterThanOrEqual(pt.x, 0)
             XCTAssertLessThanOrEqual(pt.x, cardSize.width)
             XCTAssertGreaterThanOrEqual(pt.y, 0)
             XCTAssertLessThanOrEqual(pt.y, cardSize.height)
-            if pt.x > cardSize.width - 112 {
-                XCTAssertGreaterThanOrEqual(pt.y, 34, "Pin must not overlap the top-right Expand Map pill")
+            if pt.x > cardSize.width - 144 {
+                XCTAssertGreaterThanOrEqual(pt.y, 52, "Top-right pin must clear the Expand Map pill including longer German copy")
             }
         }
 
-        // Coincident coordinates fan out smoothly across the width instead of stacking at one pixel.
+        // Explicitly verify a stop landing in the top-right corner gets pushed below the pill.
+        let topRightStops = [
+            PhoneChapterRoute.Stop(id: "sw", index: 1, name: "SouthWest", coordinate: GeoPoint(latitude: 34.0, longitude: 134.0), photoCount: 1, firstDayID: "d1", firstDayNumber: 1, lastDayNumber: 1),
+            PhoneChapterRoute.Stop(id: "ne", index: 2, name: "NorthEast", coordinate: GeoPoint(latitude: 36.0, longitude: 138.0), photoCount: 1, firstDayID: "d2", firstDayNumber: 2, lastDayNumber: 2),
+        ]
+        let topRightLayout = PhoneChapterRouteLayout.compute(stops: topRightStops, in: cardSize, outline: WorldOutline(rings: []))
+        XCTAssertEqual(topRightLayout.points.count, 2)
+        XCTAssertGreaterThanOrEqual(topRightLayout.points[1].y, 52, "NE stop under top-right pill must be pushed below y=52")
+
         let sameCoordStops = [
             PhoneChapterRoute.Stop(id: "s1", index: 1, name: "A", coordinate: GeoPoint(latitude: 0.0, longitude: 0.0), photoCount: 1, firstDayID: "d1", firstDayNumber: 1, lastDayNumber: 1),
             PhoneChapterRoute.Stop(id: "s2", index: 2, name: "B", coordinate: GeoPoint(latitude: 0.0001, longitude: 0.0001), photoCount: 1, firstDayID: "d2", firstDayNumber: 2, lastDayNumber: 2),
@@ -200,5 +204,37 @@ final class PhoneChapterRouteCardTests: XCTestCase {
         let fanned = PhoneChapterRouteLayout.compute(stops: sameCoordStops, in: cardSize, outline: WorldOutline(rings: []))
         XCTAssertEqual(fanned.points.count, 2)
         XCTAssertGreaterThan(abs(fanned.points[1].x - fanned.points[0].x), 40)
+    }
+
+    @MainActor
+    func testBuildAsyncAndCachesStoreAndReuseRouteAndLayoutOffMain() async throws {
+        PhoneChapterRouteCache.resetForTesting()
+        let trip = makeKyotoChapter()
+        let builtRoute = await PhoneChapterRoute.buildAsync(chapter: trip, calendar: Self.utcCalendar, offlineLookup: .custom(nil), language: "en")
+        let route = try XCTUnwrap(builtRoute)
+        XCTAssertEqual(route.stops.map(\.name), ["Kyoto", "Uji", "Osaka"])
+
+        PhoneChapterRouteCache.storeRoute(route, for: "kyoto-key")
+        let cachedRoute = try XCTUnwrap(PhoneChapterRouteCache.route(for: "kyoto-key"))
+        XCTAssertEqual(cachedRoute, route)
+
+        let size = CGSize(width: 370, height: PhoneChapterRoutePolicy.mapAreaHeight)
+        let layout = await PhoneChapterRouteLayout.computeAsync(stops: route.compactCardStops, in: size)
+        XCTAssertEqual(layout.points.count, 3)
+
+        let layoutKey = PhoneChapterRouteCache.LayoutKey(stops: route.compactCardStops, size: size)
+        PhoneChapterRouteCache.storeLayout(layout, for: layoutKey)
+        XCTAssertEqual(PhoneChapterRouteCache.layout(for: layoutKey), layout)
+
+        let otherKey = PhoneChapterRouteCache.LayoutKey(stops: route.compactCardStops, size: CGSize(width: 320, height: PhoneChapterRoutePolicy.mapAreaHeight))
+        XCTAssertNil(PhoneChapterRouteCache.layout(for: otherKey))
+    }
+
+    func testDayJumpTopClearanceClearsCollapsedTopBar() {
+        let safeTop = 59.0
+        let clearance = PhoneChapterRoutePolicy.dayJumpTopClearance(safeTop: safeTop)
+        let collapsedTopBarHeight = CGFloat(safeTop) + 6 + PhoneMetrics.control + 10
+        XCTAssertGreaterThan(clearance, collapsedTopBarHeight, "Day jump top clearance must leave breathing room below collapsed top bar")
+        XCTAssertEqual(PhoneChapterRoutePolicy.dayAnchorID("day-3"), "chapter.route.dayAnchor.day-3")
     }
 }

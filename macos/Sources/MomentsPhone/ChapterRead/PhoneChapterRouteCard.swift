@@ -11,6 +11,10 @@ enum PhoneChapterRoutePolicy {
     static let singleStopWorldSpanDegrees = 3.0
     static let outlineMinimumSpanDegrees = 0.12
     static let compactPinMinSpacing: CGFloat = 52
+    /// Top clearance so a jumped day's header sits cleanly below the collapsed `ChapterReadTopBar`
+    /// (`safeTop + 6 top padding + 44 control + 10 bottom padding + 12 breathing room`).
+    static func dayJumpTopClearance(safeTop: Double) -> CGFloat { CGFloat(safeTop) + PhoneMetrics.control + 28 }
+    static func dayAnchorID(_ dayID: String) -> String { "chapter.route.dayAnchor.\(dayID)" }
 }
 
 /// Centralized trilingual copy for the chapter route card (`MainWindow.xcstrings`).
@@ -40,7 +44,13 @@ enum PhoneChapterRouteCopy {
 /// Reuses `MapPhotoFacts`, `MapPhotoStops`, `FootprintsPlaceText`, `OfflinePlaces`,
 /// `GeoPoint`, and `ChapterDays` from shared sources without forking.
 struct PhoneChapterRoute: Equatable, Sendable {
-    struct Stop: Identifiable, Equatable, Sendable {
+    enum OfflineLookup: Sendable {
+        /// Lazily reads `OfflinePlaces.shipped` off-main only if a photo has no place/hint name.
+        case lazyShipped
+        case custom(OfflinePlaces?)
+    }
+
+    struct Stop: Identifiable, Equatable, Hashable, Sendable {
         let id: String; let index: Int; let name: String; let coordinate: GeoPoint
         let photoCount: Int; let firstDayID: String?; let firstDayNumber, lastDayNumber: Int?
     }
@@ -62,9 +72,21 @@ struct PhoneChapterRoute: Equatable, Sendable {
         }
     }
 
-    static func build(
+    /// Runs `build` off `@MainActor` and prewarms `WorldOutline.shared` on the same background task.
+    static func buildAsync(
         chapter: TimelineTrip, visibleDays: [TimelineDay]? = nil, calendar: Calendar = .current,
-        offlinePlaces: OfflinePlaces? = .shipped, language: String = FootprintsPlaceText.language
+        offlineLookup: OfflineLookup = .lazyShipped, language: String = FootprintsPlaceText.language
+    ) async -> PhoneChapterRoute? {
+        await Task.detached(priority: .userInitiated) {
+            let built = build(chapter: chapter, visibleDays: visibleDays, calendar: calendar, offlineLookup: offlineLookup, language: language)
+            if built != nil { _ = WorldOutline.shared }
+            return built
+        }.value
+    }
+
+    nonisolated static func build(
+        chapter: TimelineTrip, visibleDays: [TimelineDay]? = nil, calendar: Calendar = .current,
+        offlineLookup: OfflineLookup = .lazyShipped, language: String = FootprintsPlaceText.language
     ) -> PhoneChapterRoute? {
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("-MomentsPhoneUITestChapterRouteSamples") { return syntheticUITestRoute(for: chapter, language: language) }
@@ -73,13 +95,24 @@ struct PhoneChapterRoute: Equatable, Sendable {
         guard !days.isEmpty else { return nil }
         let chapterDays = chapter.chapterDays(calendar: calendar)
         var rawByID: [String: (name: String, dayID: String, dayNum: Int?)] = [:], facts: [MapPhotoFacts] = []
+        var cachedOffline: OfflinePlaces?, didLoadOffline = false
+        func resolveOffline() -> OfflinePlaces? {
+            if !didLoadOffline {
+                didLoadOffline = true
+                switch offlineLookup { case .lazyShipped: cachedOffline = OfflinePlaces.shipped; case .custom(let db): cachedOffline = db }
+            }
+            return cachedOffline
+        }
+
         for day in days {
             let dayNum = day.date.flatMap { chapterDays?.number(of: $0) }
             for place in day.places {
                 let placeLabel = cleaned(place.cityName) ?? cleaned(place.name)
                 for item in place.items {
                     guard let coord = item.coordinate, rawByID[item.id] == nil else { continue }
-                    let name = placeLabel ?? cleaned(item.placeHint) ?? offlineName(at: coord, offlinePlaces: offlinePlaces, language: language) ?? FootprintsPlaceText.unknownPlace(at: coord)
+                    let name = placeLabel ?? cleaned(item.placeHint)
+                        ?? offlineName(at: coord, offlinePlaces: resolveOffline(), language: language)
+                        ?? FootprintsPlaceText.unknownPlace(at: coord)
                     facts.append(MapPhotoFacts(id: item.id, date: item.date, latitude: coord.latitude, longitude: coord.longitude))
                     rawByID[item.id] = (name, day.id, dayNum)
                 }
@@ -122,18 +155,18 @@ struct PhoneChapterRoute: Equatable, Sendable {
                                   span: MKCoordinateSpan(latitudeDelta: latSpan, longitudeDelta: lonSpan))
     }
 
-    private static func cleaned(_ raw: String?) -> String? {
+    private nonisolated static func cleaned(_ raw: String?) -> String? {
         let t = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return t.isEmpty ? nil : t
     }
 
-    private static func offlineName(at coord: GeoPoint, offlinePlaces: OfflinePlaces?, language: String) -> String? {
+    private nonisolated static func offlineName(at coord: GeoPoint, offlinePlaces: OfflinePlaces?, language: String) -> String? {
         guard let place = offlinePlaces?.place(at: coord) else { return nil }
         return place.town?.name(forLanguage: language) ?? place.countryCode.map { FootprintsPlaceText.countryName(for: $0, language: language) }
     }
 
     #if DEBUG
-    private static func syntheticUITestRoute(for chapter: TimelineTrip, language: String) -> PhoneChapterRoute {
+    private nonisolated static func syntheticUITestRoute(for chapter: TimelineTrip, language: String) -> PhoneChapterRoute {
         let zh = language.hasPrefix("zh"), days = chapter.days
         let d0 = days.first?.id, d1 = days.dropFirst(2).first?.id ?? d0, d2 = days.dropFirst(3).first?.id ?? d1
         let stops: [Stop] = [
@@ -152,13 +185,19 @@ struct PhoneChapterRoute: Equatable, Sendable {
 
 /// Pure geometric projection for the compact route card canvas, keeping stops
 /// legible, separated, and clear of the top-right Expand Map pill.
-struct PhoneChapterRouteLayout: Equatable {
+struct PhoneChapterRouteLayout: Equatable, Sendable {
     let points: [CGPoint]
     let landPath: Path?
 
-    static func compute(stops: [PhoneChapterRoute.Stop], in size: CGSize, outline: WorldOutline = .shared) -> PhoneChapterRouteLayout {
+    static func computeAsync(stops: [PhoneChapterRoute.Stop], in size: CGSize) async -> PhoneChapterRouteLayout {
+        await Task.detached(priority: .userInitiated) {
+            compute(stops: stops, in: size, outline: WorldOutline.shared)
+        }.value
+    }
+
+    nonisolated static func compute(stops: [PhoneChapterRoute.Stop], in size: CGSize, outline: WorldOutline) -> PhoneChapterRouteLayout {
         guard !stops.isEmpty, size.width > 0, size.height > 0 else { return .init(points: [], landPath: nil) }
-        let box = CGRect(x: 34, y: 20, width: max(size.width - 68, 20), height: max(size.height - 56, 16))
+        let box = CGRect(x: 42, y: 20, width: max(size.width - 84, 20), height: max(size.height - 56, 16))
         let squeeze = max(cos((stops.map(\.coordinate.latitude).reduce(0, +) / Double(stops.count)) * .pi / 180), 0.2)
         let xs = stops.map { $0.coordinate.longitude * squeeze }, ys = stops.map { -$0.coordinate.latitude }
         let minX = xs.min()!, maxX = xs.max()!, minY = ys.min()!, maxY = ys.max()!
@@ -183,7 +222,6 @@ struct PhoneChapterRouteLayout: Equatable {
             }
         }
 
-        for i in rawPoints.indices where rawPoints[i].x > size.width - 112 && rawPoints[i].y < 34 { rawPoints[i].y = min(box.maxY, 36) }
         if rawPoints.count > 1 && rawPoints.count <= PhoneChapterRoutePolicy.maxCompactPins {
             let minGap = min(PhoneChapterRoutePolicy.compactPinMinSpacing, box.width / CGFloat(rawPoints.count))
             let sorted = rawPoints.indices.sorted { rawPoints[$0].x < rawPoints[$1].x }
@@ -196,10 +234,13 @@ struct PhoneChapterRouteLayout: Equatable {
                 }
             }
         }
+        // Keep top-right pins completely below the Expand Map pill (including longer German labels),
+        // checked after horizontal separation so a nudged pin cannot enter the pill zone.
+        for i in rawPoints.indices where rawPoints[i].x > size.width - 144 && rawPoints[i].y < 52 { rawPoints[i].y = min(box.maxY, 54) }
         return PhoneChapterRouteLayout(points: rawPoints, landPath: landPath)
     }
 
-    private static func buildLandPath(outline: WorldOutline, squeeze: Double, scale: Double, ox: Double, oy: Double, size: CGSize) -> Path? {
+    private nonisolated static func buildLandPath(outline: WorldOutline, squeeze: Double, scale: Double, ox: Double, oy: Double, size: CGSize) -> Path? {
         guard !outline.rings.isEmpty else { return nil }
         let v = CGRect(origin: .zero, size: size).insetBy(dx: -6, dy: -6)
         let w = (v.minX - ox) / scale / squeeze, e = (v.maxX - ox) / scale / squeeze
@@ -214,6 +255,102 @@ struct PhoneChapterRouteLayout: Equatable {
             path.closeSubpath()
         }
         return path
+    }
+}
+
+/// Bounded in-memory caches for routes and compact layouts so re-renders, stop
+/// taps, and pop-backs from `WritingPage` do zero main-thread work or jumps.
+@MainActor
+enum PhoneChapterRouteCache {
+    struct LayoutKey: Hashable {
+        let stops: [PhoneChapterRoute.Stop]; let widthBucket, heightBucket: Int
+        init(stops: [PhoneChapterRoute.Stop], size: CGSize) {
+            self.stops = stops
+            self.widthBucket = Int((size.width * 2).rounded()); self.heightBucket = Int((size.height * 2).rounded())
+        }
+    }
+
+    private static var routes: [String: PhoneChapterRoute?] = [:], routeOrder: [String] = []
+    private static var layouts: [LayoutKey: PhoneChapterRouteLayout] = [:], layoutOrder: [LayoutKey] = []
+    private static let limit = 32
+
+    static func route(for key: String) -> PhoneChapterRoute?? { routes[key] }
+    static func storeRoute(_ route: PhoneChapterRoute?, for key: String) {
+        if routes[key] == nil { routeOrder.append(key) }
+        routes[key] = route
+        if routeOrder.count > limit { routes[routeOrder.removeFirst()] = nil }
+    }
+
+    static func layout(for key: LayoutKey) -> PhoneChapterRouteLayout? { layouts[key] }
+    static func storeLayout(_ layout: PhoneChapterRouteLayout, for key: LayoutKey) {
+        if layouts[key] == nil { layoutOrder.append(key) }
+        layouts[key] = layout
+        if layoutOrder.count > limit { layouts[layoutOrder.removeFirst()] = nil }
+    }
+
+    static func resetForTesting() { routes.removeAll(); routeOrder.removeAll(); layouts.removeAll(); layoutOrder.removeAll() }
+}
+
+extension View {
+    /// Positions a 1 pt scroll-target anchor `topClearance` points above a day
+    /// section so `ScrollViewReader.scrollTo(dayAnchorID, anchor: .top)` lands
+    /// the day header cleanly below the collapsed top bar without adding spacing.
+    func phoneChapterRouteDayAnchor(dayID: String, topClearance: CGFloat) -> some View {
+        overlay(alignment: .top) {
+            Color.clear.frame(width: 1, height: 1)
+                .alignmentGuide(.top) { _ in topClearance }
+                .allowsHitTesting(false)
+                .id(PhoneChapterRoutePolicy.dayAnchorID(dayID))
+        }
+    }
+}
+
+/// Async off-main host mounted in `ChapterReadPage`: reads from `PhoneChapterRouteCache`
+/// immediately on cache hit (zero pop-back jump) and computes once off-main on miss.
+struct PhoneChapterRouteSection: View {
+    let chapter: TimelineTrip
+    let visibleDays: [TimelineDay]
+    let shelfRevision: Int
+    let calendar: Calendar
+    let onSelectDay: (String) -> Void
+
+    @State private var loadedKey: String?
+    @State private var loadedRoute: PhoneChapterRoute?
+
+    private var cacheKey: String {
+        let count = visibleDays.reduce(0) { $0 + $1.media.photos + $1.media.videos }
+        return "\(chapter.id)|\(shelfRevision)|\(visibleDays.count)|\(visibleDays.first?.id ?? "")|\(visibleDays.last?.id ?? "")|\(count)|\(calendar.identifier)"
+    }
+
+    private var isResolved: Bool {
+        PhoneChapterRouteCache.route(for: cacheKey) != nil || loadedKey == cacheKey
+    }
+
+    private var activeRoute: PhoneChapterRoute? {
+        if let hit = PhoneChapterRouteCache.route(for: cacheKey) { return hit }
+        return loadedKey == cacheKey ? loadedRoute : nil
+    }
+
+    @ViewBuilder
+    var body: some View {
+        if let route = activeRoute {
+            PhoneChapterRouteCard(route: route, onSelectDay: onSelectDay)
+                .task(id: cacheKey) { await loadIfNeeded() }
+        } else if !isResolved {
+            Color.clear
+                .frame(height: chapter.routeStops.isEmpty ? 0 : PhoneChapterRoutePolicy.mapAreaHeight + 34)
+                .accessibilityHidden(true)
+                .task(id: cacheKey) { await loadIfNeeded() }
+        }
+    }
+
+    private func loadIfNeeded() async {
+        let key = cacheKey
+        if let hit = PhoneChapterRouteCache.route(for: key) { loadedRoute = hit; loadedKey = key; return }
+        let built = await PhoneChapterRoute.buildAsync(chapter: chapter, visibleDays: visibleDays, calendar: calendar)
+        guard !Task.isCancelled else { return }
+        PhoneChapterRouteCache.storeRoute(built, for: key)
+        loadedRoute = built; loadedKey = key
     }
 }
 
@@ -261,11 +398,20 @@ struct PhoneChapterRouteCard: View {
     @Namespace private var zoomNamespace
     @State private var selectedStopIndex = 0
     @State private var isShowingLargeMap = false
+    @State private var pendingJumpDayID: String?
+    @State private var previewSize: CGSize = .zero
+    @State private var loadedLayoutKey: PhoneChapterRouteCache.LayoutKey?
+    @State private var loadedLayout: PhoneChapterRouteLayout?
 
     private var compactStops: [PhoneChapterRoute.Stop] { route.compactCardStops }
     private var safeIndex: Int { min(selectedStopIndex, max(route.stops.count - 1, 0)) }
     private var selectedStop: PhoneChapterRoute.Stop { route.stops[safeIndex] }
     private var transitionID: String { "chapter-route-\(route.chapterID)" }
+    private var layoutKey: PhoneChapterRouteCache.LayoutKey { .init(stops: compactStops, size: previewSize) }
+    private var activeLayout: PhoneChapterRouteLayout {
+        if let hit = PhoneChapterRouteCache.layout(for: layoutKey) { return hit }
+        return loadedLayoutKey == layoutKey ? (loadedLayout ?? .init(points: [], landPath: nil)) : .init(points: [], landPath: nil)
+    }
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: PhoneRadius.photo, style: .continuous), night = colorScheme == .dark
@@ -274,9 +420,11 @@ struct PhoneChapterRouteCard: View {
             .overlay(shape.strokeBorder(Paper.ink.opacity(night ? 0.08 : 0.06), lineWidth: 0.5))
             .shadow(color: Paper.shadow.opacity(night ? 0.28 : 0.06), radius: night ? 10 : 8, y: night ? 6 : 4)
             .matchedTransitionSource(id: transitionID, in: zoomNamespace)
-            .fullScreenCover(isPresented: $isShowingLargeMap) {
+            .fullScreenCover(isPresented: $isShowingLargeMap, onDismiss: {
+                if let dayID = pendingJumpDayID { pendingJumpDayID = nil; onSelectDay(dayID) }
+            }) {
                 PhoneChapterRouteMapView(route: route, initialStopIndex: safeIndex,
-                                         onSelectDay: { dayID in isShowingLargeMap = false; onSelectDay(dayID) },
+                                         onSelectDay: { dayID in pendingJumpDayID = dayID; isShowingLargeMap = false },
                                          onClose: { isShowingLargeMap = false })
                     .navigationTransition(.zoom(sourceID: transitionID, in: zoomNamespace))
             }
@@ -285,42 +433,49 @@ struct PhoneChapterRouteCard: View {
     }
 
     private func mapPreview(night: Bool) -> some View {
-        GeometryReader { proxy in
-            let layout = PhoneChapterRouteLayout.compute(stops: compactStops, in: proxy.size)
-            ZStack(alignment: .topTrailing) {
-                Button { isShowingLargeMap = true } label: {
-                    Canvas { context, size in drawCompactCanvas(context: &context, size: size, layout: layout, night: night) }
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(PhoneChapterRouteCopy.expandMapTitle).accessibilityIdentifier("chapter.route.canvas")
+        let layout = activeLayout
+        return ZStack(alignment: .topTrailing) {
+            Button { isShowingLargeMap = true } label: {
+                Canvas { context, size in drawCompactCanvas(context: &context, size: size, layout: layout, night: night) }
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).accessibilityHidden(true).accessibilityIdentifier("chapter.route.canvas")
 
-                ForEach(Array(compactStops.enumerated()), id: \.element.id) { idx, stop in
-                    if idx < layout.points.count {
-                        let isSelected = stop.id == selectedStop.id
-                        PhoneChapterRoutePinBadge(stop: stop, isSelected: isSelected, compact: true, identifier: "chapter.route.stop.\(stop.index)") {
-                            if isSelected, let dayID = stop.firstDayID { onSelectDay(dayID) }
-                            else if let fullIdx = route.stops.firstIndex(where: { $0.id == stop.id }) {
-                                withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) { selectedStopIndex = fullIdx }
-                            }
+            ForEach(Array(compactStops.enumerated()), id: \.element.id) { idx, stop in
+                if idx < layout.points.count {
+                    let isSelected = stop.id == selectedStop.id
+                    PhoneChapterRoutePinBadge(stop: stop, isSelected: isSelected, compact: true, identifier: "chapter.route.stop.\(stop.index)") {
+                        if isSelected, let dayID = stop.firstDayID { onSelectDay(dayID) }
+                        else if let fullIdx = route.stops.firstIndex(where: { $0.id == stop.id }) {
+                            withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) { selectedStopIndex = fullIdx }
                         }
-                        .position(layout.points[idx])
                     }
+                    .position(layout.points[idx])
                 }
+            }
 
-                Button { isShowingLargeMap = true } label: {
-                    HStack(spacing: 3) {
-                        Text(verbatim: PhoneChapterRouteCopy.expandMapTitle)
-                        Image(systemName: "arrow.up.right").imageScale(.small).accessibilityHidden(true)
-                    }
+            Button { isShowingLargeMap = true } label: {
+                HStack(spacing: 3) { Text(verbatim: PhoneChapterRouteCopy.expandMapTitle); Image(systemName: "arrow.up.right").imageScale(.small).accessibilityHidden(true) }
                     .font(.caption2.weight(.semibold)).foregroundStyle(Paper.accent)
                     .padding(.horizontal, 10).padding(.vertical, 5)
                     .background(Paper.raised.opacity(0.94), in: Capsule())
                     .overlay(Capsule().strokeBorder(Paper.ink.opacity(night ? 0.10 : 0.06), lineWidth: 0.5))
                     .shadow(color: Paper.shadow.opacity(night ? 0.30 : 0.10), radius: 4, y: 2)
-                }
-                .buttonStyle(.plain).padding(8).accessibilityIdentifier("chapter.route.expand")
             }
+            .buttonStyle(.plain).padding(8).accessibilityIdentifier("chapter.route.expand")
+        }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { newSize in
+            guard newSize.width > 0, newSize.height > 0, newSize != previewSize else { return }
+            previewSize = newSize
+        }
+        .task(id: layoutKey) {
+            let key = layoutKey, size = previewSize
+            guard size.width > 0, size.height > 0 else { return }
+            if let hit = PhoneChapterRouteCache.layout(for: key) { loadedLayout = hit; loadedLayoutKey = key; return }
+            let computed = await PhoneChapterRouteLayout.computeAsync(stops: compactStops, in: size)
+            guard !Task.isCancelled else { return }
+            PhoneChapterRouteCache.storeLayout(computed, for: key)
+            loadedLayout = computed; loadedLayoutKey = key
         }
     }
 
@@ -416,13 +571,11 @@ private struct PhoneChapterRouteMapView: View {
 
     private var topChrome: some View {
         HStack(spacing: 8) {
-            PhoneGlassButton("Close", symbol: "xmark", glass: .regular, iconOnly: true, action: onClose)
-                .accessibilityIdentifier("chapter.route.map.close")
+            PhoneGlassButton("Close", symbol: "xmark", glass: .regular, iconOnly: true, action: onClose).accessibilityIdentifier("chapter.route.map.close")
             Spacer(minLength: 0)
             if !route.chapterTitle.isEmpty {
                 Text(route.chapterTitle).font(.subheadline.weight(.semibold)).lineLimit(1).foregroundStyle(Paper.ink)
-                    .padding(.horizontal, 14).padding(.vertical, 8)
-                    .glassEffect(.regular.tint(Paper.raised.opacity(0.8)), in: Capsule())
+                    .padding(.horizontal, 14).padding(.vertical, 8).glassEffect(.regular.tint(Paper.raised.opacity(0.8)), in: Capsule())
             }
             Spacer(minLength: 0)
             PhoneGlassButton("All", glass: .regular) {
@@ -440,8 +593,7 @@ private struct PhoneChapterRouteMapView: View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(route.routeLineText).font(PaperType.heading).foregroundStyle(Paper.ink).lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("chapter.route.map.headline")
-                Text(verbatim: PhoneChapterRouteCopy.stopsCountText(route.stops.count))
-                    .font(.caption).monospacedDigit().foregroundStyle(Paper.muted)
+                Text(verbatim: PhoneChapterRouteCopy.stopsCountText(route.stops.count)).font(.caption).monospacedDigit().foregroundStyle(Paper.muted)
             }
             if route.hasMultipleStops {
                 ScrollView(.horizontal, showsIndicators: false) {

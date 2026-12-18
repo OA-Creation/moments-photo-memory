@@ -361,11 +361,17 @@ struct ChapterReadPage: View {
                             }
                         }
 
-                        if !visibleDays.isEmpty,
-                           let chapterRoute = PhoneChapterRoute.build(chapter: chapter, visibleDays: visibleDays, calendar: calendar) {
-                            PhoneChapterRouteCard(route: chapterRoute) { (dayID: String) in
-                                withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) {
-                                    scrollProxy.scrollTo(dayID, anchor: .top)
+                        if !visibleDays.isEmpty {
+                            PhoneChapterRouteSection(chapter: chapter, visibleDays: visibleDays, shelfRevision: shelf.revision, calendar: calendar) { (dayID: String) in
+                                let anchorID = PhoneChapterRoutePolicy.dayAnchorID(dayID)
+                                if scrollTracker.dayPositions[dayID] != nil {
+                                    withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) { scrollProxy.scrollTo(anchorID, anchor: .top) }
+                                } else {
+                                    scrollProxy.scrollTo(dayID, anchor: .center)
+                                    Task { @MainActor in
+                                        await Task.yield()
+                                        withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) { scrollProxy.scrollTo(anchorID, anchor: .top) }
+                                    }
                                 }
                             }
                         }
@@ -456,6 +462,7 @@ struct ChapterReadPage: View {
                                         scrollTracker.updateDayPosition(dayID: day.id, minY: minY)
                                     }
                                     .id(day.id)
+                                    .phoneChapterRouteDayAnchor(dayID: day.id, topClearance: PhoneChapterRoutePolicy.dayJumpTopClearance(safeTop: safeTop))
                                 }
                             }
                         }
