@@ -403,8 +403,9 @@ final class FilmDirector {
 
     /// Writes the script for a chapter. The film keeps the style it is started with.
     func start(_ trip: TimelineTrip, title: String, style: String, note: String?, model: String? = nil, container: ModelContainer) async {
-        guard !isBusy(chapterID: trip.id) else { return }
-        let sharingTitle = FilmPackager.realTitleForSharing(chapterID: trip.id, container: container)
+        guard !isBusy(chapterID: trip.id),
+              let resolvedTitle = FilmPackager.realTitleForSharing(chapterID: trip.id, container: container) else { return }
+        let sharingTitle = Self.nonEmptyTitle(resolvedTitle)
         var record = records[trip.id] ?? FilmChapterRecord(chapterID: trip.id, title: sharingTitle, style: style)
         let chosenModel = model ?? studio.effectiveModelID
         record.title = sharingTitle
@@ -453,8 +454,9 @@ final class FilmDirector {
     /// "Draw a sample first": a self-described style, from the people's
     /// words. A second try starts from the style the first one wrote.
     func sample(_ trip: TimelineTrip, title: String, words: String, note: String?, model: String? = nil, container: ModelContainer) async {
-        guard !isBusy(chapterID: trip.id) else { return }
-        let sharingTitle = FilmPackager.realTitleForSharing(chapterID: trip.id, container: container)
+        guard !isBusy(chapterID: trip.id),
+              let resolvedTitle = FilmPackager.realTitleForSharing(chapterID: trip.id, container: container) else { return }
+        let sharingTitle = Self.nonEmptyTitle(resolvedTitle)
         var record = records[trip.id] ?? FilmChapterRecord(chapterID: trip.id, title: sharingTitle, style: FilmCustomStyle.relayID)
         let chosenModel = model ?? studio.effectiveModelID
         record.title = sharingTitle
@@ -635,7 +637,25 @@ final class FilmDirector {
         let relations = PeopleRelationStore.relations()
         let knownPlaces = KnownPlaceStore.book()
         let share = Self.isShared(chapterID: trip.id, container: container)
-        let sharingTitle = FilmPackager.realTitleForSharing(chapterID: trip.id, container: container)
+        let sharingTitle: String
+        if kind == .character {
+            sharingTitle = Self.nonEmptyTitle(
+                FilmPackager.realTitleForSharing(chapterID: trip.id, container: container),
+                fallback: String(localized: "Characters")
+            )
+        } else if let resolvedTitle = FilmPackager.realTitleForSharing(chapterID: trip.id, container: container) {
+            sharingTitle = Self.nonEmptyTitle(resolvedTitle)
+        } else if isOwner, !share, studio.sharingRole != .partner, let storedRecord = records[trip.id] {
+            let candidate = Self.nonEmptyTitle(storedRecord.title)
+            let ledger = CrossDeviceSyncKeys.loadPrivateChapterNames(in: ModelContext(container))
+            guard ledger.entries[trip.id] == nil,
+                  !ledger.activeNames.values.contains(candidate) else {
+                return nil
+            }
+            sharingTitle = candidate
+        } else {
+            return nil
+        }
         let chosenModel = model ?? studio.effectiveModelID
         let workTask = Task<(FilmJob, FilmPackage.Plan)?, Never> { @MainActor [weak self] in
             guard let self else { return nil }
@@ -846,7 +866,7 @@ final class FilmDirector {
                 record.jobID = nil
                 keep(record)
                 FilmNotifier.post(
-                    title: String(format: String(localized: "The sample for “%@” is ready"), record.title),
+                    title: Self.sampleReadyNotificationTitle(for: record.title),
                     body: String(localized: "See whether it looks the way you wanted.")
                 )
             } else if job.kind == .script {
@@ -861,7 +881,7 @@ final class FilmDirector {
                 record.jobID = nil
                 keep(record)
                 FilmNotifier.post(
-                    title: String(format: String(localized: "The script for “%@” is ready"), record.title),
+                    title: Self.scriptReadyNotificationTitle(for: record.title),
                     body: String(localized: "Read it and change anything before it is drawn.")
                 )
             } else {
@@ -894,7 +914,7 @@ final class FilmDirector {
                 records[chapterID] = record
                 scheduleFilmCloudUpload(chapterID: chapterID, versionID: version.id, isShared: job.share)
                 FilmNotifier.post(
-                    title: String(format: String(localized: "“%@” is now a film"), record.title),
+                    title: Self.filmReadyNotificationTitle(for: record.title),
                     body: String(localized: "Open the chapter to watch it.")
                 )
             }
@@ -1090,7 +1110,7 @@ final class FilmDirector {
             } else if job.autoConfirmed, job.status == .running || job.status == .queued {
                 noticeOnce(job) {
                     FilmNotifier.post(
-                        title: String(format: String(localized: "%1$@ started making “%2$@” into a film"), Self.partnerName, job.title ?? ""),
+                        title: Self.partnerStartedNotificationTitle(chapterTitle: job.title),
                         body: String(format: String(localized: "Style: %@ · Started without asking you, as set in Settings"), FilmStyle.name(job.style ?? FilmStyle.defaultID))
                     )
                 }
@@ -1110,10 +1130,10 @@ final class FilmDirector {
             guard !job.mine, job.share, let chapter = job.chapter, let kind = job.kind, kind != .character,
                   job.status != .waiting, job.status != .new, job.status != .failed,
                   !Self.wasCollected(job.id) else { continue }
-            var record = records[chapter] ?? FilmChapterRecord(chapterID: chapter, title: job.title ?? "", style: job.style ?? FilmStyle.defaultID)
+            var record = records[chapter] ?? FilmChapterRecord(chapterID: chapter, title: Self.nonEmptyTitle(job.title), style: job.style ?? FilmStyle.defaultID)
             if let running = record.jobID, running != job.id, !record.byPartner { continue }
             guard record.jobID != job.id else { continue }
-            if let title = job.title, !title.isEmpty { record.title = title }
+            if let title = job.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty { record.title = title }
             if let style = job.style { record.style = style }
             if let model = job.model {
                 record.model = model
@@ -1178,6 +1198,33 @@ final class FilmDirector {
     }
 
     static var partnerName: String { AuthorNames.label(isOwn: false) }
+
+    static func nonEmptyTitle(_ raw: String?, fallback: String = String(localized: "Chapter")) -> String {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return fallback
+        }
+        return trimmed
+    }
+
+    static func sampleReadyNotificationTitle(for chapterTitle: String?) -> String {
+        String(format: String(localized: "The sample for “%@” is ready"), nonEmptyTitle(chapterTitle))
+    }
+
+    static func scriptReadyNotificationTitle(for chapterTitle: String?) -> String {
+        String(format: String(localized: "The script for “%@” is ready"), nonEmptyTitle(chapterTitle))
+    }
+
+    static func filmReadyNotificationTitle(for chapterTitle: String?) -> String {
+        String(format: String(localized: "“%@” is now a film"), nonEmptyTitle(chapterTitle))
+    }
+
+    static func partnerStartedNotificationTitle(partnerName: String? = nil, chapterTitle: String?) -> String {
+        String(format: String(localized: "%1$@ started making “%2$@” into a film"), partnerName ?? Self.partnerName, nonEmptyTitle(chapterTitle))
+    }
+
+    static func partnerAskNotificationTitle(partnerName: String? = nil, chapterTitle: String?) -> String {
+        String(format: String(localized: "%1$@ wants to make “%2$@” into a film"), partnerName ?? Self.partnerName, nonEmptyTitle(chapterTitle))
+    }
 
     /// Each job is told about once, even across launches.
     private func noticeOnce(_ job: FilmJob, post: () -> Void) {
@@ -1244,7 +1291,7 @@ enum FilmNotifier {
         if TestDataIsolationGuard.isTestProcess { return }
         #endif
         let note = UNMutableNotificationContent()
-        note.title = String(format: String(localized: "%1$@ wants to make “%2$@” into a film"), FilmDirector.partnerName, job.title ?? "")
+        note.title = FilmDirector.partnerAskNotificationTitle(chapterTitle: job.title)
         note.body = String(format: String(localized: "Style: %@"), FilmStyle.name(job.style ?? FilmStyle.defaultID))
         note.sound = .default
         note.categoryIdentifier = askCategory
