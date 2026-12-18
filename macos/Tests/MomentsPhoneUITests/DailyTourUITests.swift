@@ -1,10 +1,10 @@
 import XCTest
 
 /// Release tour, iPhone quick-send, recipient picker, circle creation, and 5-second
-/// undo banner (group 10, behind `-MomentsDailyCircles YES`).
+/// undo banner (group 11, behind `-MomentsDailyCircles YES`).
 final class DailyTourUITests: PhoneTourCase {
-    func test10DailyQuickSend() {
-        begin("10", "日常快发", open: "photo/D0028", more: ["-MomentsDailyCircles", "YES"])
+    func test11DailyQuickSend() {
+        begin("11", "日常快发", open: "photo/D0028", more: ["-MomentsDailyCircles", "YES"])
 
         if let prompt = find("writing.prompt") {
             prompt.tap()
