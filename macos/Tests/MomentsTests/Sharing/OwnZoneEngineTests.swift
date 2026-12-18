@@ -1405,6 +1405,261 @@ final class OwnZoneEngineTests: XCTestCase {
         XCTAssertEqual(observedZoneCompleteAtSettle.withLock { $0 }, true, "zoneIsComplete must be updated before fetchFinished / onFetchSettled fires")
         XCTAssertEqual(publishedInitialFlags.withLock { $0.last }, false, "clearing isInitialFetch must publish even when slot.formats is nil")
     }
+
+    @MainActor
+    func testDirectReadTokenListingSettlesDroppedRecordsWhileLibraryOwesSave() async throws {
+        let sharedZoneID = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: CKCurrentUserDefaultName)
+        let ownZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+        let sharedTripWireType = try XCTUnwrap(SyncWireNames.recordTypeName(.trip, in: .shared))
+
+        func makeTripCK(id: String, name: String, space: SyncSpace, zoneID: CKRecordZone.ID, key: Data?) throws -> CKRecord {
+            var trip = SyncRecord(type: .trip, id: id)
+            trip["name"] = .string(name)
+            trip["updatedAt"] = .date(t0)
+            trip[SyncSchema.idField] = .string(id)
+            trip[SyncSchema.formatField] = .int(1)
+            let recordName = if let key {
+                OwnZoneRecordName.make(type: .trip, wireID: id, key: key)
+            } else {
+                SyncRecordName.make(type: .trip, id: id)
+            }
+            return try XCTUnwrap(
+                CloudKitRecordCoding.ckRecord(
+                    from: trip,
+                    space: space,
+                    recordName: recordName,
+                    zoneID: zoneID,
+                    systemFields: nil,
+                    assetFile: { _ in nil }
+                )
+            )
+        }
+
+        // Part A: store.save() fails during applyFetched (context.hasChanges == true, libraryOwesASave == true).
+        // Dropped cross-zone records must still be settled into heldBackKeys without retrying saveLocal(),
+        // so the subsequent reconcile() never resurrects the dropped record as a pending save.
+        do {
+            let modelContainer = try MomentsPersistence.makeContainer(inMemory: true)
+            containers.append(modelContainer)
+            let key = Data(repeating: 0x6A, count: 32)
+            let sharedFolder = folder.appending(path: "r3-savefail-shared", directoryHint: .isDirectory)
+            let ownFolder = folder.appending(path: "r3-savefail-own", directoryHint: .isDirectory)
+            let previewsFolder = folder.appending(path: "r3-savefail-previews", directoryHint: .isDirectory)
+
+            // Seed trip t-drop-b in both .shared and .own bases so otherZonesHold is true.
+            let seedEngine = try CloudSyncEngine.makeForTesting(
+                container: modelContainer,
+                scope: .privateDatabase,
+                zones: [
+                    CloudSyncEngine.ZoneRegistration(space: .shared, zoneID: sharedZoneID, stateFolder: sharedFolder),
+                    CloudSyncEngine.ZoneRegistration(space: .own, zoneID: ownZoneID, stateFolder: ownFolder, recordNameKey: key)
+                ],
+                accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: "_synthetic-partner"),
+                previews: SharedPreviewFiles(folder: previewsFolder),
+                deviceID: "dev-r3-savefail"
+            )
+            let sharedSeedCK = try makeTripCK(id: "t-drop-b", name: "Held Trip", space: .shared, zoneID: sharedZoneID, key: nil)
+            let ownSeedCK = try makeTripCK(id: "t-drop-b", name: "Held Trip", space: .own, zoneID: ownZoneID, key: key)
+            await seedEngine.testApplyFetched(modifications: [sharedSeedCK, ownSeedCK], finishFetch: true)
+
+            // Fresh engine with pre-seeded bases on disk and fetchedSinceStart == false.
+            let engine = try CloudSyncEngine.makeForTesting(
+                container: modelContainer,
+                scope: .privateDatabase,
+                zones: [
+                    CloudSyncEngine.ZoneRegistration(space: .shared, zoneID: sharedZoneID, stateFolder: sharedFolder),
+                    CloudSyncEngine.ZoneRegistration(space: .own, zoneID: ownZoneID, stateFolder: ownFolder, recordNameKey: key)
+                ],
+                accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: "_synthetic-partner"),
+                previews: SharedPreviewFiles(folder: previewsFolder),
+                deviceID: "dev-r3-savefail"
+            )
+            let maybeSharedCoord = await engine.testCoordinator(for: .shared)
+            let sharedCoord = try XCTUnwrap(maybeSharedCoord)
+            let settledCount = OSAllocatedUnfairLock(initialState: 0)
+            await engine.setFetchSettledHandler { settledCount.withLock { $0 += 1 } }
+
+            let saveErrorCalls = OSAllocatedUnfairLock(initialState: 0)
+            await engine.testSetInjectSaveError {
+                saveErrorCalls.withLock { $0 += 1 }
+                return NSError(domain: "TestSave", code: 2)
+            }
+            let modCK = try makeTripCK(id: "t-other-mod", name: "Dirty Mod", space: .shared, zoneID: sharedZoneID, key: nil)
+            let dropID = CKRecord.ID(recordName: SyncRecordName.make(type: .trip, id: "t-drop-b"), zoneID: sharedZoneID)
+            await engine.testApplyFetched(
+                modifications: [modCK],
+                deletions: [(id: dropID, type: sharedTripWireType)],
+                finishFetch: false
+            )
+            let callsAfterApply = saveErrorCalls.withLock { $0 }
+            XCTAssertEqual(callsAfterApply, 1)
+
+            let completeRet = await engine.testCompleteDirectReadTokenListing(
+                for: .shared,
+                missing: 0,
+                libraryMissing: 0,
+                drainedAllPages: true,
+                didApplyChanges: true
+            )
+            let dropKey = SyncRecordKey(.trip, "t-drop-b")
+            XCTAssertFalse(completeRet, "libraryOwesASave must block token save")
+            XCTAssertEqual(saveErrorCalls.withLock { $0 }, callsAfterApply, "must not re-invoke saveLocal() while libraryOwesASave is true")
+            XCTAssertEqual(settledCount.withLock { $0 }, 0, "must not fire onFetchSettled while libraryOwesASave is true")
+            let fetchedAfter = await engine.testCanTakeDirectReadToken(for: .shared)
+            XCTAssertFalse(fetchedAfter, "must not flip fetchedSinceStart while libraryOwesASave is true")
+            XCTAssertTrue(sharedCoord.heldBackKeys.contains(dropKey), "dropped cross-zone record must be settled into heldBackKeys even while libraryOwesASave is true")
+
+            await engine.testSetInjectSaveError(nil)
+            _ = await engine.reconcile(sharingScope: .wholeLibrary)
+            XCTAssertFalse(
+                sharedCoord.pending.keys(for: .save).contains(dropKey),
+                "reconcile must never resurrect a dropped cross-zone record as a pending save"
+            )
+            let reloaded = try SyncStateStore(folder: sharedFolder)
+            XCTAssertTrue(reloaded.loadHeldBackKeys().contains(dropKey), "heldBackKeys must be persisted to disk")
+            XCTAssertFalse(reloaded.loadPending().keys(for: .save).contains(dropKey), "pending.json must not contain a resurrected save")
+        }
+
+        // Part B: assetWriteFailedInBatch == true (store.save() SUCCEEDED so !context.hasChanges,
+        // while libraryOwesASave == true). Settlement must flush heldBackKeys to disk immediately so
+        // an app relaunch before reconcile() cannot resurrect the dropped record.
+        do {
+            let modelContainer = try MomentsPersistence.makeContainer(inMemory: true)
+            containers.append(modelContainer)
+            let key = Data(repeating: 0x6B, count: 32)
+            let sharedFolder = folder.appending(path: "r3-assetfail-shared", directoryHint: .isDirectory)
+            let ownFolder = folder.appending(path: "r3-assetfail-own", directoryHint: .isDirectory)
+            let okPreviewsFolder = folder.appending(path: "r3-assetfail-ok-previews", directoryHint: .isDirectory)
+
+            let seedEngine = try CloudSyncEngine.makeForTesting(
+                container: modelContainer,
+                scope: .privateDatabase,
+                zones: [
+                    CloudSyncEngine.ZoneRegistration(space: .shared, zoneID: sharedZoneID, stateFolder: sharedFolder),
+                    CloudSyncEngine.ZoneRegistration(space: .own, zoneID: ownZoneID, stateFolder: ownFolder, recordNameKey: key)
+                ],
+                accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: "_synthetic-partner"),
+                previews: SharedPreviewFiles(folder: okPreviewsFolder),
+                deviceID: "dev-r3-assetfail"
+            )
+            let sharedSeedCK = try makeTripCK(id: "t-drop-asset", name: "Asset Held Trip", space: .shared, zoneID: sharedZoneID, key: nil)
+            let ownSeedCK = try makeTripCK(id: "t-drop-asset", name: "Asset Held Trip", space: .own, zoneID: ownZoneID, key: key)
+            await seedEngine.testApplyFetched(modifications: [sharedSeedCK, ownSeedCK], finishFetch: true)
+
+            // Regular file where previews folder should be so SharedPreviewFiles.write(...) throws (assetWriteFailedInBatch = true).
+            let blockedPreviewsFile = folder.appending(path: "r3-blocked-previews-file")
+            try Data("blocked".utf8).write(to: blockedPreviewsFile)
+            let assetPayloadFile = folder.appending(path: "r3-preview-payload.jpg")
+            try Data([0xFF, 0xD8, 0xFF, 0xD9]).write(to: assetPayloadFile)
+
+            let engine = try CloudSyncEngine.makeForTesting(
+                container: modelContainer,
+                scope: .privateDatabase,
+                zones: [
+                    CloudSyncEngine.ZoneRegistration(space: .shared, zoneID: sharedZoneID, stateFolder: sharedFolder),
+                    CloudSyncEngine.ZoneRegistration(space: .own, zoneID: ownZoneID, stateFolder: ownFolder, recordNameKey: key)
+                ],
+                accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: "_synthetic-partner"),
+                previews: SharedPreviewFiles(folder: blockedPreviewsFile),
+                deviceID: "dev-r3-assetfail"
+            )
+            let maybeSharedCoord = await engine.testCoordinator(for: .shared)
+            let sharedCoord = try XCTUnwrap(maybeSharedCoord)
+
+            let previewID = SharedPreview.recordID(mediaID: "m-asset-fail")
+            let previewRecord = CKRecord(
+                recordType: SyncRecordType.previewAsset.rawValue,
+                recordID: CKRecord.ID(recordName: SyncRecordName.make(type: .previewAsset, id: previewID), zoneID: sharedZoneID)
+            )
+            previewRecord[SyncSchema.idField] = previewID as NSString
+            previewRecord[SyncSchema.formatField] = 1 as NSNumber
+            previewRecord["mediaID"] = "m-asset-fail" as NSString
+            previewRecord["updatedAt"] = t0 as NSDate
+            previewRecord["preview"] = CKAsset(fileURL: assetPayloadFile)
+
+            let dropID = CKRecord.ID(recordName: SyncRecordName.make(type: .trip, id: "t-drop-asset"), zoneID: sharedZoneID)
+            await engine.testApplyFetched(
+                modifications: [previewRecord],
+                deletions: [(id: dropID, type: sharedTripWireType)],
+                finishFetch: false
+            )
+            let completeRet = await engine.testCompleteDirectReadTokenListing(
+                for: .shared,
+                missing: 0,
+                libraryMissing: 0,
+                drainedAllPages: true,
+                didApplyChanges: true
+            )
+            let assetDropKey = SyncRecordKey(.trip, "t-drop-asset")
+            XCTAssertFalse(completeRet, "assetWriteFailedInBatch (libraryOwesASave) must block token save")
+            XCTAssertTrue(sharedCoord.heldBackKeys.contains(assetDropKey), "dropped record must be settled into heldBackKeys")
+
+            // Verify persistence BEFORE reconcile() so an immediate relaunch cannot resurrect the dropped record.
+            let reloaded = try SyncStateStore(folder: sharedFolder)
+            XCTAssertNil(reloaded.baseEntry(for: assetDropKey), "removeBase was flushed by applyFetched's saveLocal()")
+            XCTAssertTrue(
+                reloaded.loadHeldBackKeys().contains(assetDropKey),
+                "heldBackKeys must be flushed to disk immediately when !context.hasChanges after assetWriteFailedInBatch"
+            )
+        }
+    }
+
+    @MainActor
+    func testCompleteDirectReadTokenListingClearsWaitedForWholeZoneOnZeroChangeCompleteListing() async throws {
+        let modelContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(modelContainer)
+
+        let key = Data(repeating: 0x6C, count: 32)
+        let ownZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: modelContainer,
+            scope: .privateDatabase,
+            zones: [
+                CloudSyncEngine.ZoneRegistration(
+                    space: .own,
+                    zoneID: ownZoneID,
+                    stateFolder: folder.appending(path: "r3-waited-own", directoryHint: .isDirectory),
+                    recordNameKey: key
+                )
+            ],
+            accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: nil),
+            previews: SharedPreviewFiles(folder: folder.appending(path: "r3-waited-previews", directoryHint: .isDirectory)),
+            deviceID: "dev-r3-waited"
+        )
+        let maybeCoord = await engine.testCoordinator(for: .own)
+        let coordinator = try XCTUnwrap(maybeCoord)
+        let settledCount = OSAllocatedUnfairLock(initialState: 0)
+        await engine.setFetchSettledHandler { settledCount.withLock { $0 += 1 } }
+
+        // First complete listing sets fetchedSinceStart = true and fires onFetchSettled once.
+        let firstComplete = await engine.testCompleteDirectReadTokenListing(
+            for: .own,
+            missing: 0,
+            libraryMissing: 0,
+            drainedAllPages: true,
+            didApplyChanges: false
+        )
+        XCTAssertTrue(firstComplete)
+        XCTAssertEqual(settledCount.withLock { $0 }, 1)
+
+        // Simulate a subsequent fetch drop or restore wait where fetchedSinceStart is already true.
+        coordinator.zoneIsComplete = false
+        coordinator.waitedForWholeZone = true
+
+        // Clean 0-change complete listing must clear waitedForWholeZone and notify onFetchSettled.
+        let secondComplete = await engine.testCompleteDirectReadTokenListing(
+            for: .own,
+            missing: 0,
+            libraryMissing: 0,
+            drainedAllPages: true,
+            didApplyChanges: false
+        )
+        XCTAssertTrue(secondComplete)
+        let zoneComplete = await engine.testIsZoneComplete(for: .own)
+        XCTAssertTrue(zoneComplete)
+        XCTAssertFalse(coordinator.waitedForWholeZone, "clean 0-change complete listing must clear waitedForWholeZone")
+        XCTAssertEqual(settledCount.withLock { $0 }, 2, "clearing waitedForWholeZone must fire onFetchSettled")
+    }
 }
 
 // MARK: - Test Doubles

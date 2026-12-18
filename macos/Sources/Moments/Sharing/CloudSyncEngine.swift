@@ -3365,7 +3365,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
     }
 
-    private func fetchFinished(for slot: ZoneSlot, markFetchedSinceStart: Bool = true) {
+    private func settleDroppedRecords(for slot: ZoneSlot) {
         // Settle records dropped by this zone while another zone held them.
         if slot.kind == .partnerShared && !slot.phonePushOnly {
             slot.coordinator.settleDroppedAfterFetch { record in
@@ -3374,6 +3374,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         } else {
             slot.coordinator.settleDroppedAfterFetch { _ in false }
         }
+    }
+
+    private func fetchFinished(for slot: ZoneSlot, markFetchedSinceStart: Bool = true) {
+        settleDroppedRecords(for: slot)
         if context.hasChanges {
             if isScaleEnabled, slot.kind == .partnerShared {
                 owesPartnerTripsInvalidation = true
@@ -3910,10 +3914,20 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         if clearedInitialFetch {
             publish(slot: slot)
         }
-        if (didApplyChanges || (zoneListingComplete && !slot.fetchedSinceStart)),
-           !libraryOwesASave,
-           slot.formats?.needsUpdate != true {
-            fetchFinished(for: slot, markFetchedSinceStart: zoneListingComplete)
+        if slot.formats?.needsUpdate != true {
+            if !libraryOwesASave,
+               didApplyChanges || (zoneListingComplete && (!slot.fetchedSinceStart || slot.coordinator.waitedForWholeZone)) {
+                fetchFinished(for: slot, markFetchedSinceStart: zoneListingComplete)
+            } else if didApplyChanges, libraryOwesASave {
+                settleDroppedRecords(for: slot)
+                if context.hasChanges {
+                    if isScaleEnabled, slot.kind == .partnerShared {
+                        owesPartnerTripsInvalidation = true
+                    }
+                } else {
+                    try? slot.coordinator.flush()
+                }
+            }
         }
         return zoneListingComplete
     }
