@@ -79,6 +79,54 @@ final class MomentsVisualTourUITests: XCTestCase {
         finish()
     }
 
+    /// Recent couple rituals (CA1b): days-together capsule, Important Days sheet,
+    /// time capsule seal / 24-hour retract sheet, and open-letter reader sheet.
+    func test00bRecentCoupleRituals() {
+        begin("00b", "最近：天数与时光胶囊", arguments: ["-MomentsCoupleRituals", "YES", "-MomentsUITestCoupleRitualsSeed"])
+        guard find("recent.daysTogether", timeout: 20) != nil else {
+            missing("01", "天数胶囊与到期时光胶囊", "没有出现「在一起天数」胶囊")
+            return finish()
+        }
+        settle(0.8)
+        shot("01", "天数胶囊与到期时光胶囊")
+
+        if let days = find("recent.daysTogether", timeout: 4) {
+            days.click()
+            if find("milestones.sheet", timeout: 5) != nil {
+                settle(0.6)
+                shot("02", "重要日子弹窗")
+                escape()
+                settle(0.4)
+            } else {
+                missing("02", "重要日子弹窗", "点天数胶囊没有弹出「重要日子」")
+            }
+        }
+
+        if let compose = find("recent.capsule.compose", timeout: 4) {
+            compose.click()
+            if find("capsule.seal.sheet", timeout: 5) != nil {
+                settle(0.6)
+                shot("03", "封进时光胶囊弹窗")
+                escape()
+                settle(0.4)
+            } else {
+                missing("03", "封进时光胶囊弹窗", "点封进时光胶囊没有弹出封存页")
+            }
+        }
+
+        if let openDue = find("recent.todayCapsule.open", timeout: 4) {
+            openDue.click()
+            if find("capsule.read.sheet", timeout: 5) != nil {
+                settle(0.6)
+                shot("04", "拆封时光胶囊读信页")
+                escape()
+            } else {
+                missing("04", "拆封时光胶囊读信页", "点拆封没有弹出读信页")
+            }
+        }
+        finish()
+    }
+
     /// The Library: photos, the row of faces, selection, menus, filters,
     /// search, the sheets reached from a photo, and the bars after a change.
     func test01Library() {
@@ -596,8 +644,24 @@ final class MomentsVisualTourUITests: XCTestCase {
             if find("recap.heading", timeout: 8) != nil {
                 settle(0.8)
                 shot("11", "年度回顾")
+                find("recap.page", timeout: 2)?.scroll(byDeltaX: 0, deltaY: -800)
+                settle(0.4)
+                if let smartCard = find("recap.smart.bothOfUsInFrame", timeout: 4) {
+                    smartCard.click()
+                    if find("smartCollections.picker", timeout: 8) != nil {
+                        settle(0.8)
+                        shot("12", "自动专题")
+                    } else {
+                        missing("12", "自动专题", "点专题卡片没有打开自动专题")
+                    }
+                    find("smartCollections.back", timeout: 4)?.click()
+                    settle(0.4)
+                } else {
+                    missing("12", "自动专题", "年度回顾下方没有三组自动专题卡片")
+                }
             } else {
                 missing("11", "年度回顾", "切到「回顾」没有显示年度回顾")
+                missing("12", "自动专题", "切到「回顾」没有显示年度回顾")
             }
             if let shelfSegment = modeSegment(in: mode, id: "trips.mode.shelf", titleKey: "Shelf", index: 0) {
                 shelfSegment.click()
@@ -1520,6 +1584,54 @@ final class MomentsVisualTourUITests: XCTestCase {
             shot("07", "设置：语言区自动翻译开关", base: settings)
         } else {
             missing("07", "设置：语言区自动翻译开关", "没有打开设置")
+        }
+        finish()
+    }
+
+    /// Mac light daily feed inside Recent (S6-Mac) and small groups sheet.
+    func test16MacDailyFeed() {
+        begin("16", "日常流", arguments: ["-MomentsDailyCircles", "YES", "-MomentsUITestTranslation", "-MomentsUITestMacDailyFeed"])
+        guard find("recent.daily", timeout: 20) != nil else {
+            missing("01", "最近页：日常流与译文注脚", "没有显示日常流")
+            return finish()
+        }
+        settle(1.0)
+        shot("01", "最近页：日常流与译文注脚")
+
+        if let groups = find("recent.daily.manageGroups", timeout: 4) {
+            groups.click()
+            if find("daily.groups.sheet", timeout: 4) != nil {
+                settle(0.6)
+                shot("02", "小群管理弹窗")
+                if let done = find("daily.groups.done", timeout: 3) {
+                    done.click()
+                } else {
+                    escape()
+                }
+                waitForNoSheet()
+            } else {
+                missing("02", "小群管理弹窗", "点小群没有打开弹窗")
+            }
+        } else {
+            missing("02", "小群管理弹窗", "没有找到小群按钮")
+        }
+
+        if let promote = find("recent.daily.promote.demo-daily-own-1", timeout: 4) {
+            promote.click()
+            if find("daily.promote.sheet", timeout: 4) != nil {
+                settle(0.6)
+                shot("03", "收进篇章暖纸弹窗")
+                if let cancel = find("daily.promote.cancel", timeout: 3) {
+                    cancel.click()
+                } else {
+                    escape()
+                }
+                waitForNoSheet()
+            } else {
+                missing("03", "收进篇章暖纸弹窗", "点收进篇章没有打开弹窗")
+            }
+        } else {
+            missing("03", "收进篇章暖纸弹窗", "没有找到本人日常收进篇章按钮")
         }
         finish()
     }

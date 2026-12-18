@@ -11,6 +11,13 @@ enum PhoneRoute: Hashable {
     /// explicit write entry points (such as Recent's "Not written yet" strip)
     /// that open directly in typing mode with the keyboard focused.
     case photo(String, memoryID: String?, opensForWriting: Bool = false)
+    /// The Daily feed pushed from the Recent tab's top preview card (or a daily
+    /// notification deep link); `momentID` optionally scrolls to one post.
+    case dailyFeed(momentID: String? = nil)
+    /// A full-screen recent local photo deck entry from Recent's day-grouped
+    /// collage (Product #19), paging across local-only and library-backed
+    /// recent photos inside `WritingPage`.
+    case recentLocalPhoto(String)
 }
 
 /// Which tab shows, each tab's independent navigation stack inside the native
@@ -29,13 +36,25 @@ final class PhoneRouter {
     }
 
     var tab: PhoneTab = .recent
-    var recentPath: [PhoneRoute] = []
+    var recentPath: [PhoneRoute] = [] {
+        didSet {
+            if recentLocalDeck != nil, !recentPath.contains(where: { route in
+                if case .recentLocalPhoto = route { return true }
+                return false
+            }) {
+                recentLocalDeck = nil
+            }
+        }
+    }
     var chaptersPath: [PhoneRoute] = []
     var momentsPath: [PhoneRoute] = []
     var isShowingSettings = false
     /// True while the Moments tab is in multi-selection mode so root chrome
     /// hides Settings and disables horizontal tab switching.
     var isSelectingMoments = false
+    /// Active ordered recent-photos deck passed from `RecentPage` when opening
+    /// a `.recentLocalPhoto` route inside full-screen `WritingPage`.
+    @ObservationIgnored var recentLocalDeck: PhoneRecentPhotoDeck?
     /// Pending filter sheet subpage request consumed by `MomentsPage`.
     private(set) var pendingMomentsFilterRequest: MomentsFilterSheetRequest?
     /// A link that could not be placed yet.
@@ -73,11 +92,29 @@ final class PhoneRouter {
         }
     }
 
-    /// Opens a link on the Chapters tab: the chapter, then the photo when
-    /// the link names one. Returns false and keeps the link when the
-    /// chapters built so far do not hold it.
+    /// Opens a link on the appropriate tab: `.daily` opens `DailyFeedPage` on
+    /// the Recent tab when `dailyCirclesEnabled` is true (dropped when off);
+    /// chapter/photo/memory links open on the Chapters tab once `shelf` holds
+    /// them (else retained as `pending`).
     @discardableResult
-    func open(_ link: PageLink, in shelf: ChapterShelf, now: Date = Date()) -> Bool {
+    func open(
+        _ link: PageLink,
+        in shelf: ChapterShelf,
+        dailyCirclesEnabled: Bool = DailyCirclesFlag.isEnabled,
+        now: Date = Date()
+    ) -> Bool {
+        if case .daily(let rawMomentID) = link {
+            pending = nil
+            pendingSince = nil
+            guard dailyCirclesEnabled else { return false }
+            let momentID = rawMomentID.flatMap(PageLink.validatedDailyMomentID)
+            isShowingSettings = false
+            isSelectingMoments = false
+            pendingMomentsFilterRequest = nil
+            tab = .recent
+            recentPath = [.dailyFeed(momentID: momentID)]
+            return true
+        }
         guard let path: [PhoneRoute] = Self.path(to: link, in: shelf) else {
             hold(link, now: now)
             return false
@@ -100,18 +137,29 @@ final class PhoneRouter {
 
     /// Tries the waiting link again, after the chapters were built again;
     /// drops it once it has waited `pendingLife`.
-    func retryPending(in shelf: ChapterShelf, now: Date = Date()) {
+    func retryPending(
+        in shelf: ChapterShelf,
+        dailyCirclesEnabled: Bool = DailyCirclesFlag.isEnabled,
+        now: Date = Date()
+    ) {
         guard let pending else { return }
         if let pendingSince, now.timeIntervalSince(pendingSince) > Self.pendingLife {
             self.pending = nil
             self.pendingSince = nil
             return
         }
-        open(pending, in: shelf, now: now)
+        open(pending, in: shelf, dailyCirclesEnabled: dailyCirclesEnabled, now: now)
     }
 
     func showSettings() {
         isShowingSettings = true
+    }
+
+    /// Pushes a full-screen `WritingPage` backed by `deck` on the Recent tab's
+    /// navigation stack (Product #19).
+    func openRecentLocalPhoto(_ photoID: String, deck: PhoneRecentPhotoDeck) {
+        recentLocalDeck = deck
+        recentPath.append(.recentLocalPhoto(photoID))
     }
 
     /// True when `tab` has no pushed destinations on its `NavigationStack`.
@@ -162,6 +210,8 @@ final class PhoneRouter {
             guard let photoID = shelf.photoID(ofMemory: memoryID),
                   let chapterID = shelf.chapterID(containingPhoto: photoID) else { return nil }
             return [.chapter(chapterID), .photo(photoID, memoryID: memoryID)]
+        case .daily(let momentID):
+            return [.dailyFeed(momentID: momentID)]
         }
     }
 }

@@ -75,8 +75,24 @@ public struct PhoneWriteRule {
     /// than a friend circle. Fail-closed (`nil` rejects new daily records in
     /// `.shared`) so friend-circle posts can never leak into `moments-shared`.
     public let sharedDailyBelongs: ((SyncRecord) -> Bool)?
-    /// Gates V13 couple-ritual phone writes (`MemoryStamp`, `TimeCapsule`).
-    public let coupleRitualsEnabled: Bool
+    private let coupleRitualsEnabledProvider: () -> Bool
+    /// Gates V13 couple-ritual phone writes (`MemoryStamp`, `TimeCapsule`,
+    /// `MilestoneDate`, `WishlistPlace`, and `moments.capsule.openedIDs`),
+    /// evaluated live so toggling the flag updates push-only rules without
+    /// rebuilding the engine.
+    public var coupleRitualsEnabled: Bool { coupleRitualsEnabledProvider() }
+
+    public init(
+        accounts: SyncAccountMap,
+        zone: Zone,
+        sharedDailyBelongs: ((SyncRecord) -> Bool)? = nil,
+        coupleRitualsEnabled: @escaping () -> Bool
+    ) {
+        self.accounts = accounts
+        self.zone = zone
+        self.sharedDailyBelongs = sharedDailyBelongs
+        self.coupleRitualsEnabledProvider = coupleRitualsEnabled
+    }
 
     public init(
         accounts: SyncAccountMap,
@@ -84,10 +100,12 @@ public struct PhoneWriteRule {
         sharedDailyBelongs: ((SyncRecord) -> Bool)? = nil,
         coupleRitualsEnabled: Bool = false
     ) {
-        self.accounts = accounts
-        self.zone = zone
-        self.sharedDailyBelongs = sharedDailyBelongs
-        self.coupleRitualsEnabled = coupleRitualsEnabled
+        self.init(
+            accounts: accounts,
+            zone: zone,
+            sharedDailyBelongs: sharedDailyBelongs,
+            coupleRitualsEnabled: { coupleRitualsEnabled }
+        )
     }
 
     /// The order the phone considers records in: words on other words (a
@@ -126,8 +144,8 @@ public struct PhoneWriteRule {
     }
 
     /// Explicit allowlist for V13 couple-ritual writes originating on the phone
-    /// (`MemoryStamp`, `TimeCapsule`), gated by `coupleRitualsEnabled` and
-    /// `accounts.canEdit(record)`. Keeps the phone's `reconcile` ban and library
+    /// (`MemoryStamp`, `TimeCapsule`, `MilestoneDate`, `WishlistPlace`), gated by
+    /// `coupleRitualsEnabled`. Keeps the phone's `reconcile` ban and library
     /// `MediaItem`/`Trip` protection intact.
     public static func isPhoneCoupleRitualWrite(
         _ record: SyncRecord,
@@ -138,6 +156,8 @@ public struct PhoneWriteRule {
         switch record.type {
         case .memoryStamp, .timeCapsule:
             return accounts.canEdit(record)
+        case .milestoneDate, .wishlistPlace:
+            return true
         default:
             return false
         }
@@ -145,6 +165,10 @@ public struct PhoneWriteRule {
 
     public func isPhoneCoupleRitualWrite(_ record: SyncRecord) -> Bool {
         Self.isPhoneCoupleRitualWrite(record, accounts: accounts, coupleRitualsEnabled: coupleRitualsEnabled)
+    }
+
+    private func isPhoneEditable(_ record: SyncRecord) -> Bool {
+        isOwnWords(record) || isPhoneCoupleRitualWrite(record)
     }
 
     /// Whether the phone may send `record` to the zone: a save of it, or,
@@ -159,8 +183,15 @@ public struct PhoneWriteRule {
                 guard isPhoneCoupleRitualWrite(record) else { return false }
             }
         }
-        guard isOwnWords(record) else { return false }
-        if let held = zoneCopy.zoneRecord(for: record.key) { return isOwnWords(held) }
+        guard isPhoneEditable(record) else { return false }
+        if case .own(let belongs) = zone, requiresOwnZoneBelongsWhenHeld(record) {
+            guard belongs(record) else { return false }
+            if let held = zoneCopy.zoneRecord(for: record.key) {
+                return isPhoneEditable(held) && belongs(held)
+            }
+            return true
+        }
+        if let held = zoneCopy.zoneRecord(for: record.key) { return isPhoneEditable(held) }
         switch zone {
         case .own(let belongs):
             return belongs(record)
@@ -172,7 +203,9 @@ public struct PhoneWriteRule {
                 guard isPhoneDailyWrite(record), sharedDailyBelongs?(record) ?? false else { return false }
                 return restsOnSharedRecord(record, in: zoneCopy)
             }
-            if record.type == .timeCapsule && record.string("mediaID") == nil {
+            if (record.type == .timeCapsule && record.string("mediaID") == nil)
+                || record.type == .milestoneDate
+                || record.type == .wishlistPlace {
                 return true
             }
             return restsOnSharedRecord(record, in: zoneCopy)
@@ -209,7 +242,8 @@ public struct PhoneWriteRule {
                key.type.spaces.contains(zone.syncSpace),
                (!SyncCoordinator.isCoupleRitualKey(key) || coupleRitualsEnabled),
                let base = zoneCopy.zoneRecord(for: key),
-               isOwnWords(base) {
+               isPhoneEditable(base),
+               ownZoneAllowsHeld(base) {
                 result = restsOn(base).allSatisfy { (anchor: SyncRecordKey) -> Bool in
                     !deleted.contains(anchor) || sends(anchor, depth: depth + 1)
                 }
@@ -218,6 +252,25 @@ public struct PhoneWriteRule {
             return result
         }
         return deleted.filter { sends($0, depth: 0) }.sorted()
+    }
+
+    /// In `.own`, `.shared`-ownership couple-ritual records (`MilestoneDate`,
+    /// `WishlistPlace`) are editable by either partner in the shared zone, so
+    /// `isPhoneEditable` does not verify creator/proposer ownership. They rest
+    /// on no photo (`OwnZoneScope` never returns `.undecided`), so the phone
+    /// must always verify `belongs` in `.own`, even when the zone already holds
+    /// a copy or is deleting one. Photo-anchored records keep the `held != nil`
+    /// fast path so deleting a phone's own memory after evicting its photo still
+    /// clears `.own`.
+    private func requiresOwnZoneBelongsWhenHeld(_ record: SyncRecord) -> Bool {
+        record.type == .milestoneDate || record.type == .wishlistPlace
+    }
+
+    private func ownZoneAllowsHeld(_ held: SyncRecord) -> Bool {
+        guard case .own(let belongs) = zone, requiresOwnZoneBelongsWhenHeld(held) else {
+            return true
+        }
+        return belongs(held)
     }
 
     // MARK: Where a record rests
@@ -330,7 +383,7 @@ public final class PhoneSyncWriter {
         coordinator: SyncCoordinator,
         zone: PhoneWriteRule.Zone,
         sharedDailyBelongs: ((SyncRecord) -> Bool)? = nil,
-        coupleRitualsEnabled: Bool = false
+        coupleRitualsEnabled: @escaping () -> Bool
     ) {
         let rule = PhoneWriteRule(
             accounts: coordinator.accounts,
@@ -341,10 +394,24 @@ public final class PhoneSyncWriter {
         self.rule = rule
         self.coordinator = coordinator
         coordinator.isPhoneMode = true
-        coordinator.coupleRitualsEnabled = { coupleRitualsEnabled }
+        coordinator.coupleRitualsEnabled = coupleRitualsEnabled
         coordinator.pushOnly = { [unowned coordinator, weak self] (record: SyncRecord) -> Bool in
             rule.maySend(record, in: self?.pass ?? coordinator)
         }
+    }
+
+    public convenience init(
+        coordinator: SyncCoordinator,
+        zone: PhoneWriteRule.Zone,
+        sharedDailyBelongs: ((SyncRecord) -> Bool)? = nil,
+        coupleRitualsEnabled: Bool = false
+    ) {
+        self.init(
+            coordinator: coordinator,
+            zone: zone,
+            sharedDailyBelongs: sharedDailyBelongs,
+            coupleRitualsEnabled: { coupleRitualsEnabled }
+        )
     }
 
     /// What this person's own actions saved since the last pass: records
@@ -362,7 +429,8 @@ public final class PhoneSyncWriter {
             func sendsInFlight(_ key: SyncRecordKey, depth: Int) -> Bool {
                 guard depth < 8 else { return false }
                 if sent.contains(key) { return true }
-                guard let inFlight = coordinator.inFlightSaveRecord(for: key), rule.isOwnWords(inFlight) else { return false }
+                guard let inFlight = coordinator.inFlightSaveRecord(for: key),
+                      (rule.isOwnWords(inFlight) || rule.isPhoneCoupleRitualWrite(inFlight)) else { return false }
                 return rule.restsOn(inFlight).allSatisfy { (anchor: SyncRecordKey) -> Bool in
                     !deleted.contains(anchor) || sendsInFlight(anchor, depth: depth + 1)
                 }
@@ -399,12 +467,12 @@ public final class PhoneSyncWriter {
             let ordered = localRecords.sorted { (a: SyncRecord, b: SyncRecord) -> Bool in
                 PhoneWriteRule.wordsFirst(a.key, b.key)
             }
-            for record in ordered where rule.isOwnWords(record) && (!SyncCoordinator.isCoupleRitualKey(record.key) || rule.coupleRitualsEnabled) {
+            for record in ordered where (rule.isOwnWords(record) || rule.isPhoneCoupleRitualWrite(record)) && (!SyncCoordinator.isCoupleRitualKey(record.key) || rule.coupleRitualsEnabled) {
                 guard coordinator.pending.pending(record.key) == nil else { continue }
                 if let base = coordinator.state.base(for: record.key) {
                     if SyncCoordinator.comparable(record).digest == SyncCoordinator.comparable(base).digest { continue }
                     if Self.isOlder(record, than: base) {
-                        if rule.isOwnWords(base) {
+                        if rule.maySend(record, in: pass ?? coordinator) {
                             coordinator.resolveOlderLocalCopy(record, against: base)
                         }
                         continue

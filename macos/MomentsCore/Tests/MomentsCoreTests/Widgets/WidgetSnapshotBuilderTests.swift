@@ -238,6 +238,8 @@ final class WidgetSnapshotBuilderTests: XCTestCase {
             .memory("daily:550E8400-E29B-41D4-A716-446655440000:couple"),
             .chapter("chapter.550E8400-E29B-41D4-A716-446655440000"),
             .photo("4F2C9A1E-1234-5678-9ABC-DEF012345678/L0/001"),
+            .daily(nil),
+            .daily("dm-550E8400-E29B-41D4-A716-446655440000"),
         ]
         for link in legitimateLinks {
             let url = try XCTUnwrap(WidgetDeepLink.url(for: link), "Must build deep link URL for \(link)")

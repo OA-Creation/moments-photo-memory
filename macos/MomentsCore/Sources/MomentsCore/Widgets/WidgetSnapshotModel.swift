@@ -73,10 +73,14 @@ public enum WidgetDeepLink {
     }
 
     private static func isValidIdentifier(_ link: PageLink) -> Bool {
-        let id: String = switch link { case .chapter(let s), .photo(let s), .memory(let s): s }
-        guard !id.isEmpty, id.count <= 256,
-              !id.unicodeScalars.contains(where: { CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.controlCharacters.contains($0) }) else { return false }
-        return !id.split(separator: "/", omittingEmptySubsequences: false).contains { $0.isEmpty || $0 == "." || $0 == ".." }
+        switch link {
+        case .daily(let id):
+            return id.map { PageLink.validatedDailyMomentID($0) != nil } ?? true
+        case .chapter(let id), .photo(let id), .memory(let id):
+            guard !id.isEmpty, id.count <= 256,
+                  !id.unicodeScalars.contains(where: { CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.controlCharacters.contains($0) }) else { return false }
+            return !id.split(separator: "/", omittingEmptySubsequences: false).contains { $0.isEmpty || $0 == "." || $0 == ".." }
+        }
     }
 }
 

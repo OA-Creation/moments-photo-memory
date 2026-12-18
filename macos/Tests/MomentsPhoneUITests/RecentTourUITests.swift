@@ -58,6 +58,33 @@ final class RecentTourUITests: PhoneTourCase {
         } else {
             missing("07", "最近（照片权限软提示）", "底栏没有「最近」")
         }
+
+        // Daily shares preview card + DailyFeedPage with circle filter and translation (S5b).
+        relaunchWithArgs(
+            scenario: "threeChapters",
+            more: ["-MomentsDailyCircles", "YES", "-MomentsDailyFeedDemo", "YES", "-MomentsPhoneUITestTranslation"]
+        )
+        if openTab("tab.recent"), let openAll = find("recent.daily.all") {
+            openAll.tap()
+            shot("08", "日常（圈子筛选与译文）", when: "daily.feed.list", else: "点「全部 ›」没推入日常流页面")
+            if let coupleChip = find("daily.filter.couple", timeout: 3) {
+                coupleChip.tap()
+            }
+            for _ in 0..<5 {
+                if let btn = find("daily.card.promote.demo-daily-own-1", timeout: 1), btn.isHittable {
+                    btn.tap()
+                    break
+                }
+                app.swipeUp()
+            }
+            shot("09", "日常（收进篇章）", when: "daily.promote.sheet", else: "点「＋ 收进篇章」没打开收进篇章面板")
+            if let close = find("daily.promote.close", timeout: 3) {
+                close.tap()
+            }
+        } else {
+            missing("08", "日常（圈子筛选与译文）", "「最近」顶部缺少日常分享预览卡的「全部 ›」入口")
+            missing("09", "日常（收进篇章）", "「最近」顶部缺少日常分享预览卡的「全部 ›」入口")
+        }
         finish()
     }
 
