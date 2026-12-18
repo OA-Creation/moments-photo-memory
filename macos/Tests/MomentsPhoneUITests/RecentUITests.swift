@@ -10,6 +10,10 @@ final class RecentUITests: PhoneUITestCase {
     func testRecentShowsWhatsNewAndUnwrittenAndOpensPhoto() {
         launch()
         expectRootTitle(for: "tab.recent", "the Recent heading did not appear")
+        XCTAssertFalse(
+            app.descendants(matching: .any).matching(identifier: "recent.daily.card").firstMatch.exists,
+            "Recent daily preview card must stay hidden when DailyCirclesFlag is off"
+        )
         expect("recent.whatsNew.card", "the What's new card did not appear")
         expect("recent.unwritten.heading", "the Not written yet heading did not appear")
 
@@ -360,6 +364,71 @@ final class RecentUITests: PhoneUITestCase {
         )
     }
 
+    /// Product #19 (S5a-1): tapping a local phone photo on Recent opens the
+    /// full-screen `WritingPage` (retiring the half-screen `RecentLocalPhotoSheet`),
+    /// supports left/right paging across recent photos, and persists written memories.
+    func testRecentStage2TappingLocalPhotoOpensFullScreenWritingPageWithPagingAndSavesDraft() {
+        launch(scenario: "empty", more: ["-MomentsPhonePhotosAccess", "authorized", "-MomentsPhoneNoRecentPeople"])
+        expect("recent.days.list", "day-grouped photos did not appear in stage 2")
+
+        let leadPhoto: XCUIElement = expect("recent.day.photo.lead", "lead photo tile missing from Recent day collage")
+        leadPhoto.tap()
+
+        _ = expect("writing.back", "tapping a local Recent photo should open full-screen WritingPage")
+        XCTAssertFalse(
+            app.descendants(matching: .any).matching(identifier: "recent.localPhoto.editor").firstMatch.exists,
+            "retired half-screen RecentLocalPhotoSheet must not appear"
+        )
+
+        let pager: XCUIElement = expect("writing.pager", "full-screen horizontal pager missing for local Recent photos")
+        let initialPageValue: String = (pager.value as? String) ?? ""
+        XCTAssertTrue(
+            initialPageValue.hasPrefix("1/"),
+            "expected local Recent deck to start on page 1, got: \(initialPageValue)"
+        )
+
+        // Write a memory on photo 1 via the unified full-screen composer.
+        let prompt: XCUIElement = expect("writing.prompt", "Write a memory prompt missing on unwritten local photo")
+        prompt.tap()
+        let editor: XCUIElement = expect("writing.editor", "floating composer editor did not open for local photo")
+        editor.typeText("Fresh warm croissant by the river.")
+
+        // Tap photo backdrop above the card to dismiss keyboard and settle into reading mode.
+        let window: XCUIElement = app.windows.firstMatch
+        window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.28)).tap()
+
+        let savedMemory: XCUIElement = expect("writing.memory.own", "written local photo memory did not settle into reading card")
+        XCTAssertTrue(
+            savedMemory.label.contains("Fresh warm croissant by the river."),
+            "expected saved local memory text, got: \(savedMemory.label)"
+        )
+
+        // Swipe left to page 2, then swipe right back to page 1 and confirm persistence.
+        let swipeStart = window.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.42))
+        let swipeEnd = window.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.42))
+        swipeStart.press(forDuration: 0.02, thenDragTo: swipeEnd, withVelocity: .fast, thenHoldForDuration: 0)
+        settle(0.4)
+
+        let secondPageValue: String = (pager.value as? String) ?? ""
+        XCTAssertTrue(
+            secondPageValue.hasPrefix("2/"),
+            "swiping left should advance to page 2 of local Recent photos, got: \(secondPageValue)"
+        )
+        _ = expect("writing.prompt", "unwritten second local photo should show Write a memory prompt")
+
+        swipeEnd.press(forDuration: 0.02, thenDragTo: swipeStart, withVelocity: .fast, thenHoldForDuration: 0)
+        settle(0.4)
+
+        let returnedMemory: XCUIElement = expect("writing.memory.own", "paging back to photo 1 should preserve its saved memory")
+        XCTAssertTrue(
+            returnedMemory.label.contains("Fresh warm croissant by the river."),
+            "expected preserved memory text after paging back, got: \(returnedMemory.label)"
+        )
+
+        expect("writing.back", "back button missing after paging local photos").tap()
+        _ = expect("recent.days.list", "tapping Back should return cleanly to Recent")
+    }
+
     func testRecentOnThisDayCardOpensPhotoAndDismissesForToday() {
         launch(scenario: "threeChapters", more: ["-MomentsPhoneOnThisDayDate", "2026-02-03"])
         _ = expectRootTitle(for: "tab.recent", "the Recent heading did not appear")
@@ -382,6 +451,9 @@ final class RecentUITests: PhoneUITestCase {
         _ = expect("recent.whatsNew.card", "What's new should remain visible after dismissing On This Day")
     }
 
+    /// Product #32 (IT2) preserved inside the unified full-screen `WritingPage`
+    /// flow (S5a-1, #19): shows the quiet not-imported footnote in both reading
+    /// and typing modes for local-only Recent photos and closes cleanly via Back.
     func testRecentLocalPhotoSheetShowsNotImportedFootnote() {
         launch(scenario: "empty", more: ["-MomentsPhonePhotosAccess", "authorized", "-MomentsPhoneNoRecentPeople"])
         _ = expect("recent.days.list", "day-grouped photos did not appear in stage 2")
@@ -389,15 +461,15 @@ final class RecentUITests: PhoneUITestCase {
         let leadPhoto: XCUIElement = expect("recent.day.photo.lead", "lead local photo tile missing")
         leadPhoto.tap()
 
-        _ = expect("recent.localPhoto.editor", "local photo memory editor did not appear")
-        _ = expect("recent.localPhoto.notImportedHint", "not-imported footnote did not appear below the local photo editor")
+        _ = expect("writing.back", "tapping a local photo did not open full-screen WritingPage")
+        _ = expect("recent.localPhoto.notImportedHint", "not-imported footnote did not appear on full-screen local photo")
 
-        expect("recent.localPhoto.close", "Close button missing in local photo sheet").tap()
-        XCTAssertTrue(
-            app.descendants(matching: .any).matching(identifier: "recent.localPhoto.editor").firstMatch
-                .waitForNonExistence(timeout: timeout),
-            "closing an unchanged local photo sheet should dismiss immediately"
-        )
+        expect("writing.prompt", "Write a memory prompt missing on local photo").tap()
+        _ = expect("writing.editor", "floating composer editor did not appear for local photo")
+        _ = expect("recent.localPhoto.notImportedHint", "not-imported footnote should stay visible while writing on local photo")
+
+        expect("writing.back", "Back button missing on full-screen local photo").tap()
+        _ = expect("recent.days.list", "tapping Back should return cleanly to Recent")
     }
 
     func testRecentPeopleAllTileSwitchesToMomentsAndOpensPeopleFilterSubpage() {
@@ -434,8 +506,13 @@ final class RecentUITests: PhoneUITestCase {
         _ = expect("daily.card.demo-daily-partner-1", "partner daily card missing in feed")
         _ = expect("daily.remark.demo-daily-partner-1.toggle", "TranslatedTextBlock toggle missing on German partner daily card")
 
-        // Filter to Good Friends circle and verify only friend card remains visible.
+        // Unvisited Good Friends circle keeps its unread badge on DailyFeedPage appear
+        // until the user selects or scrolls to it.
         let friendChip: XCUIElement = expect("daily.filter.circle.demo-circle-friends", "Good Friends filter chip missing")
+        XCTAssertEqual(
+            friendChip.value as? String, "1",
+            "opening DailyFeedPage must preserve the unread indicator on an unvisited circle chip"
+        )
         friendChip.tap()
         _ = expect("daily.card.demo-daily-friend-1", "friend daily card missing under Good Friends filter")
         XCTAssertTrue(
@@ -443,6 +520,15 @@ final class RecentUITests: PhoneUITestCase {
                 .waitForNonExistence(timeout: timeout),
             "partner couple card should be filtered out under Good Friends circle"
         )
+
+        // Switching back to All confirms Good Friends unread badge is now cleared, then return to Good Friends.
+        expect("daily.filter.all", "All filter chip missing").tap()
+        XCTAssertEqual(
+            friendChip.value as? String ?? "", "",
+            "visiting Good Friends circle should clear its unread badge"
+        )
+        friendChip.tap()
+        _ = expect("daily.card.demo-daily-friend-1", "friend daily card missing after returning to Good Friends filter")
 
         // Toggle like on friend card and send an inline reply.
         let likeButton: XCUIElement = expect("daily.card.like.demo-daily-friend-1", "like button missing on friend card")
@@ -472,6 +558,10 @@ final class RecentUITests: PhoneUITestCase {
         allButton.tap()
 
         _ = expect("daily.feed.list", "DailyFeedPage list did not open")
+        XCTAssertFalse(
+            app.descendants(matching: .any).matching(identifier: "daily.card.promote.demo-daily-partner-1").firstMatch.exists,
+            "partner daily moment must not show + Keep in Chapter"
+        )
         let coupleChip: XCUIElement = expect("daily.filter.couple", "Us filter chip missing")
         coupleChip.tap()
 

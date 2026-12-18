@@ -459,6 +459,90 @@ final class PhoneDailyStoreFeedTests: XCTestCase {
         XCTAssertTrue(session.daily.filterChips.isEmpty)
     }
 
+    func testPreviewImageMemoryCacheSkipsRedecodeAcrossRevisionBumps() async throws {
+        let previews = try makeTempPreviews()
+        let jpeg = try makePreviewJPEG()
+        let id = DemoSeeder.demoOwnDailyMomentID
+        _ = try previews.write(jpeg, mediaID: SharedPreview.dailyMomentPreviewKey(momentID: id))
+
+        var enabled = true
+        let session = try PhoneSession.openInMemory(
+            scenario: .threeChapters,
+            dailyPreviews: previews,
+            dailyDefaults: makeIsolatedDefaults(),
+            dailyCirclesEnabled: { enabled }
+        )
+
+        final class DecodeCounter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var count = 0
+            func increment() { lock.lock(); count += 1; lock.unlock() }
+            var value: Int { lock.lock(); defer { lock.unlock() }; return count }
+        }
+        let counter = DecodeCounter()
+        session.daily.previewDecoder = { url, maxPixelSize in
+            counter.increment()
+            return ImageDecoding.thumbnail(at: url, maxPixelSize: maxPixelSize)
+        }
+
+        XCTAssertNil(session.daily.cachedPreviewImage(for: id, maxPixelSize: 200))
+        let first = await session.daily.loadPreviewImage(for: id, maxPixelSize: 200)
+        XCTAssertNotNil(first)
+        XCTAssertNotNil(session.daily.cachedPreviewImage(for: id, maxPixelSize: 200))
+        XCTAssertNotNil(session.daily.bestCachedPreviewImage(for: id))
+        XCTAssertEqual(counter.value, 1)
+
+        let revBefore = session.daily.revision
+        XCTAssertTrue(session.daily.toggleLike(momentID: id))
+        let revAfter = session.daily.revision
+        XCTAssertGreaterThan(revAfter, revBefore)
+
+        // Cached preview task key stays invariant across revision bumps; uncached key tracks revision.
+        XCTAssertEqual(
+            DailyFeedStateRules.previewTaskKey(momentID: id, maxPixelSize: 200, hasCachedImage: true, revision: revBefore),
+            DailyFeedStateRules.previewTaskKey(momentID: id, maxPixelSize: 200, hasCachedImage: true, revision: revAfter)
+        )
+        XCTAssertNotEqual(
+            DailyFeedStateRules.previewTaskKey(momentID: id, maxPixelSize: 200, hasCachedImage: false, revision: revBefore),
+            DailyFeedStateRules.previewTaskKey(momentID: id, maxPixelSize: 200, hasCachedImage: false, revision: revAfter)
+        )
+
+        let second = await session.daily.loadPreviewImage(for: id, maxPixelSize: 200)
+        XCTAssertNotNil(second)
+        XCTAssertEqual(counter.value, 1, "cached preview must not re-decode from disk after revision bump")
+
+        enabled = false
+        session.daily.refresh()
+        XCTAssertNil(session.daily.cachedPreviewImage(for: id, maxPixelSize: 200))
+    }
+
+    func testDailyFeedStateRulesUnreadSelectionDeepLinkPagingAndPhoneGuidance() throws {
+        // 1. Selecting .all never blanket-marks all circles read; specific circle filters do.
+        XCTAssertFalse(DailyFeedStateRules.shouldMarkFilterReadOnSelect(.all))
+        XCTAssertTrue(DailyFeedStateRules.shouldMarkFilterReadOnSelect(.couple))
+        XCTAssertTrue(DailyFeedStateRules.shouldMarkFilterReadOnSelect(.circle(id: "friends")))
+
+        // 2. Deep-link scroll stays unlatched until target actually appears in displayedIDs.
+        XCTAssertNil(DailyFeedStateRules.scrollTargetReady(initialMomentID: "dm-25", hasScrolled: false, displayedIDs: []))
+        XCTAssertNil(DailyFeedStateRules.scrollTargetReady(initialMomentID: "dm-25", hasScrolled: false, displayedIDs: ["dm-1", "dm-2"]))
+        XCTAssertEqual(DailyFeedStateRules.scrollTargetReady(initialMomentID: "dm-25", hasScrolled: false, displayedIDs: ["dm-1", "dm-25"]), "dm-25")
+        XCTAssertNil(DailyFeedStateRules.scrollTargetReady(initialMomentID: "dm-25", hasScrolled: true, displayedIDs: ["dm-1", "dm-25"]))
+
+        // 3. Paging expands to cover deep-link targets beyond page 1 and grows near the tail.
+        let ordered = (0..<30).map { "dm-\($0)" }
+        XCTAssertEqual(DailyFeedStateRules.resolvedPageLimit(currentLimit: 15, totalCount: 30, targetID: nil, orderedIDs: ordered), 15)
+        XCTAssertEqual(DailyFeedStateRules.resolvedPageLimit(currentLimit: 15, totalCount: 30, targetID: "dm-22", orderedIDs: ordered), 23)
+        XCTAssertEqual(DailyFeedStateRules.expandedPageLimitIfNearTail(appearedID: "dm-2", displayedIDs: Array(ordered.prefix(15)), totalCount: 30, currentLimit: 15), 15)
+        XCTAssertEqual(DailyFeedStateRules.expandedPageLimitIfNearTail(appearedID: "dm-13", displayedIDs: Array(ordered.prefix(15)), totalCount: 30, currentLimit: 15), 30)
+
+        // 4. iPhone translation guidance uses iPhone Settings wording (never Mac "AI & Films"), and header hides duplicate AI place.
+        XCTAssertEqual(DailyFeedDisplay.aiNotConfiguredMessage, PhoneTranslationGuidance.aiNotConfiguredMessage)
+        XCTAssertEqual(DailyFeedDisplay.aiNotConfiguredActionTitle, PhoneTranslationGuidance.aiNotConfiguredActionTitle)
+        XCTAssertFalse(DailyFeedDisplay.aiNotConfiguredActionTitle.contains("AI & Films"))
+        XCTAssertEqual(DailyFeedDisplay.headerSubtitle(timestamp: "12m ago", placeName: "Harbor overlook", aiPlaceName: "Harbor overlook"), "12m ago")
+        XCTAssertEqual(DailyFeedDisplay.headerSubtitle(timestamp: "12m ago", placeName: "Harbor walk", aiPlaceName: "Harbor overlook"), "12m ago · Harbor walk")
+    }
+
     func testDailyNotificationDeepLinkRoutesDirectlyToRecentDailyFeed() throws {
         let session = try PhoneSession.openInMemory(
             scenario: .threeChapters,

@@ -28,10 +28,58 @@ enum DailyFeedDisplay {
     static func authorInitial(for name: String) -> String {
         name.trimmingCharacters(in: .whitespacesAndNewlines).first.map { String($0).uppercased() } ?? "·"
     }
+
+    static let aiNotConfiguredMessage: String = PhoneTranslationGuidance.aiNotConfiguredMessage
+    static let aiNotConfiguredActionTitle: String = PhoneTranslationGuidance.aiNotConfiguredActionTitle
+
+    static func headerSubtitle(timestamp: String, placeName: String?, aiPlaceName: String?) -> String {
+        guard let place = placeName, !place.isEmpty, place != aiPlaceName else { return timestamp }
+        return "\(timestamp) · \(place)"
+    }
+}
+
+/// Pure rules for `DailyFeedPage` unread clearing, deep-link scroll readiness,
+/// incremental feed paging, and preview task keys (unit-tested directly).
+enum DailyFeedStateRules {
+    static let initialPageSize = 15
+    static let pageIncrement = 15
+    static let prefetchTailMargin = 4
+
+    static func shouldMarkFilterReadOnSelect(_ filter: DailyFeedFilter) -> Bool {
+        filter != .all
+    }
+
+    static func previewTaskKey(momentID: String, maxPixelSize: Int, hasCachedImage: Bool, revision: Int) -> String {
+        hasCachedImage ? "\(momentID)|\(maxPixelSize)|cached" : "\(momentID)|\(maxPixelSize)|\(revision)"
+    }
+
+    static func resolvedPageLimit(currentLimit: Int, totalCount: Int, targetID: String?, orderedIDs: [String]) -> Int {
+        guard totalCount > 0 else { return initialPageSize }
+        var limit = min(max(currentLimit, initialPageSize), totalCount)
+        if let targetID, let index = orderedIDs.firstIndex(of: targetID), index >= limit {
+            limit = min(totalCount, index + 1)
+        }
+        return limit
+    }
+
+    static func expandedPageLimitIfNearTail(appearedID: String, displayedIDs: [String], totalCount: Int, currentLimit: Int) -> Int {
+        guard displayedIDs.count < totalCount,
+              let index = displayedIDs.firstIndex(of: appearedID),
+              index >= max(0, displayedIDs.count - prefetchTailMargin) else {
+            return currentLimit
+        }
+        return min(totalCount, max(currentLimit, displayedIDs.count) + pageIncrement)
+    }
+
+    static func scrollTargetReady(initialMomentID: String?, hasScrolled: Bool, displayedIDs: [String]) -> String? {
+        guard !hasScrolled, let target = initialMomentID, displayedIDs.contains(target) else { return nil }
+        return target
+    }
 }
 
 /// Loads one daily moment's shared preview image off-main via `PhoneDailyStore`,
-/// keeping the previous frame across reloads (`ThumbnailSlot`).
+/// serving cached thumbnails synchronously on frame 0 and skipping re-decodes
+/// across unrelated `daily.revision` bumps.
 struct DailyMomentPreviewImage: View {
     let momentID: String
     let maxPixelSize: Int
@@ -43,7 +91,13 @@ struct DailyMomentPreviewImage: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        let displayed = slot.shown(for: momentID, exact: nil, best: nil)
+        let exact = daily.cachedPreviewImage(for: momentID, maxPixelSize: maxPixelSize)
+        let best = exact ?? daily.bestCachedPreviewImage(for: momentID)
+        let displayed = slot.shown(for: momentID, exact: exact, best: best)
+        let taskKey = DailyFeedStateRules.previewTaskKey(
+            momentID: momentID, maxPixelSize: maxPixelSize,
+            hasCachedImage: exact != nil, revision: daily.revision
+        )
         ZStack {
             Paper.well
             if let displayed {
@@ -56,8 +110,12 @@ struct DailyMomentPreviewImage: View {
         }
         .clipShape(shape)
         .accessibilityHidden(true)
-        .task(id: "\(momentID)|\(daily.revision)|\(maxPixelSize)") {
+        .task(id: taskKey) {
             let id = momentID
+            if let exact {
+                slot.finish(id, loaded: exact)
+                return
+            }
             slot.begin(id)
             guard let fetched = await daily.loadPreviewImage(for: id, maxPixelSize: maxPixelSize),
                   !Task.isCancelled else { return }
@@ -82,9 +140,9 @@ struct DailyFeedPage: View {
     @AppStorage(AuthorNames.partnerNameKey) private var storedPartnerName = ""
 
     @State private var selectedFilter: DailyFeedFilter = .all
+    @State private var pageLimit = DailyFeedStateRules.initialPageSize
     @State private var hasScrolledToInitial = false
     @State private var replyingMomentID: String?
-    @State private var replyDraft = ""
     @State private var promotingMoment: PhoneDailyMoment?
 
     private var translationGlossary: TranslationGlossary {
@@ -95,6 +153,13 @@ struct DailyFeedPage: View {
     var body: some View {
         let chips = daily.filterChips
         let visibleMoments = daily.filteredMoments(for: selectedFilter)
+        let orderedIDs = visibleMoments.map(\.id)
+        let effectiveLimit = DailyFeedStateRules.resolvedPageLimit(
+            currentLimit: pageLimit, totalCount: visibleMoments.count,
+            targetID: hasScrolledToInitial ? nil : initialMomentID, orderedIDs: orderedIDs
+        )
+        let displayedMoments = Array(visibleMoments.prefix(effectiveLimit))
+        let displayedIDs = displayedMoments.map(\.id)
         let myName = AuthorNames.label(isOwn: true, myName: storedMyName, partnerName: storedPartnerName)
         let partnerName = AuthorNames.label(isOwn: false, myName: storedMyName, partnerName: storedPartnerName)
         let glossary = translationGlossary
@@ -103,7 +168,7 @@ struct DailyFeedPage: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     if chips.count > 1 { filterChipStrip(chips) }
-                    if visibleMoments.isEmpty {
+                    if displayedMoments.isEmpty {
                         PaperEmptyState(
                             symbol: "sparkles.rectangle.stack",
                             title: selectedFilter == .all
@@ -115,29 +180,38 @@ struct DailyFeedPage: View {
                         .accessibilityIdentifier("daily.feed.empty")
                     } else {
                         LazyVStack(alignment: .leading, spacing: 16) {
-                            ForEach(visibleMoments) { moment in
+                            ForEach(displayedMoments) { moment in
                                 DailyFeedCardView(
                                     moment: moment, myName: myName, partnerName: partnerName,
                                     selfFace: people?.selfAvatarImage(), partnerFace: people?.partnerAvatarImage(),
                                     glossary: glossary,
                                     isReplying: replyingMomentID == moment.id,
-                                    replyDraft: replyingMomentID == moment.id ? $replyDraft : .constant(""),
                                     onToggleLike: { withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) { _ = daily.toggleLike(momentID: moment.id) } },
                                     onBeginReply: {
                                         withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
                                             replyingMomentID = replyingMomentID == moment.id ? nil : moment.id
-                                            replyDraft = ""
                                         }
                                     },
-                                    onSendReply: {
-                                        let trimmed = replyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                                        guard !trimmed.isEmpty, daily.addReply(momentID: moment.id, text: trimmed, authorDisplayName: myName) != nil else { return }
-                                        withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) { replyDraft = ""; replyingMomentID = nil }
+                                    onSendReply: { text in
+                                        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                                        guard !trimmed.isEmpty, daily.addReply(momentID: moment.id, text: trimmed, authorDisplayName: myName) != nil else { return false }
+                                        withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) { replyingMomentID = nil }
+                                        return true
                                     },
                                     onOpenPromotedChapter: { router.recentPath.append(.chapter($0)) },
                                     onPromote: { promotingMoment = moment }
                                 )
                                 .id(moment.id)
+                                .onScrollVisibilityChange(threshold: 0.6) { isVisible in
+                                    if isVisible, moment.isUnread { daily.markMomentRead(moment.id) }
+                                }
+                                .onAppear {
+                                    let expanded = DailyFeedStateRules.expandedPageLimitIfNearTail(
+                                        appearedID: moment.id, displayedIDs: displayedIDs,
+                                        totalCount: visibleMoments.count, currentLimit: effectiveLimit
+                                    )
+                                    if expanded > pageLimit { pageLimit = expanded }
+                                }
                             }
                         }
                         .padding(.horizontal, PhoneMetrics.screenInset)
@@ -148,13 +222,21 @@ struct DailyFeedPage: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .background(Paper.canvas.ignoresSafeArea())
-            .task(id: initialMomentID) {
-                daily.markFilterRead(selectedFilter)
-                guard let target = initialMomentID, !hasScrolledToInitial else { return }
+            .task(id: "\(initialMomentID ?? "")|\(daily.revision)|\(effectiveLimit)|\(hasScrolledToInitial)") {
+                if effectiveLimit > pageLimit {
+                    pageLimit = effectiveLimit
+                    return
+                }
+                guard let target = DailyFeedStateRules.scrollTargetReady(
+                    initialMomentID: initialMomentID, hasScrolled: hasScrolledToInitial, displayedIDs: displayedIDs
+                ) else { return }
                 hasScrolledToInitial = true
                 proxy.scrollTo(target, anchor: .top)
             }
-            .onChange(of: selectedFilter) { _, next in daily.markFilterRead(next) }
+            .onChange(of: selectedFilter) { _, next in
+                pageLimit = DailyFeedStateRules.initialPageSize
+                if DailyFeedStateRules.shouldMarkFilterReadOnSelect(next) { daily.markFilterRead(next) }
+            }
         }
         .foregroundStyle(Paper.ink)
         .navigationTitle(String(localized: "Daily", table: "Recent"))
@@ -170,11 +252,12 @@ struct DailyFeedPage: View {
             HStack(spacing: 8) {
                 ForEach(chips) { chip in
                     let isSelected = selectedFilter == chip.filter
+                    let showsUnread = !isSelected && chip.unreadCount > 0
                     Button {
                         withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) { selectedFilter = chip.filter }
                     } label: {
                         HStack(spacing: 6) {
-                            if !isSelected && chip.unreadCount > 0 {
+                            if showsUnread {
                                 Circle().fill(Paper.accent).frame(width: 6, height: 6).accessibilityHidden(true)
                             }
                             Text(DailyFeedDisplay.chipTitle(for: chip)).font(.footnote.weight(.medium)).lineLimit(1)
@@ -185,6 +268,7 @@ struct DailyFeedPage: View {
                         .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityValue(showsUnread ? "\(chip.unreadCount)" : "")
                     .accessibilityAddTraits(isSelected ? .isSelected : [])
                     .accessibilityIdentifier("daily.filter.\(chip.id)")
                 }
@@ -199,17 +283,16 @@ private struct DailyFeedCardView: View {
     let moment: PhoneDailyMoment, myName: String, partnerName: String
     let selfFace: Image?, partnerFace: Image?, glossary: TranslationGlossary
     let isReplying: Bool
-    @Binding var replyDraft: String
     let onToggleLike: () -> Void
     let onBeginReply: () -> Void
-    let onSendReply: () -> Void
+    let onSendReply: (String) -> Bool
     let onOpenPromotedChapter: (String) -> Void
     let onPromote: () -> Void
 
     var body: some View {
         let author = DailyFeedDisplay.authorName(for: moment, myName: myName, partnerName: partnerName)
         let timestamp = RecentDateFormat.string(for: moment.createdAt)
-        let subtitle = moment.placeName.map { "\(timestamp) · \($0)" } ?? timestamp
+        let subtitle = DailyFeedDisplay.headerSubtitle(timestamp: timestamp, placeName: moment.placeName, aiPlaceName: moment.aiPlaceName)
         let badgeTint = moment.isCoupleCircle ? Paper.partner : Paper.positive
 
         VStack(alignment: .leading, spacing: 12) {
@@ -240,7 +323,9 @@ private struct DailyFeedCardView: View {
                             coarsePlaceName: moment.placeName
                         )
                     },
-                    accessibilityIDPrefix: "daily.remark.\(moment.id)"
+                    accessibilityIDPrefix: "daily.remark.\(moment.id)",
+                    aiNotConfiguredMessage: DailyFeedDisplay.aiNotConfiguredMessage,
+                    aiNotConfiguredActionTitle: DailyFeedDisplay.aiNotConfiguredActionTitle
                 )
             }
 
@@ -254,7 +339,7 @@ private struct DailyFeedCardView: View {
             }
 
             if !moment.replies.isEmpty { repliesBlock }
-            if isReplying { inlineReplyComposer }
+            if isReplying { DailyInlineReplyComposer(momentID: moment.id, onSend: onSendReply) }
             footerRow
         }
         .phoneCard(padding: 14)
@@ -284,31 +369,23 @@ private struct DailyFeedCardView: View {
                         itemID: "daily-reply-\(reply.id)", text: reply.text,
                         author: reply.isOwn ? .own : .partner, glossary: glossary,
                         presentation: .expanded, font: PaperType.comment, foregroundStyle: Paper.ink,
-                        lineSpacing: 1, accessibilityIDPrefix: "daily.reply.\(reply.id)",
-                        showsLanguagePackPrompt: false
+                        lineSpacing: 1,
+                        translationContext: {
+                            TranslationContext(
+                                authorRoleDescription: moment.isCoupleCircle ? "partner daily reply" : "friend daily reply",
+                                coarsePlaceName: moment.placeName
+                            )
+                        },
+                        accessibilityIDPrefix: "daily.reply.\(reply.id)",
+                        showsLanguagePackPrompt: false,
+                        aiNotConfiguredMessage: DailyFeedDisplay.aiNotConfiguredMessage,
+                        aiNotConfiguredActionTitle: DailyFeedDisplay.aiNotConfiguredActionTitle
                     )
                 }
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 10).frame(maxWidth: .infinity, alignment: .leading)
         .background(Paper.well.opacity(0.65), in: RoundedRectangle(cornerRadius: PhoneRadius.field, style: .continuous))
-    }
-
-    private var inlineReplyComposer: some View {
-        let canSend = !replyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        return HStack(spacing: 8) {
-            TextField(String(localized: "Write a reply…", table: "Recent"), text: $replyDraft, axis: .vertical)
-                .lineLimit(1...3).textFieldStyle(.paper).submitLabel(.send)
-                .onSubmit { if canSend { onSendReply() } }
-                .accessibilityIdentifier("daily.reply.field.\(moment.id)")
-            Button(action: onSendReply) {
-                Text("Send").font(.footnote.weight(.semibold)).foregroundStyle(.white)
-                    .padding(.horizontal, 12).frame(minHeight: PhoneMetrics.chip)
-                    .background(PhoneGlass.accentFill.opacity(canSend ? 1 : 0.45), in: Capsule())
-            }
-            .buttonStyle(.plain).disabled(!canSend).accessibilityIdentifier("daily.reply.send.\(moment.id)")
-        }
-        .accessibilityElement(children: .contain).accessibilityIdentifier("daily.reply.composer.\(moment.id)")
     }
 
     private var footerRow: some View {
@@ -364,5 +441,33 @@ private struct DailyFeedCardView: View {
             }
         }
         .padding(.top, 2)
+    }
+}
+
+/// Isolated inline reply composer so typing each character never invalidates
+/// `DailyFeedPage.body` or re-sorts the feed on `@MainActor`.
+private struct DailyInlineReplyComposer: View {
+    let momentID: String
+    let onSend: (String) -> Bool
+
+    @State private var replyDraft = ""
+
+    var body: some View {
+        let canSend = !replyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        HStack(spacing: 8) {
+            TextField(String(localized: "Write a reply…", table: "Recent"), text: $replyDraft, axis: .vertical)
+                .lineLimit(1...3).textFieldStyle(.paper).submitLabel(.send)
+                .onSubmit { if canSend, onSend(replyDraft) { replyDraft = "" } }
+                .accessibilityIdentifier("daily.reply.field.\(momentID)")
+            Button {
+                if canSend, onSend(replyDraft) { replyDraft = "" }
+            } label: {
+                Text("Send").font(.footnote.weight(.semibold)).foregroundStyle(.white)
+                    .padding(.horizontal, 12).frame(minHeight: PhoneMetrics.chip)
+                    .background(PhoneGlass.accentFill.opacity(canSend ? 1 : 0.45), in: Capsule())
+            }
+            .buttonStyle(.plain).disabled(!canSend).accessibilityIdentifier("daily.reply.send.\(momentID)")
+        }
+        .accessibilityElement(children: .contain).accessibilityIdentifier("daily.reply.composer.\(momentID)")
     }
 }
