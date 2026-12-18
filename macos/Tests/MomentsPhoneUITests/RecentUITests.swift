@@ -584,6 +584,17 @@ final class RecentUITests: PhoneUITestCase {
         _ = expect("chapter.back", "tapping promoted chapter pill did not open the chapter")
     }
 
+    /// Verifies S5b daily notification deep link (`-MomentsPhoneOpen daily/<id>`)
+    /// routes straight into `DailyFeedPage` with the target card visible.
+    func testDailyNotificationDeepLinkOpensDailyFeed() {
+        launch(
+            open: "daily/demo-daily-partner-1",
+            more: ["-MomentsDailyCircles", "YES", "-MomentsDailyFeedDemo", "YES"]
+        )
+        _ = expect("daily.feed.list", "daily deep link did not open DailyFeedPage")
+        _ = expect("daily.card.demo-daily-partner-1", "target daily card missing after deep link launch")
+    }
+
     private func scrollToElement(_ identifier: String, maxSwipes: Int = 6) {
         let target: XCUIElement = app.descendants(matching: .any).matching(identifier: identifier).firstMatch
         for _ in 0..<maxSwipes {
