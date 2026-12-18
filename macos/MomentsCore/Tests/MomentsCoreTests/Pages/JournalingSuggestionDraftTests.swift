@@ -273,6 +273,18 @@ final class JournalingSuggestionDraftTests: XCTestCase {
             hasSignedEntitlementContext: true
         ))
 
+        // Unentitled binary stays hidden even when the provisioning profile
+        // allowlist advertises com.apple.developer.journal.allow (e.g. .dev
+        // builds with empty MOMENTS_PHONE_ENTITLEMENTS).
+        XCTAssertFalse(JournalingSuggestionsAvailabilityRule.isAvailable(
+            frameworkAvailable: true,
+            isSimulator: false,
+            osSupported: true,
+            isPhoneIdiom: true,
+            profileAllowsSuggestions: true,
+            hasSignedEntitlementContext: false
+        ))
+
         // No provisioning profile and unsigned context hides the entry.
         XCTAssertFalse(JournalingSuggestionsAvailabilityRule.isAvailable(
             frameworkAvailable: true,
@@ -285,14 +297,14 @@ final class JournalingSuggestionDraftTests: XCTestCase {
     }
 
     func testAvailabilityShowsEntryOnlyOnSupportedEntitledDevice() {
-        // Device with embedded profile granting com.apple.developer.journal.allow.
+        // Entitled device build with embedded profile granting com.apple.developer.journal.allow.
         XCTAssertTrue(JournalingSuggestionsAvailabilityRule.isAvailable(
             frameworkAvailable: true,
             isSimulator: false,
             osSupported: true,
             isPhoneIdiom: true,
             profileAllowsSuggestions: true,
-            hasSignedEntitlementContext: false
+            hasSignedEntitlementContext: true
         ))
 
         // App Store build (no embedded profile) signed with release entitlements.

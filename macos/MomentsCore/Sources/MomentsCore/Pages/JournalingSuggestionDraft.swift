@@ -176,7 +176,9 @@ public enum JournalingSuggestionsAvailabilityRule {
         profileAllowsSuggestions: Bool?,
         hasSignedEntitlementContext: Bool
     ) -> Bool {
-        guard frameworkAvailable, !isSimulator, osSupported, isPhoneIdiom else { return false }
-        return profileAllowsSuggestions ?? hasSignedEntitlementContext
+        guard frameworkAvailable, !isSimulator, osSupported, isPhoneIdiom, hasSignedEntitlementContext else {
+            return false
+        }
+        return profileAllowsSuggestions ?? true
     }
 }
