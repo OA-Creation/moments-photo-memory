@@ -82,6 +82,12 @@ final class MomentsDailyPromoteUITests: XCTestCase {
         let suggestedChapter = find(app, "daily.promote.chapter.journeyB")
         XCTAssertTrue(suggestedChapter.exists, "Date-suggested journeyB chapter row should exist")
         suggestedChapter.click()
+        let restoredPredicate = NSPredicate(format: "title CONTAINS %@ OR label CONTAINS %@", "Herbst in Kyoto", "Herbst in Kyoto")
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: restoredPredicate, object: confirmButton)], timeout: 5),
+            .completed,
+            "Switching back to journeyB should restore the primary CTA to Herbst in Kyoto"
+        )
         confirmButton.click()
 
         XCTAssertTrue(
@@ -89,9 +95,15 @@ final class MomentsDailyPromoteUITests: XCTestCase {
             "Promote sheet should dismiss after confirmation"
         )
 
-        // 3. Card updates in place to sage "Kept in" badge and clicking it navigates to the chapter.
+        // 3. Card updates in place to sage "Kept in" badge for Herbst in Kyoto and clicking it navigates to the chapter.
         let keptBadge = find(app, "recent.daily.promoted.demo-daily-own-1")
         XCTAssertTrue(keptBadge.exists, "Card should flip to sage Kept in badge after promotion")
+        let keptPredicate = NSPredicate(format: "title CONTAINS %@ OR label CONTAINS %@", "Herbst in Kyoto", "Herbst in Kyoto")
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: keptPredicate, object: keptBadge)], timeout: 5),
+            .completed,
+            "Promoted badge should name the selected existing chapter (Herbst in Kyoto), not the abandoned new chapter draft"
+        )
         capture(app, named: "s4-2c-02-mac-promoted-badge")
 
         keptBadge.click()

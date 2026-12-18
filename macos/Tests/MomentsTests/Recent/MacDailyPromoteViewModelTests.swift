@@ -111,4 +111,46 @@ final class MacDailyPromoteViewModelTests: XCTestCase {
         XCTAssertEqual(res2?.createdNewChapter, true)
         XCTAssertNil(vmNew.errorMessage)
     }
+
+    func testSwitchingFromNewChapterBackToExistingChapterIgnoresBlurCommit() throws {
+        let container = try makeContainer()
+        let context = container.mainContext
+        let day = Date(timeIntervalSince1970: 949_590_000)
+
+        let existingTrip = Trip(id: "trip-kyoto", name: "Herbst in Kyoto", startDate: day, endDate: day)
+        let ownMoment = DailyMoment(
+            id: "own-switch-back", circleID: SyncModelCoding.coupleCircleID, authorAccountID: MomentsAccount.localID,
+            captureDate: day, createdAt: day, placeName: "Harbor", remarkText: "Warm afternoon tea."
+        )
+        context.insert(existingTrip)
+        context.insert(ownMoment)
+        try context.save()
+
+        let vm = MacDailyPromoteViewModel(
+            momentID: ownMoment.id,
+            displayDate: day,
+            remarkSummary: ownMoment.remarkText,
+            options: [DailyPromotionChapterOption(id: "trip-kyoto", name: "Herbst in Kyoto", startDate: day, endDate: day, matchesCaptureDate: true)]
+        )
+
+        vm.picker.selectNewChapter()
+        vm.updateNewChapterNameIfExpanded("冬日小城")
+        XCTAssertEqual(vm.picker.selection, .newChapter)
+        XCTAssertEqual(vm.picker.cta, .keepInChapter(name: "冬日小城"))
+
+        // Switch back to the existing chapter and simulate AppKit TextField blur/teardown commits.
+        vm.picker.selectChapter(id: "trip-kyoto")
+        vm.updateNewChapterNameIfExpanded("冬日小城")
+        vm.updateNewChapterNameIfExpanded("冬日小城 ")
+
+        XCTAssertEqual(vm.picker.selection, .existingChapter(tripID: "trip-kyoto"))
+        XCTAssertEqual(vm.picker.cta, .keepInChapter(name: "Herbst in Kyoto"))
+
+        let tempPreviews = SharedPreviewFiles(folder: FileManager.default.temporaryDirectory.appendingPathComponent("MacDailyPromoteSwitchTests-\(UUID().uuidString)", isDirectory: true))
+        defer { try? FileManager.default.removeItem(at: tempPreviews.folder) }
+
+        let result = try XCTUnwrap(vm.submit(in: context, previews: tempPreviews, dailyCirclesEnabled: true))
+        XCTAssertEqual(result.tripID, "trip-kyoto")
+        XCTAssertFalse(result.createdNewChapter, "Should keep in the selected existing chapter instead of creating a new chapter")
+    }
 }

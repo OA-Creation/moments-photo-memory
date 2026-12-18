@@ -105,6 +105,14 @@ final class MacDailyPromoteViewModel {
         return day.isOnOrAfter(lower) && day.isOnOrBefore(upper)
     }
 
+    /// Handles edits from the inline "New Chapter…" text field while ignoring
+    /// AppKit focus-resign / teardown commits after the user has switched back
+    /// to an existing chapter.
+    func updateNewChapterNameIfExpanded(_ name: String) {
+        guard picker.isNewChapterExpanded, name != picker.newChapterName else { return }
+        picker.updateNewChapterName(name)
+    }
+
     var primaryButtonTitle: String {
         switch picker.cta {
         case .keepInChapter(let name):
@@ -231,13 +239,7 @@ struct MacDailyPromoteSheet: View {
             }
         }
         .task(id: card.id) {
-            let key = SharedPreview.dailyMomentPreviewKey(momentID: card.id)
-            guard let url = SharedPreviewFiles.presence.validatedURL(mediaID: key, in: SharedPreviewFiles.standard) else {
-                previewImage = nil; return
-            }
-            previewImage = await Task.detached(priority: .userInitiated) {
-                ImageDecoding.thumbnail(at: url, maxPixelSize: 160)
-            }.value
+            previewImage = await MacDailyPreviewLoader.loadThumbnail(momentID: card.id, maxPixelSize: 160)
         }
     }
 
@@ -308,9 +310,9 @@ struct MacDailyPromoteSheet: View {
     private func chapterRow(_ option: DailyPromotionChapterOption, viewModel vm: MacDailyPromoteViewModel) -> some View {
         let isSelected = vm.picker.selection == .existingChapter(tripID: option.id)
         return Button {
+            isNewChapterFieldFocused = false
             withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
                 vm.picker.selectChapter(id: option.id)
-                isNewChapterFieldFocused = false
             }
         } label: {
             HStack(spacing: 12) {
@@ -386,7 +388,7 @@ struct MacDailyPromoteSheet: View {
                     String(localized: "Chapter name", table: "Recent"),
                     text: Binding(
                         get: { vm.picker.newChapterName },
-                        set: { vm.picker.updateNewChapterName($0) }
+                        set: { vm.updateNewChapterNameIfExpanded($0) }
                     )
                 )
                 .textFieldStyle(.paper)
