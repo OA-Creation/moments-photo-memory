@@ -319,8 +319,11 @@ enum SmartShareSuggestionLoader {
     ) -> [ChapterCandidate] {
         trips.compactMap { trip in
             guard !trip.isUnsorted, knownTripIDs.contains(trip.id) else { return nil }
+            let realTitle = ChapterDisplayTitleResolver.realTitleForSharing(
+                ChapterTitleTarget(tripID: trip.id, realTitle: trip.name)
+            )
             return ChapterCandidate(
-                id: trip.id, title: trip.name, isShared: sharedTripIDs.contains(trip.id) || isShared(trip.id),
+                id: trip.id, title: realTitle, isShared: sharedTripIDs.contains(trip.id) || isShared(trip.id),
                 startDate: trip.startDate, endDate: trip.endDate, photoIDs: trip.orderedItems.map(\.id)
             )
         }

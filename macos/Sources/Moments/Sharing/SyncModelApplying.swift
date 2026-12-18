@@ -797,6 +797,19 @@ struct SyncModelApplier {
             return
         }
 
+        if decisionKey == CrossDeviceSyncKeys.privateChapterNamesKey {
+            let trimmed = payload.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty { try writeDecision(key: decisionKey, value: nil, updatedAt: stamp); return }
+            guard let incoming = CrossDeviceSyncKeys.decodePrivateChapterNames(trimmed) else {
+                MomentsLog.error(.sharing, "private-chapter-names-decode-failed"); return
+            }
+            let existingRow = try find(LocalDecision.self, #Predicate { $0.key == decisionKey })
+            let local = existingRow.flatMap { LibraryDecisions.decode($0.value) }.flatMap(CrossDeviceSyncKeys.decodePrivateChapterNames)
+            guard let encoded = CrossDeviceSyncKeys.encodePrivateChapterNames(local.map { PrivateChapterNameLedger.merge($0, incoming) } ?? incoming) else { return }
+            try writeDecision(key: decisionKey, value: encoded, updatedAt: existingRow.map { $0.updatedAt < stamp ? stamp : $0.updatedAt } ?? stamp)
+            return
+        }
+
         if decisionKey.hasPrefix(CrossDeviceSyncKeys.partnerAssetBindingShardPrefix) {
             let incomingMap = PartnerAssetBindingShardCodec.decode(payload)
             let existingRow = try find(LocalDecision.self, #Predicate { $0.key == decisionKey })
@@ -2233,6 +2246,17 @@ enum OwnZoneGhostEviction {
                     } else if let data = LibraryDecisions.encode(TripCoverFocusChoice.encode(focuses)) {
                         row.value = data
                         modified = true
+                    }
+                }
+            }
+            if let row = byKey[CrossDeviceSyncKeys.privateChapterNamesKey],
+               var ledger = CrossDeviceSyncKeys.decodePrivateChapterNames(LibraryDecisions.decode(row.value)) {
+                let before = ledger.entries.count
+                for id in evictedTripIDs { ledger.entries.removeValue(forKey: id) }
+                if ledger.entries.count != before {
+                    if ledger.entries.isEmpty { deleteDecision(row) }
+                    else if let encoded = CrossDeviceSyncKeys.encodePrivateChapterNames(ledger), let data = LibraryDecisions.encode(encoded) {
+                        row.value = data; modified = true
                     }
                 }
             }

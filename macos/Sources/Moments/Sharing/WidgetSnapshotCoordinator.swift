@@ -127,11 +127,16 @@ final class WidgetSnapshotCoordinator {
         let defaultPartner = AuthorNames.label(isOwn: false, myName: "", partnerName: "")
         let policy = WidgetPrivacyPolicy(hidePrivateTextOnLockScreen: true, alwaysHideTextOnLockScreen: writer.alwaysHideTextOnLockScreen)
         let currentNow = now(), currentCalendar = calendar(), writer = self.writer, loader = self.thumbnailLoader
+        let sharing = SharingController.current
+        let partnerPrivateNames: PrivateChapterNameLedger? = (sharing?.phase == .shared(isOwner: false)) ? sharing?.privateChapterNameLedger() : nil
+        let partnerSharedTripIDs: Set<String> = (sharing?.phase == .shared(isOwner: false)) ? (sharing?.syncedSharedTripIDs ?? []) : []
 
         let buildTask = Task.detached(priority: .utility) {
             Self.buildSnapshotInputs(container: container, myName: myRaw, partnerName: partnerRaw,
                                      defaultMy: defaultMy, defaultPartner: defaultPartner,
-                                     now: currentNow, calendar: currentCalendar, policy: policy)
+                                     now: currentNow, calendar: currentCalendar, policy: policy,
+                                     partnerPrivateNames: partnerPrivateNames,
+                                     partnerSharedTripIDs: partnerSharedTripIDs)
         }
         let built = await withTaskCancellationHandler { await buildTask.value } onCancel: { buildTask.cancel() }
         guard !Task.isCancelled else { return false }
@@ -170,6 +175,11 @@ final class WidgetSnapshotCoordinator {
             guard !changes.isKnown || !changes.touchedEntities.isDisjoint(with: Self.watchedEntities) else { return }
             Task { @MainActor [weak self] in self?.requestRefresh() }
         })
+        observers.append(center.addObserver(forName: .libraryDecisionChanged, object: nil, queue: .main) { [weak self] note in
+            let key = note.object as? String
+            guard key == nil || key == CrossDeviceSyncKeys.privateChapterNamesKey else { return }
+            Task { @MainActor [weak self] in self?.requestRefresh() }
+        })
         let wakeNames: [Notification.Name]
         #if os(macOS)
         wakeNames = [.NSCalendarDayChanged, NSApplication.didBecomeActiveNotification]
@@ -189,15 +199,21 @@ final class WidgetSnapshotCoordinator {
 
     private nonisolated static func buildSnapshotInputs(
         container: ModelContainer, myName: String, partnerName: String,
-        defaultMy: String, defaultPartner: String, now: Date, calendar: Calendar, policy: WidgetPrivacyPolicy
+        defaultMy: String, defaultPartner: String, now: Date, calendar: Calendar, policy: WidgetPrivacyPolicy,
+        partnerPrivateNames: PrivateChapterNameLedger? = nil,
+        partnerSharedTripIDs: Set<String> = []
     ) -> BuiltInputs {
         let context = ModelContext(container)
         let memories = (try? context.fetch(FetchDescriptor<Memory>())) ?? []
         let favorites = (try? context.fetch(FetchDescriptor<Favorite>(predicate: #Predicate { $0.isFavorite }))) ?? []
         let trips = (try? context.fetch(FetchDescriptor<Trip>())) ?? []
+        let displayTitle: (Trip) -> String = { trip in
+            let viewer: ChapterTitleViewer = (partnerSharedTripIDs.contains(trip.id) ? partnerPrivateNames.map(ChapterTitleViewer.partner) : nil) ?? .owner
+            return ChapterDisplayTitleResolver.displayTitle(for: trip, viewer: viewer)
+        }
         let tripNames = Dictionary(trips.compactMap { t -> (String, (updatedAt: Date, name: String))? in
             guard t.id != TimelineBuilder.unassignedTripID else { return nil }
-            let n = t.effectiveName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let n = displayTitle(t).trimmingCharacters(in: .whitespacesAndNewlines)
             return n.isEmpty ? nil : (t.id, (t.updatedAt, n))
         }, uniquingKeysWith: { lhs, rhs in
             if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt < rhs.updatedAt ? rhs : lhs }
@@ -232,7 +248,7 @@ final class WidgetSnapshotCoordinator {
         }
         let inputByID: [String: WidgetSnapshotBuilder.PhotoInput] = Dictionary(itemsByID.values.compactMap { item in
             guard item.deletedAt == nil else { return nil }
-            let tripName = item.trip.flatMap { $0.id == TimelineBuilder.unassignedTripID ? nil : $0.effectiveName.trimmingCharacters(in: .whitespacesAndNewlines) }
+            let tripName = item.trip.flatMap { $0.id == TimelineBuilder.unassignedTripID ? nil : displayTitle($0).trimmingCharacters(in: .whitespacesAndNewlines) }
             let chapter = (tripName?.isEmpty == false ? tripName : nil) ?? item.tripID.flatMap { tripNames[$0]?.name }
             return (item.id, .init(
                 photoID: item.id, tripID: item.tripID, chapterName: chapter, placeName: item.namedPlace,
