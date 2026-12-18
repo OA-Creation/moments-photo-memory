@@ -96,12 +96,19 @@ enum StoryCardRenderer {
     private static func drawText(_ text: String, font: CTFont, color: CGColor, lineHeight: CGFloat? = nil, alignment: CTTextAlignment = .left, singleLine: Bool = false, kern: CGFloat = 0, in rect: CGRect, in ctx: CGContext) -> CGFloat {
         guard !text.isEmpty, rect.width > 0, rect.height > 0 else { return 0 }
         var align = alignment, mode: CTLineBreakMode = singleLine ? .byTruncatingTail : .byWordWrapping, lh = lineHeight ?? 0
-        var settings = [CTParagraphStyleSetting(spec: .alignment, valueSize: MemoryLayout<CTTextAlignment>.size, value: &align), CTParagraphStyleSetting(spec: .lineBreakMode, valueSize: MemoryLayout<CTLineBreakMode>.size, value: &mode)]
-        if lineHeight != nil {
-            settings.append(CTParagraphStyleSetting(spec: .minimumLineHeight, valueSize: MemoryLayout<CGFloat>.size, value: &lh))
-            settings.append(CTParagraphStyleSetting(spec: .maximumLineHeight, valueSize: MemoryLayout<CGFloat>.size, value: &lh))
+        let paragraph: CTParagraphStyle = withUnsafePointer(to: &align) { alignPtr in
+            withUnsafePointer(to: &mode) { modePtr in
+                withUnsafePointer(to: &lh) { lhPtr in
+                    var settings = [CTParagraphStyleSetting(spec: .alignment, valueSize: MemoryLayout<CTTextAlignment>.size, value: alignPtr), CTParagraphStyleSetting(spec: .lineBreakMode, valueSize: MemoryLayout<CTLineBreakMode>.size, value: modePtr)]
+                    if lineHeight != nil {
+                        settings.append(CTParagraphStyleSetting(spec: .minimumLineHeight, valueSize: MemoryLayout<CGFloat>.size, value: lhPtr))
+                        settings.append(CTParagraphStyleSetting(spec: .maximumLineHeight, valueSize: MemoryLayout<CGFloat>.size, value: lhPtr))
+                    }
+                    return CTParagraphStyleCreate(settings, settings.count)
+                }
+            }
         }
-        var attrs: [NSAttributedString.Key: Any] = [NSAttributedString.Key(kCTFontAttributeName as String): font, NSAttributedString.Key(kCTForegroundColorAttributeName as String): color, NSAttributedString.Key(kCTParagraphStyleAttributeName as String): CTParagraphStyleCreate(settings, settings.count)]
+        var attrs: [NSAttributedString.Key: Any] = [NSAttributedString.Key(kCTFontAttributeName as String): font, NSAttributedString.Key(kCTForegroundColorAttributeName as String): color, NSAttributedString.Key(kCTParagraphStyleAttributeName as String): paragraph]
         if kern != 0 { attrs[NSAttributedString.Key(kCTKernAttributeName as String)] = NSNumber(value: Double(kern)) }
         let setter = CTFramesetterCreateWithAttributedString(NSAttributedString(string: text, attributes: attrs))
         let usedH = min(rect.height, ceil(CTFramesetterSuggestFrameSizeWithConstraints(setter, CFRange(location: 0, length: 0), nil, rect.size, nil).height))

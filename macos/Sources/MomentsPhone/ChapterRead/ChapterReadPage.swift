@@ -570,21 +570,12 @@ struct ChapterReadPage: View {
 
     // MARK: Pure view-model projections
 
-    private func makeStoryCardInput(
-        for chapter: TimelineTrip,
-        tripMemories: [ChapterReadCollectionMemory],
-        placeName: String?
-    ) -> StoryCardInput {
+    private func makeStoryCardInput(for chapter: TimelineTrip, tripMemories: [ChapterReadCollectionMemory], placeName: String?) -> StoryCardInput {
         var quotes = tripMemories.map { StoryCardQuoteCandidate(text: $0.text, isOwn: $0.isOwn, isChapterMemory: true) }
-        for item in chapter.orderedItems {
-            for mem in item.memories {
-                quotes.append(StoryCardQuoteCandidate(text: mem.text, isOwn: mem.isOwn, isChapterMemory: false))
-            }
-        }
+        for item in chapter.orderedItems { quotes += item.memories.map { StoryCardQuoteCandidate(text: $0.text, isOwn: $0.isOwn) } }
         let dateText = chapter.chapterDays(calendar: calendar).map { ChapterDateRange.text($0, locale: locale) } ?? ""
-        let statsText = String(localized: "count.photos", defaultValue: "\(chapter.media.photos) photos")
         return StoryCardInput(
-            title: chapter.name, dateRangeText: dateText, statsText: statsText,
+            title: chapter.name, dateRangeText: dateText, statsText: String(localized: "count.photos", defaultValue: "\(chapter.media.photos) photos"),
             placeName: placeName, myName: myName, partnerName: partnerName, quotes: quotes
         )
     }

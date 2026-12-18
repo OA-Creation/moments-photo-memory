@@ -24,6 +24,16 @@ final class PhoneExportService {
         return thumbnails.bestCachedImage(for: photoID)?.cgImage
     }
 
+    nonisolated static func downscaledPreview(_ image: CGImage, maxPixelSize: Int = 640) -> CGImage {
+        let longEdge = max(image.width, image.height)
+        guard longEdge > maxPixelSize, let space = CGColorSpace(name: CGColorSpace.sRGB) else { return image }
+        let scale = CGFloat(maxPixelSize) / CGFloat(longEdge)
+        let w = max(1, Int((CGFloat(image.width) * scale).rounded())), h = max(1, Int((CGFloat(image.height) * scale).rounded()))
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return image }
+        ctx.interpolationQuality = .high; ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return ctx.makeImage() ?? image
+    }
+
     nonisolated static func safeFileName(_ raw: String, fallback: String = "Moments") -> String {
         let cleaned = raw.components(separatedBy: CharacterSet(charactersIn: "/:\\\n\r\t")).joined(separator: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ".")))
@@ -38,19 +48,24 @@ final class PhoneExportService {
 
     nonisolated static func writeTemporaryFile(_ data: Data, fileName: String, ext: String) throws -> URL {
         let url = try makeTemporaryExportURL(fileName: fileName, ext: ext)
-        try data.write(to: url, options: .atomic)
-        return url
+        do { try data.write(to: url, options: .atomic); return url }
+        catch { cleanupTemporaryFile(url); throw error }
     }
 
+    /// Runs `render` off-main with full structured cancellation propagation and cleans up
+    /// any temporary file/folder if cancelled or failed at any point.
     nonisolated static func runTempFileExport(fileName: String, ext: String, render: @escaping @Sendable () throws -> Data?) async -> Result<URL, Error> {
-        await Task.detached(priority: .userInitiated) {
-            do {
-                try Task.checkCancellation()
-                guard let data = try render() else { throw CocoaError(.fileWriteUnknown) }
-                try Task.checkCancellation()
-                return .success(try writeTemporaryFile(data, fileName: fileName, ext: ext))
-            } catch { return .failure(error) }
-        }.value
+        let work = Task.detached(priority: .userInitiated) { () throws -> URL in
+            try Task.checkCancellation()
+            guard let data = try render() else { throw CocoaError(.fileWriteUnknown) }
+            try Task.checkCancellation()
+            let url = try writeTemporaryFile(data, fileName: fileName, ext: ext)
+            if Task.isCancelled { cleanupTemporaryFile(url); throw CancellationError() }
+            return url
+        }
+        let outcome = await withTaskCancellationHandler { await work.result } onCancel: { work.cancel() }
+        if case let .success(url) = outcome, Task.isCancelled { cleanupTemporaryFile(url); return .failure(CancellationError()) }
+        return outcome
     }
 
     nonisolated static func cleanupTemporaryFile(_ url: URL?) {

@@ -15,11 +15,9 @@ struct PhoneStoryCardSheet: View {
     @State private var options = StoryCardOptions()
     @State private var coverImage: CGImage?
     @State private var preview: CGImage?
-    @State private var isExporting = false
-    @State private var statusText: String?
-    @State private var isError = false
-    @State private var sharePayload: PhoneSharePayload?
-    @State private var exportTask: Task<Void, Never>?
+    @State private var previewTask: Task<Void, Never>?
+    @State private var previewGeneration: UInt64 = 0
+    @State private var runner = PhoneTempExportRunner()
 
     private var model: StoryCardModel { StoryCardPlan.build(input: input, options: options) }
 
@@ -28,25 +26,20 @@ struct PhoneStoryCardSheet: View {
             PhoneSheetPage { VStack(alignment: .leading, spacing: 12) { previewSection; optionsSection } }
                 .safeAreaInset(edge: .bottom) {
                     PhoneExportFooter(
-                        isExporting: isExporting, progressValue: nil, progressLabel: String(localized: "Preparing story card…", table: "Review"),
-                        statusMessage: statusText, isError: isError, privacyNote: PhoneExportStatus.privacyNote,
-                        actionTitle: String(localized: "Share Story Card…", table: "Review"),
-                        actionDisabled: coverImage == nil && coverPhotoID != nil, actionID: "phone.storyCard.share",
-                        onAction: startExport, onStop: { exportTask?.cancel() }
+                        isExporting: runner.isExporting, progressValue: nil, progressLabel: String(localized: "Preparing story card…", table: "Review"),
+                        statusMessage: runner.statusText, isError: runner.isError, actionDisabled: coverImage == nil && coverPhotoID != nil,
+                        privacyNote: PhoneExportStatus.privacyNote, actionTitle: String(localized: "Share Story Card…", table: "Review"),
+                        actionID: "phone.storyCard.share", onAction: startExport, onStop: { runner.stop() }
                     )
                 }
                 .navigationTitle(Text("Make Story Card", tableName: "Review"))
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button(role: .close) { dismiss() }.accessibilityIdentifier("phone.storyCard.close")
-                    }
-                }
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button(role: .close) { dismiss() }.accessibilityIdentifier("phone.storyCard.close") } }
                 .accessibilityElement(children: .contain).accessibilityIdentifier("phone.storyCard.sheet")
         }
-        .sheet(item: $sharePayload) { payload in PhoneShareActivityBridge(url: payload.url) { sharePayload = nil } }
+        .sheet(item: $runner.sharePayload, onDismiss: { runner.cleanupShare() }) { payload in PhoneShareActivityBridge(url: payload.url) { runner.cleanupShare() } }
         .task { await loadCover() }
-        .onChange(of: options) { _, _ in renderPreview() }
-        .onDisappear { exportTask?.cancel(); PhoneExportService.cleanupTemporaryFile(sharePayload?.url) }
+        .onChange(of: options) { _, _ in schedulePreview() }
+        .onDisappear { previewTask?.cancel(); runner.cancelAndCleanup() }
     }
 
     private var previewSection: some View {
@@ -58,8 +51,7 @@ struct PhoneStoryCardSheet: View {
             .pickerStyle(.segmented).labelsHidden().accessibilityIdentifier("phone.storyCard.aspect")
             ZStack {
                 if let preview {
-                    Image(preview, scale: 2, label: Text("Story Card Preview", tableName: "Review"))
-                        .resizable().aspectRatio(contentMode: .fit)
+                    Image(preview, scale: 2, label: Text("Story Card Preview", tableName: "Review")).resizable().aspectRatio(contentMode: .fit)
                         .clipShape(RoundedRectangle(cornerRadius: PhoneRadius.thumbnail, style: .continuous))
                         .shadow(color: Paper.shadow.opacity(0.16), radius: 8, y: 3)
                         .accessibilityIdentifier("phone.storyCard.preview")
@@ -73,44 +65,36 @@ struct PhoneStoryCardSheet: View {
 
     private var optionsSection: some View {
         VStack(spacing: 0) {
-            PhoneExportRow(label: String(localized: "Highlight memory", table: "Review")) {
-                Toggle("", isOn: $options.includesHighlightMemory).labelsHidden()
-                    .disabled(!StoryCardPlan.hasAnyQuote(in: input, includePartner: options.includesPartnerWriting))
-                    .accessibilityLabel(Text("Highlight memory", tableName: "Review")).accessibilityIdentifier("phone.storyCard.highlight")
-            }
+            PhoneExportRow(label: String(localized: "Highlight memory", table: "Review")) { Toggle("", isOn: $options.includesHighlightMemory).labelsHidden().disabled(!StoryCardPlan.hasAnyQuote(in: input, includePartner: options.includesPartnerWriting)).accessibilityLabel(Text("Highlight memory", tableName: "Review")).accessibilityIdentifier("phone.storyCard.highlight") }
             PhoneExportRowDivider()
-            PhoneExportRow(label: String(localized: "Include partner’s memories", table: "Review")) {
-                Toggle("", isOn: $options.includesPartnerWriting).labelsHidden()
-                    .accessibilityLabel(Text("Include partner’s memories", tableName: "Review")).accessibilityIdentifier("phone.storyCard.partner")
-            }
+            PhoneExportRow(label: String(localized: "Include partner’s memories", table: "Review")) { Toggle("", isOn: $options.includesPartnerWriting).labelsHidden().accessibilityLabel(Text("Include partner’s memories", tableName: "Review")).accessibilityIdentifier("phone.storyCard.partner") }
         }
-        .phoneGroup().disabled(isExporting)
+        .phoneGroup().disabled(runner.isExporting)
     }
 
     private func loadCover() async {
         if let coverPhotoID { coverImage = await exportService.loadCGImage(for: coverPhotoID, longEdgePixels: 1_800) }
         guard !Task.isCancelled else { return }
-        renderPreview()
+        schedulePreview()
     }
 
-    private func renderPreview() {
-        preview = StoryCardRenderer.renderImage(model, coverImage: coverImage, coverFocus: coverFocus, pixelWidth: 420)
+    private func schedulePreview() {
+        previewTask?.cancel(); previewGeneration &+= 1
+        let gen = previewGeneration, currentModel = model, img = coverImage, focus = coverFocus
+        previewTask = Task {
+            let work = Task.detached(priority: .userInitiated) { () -> CGImage? in
+                guard !Task.isCancelled else { return nil }
+                return StoryCardRenderer.renderImage(currentModel, coverImage: img, coverFocus: focus, pixelWidth: 420)
+            }
+            let rendered = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+            guard !Task.isCancelled, previewGeneration == gen else { return }
+            preview = rendered
+        }
     }
 
     private func startExport() {
-        guard !isExporting else { return }
-        isExporting = true; statusText = nil; isError = false
         let currentModel = model, img = coverImage, focus = coverFocus
         let name = chapterTitle.isEmpty ? String(localized: "Make Story Card", table: "Review") : chapterTitle
-        exportTask = Task {
-            let outcome = await PhoneExportService.runTempFileExport(fileName: name, ext: "jpg") {
-                StoryCardRenderer.renderJPEG(currentModel, coverImage: img, coverFocus: focus)
-            }
-            isExporting = false
-            switch outcome {
-            case let .success(url): sharePayload = PhoneSharePayload(url: url)
-            case let .failure(err): let r = PhoneExportStatus.failureMessage(for: err); statusText = r.message; isError = r.isError
-            }
-        }
+        runner.start(fileName: name, ext: "jpg") { StoryCardRenderer.renderJPEG(currentModel, coverImage: img, coverFocus: focus) }
     }
 }

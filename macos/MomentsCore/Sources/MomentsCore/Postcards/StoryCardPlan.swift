@@ -12,10 +12,7 @@ public enum StoryCardAspect: String, CaseIterable, Identifiable, Sendable {
 /// User-configurable options for rendering a chapter story card.
 public struct StoryCardOptions: Equatable, Sendable {
     public var aspect: StoryCardAspect
-    public var includesHighlightMemory: Bool
-    /// Mirrors the couple default: partner writing on by default, can be switched off.
-    public var includesPartnerWriting: Bool
-
+    public var includesHighlightMemory, includesPartnerWriting: Bool
     public init(aspect: StoryCardAspect = .story9x16, includesHighlightMemory: Bool = true, includesPartnerWriting: Bool = true) {
         self.aspect = aspect; self.includesHighlightMemory = includesHighlightMemory; self.includesPartnerWriting = includesPartnerWriting
     }
@@ -23,9 +20,7 @@ public struct StoryCardOptions: Equatable, Sendable {
 
 public struct StoryCardQuoteCandidate: Equatable, Sendable {
     public var text: String
-    public var isOwn: Bool
-    public var isChapterMemory: Bool
-
+    public var isOwn, isChapterMemory: Bool
     public init(text: String, isOwn: Bool, isChapterMemory: Bool = false) {
         self.text = text; self.isOwn = isOwn; self.isChapterMemory = isChapterMemory
     }
@@ -33,15 +28,9 @@ public struct StoryCardQuoteCandidate: Equatable, Sendable {
 
 public struct StoryCardInput: Equatable, Sendable {
     public var title, dateRangeText, statsText, myName, partnerName: String
-    /// Coarse city or chapter place name only; never exact coordinates.
     public var placeName: String?
     public var quotes: [StoryCardQuoteCandidate]
-
-    public init(
-        title: String, dateRangeText: String = "", statsText: String = "",
-        placeName: String? = nil, myName: String = "", partnerName: String = "",
-        quotes: [StoryCardQuoteCandidate] = []
-    ) {
+    public init(title: String, dateRangeText: String = "", statsText: String = "", placeName: String? = nil, myName: String = "", partnerName: String = "", quotes: [StoryCardQuoteCandidate] = []) {
         self.title = title; self.dateRangeText = dateRangeText; self.statsText = statsText
         self.placeName = placeName; self.myName = myName; self.partnerName = partnerName; self.quotes = quotes
     }
@@ -59,8 +48,7 @@ public enum StoryCardPlan {
     public static let maxQuoteCharacters = 140
 
     public static func build(input: StoryCardInput, options: StoryCardOptions = StoryCardOptions()) -> StoryCardModel {
-        let subtitle = [input.dateRangeText, input.statsText]
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: " · ")
+        let subtitle = [input.dateRangeText, input.statsText].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: " · ")
         let eligible = input.quotes.compactMap { q -> StoryCardQuoteCandidate? in
             let text = q.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty, options.includesPartnerWriting || q.isOwn else { return nil }
@@ -73,13 +61,9 @@ public enum StoryCardPlan {
         let names = [mine, partner].filter { !$0.isEmpty }.joined(separator: " & ")
         let place = input.placeName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return StoryCardModel(
-            aspect: options.aspect,
-            title: input.title.trimmingCharacters(in: .whitespacesAndNewlines),
-            subtitle: subtitle,
-            footerMeta: [place, names].filter { !$0.isEmpty }.joined(separator: " · "),
-            quote: chosen.map { truncated($0.text, limit: maxQuoteCharacters) },
-            quoteAuthor: author,
-            quoteIsOwn: chosen?.isOwn ?? true
+            aspect: options.aspect, title: input.title.trimmingCharacters(in: .whitespacesAndNewlines),
+            subtitle: subtitle, footerMeta: [place, names].filter { !$0.isEmpty }.joined(separator: " · "),
+            quote: chosen.map { truncated($0.text, limit: maxQuoteCharacters) }, quoteAuthor: author, quoteIsOwn: chosen?.isOwn ?? true
         )
     }
 
