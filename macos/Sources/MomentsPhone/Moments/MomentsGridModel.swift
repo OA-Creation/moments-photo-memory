@@ -287,13 +287,23 @@ enum MomentsGridProjection {
     /// Pure off-main-thread builder converting a captured snapshot into section
     /// inputs, including per-photo offline country/region names, people names,
     /// relation words, and chapter/day memories.
+    ///
+    /// Constant chapter-level and day-level translation lookups are hoisted out
+    /// of the per-photo loop so large libraries never re-hash repeated chapter
+    /// titles, chapter/day memories, or camera filenames per photo. Checks
+    /// `Task.isCancelled` periodically so stale rebuilds abort promptly.
     nonisolated static func buildInputs(
         from snapshot: MomentsProjectionSourceSnapshot
     ) -> [MomentsSectionInput] {
         let offline = OfflinePlaces.shipped
         var offlineCellCache: [String: [String]] = [:]
+        let hasTranslations = !snapshot.translatedTermsBySourceHash.isEmpty
+        var processedPhotos = 0
 
-        return snapshot.bundles.compactMap { bundle -> MomentsSectionInput? in
+        var sections: [MomentsSectionInput] = []
+        sections.reserveCapacity(snapshot.bundles.count)
+        for bundle in snapshot.bundles {
+            if Task.isCancelled { return [] }
             let card = bundle.card
             let chapter = bundle.chapter
             let isDailyLife: Bool = chapter.isUnsorted
@@ -319,7 +329,20 @@ enum MomentsGridProjection {
                 }
             }
 
+            let chapterTranslatedTexts: [String]
+            if hasTranslations {
+                var chapterSources: [String] = bundle.chapterMemories
+                if !isDailyLife, !sectionTitle.isEmpty { chapterSources.append(sectionTitle) }
+                chapterTranslatedTexts = TranslationSearchFeeder.translatedTerms(
+                    for: chapterSources,
+                    in: snapshot.translatedTermsBySourceHash
+                )
+            } else {
+                chapterTranslatedTexts = []
+            }
+
             for day in chapter.days {
+                if Task.isCancelled { return [] }
                 let dayMemories: [String] = day.memoryKey.flatMap { bundle.dayMemoriesByDayKey[$0] } ?? []
                 let combinedCollectionMemories: [String]
                 if bundle.chapterMemories.isEmpty {
@@ -328,6 +351,19 @@ enum MomentsGridProjection {
                     combinedCollectionMemories = bundle.chapterMemories
                 } else {
                     combinedCollectionMemories = bundle.chapterMemories + dayMemories
+                }
+
+                let dayAndChapterTranslatedTexts: [String]
+                if !hasTranslations {
+                    dayAndChapterTranslatedTexts = []
+                } else if dayMemories.isEmpty {
+                    dayAndChapterTranslatedTexts = chapterTranslatedTexts
+                } else {
+                    let dayTranslated = TranslationSearchFeeder.translatedTerms(
+                        for: dayMemories,
+                        in: snapshot.translatedTermsBySourceHash
+                    )
+                    dayAndChapterTranslatedTexts = Self.mergeUniqueStrings(chapterTranslatedTexts, dayTranslated)
                 }
 
                 for place in day.places {
@@ -342,6 +378,8 @@ enum MomentsGridProjection {
                     }
 
                     for item in place.items {
+                        processedPhotos += 1
+                        if processedPhotos & 0xFF == 0, Task.isCancelled { return [] }
                         var itemPlaces: [String] = placeLabels
                         if let hint = item.placeHint?.trimmingCharacters(in: .whitespacesAndNewlines),
                            !hint.isEmpty,
@@ -405,16 +443,17 @@ enum MomentsGridProjection {
                         }
 
                         let translatedTexts: [String]
-                        if snapshot.translatedTermsBySourceHash.isEmpty {
-                            translatedTexts = []
+                        if !hasTranslations || (memoryTexts.isEmpty && commentTexts.isEmpty) {
+                            translatedTexts = dayAndChapterTranslatedTexts
                         } else {
-                            var sourceTexts: [String] = memoryTexts + combinedCollectionMemories + commentTexts
-                            if !isDailyLife, !sectionTitle.isEmpty { sourceTexts.append(sectionTitle) }
-                            if !item.title.isEmpty { sourceTexts.append(item.title) }
-                            translatedTexts = TranslationSearchFeeder.translatedTerms(
-                                for: sourceTexts,
+                            let itemSources: [String] = commentTexts.isEmpty
+                                ? memoryTexts
+                                : (memoryTexts.isEmpty ? commentTexts : memoryTexts + commentTexts)
+                            let itemTranslated = TranslationSearchFeeder.translatedTerms(
+                                for: itemSources,
                                 in: snapshot.translatedTermsBySourceHash
                             )
+                            translatedTexts = Self.mergeUniqueStrings(dayAndChapterTranslatedTexts, itemTranslated)
                         }
 
                         entries.append(MomentsPhotoEntry(
@@ -442,17 +481,31 @@ enum MomentsGridProjection {
                 }
             }
 
-            guard !entries.isEmpty else { return nil }
-            return MomentsSectionInput(
-                id: chapter.id,
-                chapterID: sectionChapterID,
-                title: sectionTitle,
-                startDate: card.startDate ?? chapter.startDate,
-                endDate: card.endDate ?? chapter.endDate,
-                isShared: card.isShared,
-                photos: entries
-            )
+            if !entries.isEmpty {
+                sections.append(MomentsSectionInput(
+                    id: chapter.id,
+                    chapterID: sectionChapterID,
+                    title: sectionTitle,
+                    startDate: card.startDate ?? chapter.startDate,
+                    endDate: card.endDate ?? chapter.endDate,
+                    isShared: card.isShared,
+                    photos: entries
+                ))
+            }
         }
+        return sections
+    }
+
+    nonisolated private static func mergeUniqueStrings(_ base: [String], _ extra: [String]) -> [String] {
+        if extra.isEmpty { return base }
+        if base.isEmpty { return extra }
+        var seen = Set(base)
+        var merged = base
+        merged.reserveCapacity(base.count + extra.count)
+        for item in extra where seen.insert(item).inserted {
+            merged.append(item)
+        }
+        return merged
     }
 
     /// Builds a pre-folded `PhotoSearchIndex` over all section inputs so
@@ -465,6 +518,7 @@ enum MomentsGridProjection {
         let totalCount = inputs.reduce(0) { $0 + $1.photos.count }
         documents.reserveCapacity(totalCount)
         for input in inputs {
+            if Task.isCancelled { return PhotoSearchIndex(documents: [], calendar: calendar) }
             for entry in input.photos {
                 documents.append(entry.searchDocument)
             }

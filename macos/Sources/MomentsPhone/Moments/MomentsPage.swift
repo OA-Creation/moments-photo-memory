@@ -99,6 +99,13 @@ struct MomentsPage: View {
         let shelfState: ChaptersShelfState = status.shelf(hasChapters: shelf.mayHoldChapters)
         let normalizedDebouncedSearch: String = MomentsGridSearchQuery.normalized(from: projection.debouncedSearchText)
         let hasSearch: Bool = !normalizedDebouncedSearch.isEmpty
+        let isSearchActive: Bool = isSearchPresented
+            || !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || hasSearch
+        // Only subscribe to `TranslationSearchFeeder.shared.revision` while
+        // search is active so background pre-warming never triggers body
+        // re-evaluations or MainActor snapshot rebuilds while browsing the grid.
+        let observedTranslationRevision: Int = isSearchActive ? TranslationSearchFeeder.shared.revision : -1
         let calendarKey = MomentsGridCalendarKey(calendar)
         let inputsKey = MomentsInputsCacheKey(
             shelfRevision: shelf.revision,
@@ -109,7 +116,7 @@ struct MomentsPage: View {
             recentDayDraftVersion: actions.recentDayDraftVersion,
             mediaIndexVersion: actions.mediaIndexVersion,
             peopleRevision: people?.revision ?? 0,
-            translationRevision: TranslationSearchFeeder.shared.revision,
+            translationRevision: projection.effectiveTranslationRevision,
             noSharedChapters: shelfState == .noSharedChapters,
             calendarKey: calendarKey
         )
@@ -347,10 +354,33 @@ struct MomentsPage: View {
         }
         .onChange(of: searchText) { (_: String, updated: String) in
             projection.updateSearchText(updated)
+            if !updated.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                projection.syncTranslationRevisionForSearchIfNeeded(
+                    latestRevision: TranslationSearchFeeder.shared.revision
+                )
+            }
+        }
+        .onChange(of: isSearchPresented) { (_: Bool, presented: Bool) in
+            if presented {
+                projection.syncTranslationRevisionForSearchIfNeeded(
+                    latestRevision: TranslationSearchFeeder.shared.revision
+                )
+            } else if !isSearchActive {
+                projection.cancelPendingTranslationCoalesce()
+            }
+        }
+        .onChange(of: observedTranslationRevision) { (_: Int, updated: Int) in
+            guard isSearchActive, updated >= 0 else { return }
+            projection.noteTranslationRevisionChanged(updated, isSearchActive: true)
         }
         .onAppear {
             TranslationSearchFeeder.shared.start()
             projection.syncSearchTextOnAppear(searchText)
+            if isSearchActive {
+                projection.syncTranslationRevisionForSearchIfNeeded(
+                    latestRevision: TranslationSearchFeeder.shared.revision
+                )
+            }
             consumePendingFilterRequestIfNeeded(shelfState: shelfState)
         }
         .onChange(of: router?.pendingMomentsFilterRequest) { (_: PhoneRouter.MomentsFilterSheetRequest?, _: PhoneRouter.MomentsFilterSheetRequest?) in
@@ -936,6 +966,17 @@ final class MomentsAsyncProjectionController {
     /// Debounce delay for typed search queries on the Moments tab (clearing to
     /// empty bypasses the debounce immediately).
     static let searchDebounceDelay: Duration = .milliseconds(150)
+    /// Coalescing window for bursts of background translation cache updates
+    /// while search is active so N prewarm writes trigger at most one rebuild.
+    static let translationCoalesceDelay: Duration = .milliseconds(300)
+
+    private struct BuiltInputsPayload: Sendable {
+        let inputs: [MomentsSectionInput]
+        let searchIndex: PhotoSearchIndex
+        let filterEntries: [ChapterFilterEntry]
+        let totalPhotos: Int
+        let sectionsSnapshot: MomentsPageSectionsSnapshot
+    }
 
     private(set) var snapshot: MomentsPageSectionsSnapshot = .empty
     private(set) var totalLibraryPhotos: Int = 0
@@ -944,6 +985,10 @@ final class MomentsAsyncProjectionController {
     private(set) var filterEntries: [ChapterFilterEntry] = []
     private(set) var hasBuiltOnce: Bool = false
     private(set) var debouncedSearchText: String = ""
+    /// Coalesced translation revision incorporated into `MomentsInputsCacheKey`
+    /// only when search is active (or enters search), keeping non-search grid
+    /// browsing unaffected by background pre-warm bursts.
+    private(set) var effectiveTranslationRevision: Int = 0
 
     @ObservationIgnored private var inputs: [MomentsSectionInput] = []
     @ObservationIgnored private var searchIndex: PhotoSearchIndex?
@@ -952,6 +997,68 @@ final class MomentsAsyncProjectionController {
     @ObservationIgnored private var inputsGeneration: UInt64 = 0
     @ObservationIgnored private var sectionsGeneration: UInt64 = 0
     @ObservationIgnored private var searchDebounceTask: Task<Void, Never>?
+    @ObservationIgnored private var latestTranslationRevision: Int = 0
+    @ObservationIgnored private var translationCoalesceTask: Task<Void, Never>?
+    @ObservationIgnored private var activeInputsBuildTask: Task<BuiltInputsPayload?, Never>?
+    @ObservationIgnored private var activeSectionsBuildTask: Task<MomentsPageSectionsSnapshot?, Never>?
+    @ObservationIgnored private(set) var translationRevisionCommitCount: Int = 0
+    @ObservationIgnored private(set) var inputsBuildStartCount: Int = 0
+    /// Optional async checkpoint hook invoked inside the detached rebuild task
+    /// so tests can deterministically verify cancellation propagation.
+    @ObservationIgnored var onBackgroundInputsBuildCheckpoint: (@Sendable () async -> Void)?
+
+    /// Records a `TranslationSearchFeeder.revision` change. While search is
+    /// inactive this never schedules a rebuild; while search is active, rapid
+    /// bursts are coalesced so N pre-warm writes trigger at most one commit.
+    func noteTranslationRevisionChanged(
+        _ revision: Int,
+        isSearchActive: Bool,
+        delay: Duration = MomentsAsyncProjectionController.translationCoalesceDelay
+    ) {
+        latestTranslationRevision = revision
+        guard isSearchActive else {
+            translationCoalesceTask?.cancel()
+            translationCoalesceTask = nil
+            return
+        }
+        guard effectiveTranslationRevision != revision else {
+            translationCoalesceTask?.cancel()
+            translationCoalesceTask = nil
+            return
+        }
+        translationCoalesceTask?.cancel()
+        translationCoalesceTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(for: delay)
+            } catch {
+                return
+            }
+            guard let self, !Task.isCancelled else { return }
+            self.translationCoalesceTask = nil
+            let target = self.latestTranslationRevision
+            if self.effectiveTranslationRevision != target {
+                self.effectiveTranslationRevision = target
+                self.translationRevisionCommitCount += 1
+            }
+        }
+    }
+
+    /// Commits any accumulated background translation revision once when search
+    /// becomes active so cross-language search sees all pre-warmed entries.
+    func syncTranslationRevisionForSearchIfNeeded(latestRevision: Int) {
+        latestTranslationRevision = latestRevision
+        translationCoalesceTask?.cancel()
+        translationCoalesceTask = nil
+        if effectiveTranslationRevision != latestRevision {
+            effectiveTranslationRevision = latestRevision
+            translationRevisionCommitCount += 1
+        }
+    }
+
+    func cancelPendingTranslationCoalesce() {
+        translationCoalesceTask?.cancel()
+        translationCoalesceTask = nil
+    }
 
     /// Schedules debounced propagation of `text` to `debouncedSearchText`
     /// (clearing to empty or whitespace-only applies immediately).
@@ -981,10 +1088,17 @@ final class MomentsAsyncProjectionController {
         }
     }
 
-    /// Cancels any pending search debounce task when the Moments page disappears.
+    /// Cancels any pending search debounce, translation coalesce, and in-flight
+    /// background rebuild tasks when the Moments page disappears.
     func cancelPendingSearchDebounce() {
         searchDebounceTask?.cancel()
         searchDebounceTask = nil
+        translationCoalesceTask?.cancel()
+        translationCoalesceTask = nil
+        activeInputsBuildTask?.cancel()
+        activeInputsBuildTask = nil
+        activeSectionsBuildTask?.cancel()
+        activeSectionsBuildTask = nil
     }
 
     /// Commits `currentSearchText` synchronously and cancels any pending debounce
@@ -1023,6 +1137,8 @@ final class MomentsAsyncProjectionController {
         guard lastInputsKey != key else { return }
         inputsGeneration &+= 1
         let generation: UInt64 = inputsGeneration
+        activeInputsBuildTask?.cancel()
+        activeInputsBuildTask = nil
 
         if key.noSharedChapters {
             lastInputsKey = key
@@ -1038,6 +1154,7 @@ final class MomentsAsyncProjectionController {
             return
         }
 
+        inputsBuildStartCount += 1
         let sourceSnapshot: MomentsProjectionSourceSnapshot = MomentsGridProjection.captureSourceSnapshot(
             from: shelf,
             actions: actions,
@@ -1047,16 +1164,17 @@ final class MomentsAsyncProjectionController {
             translatedTermsBySourceHash: translatedTermsBySourceHash
         )
         let normalizedSearch: String = MomentsGridSearchQuery.normalized(from: searchQuery)
-        let built = await Task.detached(priority: .userInitiated) {
-            () -> (
-                inputs: [MomentsSectionInput],
-                searchIndex: PhotoSearchIndex,
-                filterEntries: [ChapterFilterEntry],
-                totalPhotos: Int,
-                sectionsSnapshot: MomentsPageSectionsSnapshot
-            ) in
+        let checkpoint = onBackgroundInputsBuildCheckpoint
+        let buildTask = Task.detached(priority: .userInitiated) { () -> BuiltInputsPayload? in
+            if Task.isCancelled { return nil }
             let projectedInputs = MomentsGridProjection.buildInputs(from: sourceSnapshot)
+            if Task.isCancelled { return nil }
+            if let checkpoint {
+                await checkpoint()
+                if Task.isCancelled { return nil }
+            }
             let index = MomentsGridProjection.buildSearchIndex(from: projectedInputs, calendar: calendar)
+            if Task.isCancelled { return nil }
             let entries = MomentsGridProjection.filterEntries(from: projectedInputs)
             let total = projectedInputs.reduce(0) { $0 + $1.photos.count }
             let builtSections = MomentsGridProjection.sections(
@@ -1066,6 +1184,7 @@ final class MomentsAsyncProjectionController {
                 searchIndex: index,
                 calendar: calendar
             )
+            if Task.isCancelled { return nil }
             let orderedIDs = builtSections.flatMap(\.photos).map(\.id)
             let snap = MomentsPageSectionsSnapshot(
                 sections: builtSections,
@@ -1073,10 +1192,25 @@ final class MomentsAsyncProjectionController {
                 allVisibleIDs: orderedIDs,
                 allVisibleIDSet: Set(orderedIDs)
             )
-            return (projectedInputs, index, entries, total, snap)
-        }.value
+            return BuiltInputsPayload(
+                inputs: projectedInputs,
+                searchIndex: index,
+                filterEntries: entries,
+                totalPhotos: total,
+                sectionsSnapshot: snap
+            )
+        }
+        activeInputsBuildTask = buildTask
+        let built: BuiltInputsPayload? = await withTaskCancellationHandler {
+            await buildTask.value
+        } onCancel: {
+            buildTask.cancel()
+        }
+        if generation == inputsGeneration {
+            activeInputsBuildTask = nil
+        }
 
-        guard generation == inputsGeneration, !Task.isCancelled else { return }
+        guard let built, generation == inputsGeneration, !Task.isCancelled else { return }
         lastInputsKey = key
         inputs = built.inputs
         searchIndex = built.searchIndex
@@ -1107,10 +1241,13 @@ final class MomentsAsyncProjectionController {
         guard hasBuiltOnce, lastSectionsKey != key else { return }
         sectionsGeneration &+= 1
         let generation: UInt64 = sectionsGeneration
+        activeSectionsBuildTask?.cancel()
+        activeSectionsBuildTask = nil
         let currentInputs: [MomentsSectionInput] = inputs
         let currentIndex: PhotoSearchIndex? = searchIndex
 
-        let builtSnapshot: MomentsPageSectionsSnapshot = await Task.detached(priority: .userInitiated) {
+        let buildTask = Task.detached(priority: .userInitiated) { () -> MomentsPageSectionsSnapshot? in
+            if Task.isCancelled { return nil }
             let builtSections = MomentsGridProjection.sections(
                 from: currentInputs,
                 filter: key.filter,
@@ -1118,6 +1255,7 @@ final class MomentsAsyncProjectionController {
                 searchIndex: currentIndex,
                 calendar: calendar
             )
+            if Task.isCancelled { return nil }
             let orderedIDs = builtSections.flatMap(\.photos).map(\.id)
             return MomentsPageSectionsSnapshot(
                 sections: builtSections,
@@ -1125,9 +1263,18 @@ final class MomentsAsyncProjectionController {
                 allVisibleIDs: orderedIDs,
                 allVisibleIDSet: Set(orderedIDs)
             )
-        }.value
+        }
+        activeSectionsBuildTask = buildTask
+        let builtSnapshot: MomentsPageSectionsSnapshot? = await withTaskCancellationHandler {
+            await buildTask.value
+        } onCancel: {
+            buildTask.cancel()
+        }
+        if generation == sectionsGeneration {
+            activeSectionsBuildTask = nil
+        }
 
-        guard generation == sectionsGeneration, !Task.isCancelled else { return }
+        guard let builtSnapshot, generation == sectionsGeneration, !Task.isCancelled else { return }
         lastSectionsKey = key
         snapshot = builtSnapshot
         sectionsVersion &+= 1

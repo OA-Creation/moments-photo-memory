@@ -1344,4 +1344,267 @@ final class TranslationEnginePhoneTests: XCTestCase {
         XCTAssertEqual(MomentsGridProjection.sections(from: openedInputs, searchQuery: "草莓蛋糕", searchIndex: openedIndex, calendar: calendar).flatMap(\.photos).map(\.id), ["photo-bb-1"])
         XCTAssertEqual(MomentsGridProjection.sections(from: openedInputs, searchQuery: "蓝莓", searchIndex: openedIndex, calendar: calendar).flatMap(\.photos).map(\.id), ["photo-bb-1"])
     }
+
+    func testMomentsProjectionCoalescesBurstPrewarmRevisionsAndSkipsRebuildsWhileNotSearching() async throws {
+        let session = try PhoneSession.openInMemory(scenario: .threeChapters)
+        let calendar = Calendar(identifier: .gregorian)
+        let deadline = Date().addingTimeInterval(10)
+        while !session.shelf.isBuilt && Date() < deadline {
+            _ = await session.shelf.refresh()
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertTrue(session.shelf.isBuilt)
+
+        let controller = MomentsAsyncProjectionController()
+
+        // 1. N = 25 background prewarm revisions while NOT searching must cause 0 commits and 0 rebuilds.
+        for rev in 1...25 {
+            controller.noteTranslationRevisionChanged(rev, isSearchActive: false, delay: .milliseconds(40))
+        }
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(controller.effectiveTranslationRevision, 0, "Background prewarms must not bump inputsKey while not searching")
+        XCTAssertEqual(controller.translationRevisionCommitCount, 0)
+        XCTAssertEqual(controller.inputsBuildStartCount, 0)
+
+        // 2. Entering search commits the accumulated revision once.
+        controller.syncTranslationRevisionForSearchIfNeeded(latestRevision: 25)
+        XCTAssertEqual(controller.effectiveTranslationRevision, 25)
+        XCTAssertEqual(controller.translationRevisionCommitCount, 1)
+
+        // 3. N = 25 rapid prewarm revisions while searching coalesce into at most ONE commit and ONE rebuild.
+        for rev in 26...50 {
+            controller.noteTranslationRevisionChanged(rev, isSearchActive: true, delay: .milliseconds(80))
+        }
+        XCTAssertEqual(controller.effectiveTranslationRevision, 25, "Burst revisions must wait for coalescing window")
+        XCTAssertEqual(controller.translationRevisionCommitCount, 1)
+
+        try? await Task.sleep(for: .milliseconds(160))
+        XCTAssertEqual(controller.effectiveTranslationRevision, 50)
+        XCTAssertEqual(controller.translationRevisionCommitCount, 2, "25 burst prewarm revisions must coalesce into at most one commit")
+
+        let key = MomentsInputsCacheKey(
+            shelfRevision: session.shelf.revision,
+            collectionMemoriesRevision: session.shelf.collectionMemoriesRevision,
+            cardCount: session.shelf.cards.count,
+            commentsRevision: session.actions.commentsRevision,
+            favoritesRevision: session.actions.favoritesRevision,
+            recentDayDraftVersion: session.actions.recentDayDraftVersion,
+            mediaIndexVersion: session.actions.mediaIndexVersion,
+            peopleRevision: session.people.revision,
+            translationRevision: controller.effectiveTranslationRevision,
+            noSharedChapters: false,
+            calendarKey: MomentsGridCalendarKey(calendar)
+        )
+        await controller.rebuildInputsIfNeeded(
+            key: key,
+            shelf: session.shelf,
+            actions: session.actions,
+            people: session.people.people,
+            personIDsByPhoto: session.people.personIDsByPhoto,
+            filter: .none,
+            searchQuery: "",
+            calendar: calendar
+        )
+        XCTAssertEqual(controller.inputsBuildStartCount, 1)
+    }
+
+    func testMomentsProjectionRebuildCancelsStaleDetachedBuildTaskPromptly() async throws {
+        let session = try PhoneSession.openInMemory(scenario: .threeChapters)
+        let calendar = Calendar(identifier: .gregorian)
+        let deadline = Date().addingTimeInterval(10)
+        while !session.shelf.isBuilt && Date() < deadline {
+            _ = await session.shelf.refresh()
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertTrue(session.shelf.isBuilt)
+
+        actor CheckpointProbe {
+            var started = false
+            var observedCancelled = false
+            var startedContinuation: CheckedContinuation<Void, Never>?
+
+            func markStarted() {
+                started = true
+                startedContinuation?.resume()
+                startedContinuation = nil
+            }
+
+            func waitUntilStarted() async {
+                if started { return }
+                await withCheckedContinuation { startedContinuation = $0 }
+            }
+
+            func recordCancelled(_ value: Bool) {
+                observedCancelled = value
+            }
+        }
+
+        let probe = CheckpointProbe()
+        let controller = MomentsAsyncProjectionController()
+        controller.onBackgroundInputsBuildCheckpoint = {
+            await probe.markStarted()
+            do {
+                try await Task.sleep(for: .seconds(5))
+            } catch {
+                // Cancelled promptly by parent/superseding rebuild.
+            }
+            await probe.recordCancelled(Task.isCancelled)
+        }
+
+        let staleKey = MomentsInputsCacheKey(
+            shelfRevision: session.shelf.revision,
+            collectionMemoriesRevision: session.shelf.collectionMemoriesRevision,
+            cardCount: session.shelf.cards.count,
+            commentsRevision: session.actions.commentsRevision,
+            favoritesRevision: session.actions.favoritesRevision,
+            recentDayDraftVersion: session.actions.recentDayDraftVersion,
+            mediaIndexVersion: session.actions.mediaIndexVersion,
+            peopleRevision: session.people.revision,
+            translationRevision: 1,
+            noSharedChapters: false,
+            calendarKey: MomentsGridCalendarKey(calendar)
+        )
+        let staleTask = Task { @MainActor in
+            await controller.rebuildInputsIfNeeded(
+                key: staleKey,
+                shelf: session.shelf,
+                actions: session.actions,
+                people: session.people.people,
+                personIDsByPhoto: session.people.personIDsByPhoto,
+                filter: .none,
+                searchQuery: "",
+                calendar: calendar
+            )
+        }
+
+        await probe.waitUntilStarted()
+        let cancelStart = ContinuousClock.now
+        staleTask.cancel()
+        await staleTask.value
+        let elapsed = cancelStart.duration(to: .now)
+
+        let wasCancelled = await probe.observedCancelled
+        XCTAssertTrue(wasCancelled, "Detached Moments rebuild task must observe cancellation when parent task is cancelled")
+        XCTAssertLessThan(elapsed, .seconds(2), "Cancelled rebuild must exit immediately rather than sleeping to completion")
+        XCTAssertEqual(controller.inputsVersion, 0, "Cancelled stale rebuild must not install results")
+
+        // A superseding rebuild with a newer key succeeds cleanly after clearing the test hook.
+        controller.onBackgroundInputsBuildCheckpoint = nil
+        var freshKey = staleKey
+        freshKey.translationRevision = 2
+        await controller.rebuildInputsIfNeeded(
+            key: freshKey,
+            shelf: session.shelf,
+            actions: session.actions,
+            people: session.people.people,
+            personIDsByPhoto: session.people.personIDsByPhoto,
+            filter: .none,
+            searchQuery: "",
+            calendar: calendar
+        )
+        XCTAssertEqual(controller.inputsVersion, 1)
+        XCTAssertGreaterThan(controller.totalLibraryPhotos, 0)
+    }
+
+    func testHoistedChapterAndDayTranslationsApplyAcrossAllPhotosAndKeepPhotoSpecificTranslationsIsolated() {
+        let calendar = Calendar(identifier: .gregorian)
+        let date = Date(timeIntervalSince1970: 1_776_200_000)
+        let chapterTitle = "Kyoto Herbst"
+        let chapterMemory = "Ein langer Herbstspaziergang durch den Bambuswald."
+        let dayMemory = "Abendessen direkt am Kanal."
+        let photoMemory = "Heißer Matcha im kleinen Teehaus."
+
+        let cache = TranslationCache(
+            directoryURL: tempRoot.appendingPathComponent("HoistedSearchCache", isDirectory: true)
+        )
+        let feeder = TranslationSearchFeeder()
+        feeder.attach(cache: cache, loadSynchronously: true)
+        defer { feeder.detach(clearIndex: false) }
+
+        for (id, src, dst) in [
+            ("h-title", chapterTitle, "京都秋色"),
+            ("h-chap", chapterMemory, "竹林里的秋日漫步。"),
+            ("h-day", dayMemory, "运河边的晚餐。"),
+            ("h-photo", photoMemory, "小茶馆里的热抹茶。"),
+        ] {
+            cache.store(
+                result: TranslationResult(
+                    id: id,
+                    translatedText: dst,
+                    sourceLanguage: .german,
+                    targetLanguage: .chineseSimplified,
+                    engineTier: .appleHighFidelity,
+                    providerDisplayName: "Apple"
+                ),
+                sourceText: src
+            )
+        }
+
+        let items: [TimelinePhotoItem] = (0..<12).map { index in
+            let memories: [TimelineMemorySnippet] = index == 0
+                ? [TimelineMemorySnippet(id: "m-0", text: photoMemory, authorRaw: MemoryAuthor.partner.rawValue, isOwn: false, memoryID: "mem-0")]
+                : []
+            return TimelinePhotoItem(
+                id: "p-\(index)",
+                date: date.addingTimeInterval(Double(index) * 60),
+                dayKey: "2026-10-15",
+                title: "IMG_\(1000 + index).JPG",
+                kindRaw: MediaKind.photo.rawValue,
+                width: 1200,
+                height: 900,
+                duration: nil,
+                placeHint: nil,
+                latitude: nil,
+                longitude: nil,
+                memories: memories,
+                isFavorite: false,
+                isOwnPhoto: false
+            )
+        }
+        let place = TimelinePlace(id: "pl-h", name: "Arashiyama", cityName: "Kyoto", items: items)
+        let day = TimelineDay(id: "day-h", date: date, memoryKey: "2026-10-15", places: [place])
+        let trip = TimelineTrip(id: "trip-h", name: chapterTitle, startDate: date, endDate: date, isUnsorted: false, days: [day])
+        let card = ChapterCard(
+            id: "trip-h",
+            name: chapterTitle,
+            startDate: date,
+            endDate: date,
+            isUnsorted: false,
+            isShared: true,
+            photoCount: items.count,
+            videoCount: 0,
+            coverPhotoID: "p-0",
+            coverFocusX: 0.5,
+            coverFocusY: 0.5,
+            cityNames: ["Kyoto"],
+            ownMemoryCount: 0,
+            partnerMemoryCount: 1,
+            latestActivityDate: date
+        )
+        let snapshot = MomentsProjectionSourceSnapshot(
+            bundles: [.init(
+                card: card,
+                chapter: trip,
+                offlinePlaceNames: [],
+                chapterMemories: [chapterMemory],
+                dayMemoriesByDayKey: ["2026-10-15": [dayMemory]]
+            )],
+            dailyLifeTitle: "Daily life",
+            commentsByMemory: [:],
+            favoritePhotoIDs: [],
+            livePhotoIDs: [],
+            personIDsByPhoto: [:],
+            personTermsByID: [:],
+            includeComments: true,
+            translatedTermsBySourceHash: feeder.termsBySourceHash
+        )
+
+        let inputs = MomentsGridProjection.buildInputs(from: snapshot)
+        let index = MomentsGridProjection.buildSearchIndex(from: inputs, calendar: calendar)
+
+        XCTAssertEqual(MomentsGridProjection.sections(from: inputs, searchQuery: "京都秋色", searchIndex: index, calendar: calendar).flatMap(\.photos).count, 12)
+        XCTAssertEqual(MomentsGridProjection.sections(from: inputs, searchQuery: "秋日漫步", searchIndex: index, calendar: calendar).flatMap(\.photos).count, 12)
+        XCTAssertEqual(MomentsGridProjection.sections(from: inputs, searchQuery: "运河边", searchIndex: index, calendar: calendar).flatMap(\.photos).count, 12)
+        XCTAssertEqual(MomentsGridProjection.sections(from: inputs, searchQuery: "热抹茶", searchIndex: index, calendar: calendar).flatMap(\.photos).map(\.id), ["p-0"])
+    }
 }
