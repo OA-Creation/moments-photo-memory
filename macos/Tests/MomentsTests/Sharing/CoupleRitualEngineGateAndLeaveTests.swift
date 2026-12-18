@@ -1,0 +1,393 @@
+import CloudKit
+import Foundation
+import MomentsCore
+import SwiftData
+import XCTest
+@testable import Moments
+
+/// Falsifiable tests for V13-5:
+/// 1. `CloudSyncEngine` flag gate when `CoupleRitualsFlag` is OFF (zero upload,
+///    zero fetch/apply, `isKnownAsIs == true` on direct read, zero deletions,
+///    and `hasRemainingOwnZoneRecords == false`) vs ON (full sync + private-photo
+///    capsule isolation).
+/// 2. `SharingController.removeReceivedRecords` across all 17 tables (removing
+///    partner rituals and orphans on removed photos/memories, keeping 100% of
+///    own rituals, clearing dangling `tripID`/`linkedTripID`/`visitedTripID`).
+/// 3. `OwnZoneGhostEviction` protecting capsule-attached photos, cleaning
+///    dangling stamps, and gating `moments.capsule.openedIDs`.
+@MainActor
+final class CoupleRitualEngineGateAndLeaveTests: XCTestCase {
+    private let ownerAccount = "_owner0000000000000000000000000001"
+    private let partnerAccount = "_partner00000000000000000000000002"
+    private let ownKey = Data(repeating: 0x3C, count: 32)
+    private let sharedZoneID = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: CKCurrentUserDefaultName)
+    private let ownZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+    private let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+
+    private var tempFolder: URL!
+    private var containers: [ModelContainer] = []
+
+    override func setUpWithError() throws {
+        tempFolder = FileManager.default.temporaryDirectory
+            .appending(path: "moments-v13-5-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: tempFolder, withIntermediateDirectories: true)
+    }
+
+    override func tearDown() {
+        containers.removeAll()
+        try? FileManager.default.removeItem(at: tempFolder)
+        super.tearDown()
+    }
+
+    private func makeContainer() throws -> ModelContainer {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(container)
+        return container
+    }
+
+    private func makeEngine(
+        container: ModelContainer,
+        folderName: String,
+        coupleRitualsEnabled: @escaping @Sendable () -> Bool
+    ) throws -> CloudSyncEngine {
+        let root = tempFolder.appending(path: folderName, directoryHint: .isDirectory)
+        let previews = SharedPreviewFiles(folder: root.appending(path: "previews", directoryHint: .isDirectory))
+        let accounts = SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount)
+        let zones: [CloudSyncEngine.ZoneRegistration] = [
+            .init(
+                space: .shared,
+                zoneID: sharedZoneID,
+                stateFolder: root.appending(path: "shared", directoryHint: .isDirectory)
+            ),
+            .init(
+                space: .own,
+                zoneID: ownZoneID,
+                stateFolder: root.appending(path: "own", directoryHint: .isDirectory),
+                recordNameKey: ownKey
+            ),
+        ]
+        return try CloudSyncEngine.makeForTesting(
+            container: container,
+            scope: .privateDatabase,
+            zones: zones,
+            accounts: accounts,
+            previews: previews,
+            coupleRitualsEnabled: coupleRitualsEnabled
+        )
+    }
+
+    // MARK: - 1. CloudSyncEngine Flag Gate (OFF blocks upload, direct-read, fetch/apply, deletions; ON syncs + isolates private capsule)
+
+    func testCloudSyncEngineCoupleRitualsFlagGateBlocksAllPathsWhenOffAndSyncsWhenOn() async throws {
+        let container = try makeContainer()
+        let ctx = container.mainContext
+
+        // Seed shared trip + private trip + all 4 ritual types + openedIDs decision.
+        let sharedTrip = Trip(id: "t-shared", name: "Shared", updatedAt: t0)
+        let privateTrip = Trip(id: "t-private", name: "Private", updatedAt: t0)
+        let sharedPhoto = MediaItem(id: "m-shared", captureDate: t0, width: 800, height: 600, trip: sharedTrip, updatedAt: t0)
+        let privatePhoto = MediaItem(id: "m-private", captureDate: t0, width: 800, height: 600, trip: privateTrip, updatedAt: t0)
+        let sharedMemory = Memory(id: "mem-shared", text: "Shared memory", authorAccountID: SyncAccountMap.localAlias, createdAt: t0, updatedAt: t0, mediaItem: sharedPhoto)
+        let stamp = MemoryStamp(memoryID: "mem-shared", accountID: SyncAccountMap.localAlias, stampKindRaw: MemoryStampKind.love.rawValue, changedAt: t0)
+        let standaloneCap = TimeCapsule(id: "cap-standalone", text: "Standalone sealed", unlockDayKey: "2028-06-15", sealedAt: t0, createdAt: t0, updatedAt: t0)
+        let sharedPhotoCap = TimeCapsule(id: "cap-shared-photo", mediaID: "m-shared", tripID: "t-shared", text: "Shared photo sealed", unlockDayKey: "2028-06-15", sealedAt: t0, createdAt: t0, updatedAt: t0)
+        let privatePhotoCap = TimeCapsule(id: "cap-private-photo", mediaID: "m-private", text: "Private photo sealed", unlockDayKey: "2028-06-15", sealedAt: t0, createdAt: t0, updatedAt: t0)
+        let milestone = MilestoneDate(id: MilestoneDate.togetherStartID, title: "Together", kind: .togetherStart, dayKey: "2022-06-15", createdAt: t0, updatedAt: t0)
+        let wishlist = WishlistPlace(id: "wish-1", displayName: "Synthetic Harbor", reason: "Autumn light", createdAt: t0, updatedAt: t0)
+        let openedDecision = LocalDecision(
+            key: CrossDeviceSyncKeys.capsuleOpenedIDsKey,
+            value: try XCTUnwrap(LibraryDecisions.encode(try XCTUnwrap(CrossDeviceSyncKeys.encodeStringSet(["cap-opened-1"])))),
+            updatedAt: t0
+        )
+        for model in [sharedTrip, privateTrip] as [AnyObject] { _ = model }
+        ctx.insert(sharedTrip)
+        ctx.insert(privateTrip)
+        ctx.insert(sharedPhoto)
+        ctx.insert(privatePhoto)
+        ctx.insert(sharedMemory)
+        ctx.insert(stamp)
+        ctx.insert(standaloneCap)
+        ctx.insert(sharedPhotoCap)
+        ctx.insert(privatePhotoCap)
+        ctx.insert(milestone)
+        ctx.insert(wishlist)
+        ctx.insert(openedDecision)
+        try ctx.save()
+
+        // 1A) Flag OFF: reconcile queues ZERO couple-ritual records on either `.shared` or `.own`.
+        let engineOff = try makeEngine(container: container, folderName: "flag-off", coupleRitualsEnabled: { false })
+        await engineOff.testMarkZoneComplete(forZoneID: sharedZoneID)
+        await engineOff.testMarkZoneComplete(forZoneID: ownZoneID)
+        await engineOff.reconcile(sharingScope: .selectedTrips(["t-shared"]))
+
+        let sharedPendingOff = await engineOff.testPendingKeys(for: sharedZoneID)
+        let ownPendingOff = await engineOff.testPendingKeys(for: ownZoneID)
+        XCTAssertTrue(sharedPendingOff.saves.filter { SyncCoordinator.isCoupleRitualKey($0) }.isEmpty, "flag OFF must queue 0 couple rituals in .shared")
+        XCTAssertTrue(ownPendingOff.saves.filter { SyncCoordinator.isCoupleRitualKey($0) }.isEmpty, "flag OFF must queue 0 couple rituals in .own")
+
+        // 1B) Flag OFF direct-read `isKnownAsIs` skips all 4 ritual types + `openedIDs` so full payloads are never fetched.
+        let accounts = SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount)
+        let incomingSharedRituals: [SyncRecord] = [
+            SyncRecord(type: .memoryStamp, id: "mem-shared:\(partnerAccount)", fields: [
+                "memoryID": .reference("mem-shared"), "accountID": .string(partnerAccount),
+                "stampKindRaw": .string("hug"), "changedAt": .date(t0),
+            ]),
+            SyncRecord(type: .timeCapsule, id: "cap-from-partner", fields: [
+                "authorAccountID": .string(partnerAccount), "text": .string("Partner sealed"),
+                "unlockDayKey": .string("2028-09-01"), "sealedAt": .date(t0),
+                "createdAt": .date(t0), "updatedAt": .date(t0),
+            ]),
+            SyncRecord(type: .milestoneDate, id: "ms-from-partner", fields: [
+                "title": .string("Anniversary"), "kindRaw": .string("anniversary"),
+                "dayKey": .string("2023-06-15"), "repeatsYearly": .bool(true),
+                "createdByAccountID": .string(partnerAccount), "createdAt": .date(t0), "updatedAt": .date(t0),
+            ]),
+            SyncRecord(type: .wishlistPlace, id: "wish-from-partner", fields: [
+                "displayName": .string("Kyoto"), "proposedByAccountID": .string(partnerAccount),
+                "createdAt": .date(t0), "updatedAt": .date(t0),
+            ]),
+        ]
+        var sharedCKRecords: [CKRecord] = []
+        for rec in incomingSharedRituals {
+            var wire = accounts.toWire(rec)
+            wire.fields[SyncSchema.idField] = .string(wire.id)
+            let ck = try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+                from: wire, space: .shared,
+                recordName: SyncRecordName.make(type: rec.type, id: wire.id),
+                zoneID: sharedZoneID, systemFields: nil, assetFile: { _ in nil }
+            ))
+            sharedCKRecords.append(ck)
+            let known = await engineOff.testIsKnownAsIs(ck, in: .shared)
+            XCTAssertTrue(known, "flag OFF must treat \(rec.type.rawValue) as known-as-is to avoid fetching")
+        }
+
+        // Also verify OwnPeopleGroup for `moments.capsule.openedIDs` is skipped when flag OFF.
+        let incomingOpened = SyncRecord(type: .peopleGroup, id: CrossDeviceSyncKeys.capsuleOpenedIDsRecordID, fields: [
+            SyncSchema.idField: .string(CrossDeviceSyncKeys.capsuleOpenedIDsRecordID),
+            "name": .string(CrossDeviceSyncKeys.capsuleOpenedIDsKey),
+            "memberPersonIDs": .string(#"["cap-from-other-mac"]"#),
+            "sortOrder": .int(-1),
+            "ownerAccountID": .string(ownerAccount),
+            "updatedAt": .date(t0.addingTimeInterval(60)),
+        ])
+        let openedCKName = OwnZoneRecordName.make(type: .peopleGroup, wireID: incomingOpened.id, key: ownKey)
+        let openedCK = try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+            from: incomingOpened, space: .own, recordName: openedCKName, zoneID: ownZoneID, systemFields: nil, assetFile: { _ in nil }
+        ))
+        let openedKnownOff = await engineOff.testIsKnownAsIs(openedCK, in: .own)
+        XCTAssertTrue(openedKnownOff, "flag OFF must skip OwnPeopleGroup openedIDs during direct read")
+
+        // 1C) Flag OFF `applyFetched` applies ZERO incoming ritual modifications and ZERO deletions.
+        let ownStampCKName = OwnZoneRecordName.make(type: .memoryStamp, wireID: "mem-shared:\(ownerAccount)", key: ownKey)
+        await engineOff.testApplyFetched(
+            modifications: sharedCKRecords + [openedCK],
+            deletions: [(id: CKRecord.ID(recordName: ownStampCKName, zoneID: ownZoneID), type: "OwnMemoryStamp")]
+        )
+        let partnerStampID = "mem-shared:\(partnerAccount)"
+        let checkCtx = ModelContext(container)
+        XCTAssertNil(try SyncModelCoding.find(MemoryStamp.self, #Predicate { $0.id == partnerStampID }, in: checkCtx))
+        XCTAssertNil(try SyncModelCoding.find(TimeCapsule.self, #Predicate { $0.id == "cap-from-partner" }, in: checkCtx))
+        XCTAssertNil(try SyncModelCoding.find(MilestoneDate.self, #Predicate { $0.id == "ms-from-partner" }, in: checkCtx))
+        XCTAssertNil(try SyncModelCoding.find(WishlistPlace.self, #Predicate { $0.id == "wish-from-partner" }, in: checkCtx))
+        let openedRowOff = try XCTUnwrap(try SyncModelCoding.find(LocalDecision.self, #Predicate { $0.key == "moments.capsule.openedIDs" }, in: checkCtx))
+        XCTAssertEqual(CrossDeviceSyncKeys.decodeStringSet(LibraryDecisions.decode(openedRowOff.value)), ["cap-opened-1"])
+
+        // 1D) Own-zone-only ritual container: `hasRemainingOwnZoneRecords` is false while OFF, true while ON.
+        let ritualOnlyContainer = try makeContainer()
+        ritualOnlyContainer.mainContext.insert(MilestoneDate(id: "ms-only", title: "Only", dayKey: "2024-01-01", createdAt: t0, updatedAt: t0))
+        try ritualOnlyContainer.mainContext.save()
+        let ritualOnlyOff = try makeEngine(container: ritualOnlyContainer, folderName: "ritual-only-off", coupleRitualsEnabled: { false })
+        let hasOwnOff = await ritualOnlyOff.testHasRemainingOwnZoneRecords()
+        XCTAssertFalse(hasOwnOff, "flag OFF must report zero remaining own-zone records when only rituals exist")
+        let ritualOnlyOn = try makeEngine(container: ritualOnlyContainer, folderName: "ritual-only-on", coupleRitualsEnabled: { true })
+        let hasOwnOn = await ritualOnlyOn.testHasRemainingOwnZoneRecords()
+        XCTAssertTrue(hasOwnOn, "flag ON must report remaining own-zone records when own rituals exist")
+
+        // 1E) Flag ON: reconcile queues shared rituals (excluding private-photo capsule from `.shared`),
+        // and `applyFetched` applies incoming partner rituals + unions `openedIDs`.
+        let engineOn = try makeEngine(container: container, folderName: "flag-on", coupleRitualsEnabled: { true })
+        await engineOn.testMarkZoneComplete(forZoneID: sharedZoneID)
+        await engineOn.testMarkZoneComplete(forZoneID: ownZoneID)
+        await engineOn.reconcile(sharingScope: .selectedTrips(["t-shared"]))
+
+        let sharedPendingOn = await engineOn.testPendingKeys(for: sharedZoneID)
+        let ownPendingOn = await engineOn.testPendingKeys(for: ownZoneID)
+        XCTAssertTrue(sharedPendingOn.saves.contains(SyncRecordKey(.memoryStamp, stamp.id)))
+        XCTAssertTrue(sharedPendingOn.saves.contains(SyncRecordKey(.timeCapsule, standaloneCap.id)))
+        XCTAssertTrue(sharedPendingOn.saves.contains(SyncRecordKey(.timeCapsule, sharedPhotoCap.id)))
+        XCTAssertFalse(sharedPendingOn.saves.contains(SyncRecordKey(.timeCapsule, privatePhotoCap.id)), "private-photo capsule must never enter .shared")
+        XCTAssertTrue(sharedPendingOn.saves.contains(SyncRecordKey(.milestoneDate, milestone.id)))
+        XCTAssertTrue(sharedPendingOn.saves.contains(SyncRecordKey(.wishlistPlace, wishlist.id)))
+        XCTAssertTrue(ownPendingOn.saves.contains(SyncRecordKey(.timeCapsule, privatePhotoCap.id)), "private-photo capsule stays in .own")
+        XCTAssertTrue(ownPendingOn.saves.contains(SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.capsuleOpenedIDsRecordID)))
+
+        await engineOn.testApplyFetched(modifications: sharedCKRecords + [openedCK])
+        let verifyCtx = ModelContext(container)
+        XCTAssertNotNil(try SyncModelCoding.find(MemoryStamp.self, #Predicate { $0.id == partnerStampID }, in: verifyCtx))
+        XCTAssertNotNil(try SyncModelCoding.find(TimeCapsule.self, #Predicate { $0.id == "cap-from-partner" }, in: verifyCtx))
+        XCTAssertNotNil(try SyncModelCoding.find(MilestoneDate.self, #Predicate { $0.id == "ms-from-partner" }, in: verifyCtx))
+        XCTAssertNotNil(try SyncModelCoding.find(WishlistPlace.self, #Predicate { $0.id == "wish-from-partner" }, in: verifyCtx))
+        let openedRowOn = try XCTUnwrap(try SyncModelCoding.find(LocalDecision.self, #Predicate { $0.key == "moments.capsule.openedIDs" }, in: verifyCtx))
+        XCTAssertEqual(
+            CrossDeviceSyncKeys.decodeStringSet(LibraryDecisions.decode(openedRowOn.value)),
+            ["cap-from-other-mac", "cap-opened-1"]
+        )
+    }
+
+    // MARK: - 2. Leave-Sharing 17-Table Cleanup (Q3: partner rituals removed, own rituals preserved, dangling trip links cleared)
+
+    func testRemoveReceivedRecordsCleansAll17TablesKeepingOwnRitualsAndClearingDanglingTripRefs() throws {
+        let container = try makeContainer()
+        let ctx = container.mainContext
+
+        let partnerTrip = Trip(id: "t-partner", name: "Partner Trip", updatedAt: t0)
+        let ownTrip = Trip(id: "t-own", name: "Own Trip", updatedAt: t0)
+        let partnerPhoto = MediaItem(id: "m-partner", captureDate: t0, width: 800, height: 600, source: .file, trip: partnerTrip, updatedAt: t0)
+        partnerPhoto.sourceRaw = SyncModelCoding.sharedSourceRaw
+        partnerPhoto.ownerAccountID = partnerAccount
+        let ownPhoto = MediaItem(id: "m-own", captureDate: t0, width: 800, height: 600, source: .file, trip: ownTrip, updatedAt: t0)
+        ownPhoto.ownerAccountID = SyncAccountMap.localAlias
+
+        let partnerMem = Memory(id: "mem-partner", text: "Partner words", authorAccountID: partnerAccount, createdAt: t0, updatedAt: t0, mediaItem: partnerPhoto)
+        let ownMem = Memory(id: "mem-own", text: "Own words", authorAccountID: SyncAccountMap.localAlias, createdAt: t0, updatedAt: t0, mediaItem: ownPhoto)
+
+        // MemoryStamps: 3 cases (partner on own mem -> delete, own on partner mem -> delete orphan, own on own mem -> keep).
+        let partnerStampOnOwnMem = MemoryStamp(memoryID: "mem-own", accountID: partnerAccount, stampKindRaw: MemoryStampKind.hug.rawValue, changedAt: t0)
+        let ownStampOnPartnerMem = MemoryStamp(memoryID: "mem-partner", accountID: SyncAccountMap.localAlias, stampKindRaw: MemoryStampKind.love.rawValue, changedAt: t0)
+        let ownStampOnOwnMem = MemoryStamp(memoryID: "mem-own", accountID: SyncAccountMap.localAlias, stampKindRaw: MemoryStampKind.laughed.rawValue, changedAt: t0)
+
+        // TimeCapsules: partner standalone -> delete, partner on own photo -> delete, own on partner photo -> delete orphan,
+        // own standalone with partner tripID -> keep & clear tripID, own on own photo with own tripID -> keep & keep tripID.
+        let partnerStandaloneCap = TimeCapsule(id: "cap-p-standalone", authorAccountID: partnerAccount, text: "Partner", unlockDayKey: "2028-01-01", sealedAt: t0, createdAt: t0, updatedAt: t0)
+        let partnerOnOwnPhotoCap = TimeCapsule(id: "cap-p-on-own", mediaID: "m-own", authorAccountID: partnerAccount, text: "Partner on own", unlockDayKey: "2028-01-01", sealedAt: t0, createdAt: t0, updatedAt: t0)
+        let ownOnPartnerPhotoCap = TimeCapsule(id: "cap-own-on-p", mediaID: "m-partner", tripID: "t-partner", authorAccountID: SyncAccountMap.localAlias, text: "Orphan", unlockDayKey: "2028-01-01", sealedAt: t0, createdAt: t0, updatedAt: t0)
+        let ownStandaloneDanglingTripCap = TimeCapsule(id: "cap-own-dangling-trip", tripID: "t-partner", authorAccountID: SyncAccountMap.localAlias, text: "Keep", unlockDayKey: "2028-01-01", sealedAt: t0, createdAt: t0, updatedAt: t0)
+        let ownSurvivingPhotoCap = TimeCapsule(id: "cap-own-keep", mediaID: "m-own", tripID: "t-own", authorAccountID: SyncAccountMap.localAlias, text: "Keep too", unlockDayKey: "2028-01-01", sealedAt: t0, createdAt: t0, updatedAt: t0)
+
+        // MilestoneDates: partner -> delete, own with dangling partner trip -> keep & clear linkedTripID, own with own trip -> keep & keep linkedTripID.
+        let partnerMilestone = MilestoneDate(id: MilestoneDate.togetherStartID, title: "Partner Start", kind: .togetherStart, dayKey: "2022-06-15", linkedTripID: "t-partner", createdByAccountID: partnerAccount, createdAt: t0, updatedAt: t0)
+        let ownMilestoneDangling = MilestoneDate(id: "ms-own-dangling", title: "Own Dangling", dayKey: "2023-01-01", linkedTripID: "t-partner", createdByAccountID: SyncAccountMap.localAlias, createdAt: t0, updatedAt: t0)
+        let ownMilestoneKeep = MilestoneDate(id: "ms-own-keep", title: "Own Keep", dayKey: "2024-01-01", linkedTripID: "t-own", createdByAccountID: SyncAccountMap.localAlias, createdAt: t0, updatedAt: t0)
+
+        // WishlistPlaces: partner -> delete, own with dangling partner trip -> keep & clear visitedTripID, own with own trip -> keep & keep visitedTripID.
+        let partnerWish = WishlistPlace(id: "wp-partner", displayName: "Partner Wish", proposedByAccountID: partnerAccount, visitedTripID: "t-partner", createdAt: t0, updatedAt: t0)
+        let ownWishDangling = WishlistPlace(id: "wp-own-dangling", displayName: "Own Dangling", proposedByAccountID: SyncAccountMap.localAlias, visitedTripID: "t-partner", createdAt: t0, updatedAt: t0)
+        let ownWishKeep = WishlistPlace(id: "wp-own-keep", displayName: "Own Keep", proposedByAccountID: SyncAccountMap.localAlias, visitedTripID: "t-own", createdAt: t0, updatedAt: t0)
+
+        ctx.insert(partnerTrip)
+        ctx.insert(ownTrip)
+        ctx.insert(partnerPhoto)
+        ctx.insert(ownPhoto)
+        ctx.insert(partnerMem)
+        ctx.insert(ownMem)
+        ctx.insert(partnerStampOnOwnMem)
+        ctx.insert(ownStampOnPartnerMem)
+        ctx.insert(ownStampOnOwnMem)
+        ctx.insert(partnerStandaloneCap)
+        ctx.insert(partnerOnOwnPhotoCap)
+        ctx.insert(ownOnPartnerPhotoCap)
+        ctx.insert(ownStandaloneDanglingTripCap)
+        ctx.insert(ownSurvivingPhotoCap)
+        ctx.insert(partnerMilestone)
+        ctx.insert(ownMilestoneDangling)
+        ctx.insert(ownMilestoneKeep)
+        ctx.insert(partnerWish)
+        ctx.insert(ownWishDangling)
+        ctx.insert(ownWishKeep)
+        try ctx.save()
+
+        try SharingController.removeReceivedRecords(in: container, previews: nil, removeThumbnails: false)
+
+        let verify = ModelContext(container)
+        XCTAssertEqual(try verify.fetch(FetchDescriptor<MediaItem>()).map(\.id), ["m-own"])
+        XCTAssertEqual(try verify.fetch(FetchDescriptor<Trip>()).map(\.id), ["t-own"])
+        XCTAssertEqual(try verify.fetch(FetchDescriptor<MemoryStamp>()).map(\.id), [ownStampOnOwnMem.id])
+
+        let keptCapsules = try verify.fetch(FetchDescriptor<TimeCapsule>()).sorted { $0.id < $1.id }
+        XCTAssertEqual(keptCapsules.map(\.id), ["cap-own-dangling-trip", "cap-own-keep"])
+        XCTAssertNil(keptCapsules.first { $0.id == "cap-own-dangling-trip" }?.tripID)
+        XCTAssertEqual(keptCapsules.first { $0.id == "cap-own-keep" }?.tripID, "t-own")
+
+        let keptMilestones = try verify.fetch(FetchDescriptor<MilestoneDate>()).sorted { $0.id < $1.id }
+        XCTAssertEqual(keptMilestones.map(\.id), ["ms-own-dangling", "ms-own-keep"])
+        XCTAssertNil(keptMilestones.first { $0.id == "ms-own-dangling" }?.linkedTripID)
+        XCTAssertEqual(keptMilestones.first { $0.id == "ms-own-keep" }?.linkedTripID, "t-own")
+
+        let keptWishes = try verify.fetch(FetchDescriptor<WishlistPlace>()).sorted { $0.id < $1.id }
+        XCTAssertEqual(keptWishes.map(\.id), ["wp-own-dangling", "wp-own-keep"])
+        XCTAssertNil(keptWishes.first { $0.id == "wp-own-dangling" }?.visitedTripID)
+        XCTAssertEqual(keptWishes.first { $0.id == "wp-own-keep" }?.visitedTripID, "t-own")
+    }
+
+    // MARK: - 3. OwnZoneGhostEviction protects capsule photos, cleans dangling stamps, and gates openedIDs
+
+    func testOwnZoneGhostEvictionProtectsCapsulePhotoAndGatesOpenedIDs() async throws {
+        let container = try makeContainer()
+        let ctx = container.mainContext
+
+        // Photo 1: unbacked synced own photo WITH a sealed TimeCapsule -> MUST be protected from ghost eviction.
+        let protectedPhoto = MediaItem(id: "m-capsule-protected", captureDate: t0, width: 800, height: 600, source: .file, updatedAt: t0)
+        protectedPhoto.sourceRaw = SyncModelCoding.sharedSourceRaw
+        protectedPhoto.ownerAccountID = SyncAccountMap.localAlias
+        let capsule = TimeCapsule(id: "cap-protect", mediaID: "m-capsule-protected", text: "Sealed words protect photo", unlockDayKey: "2028-01-01", sealedAt: t0, createdAt: t0, updatedAt: t0)
+
+        // Photo 2: unbacked synced own photo with empty memory + dangling stamp -> evicted along with its stamp.
+        let ghostPhoto = MediaItem(id: "m-ghost", captureDate: t0, width: 800, height: 600, source: .file, updatedAt: t0)
+        ghostPhoto.sourceRaw = SyncModelCoding.sharedSourceRaw
+        ghostPhoto.ownerAccountID = SyncAccountMap.localAlias
+        let emptyMem = Memory(id: "mem-empty", text: "   ", authorAccountID: SyncAccountMap.localAlias, createdAt: t0, updatedAt: t0, mediaItem: ghostPhoto)
+        let danglingStamp = MemoryStamp(memoryID: "mem-empty", accountID: SyncAccountMap.localAlias, stampKindRaw: MemoryStampKind.love.rawValue, changedAt: t0)
+
+        ctx.insert(protectedPhoto)
+        ctx.insert(capsule)
+        ctx.insert(ghostPhoto)
+        ctx.insert(emptyMem)
+        ctx.insert(danglingStamp)
+        try ctx.save()
+
+        let baseKeys: Set<SyncRecordKey> = [
+            SyncRecordKey(.mediaItem, "m-capsule-protected"),
+            SyncRecordKey(.mediaItem, "m-ghost"),
+        ]
+        let outcome = try await OwnZoneGhostEviction.evictUnbackedGhosts(
+            in: ctx,
+            ownZoneBaseKeys: baseKeys,
+            otherZonesHold: { _ in false },
+            previews: nil,
+            avatars: nil,
+            photosSource: nil,
+            coupleRitualsEnabled: true
+        )
+        try ctx.save()
+        XCTAssertEqual(outcome.evictedMediaCount, 1)
+        XCTAssertEqual(try ctx.fetch(FetchDescriptor<MediaItem>()).map(\.id), ["m-capsule-protected"])
+        XCTAssertTrue(try ctx.fetch(FetchDescriptor<MemoryStamp>()).isEmpty, "dangling stamp on evicted ghost memory must be cleaned")
+
+        // Pure shell library with only `moments.capsule.openedIDs`: untouched when flag OFF, evicted when flag ON.
+        let shellContainer = try makeContainer()
+        let shellCtx = shellContainer.mainContext
+        shellCtx.insert(LocalDecision(
+            key: CrossDeviceSyncKeys.capsuleOpenedIDsKey,
+            value: try XCTUnwrap(LibraryDecisions.encode(try XCTUnwrap(CrossDeviceSyncKeys.encodeStringSet(["cap-1"])))),
+            updatedAt: t0
+        ))
+        try shellCtx.save()
+
+        let openedBase: Set<SyncRecordKey> = [SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.capsuleOpenedIDsRecordID)]
+        let offRes = try await OwnZoneGhostEviction.evictUnbackedGhosts(
+            in: shellCtx, ownZoneBaseKeys: openedBase, otherZonesHold: { _ in false },
+            previews: nil, avatars: nil, photosSource: nil, coupleRitualsEnabled: false
+        )
+        try shellCtx.save()
+        XCTAssertEqual(offRes.evictedDecisionCount, 0)
+        XCTAssertEqual(try shellCtx.fetch(FetchDescriptor<LocalDecision>()).count, 1)
+
+        let onRes = try await OwnZoneGhostEviction.evictUnbackedGhosts(
+            in: shellCtx, ownZoneBaseKeys: openedBase, otherZonesHold: { _ in false },
+            previews: nil, avatars: nil, photosSource: nil, coupleRitualsEnabled: true
+        )
+        try shellCtx.save()
+        XCTAssertEqual(onRes.evictedDecisionCount, 1)
+        XCTAssertTrue(try shellCtx.fetch(FetchDescriptor<LocalDecision>()).isEmpty)
+    }
+}

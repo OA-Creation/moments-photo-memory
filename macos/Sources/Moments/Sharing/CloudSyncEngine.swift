@@ -218,6 +218,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         var space: SyncSpace { kind.space }
         let zoneID: CKRecordZone.ID
         let stateFolder: URL
+        let capsuleOpenedIDsRecordName: String?
         let state: SyncStateStore
         let coordinator: SyncCoordinator
         let phonePushOnly: Bool
@@ -265,10 +266,12 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             deviceID: String?,
             appVersion: String,
             dailyCirclesEnabled: @escaping @Sendable () -> Bool,
+            coupleRitualsEnabled: @escaping @Sendable () -> Bool,
             scaleEnabled: @escaping @Sendable () -> Bool
         ) throws {
             let state = try SyncStateStore(folder: registration.stateFolder, scaleEnabled: scaleEnabled())
             let recordNameBuilder: ((SyncRecordType, String) -> String)?
+            let capsuleOpenedIDsRecordName: String?
             if kind == .own {
                 guard let key = registration.recordNameKey, !key.isEmpty else {
                     throw CloudSyncEngineError.missingRecordNameKey(.own)
@@ -276,8 +279,14 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 recordNameBuilder = { type, wireID in
                     OwnZoneRecordName.make(type: type, wireID: wireID, key: key)
                 }
+                capsuleOpenedIDsRecordName = OwnZoneRecordName.make(
+                    type: .peopleGroup,
+                    wireID: CrossDeviceSyncKeys.capsuleOpenedIDsRecordID,
+                    key: key
+                )
             } else {
                 recordNameBuilder = nil
+                capsuleOpenedIDsRecordName = nil
             }
             let coordinator = SyncCoordinator(
                 accounts: accounts,
@@ -305,6 +314,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 resolvedDailyBelongs = nil
             }
             coordinator.dailyBelongsToZone = resolvedDailyBelongs
+            coordinator.coupleRitualsEnabled = coupleRitualsEnabled
             let formats: SyncDeviceRegistry? = deviceID.map { id in
                 SyncDeviceRegistry(file: state.deviceListFile, deviceID: id, appVersion: appVersion)
             }
@@ -318,19 +328,30 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     phoneWriter = PhoneSyncWriter(
                         coordinator: coordinator,
                         zone: .shared,
-                        sharedDailyBelongs: resolvedDailyBelongs
+                        sharedDailyBelongs: resolvedDailyBelongs,
+                        coupleRitualsEnabled: coupleRitualsEnabled()
                     )
+                    coordinator.coupleRitualsEnabled = coupleRitualsEnabled
                 case .own:
                     let belongs: (SyncRecord) -> Bool
                     if let custom = registration.ownZoneBelongs {
                         belongs = custom
                     } else {
                         belongs = { [weak store] record in
-                            let ownScope = OwnZoneScope(accounts: accounts, othersTrips: partnerTripsBox.othersTrips)
+                            let ownScope = OwnZoneScope(
+                                accounts: accounts,
+                                othersTrips: partnerTripsBox.othersTrips,
+                                coupleRitualsEnabled: coupleRitualsEnabled()
+                            )
                             return ownScope.verdict(for: record, lookup: { store?.record(for: $0) }) == .belongs
                         }
                     }
-                    phoneWriter = PhoneSyncWriter(coordinator: coordinator, zone: .own(belongs: belongs))
+                    phoneWriter = PhoneSyncWriter(
+                        coordinator: coordinator,
+                        zone: .own(belongs: belongs),
+                        coupleRitualsEnabled: coupleRitualsEnabled()
+                    )
+                    coordinator.coupleRitualsEnabled = coupleRitualsEnabled
                 case .ownPreviews:
                     throw CloudSyncEngineError.previewZoneNotAllowedInSyncEngine
                 case .circle(let circleID):
@@ -350,6 +371,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             self.kind = kind
             self.zoneID = registration.zoneID
             self.stateFolder = registration.stateFolder
+            self.capsuleOpenedIDsRecordName = capsuleOpenedIDsRecordName
             self.state = state
             self.coordinator = coordinator
             self.phonePushOnly = registration.phonePushOnly
@@ -379,6 +401,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private let extraAssetFile: (@Sendable (SyncRecord, SyncAssetRef) -> URL?)?
     private let storeExtraAsset: (@Sendable (URL, SyncRecordType, String) -> SyncAssetRef?)?
     private let dailyCirclesEnabledProvider: @Sendable () -> Bool
+    private let coupleRitualsEnabledProvider: @Sendable () -> Bool
     private let scaleEnabledProvider: @Sendable () -> Bool
     private var slots: [ZoneSlot]
     private var slotsByZoneID: [CKRecordZone.ID: ZoneSlot]
@@ -479,6 +502,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         extraAssetFile: (@Sendable (SyncRecord, SyncAssetRef) -> URL?)? = nil,
         storeExtraAsset: (@Sendable (URL, SyncRecordType, String) -> SyncAssetRef?)? = nil,
         dailyCirclesEnabled: (@Sendable () -> Bool)? = nil,
+        coupleRitualsEnabled: (@Sendable () -> Bool)? = nil,
         scaleEnabled: (@Sendable () -> Bool)? = nil,
         partnerTripsEpochProvider: (@Sendable () -> UInt64)? = nil,
         onPartnerTripsChanged: (@Sendable () -> Void)? = nil
@@ -498,6 +522,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             extraAssetFile: extraAssetFile,
             storeExtraAsset: storeExtraAsset,
             dailyCirclesEnabled: dailyCirclesEnabled ?? { DailyCirclesFlag.isEnabled },
+            coupleRitualsEnabled: coupleRitualsEnabled ?? { CoupleRitualsFlag.isEnabled },
             scaleEnabled: scaleEnabled ?? { SyncScaleFlag.isEnabled },
             partnerTripsEpochProvider: partnerTripsEpochProvider,
             onPartnerTripsChanged: onPartnerTripsChanged,
@@ -521,6 +546,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         extraAssetFile: (@Sendable (SyncRecord, SyncAssetRef) -> URL?)? = nil,
         storeExtraAsset: (@Sendable (URL, SyncRecordType, String) -> SyncAssetRef?)? = nil,
         dailyCirclesEnabled: (@Sendable () -> Bool)? = nil,
+        coupleRitualsEnabled: (@Sendable () -> Bool)? = nil,
         scaleEnabled: (@Sendable () -> Bool)? = nil,
         partnerTripsEpochProvider: (@Sendable () -> UInt64)? = nil,
         onPartnerTripsChanged: (@Sendable () -> Void)? = nil
@@ -540,6 +566,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             extraAssetFile: extraAssetFile,
             storeExtraAsset: storeExtraAsset,
             dailyCirclesEnabled: dailyCirclesEnabled ?? { DailyCirclesFlag.isEnabled },
+            coupleRitualsEnabled: coupleRitualsEnabled ?? { CoupleRitualsFlag.isEnabled },
             scaleEnabled: scaleEnabled ?? { SyncScaleFlag.isEnabled },
             partnerTripsEpochProvider: partnerTripsEpochProvider,
             onPartnerTripsChanged: onPartnerTripsChanged,
@@ -563,6 +590,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         extraAssetFile: (@Sendable (SyncRecord, SyncAssetRef) -> URL?)?,
         storeExtraAsset: (@Sendable (URL, SyncRecordType, String) -> SyncAssetRef?)?,
         dailyCirclesEnabled: @escaping @Sendable () -> Bool,
+        coupleRitualsEnabled: @escaping @Sendable () -> Bool,
         scaleEnabled: @escaping @Sendable () -> Bool,
         partnerTripsEpochProvider: (@Sendable () -> UInt64)?,
         onPartnerTripsChanged: (@Sendable () -> Void)?,
@@ -600,6 +628,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             previews: previews,
             avatars: ownAvatars,
             dailyCirclesEnabled: dailyCirclesEnabled,
+            coupleRitualsEnabled: coupleRitualsEnabled,
             scaleEnabled: scaleEnabled
         )
 
@@ -616,12 +645,15 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 deviceID: deviceID,
                 appVersion: appVersion,
                 dailyCirclesEnabled: dailyCirclesEnabled,
+                coupleRitualsEnabled: coupleRitualsEnabled,
                 scaleEnabled: scaleEnabled
             )
             if slot.kind == .own {
                 slot.coordinator.ignoresKey = { key in
                     key == bindingKey && !dailyCirclesEnabled()
                 }
+            }
+            if slot.kind == .own || slot.kind == .partnerShared {
                 if slot.coordinator.discardIgnoredPending() {
                     try? slot.coordinator.flush()
                 }
@@ -651,6 +683,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         self.extraAssetFile = resolvedExtraAssetFile
         self.storeExtraAsset = resolvedStoreExtraAsset
         self.dailyCirclesEnabledProvider = dailyCirclesEnabled
+        self.coupleRitualsEnabledProvider = coupleRitualsEnabled
         self.scaleEnabledProvider = scaleEnabled
         self.partnerTripsEpochProvider = partnerTripsEpochProvider
         self.onPartnerTripsChanged = onPartnerTripsChanged
@@ -736,6 +769,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
     private var isDailyCirclesEnabled: Bool {
         dailyCirclesEnabledProvider()
+    }
+
+    private var isCoupleRitualsEnabled: Bool {
+        coupleRitualsEnabledProvider()
     }
 
     private var isScaleEnabled: Bool {
@@ -830,6 +867,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             registration: registration, kind: kind, scope: scope,
             accounts: accounts, store: store, deviceID: deviceID, appVersion: appVersion,
             dailyCirclesEnabled: dailyCirclesEnabledProvider,
+            coupleRitualsEnabled: coupleRitualsEnabledProvider,
             scaleEnabled: scaleEnabledProvider
         )
         slots.append(slot)
@@ -1447,7 +1485,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     } else {
                         effectiveOthersTrips = []
                     }
-                    let ownScope = OwnZoneScope(accounts: accounts, othersTrips: effectiveOthersTrips)
+                    let ownScope = OwnZoneScope(
+                        accounts: accounts,
+                        othersTrips: effectiveOthersTrips,
+                        coupleRitualsEnabled: isCoupleRitualsEnabled
+                    )
                     var ownKeys = ownScope.includedKeys(records: records)
                     if ownSlot.state.isCatchingUpAfterRestore {
                         if try ownSlot.coordinator.finishCatchingUpAfterRestore(
@@ -1724,6 +1766,14 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// overwrite/link against local rows.
     private func inboundRecordMatchesSlot(_ record: SyncRecord, slot: ZoneSlot) -> Bool {
         let wireID = record.fields[SyncSchema.idField]?.stringValue ?? record.id
+        if !isCoupleRitualsEnabled {
+            if record.type.isCoupleRitualType { return false }
+            if slot.kind == .own,
+               record.type == .peopleGroup,
+               CrossDeviceSyncKeys.decisionKey(fromSyncedRecordID: wireID) == CrossDeviceSyncKeys.capsuleOpenedIDsKey {
+                return false
+            }
+        }
         if slot.kind == .own,
            !isDailyCirclesEnabled,
            record.type == .peopleGroup,
@@ -1820,18 +1870,21 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
     private func sharedKeys(for slot: ZoneSlot, sharingScope: SharingScope?, records: [SyncRecord]) throws -> Set<SyncRecordKey> {
         let coupleDailyIDs = try sharedDailyMomentIDs()
+        let coupleRituals = isCoupleRitualsEnabled
         if let sharingScope {
             return SharingScopeResolver.includedKeys(
                 scope: sharingScope,
                 records: records,
-                sharedDailyMomentIDs: coupleDailyIDs
+                sharedDailyMomentIDs: coupleDailyIDs,
+                coupleRitualsEnabled: coupleRituals
             )
         }
         let trips = Set(records.filter { $0.type == .trip && slot.coordinator.isInZone($0.key) }.map(\.id))
         return SharingScopeResolver.includedKeys(
             scope: .selectedTrips(trips),
             records: records,
-            sharedDailyMomentIDs: coupleDailyIDs
+            sharedDailyMomentIDs: coupleDailyIDs,
+            coupleRitualsEnabled: coupleRituals
         )
     }
 
@@ -2967,7 +3020,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 previews: previews,
                 avatars: store.avatars,
                 photosSource: photosSource,
-                dailyCirclesEnabled: isDailyCirclesEnabled
+                dailyCirclesEnabled: isDailyCirclesEnabled,
+                coupleRitualsEnabled: isCoupleRitualsEnabled
             )
             guard !forgotten else { return eviction }
             if eviction.evictedAny || context.hasChanges {
@@ -3020,7 +3074,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         } else {
             othersTrips = []
         }
-        let ownScope = OwnZoneScope(accounts: accounts, othersTrips: othersTrips)
+        let ownScope = OwnZoneScope(
+            accounts: accounts,
+            othersTrips: othersTrips,
+            coupleRitualsEnabled: isCoupleRitualsEnabled
+        )
         return !ownScope.includedKeys(records: records).isEmpty
     }
 
@@ -3084,6 +3142,12 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     }
                     continue
                 }
+                if !isCoupleRitualsEnabled,
+                   let wireType = SyncWireNames.decode(recordTypeName: ckRecord.recordType, in: slot.space),
+                   wireType.isCoupleRitualType
+                    || (slot.kind == .own && wireType == .peopleGroup && ckRecord.recordID.recordName == slot.capsuleOpenedIDsRecordName) {
+                    continue
+                }
                 guard let record = CloudKitRecordCoding.syncRecord(
                     from: ckRecord,
                     expectedSpace: slot.space,
@@ -3131,6 +3195,15 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 slot.fetchBroughtShare = true
             }
             guard let type = SyncWireNames.decode(recordTypeName: deletion.type, in: slot.space) else { continue }
+            if !isCoupleRitualsEnabled {
+                if type.isCoupleRitualType { continue }
+                if slot.kind == .own,
+                   type == .peopleGroup,
+                   deletion.id.recordName == slot.capsuleOpenedIDsRecordName
+                    || slot.coordinator.localKey(type: type, recordName: deletion.id.recordName)?.id == CrossDeviceSyncKeys.capsuleOpenedIDsRecordID {
+                    continue
+                }
+            }
             if slot.kind == .own,
                !isDailyCirclesEnabled,
                type == .peopleGroup,
@@ -3740,7 +3813,15 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
         if record.recordType == SyncSchema.deviceRecordType { return slot.formats == nil }
         guard let type = SyncWireNames.decode(recordTypeName: record.recordType, in: slot.space) else { return true }
+        if !isCoupleRitualsEnabled {
+            if type.isCoupleRitualType { return true }
+            if slot.kind == .own, type == .peopleGroup,
+               record.recordID.recordName == slot.capsuleOpenedIDsRecordName {
+                return true
+            }
+        }
         guard let key = slot.coordinator.localKey(type: type, recordName: record.recordID.recordName) else { return false }
+        if !isCoupleRitualsEnabled && slot.kind == .own && SyncCoordinator.isCoupleRitualKey(key) { return true }
         if isScaleEnabled {
             guard slot.state.hasBase(for: key) else { return false }
             if let cachedTag = slot.state.baseChangeTag(for: key) {
