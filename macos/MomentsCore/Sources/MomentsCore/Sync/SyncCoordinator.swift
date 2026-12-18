@@ -276,10 +276,12 @@ public final class SyncCoordinator {
     }
 
     /// Releases holds on records that left this zone's scope or left the
-    /// local library, so a later return to scope uploads normally.
+    /// local library, so a later return to scope uploads normally. Ignored
+    /// records (for example couple rituals while their feature flag is off)
+    /// keep their holds until the flag is back on.
     public func releaseHolds(outside scope: Set<SyncRecordKey>) {
         let updated = heldBackKeys.filter { (key: SyncRecordKey) -> Bool in
-            scope.contains(key) && local.record(for: key) != nil
+            isIgnored(key) || (scope.contains(key) && local.record(for: key) != nil)
         }
         if updated != heldBackKeys {
             heldBackKeys = updated

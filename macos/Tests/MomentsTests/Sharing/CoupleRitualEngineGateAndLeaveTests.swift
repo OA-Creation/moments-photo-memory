@@ -564,4 +564,113 @@ final class CoupleRitualEngineGateAndLeaveTests: XCTestCase {
         XCTAssertFalse(sharedOffAgain.saves.contains(wp2Key), "phonePushOnly .shared must block new rituals after ON -> OFF")
         XCTAssertFalse(ownOffAgain.saves.contains(wp2Key), "phonePushOnly .own must block new rituals after ON -> OFF")
     }
+
+    // MARK: - 6. Review Fix (4) + Combined ON -> OFF -> ON Live-Toggle Regression
+
+    func testLiveFlagOnOffOnPreservesHoldsOpenedIDsAndPhonePushGate() async throws {
+        let container = try makeContainer()
+        let ctx = container.mainContext
+
+        let wishlist = WishlistPlace(id: "wp-held-live", displayName: "Held Harbor", reason: "Partner deleted", createdAt: t0, updatedAt: t0)
+        let milestone = MilestoneDate(id: MilestoneDate.togetherStartID, title: "Together", kind: .togetherStart, dayKey: "2022-06-15", createdAt: t0, updatedAt: t0)
+        let opened = LocalDecision(
+            key: CrossDeviceSyncKeys.capsuleOpenedIDsKey,
+            value: try XCTUnwrap(LibraryDecisions.encode(try XCTUnwrap(CrossDeviceSyncKeys.encodeStringSet(["cap-live-1"])))),
+            updatedAt: t0
+        )
+        ctx.insert(wishlist)
+        ctx.insert(milestone)
+        ctx.insert(opened)
+        try ctx.save()
+
+        let wpKey = SyncRecordKey(.wishlistPlace, wishlist.id)
+        let msKey = SyncRecordKey(.milestoneDate, milestone.id)
+        let openedKey = SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.capsuleOpenedIDsRecordID)
+
+        let flag = OSAllocatedUnfairLock<Bool>(initialState: true)
+        let macEngine = try makeEngine(
+            container: container,
+            folderName: "combined-mac-live",
+            coupleRitualsEnabled: { flag.withLock { $0 } }
+        )
+        await macEngine.testMarkZoneComplete(forZoneID: sharedZoneID)
+        await macEngine.testMarkZoneComplete(forZoneID: ownZoneID)
+
+        // Companion phonePushOnly engine sharing the same live flag closure.
+        let phoneRoot = tempFolder.appending(path: "combined-phone-live", directoryHint: .isDirectory)
+        let phoneEngine = try CloudSyncEngine.makeForTesting(
+            container: container,
+            scope: .privateDatabase,
+            zones: [
+                .init(space: .shared, zoneID: sharedZoneID, stateFolder: phoneRoot.appending(path: "shared", directoryHint: .isDirectory), phonePushOnly: true),
+                .init(space: .own, zoneID: ownZoneID, stateFolder: phoneRoot.appending(path: "own", directoryHint: .isDirectory), phonePushOnly: true, recordNameKey: ownKey),
+            ],
+            accounts: SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount),
+            previews: SharedPreviewFiles(folder: phoneRoot.appending(path: "previews", directoryHint: .isDirectory)),
+            coupleRitualsEnabled: { flag.withLock { $0 } }
+        )
+        await phoneEngine.testMarkZoneComplete(forZoneID: sharedZoneID)
+        await phoneEngine.testMarkZoneComplete(forZoneID: ownZoneID)
+
+        // 1) ON: Mac syncs wishlist, milestone, and openedIDs into `.shared` and `.own`.
+        await macEngine.reconcile(sharingScope: .selectedTrips([]))
+        let sharedSent = await macEngine.testSendAndConfirmNextBatch(forZoneID: sharedZoneID, now: t0)
+        _ = await macEngine.testSendAndConfirmNextBatch(forZoneID: ownZoneID, now: t0)
+        XCTAssertTrue(sharedSent.contains(SyncRecordName.make(type: .wishlistPlace, id: wishlist.id)))
+
+        // Partner deletes `wp-held-live` from `.shared` while `.own` still holds it -> held back.
+        let wpRecordName = SyncRecordName.make(type: .wishlistPlace, id: wishlist.id)
+        await macEngine.testApplyFetched(
+            modifications: [],
+            deletions: [(id: CKRecord.ID(recordName: wpRecordName, zoneID: sharedZoneID), type: SyncRecordType.wishlistPlace.rawValue)]
+        )
+        let heldBeforeOff = await macEngine.testCoordinator(for: .shared)?.heldBackKeys.contains(wpKey) ?? false
+        XCTAssertTrue(heldBeforeOff, "partner deletion while .own holds wishlist must hold key back in .shared")
+
+        // 2) Flip ON -> OFF: write unrelated LocalDecision to exercise SyncLibrarySnapshot reread while OFF,
+        // run Mac reconcile (calls releaseHolds), and verify phonePushOnly rejects new ritual writes.
+        flag.withLock { $0 = false }
+        let unrelated = LocalDecision(
+            key: CrossDeviceSyncKeys.recentReadActivityIDs,
+            value: try XCTUnwrap(LibraryDecisions.encode(try XCTUnwrap(CrossDeviceSyncKeys.encodeStringSet(["act-live"])))),
+            updatedAt: t0.addingTimeInterval(30)
+        )
+        ctx.insert(unrelated)
+        try ctx.save()
+        await macEngine.reconcile(sharingScope: .selectedTrips([]), localChanges: SyncLocalChanges(saved: [unrelated.persistentModelID]))
+
+        let heldAfterOff = await macEngine.testCoordinator(for: .shared)?.heldBackKeys.contains(wpKey) ?? false
+        XCTAssertTrue(heldAfterOff, "releaseHolds while flag OFF must keep held-back wishlist key")
+
+        await phoneEngine.phoneSyncPrepare(saved: [msKey, openedKey], deleted: [])
+        let phoneSharedWhileOff = await phoneEngine.testPendingKeys(for: sharedZoneID)
+        let phoneOwnWhileOff = await phoneEngine.testPendingKeys(for: ownZoneID)
+        XCTAssertTrue(
+            phoneSharedWhileOff.saves.filter { SyncCoordinator.isCoupleRitualKey($0) }.isEmpty,
+            "phonePushOnly .shared must block couple rituals while OFF"
+        )
+        XCTAssertTrue(
+            phoneOwnWhileOff.saves.filter { SyncCoordinator.isCoupleRitualKey($0) }.isEmpty,
+            "phonePushOnly .own must block couple rituals and openedIDs while OFF"
+        )
+
+        // 3) Flip back OFF -> ON:
+        //    - Fix (4): `wp-held-live` stays held back and is NOT resurrected into `.shared`.
+        //    - Fix (1): `openedIDs` is NOT deleted from `.own` and unchanged rituals produce 0 saves / 0 deletes.
+        //    - Fix (2): `phonePushOnly` immediately resumes uploading rituals + `openedIDs`.
+        flag.withLock { $0 = true }
+        await macEngine.reconcile(sharingScope: .selectedTrips([]))
+        let macSharedBackOn = await macEngine.testPendingKeys(for: sharedZoneID)
+        let macOwnBackOn = await macEngine.testPendingKeys(for: ownZoneID)
+        XCTAssertFalse(macSharedBackOn.saves.contains(wpKey), "held-back partner-deleted wishlist must NEVER resurrect into .shared")
+        XCTAssertFalse(macOwnBackOn.deletes.contains(openedKey), "moments.capsule.openedIDs must NEVER be deleted on ON -> OFF -> ON")
+        XCTAssertTrue(macSharedBackOn.saves.filter { SyncCoordinator.isCoupleRitualKey($0) }.isEmpty, "no resend storm in .shared")
+        XCTAssertTrue(macOwnBackOn.saves.filter { SyncCoordinator.isCoupleRitualKey($0) }.isEmpty, "no resend storm in .own")
+
+        await phoneEngine.phoneSyncPrepare(saved: [msKey, openedKey], deleted: [])
+        let phoneSharedBackOn = await phoneEngine.testPendingKeys(for: sharedZoneID)
+        let phoneOwnBackOn = await phoneEngine.testPendingKeys(for: ownZoneID)
+        XCTAssertTrue(phoneSharedBackOn.saves.contains(msKey), "phonePushOnly .shared must resume uploading after OFF -> ON")
+        XCTAssertTrue(phoneOwnBackOn.saves.contains(openedKey), "phonePushOnly .own must resume uploading openedIDs after OFF -> ON")
+    }
 }

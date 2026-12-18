@@ -325,6 +325,48 @@ final class CoupleRitualSyncSlice2Tests: XCTestCase {
         XCTAssertTrue(coord.pending.isEmpty)
     }
 
+    func testReleaseHoldsRetainsCoupleRitualKeysWhileFlagIsOffPreventingResurrection() throws {
+        let folder = SyncFixtures.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        var enabled = true
+        let wp = wishlist(id: "wp-held", proposedBy: SyncAccountMap.localAlias, at: 10)
+        let local = InMemorySyncLocalStore([wp])
+        let coord = SyncCoordinator(
+            accounts: ownerAccounts,
+            state: try SyncStateStore(folder: folder),
+            database: .privateDatabase,
+            space: .shared,
+            local: local
+        )
+        coord.coupleRitualsEnabled = { enabled }
+        coord.zoneIsComplete = true
+        coord.otherZonesHold = { $0 == wp.key }
+
+        // 1) Sync into `.shared` while ON.
+        let server = InMemorySyncServer()
+        coord.updateSharedKeys([wp.key])
+        coord.reconcile(localRecords: [wp])
+        InMemorySyncDriver(coordinator: coord, server: server).send()
+        XCTAssertTrue(coord.isInZone(wp.key))
+
+        // 2) Partner deletes `wp` from `.shared`; `.own` still holds it -> held back locally.
+        coord.fetchedDeletion(type: .wishlistPlace, recordName: SyncRecordName.make(type: .wishlistPlace, id: wp.id))
+        coord.settleDroppedAfterFetch(wasDeleted: { _ in false })
+        XCTAssertTrue(coord.heldBackKeys.contains(wp.key))
+
+        // 3) Flip ON -> OFF and call releaseHolds(outside: []) (as CloudSyncEngine.reconcile does).
+        enabled = false
+        coord.releaseHolds(outside: [])
+        XCTAssertTrue(coord.heldBackKeys.contains(wp.key), "releaseHolds must retain ignored couple-ritual holds while flag OFF")
+
+        // 4) Flip back OFF -> ON and reconcile: `wp` must stay held back and NEVER resurrect into `.shared`.
+        enabled = true
+        coord.updateSharedKeys([wp.key])
+        coord.reconcile(localRecords: [wp])
+        XCTAssertTrue(coord.pending.isEmpty, "partner-deleted ritual must not resurrect into .shared after ON -> OFF -> ON")
+    }
+
     // MARK: - Privacy & Zero Notification Arrivals
 
     func testWishlistAndMilestoneSchemaPrivacyAndZeroNotifications() {
