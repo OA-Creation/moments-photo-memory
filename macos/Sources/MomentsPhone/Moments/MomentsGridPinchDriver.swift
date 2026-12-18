@@ -70,10 +70,11 @@ final class MomentsGridPinchRecognizer: UIPinchGestureRecognizer {
     }
 
     /// Converts UIKit's `UIPinchGestureRecognizer.velocity` (`d(scale)/dt`) into
-    /// the scale-invariant logarithmic rate (`d(ln scale)/dt`) expected by
-    /// `MomentsGridPinch.settledTier(velocity:)`, dropping stale velocity after
-    /// a held pause and bounding wall-clock coalescing spikes by the real
-    /// touch-timestamp span rate when available.
+    /// the release velocity expected by `MomentsGridPinch.settledTier(velocity:)`:
+    /// divides spreading velocity (`scale > 1`) by `scale` to remove `d(scale)/dt`
+    /// magnification without amplifying closing velocity (`scale < 1`), drops
+    /// stale velocity after a held pause, and bounds wall-clock coalescing spikes
+    /// by the real touch-timestamp span rate when available.
     static func effectiveReleaseVelocity(
         read: Double,
         scale: Double,
@@ -82,7 +83,7 @@ final class MomentsGridPinchRecognizer: UIPinchGestureRecognizer {
     ) -> Double {
         let released: Double = releaseVelocity(read: read, stillBeforeLift: stillBeforeLift)
         guard released.isFinite, released != 0 else { return 0 }
-        let safeScale: Double = scale.isFinite && scale > 0 ? max(scale, 0.25) : 1
+        let safeScale: Double = scale.isFinite && scale > 1 ? scale : 1
         let normalized: Double = released / safeScale
         if let spanLogVelocity, spanLogVelocity.isFinite, spanLogVelocity * normalized > 0 {
             return abs(normalized) <= abs(spanLogVelocity) ? normalized : spanLogVelocity
