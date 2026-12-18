@@ -96,7 +96,7 @@ final class ChaptersTourUITests: PhoneTourCase {
             more: [
                 "-MomentsCoupleRituals", "NO",
                 "-MomentsPhoneUITestPartnerAlias",
-                "-MomentsPhoneUITestPartnerAliasOwnerName", "小林",
+                "-moments.people.partnerName", "小林",
                 "-MomentsPhoneUITestPartnerAliasSeed", "journeyC", "和阿川的第一次秋游",
             ]
         )

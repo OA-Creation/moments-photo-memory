@@ -36,35 +36,43 @@ protocol VoicePlaybackBackend: AnyObject {
 
 /// Live `AVAudioPlayer` backend using `.playback` on iOS so voice memories play even with silent switch on.
 @MainActor
-final class AVFoundationVoicePlaybackBackend: NSObject, VoicePlaybackBackend, AVAudioPlayerDelegate {
+final class AVFoundationVoicePlaybackBackend: NSObject, VoicePlaybackBackend, AVAudioPlayerDelegate, @unchecked Sendable {
+    struct PreparedPlayback: @unchecked Sendable {
+        let player: AVAudioPlayer; let duration: TimeInterval; let hasActiveSession: Bool
+        func stopAndDeactivate() { player.delegate = nil; player.stop(); AVFoundationVoicePlaybackBackend.deactivateSessionIfNeeded(hasActiveSession) }
+    }
+
     private nonisolated(unsafe) var player: AVAudioPlayer?
     private nonisolated(unsafe) var hasActiveSession = false
     private var onDidFinish: (@MainActor () -> Void)?
 
-    deinit {
-        player?.delegate = nil; player?.stop(); player = nil
-        if hasActiveSession {
-            #if os(iOS)
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-            #endif
-        }
-    }
+    deinit { player?.delegate = nil; player?.stop(); player = nil; Self.deactivateSessionIfNeeded(hasActiveSession) }
 
     func loadAndPlay(fileURL: URL, rate: Float, onDidFinish: @escaping @MainActor () -> Void) throws -> TimeInterval {
         stop()
+        let prepared = try prepareAndPlayOffMain(fileURL: fileURL, rate: rate)
+        adoptPrepared(prepared, onDidFinish: onDidFinish)
+        return prepared.duration
+    }
+
+    nonisolated func prepareAndPlayOffMain(fileURL: URL, rate: Float) throws -> PreparedPlayback {
+        var activatedSession = false
         #if os(iOS)
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playback, mode: .spokenAudio, options: [])
-        try session.setActive(true)
-        hasActiveSession = true
+        try session.setCategory(.playback, mode: .spokenAudio, options: []); try session.setActive(true); activatedSession = true
         #endif
         do {
             let audioPlayer = try AVAudioPlayer(contentsOf: fileURL)
             audioPlayer.enableRate = true; audioPlayer.rate = rate; audioPlayer.delegate = self
-            guard audioPlayer.prepareToPlay(), audioPlayer.play() else { deactivateSession(); throw VoicePlayerError.playbackFailed }
-            self.player = audioPlayer; self.onDidFinish = onDidFinish
-            return audioPlayer.duration
-        } catch { deactivateSession(); throw error }
+            guard audioPlayer.prepareToPlay(), audioPlayer.play() else {
+                Self.deactivateSessionIfNeeded(activatedSession); throw VoicePlayerError.playbackFailed
+            }
+            return PreparedPlayback(player: audioPlayer, duration: audioPlayer.duration, hasActiveSession: activatedSession)
+        } catch { Self.deactivateSessionIfNeeded(activatedSession); throw error }
+    }
+
+    func adoptPrepared(_ prepared: PreparedPlayback, onDidFinish: @escaping @MainActor () -> Void) {
+        stopDetached(); self.player = prepared.player; self.hasActiveSession = prepared.hasActiveSession; self.onDidFinish = onDidFinish
     }
 
     func pause() { player?.pause() }
@@ -73,6 +81,21 @@ final class AVFoundationVoicePlaybackBackend: NSObject, VoicePlaybackBackend, AV
     func setRate(_ rate: Float) { player?.rate = rate }
     func currentTime() -> TimeInterval { player?.currentTime ?? 0 }
     func stop() { player?.delegate = nil; player?.stop(); player = nil; onDidFinish = nil; deactivateSession() }
+
+    func stopDetached() {
+        let oldPlayer = player, oldSession = hasActiveSession
+        oldPlayer?.delegate = nil; player = nil; hasActiveSession = false; onDidFinish = nil
+        guard oldPlayer != nil || oldSession else { return }
+        let box = oldPlayer.map { PreparedPlayback(player: $0, duration: 0, hasActiveSession: oldSession) }
+        Task.detached(priority: .utility) { if let box { box.stopAndDeactivate() } else { Self.deactivateSessionIfNeeded(oldSession) } }
+    }
+
+    nonisolated static func deactivateSessionIfNeeded(_ active: Bool) {
+        guard active else { return }
+        #if os(iOS)
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        #endif
+    }
 
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
         let finishedID = ObjectIdentifier(player)
@@ -159,6 +182,48 @@ final class VoicePlayer {
         }
     }
 
+    /// Starts playback with file existence check and live `AVAudioPlayer` preparation off the main thread.
+    func playAsync(voiceID: String, fileURL: URL) async throws {
+        guard isEnabled() else { throw VoicePlayerError.featureDisabled }
+        if activeVoiceID != nil { stop() }
+        coordinator.claimPlayback(for: self)
+        playbackToken &+= 1; let token = playbackToken; let currentRate = rate
+        let liveBackend = backend as? AVFoundationVoicePlaybackBackend
+        do {
+            let prepared = try await Task.detached(priority: .userInitiated) { () throws -> AVFoundationVoicePlaybackBackend.PreparedPlayback? in
+                guard FileManager.default.fileExists(atPath: fileURL.path) else { throw VoicePlayerError.missingFile }
+                guard let liveBackend else { return nil }
+                return try liveBackend.prepareAndPlayOffMain(fileURL: fileURL, rate: currentRate.rawValue)
+            }.value
+            guard !Task.isCancelled, playbackToken == token, isEnabled() else {
+                if let prepared { Task.detached(priority: .utility) { prepared.stopAndDeactivate() } }
+                if playbackToken == token { coordinator.releasePlayback(for: self) }
+                return
+            }
+            let duration: TimeInterval
+            let onFinish: @MainActor () -> Void = { [weak self] in
+                guard let self, self.playbackToken == token else { return }
+                self.resetToIdle(stopBackend: false, releaseCoordinator: true)
+            }
+            if let liveBackend, let prepared {
+                liveBackend.adoptPrepared(prepared, onDidFinish: onFinish)
+                duration = prepared.duration
+            } else {
+                duration = try backend.loadAndPlay(fileURL: fileURL, rate: currentRate.rawValue, onDidFinish: onFinish)
+            }
+            activeVoiceID = voiceID; activeDuration = max(0, duration)
+            state = .playing(voiceID: voiceID, currentTime: 0, duration: activeDuration, rate: currentRate)
+            onActiveVoiceChanged?(voiceID)
+        } catch let error as VoicePlayerError {
+            if playbackToken == token { coordinator.releasePlayback(for: self) }
+            throw error
+        } catch {
+            if playbackToken == token { coordinator.releasePlayback(for: self) }
+            MomentsLog.error(.app, "voicePlayerStartFailed", error: error, id: voiceID)
+            throw VoicePlayerError.playbackFailed
+        }
+    }
+
     func pause() {
         guard case .playing(let id, _, let duration, let currentRate) = state else { return }
         backend.pause(); state = .paused(voiceID: id, currentTime: backend.currentTime(), duration: duration, rate: currentRate)
@@ -186,7 +251,10 @@ final class VoicePlayer {
     fileprivate func stopFromCoordinator() { resetToIdle(stopBackend: true, releaseCoordinator: false) }
     private func resetToIdle(stopBackend: Bool, releaseCoordinator: Bool) {
         playbackToken &+= 1; let hadActive = activeVoiceID != nil
-        if stopBackend { backend.stop() }
+        if stopBackend {
+            if let live = backend as? AVFoundationVoicePlaybackBackend { live.stopDetached() }
+            else { backend.stop() }
+        }
         activeVoiceID = nil; activeDuration = 0; state = .idle
         if releaseCoordinator { coordinator.releasePlayback(for: self) }
         if hadActive { onActiveVoiceChanged?(nil) }

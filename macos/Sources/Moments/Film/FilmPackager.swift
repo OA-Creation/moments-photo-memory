@@ -54,27 +54,34 @@ enum FilmPackager {
     // MARK: Words, days, places and people
 
     static let charactersReferenceID = "characters-reference"
+    static let chapterGroupIDPrefix = "chapter."
 
     /// Resolves the chapter's real title from SwiftData so a partner's private
     /// chapter name can never leak into a film package, persisted film record, or
-    /// the shared Film Relay. Fails closed (`""`) whenever the chapter record is
+    /// the shared Film Relay. Fails closed (`nil`) whenever the chapter record is
     /// missing or unreadable, never falling back to a caller-supplied display title.
-    static func realTitleForSharing(chapterID: String, container: ModelContainer) -> String {
+    static func realTitleForSharing(chapterID: String, container: ModelContainer) -> String? {
         let context = ModelContext(container)
         var tripDescriptor = FetchDescriptor<Trip>(predicate: #Predicate { $0.id == chapterID })
         tripDescriptor.fetchLimit = 1
         if let trip = try? context.fetch(tripDescriptor).first {
             return ChapterDisplayTitleResolver.realTitleForSharing(trip)
         }
-        var groupDescriptor = FetchDescriptor<UserGroup>(predicate: #Predicate { $0.id == chapterID })
-        groupDescriptor.fetchLimit = 1
-        if let group = try? context.fetch(groupDescriptor).first {
-            return group.name
+        if chapterID.hasPrefix(chapterGroupIDPrefix) {
+            let groupID = String(chapterID.dropFirst(chapterGroupIDPrefix.count))
+            let chapterKind = UserGroup.Kind.chapter.rawValue
+            var groupDescriptor = FetchDescriptor<UserGroup>(
+                predicate: #Predicate { $0.id == groupID && $0.kindRaw == chapterKind }
+            )
+            groupDescriptor.fetchLimit = 1
+            if let group = try? context.fetch(groupDescriptor).first {
+                return group.name
+            }
         }
         if chapterID == charactersReferenceID || chapterID == FilmDirector.charactersID {
             return String(localized: "Characters")
         }
-        return ""
+        return nil
     }
 
     /// Reads the chapter on a context of its own. `isRelayOwner`: this Mac set
@@ -84,6 +91,7 @@ enum FilmPackager {
                         knownPlaces: KnownPlaceBook = KnownPlaceStore.book(),
                         ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled) throws -> Prepared {
         let sharingTitle = realTitleForSharing(chapterID: trip.id, container: container)
+            ?? (kind == FilmJob.Kind.character.rawValue ? String(localized: "Characters") : "")
         let book = try MemoryBookCollector.book(
             trip, title: sharingTitle, startDate: nil, endDate: nil,
             container: container, ritualsEnabled: ritualsEnabled,

@@ -63,6 +63,17 @@ final class ChapterReadTourUITests: PhoneTourCase {
         _ = scrollToHittable("memory.blindbox.opened.D0029", in: app.scrollViews.firstMatch)
         shot("07", "篇章阅读心意小印与已一起拆开", when: "memory.blindbox.opened.D0029", else: "篇章阅读页没看到已一起拆开与心意小印")
 
+        // V14-7b: compact voice memory playback strips inside Chapter Read.
+        relaunch(open: "chapter/journeyC", more: ["-MomentsVoiceMemories", "YES", "-MomentsUITestVoiceSeed"])
+        let voiceScroll: XCUIElement = app.scrollViews.firstMatch
+        if voiceScroll.waitForExistence(timeout: 5) {
+            for _ in 0..<6 {
+                if let strip = find("voice.strip.demo-voice-D0029-me.play", timeout: 0.8), strip.isHittable { break }
+                voiceScroll.swipeUp()
+                settle(0.3)
+            }
+        }
+        shot("08", "篇章阅读紧凑语音波形条", when: "voice.strip.demo-voice-D0029-me.play", else: "篇章阅读页没看到紧凑语音波形条")
         // PS-6: Partner reading a received shared chapter with private alias & ⋯ menu "Rename for me…".
         relaunch(
             open: "chapter/journeyB",
@@ -70,7 +81,7 @@ final class ChapterReadTourUITests: PhoneTourCase {
                 "-MomentsCoupleRituals", "NO",
                 "-MomentsDailyCircles", "NO",
                 "-MomentsPhoneUITestPartnerAlias",
-                "-MomentsPhoneUITestPartnerAliasOwnerName", "小林",
+                "-moments.people.partnerName", "小林",
                 "-MomentsPhoneUITestPartnerAliasSeed", "journeyB", "和阿川的第一次秋游",
             ]
         )
@@ -79,13 +90,13 @@ final class ChapterReadTourUITests: PhoneTourCase {
             let menuLabel = language.hasPrefix("zh") ? "只给自己改名…" : "Rename for me…"
             if app.buttons[menuLabel].firstMatch.waitForExistence(timeout: 5)
                 || app.buttons.matching(identifier: "chapter.more.renameForMe").firstMatch.exists {
-                shot("08", "对方阅读页备注名与只给自己改名菜单")
+                shot("09", "对方阅读页备注名与只给自己改名菜单")
             } else {
-                missing("08", "对方阅读页备注名与只给自己改名菜单", "对方阅读页 ⋯ 菜单里没有「只给自己改名…」")
+                missing("09", "对方阅读页备注名与只给自己改名菜单", "对方阅读页 ⋯ 菜单里没有「只给自己改名…」")
             }
             app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.16)).tap()
         } else {
-            missing("08", "对方阅读页备注名与只给自己改名菜单", "对方阅读页顶栏没有更多菜单按钮")
+            missing("09", "对方阅读页备注名与只给自己改名菜单", "对方阅读页顶栏没有更多菜单按钮")
         }
 
         finish()

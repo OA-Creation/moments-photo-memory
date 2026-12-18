@@ -636,7 +636,7 @@ final class ChaptersUITests: PhoneUITestCase {
         launch(
             more: [
                 "-MomentsPhoneUITestPartnerAlias",
-                "-MomentsPhoneUITestPartnerAliasOwnerName", "Lin",
+                "-moments.people.partnerName", "Lin",
             ]
         )
         XCTAssertTrue(openTab("tab.chapters"), "the tab bar has no Chapters tab")

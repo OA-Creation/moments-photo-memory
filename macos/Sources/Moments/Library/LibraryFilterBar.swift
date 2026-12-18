@@ -173,13 +173,15 @@ struct LibraryFilterChips: View {
 
     /// The same key the Library grid uses, so both share one build.
     private var optionsKey: Int {
-        LibraryFilterOptionsCache.key(revision: store.revision, trips: allTrips)
+        _ = PrivateChapterNameStore.shared.revision
+        return LibraryFilterOptionsCache.key(revision: store.revision, trips: allTrips)
     }
 
     /// The photos' key: a place-only save leaves it alone, so the options are
     /// rebuilt from the cached counts instead of reading every photo again.
     private var sourceKey: Int {
-        LibraryFilterOptionsCache.sourceKey(photoFaceRevision: store.photoFaceRevision, trips: allTrips)
+        _ = PrivateChapterNameStore.shared.revision
+        return LibraryFilterOptionsCache.sourceKey(photoFaceRevision: store.photoFaceRevision, trips: allTrips)
     }
 
     private func buildOptions() -> LibraryFilterOptionSet {
@@ -644,8 +646,14 @@ private struct LibraryActiveFiltersBarContent: View {
     @Bindable private var filters = LibraryFilterState.shared
     @State private var options = LibraryFilterOptionSet()
 
-    private var optionsKey: Int { LibraryFilterOptionsCache.key(revision: store.revision, trips: allTrips) }
-    private var sourceKey: Int { LibraryFilterOptionsCache.sourceKey(photoFaceRevision: store.photoFaceRevision, trips: allTrips) }
+    private var optionsKey: Int {
+        _ = PrivateChapterNameStore.shared.revision
+        return LibraryFilterOptionsCache.key(revision: store.revision, trips: allTrips)
+    }
+    private var sourceKey: Int {
+        _ = PrivateChapterNameStore.shared.revision
+        return LibraryFilterOptionsCache.sourceKey(photoFaceRevision: store.photoFaceRevision, trips: allTrips)
+    }
 
     var body: some View {
         let decoded = LibraryFilterKeys.decodeType(filters.typeRaw)
@@ -953,6 +961,7 @@ struct LibraryFilterPublisher: View {
         // Search and the memory filter read notes and trip names, which change
         // without touching the item; only follow them when they matter.
         let readsText = !searchQuery.isEmpty || memoryFilterRaw != LibraryMemoryFilter.all.rawValue
+        if !searchQuery.isEmpty { hasher.combine(PrivateChapterNameStore.shared.revision) }
         hasher.combine(store.photoFaceRevision)
         // A place filter and search read place names.
         if !placeFilterID.isEmpty || !searchQuery.isEmpty { hasher.combine(store.placeRevision) }
@@ -1069,6 +1078,7 @@ struct LibraryFilterPublisher: View {
 /// toolbar, right of the page's +. It opens the chips in a popover and shows
 /// how many are on.
 struct LibraryFilterToolbarButton: View {
+    var compact = false
     private let filters = LibraryFilterState.shared
     @Environment(ClampedPopoverState.self) private var filterPopover: ClampedPopoverState?
 
@@ -1088,14 +1098,22 @@ struct LibraryFilterToolbarButton: View {
         Button {
             filterPopover?.toggle(triggerIdentifier: "toolbar.filter")
         } label: {
-            Label(
-                activeCount == 0 ? String(localized: "Filter") : String(format: String(localized: "Filter (%lld)"), activeCount),
-                systemImage: "line.3.horizontal.decrease"
-            )
-            .labelStyle(.titleAndIcon)
-            .foregroundStyle(activeCount == 0 ? Paper.ink : Paper.accent)
+            if compact && activeCount == 0 {
+                Image(systemName: "line.3.horizontal.decrease")
+                    .foregroundStyle(Paper.ink)
+            } else {
+                Label(
+                    compact
+                        ? "\(activeCount)"
+                        : (activeCount == 0 ? String(localized: "Filter") : String(format: String(localized: "Filter (%lld)"), activeCount)),
+                    systemImage: "line.3.horizontal.decrease"
+                )
+                .labelStyle(.titleAndIcon)
+                .foregroundStyle(activeCount == 0 ? Paper.ink : Paper.accent)
+            }
         }
         .help(String(localized: "Filter by place, chapter, date, memory or person"))
+        .accessibilityLabel(activeCount == 0 ? String(localized: "Filter") : String(format: String(localized: "Filter (%lld)"), activeCount))
         .accessibilityValue(String(activeCount))
         .accessibilityIdentifier("toolbar.filter")
     }

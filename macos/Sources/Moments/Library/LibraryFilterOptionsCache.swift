@@ -1,4 +1,5 @@
 import Foundation
+import MomentsCore
 import SwiftData
 import QuartzCore
 
@@ -51,6 +52,13 @@ enum LibraryFilterOptionsCache {
         #endif
     }
 
+    private static func displayName(for trip: Trip) -> String {
+        if let sharing = SharingController.current, sharing.canSetPrivateChapterName(for: trip.id) {
+            return ChapterDisplayTitleResolver.displayTitle(for: trip, viewer: .partner(sharing.privateChapterNameLedger()))
+        }
+        return ChapterDisplayTitleResolver.displayTitle(for: trip, viewer: .owner)
+    }
+
     /// The key both callers use: the store's revision plus each trip's id and names.
     static func key(revision: Int, trips: [Trip]) -> Int {
         var hasher = Hasher()
@@ -59,6 +67,7 @@ enum LibraryFilterOptionsCache {
             hasher.combine(trip.id)
             hasher.combine(trip.name)
             hasher.combine(trip.overrideName)
+            hasher.combine(displayName(for: trip))
         }
         return hasher.finalize()
     }
@@ -73,6 +82,7 @@ enum LibraryFilterOptionsCache {
             hasher.combine(trip.id)
             hasher.combine(trip.name)
             hasher.combine(trip.overrideName)
+            hasher.combine(displayName(for: trip))
         }
         return hasher.finalize()
     }
@@ -156,7 +166,7 @@ enum LibraryFilterOptionsCache {
         var placesByID: [String: Place] = [:]
         if fromRecords {
             tripNames.reserveCapacity(trips.count)
-            for trip in trips where tripNames[trip.id] == nil { tripNames[trip.id] = trip.effectiveName }
+            for trip in trips where tripNames[trip.id] == nil { tripNames[trip.id] = displayName(for: trip) }
             placesByID.reserveCapacity(store.places.count)
             for place in store.places where placesByID[place.id] == nil { placesByID[place.id] = place }
         }
@@ -233,8 +243,15 @@ enum LibraryFilterOptionsCache {
 
 private extension LibraryFilterOptionsCache.Sources {
     /// Counts one photo, read from its model.
+    @MainActor
     mutating func add(_ item: MediaItem) {
-        add(tripID: item.tripID, tripName: item.trip?.effectiveName, overrideName: item.placeOverrideName, place: item.place)
+        let name: String? = item.trip.map { trip in
+            if let sharing = SharingController.current, sharing.canSetPrivateChapterName(for: trip.id) {
+                return ChapterDisplayTitleResolver.displayTitle(for: trip, viewer: .partner(sharing.privateChapterNameLedger()))
+            }
+            return ChapterDisplayTitleResolver.displayTitle(for: trip, viewer: .owner)
+        }
+        add(tripID: item.tripID, tripName: name, overrideName: item.placeOverrideName, place: item.place)
     }
 
     /// Counts one photo under its trimmed per-photo name, else under its

@@ -21,11 +21,10 @@ import UniformTypeIdentifiers
 /// lets it touch iCloud.
 enum SharingLab {
     static let argument = "-MomentsSharingLab"
+    static let phonePushOnlyArgument = "-MomentsPhonePushOnly"
 
     /// The mailbox folder from the launch arguments, if this is a lab run.
-    static var folder: URL? {
-        folder(arguments: ProcessInfo.processInfo.arguments)
-    }
+    static var folder: URL? { folder(arguments: ProcessInfo.processInfo.arguments) }
 
     static func folder(arguments: [String]) -> URL? {
         guard let index = arguments.firstIndex(of: argument), index + 1 < arguments.count else { return nil }
@@ -35,6 +34,11 @@ enum SharingLab {
     }
 
     static var isEnabled: Bool { folder != nil }
+    /// Debug lab iPhone push-only sync mode; honored only alongside `-MomentsSharingLab`.
+    static var isPhonePushOnly: Bool { isPhonePushOnly(arguments: ProcessInfo.processInfo.arguments) }
+    static func isPhonePushOnly(arguments: [String]) -> Bool {
+        folder(arguments: arguments) != nil && arguments.contains(phonePushOnlyArgument)
+    }
 
     /// Which CloudKit environment this build's signature points at:
     /// "development", "production", or "none" for an unsigned build.
@@ -240,6 +244,10 @@ final class SharingLabRemote {
         case "deletePhoto":
             try deletePhoto(photoID: command.argument("photo"))
             return snapshot()
+        case "phoneCreatePrivateChapter": try requirePhonePushOnly(); return try phoneCreatePrivateChapter(command)
+        case "phoneAddMediaToTrip": try requirePhonePushOnly(); return try phoneAddMediaToTrip(command)
+        case "phoneRenameTrip": try requirePhonePushOnly(); return try phoneRenameTrip(command)
+        case "phoneLocalDeleteMedia": try requirePhonePushOnly(); return try phoneLocalDeleteMedia(command)
         case "fetchOwnPreview":
             try requireDevelopment()
             let photoID = try command.argument("photo")
@@ -535,6 +543,12 @@ final class SharingLabRemote {
         }
     }
 
+    private func requirePhonePushOnly() throws {
+        guard sharing.phonePushOnly else {
+            throw SharingLabError.refused("phone lab command requires \(SharingLab.phonePushOnlyArgument)")
+        }
+    }
+
     static let defaultUnknownField = "labUnknownField"
 
     /// Ensures a lab unknown-field name is a valid CloudKit field identifier
@@ -565,6 +579,7 @@ final class SharingLabRemote {
             "version": .optional(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String),
             "sharedTrips": .array(sharing.sharedTripIDs.sorted().map { .string($0) }),
             "ownZoneActive": .bool(sharing.isOwnZoneActive),
+            "phonePushOnly": .bool(sharing.phonePushOnly),
             "dailyCirclesEnabled": .bool(sharing.labDailyCirclesEnabled),
             "voiceMemoriesEnabled": .bool(sharing.labVoiceMemoriesEnabled),
             "joining": .optional(sharing.joining.map { (joining: SharingController.Joining) -> String in Self.joiningName(joining) }),
@@ -1211,10 +1226,13 @@ final class SharingLabRemote {
         guard let item = try context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.id == id })).first else {
             throw SharingLabError.notFound("photo \(photoID)")
         }
-        guard NoteApplier.writeOwnWords(text, on: item, context: context) != nil else {
+        guard let memoryID = NoteApplier.writeOwnWords(text, on: item, context: context) else {
             throw SharingLabError.refused("empty memory")
         }
         try context.save()
+        if sharing.phonePushOnly {
+            sharing.notePhoneSave(saved: [SyncRecordKey(.memory, memoryID)], deleted: [])
+        }
     }
 
     private func renameTrip(_ tripID: String, to name: String) throws {
@@ -1247,6 +1265,122 @@ final class SharingLabRemote {
         }
         context.delete(item)
         try context.save()
+    }
+
+    private func isPartnerSharedTrip(_ trip: Trip) -> Bool {
+        sharing.phase == .shared(isOwner: false)
+            && (sharing.syncedSharedTripIDs.contains(trip.id) || trip.items.contains { !SyncModelCoding.isOwnPhoto($0) })
+    }
+
+    private func writePhonePhoto(
+        id: String, trip: Trip, date: Date, hue: Double, lat: Double, lon: Double, title: String, in context: ModelContext
+    ) throws -> (item: MediaItem, keys: Set<SyncRecordKey>) {
+        let zone = TimeZone(identifier: "UTC") ?? .gmt
+        try FileManager.default.createDirectory(at: originals, withIntermediateDirectories: true)
+        let file = originals.appending(path: "\(id).jpg")
+        try Self.writeImage(to: file, hue: hue)
+        let raw = try Data(contentsOf: file)
+        _ = try previews?.write(SharedPreview.render(imageData: raw)?.data ?? raw, mediaID: id)
+        let item = MediaItem(
+            id: id, captureDate: date, latitude: lat, longitude: lon, kind: .photo,
+            width: 1_200, height: 800, source: .file, title: title, tripID: trip.id,
+            updatedBy: MomentsAccount.localID,
+            originalBookmarkData: Data((OriginalMediaBookmark.pathFallbackPrefix + file.path).utf8),
+            originalFileName: file.lastPathComponent,
+            localDayKey: ImportOrganizer.localDayKey(for: date, in: zone),
+            importedAt: .now, timeZoneIdentifier: zone.identifier
+        )
+        item.ownerAccountID = MomentsAccount.localID
+        context.insert(item)
+        trip.items.append(item)
+        return (item, [SyncRecordKey(.mediaItem, item.id), SyncRecordKey(.previewAsset, SharedPreview.recordID(mediaID: item.id))])
+    }
+
+    private func phoneCreatePrivateChapter(_ command: SharingLabCommand) throws -> [String: SharingLabValue] {
+        let tripID = try command.argument("trip"), name = try command.argument("name")
+        let photosRaw = command.args["photos"] ?? "2"
+        guard let photoCount = Int(photosRaw), (1...10).contains(photoCount) else {
+            throw SharingLabError.refused("photos must be 1...10, not \(photosRaw)")
+        }
+        let tripIndex = Int(command.args["index"] ?? "0") ?? 0, context = container.mainContext
+        guard try context.fetch(FetchDescriptor<Trip>(predicate: #Predicate { $0.id == tripID })).isEmpty else {
+            throw SharingLabError.refused("trip \(tripID) already exists")
+        }
+        let start = Date(timeIntervalSince1970: 1_714_550_400).addingTimeInterval(Double(tripIndex) * 7 * 86_400)
+        let trip = Trip(id: tripID, name: name, startDate: start, endDate: start.addingTimeInterval(Double(photoCount) * 3_600),
+                        updatedBy: MomentsAccount.localID, overrideName: name, confirmedAt: .now)
+        context.insert(trip)
+        var savedKeys: Set<SyncRecordKey> = [SyncRecordKey(.trip, trip.id)]
+        var firstItem: MediaItem?
+        for idx in 0..<photoCount {
+            let built = try writePhonePhoto(
+                id: "\(tripID)-p\(idx)", trip: trip, date: start.addingTimeInterval(Double(idx) * 3_600),
+                hue: Double((tripIndex * 5 + idx) % 12) / 12,
+                lat: 0.01 * Double(tripIndex + 1), lon: 0.001 * Double(idx + 1),
+                title: "Phone lab photo \(idx + 1)", in: context
+            )
+            firstItem = firstItem ?? built.item
+            savedKeys.formUnion(built.keys)
+        }
+        if let text = command.args["memory"]?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty,
+           let firstItem, let memoryID = NoteApplier.writeOwnWords(text, on: firstItem, context: context) {
+            savedKeys.insert(SyncRecordKey(.memory, memoryID))
+        }
+        try context.save()
+        sharing.notePhoneSave(saved: savedKeys, deleted: [])
+        return snapshot()
+    }
+
+    private func phoneAddMediaToTrip(_ command: SharingLabCommand) throws -> [String: SharingLabValue] {
+        let tripID = try command.argument("trip"), photoID = try command.argument("photo")
+        let hue = command.args["hue"].flatMap(Double.init) ?? 0.65, context = container.mainContext
+        guard let trip = try context.fetch(FetchDescriptor<Trip>(predicate: #Predicate { $0.id == tripID })).first else {
+            throw SharingLabError.notFound("trip \(tripID)")
+        }
+        guard try context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.id == photoID })).isEmpty else {
+            throw SharingLabError.refused("photo \(photoID) already exists")
+        }
+        let date = (trip.endDate ?? .now).addingTimeInterval(3_600)
+        let built = try writePhonePhoto(id: photoID, trip: trip, date: date, hue: hue, lat: 0.015, lon: 0.009, title: "Phone lab added photo", in: context)
+        var savedKeys = built.keys
+        if !isPartnerSharedTrip(trip) {
+            trip.endDate = date; trip.updatedAt = .now; trip.updatedBy = MomentsAccount.localID
+            savedKeys.insert(SyncRecordKey(.trip, trip.id))
+        }
+        if let text = command.args["memory"]?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty,
+           let memoryID = NoteApplier.writeOwnWords(text, on: built.item, context: context) {
+            savedKeys.insert(SyncRecordKey(.memory, memoryID))
+        }
+        try context.save()
+        sharing.notePhoneSave(saved: savedKeys, deleted: [])
+        return snapshot()
+    }
+
+    private func phoneRenameTrip(_ command: SharingLabCommand) throws -> [String: SharingLabValue] {
+        let tripID = try command.argument("trip"), name = try command.argument("name"), context = container.mainContext
+        guard let trip = try context.fetch(FetchDescriptor<Trip>(predicate: #Predicate { $0.id == tripID })).first else {
+            throw SharingLabError.notFound("trip \(tripID)")
+        }
+        // Q3 (12-18): owner alone renames a shared chapter's real title; partner is refused.
+        if isPartnerSharedTrip(trip) { throw SharingLabError.refused("partner cannot rename shared trip \(tripID)") }
+        trip.overrideName = name; trip.updatedAt = .now; trip.updatedBy = MomentsAccount.localID
+        try context.save()
+        sharing.notePhoneSave(saved: [SyncRecordKey(.trip, trip.id)], deleted: [])
+        return snapshot()
+    }
+
+    private func phoneLocalDeleteMedia(_ command: SharingLabCommand) throws -> [String: SharingLabValue] {
+        let photoID = try command.argument("photo"), context = container.mainContext
+        guard let item = try context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.id == photoID })).first else {
+            throw SharingLabError.notFound("photo \(photoID)")
+        }
+        context.delete(item)
+        previews?.remove(mediaID: photoID)
+        try context.save()
+        sharing.notePhoneSave(saved: [], deleted: [
+            SyncRecordKey(.mediaItem, photoID), SyncRecordKey(.previewAsset, SharedPreview.recordID(mediaID: photoID)),
+        ])
+        return snapshot()
     }
 
     /// Seeds synthetic own-zone-only records (a person with a synthetic face

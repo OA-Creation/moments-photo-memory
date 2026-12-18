@@ -514,7 +514,7 @@ final class ChapterReadUITests: PhoneUITestCase {
             open: "chapter/journeyB",
             more: [
                 "-MomentsPhoneUITestPartnerAlias",
-                "-MomentsPhoneUITestPartnerAliasOwnerName", "Lin",
+                "-moments.people.partnerName", "Lin",
                 "-MomentsPhoneUITestPartnerAliasSeed", "journeyB", "Autumn Walk",
             ]
         )

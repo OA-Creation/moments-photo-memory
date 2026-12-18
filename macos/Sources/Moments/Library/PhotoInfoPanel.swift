@@ -11,6 +11,7 @@ struct PhotoInfoPanel: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(SelectionModel.self) private var selection
     @Environment(LibraryStore.self) private var store
+    @Environment(SharingController.self) private var sharing: SharingController?
     let item: MediaItem
     /// Folded cross-partner duplicate counterparts whose memories and comments
     /// merge seamlessly into this photo's Memory section.
@@ -38,6 +39,7 @@ struct PhotoInfoPanel: View {
     /// SwiftData `@Query`s on Frame 0.
     @State private var trips: [Trip] = []
     @State private var people: [Person] = []
+    @State private var renameForMeRequest: PrivateChapterNamePolicy.SheetRequest?
 
     private var protectedPersonNames: [String] {
         people.filter { !$0.hidden }.compactMap(\.name)
@@ -57,6 +59,7 @@ struct PhotoInfoPanel: View {
     @State private var faceMenuOrder = FaceMenuOrder()
     @State private var dayWeather: DayWeatherSnapshot?
     @State private var weatherSettingsToken = 0
+    @State private var isVoiceInteractionActive = false
     @FocusState private var field: Field?
 
     private let weatherService: WeatherKitService?
@@ -177,7 +180,8 @@ struct PhotoInfoPanel: View {
                             isLarge: true,
                             autoFocusReply: autoFocusReply,
                             onConsumeAutoFocusReply: onConsumeAutoFocusReply,
-                            personNames: protectedPersonNames
+                            personNames: protectedPersonNames,
+                            onVoiceInteractionChanged: { isVoiceInteractionActive = $0 }
                         )
                     } else {
                         MergedPhotoMemories(
@@ -186,7 +190,8 @@ struct PhotoInfoPanel: View {
                             state: libraryState,
                             autoFocusReply: autoFocusReply,
                             onConsumeAutoFocusReply: onConsumeAutoFocusReply,
-                            personNames: protectedPersonNames
+                            personNames: protectedPersonNames,
+                            onVoiceInteractionChanged: { isVoiceInteractionActive = $0 }
                         )
                     }
                 }
@@ -249,12 +254,14 @@ struct PhotoInfoPanel: View {
             // The AI or another screen corrected the place while the field was idle.
             if field != .place { placeText = name ?? "" }
         }
-        .onChange(of: field) { _, value in isEditing = value != nil }
+        .onChange(of: field) { _, value in isEditing = value != nil || isVoiceInteractionActive }
+        .onChange(of: isVoiceInteractionActive) { _, value in isEditing = field != nil || value }
         // Paging away while typing: keep what was typed and give the keys back.
         .onDisappear {
             commitPlace()
             if isRenamingTrip || isCreatingTrip { commitTripName() }
             if let id = namingFaceID, let face = faces.first(where: { $0.id == id }) { commitFaceName(face) }
+            isVoiceInteractionActive = false
             isEditing = false
         }
     }
@@ -517,10 +524,14 @@ struct PhotoInfoPanel: View {
 
     // MARK: Trip
 
+    private func tripDisplayTitle(_ trip: Trip) -> String {
+        PrivateChapterNamePolicy.displayTitle(for: trip, sharing: sharing)
+    }
+
     @ViewBuilder
     private var tripField: some View {
         if isInFlight {
-            InlineMenuLabel(text: item.trip?.effectiveName ?? String(localized: "Not in a chapter"), isPlaceholder: item.trip == nil)
+            InlineMenuLabel(text: item.trip.map(tripDisplayTitle) ?? String(localized: "Not in a chapter"), isPlaceholder: item.trip == nil)
         } else if isCreatingTrip || (isRenamingTrip && item.trip != nil) {
             TextField("", text: $tripNameText, prompt: Text(isCreatingTrip ? String(localized: "Chapter name") : item.trip?.name ?? ""))
                 .textFieldStyle(.plain)
@@ -546,9 +557,9 @@ struct PhotoInfoPanel: View {
                         save()
                     } label: {
                         if trip.id == item.trip?.id {
-                            Label(trip.effectiveName, systemImage: "checkmark")
+                            Label(tripDisplayTitle(trip), systemImage: "checkmark")
                         } else {
-                            Text(trip.effectiveName)
+                            Text(tripDisplayTitle(trip))
                         }
                     }
                 }
@@ -566,16 +577,26 @@ struct PhotoInfoPanel: View {
                 if let trip = item.trip {
                     Divider()
                     Button(String(localized: "Open Chapter")) { selection.showTrip(trip.id) }
-                    Button(String(localized: "Rename “\(trip.effectiveName)”…")) {
-                        tripNameText = trip.effectiveName
-                        isRenamingTrip = true
+                    if PrivateChapterNamePolicy.canShowMenuItem(for: trip.id, sharing: sharing) {
+                        Button(String(localized: "Rename for me…", table: "MainWindow")) {
+                            renameForMeRequest = PrivateChapterNamePolicy.SheetRequest(id: trip.id, realTitle: trip.effectiveName)
+                        }
+                        .accessibilityIdentifier("viewer.trip.renameForMe")
+                    } else if !TripRegrouping.isPartnerReceivedChapter(trip, sharing: sharing, context: modelContext) {
+                        Button(String(localized: "Rename “\(tripDisplayTitle(trip))”…")) {
+                            tripNameText = tripDisplayTitle(trip)
+                            isRenamingTrip = true
+                        }
                     }
                 }
             } label: {
-                InlineMenuLabel(text: item.trip?.effectiveName ?? String(localized: "Not in a chapter"), isPlaceholder: item.trip == nil)
+                InlineMenuLabel(text: item.trip.map(tripDisplayTitle) ?? String(localized: "Not in a chapter"), isPlaceholder: item.trip == nil)
             }
             .inlineMenuStyle()
             .accessibilityIdentifier("viewer.trip")
+            .sheet(item: $renameForMeRequest) { request in
+                PrivateChapterNameSheet(tripID: request.id, realTitle: request.realTitle)
+            }
         }
     }
 
@@ -597,8 +618,9 @@ struct PhotoInfoPanel: View {
             PhotoInfoEditing.moveToNewTrip(named: tripNameText, item: item, context: modelContext)
             save()
         } else if isRenamingTrip, let trip = item.trip {
-            PhotoInfoEditing.renameTrip(trip, to: tripNameText)
-            save()
+            if PhotoInfoEditing.renameTrip(trip, to: tripNameText, sharing: sharing) {
+                save()
+            }
         }
         isRenamingTrip = false
         isCreatingTrip = false
@@ -993,6 +1015,7 @@ private struct MergedPhotoMemories: View {
     var autoFocusReply = false
     var onConsumeAutoFocusReply: (() -> Void)? = nil
     var personNames: [String] = []
+    var onVoiceInteractionChanged: ((Bool) -> Void)? = nil
 
     var body: some View {
         let merged = PhotoInfoPanel.mergedMemoryState(primary: primary, counterparts: counterparts)
@@ -1037,6 +1060,13 @@ private struct MergedPhotoMemories: View {
                         autoReplyMemoryID: autoReplyID
                     )
                 }
+            }
+            if VoiceMemoriesFlag.isEnabled {
+                MacPartnerVoiceSection(
+                    mediaIDs: [primary.id] + counterparts.map(\.id), showsPartnerHeader: !showsNames,
+                    partnerName: AuthorNames.label(isOwn: false, myName: myName, partnerName: partnerName),
+                    glossary: TranslationGlossary.fromAuthorNames(myName: myName, partnerName: partnerName, personNames: personNames)
+                )
             }
             if !includesEditableOwn {
                 ownEditorSection(
@@ -1169,6 +1199,7 @@ private struct MergedPhotoMemories: View {
                     : nil,
                 commitTrigger: blindBoxCommitTrigger
             )
+            .modifier(MacOwnMemoryVoiceModifier(targetMediaID: targetItem.id, mediaIDs: [primary.id] + counterparts.map(\.id), onInteractionChanged: onVoiceInteractionChanged))
             if ritualsEnabled {
                 MacRevealTogetherControls(
                     item: targetItem,

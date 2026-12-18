@@ -246,6 +246,164 @@ final class SettingsUITests: PhoneUITestCase {
         _ = expect("settings.personBindings.row.demo-person-robin", "newly bound Robin row did not appear")
     }
 
+    func testSettingsOwnerSharingSubpageListsSharedChaptersUnsharesAndStopsSharing() {
+        launch(language: "zh-Hans", more: ["-MomentsPhoneSharingDemo", "ownerSharing"])
+        expect("settings.open", "the settings button is missing").tap()
+        _ = expect("settings", "settings did not open")
+
+        expect("settings.partner", "the partner entry row is missing").tap()
+        _ = expect("settings.sharing.page", "Sharing management subpage did not push")
+
+        let statusPill = expect("sharing.status-pill", "Joined status pill is missing")
+        XCTAssertTrue(statusPill.label.contains("已加入"), "expected Joined pill in zh-Hans, got: \(statusPill.label)")
+
+        let firstChapter = expect("sharing.chapter.journeyC", "first shared chapter row is missing")
+        _ = expect("sharing.chapter.journeyB", "second shared chapter row is missing")
+        _ = expect("sharing.chapter.journeyA", "third shared chapter row is missing")
+
+        let unshareFirst = expect("sharing.chapter.unshare.journeyC", "unshare button missing on journeyC")
+        unshareFirst.tap()
+
+        let confirmUnshare = app.buttons["不再共享"].firstMatch
+        XCTAssertTrue(confirmUnshare.waitForExistence(timeout: timeout), "unshare confirmation dialog did not appear")
+        confirmUnshare.tap()
+
+        XCTAssertTrue(firstChapter.waitForNonExistence(timeout: timeout), "journeyC remained listed after unsharing")
+        XCTAssertTrue(expect("sharing.chapter.journeyB", "journeyB disappeared unexpectedly").exists)
+
+        let stopButton = scrollToElement("sharing.stop", message: "Stop sharing button is missing", listIdentifier: "settings.sharing.page")
+        stopButton.tap()
+
+        let confirmStop = app.sheets.buttons["停止共享"].firstMatch.exists
+            ? app.sheets.buttons["停止共享"].firstMatch
+            : app.buttons.matching(NSPredicate(format: "label == '停止共享'")).allElementsBoundByIndex.last ?? app.buttons["停止共享"].firstMatch
+        XCTAssertTrue(confirmStop.waitForExistence(timeout: timeout), "stop sharing confirmation button did not appear")
+        confirmStop.tap()
+
+        _ = expect("sharing.not-shared", "stopping sharing did not return to the not-shared state")
+    }
+
+    func testSettingsPartnerLeaveShowsUnsentCountAndBlocksOffline() {
+        launch(language: "zh-Hans", more: ["-MomentsPhoneSharingDemo", "partnerOfflineUnsent"])
+        expect("settings.open", "the settings button is missing").tap()
+        _ = expect("settings", "settings did not open")
+
+        expect("settings.partner", "the partner entry row is missing").tap()
+        _ = expect("settings.sharing.page", "Sharing management subpage did not push")
+
+        let permissions = expect("sharing.partner-permissions", "partner permissions text is missing")
+        XCTAssertTrue(
+            permissions.label.contains("只有自己看得到的名字"),
+            "partner permissions should mention private chapter name, got: \(permissions.label)"
+        )
+        _ = expect("sharing.received-chapter.journeyC", "received chapter row is missing")
+        XCTAssertNil(find("sharing.stop", timeout: 0.5), "partner mode must never show owner Stop sharing action")
+        XCTAssertNil(find("sharing.withdraw", timeout: 0.5), "partner mode must never show owner Withdraw invitation action")
+        XCTAssertNil(find("sharing.chapter.unshare.journeyC", timeout: 0.5), "partner mode must never show per-chapter unshare button")
+
+        let leaveButton = scrollToElement("sharing.leave", message: "Leave sharing button is missing", listIdentifier: "settings.sharing.page")
+        leaveButton.tap()
+
+        let dialogTitle = app.staticTexts.matching(NSPredicate(format: "label CONTAINS '还有 3 条改动没发出去'")).firstMatch
+        XCTAssertTrue(dialogTitle.waitForExistence(timeout: timeout), "unsent count title missing from leave dialog")
+        let syncFirst = app.buttons["先同步再退出"].firstMatch
+        let leaveAnyway = app.buttons["仍然退出（这 3 条不发了）"].firstMatch
+        XCTAssertTrue(syncFirst.waitForExistence(timeout: timeout), "Sync first, then leave button missing")
+        XCTAssertTrue(leaveAnyway.waitForExistence(timeout: timeout), "Leave anyway (3 unsent) button missing")
+
+        syncFirst.tap()
+
+        let problem = scrollToTopAndExpect("sharing.exit-problem", listIdentifier: "settings.sharing.page")
+        XCTAssertTrue(problem.label.contains("要联网才能退出共享"), "expected offline leave refusal, got: \(problem.label)")
+        XCTAssertTrue(expect("sharing.received-chapter.journeyC", "offline leave must keep local received chapters").exists)
+    }
+
+    func testSettingsInvitedStateShowsWaitingPillAndWithdrawAction() {
+        launch(
+            language: "zh-Hans",
+            more: [
+                "-MomentsPhoneSharingDemo", "invitedWaiting",
+                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityExtraLarge",
+            ]
+        )
+        expect("settings.open", "the settings button is missing").tap()
+        _ = expect("settings", "settings did not open")
+
+        expect("settings.partner", "the partner entry row is missing").tap()
+        _ = expect("settings.sharing.page", "Sharing management subpage did not push")
+
+        let waitingPill = expect("sharing.status-pill", "Waiting pill is missing")
+        XCTAssertTrue(waitingPill.label.contains("等待接受"), "expected Waiting pill in zh-Hans, got: \(waitingPill.label)")
+        XCTAssertGreaterThan(waitingPill.frame.width, 20, "Waiting pill should not clip at AX text size")
+
+        let withdrawButton = scrollToElement("sharing.withdraw", message: "Withdraw invitation button is missing", listIdentifier: "settings.sharing.page")
+        XCTAssertGreaterThan(withdrawButton.frame.height, 24, "Withdraw button should remain full height at AX text size")
+        withdrawButton.tap()
+
+        let confirmWithdraw = app.sheets.buttons["撤回邀请"].firstMatch.exists
+            ? app.sheets.buttons["撤回邀请"].firstMatch
+            : app.buttons.matching(NSPredicate(format: "label == '撤回邀请'")).allElementsBoundByIndex.last ?? app.buttons["撤回邀请"].firstMatch
+        XCTAssertTrue(confirmWithdraw.waitForExistence(timeout: timeout), "withdraw confirmation button did not appear")
+        confirmWithdraw.tap()
+
+        _ = expect("sharing.not-shared", "withdrawing invitation did not transition to not-shared state")
+    }
+
+    func testSettingsOwnerAndPartnerSharingLayoutAtAccessibilitySize() {
+        // 08-07 ownerSharing at AX text size: status pill, sync row, per-chapter unshare, and Stop sharing stay unclipped.
+        launch(
+            language: "zh-Hans",
+            more: [
+                "-MomentsPhoneSharingDemo", "ownerSharing",
+                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityExtraLarge",
+            ]
+        )
+        expect("settings.open", "the settings button is missing").tap()
+        _ = expect("settings", "settings did not open")
+        expect("settings.partner", "the partner entry row is missing").tap()
+        _ = expect("settings.sharing.page", "Sharing management subpage did not push")
+
+        let ownerPill = expect("sharing.status-pill", "Joined pill missing at AX text size")
+        XCTAssertGreaterThan(ownerPill.frame.width, 20, "Joined pill should not clip at AX text size")
+        _ = expect("sharing.sync", "sync row missing in ownerSharing at AX text size")
+        let ownerUnshare = scrollToElement("sharing.chapter.unshare.journeyC", message: "per-chapter unshare button missing at AX text size", listIdentifier: "settings.sharing.page")
+        XCTAssertGreaterThan(ownerUnshare.frame.height, 20, "per-chapter unshare button should stay full height at AX text size")
+        let stopButton = scrollToElement("sharing.stop", message: "Stop sharing button missing at AX text size", listIdentifier: "settings.sharing.page")
+        XCTAssertGreaterThan(stopButton.frame.height, 24, "Stop sharing button should stay full height at AX text size")
+
+        // 08-08 partnerOfflineUnsent at AX text size: status pill, permissions copy, sync row, and Leave sharing stay unclipped.
+        launch(
+            language: "zh-Hans",
+            more: [
+                "-MomentsPhoneSharingDemo", "partnerOfflineUnsent",
+                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityExtraLarge",
+            ]
+        )
+        expect("settings.open", "the settings button is missing").tap()
+        _ = expect("settings", "settings did not open")
+        expect("settings.partner", "the partner entry row is missing").tap()
+        _ = expect("settings.sharing.page", "Sharing management subpage did not push")
+
+        let partnerPill = expect("sharing.status-pill", "Partner Joined pill missing at AX text size")
+        XCTAssertGreaterThan(partnerPill.frame.width, 20, "Partner Joined pill should not clip at AX text size")
+        let permissions = expect("sharing.partner-permissions", "Partner permissions text missing at AX text size")
+        XCTAssertGreaterThan(permissions.frame.height, 24, "Partner permissions text should not collapse at AX text size")
+        _ = scrollToElement("sharing.sync", message: "sync row missing in partnerOfflineUnsent at AX text size", listIdentifier: "settings.sharing.page")
+        let leaveButton = scrollToElement("sharing.leave", message: "Leave sharing button missing at AX text size", listIdentifier: "settings.sharing.page")
+        XCTAssertGreaterThan(leaveButton.frame.height, 24, "Leave sharing button should stay full height at AX text size")
+    }
+
+    private func scrollToTopAndExpect(_ identifier: String, listIdentifier: String) -> XCUIElement {
+        if let found = find(identifier, timeout: 1.5), found.isHittable { return found }
+        let list: XCUIElement = app.collectionViews[listIdentifier].firstMatch
+        let target: XCUIElement = list.exists ? list : app
+        for _ in 0..<4 {
+            target.swipeDown()
+            if let found = find(identifier, timeout: 1.0) { return found }
+        }
+        return expect(identifier, "expected \(identifier) near top of \(listIdentifier)")
+    }
+
     /// Native `List(.insetGrouped)` lazily materializes off-screen cells, so
     /// scroll the list down until `identifier` appears and is hittable.
     private func scrollToElement(

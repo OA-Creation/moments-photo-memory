@@ -1636,6 +1636,117 @@ final class MomentsVisualTourUITests: XCTestCase {
         finish()
     }
 
+    /// Mac voice memories (V14-6a): partner plum strip + own terracotta strip,
+    /// inline recorder bar, delete confirmation dialog, and 900×600 small window.
+    func test17VoiceMemories() {
+        begin("17", "语音回忆", arguments: ["-MomentsVoiceMemories", "YES", "-MomentsUITestVoiceSeed", "-MomentsUITestStartSmall"])
+        app.openMomentsLibrary(timeout: 20)
+        guard let photo = find("library.photo.D0021", timeout: 12) else {
+            missing("01", "信息栏对方梅子紫与本人赤陶语音回忆", "没有找到示例照片 D0021")
+            return finish()
+        }
+        settle(0.6)
+        shot("04", "900×600 小窗网格波形小标")
+        photo.doubleClick()
+        guard find("viewer", timeout: 10) != nil else {
+            missing("01", "信息栏对方梅子紫与本人赤陶语音回忆", "双击照片没有打开大图")
+            return finish()
+        }
+        if find("library.memory.D0021", timeout: 3) == nil {
+            app.typeKey("i", modifierFlags: .command)
+        }
+        guard find("voice.strip.v14-seed-own", timeout: 8) != nil else {
+            missing("01", "信息栏对方梅子紫与本人赤陶语音回忆", "信息栏没有出现本人语音条")
+            return finish()
+        }
+        if let infoScroll = app.scrollViews.allElementsBoundByIndex.max(by: { $0.frame.minX < $1.frame.minX }) {
+            infoScroll.scroll(byDeltaX: 0, deltaY: -360)
+        }
+        settle(0.6)
+        shot("01", "信息栏对方梅子紫与本人赤陶语音回忆")
+
+        if let mic = find("voice.mic.D0021", timeout: 4) {
+            mic.click()
+            if find("voice.recorder.bar", timeout: 4) != nil {
+                settle(0.5)
+                shot("02", "信息栏行内录音条")
+                find("voice.recorder.cancel", timeout: 3)?.click()
+                let discard = app.descendants(matching: .button).matching(NSPredicate(format: "identifier == 'voice.recorder.discardConfirm' OR title == '放弃录音' OR title == 'Discard recording' OR title == 'Aufnahme verwerfen'")).firstMatch
+                if discard.waitForExistence(timeout: 2) {
+                    discard.click()
+                }
+                settle(0.4)
+            } else {
+                missing("02", "信息栏行内录音条", "点麦克风按钮没有展开行内录音条")
+            }
+        } else {
+            missing("02", "信息栏行内录音条", "没有找到麦克风按钮")
+        }
+
+        if let infoScroll = app.scrollViews.allElementsBoundByIndex.max(by: { $0.frame.minX < $1.frame.minX }) {
+            infoScroll.scroll(byDeltaX: 0, deltaY: -360)
+            settle(0.4)
+        }
+        if let more = find("voice.strip.v14-seed-own.more", timeout: 4) {
+            more.click()
+            let deleteItem = app.menuItems.matching(NSPredicate(format: "identifier == 'voice.strip.v14-seed-own.menu.delete' OR title == '删除语音回忆' OR title == 'Delete voice memory' OR title == 'Spracherinnerung löschen'")).firstMatch
+            if deleteItem.waitForExistence(timeout: 4) {
+                deleteItem.click()
+                settle(0.5)
+                shot("03", "删除语音回忆确认框")
+                escape()
+                settle(0.4)
+            } else {
+                missing("03", "删除语音回忆确认框", "更多菜单没有出现删除项")
+            }
+        } else {
+            missing("03", "删除语音回忆确认框", "没有找到本人语音条更多按钮")
+        }
+        finish()
+    }
+
+    /// Partner's private chapter name sheet and grey real-name line (PS-6-Mac).
+    func test18PartnerPrivateChapterName() {
+        begin("18", "对方只给自己改名", arguments: ["-MomentsUITestPartnerSharedChapter", "journeyA", "-moments.people.partnerName", "Lin"])
+        guard let trips = find("sidebar.trips", timeout: 15) else {
+            missing("01", "对方只给自己改名弹窗", "没有找到篇章侧栏入口")
+            return finish()
+        }
+        trips.click()
+        guard let card = find("trips.card.journeyA", timeout: 25) else {
+            missing("01", "对方只给自己改名弹窗", "没有找到收到的共享篇章卡片")
+            return finish()
+        }
+        card.rightClick()
+        let renameItem = app.menuItems[localized("Rename for me…")].firstMatch
+        if renameItem.waitForExistence(timeout: 6) {
+            renameItem.click()
+            if find("privateChapterName.sheet", timeout: 6) != nil {
+                settle(0.5)
+                shot("01", "对方只给自己改名弹窗")
+                if let field = find("privateChapterName.field", timeout: 3),
+                   let save = find("privateChapterName.save", timeout: 3) {
+                    field.click()
+                    field.typeKey("a", modifierFlags: .command)
+                    field.typeText("Autumn Escape")
+                    save.click()
+                    waitForNoSheet()
+                    settle(0.6)
+                    shot("02", "篇章卡显示私人备注名与灰字真名")
+                } else {
+                    escape()
+                    waitForNoSheet()
+                    missing("02", "篇章卡显示私人备注名与灰字真名", "弹窗缺少输入框或保存按钮")
+                }
+            } else {
+                missing("01", "对方只给自己改名弹窗", "点菜单项没有打开改名弹窗")
+            }
+        } else {
+            missing("01", "对方只给自己改名弹窗", "右键菜单没有出现只给自己改名项")
+        }
+        finish()
+    }
+
     /// The system asks for Photos access over the sheet. Left open, the
     /// question stays on screen over the next language's first shots, so
     /// the tour says no (the workflow also closes it between languages).
@@ -1896,7 +2007,7 @@ final class MomentsVisualTourUITests: XCTestCase {
         for _ in 0..<4 { products = products.deletingLastPathComponent() }
         let folder: URL = products.appendingPathComponent("Moments.app/Contents/Resources/\(language).lproj", isDirectory: true)
         var table: [String: String] = [:]
-        for name in ["Localizable.strings", "Review.strings"] {
+        for name in ["Localizable.strings", "Review.strings", "MainWindow.strings"] {
             let url: URL = folder.appendingPathComponent(name)
             if let entries = NSDictionary(contentsOf: url) as? [String: String] {
                 table.merge(entries) { (_: String, new: String) -> String in new }

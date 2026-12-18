@@ -54,20 +54,31 @@ private enum LibraryBodyProbe {
 struct LibraryTripNames: Equatable {
     let key: Int
     let names: [String: String]
+    let realNames: [String: String]
 
     @MainActor
     init(trips: [Trip]) {
+        _ = PrivateChapterNameStore.shared.revision
+        let sharing = SharingController.current
         var hasher = Hasher()
         var names: [String: String] = [:]
+        var realNames: [String: String] = [:]
         names.reserveCapacity(trips.count)
+        realNames.reserveCapacity(trips.count)
         for trip in trips {
+            let shown = PrivateChapterNamePolicy.displayTitle(for: trip, sharing: sharing)
             hasher.combine(trip.id)
             hasher.combine(trip.name)
             hasher.combine(trip.overrideName)
-            if names[trip.id] == nil { names[trip.id] = trip.effectiveName }
+            hasher.combine(shown)
+            if names[trip.id] == nil {
+                names[trip.id] = shown
+                realNames[trip.id] = trip.effectiveName
+            }
         }
         key = hasher.finalize()
         self.names = names
+        self.realNames = realNames
     }
 
     /// Every trip in id order, as `LibraryRowsWatcher`'s query holds them.
@@ -1022,23 +1033,17 @@ struct LibraryView: View {
         #if DEBUG
         .onAppear {
             MacCoupleRitualsUITestSeeder.seedIfRequested(context: modelContext)
+            MacVoiceUITestSeeder.seedIfRequested(context: modelContext)
         }
         #endif
+        .task { if VoiceMemoriesFlag.isEnabled { MacVoiceSession.shared.refreshVoicePresence(in: modelContext) } }
         .reportsLibraryGridColumns(to: state)
         .toolbar {
-            if selection.libraryScope == nil {
-                ToolbarItem(placement: .principal) {
-                    Picker(String(localized: "View mode", table: "MainWindow"), selection: browseModeBinding) {
-                        Text(String(localized: "Grid", table: "MainWindow")).tag(MomentsBrowseMode.grid)
-                        Text(String(localized: "Calendar", table: "MainWindow")).tag(MomentsBrowseMode.calendar)
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .accessibilityIdentifier("library.browseMode")
-                }
-            }
             if effectiveBrowseMode.showsZoomControl {
                 ToolbarItem(placement: .primaryAction) { LibraryZoomControl(state: state) }
+            }
+            if selection.libraryScope == nil {
+                LibraryBrowseModeToolbarContent(selection: browseModeBinding, state: state, effectiveBrowseMode: effectiveBrowseMode)
             }
         }
         .modifier(LibrarySearchField(query: queryBinding))
@@ -2287,7 +2292,8 @@ struct LibraryView: View {
         Self.buildAutocompleteCandidates(
             peopleEntries: state.peopleEntries,
             places: allPlaces,
-            tripNames: tripNames.names
+            tripNames: tripNames.names,
+            realTripNames: tripNames.realNames
         )
     }
 
@@ -2296,7 +2302,8 @@ struct LibraryView: View {
     static func buildAutocompleteCandidates(
         peopleEntries: [PeopleStripEntry],
         places: [Place],
-        tripNames: [String: String]
+        tripNames: [String: String],
+        realTripNames: [String: String] = [:]
     ) -> [SearchAutocomplete.Candidate] {
         var candidates: [SearchAutocomplete.Candidate] = []
         var activeRelations = Set<PersonRelationFilter>()
@@ -2399,13 +2406,18 @@ struct LibraryView: View {
             guard !title.isEmpty else { continue }
             let folded = SearchFolding.fold(title)
             guard !folded.isEmpty, seenChapters.insert(folded).inserted else { continue }
+            var matchTerms: [String] = []
+            if let real = realTripNames[tripID]?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !real.isEmpty, real != title {
+                matchTerms.append(real)
+            }
             candidates.append(SearchAutocomplete.Candidate(
                 id: "chapter.\(tripID)",
                 kind: .chapter,
                 title: title,
                 subtitle: String(localized: "Chapter"),
                 queryText: title,
-                matchTerms: [],
+                matchTerms: matchTerms,
                 weight: 15
             ))
         }
@@ -2792,9 +2804,27 @@ private struct LibrarySectionView: View {
     var dayKeys: Set<String> = []
 
     @Environment(SelectionModel.self) private var selection
+    @Environment(SharingController.self) private var sharing: SharingController?
+    @AppStorage(AuthorNames.partnerNameKey) private var partnerName = ""
+    @State private var renameForMeRequest: PrivateChapterNamePolicy.SheetRequest?
 
     private var sectionTripID: String? {
         section.id.hasPrefix("trip:") ? String(section.id.dropFirst("trip:".count)) : nil
+    }
+
+    private var sectionRealTitle: String? {
+        guard let tripID = sectionTripID, section.id != "trip:unassigned" else { return nil }
+        return items.first(where: { $0.trip?.id == tripID })?.trip?.effectiveName
+    }
+
+    private var sectionGreyLine: String? {
+        guard let tripID = sectionTripID, let realTitle = sectionRealTitle else { return nil }
+        return PrivateChapterNamePolicy.greyLine(
+            tripID: tripID,
+            realTitle: realTitle,
+            sharing: sharing,
+            ownerDisplayName: partnerName
+        )
     }
 
     private func selectSection() {
@@ -2834,7 +2864,17 @@ private struct LibrarySectionView: View {
                     Button(String(localized: "Select these photos")) { selectSection() }
                     if let tripID = sectionTripID, section.id != "trip:unassigned" {
                         Button(String(localized: "Open Chapter")) { selection.showTrip(tripID) }
+                        if let realTitle = sectionRealTitle,
+                           PrivateChapterNamePolicy.canShowMenuItem(for: tripID, sharing: sharing) {
+                            Button(String(localized: "Rename for me…", table: "MainWindow")) {
+                                renameForMeRequest = PrivateChapterNamePolicy.SheetRequest(id: tripID, realTitle: realTitle)
+                            }
+                            .accessibilityIdentifier("library.section.renameForMe.\(tripID)")
+                        }
                     }
+                }
+                .sheet(item: $renameForMeRequest) { request in
+                    PrivateChapterNameSheet(tripID: request.id, realTitle: request.realTitle)
                 }
                 Text(dateSpan)
                     .font(.caption)
@@ -2865,6 +2905,14 @@ private struct LibrarySectionView: View {
                     .rollingDigits(section.media.photos + section.media.videos)
                     .foregroundStyle(LibraryPalette.muted)
                     .accessibilityIdentifier("library.heading.counts.\(section.id)")
+            }
+
+            if let sectionGreyLine, let tripID = sectionTripID {
+                Text(sectionGreyLine)
+                    .font(.caption)
+                    .foregroundStyle(LibraryPalette.muted)
+                    .lineLimit(1)
+                    .accessibilityIdentifier("library.section.realName.\(tripID)")
             }
 
             CollectionMemoryLines(memories: memories)
@@ -3695,6 +3743,7 @@ struct PhotoMemories: View {
     /// Named people known in the viewer/library context, protected from
     /// translation alongside `myName` and `partnerName`.
     var personNames: [String] = []
+    var onVoiceInteractionChanged: ((Bool) -> Void)? = nil
 
     var body: some View {
         let allMemories = item.memories
@@ -3717,7 +3766,8 @@ struct PhotoMemories: View {
                 isLarge: isLarge,
                 autoReplyMemoryID: autoReplyID,
                 onConsumeAutoFocusReply: onConsumeAutoFocusReply,
-                personNames: personNames
+                personNames: personNames,
+                onVoiceInteractionChanged: onVoiceInteractionChanged
             )
         }
     }
@@ -3727,6 +3777,9 @@ struct PhotoMemories: View {
         if isLarge {
             let ritualsEnabled = MacCoupleRitualPolicy.isEnabled
             VStack(alignment: .leading, spacing: 2) {
+                if VoiceMemoriesFlag.isEnabled {
+                    MacPartnerVoiceSection(mediaIDs: [item.id], showsPartnerHeader: true, partnerName: AuthorNames.label(isOwn: false), glossary: TranslationGlossary.fromAuthorNames(myName: "", partnerName: "", personNames: personNames)).padding(.bottom, 6)
+                }
                 if let own {
                     if ritualsEnabled {
                         MacOwnMemoryBylineRow(own: own, showsNames: showsNames, ownName: "")
@@ -3735,6 +3788,7 @@ struct PhotoMemories: View {
                     }
                 }
                 MemoryEditor(item: item, state: state, isLarge: true)
+                    .modifier(MacOwnMemoryVoiceModifier(targetMediaID: item.id, mediaIDs: [item.id], onInteractionChanged: onVoiceInteractionChanged))
                 if ritualsEnabled {
                     MacRevealTogetherControls(
                         item: item,
@@ -3803,6 +3857,7 @@ private struct PhotoMemoriesWithOthers: View {
     var autoReplyMemoryID: String? = nil
     var onConsumeAutoFocusReply: (() -> Void)? = nil
     var personNames: [String] = []
+    var onVoiceInteractionChanged: ((Bool) -> Void)? = nil
 
     private var translationGlossary: TranslationGlossary {
         TranslationGlossary.fromAuthorNames(
@@ -3895,6 +3950,9 @@ private struct PhotoMemoriesWithOthers: View {
                     }
                 }
             }
+            if isLarge, VoiceMemoriesFlag.isEnabled {
+                MacPartnerVoiceSection(mediaIDs: [item.id], showsPartnerHeader: !showsNames, partnerName: name(isOwn: false), glossary: translationGlossary)
+            }
             VStack(alignment: .leading, spacing: 2) {
                 if isLarge, ritualsEnabled {
                     MacOwnMemoryBylineRow(own: own, showsNames: showsNames, ownName: name(isOwn: true), partnerName: name(isOwn: false))
@@ -3917,6 +3975,7 @@ private struct PhotoMemoriesWithOthers: View {
                             : nil,
                         commitTrigger: blindBoxCommitTrigger
                     )
+                    .modifier(MacOwnMemoryVoiceModifier(targetMediaID: item.id, mediaIDs: [item.id], onInteractionChanged: onVoiceInteractionChanged))
                     if ritualsEnabled {
                         MacRevealTogetherControls(
                             item: item,
@@ -4018,20 +4077,16 @@ struct GridMemoryLine: View {
         let draft = Self.displayedText(itemID: item.id, storedText: ownMemory?.text ?? storedText, drafts: state.memoryDrafts)
         let isFloatingHere = state.floatingMemoryItemID == item.id
         let sized = isFloatingHere ? (state.floatingMemoryLayoutText ?? draft) : draft
-        Button(action: beginEditing) {
+        let lineButton = Button(action: beginEditing) {
             Group {
                 if isFloatingHere {
                     Text(verbatim: sized.isEmpty ? " " : sized)
                         .lineLimit(MemoryEditor.gridLines)
                         .opacity(0)
                 } else if draft.isEmpty {
-                    Text(String(localized: "Write a memory…"))
-                        .foregroundStyle(LibraryPalette.muted.opacity(0.65))
-                        .lineLimit(1)
+                    Text(String(localized: "Write a memory…")).foregroundStyle(LibraryPalette.muted.opacity(0.65)).lineLimit(1)
                 } else {
-                    Text(verbatim: draft)
-                        .foregroundStyle(LibraryPalette.ink)
-                        .lineLimit(MemoryEditor.gridLines)
+                    Text(verbatim: draft).foregroundStyle(LibraryPalette.ink).lineLimit(MemoryEditor.gridLines)
                 }
             }
             .font(.system(.body, design: .serif))
@@ -4052,6 +4107,17 @@ struct GridMemoryLine: View {
         .accessibilityValue(Text(verbatim: draft))
         .accessibilityIdentifier("library.memory.\(item.id)")
         .accessibilityHidden(isFloatingHere)
+
+        return Group {
+            if VoiceMemoriesFlag.isEnabled {
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    if !isFloatingHere { MacVoiceGridBadge(mediaID: item.id) }
+                    lineButton
+                }
+            } else {
+                lineButton
+            }
+        }
         .padding(.vertical, 4)
         .overlay(alignment: .bottom) {
             Rectangle()
@@ -4296,6 +4362,7 @@ struct MemoryEditor: View {
             .foregroundStyle(isLarge || floats || state.draft(for: item).isEmpty ? LibraryPalette.ink : Color.clear)
             .lineLimit(isLarge ? 4...20 : (floats ? 1...Self.typingLines : 1...Self.gridLines))
             .focused($isFocused)
+            .padding(.bottom, isLarge && VoiceMemoriesFlag.isEnabled ? 20 : 0)
             // The viewer's box; the grid draws its line and card itself.
             .modifier(LargeMemoryFieldChrome(isLarge: isLarge, isFocused: isFocused, reduceMotion: reduceMotion))
             // Return ends typing and Option-Return inserts a line break (the
@@ -4586,5 +4653,46 @@ final class LibraryRowsMemo {
             }
         }
         return (memories: memories, overrides: overrides)
+    }
+}
+
+/// Isolates Grid | Calendar placement from `LibraryView.body`: keeps approved `.principal` on wide windows and falls back to `.automatic` only when narrow widths need room for Search.
+private struct LibraryBrowseModeToolbarContent: ToolbarContent {
+    @Binding var selection: MomentsBrowseMode
+    let state: LibraryViewState
+    let effectiveBrowseMode: MomentsBrowseMode
+
+    var body: some ToolbarContent {
+        let showsZoom = effectiveBrowseMode.showsZoomControl
+        if LibraryZoomControl.usesPrincipalBrowseMode(forWindowWidth: state.windowWidth, showsZoomControl: showsZoom) {
+            ToolbarItem(placement: .principal) {
+                LibraryBrowseModePicker(selection: $selection, compact: false)
+            }
+        } else {
+            ToolbarItem(placement: .automatic) {
+                LibraryBrowseModePicker(selection: $selection, compact: LibraryZoomControl.usesCompactBrowseModeSegments(forWindowWidth: state.windowWidth, showsZoomControl: showsZoom))
+            }
+        }
+    }
+}
+
+private struct LibraryBrowseModePicker: View {
+    @Binding var selection: MomentsBrowseMode
+    let compact: Bool
+
+    var body: some View {
+        Picker(String(localized: "View mode", table: "MainWindow"), selection: $selection) {
+            if compact {
+                Label(String(localized: "Grid", table: "MainWindow"), systemImage: "square.grid.2x2").labelStyle(.iconOnly).tag(MomentsBrowseMode.grid)
+                Label(String(localized: "Calendar", table: "MainWindow"), systemImage: "calendar").labelStyle(.iconOnly).tag(MomentsBrowseMode.calendar)
+            } else {
+                Text(String(localized: "Grid", table: "MainWindow")).tag(MomentsBrowseMode.grid)
+                Text(String(localized: "Calendar", table: "MainWindow")).tag(MomentsBrowseMode.calendar)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .accessibilityIdentifier("library.browseMode")
+        .id(compact)
     }
 }

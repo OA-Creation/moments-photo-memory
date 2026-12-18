@@ -13,7 +13,7 @@ final class MomentsLibraryCalendarUITests: XCTestCase {
         continueAfterFailure = false
     }
 
-    private func launchMoments(language: String = "en", smallWindow: Bool = false) -> XCUIApplication {
+    private func launchMoments(language: String = "en", smallWindow: Bool = false, windowWidth: Int? = nil) -> XCUIApplication {
         let locale: String
         switch language {
         case "zh-Hans": locale = "zh_CN"
@@ -28,6 +28,7 @@ final class MomentsLibraryCalendarUITests: XCTestCase {
             "-AppleLocale", locale,
         ]
         if smallWindow { app.launchArguments += ["-MomentsUITestSmallWindow"] }
+        if let windowWidth { app.launchArguments += ["-MomentsUITestWindowWidth", String(windowWidth)] }
         app.launch()
         app.activate()
         app.assertForeground()
@@ -197,6 +198,94 @@ final class MomentsLibraryCalendarUITests: XCTestCase {
             XCTAssertTrue(preview.label.hasPrefix(c.previewPrefix), "Drawer preview VoiceOver label '\(preview.label)' missing '\(c.previewPrefix)' in \(c.lang)")
 
             Thread.sleep(forTimeInterval: 0.6)
+            attachScreenshot(app, name: c.shot)
+        }
+    }
+
+    /// RC2 N2 regression & wide-window parity:
+    /// - 900×600 German Grid keeps the search field expanded ("Suchen") and zoom slider reachable;
+    ///   switching Grid -> Calendar resets Picker identity cleanly (no stale icons on text segments).
+    /// - 1140 pt (expansion threshold) and 1360 pt (wide window) restore full text labels, 90 pt
+    ///   zoom slider, centered `.principal` Grid | Calendar placement (left of Filter), and
+    ///   expanded localized search placeholders ("Suchen" / "搜索").
+    func testToolbarSearchPlaceholderAndBrowseModeAcrossNarrowAndWideWindows() {
+        // 1. 900x600 German Grid + Grid -> Calendar transition.
+        do {
+            let app = launchMoments(language: "de", smallWindow: true)
+            defer { app.terminate() }
+
+            let window = app.windows.firstMatch.frame
+            let search = app.searchFields.firstMatch
+            XCTAssertTrue(search.waitForExistence(timeout: timeout), "Search field missing in 900x600 German Grid")
+            XCTAssertEqual(search.placeholderValue, "Suchen", "900x600 German Grid search field collapsed")
+            XCTAssertTrue(window.contains(search.frame), "Search field spills outside 900x600 window")
+
+            let slider = app.sliders["library.zoom"]
+            XCTAssertTrue(slider.waitForExistence(timeout: timeout), "Zoom slider missing at 900x600")
+            let filter = app.descendants(matching: .any).matching(identifier: "toolbar.filter").firstMatch
+            let picker = app.descendants(matching: .any).matching(identifier: "library.browseMode").firstMatch
+            XCTAssertTrue(filter.waitForExistence(timeout: timeout) && picker.waitForExistence(timeout: timeout))
+            XCTAssertFalse(picker.frame.intersects(search.frame), "Browse mode picker overlaps search field")
+            attachScreenshot(app, name: "rc2-search-de-grid-900x600")
+
+            switchBrowseMode(app, to: "Kalender")
+            XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "calendar.month.grid").firstMatch.waitForExistence(timeout: timeout))
+            XCTAssertEqual(search.placeholderValue, "Suchen", "900x600 German Calendar search field collapsed")
+            // Clean text-only segments after compact -> text transition (no bloated icon+text hybrid).
+            let pickerAfter = app.descendants(matching: .any).matching(identifier: "library.browseMode").firstMatch
+            XCTAssertTrue(pickerAfter.radioButtons["Raster"].exists && pickerAfter.radioButtons["Kalender"].exists, "Text segments missing in German Calendar")
+            XCTAssertLessThan(pickerAfter.frame.width, 175, "Stale SF Symbol icons bloated German Calendar picker: \(pickerAfter.frame)")
+            attachScreenshot(app, name: "rc2-search-de-calendar-900x600")
+        }
+
+        // 2. 1140 pt German Grid & Calendar (expansion threshold).
+        do {
+            let app = launchMoments(language: "de", windowWidth: 1140)
+            defer { app.terminate() }
+
+            let search = app.searchFields.firstMatch
+            XCTAssertTrue(search.waitForExistence(timeout: timeout))
+            XCTAssertEqual(search.placeholderValue, "Suchen", "1140 pt German Grid search field collapsed")
+
+            let slider = app.sliders["library.zoom"]
+            XCTAssertTrue(slider.waitForExistence(timeout: timeout))
+            XCTAssertGreaterThanOrEqual(slider.frame.width, 80, "1140 pt Grid should restore 90 pt zoom slider: \(slider.frame)")
+
+            let picker = app.descendants(matching: .any).matching(identifier: "library.browseMode").firstMatch
+            XCTAssertTrue(picker.radioButtons["Raster"].exists && picker.radioButtons["Kalender"].exists)
+            XCTAssertLessThan(picker.frame.width, 175, "1140 pt German picker unexpectedly bloated: \(picker.frame)")
+
+            switchBrowseMode(app, to: "Kalender")
+            XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "calendar.month.grid").firstMatch.waitForExistence(timeout: timeout))
+            let filter = app.descendants(matching: .any).matching(identifier: "toolbar.filter").firstMatch
+            let calendarPicker = app.descendants(matching: .any).matching(identifier: "library.browseMode").firstMatch
+            XCTAssertLessThan(calendarPicker.frame.maxX, filter.frame.minX, "1140 pt Calendar picker should sit in .principal left of Filter: picker=\(calendarPicker.frame) filter=\(filter.frame)")
+            XCTAssertEqual(search.placeholderValue, "Suchen", "1140 pt German Calendar search field collapsed")
+            attachScreenshot(app, name: "rc2-search-de-calendar-1140")
+        }
+
+        // 3. 1360 pt wide windows in German and Chinese: approved `.principal` Grid | Calendar layout + expanded Search.
+        let wideCases: [(lang: String, gridTitle: String, calTitle: String, placeholder: String, shot: String)] = [
+            ("de", "Raster", "Kalender", "Suchen", "rc2-search-wide-de-1360"),
+            ("zh-Hans", "网格", "月历", "搜索", "rc2-search-wide-zh-1360"),
+        ]
+        for c in wideCases {
+            let app = launchMoments(language: c.lang, windowWidth: 1360)
+            defer { app.terminate() }
+
+            let window = app.windows.firstMatch.frame
+            let search = app.searchFields.firstMatch
+            XCTAssertTrue(search.waitForExistence(timeout: timeout))
+            XCTAssertEqual(search.placeholderValue, c.placeholder, "1360 pt \(c.lang) Grid search field collapsed")
+
+            let picker = app.descendants(matching: .any).matching(identifier: "library.browseMode").firstMatch
+            let filter = app.descendants(matching: .any).matching(identifier: "toolbar.filter").firstMatch
+            let slider = app.sliders["library.zoom"]
+            XCTAssertTrue(picker.waitForExistence(timeout: timeout) && filter.waitForExistence(timeout: timeout) && slider.waitForExistence(timeout: timeout))
+            XCTAssertTrue(picker.radioButtons[c.gridTitle].exists && picker.radioButtons[c.calTitle].exists, "Wide \(c.lang) text segments missing")
+            XCTAssertLessThan(picker.frame.maxX, filter.frame.minX, "Wide \(c.lang) Grid picker must sit in .principal left of Filter: picker=\(picker.frame) filter=\(filter.frame)")
+            XCTAssertGreaterThanOrEqual(slider.frame.width, 80, "Wide \(c.lang) Grid zoom slider not full width: \(slider.frame)")
+            XCTAssertTrue(window.contains(search.frame) && !filter.frame.intersects(search.frame))
             attachScreenshot(app, name: c.shot)
         }
     }

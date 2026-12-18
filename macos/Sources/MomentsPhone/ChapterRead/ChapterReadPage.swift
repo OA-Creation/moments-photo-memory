@@ -773,17 +773,19 @@ struct ChapterReadPage: View {
 
     private func makePhotoInputs(for chapter: TimelineTrip) -> [ChapterReadPhotoInput] {
         let placeNames: [String: String] = makePlaceNames(for: chapter)
+        let voicesByPhoto = actions.voiceRecordsByPhotoID()
         return chapter.orderedItems.map { (item: TimelineItemSnapshot) -> ChapterReadPhotoInput in
             let written: [TimelineMemorySnippet] = item.memories.filter { (memory: TimelineMemorySnippet) -> Bool in
                 !memory.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             }
+            let photoVoices = voicesByPhoto[item.id] ?? []
             return ChapterReadPhotoInput(
                 id: item.id,
                 dayKey: item.dayKey,
                 placeName: placeNames[item.id] ?? item.placeHint,
                 isFavorite: actions.isFavorite(photoID: item.id),
-                hasOwnMemory: written.contains(where: \.isOwn),
-                hasPartnerMemory: written.contains { (memory: TimelineMemorySnippet) -> Bool in !memory.isOwn },
+                hasOwnMemory: written.contains(where: \.isOwn) || photoVoices.contains(where: \.isOwn),
+                hasPartnerMemory: written.contains { !$0.isOwn } || photoVoices.contains { !$0.isOwn },
                 personIDs: people?.personIDs(forPhoto: item.id) ?? [],
                 isVideo: item.kindRaw == MediaKind.video.rawValue
             )

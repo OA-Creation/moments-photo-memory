@@ -338,7 +338,11 @@ final class SharingController {
         #if os(iOS)
         return true
         #else
+        #if DEBUG
+        return SharingLab.isPhonePushOnly
+        #else
         return false
+        #endif
         #endif
     }
     /// The sync under way, if any.
@@ -437,6 +441,13 @@ final class SharingController {
         // UI tests: this chapter shows as recorded together. Nothing talks to iCloud.
         if let tripID = UserDefaults.standard.string(forKey: "MomentsUITestSharedChapter"), !tripID.isEmpty {
             sharedTripIDs.insert(tripID)
+        }
+        if let tripID = UserDefaults.standard.string(forKey: "MomentsUITestPartnerSharedChapter"), !tripID.isEmpty {
+            phase = .shared(isOwner: false)
+            settings.role = .participant
+            settings.zoneOwnerName = "ui-test-owner"
+            syncedSharedTripIDs.insert(tripID)
+            return
         }
         if Self.uiTestStorageFull {
             phase = .shared(isOwner: true)
@@ -1546,6 +1557,16 @@ final class SharingController {
         queuePrivateChapterNamesSync(in: ctx, delay: 0)
         return true
     }
+
+    #if DEBUG
+    func configureForPrivateChapterNameTests(container: ModelContainer, isOwner: Bool, syncedSharedTripIDs: Set<String>) {
+        modelContainer = container
+        settings.role = isOwner ? .owner : .participant
+        phase = isOwner ? .shared(isOwner: true) : .shared(isOwner: false)
+        self.syncedSharedTripIDs = syncedSharedTripIDs
+        sharedTripIDs = isOwner ? syncedSharedTripIDs : []
+    }
+    #endif
 
     /// Ends the share for both people. The owner's photos and memories stay
     /// on this Mac, including what the partner wrote. iCloud first: until
@@ -3774,8 +3795,12 @@ extension SharingController {
             for active in activeEngines {
                 await active.tryNow()
             }
+            if let transport = ownPreviewTransport {
+                await transport.tryNow()
+            }
         }
         await syncAndWait(readZone: pressingSyncNow)
+        await ownPreviewSyncTask?.value
     }
 
     func labPretendOffline(_ offline: Bool) async throws {

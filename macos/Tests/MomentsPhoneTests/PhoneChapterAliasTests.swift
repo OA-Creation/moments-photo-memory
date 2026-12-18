@@ -98,7 +98,12 @@ final class PhoneChapterAliasTests: XCTestCase {
         XCTAssertFalse(session.shelf.canEditRealChapterMetadata(for: targetID))
 
         // Partner cannot mutate real Trip.name or cover on a received shared chapter (Q3).
-        XCTAssertFalse(session.shelf.renameChapter(id: targetID, to: "ShouldNotOverwriteReal"))
+        // A partner rename is routed into her private name, never into Trip.name / overrideName.
+        XCTAssertTrue(session.shelf.renameChapter(id: targetID, to: "Routed Into Alias"))
+        XCTAssertEqual(session.shelf.cards.first(where: { $0.id == targetID })?.name, "Routed Into Alias")
+        let untouched = try XCTUnwrap(try SyncModelCoding.find(Trip.self, #Predicate { $0.id == targetID }, in: ModelContext(session.container)))
+        XCTAssertEqual(untouched.effectiveName, realName)
+        XCTAssertNil(untouched.overrideName)
         session.shelf.setChapterCover(beforeCard.coverPhotoIDs.first, forChapter: targetID)
         XCTAssertFalse(session.shelf.hasManualCover(for: targetID))
 
@@ -213,33 +218,30 @@ final class PhoneChapterAliasTests: XCTestCase {
         wCtx.insert(memory)
         try wCtx.save()
 
-        var ledger = PrivateChapterNameLedger()
-        XCTAssertTrue(ledger.setAlias("My Private Kyoto", for: trip.id, realName: trip.name, viewerIsOwner: false, at: fixedNow))
+        let partner = SharingController(phonePushOnly: true)
+        partner.configureForPrivateChapterNameTests(container: widgetContainer, isOwner: false, syncedSharedTripIDs: [trip.id])
+        let owner = SharingController(phonePushOnly: true)
+        owner.configureForPrivateChapterNameTests(container: widgetContainer, isOwner: true, syncedSharedTripIDs: [trip.id])
+        let previousCurrent = SharingController.current
+        defer { SharingController.current = previousCurrent }
+        XCTAssertTrue(partner.setPrivateChapterName("My Private Kyoto", for: trip.id, realName: trip.name))
 
         let writer = WidgetSnapshotWriter(containerURL: widgetRoot, defaults: defaults, defaultsSuiteName: suiteName, reloadTimelines: {})
-        let partnerCoordinator = WidgetSnapshotCoordinator(
+        let coordinator = WidgetSnapshotCoordinator(
             writer: writer, authorNamesDefaults: defaults, minimumInterval: 0,
-            now: { fixedNow }, calendar: { .current }, thumbnailLoader: { _ in nil },
-            privateChapterNameContextProvider: { .init(viewer: .partner(ledger), partnerSharedTripIDs: [trip.id]) }
+            now: { fixedNow }, calendar: { .current }, thumbnailLoader: { _ in nil }
         )
-        partnerCoordinator.configure(container: widgetContainer, triggerInitialRefresh: false)
-        let partnerWrote = await partnerCoordinator.refreshNow()
+        coordinator.configure(container: widgetContainer, triggerInitialRefresh: false)
+        defer { coordinator.stop() }
+        SharingController.current = partner
+        let partnerWrote = await coordinator.refreshNow()
         XCTAssertTrue(partnerWrote)
-        let partnerSnap = try XCTUnwrap(writer.readSnapshot())
-        XCTAssertEqual(partnerSnap.onThisDay.first?.placeTitle, "My Private Kyoto", "Partner widget snapshot must show her private alias")
-        partnerCoordinator.stop()
+        XCTAssertEqual(writer.readSnapshot()?.onThisDay.first?.placeTitle, "My Private Kyoto", "Partner widget snapshot must show her private alias")
 
-        let ownerCoordinator = WidgetSnapshotCoordinator(
-            writer: writer, authorNamesDefaults: defaults, minimumInterval: 0,
-            now: { fixedNow }, calendar: { .current }, thumbnailLoader: { _ in nil },
-            privateChapterNameContextProvider: { .owner }
-        )
-        ownerCoordinator.configure(container: widgetContainer, triggerInitialRefresh: false)
-        let ownerWrote = await ownerCoordinator.refreshNow()
+        SharingController.current = owner
+        let ownerWrote = await coordinator.refreshNow()
         XCTAssertTrue(ownerWrote)
-        let ownerSnap = try XCTUnwrap(writer.readSnapshot())
-        XCTAssertEqual(ownerSnap.onThisDay.first?.placeTitle, "Kyoto Real", "Owner widget snapshot must always show real name")
-        ownerCoordinator.stop()
+        XCTAssertEqual(writer.readSnapshot()?.onThisDay.first?.placeTitle, "Kyoto Real", "Owner widget snapshot must always show real name")
 
         // 5. Re-verify realName was never corrupted in the store.
         let storedTrip = try XCTUnwrap(try SyncModelCoding.find(Trip.self, #Predicate { $0.id == targetID }, in: ModelContext(session.container)))
