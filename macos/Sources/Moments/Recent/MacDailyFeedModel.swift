@@ -177,8 +177,30 @@ struct MacDailyFeedSnapshot: Equatable, Sendable {
 @MainActor
 enum MacDailyFeedActions {
     @discardableResult
-    static func toggleLike(momentID: String, in context: ModelContext, now: Date = .now) -> Bool {
-        if let existing = try? DailyReaction.lookup(dailyMomentID: momentID, accountID: MomentsAccount.localID, in: context) {
+    static func toggleLike(
+        momentID: String,
+        in context: ModelContext,
+        now: Date = .now,
+        dailyCirclesEnabled: Bool = DailyCirclesFlag.isEnabled,
+        reactionLookup: (String, String, ModelContext) throws -> DailyReaction? = { id, accountID, ctx in
+            try DailyReaction.lookup(dailyMomentID: id, accountID: accountID, in: ctx)
+        }
+    ) -> Bool {
+        guard dailyCirclesEnabled, !momentID.isEmpty else { return false }
+        let moment: DailyMoment?
+        do {
+            moment = try SyncModelCoding.find(DailyMoment.self, #Predicate { $0.id == momentID }, in: context)
+        } catch {
+            return false
+        }
+        guard let moment, moment.deletedAt == nil else { return false }
+        let existing: DailyReaction?
+        do {
+            existing = try reactionLookup(momentID, MomentsAccount.localID, context)
+        } catch {
+            return false
+        }
+        if let existing {
             existing.isLiked.toggle(); existing.changedAt = now
             return context.saveOrReport()
         }
@@ -187,12 +209,28 @@ enum MacDailyFeedActions {
     }
 
     @discardableResult
-    static func addReply(momentID: String, text: String, myName: String, in context: ModelContext, now: Date = .now) -> DailyReply? {
+    static func addReply(
+        momentID: String,
+        text: String,
+        myName: String,
+        in context: ModelContext,
+        now: Date = .now,
+        dailyCirclesEnabled: Bool = DailyCirclesFlag.isEnabled
+    ) -> DailyReply? {
+        guard dailyCirclesEnabled, !momentID.isEmpty else { return nil }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
+        let moment: DailyMoment?
+        do {
+            moment = try SyncModelCoding.find(DailyMoment.self, #Predicate { $0.id == momentID }, in: context)
+        } catch {
+            return nil
+        }
+        guard let moment, moment.deletedAt == nil else { return nil }
+        let displayName = AuthorNames.label(isOwn: true, myName: myName, partnerName: "")
         let reply = DailyReply(
             dailyMomentID: momentID, authorAccountID: MomentsAccount.localID,
-            authorDisplayName: myName.trimmingCharacters(in: .whitespacesAndNewlines),
+            authorDisplayName: displayName,
             text: trimmed, createdAt: now, updatedAt: now
         )
         context.insert(reply)

@@ -134,14 +134,14 @@ final class MacDailyFeedTests: XCTestCase {
         try context.save()
 
         // Toggle like ON then OFF.
-        XCTAssertTrue(MacDailyFeedActions.toggleLike(momentID: "own-1", in: context))
+        XCTAssertTrue(MacDailyFeedActions.toggleLike(momentID: "own-1", in: context, dailyCirclesEnabled: true))
         XCTAssertEqual(try DailyReaction.lookup(dailyMomentID: "own-1", accountID: MomentsAccount.localID, in: context)?.isLiked, true)
-        XCTAssertTrue(MacDailyFeedActions.toggleLike(momentID: "own-1", in: context))
+        XCTAssertTrue(MacDailyFeedActions.toggleLike(momentID: "own-1", in: context, dailyCirclesEnabled: true))
         XCTAssertEqual(try DailyReaction.lookup(dailyMomentID: "own-1", accountID: MomentsAccount.localID, in: context)?.isLiked, false)
 
         // Blank reply is ignored; trimmed reply persists.
-        XCTAssertNil(MacDailyFeedActions.addReply(momentID: "own-1", text: "   \n ", myName: "Robin", in: context))
-        let savedReply = MacDailyFeedActions.addReply(momentID: "own-1", text: "  Loved this light! ", myName: "Robin", in: context)
+        XCTAssertNil(MacDailyFeedActions.addReply(momentID: "own-1", text: "   \n ", myName: "Robin", in: context, dailyCirclesEnabled: true))
+        let savedReply = MacDailyFeedActions.addReply(momentID: "own-1", text: "  Loved this light! ", myName: "Robin", in: context, dailyCirclesEnabled: true)
         XCTAssertEqual(savedReply?.text, "Loved this light!")
         XCTAssertEqual(savedReply?.authorDisplayName, "Robin")
 
@@ -182,5 +182,57 @@ final class MacDailyFeedTests: XCTestCase {
         XCTAssertFalse(action.destructiveButtonTitle.isEmpty, "Remove confirmation should provide a destructive action label")
         XCTAssertNotEqual(action, .dissolve(circle))
         XCTAssertNotEqual(action, .leave(circle))
+    }
+
+    func testToggleLikeAndAddReplyRespectFlagLiveMomentLookupErrorsAndNameFallback() throws {
+        enum FakeLookupError: Error { case storeFailure }
+
+        let container = try makeContainer()
+        let context = container.mainContext
+        let day = Date(timeIntervalSince1970: 949_590_000)
+
+        let liveMoment = DailyMoment(
+            id: "live-1", circleID: SyncModelCoding.coupleCircleID, authorAccountID: MomentsAccount.localID,
+            captureDate: day, createdAt: day, placeName: "Harbor", remarkText: "Live"
+        )
+        let deletedMoment = DailyMoment(
+            id: "deleted-1", circleID: SyncModelCoding.coupleCircleID, authorAccountID: MomentsAccount.localID,
+            captureDate: day, createdAt: day, placeName: "Harbor", remarkText: "Gone", deletedAt: day.addingTimeInterval(60)
+        )
+        context.insert(liveMoment)
+        context.insert(deletedMoment)
+        try context.save()
+
+        // Flag off refuses both writes without mutating SwiftData.
+        XCTAssertFalse(MacDailyFeedActions.toggleLike(momentID: "live-1", in: context, dailyCirclesEnabled: false))
+        XCTAssertNil(MacDailyFeedActions.addReply(momentID: "live-1", text: "Hello", myName: "Robin", in: context, dailyCirclesEnabled: false))
+        XCTAssertEqual(try context.fetch(FetchDescriptor<DailyReaction>()).count, 0)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<DailyReply>()).count, 0)
+
+        // Missing or soft-deleted moments refuse both writes.
+        XCTAssertFalse(MacDailyFeedActions.toggleLike(momentID: "missing-id", in: context, dailyCirclesEnabled: true))
+        XCTAssertFalse(MacDailyFeedActions.toggleLike(momentID: "deleted-1", in: context, dailyCirclesEnabled: true))
+        XCTAssertNil(MacDailyFeedActions.addReply(momentID: "missing-id", text: "Hello", myName: "Robin", in: context, dailyCirclesEnabled: true))
+        XCTAssertNil(MacDailyFeedActions.addReply(momentID: "deleted-1", text: "Hello", myName: "Robin", in: context, dailyCirclesEnabled: true))
+        XCTAssertEqual(try context.fetch(FetchDescriptor<DailyReaction>()).count, 0)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<DailyReply>()).count, 0)
+
+        // A failing DailyReaction lookup never falls through to insert a duplicate reaction.
+        XCTAssertFalse(
+            MacDailyFeedActions.toggleLike(
+                momentID: "live-1",
+                in: context,
+                dailyCirclesEnabled: true,
+                reactionLookup: { _, _, _ in throw FakeLookupError.storeFailure }
+            )
+        )
+        XCTAssertEqual(try context.fetch(FetchDescriptor<DailyReaction>()).count, 0)
+
+        // Blank myName falls back to AuthorNames.label(isOwn: true) rather than persisting "".
+        let fallbackReply = try XCTUnwrap(
+            MacDailyFeedActions.addReply(momentID: "live-1", text: "Warm tea", myName: "   ", in: context, dailyCirclesEnabled: true)
+        )
+        XCTAssertEqual(fallbackReply.authorDisplayName, AuthorNames.label(isOwn: true, myName: "", partnerName: ""))
+        XCTAssertFalse(fallbackReply.authorDisplayName.isEmpty)
     }
 }
