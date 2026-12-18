@@ -235,5 +235,34 @@ final class WidgetSnapshotBuilderTests: XCTestCase {
         XCTAssertNil(WidgetDeepLink.pageLink(from: try XCTUnwrap(URL(string: "moments://open/"))))
         XCTAssertNil(WidgetDeepLink.pageLink(from: try XCTUnwrap(URL(string: "moments://open/photo/"))))
         XCTAssertNil(WidgetDeepLink.pageLink(from: try XCTUnwrap(URL(string: "moments://open/unknown/1"))))
+
+        // Reject whitespace, control characters, dot-traversal, empty segments, query, fragment, userinfo, and port.
+        let malformedURLs = [
+            "moments://open/photo/%20%20",
+            "moments://open/chapter/%20",
+            "moments://open/photo/p%201",
+            "moments://open/memory/m%091",
+            "moments://open/photo/p%0A1",
+            "moments://open/memory/m%001",
+            "moments://open/chapter/c%1F1",
+            "moments://open/photo/%2e%2e",
+            "moments://open/photo/a/../b",
+            "moments://open/photo/.",
+            "moments://open/photo/p-1/",
+            "moments://open/photo//p-1",
+            "moments://open/photo/p-1?foo=bar",
+            "moments://open/photo/p-1?",
+            "moments://open/photo/p-1#frag",
+            "moments://open/photo/p-1#",
+            "moments://user@open/photo/p-1",
+            "moments://user:pass@open/photo/p-1",
+            "moments://@open/photo/p-1",
+            "moments://open:8080/photo/p-1",
+            "moments://open/photo/" + String(repeating: "a", count: 257),
+        ]
+        for raw in malformedURLs {
+            let url = try XCTUnwrap(URL(string: raw), "Fixture must parse as URL: \(raw)")
+            XCTAssertNil(WidgetDeepLink.pageLink(from: url), "Expected malformed deep link to be rejected: \(raw)")
+        }
     }
 }

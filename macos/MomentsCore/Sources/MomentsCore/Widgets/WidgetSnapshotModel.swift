@@ -64,8 +64,19 @@ public enum WidgetDeepLink {
     }
 
     public static func pageLink(from url: URL) -> PageLink? {
-        guard url.scheme?.lowercased() == scheme, url.host?.lowercased() == host else { return nil }
-        return PageLink(path: url.path.hasPrefix("/") ? String(url.path.dropFirst()) : url.path)
+        guard let c = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              c.scheme?.lowercased() == scheme, c.host?.lowercased() == host,
+              c.user == nil, c.password == nil, c.port == nil, c.query == nil, c.fragment == nil else { return nil }
+        let rawPath = c.path.hasPrefix("/") ? String(c.path.dropFirst()) : c.path
+        guard let link = PageLink(path: rawPath), isValidIdentifier(link) else { return nil }
+        return link
+    }
+
+    private static func isValidIdentifier(_ link: PageLink) -> Bool {
+        let id: String = switch link { case .chapter(let s), .photo(let s), .memory(let s): s }
+        guard !id.isEmpty, id.count <= 256,
+              !id.unicodeScalars.contains(where: { CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.controlCharacters.contains($0) }) else { return false }
+        return !id.split(separator: "/", omittingEmptySubsequences: false).contains { $0.isEmpty || $0 == "." || $0 == ".." }
     }
 }
 

@@ -215,14 +215,38 @@ final class WidgetSnapshotCoordinatorTests: XCTestCase {
         MomentsApp.openPageLink(photoLink, selection: selection, container: container)
         XCTAssertEqual(selection.viewerRequest?.itemID, "photo-dl")
 
-        // Chapter link
+        // Chapter link (existing Trip and custom chapter UserGroup)
+        let customChapter = UserGroup(id: "group-chapter-dl", name: "Summer", kind: .chapter)
+        let nonChapterGroup = UserGroup(id: "group-stack-dl", name: "Stack", kind: .stack)
+        context.insert(customChapter)
+        context.insert(nonChapterGroup)
+        try context.save()
+
         XCTAssertTrue(MacNotificationRouter.shared.handleDeepLinkURL(try XCTUnwrap(URL(string: "moments://open/chapter/trip-dl"))))
         let chapterLink = try XCTUnwrap(MacNotificationRouter.shared.consumePendingLink())
         MomentsApp.openPageLink(chapterLink, selection: selection, container: container)
         XCTAssertEqual(selection.openTripID, "trip-dl")
+        XCTAssertEqual(selection.requestedDestination, .trips)
+
+        XCTAssertTrue(MacNotificationRouter.shared.handleDeepLinkURL(try XCTUnwrap(URL(string: "moments://open/chapter/group-chapter-dl"))))
+        let customChapterLink = try XCTUnwrap(MacNotificationRouter.shared.consumePendingLink())
+        MomentsApp.openPageLink(customChapterLink, selection: selection, container: container)
+        XCTAssertEqual(selection.openTripID, "group-chapter-dl")
+        XCTAssertEqual(selection.requestedDestination, .trips)
+
+        // Unknown, unassigned, and non-chapter group IDs must never open a bogus trip; fall back to Chapters list.
+        for badChapterID in ["does-not-exist", TimelineBuilder.unassignedTripID, "group-stack-dl"] {
+            selection.openViewer("photo-dl", in: ["photo-dl"])
+            selection.openTripID = "trip-dl"
+            MomentsApp.openPageLink(.chapter(badChapterID), selection: selection, container: container)
+            XCTAssertNil(selection.openTripID, "Invalid chapter ID \(badChapterID) must fall back to Chapters list")
+            XCTAssertNil(selection.viewerRequest)
+            XCTAssertEqual(selection.requestedDestination, .trips)
+        }
 
         // Invalid link rejected without mutating pendingLink
         XCTAssertFalse(MacNotificationRouter.shared.handleDeepLinkURL(try XCTUnwrap(URL(string: "moments://wrong/photo/photo-dl"))))
+        XCTAssertFalse(MacNotificationRouter.shared.handleDeepLinkURL(try XCTUnwrap(URL(string: "moments://open/photo/photo-dl?x=1"))))
         XCTAssertNil(MacNotificationRouter.shared.consumePendingLink())
     }
 }
