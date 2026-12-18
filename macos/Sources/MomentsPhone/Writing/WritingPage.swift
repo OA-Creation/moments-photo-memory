@@ -369,6 +369,7 @@ struct WritingPage: View {
     // Fullscreen viewing, the system zoom container (`PhoneNativeZoomScrollView`,
     // maple 2026-12-12) and native media playback (A-12).
     @State private var isChromeHidden = false
+    @State private var isEditingVoiceTranscript = false
     @State private var isPhotoZoomed = false
     @State private var zoomResetToken = 0
     @State private var liveGestureProviders = WritingLiveGestureProviders()
@@ -495,7 +496,7 @@ struct WritingPage: View {
     }
 
     private var isAnyWritingInputFocused: Bool {
-        isEditorFocused || focusedCommentTarget != nil
+        isEditorFocused || focusedCommentTarget != nil || isEditingVoiceTranscript
     }
 
     /// Only the Moments modal route (`zoomSession != nil`, Reduce Motion
@@ -524,7 +525,7 @@ struct WritingPage: View {
 
     private func scrubberVisibilityDecision(photoCount: Int) -> ViewerScrubberPolicy.VisibilityDecision {
         ViewerScrubberPolicy.evaluate(ViewerScrubberPolicy.VisibilityInput(
-            photoCount: photoCount, mode: mode, isInputFocused: isAnyWritingInputFocused,
+            photoCount: photoCount, mode: mode, isInputFocused: isAnyWritingInputFocused || actions.voiceRecordingPhotoID != nil,
             isChromeHidden: isChromeHidden, isPhotoZoomed: isPhotoZoomed,
             isDraggingToDismiss: isDraggingVertically, isDismissing: isDismissing,
             hasPresentedSheet: hasPresentedModalSheet || isShowingQuickSendModal || isShowingPostcard,
@@ -758,6 +759,12 @@ struct WritingPage: View {
                     )
                         .padding(.horizontal, PhoneMetrics.screenInset)
                         .padding(.top, 8)
+                    if actions.isVoiceMemoriesEnabled, let notice = actions.voiceInterruptionNotice {
+                        PhoneVoiceInterruptionToast(message: notice) { actions.dismissVoiceNotices() }
+                            .padding(.horizontal, PhoneMetrics.screenInset)
+                            .padding(.top, 6)
+                            .transition(.opacity)
+                    }
                     Spacer(minLength: 0)
                 }
                 .ignoresSafeArea(.keyboard)
@@ -857,6 +864,17 @@ struct WritingPage: View {
         }
         .toolbar(.hidden, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                if isEditingVoiceTranscript {
+                    Spacer()
+                    Button(String(localized: "Done", table: "Voice")) {
+                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                    }
+                    .accessibilityIdentifier("writing.voice.editDone")
+                }
+            }
+        }
         .statusBarHidden(fullscreen)
         .phoneInteractivePopEnabled()
         .tint(Paper.accent)
@@ -922,6 +940,8 @@ struct WritingPage: View {
             isScrubbingFilmstrip = false
             videoController.stop()
             livePhotoLoader.stop()
+            actions.finishVoiceRecordingIfActive()
+            actions.stopVoicePlayback()
             if !didSendDailyQuickSend {
                 commitWritingIfNeeded(settleToReading: false)
             }
@@ -937,6 +957,7 @@ struct WritingPage: View {
                 }
             case .background:
                 videoController.pause()
+                actions.handleVoiceSceneBackground()
                 if !isCurrentlyAnsweringBlindBox { commitForBackground() }
             case .active:
                 break
@@ -1306,6 +1327,8 @@ struct WritingPage: View {
     private func resolveMediaPlayback(for id: String, screenSize: CGSize) async {
         videoController.stop()
         livePhotoLoader.stop()
+        actions.finishVoiceRecordingIfActive()
+        actions.stopVoicePlayback()
         isLivePhotoPlaying = false
 
         await TransitionFreezeGate.shared.waitUntilSettled()
@@ -1851,7 +1874,7 @@ struct WritingPage: View {
                 }
             }
 
-            TextField(ritual.isAnsweringBlindBox ? PhoneCoupleRitualPolicy.answerBlindBoxPrompt : String(localized: "Write a memory…"), text: activeDraftBinding, axis: .vertical)
+            let editorField = TextField(ritual.isAnsweringBlindBox ? PhoneCoupleRitualPolicy.answerBlindBoxPrompt : String(localized: "Write a memory…"), text: activeDraftBinding, axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(PaperType.memory)
                 .foregroundStyle(Paper.ink)
@@ -1876,6 +1899,13 @@ struct WritingPage: View {
                     )
                     .allowsHitTesting(false)
                 )
+            if actions.isVoiceMemoriesEnabled && !isLocalOnlyPhoto {
+                PhoneVoiceRecorderControl(photoID: ownWritingTargetID, onWillStartRecording: {
+                    isEditorFocused = false; videoController.pause()
+                }) { editorField }
+            } else {
+                editorField
+            }
 
             if ritual.isAnsweringBlindBox {
                 if !activeDraftBinding.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -2042,6 +2072,7 @@ struct WritingPage: View {
         return ScrollView(.vertical, showsIndicators: false) {
             content
         }
+        .scrollDismissesKeyboard(.interactively)
         .scrollBounceBehavior(.basedOnSize)
         .frame(height: resolvedScrollHeight)
         .phoneGlassPanel(solid: true)
@@ -2076,7 +2107,20 @@ struct WritingPage: View {
             glossary: translationGlossary,
             commentsByMemoryID: { (id: String) in actions.comments(for: id) }
         )
+        let voiceEnabled = actions.isVoiceMemoriesEnabled && !isLocalOnlyPhoto
+        let targetID = ownWritingTargetID
+        let masksPartnerVoice = ritual.isAnsweringBlindBox || memories.contains { !$0.isOwn && $0.isMasked }
+        let visibleVoices = voiceEnabled
+            ? PhoneVoiceGestureRule.visibleVoices(actions.voiceMemories(for: targetID, myName: myName, partnerName: partnerName), masksPartner: masksPartnerVoice)
+            : (partner: [VoiceStripItem](), own: [VoiceStripItem]())
+        let hasPartnerText = memories.contains { !$0.isOwn }
+        let lastPartnerIndex = memories.lastIndex { !$0.isOwn }
         return VStack(alignment: .leading, spacing: 12) {
+            if voiceEnabled, !visibleVoices.partner.isEmpty, !hasPartnerText {
+                Text(verbatim: AuthorNames.label(isOwn: false, myName: myName, partnerName: partnerName))
+                    .font(.caption.weight(.semibold)).foregroundStyle(Paper.partner)
+                PhoneVoiceStripsList(items: visibleVoices.partner, glossary: translationGlossary)
+            }
             if !memories.isEmpty {
                 WritingMemoriesTranslationList(pageTranslationItems: pageTranslationItems) { firstMissingPackItemID, downloadLanguagePack in
                     VStack(alignment: .leading, spacing: 14) {
@@ -2099,15 +2143,25 @@ struct WritingPage: View {
                                 aiLastOrganizedAt: item.isOwn ? aiLastOrganizedAt : nil,
                                 isWaitingForPartner: item.isOwn && ritual.isWaitingForPartner
                             )
+                            if voiceEnabled, index == lastPartnerIndex, !visibleVoices.partner.isEmpty {
+                                PhoneVoiceStripsList(items: visibleVoices.partner, glossary: translationGlossary)
+                            }
                         }
                     }
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("writing.memory")
                 }
             }
+            if voiceEnabled, !visibleVoices.own.isEmpty {
+                if !hasOwn {
+                    Text(verbatim: AuthorNames.label(isOwn: true, myName: myName, partnerName: partnerName))
+                        .font(.caption.weight(.semibold)).foregroundStyle(Paper.accent)
+                }
+                PhoneVoiceStripsList(items: visibleVoices.own, glossary: translationGlossary) { isEditingVoiceTranscript = $0 }
+            }
 
             if !hasOwn {
-                Button {
+                let promptButton = Button {
                     startEditing()
                 } label: {
                     Text(ritual.isAnsweringBlindBox ? PhoneCoupleRitualPolicy.answerBlindBoxPrompt : String(localized: "Write a memory…"))
@@ -2125,6 +2179,11 @@ struct WritingPage: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("writing.prompt")
+                if voiceEnabled {
+                    PhoneVoiceRecorderControl(photoID: targetID, onWillStartRecording: { videoController.pause() }) { promptButton }
+                } else {
+                    promptButton
+                }
 
                 if case .failed(let reason) = aiStatusMark {
                     WritingAIFailureRow(
@@ -2132,6 +2191,18 @@ struct WritingPage: View {
                         onRetry: retryAI,
                         onOpenSettings: { router.showSettings() }
                     )
+                }
+            } else if voiceEnabled {
+                let ownCount = actions.ownVoiceCount(for: targetID)
+                PhoneVoiceRecorderControl(photoID: targetID, onWillStartRecording: { videoController.pause() }) {
+                    HStack(spacing: 6) {
+                        Text("Voice memories", tableName: "Voice").font(.caption).foregroundStyle(Paper.muted)
+                        if ownCount > 0 {
+                            Text(String(localized: "\(ownCount) / \(VoiceMemoryRules.maxPerPhotoPerAuthor) clips", table: "Voice"))
+                                .font(.caption2.monospacedDigit()).foregroundStyle(Paper.muted)
+                        }
+                        Spacer(minLength: 0)
+                    }
                 }
             }
         }
@@ -2497,6 +2568,8 @@ struct WritingPage: View {
         guard nextCanonicalID != previousID else { return }
         videoController.stop()
         livePhotoLoader.stop()
+        actions.finishVoiceRecordingIfActive()
+        actions.stopVoicePlayback()
         if isLocalOnlyPhoto, let previousDeckPhoto = activeDeckPhoto {
             flushLocalDraftIfDirty(for: previousDeckPhoto, markSavedIndicator: false)
         } else {
@@ -2797,6 +2870,10 @@ struct WritingPage: View {
     private func handleBackdropSingleTap() {
         if isEditorFocused {
             isEditorFocused = false
+            return
+        }
+        if isEditingVoiceTranscript {
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
             return
         }
         let hasPendingLocalEdits: Bool = draftHasUnsavedEdits

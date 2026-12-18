@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import MomentsCore
 import Observation
@@ -179,6 +180,29 @@ struct PhoneRecentMediaIndex: Equatable, Sendable {
     let badgesByMediaID: [String: PhoneMediaBadge]
 }
 
+/// Injectable iOS microphone permission check/request so real launches check
+/// `AVAudioApplication` on first record tap while unit/UI tests stay deterministic.
+enum PhoneMicrophonePermission: Equatable, Sendable { case granted, denied, undetermined }
+
+struct PhoneMicrophonePermissionClient: Sendable {
+    let status: @Sendable () -> PhoneMicrophonePermission
+    let request: @Sendable () async -> Bool
+
+    static let live = PhoneMicrophonePermissionClient(
+        status: {
+            switch AVAudioApplication.shared.recordPermission {
+            case .granted: return .granted
+            case .denied: return .denied
+            case .undetermined: return .undetermined
+            @unknown default: return .denied
+            }
+        },
+        request: { await AVAudioApplication.requestRecordPermission() }
+    )
+
+    static let alwaysGranted = PhoneMicrophonePermissionClient(status: { .granted }, request: { true })
+}
+
 /// The actions iPhone pages take on photos and memories — writing a memory
 /// (with debounced draft saving, switching away without loss, and finishing
 /// through the shared `PhotoNoteService`), adding comments, and toggling
@@ -231,6 +255,18 @@ final class PhoneActions {
     private(set) var recentSyncRevision = 0
     private(set) var stampsRevision = 0
     private(set) var pendingSealedPhotoIDs: Set<String> = []
+    private(set) var voiceRevision = 0
+    private(set) var voiceActivePlaybackTime: TimeInterval?
+    private(set) var voiceAvailabilityByID: [String: VoiceStripAudioAvailability] = [:]
+    private(set) var voiceModelDownloadByID: [String: (locale: String, progress: Double?)] = [:]
+    private(set) var voiceTranscriptionFailedIDs: Set<String> = []
+    private(set) var voiceRecordingPhotoID: String?
+    private(set) var voiceInterruptionNotice: String?
+    private(set) var voiceErrorNotice: String?
+    var isVoiceMemoriesEnabled: Bool { voiceMemoriesEnabled() }
+    var voiceRecorderState: VoiceRecorderState { voiceRecorder.state }
+    var voiceLivePeaks: [Float] { voiceRecorder.livePeaks }
+    var voicePlaybackState: VoicePlaybackState { voicePlayer.state }
 
     @ObservationIgnored private let store: LibraryStore
     @ObservationIgnored private let context: ModelContext
@@ -238,6 +274,21 @@ final class PhoneActions {
     @ObservationIgnored private let autosaveDelay: Duration
     @ObservationIgnored private let commentDraftsDefaults: UserDefaults?
     @ObservationIgnored private let onLocalSave: (Set<SyncRecordKey>, Set<SyncRecordKey>) -> Void
+    @ObservationIgnored private let voiceAudioStore: VoiceAudioStore
+    @ObservationIgnored private let voiceRecorder: VoiceRecorder
+    @ObservationIgnored private let voicePlayer: VoicePlayer
+    @ObservationIgnored private let voiceTranscriber: VoiceTranscriber
+    @ObservationIgnored private let voiceMemoriesEnabled: @Sendable () -> Bool
+    @ObservationIgnored private let voiceMicPermission: PhoneMicrophonePermissionClient
+    @ObservationIgnored private var isRequestingVoiceMicPermission = false
+    @ObservationIgnored private var voicePlaybackTimer: Task<Void, Never>?
+    @ObservationIgnored private var voicePlaybackAnchor: (date: Date, time: TimeInterval, rate: Float, duration: TimeInterval)?
+    @ObservationIgnored private var voicePlaybackRate: VoicePlaybackRate = .normal
+    @ObservationIgnored private var voicePlaybackRequestToken: UInt64 = 0
+    @ObservationIgnored private var pinnedVoicePlaybackID: String?
+    @ObservationIgnored private(set) var lastVoiceCommitTask: Task<VoiceStripItem?, Never>?
+    @ObservationIgnored private(set) var lastVoicePlaybackTask: Task<Void, Never>?
+    @ObservationIgnored private(set) var lastVoiceDeleteTask: Task<Void, Never>?
     @ObservationIgnored private var writingSessions: [String: WritingSession] = [:]
     @ObservationIgnored private var contextSaveGeneration = 0
     @ObservationIgnored private var mediaSaveGeneration = 0
@@ -283,6 +334,11 @@ final class PhoneActions {
         let saveGeneration: Int
     }
     private struct StampsCacheKey: Equatable { let stampsRevision, writtenTextRevision, saveGeneration: Int }
+    private struct VoiceCacheKey: Equatable { let voiceRevision, writtenTextRevision, saveGeneration: Int }
+    struct PhoneVoiceRecord: Equatable, Sendable {
+        let id, mediaID, authorAccountID, audioSHA256: String; let isOwn: Bool; let durationSeconds: Double
+        let waveformBins: Data; let transcript, transcriptLocale: String?; let transcriptStatus: VoiceTranscriptState; let createdAt, updatedAt: Date
+    }
     private struct WritingSupplementaryCacheKey: Equatable {
         let photoPlaceRevision: Int
         let writtenTextRevision: Int
@@ -317,6 +373,8 @@ final class PhoneActions {
     @ObservationIgnored private var cachedRecentDraftsByCloudID: [String: String] = [:]
     @ObservationIgnored private var cachedStampsKey: StampsCacheKey?
     @ObservationIgnored private var cachedStampsByMemoryID: [String: [MemoryStampEntry]] = [:]
+    @ObservationIgnored private var cachedVoiceKey: VoiceCacheKey?
+    @ObservationIgnored private var cachedVoiceRecordsByPhotoID: [String: [PhoneVoiceRecord]] = [:]
     @ObservationIgnored private var cachedSupplementaryKey: WritingSupplementaryCacheKey?
     @ObservationIgnored private var cachedSupplementaryByPhotoID: [String: CachedWritingSupplementaryEntry] = [:]
 
@@ -362,6 +420,12 @@ final class PhoneActions {
         notes: PhotoNoteService,
         autosaveDelay: Duration = PhoneActions.defaultAutosaveDelay,
         commentDraftsDefaults: UserDefaults? = nil,
+        voiceAudioStore: VoiceAudioStore? = nil,
+        voiceRecorder: VoiceRecorder? = nil,
+        voicePlayer: VoicePlayer? = nil,
+        voiceTranscriber: VoiceTranscriber? = nil,
+        voiceMemoriesEnabled: (@Sendable () -> Bool)? = nil,
+        voiceMicPermission: PhoneMicrophonePermissionClient = .live,
         onLocalSave: @escaping (Set<SyncRecordKey>, Set<SyncRecordKey>) -> Void = { _, _ in }
     ) {
         self.store = store
@@ -369,14 +433,25 @@ final class PhoneActions {
         self.notes = notes
         self.autosaveDelay = autosaveDelay
         self.commentDraftsDefaults = commentDraftsDefaults
+        let resolvedVoiceEnabled: @Sendable () -> Bool = voiceMemoriesEnabled ?? { VoiceMemoriesFlag.isEnabled }
+        self.voiceMemoriesEnabled = resolvedVoiceEnabled
+        self.voiceMicPermission = voiceMicPermission
+        self.voiceAudioStore = voiceAudioStore ?? VoiceAudioStore.shared
+        self.voiceRecorder = voiceRecorder ?? VoiceRecorder(isEnabled: resolvedVoiceEnabled)
+        self.voicePlayer = voicePlayer ?? VoicePlayer(isEnabled: resolvedVoiceEnabled)
+        self.voiceTranscriber = voiceTranscriber ?? VoiceTranscriber(isEnabled: resolvedVoiceEnabled)
         self.onLocalSave = onLocalSave
         if let persisted = commentDraftsDefaults?.dictionary(forKey: Self.commentDraftsDefaultsKey) as? [String: String] {
             self.commentDrafts = persisted.filter { !$0.value.isEmpty }
         }
+        self.voiceRecorder.onAutoFinalized = { [weak self] finished in self?.handleAutoFinalizedVoiceRecording(finished) }
+        self.voiceRecorder.onAutoDiscarded = { [weak self] _ in self?.voiceRecordingPhotoID = nil }
+        self.voicePlayer.onActiveVoiceChanged = { [weak self] activeID in self?.handleActiveVoicePlaybackChanged(activeID) }
         let targetContainerID = ObjectIdentifier(context.container)
         let targetContextID = ObjectIdentifier(context)
         let mediaEntityName = String(describing: MediaItem.self)
         let stampEntityName = String(describing: MemoryStamp.self)
+        let voiceEntityName = String(describing: VoiceMemory.self)
         contextSaveObserver = NotificationCenter.default.addObserver(
             forName: ModelContext.didSave,
             object: nil,
@@ -391,6 +466,7 @@ final class PhoneActions {
             let changes = LibraryStore.changes(in: notification.userInfo)
             let touchesMedia: Bool = !changes.isKnown || changes.touchedEntities.contains(mediaEntityName)
             let touchesStamps: Bool = !changes.isKnown || changes.touchedEntities.contains(stampEntityName)
+            let touchesVoice: Bool = !changes.isKnown || changes.touchedEntities.contains(voiceEntityName)
             let hasInsertedOrDeletedMedia: Bool = !changes.isKnown
                 || changes.inserted.contains(where: { $0.entityName == mediaEntityName })
                 || changes.deleted.contains(where: { $0.entityName == mediaEntityName })
@@ -399,6 +475,7 @@ final class PhoneActions {
                     guard let self else { return }
                     self.contextSaveGeneration &+= 1
                     if touchesStamps && self.nonMediaLocalSaveDepth == 0 { self.stampsRevision &+= 1 }
+                    if touchesVoice && self.nonMediaLocalSaveDepth == 0 { self.voiceRevision &+= 1 }
                     if self.nonMediaLocalSaveDepth > 0 {
                         if hasInsertedOrDeletedMedia {
                             self.mediaSaveGeneration &+= 1
@@ -415,6 +492,7 @@ final class PhoneActions {
                     guard let self else { return }
                     self.contextSaveGeneration &+= 1
                     if touchesStamps { self.stampsRevision &+= 1 }
+                    if touchesVoice { self.voiceRevision &+= 1 }
                     if touchesMedia {
                         self.mediaSaveGeneration &+= 1
                     }
@@ -441,9 +519,9 @@ final class PhoneActions {
             queue: nil
         ) { [weak self] _ in
             if Thread.isMainThread {
-                MainActor.assumeIsolated { self?.flushAllDrafts() }
+                MainActor.assumeIsolated { self?.flushAllDrafts(); self?.handleVoiceSceneBackground() }
             } else {
-                Task { @MainActor [weak self] in self?.flushAllDrafts() }
+                Task { @MainActor [weak self] in self?.flushAllDrafts(); self?.handleVoiceSceneBackground() }
             }
         }
     }
@@ -2200,6 +2278,305 @@ final class PhoneActions {
         LibraryDecisions.shared.set(sorted, forKey: key)
         recentSyncRevision &+= 1
         return true
+    }
+
+    // MARK: Voice memories (V14-7)
+
+    func voiceRecordsByPhotoID() -> [String: [PhoneVoiceRecord]] {
+        guard isVoiceMemoriesEnabled else { return [:] }
+        _ = voiceRevision; _ = store.writtenTextRevision
+        let key = VoiceCacheKey(voiceRevision: voiceRevision, writtenTextRevision: store.writtenTextRevision, saveGeneration: contextSaveGeneration)
+        if cachedVoiceKey == key { return cachedVoiceRecordsByPhotoID }
+        let rows = (try? context.fetch(FetchDescriptor<VoiceMemory>(sortBy: [SortDescriptor(\VoiceMemory.createdAt), SortDescriptor(\VoiceMemory.id)]))) ?? []
+        var grouped: [String: [PhoneVoiceRecord]] = [:]
+        for r in rows {
+            grouped[r.mediaID, default: []].append(PhoneVoiceRecord(
+                id: r.id, mediaID: r.mediaID, authorAccountID: r.authorAccountID, audioSHA256: r.audioSHA256,
+                isOwn: AuthorNames.isLocal(r.authorAccountID), durationSeconds: r.durationSeconds, waveformBins: r.waveformBins,
+                transcript: r.transcript, transcriptLocale: r.transcriptLocale, transcriptStatus: r.transcriptStatus, createdAt: r.createdAt, updatedAt: r.updatedAt
+            ))
+        }
+        cachedVoiceKey = key; cachedVoiceRecordsByPhotoID = grouped; return grouped
+    }
+
+    func voiceMemories(for photoID: String, myName: String = AuthorNames.label(isOwn: true), partnerName: String = AuthorNames.label(isOwn: false)) -> [VoiceStripItem] {
+        (voiceRecordsByPhotoID()[photoID] ?? []).map {
+            VoiceStripItem(
+                id: $0.id, mediaID: $0.mediaID, isOwn: $0.isOwn,
+                authorDisplayName: AuthorNames.label(isOwn: $0.isOwn, myName: myName, partnerName: partnerName),
+                durationSeconds: $0.durationSeconds, waveformBins: $0.waveformBins,
+                transcript: $0.transcript, transcriptLocale: $0.transcriptLocale, transcriptStatus: $0.transcriptStatus
+            )
+        }
+    }
+
+    func ownVoiceCount(for photoID: String) -> Int { (voiceRecordsByPhotoID()[photoID] ?? []).filter(\.isOwn).count }
+    func canRecordVoice(for photoID: String) -> Bool { isVoiceMemoriesEnabled && VoiceMemoryRules.canRecordMore(existingCountForAuthor: ownVoiceCount(for: photoID)) }
+    var currentVoiceMicPermission: PhoneMicrophonePermission { voiceMicPermission.status() }
+    func dismissVoiceNotices() { voiceInterruptionNotice = nil; voiceErrorNotice = nil }
+    func finishVoiceRecordingIfActive() { if voiceRecordingPhotoID != nil { _ = finishVoiceRecording() } }
+    func cancelVoiceRecording() { voiceRecordingPhotoID = nil; voiceErrorNotice = nil; voiceRecorder.cancelRecording() }
+    func handleVoiceSceneBackground() { _ = voiceRecorder.handleSceneEnteredBackground() }
+    func stopVoicePlayback() { voicePlaybackRequestToken &+= 1; voicePlayer.stop(); stopVoicePlaybackTimer(); voiceActivePlaybackTime = nil }
+
+    private static var micDeniedCopy: String {
+        String(localized: "Couldn’t start recording. Check microphone access in Settings.", table: "Voice")
+    }
+
+    @discardableResult
+    func startVoiceRecording(for photoID: String) -> Bool {
+        guard canRecordVoice(for: photoID) else { return false }
+        voiceErrorNotice = nil; voiceInterruptionNotice = nil
+        switch voiceMicPermission.status() {
+        case .granted:
+            return beginAuthorizedVoiceRecording(for: photoID)
+        case .denied:
+            voiceRecordingPhotoID = nil; voiceErrorNotice = Self.micDeniedCopy; return false
+        case .undetermined:
+            return false
+        }
+    }
+
+    @discardableResult
+    func requestVoiceRecording(for photoID: String) async -> Bool {
+        guard canRecordVoice(for: photoID) else { return false }
+        voiceErrorNotice = nil; voiceInterruptionNotice = nil
+        switch voiceMicPermission.status() {
+        case .granted:
+            return beginAuthorizedVoiceRecording(for: photoID)
+        case .denied:
+            voiceRecordingPhotoID = nil; voiceErrorNotice = Self.micDeniedCopy; return false
+        case .undetermined:
+            guard !isRequestingVoiceMicPermission else { return false }
+            isRequestingVoiceMicPermission = true
+            let granted = await voiceMicPermission.request()
+            isRequestingVoiceMicPermission = false
+            guard granted, canRecordVoice(for: photoID) else {
+                voiceRecordingPhotoID = nil; voiceErrorNotice = Self.micDeniedCopy; return false
+            }
+            return beginAuthorizedVoiceRecording(for: photoID)
+        }
+    }
+
+    private func beginAuthorizedVoiceRecording(for photoID: String) -> Bool {
+        do { try voiceRecorder.startRecording(); voiceRecordingPhotoID = photoID; return true } catch {
+            voiceRecordingPhotoID = nil; voiceErrorNotice = Self.micDeniedCopy; return false
+        }
+    }
+
+    @discardableResult
+    func finishVoiceRecording() -> Bool {
+        guard let photoID = voiceRecordingPhotoID else { return false }
+        voiceRecordingPhotoID = nil
+        do {
+            let finished = try voiceRecorder.stopRecording()
+            lastVoiceCommitTask = Task { @MainActor [weak self] in await self?.commitFinishedVoiceRecording(finished, for: photoID) }
+            return true
+        } catch VoiceRecorderError.tooShort {
+            voiceErrorNotice = String(localized: "Recording was too short to keep.", table: "Voice"); return false
+        } catch {
+            voiceErrorNotice = Self.micDeniedCopy; return false
+        }
+    }
+
+    func toggleVoicePlayback(for item: VoiceStripItem) {
+        guard isVoiceMemoriesEnabled else { return }
+        switch voicePlayer.state {
+        case .playing(let id, _, _, _) where id == item.id:
+            voicePlaybackRequestToken &+= 1; voicePlayer.pause(); stopVoicePlaybackTimer(); return
+        case .paused(let id, let t, let d, let r) where id == item.id:
+            voicePlaybackRequestToken &+= 1
+            if voicePlayer.resume() { startVoicePlaybackTimer(startTime: t, duration: d, rate: r) }
+            return
+        default: break
+        }
+        voicePlaybackRequestToken &+= 1
+        let token = voicePlaybackRequestToken
+        let expectedSHA = voiceRecordsByPhotoID()[item.mediaID]?.first(where: { $0.id == item.id })?.audioSHA256
+        lastVoicePlaybackTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            if let found = await self.voiceAudioStore.existingAudio(for: item.id) {
+                await self.voiceAudioStore.touchAccessDate(for: item.id)
+                guard self.voicePlaybackRequestToken == token else { return }
+                self.startLocalVoicePlayback(item: item, url: found.url); return
+            }
+            guard let expectedSHA else {
+                if self.voicePlaybackRequestToken == token { self.voiceAvailabilityByID[item.id] = .offlineUnavailable }
+                return
+            }
+            guard self.voicePlaybackRequestToken == token else { return }
+            self.voiceAvailabilityByID[item.id] = .fetching
+            let fetched = await self.voiceAudioStore.fetchAudioOnDemand(voiceID: item.id, expectedSHA256: expectedSHA, isOwn: item.isOwn)
+            guard self.voicePlaybackRequestToken == token else { return }
+            if let fetched {
+                self.voiceAvailabilityByID.removeValue(forKey: item.id); self.startLocalVoicePlayback(item: item, url: fetched)
+            } else {
+                self.voiceAvailabilityByID[item.id] = .offlineUnavailable
+            }
+        }
+    }
+
+    func seekVoicePlayback(for item: VoiceStripItem, progress: Double) {
+        guard isVoiceMemoriesEnabled, voicePlayer.state.activeVoiceID == item.id else { return }
+        let target = min(item.durationSeconds, max(0, progress * item.durationSeconds))
+        voicePlayer.seek(to: target); voiceActivePlaybackTime = target
+        if case .playing(_, _, let dur, let rate) = voicePlayer.state { startVoicePlaybackTimer(startTime: target, duration: dur, rate: rate) }
+    }
+
+    func cycleVoicePlaybackSpeed() {
+        guard isVoiceMemoriesEnabled else { return }
+        voicePlaybackRate = voicePlaybackRate.next; voicePlayer.setRate(voicePlaybackRate)
+        if case .playing(_, let t, let d, let r) = voicePlayer.state { startVoicePlaybackTimer(startTime: voiceActivePlaybackTime ?? t, duration: d, rate: r) }
+    }
+
+    func saveVoiceTranscript(_ text: String?, for voiceID: String) {
+        guard isVoiceMemoriesEnabled, let row = fetchVoiceMemory(id: voiceID), AuthorNames.isLocal(row.authorAccountID) else { return }
+        let u = VoiceTranscriptState.applyUserEdit(text: text, currentLocale: row.transcriptLocale)
+        row.transcript = u.transcript; row.transcriptLocale = u.locale; row.transcriptStatusRaw = u.state.rawValue; row.updatedAt = .now
+        voiceTranscriptionFailedIDs.remove(voiceID); voiceModelDownloadByID.removeValue(forKey: voiceID)
+        if saveNonMediaLocally() { onLocalSave([SyncRecordKey(.voiceMemory, row.id)], []); voiceRevision &+= 1 }
+    }
+
+    func retranscribeVoice(voiceID: String, locale: Locale = .autoupdatingCurrent) {
+        guard isVoiceMemoriesEnabled, let row = fetchVoiceMemory(id: voiceID), AuthorNames.isLocal(row.authorAccountID) else { return }
+        row.transcriptStatusRaw = VoiceTranscriptState.pending.rawValue
+        if saveNonMediaLocally() { voiceRevision &+= 1 }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            guard let found = await self.voiceAudioStore.existingAudio(for: voiceID) else {
+                self.voiceAvailabilityByID[voiceID] = .offlineUnavailable; return
+            }
+            self.startVoiceTranscription(voiceID: voiceID, fileURL: found.url, locale: locale, forceOverwrite: true)
+        }
+    }
+
+    func downloadVoiceTranscriptionModel(voiceID: String, localeIdentifier: String) {
+        guard isVoiceMemoriesEnabled else { return }
+        voiceModelDownloadByID[voiceID] = (locale: localeIdentifier, progress: 0)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let installed = try await self.voiceTranscriber.downloadModel(for: Locale(identifier: localeIdentifier)) { [weak self] p in
+                    Task { @MainActor in self?.voiceModelDownloadByID[voiceID] = (locale: localeIdentifier, progress: p) }
+                }
+                self.voiceModelDownloadByID.removeValue(forKey: voiceID)
+                if installed { self.retranscribeVoice(voiceID: voiceID, locale: Locale(identifier: localeIdentifier)) }
+            } catch { self.voiceModelDownloadByID.removeValue(forKey: voiceID); self.voiceTranscriptionFailedIDs.insert(voiceID) }
+        }
+    }
+
+    @discardableResult
+    func deleteVoiceMemory(id voiceID: String) -> Bool {
+        guard isVoiceMemoriesEnabled, let row = fetchVoiceMemory(id: voiceID), AuthorNames.isLocal(row.authorAccountID) else { return false }
+        if voicePlayer.state.activeVoiceID == voiceID { stopVoicePlayback() }
+        context.delete(row); guard saveNonMediaLocally() else { return false }
+        let store = voiceAudioStore
+        lastVoiceDeleteTask = Task { await store.removeAudio(voiceID: voiceID, bucket: nil) }
+        voiceAvailabilityByID.removeValue(forKey: voiceID); voiceModelDownloadByID.removeValue(forKey: voiceID); voiceTranscriptionFailedIDs.remove(voiceID)
+        onLocalSave([], [SyncRecordKey(.voiceMemory, voiceID)]); voiceRevision &+= 1; return true
+    }
+
+    private func commitFinishedVoiceRecording(_ finished: FinishedVoiceRecording, for photoID: String) async -> VoiceStripItem? {
+        let voiceID = UUID().uuidString, stagingURL = finished.fileURL, store = voiceAudioStore
+        let stored: StoredVoiceAudio
+        do {
+            stored = try await store.storeAudio(
+                from: stagingURL, voiceID: voiceID, bucket: .own,
+                durationSeconds: finished.durationSeconds, expectedSHA256: finished.sha256
+            )
+            await Self.removeStagingFileOffMain(stagingURL)
+        } catch {
+            await Self.removeStagingFileOffMain(stagingURL)
+            voiceErrorNotice = Self.micDeniedCopy; return nil
+        }
+        let voice = VoiceMemory(
+            id: voiceID, mediaID: photoID, authorAccountID: MomentsAccount.localID, durationSeconds: finished.durationSeconds,
+            byteCount: stored.byteCount, audioSHA256: stored.sha256, waveformBins: finished.waveformBins, transcriptStatusRaw: VoiceTranscriptState.pending.rawValue
+        )
+        context.insert(voice)
+        guard saveNonMediaLocally() else {
+            Task { await store.removeAudio(voiceID: voiceID, bucket: .own) }; return nil
+        }
+        onLocalSave([SyncRecordKey(.voiceMemory, voiceID)], []); voiceRevision &+= 1
+        startVoiceTranscription(voiceID: voiceID, fileURL: stored.fileURL, locale: .autoupdatingCurrent, forceOverwrite: false)
+        return VoiceStripItem(voice: voice, isOwn: true, authorDisplayName: AuthorNames.label(isOwn: true))
+    }
+
+    private static func removeStagingFileOffMain(_ url: URL) async {
+        await Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: url) }.value
+    }
+
+    private func handleAutoFinalizedVoiceRecording(_ finished: FinishedVoiceRecording) {
+        guard let photoID = voiceRecordingPhotoID else {
+            let url = finished.fileURL; Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: url) }; return
+        }
+        voiceRecordingPhotoID = nil
+        lastVoiceCommitTask = Task { @MainActor [weak self] in
+            guard let self, let saved = await self.commitFinishedVoiceRecording(finished, for: photoID) else { return nil }
+            let dur = VoiceMemoryRules.formatDuration(finished.durationSeconds)
+            self.voiceInterruptionNotice = switch finished.autoFinalizedReason {
+            case .reachedMaxDuration: String(localized: "Voice memory saved at the 3-minute limit.", table: "Voice")
+            case .audioInterruption: String(localized: "Recording saved after interruption (\(dur)). Nothing was lost.", table: "Voice")
+            case .enteredBackground, nil: String(localized: "Recording saved automatically (\(dur)). Nothing was lost.", table: "Voice")
+            }
+            return saved
+        }
+    }
+
+    private func startVoiceTranscription(voiceID: String, fileURL: URL, locale: Locale, forceOverwrite: Bool) {
+        voiceTranscriptionFailedIDs.remove(voiceID); voiceModelDownloadByID.removeValue(forKey: voiceID)
+        let cur = fetchVoiceMemory(id: voiceID), st = cur?.transcriptStatus ?? .pending, tx = cur?.transcript, loc = cur?.transcriptLocale
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.voiceAudioStore.pin(voiceID: voiceID)
+            defer { Task { await self.voiceAudioStore.unpin(voiceID: voiceID) } }
+            let outcome = await self.voiceTranscriber.transcribe(fileURL: fileURL, locale: locale, currentState: st, currentTranscript: tx, currentLocale: loc, forceOverwrite: forceOverwrite)
+            guard let row = self.fetchVoiceMemory(id: voiceID) else { return }
+            switch outcome {
+            case .disabled: break
+            case .completed(let u):
+                let changed = row.transcript != u.transcript || row.transcriptLocale != u.locale
+                row.transcript = u.transcript; row.transcriptLocale = u.locale; row.transcriptStatusRaw = u.state.rawValue
+                if changed { row.updatedAt = .now }
+                if self.saveNonMediaLocally() { if changed { self.onLocalSave([SyncRecordKey(.voiceMemory, row.id)], []) }; self.voiceRevision &+= 1 }
+            case .modelDownloadRequired(let localeID, let u):
+                row.transcriptStatusRaw = u.state.rawValue; self.voiceModelDownloadByID[voiceID] = (locale: localeID, progress: nil)
+                if self.saveNonMediaLocally() { self.voiceRevision &+= 1 }
+            case .failed(let u):
+                row.transcriptStatusRaw = u.state.rawValue; self.voiceTranscriptionFailedIDs.insert(voiceID); if self.saveNonMediaLocally() { self.voiceRevision &+= 1 }
+            case .unavailable(let u):
+                row.transcriptStatusRaw = u.state.rawValue; if self.saveNonMediaLocally() { self.voiceRevision &+= 1 }
+            }
+        }
+    }
+
+    private func startLocalVoicePlayback(item: VoiceStripItem, url: URL) {
+        do {
+            try voicePlayer.play(voiceID: item.id, fileURL: url)
+            if case .playing(_, let t, let d, let r) = voicePlayer.state { startVoicePlaybackTimer(startTime: t, duration: max(d, item.durationSeconds), rate: r) }
+        } catch { voiceAvailabilityByID[item.id] = .offlineUnavailable }
+    }
+
+    private func handleActiveVoicePlaybackChanged(_ activeID: String?) {
+        if let prev = pinnedVoicePlaybackID, prev != activeID { let s = voiceAudioStore; Task { await s.unpin(voiceID: prev) } }
+        pinnedVoicePlaybackID = activeID
+        if let activeID { let s = voiceAudioStore; Task { await s.pin(voiceID: activeID) } } else { stopVoicePlaybackTimer(); voiceActivePlaybackTime = nil }
+    }
+
+    private func startVoicePlaybackTimer(startTime: TimeInterval, duration: TimeInterval, rate: VoicePlaybackRate) {
+        stopVoicePlaybackTimer(); voicePlaybackAnchor = (Date(), startTime, rate.rawValue, duration); voiceActivePlaybackTime = startTime
+        voicePlaybackTimer = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(100))
+                guard !Task.isCancelled, let self, let a = self.voicePlaybackAnchor, case .playing = self.voicePlayer.state else { break }
+                self.voiceActivePlaybackTime = min(a.duration, a.time + Date().timeIntervalSince(a.date) * Double(a.rate))
+            }
+        }
+    }
+
+    private func stopVoicePlaybackTimer() { voicePlaybackTimer?.cancel(); voicePlaybackTimer = nil; voicePlaybackAnchor = nil }
+    private func fetchVoiceMemory(id: String) -> VoiceMemory? {
+        var d = FetchDescriptor<VoiceMemory>(predicate: #Predicate<VoiceMemory> { $0.id == id }); d.fetchLimit = 1; return try? context.fetch(d).first
     }
 
     // MARK: Lookups

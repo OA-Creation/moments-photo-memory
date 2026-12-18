@@ -51,6 +51,7 @@ final class AVFoundationVoiceRecordingBackend: VoiceRecordingBackend, @unchecked
     nonisolated func prepareAndStartOffMain(outputURL: URL, settings: [String: Any]) throws {
         state.withLock { $0.maxObservedElapsed = 0 }
         #if os(iOS)
+        guard AVAudioApplication.shared.recordPermission == .granted else { throw VoiceRecorderError.backendFailed }
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothHFP])
         try session.setActive(true)
