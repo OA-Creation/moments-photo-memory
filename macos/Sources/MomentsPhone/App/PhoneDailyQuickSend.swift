@@ -7,7 +7,12 @@ import SwiftData
 /// Plain-value circle summary for iPhone pages (`phone-data` rule).
 struct PhoneDailyCircleInfo: Identifiable, Equatable, Hashable, Sendable {
     struct Member: Identifiable, Equatable, Hashable, Sendable {
-        let accountID: String; let displayName: String; var id: String { accountID }
+        let accountID: String; let displayName: String; let isSelf: Bool
+        var id: String { accountID }
+
+        init(accountID: String, displayName: String, isSelf: Bool = false) {
+            self.accountID = accountID; self.displayName = displayName; self.isSelf = isSelf
+        }
     }
     let id: String; let name: String; let kind: DailyCircle.Kind; let iconGlyph: String
     let isOwnedByMe: Bool; let members: [Member]; let lastSentAt: Date?
@@ -41,10 +46,12 @@ final class PhoneDailyQuickSend {
     @ObservationIgnored private let faceMatcher: OnDemandFaceMatcher; @ObservationIgnored private var activeBannerMeta: (draftID: String, names: [String], initials: [String])?
     @ObservationIgnored private var bannerMirrorTask: Task<Void, Never>?
     @ObservationIgnored private let shareCardRenderer: @Sendable (Data, DailyShareCardContent, Bool) -> Data?
+    @ObservationIgnored private let currentAccountMarkProvider: @MainActor () -> String?
 
     init(
         container: ModelContainer, sharing: SharingController? = nil, previews: SharedPreviewFiles? = nil,
         pendingStoreURL: URL? = nil,
+        currentAccountMark: @escaping @MainActor () -> String? = { nil },
         dailyCirclesEnabled: @escaping @MainActor () -> Bool = { DailyCirclesFlag.isEnabled },
         sendQueue: DailySendQueue? = nil, faceMatcher: OnDemandFaceMatcher? = nil,
         shareCardRenderer: @escaping @Sendable (Data, DailyShareCardContent, Bool) -> Data? = { data, content, enabled in
@@ -53,6 +60,7 @@ final class PhoneDailyQuickSend {
         onMomentsChanged: (@MainActor () -> Void)? = nil
     ) {
         self.container = container; self.sharing = sharing; self.previews = previews
+        self.currentAccountMarkProvider = currentAccountMark
         self.dailyCirclesEnabledProvider = dailyCirclesEnabled; self.onMomentsChanged = onMomentsChanged
         self.shareCardRenderer = shareCardRenderer
         self.sendQueue = sendQueue ?? DailySendQueue(
@@ -85,10 +93,16 @@ final class PhoneDailyQuickSend {
     func refreshCircles() {
         guard isDailyCirclesEnabled else { if !circles.isEmpty { circles = [] }; return }
         let fetched = (try? ModelContext(container).fetch(FetchDescriptor<DailyCircle>())) ?? []
+        let currentMark = currentAccountMarkProvider()
         circles = fetched.compactMap { c -> PhoneDailyCircleInfo? in
             guard c.id != SyncModelCoding.coupleCircleID else { return nil }
             let map = CircleMemberMap.decodeMemberNames(c.memberNamesJSON)
-            let members = map.keys.sorted().map { PhoneDailyCircleInfo.Member(accountID: $0, displayName: map[$0] ?? "") }
+            let members = map.keys.sorted().map { key in
+                let isSelf = key == SyncAccountMap.localAlias
+                    || key == c.ownerAccountID
+                    || (currentMark != nil && PhoneAccount.mark(of: key) == currentMark)
+                return PhoneDailyCircleInfo.Member(accountID: key, displayName: map[key] ?? "", isSelf: isSelf)
+            }
             return PhoneDailyCircleInfo(id: c.id, name: c.name, kind: c.kind, iconGlyph: c.iconGlyph, isOwnedByMe: !c.isSharedDatabase, members: members, lastSentAt: c.lastSentAt)
         }.sorted { ($0.lastSentAt ?? .distantPast) != ($1.lastSentAt ?? .distantPast) ? ($1.lastSentAt ?? .distantPast) < ($0.lastSentAt ?? .distantPast) : $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }

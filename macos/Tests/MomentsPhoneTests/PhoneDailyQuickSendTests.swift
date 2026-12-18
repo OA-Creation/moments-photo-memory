@@ -163,6 +163,68 @@ final class PhoneDailyQuickSendTests: XCTestCase {
         XCTAssertTrue(coordinator.unsentDrafts.isEmpty)
     }
 
+    func testCircleOwnerSelfRemovalBlockedWithLiveCloudKitIDAndMutationsSurfaceErrorsAndBlockDoubleTap() async throws {
+        let container = try makeInMemoryContainer()
+        let ownerRecordID = "_owner_ck_record_12345"
+        let friendRecordID = "_friend_ck_record_67890"
+        let context = ModelContext(container)
+        let membersJSON = CircleMemberMap.encodeMemberNames([
+            ownerRecordID: "Maple",
+            friendRecordID: "Jie"
+        ])
+        context.insert(DailyCircle(
+            id: "live-circle-1",
+            zoneName: SyncStateStore.circleZoneName(for: "live-circle-1"),
+            zoneOwnerName: "",
+            isSharedDatabase: false,
+            name: "Coffee Crew",
+            kind: .group,
+            ownerAccountID: SyncAccountMap.localAlias,
+            memberNamesJSON: membersJSON
+        ))
+        try context.save()
+
+        let coordinator = PhoneDailyQuickSend(
+            container: container,
+            currentAccountMark: { PhoneAccount.mark(of: ownerRecordID) },
+            dailyCirclesEnabled: { true }
+        )
+        coordinator.refreshCircles()
+        let circle = try XCTUnwrap(coordinator.circles.first)
+        let ownerMember = try XCTUnwrap(circle.members.first(where: { $0.accountID == ownerRecordID }))
+        let friendMember = try XCTUnwrap(circle.members.first(where: { $0.accountID == friendRecordID }))
+        XCTAssertTrue(ownerMember.isSelf, "Live CloudKit owner recordID must be marked isSelf")
+        XCTAssertFalse(friendMember.isSelf)
+        XCTAssertFalse(CircleManageSheet.canRemove(member: ownerMember, in: circle), "Owner must never see Remove Member")
+        XCTAssertTrue(CircleManageSheet.canRemove(member: friendMember, in: circle))
+
+        // Mutation helper surfaces thrown errors instead of swallowing them, and blocks concurrent double-taps.
+        var isWorking = false
+        var errorMessage: String?
+        let failedResult = await CircleManageSheet.runMutation(
+            isWorking: &isWorking,
+            errorMessage: &errorMessage,
+            fallbackError: "Update failed"
+        ) {
+            throw CircleSharingError.notReady
+        }
+        XCTAssertFalse(failedResult)
+        XCTAssertFalse(isWorking)
+        XCTAssertEqual(errorMessage, "Update failed")
+
+        isWorking = true
+        var ranWhileBusy = false
+        let skipped = await CircleManageSheet.runMutation(
+            isWorking: &isWorking,
+            errorMessage: &errorMessage,
+            fallbackError: "Update failed"
+        ) {
+            ranWhileBusy = true
+        }
+        XCTAssertFalse(skipped)
+        XCTAssertFalse(ranWhileBusy, "Double-tap while isWorking must be ignored")
+    }
+
     func testRecipientPickerAndCircleManageSheetsHostInLightAndDark() {
         let couple = DailyRecipientOption(recipient: .couple, name: "Us", kind: .couple, memberCount: 2, avatarInitials: ["M", "L"])
         let circle = PhoneDailyCircleInfo(

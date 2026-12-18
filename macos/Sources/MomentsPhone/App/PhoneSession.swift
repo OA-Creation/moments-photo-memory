@@ -221,6 +221,7 @@ final class PhoneSession {
         store.quickSend = PhoneDailyQuickSend(
             container: container, sharing: sharing, previews: previews,
             pendingStoreURL: pendingStoreURL,
+            currentAccountMark: { PhoneAccount.lastSeen(in: defaults) },
             dailyCirclesEnabled: dailyCirclesEnabled,
             onMomentsChanged: { [weak store] in store?.refresh() }
         )

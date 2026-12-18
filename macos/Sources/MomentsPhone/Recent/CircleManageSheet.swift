@@ -86,6 +86,34 @@ struct CircleManageSheet: View {
         }
     }
 
+    /// Pure visibility rule for the "Remove Member" button: only circle owners may
+    /// remove members, and never themselves (including live CloudKit userRecordIDs).
+    static func canRemove(member: PhoneDailyCircleInfo.Member, in circle: PhoneDailyCircleInfo) -> Bool {
+        circle.isOwnedByMe && !member.isSelf && member.accountID != SyncAccountMap.localAlias
+    }
+
+    /// Serializes async circle mutations against double-taps and converts thrown errors
+    /// into a user-facing message instead of silently swallowing them.
+    @MainActor
+    static func runMutation(
+        isWorking: inout Bool,
+        errorMessage: inout String?,
+        fallbackError: String,
+        operation: () async throws -> Void
+    ) async -> Bool {
+        guard !isWorking else { return false }
+        isWorking = true
+        errorMessage = nil
+        defer { isWorking = false }
+        do {
+            try await operation()
+            return true
+        } catch {
+            errorMessage = fallbackError
+            return false
+        }
+    }
+
     private func circleCard(_ circle: PhoneDailyCircleInfo) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
@@ -104,10 +132,12 @@ struct CircleManageSheet: View {
                         HStack {
                             Text(verbatim: member.displayName).font(.subheadline).foregroundStyle(Paper.ink)
                             Spacer(minLength: 8)
-                            if circle.isOwnedByMe, member.accountID != SyncAccountMap.localAlias {
-                                Button { Task { @MainActor in try? await onRemoveMember(member.accountID, circle.id) } } label: {
+                            if Self.canRemove(member: member, in: circle) {
+                                Button { performRemoveMember(accountID: member.accountID, circleID: circle.id) } label: {
                                     Text("Remove Member", tableName: "Recent").font(.footnote).foregroundStyle(Paper.accent)
-                                }.buttonStyle(.plain)
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(isWorking)
                             }
                         }
                     }
@@ -118,12 +148,18 @@ struct CircleManageSheet: View {
                     Button { performInvite(circleID: circle.id) } label: {
                         Label { Text("Invite Friends via iCloud Link…", tableName: "Recent") } icon: { Image(systemName: "link.badge.plus") }
                             .font(.footnote.weight(.medium)).foregroundStyle(Paper.accent)
-                    }.buttonStyle(.plain).accessibilityIdentifier("circle.manage.invite.\(circle.id)")
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isWorking)
+                    .accessibilityIdentifier("circle.manage.invite.\(circle.id)")
                 }
                 Spacer(minLength: 8)
                 Button(role: .destructive) { pendingRemovalCircle = circle } label: {
                     Text(circle.isOwnedByMe ? "Dissolve Circle" : "Leave Circle", tableName: "Recent").font(.footnote.weight(.medium)).foregroundStyle(Paper.accent)
-                }.buttonStyle(.plain).accessibilityIdentifier("circle.manage.leaveOrDissolve.\(circle.id)")
+                }
+                .buttonStyle(.plain)
+                .disabled(isWorking)
+                .accessibilityIdentifier("circle.manage.leaveOrDissolve.\(circle.id)")
             }
         }
         .padding(14).phoneGroup().accessibilityIdentifier("circle.manage.row.\(circle.id)")
@@ -132,22 +168,51 @@ struct CircleManageSheet: View {
     private var canCreate: Bool { if case .valid = DailyCircleNameValidator.validate(circleName) { return true }; return false }
 
     private func submitCreate() {
-        guard case .valid(let trimmed) = DailyCircleNameValidator.validate(circleName) else { return }
-        isWorking = true; errorMessage = nil
+        guard !isWorking, case .valid(let trimmed) = DailyCircleNameValidator.validate(circleName) else { return }
         Task { @MainActor in
-            do { _ = try await onCreate(trimmed); isWorking = false; onClose() }
-            catch { isWorking = false; errorMessage = String(localized: "Could not create circle. Check iCloud and try again.", table: "Recent") }
+            let ok = await Self.runMutation(
+                isWorking: &isWorking,
+                errorMessage: &errorMessage,
+                fallbackError: String(localized: "Could not create circle. Check iCloud and try again.", table: "Recent")
+            ) { _ = try await onCreate(trimmed) }
+            if ok { onClose() }
         }
     }
+
     private func performInvite(circleID: String) {
-        errorMessage = nil
+        guard !isWorking else { return }
         Task { @MainActor in
-            do { try await onInvite(circleID) }
-            catch { errorMessage = String(localized: "Could not open invite link. Check iCloud and try again.", table: "Recent") }
+            _ = await Self.runMutation(
+                isWorking: &isWorking,
+                errorMessage: &errorMessage,
+                fallbackError: String(localized: "Could not open invite link. Check iCloud and try again.", table: "Recent")
+            ) { try await onInvite(circleID) }
         }
     }
+
+    private func performRemoveMember(accountID: String, circleID: String) {
+        guard !isWorking else { return }
+        Task { @MainActor in
+            _ = await Self.runMutation(
+                isWorking: &isWorking,
+                errorMessage: &errorMessage,
+                fallbackError: String(localized: "Could not update circle. Check iCloud and try again.", table: "Recent")
+            ) { try await onRemoveMember(accountID, circleID) }
+        }
+    }
+
     private func performLeaveOrDissolve(_ circle: PhoneDailyCircleInfo) {
-        pendingRemovalCircle = nil; errorMessage = nil
-        Task { @MainActor in if circle.isOwnedByMe { try? await onDissolve(circle.id) } else { try? await onLeave(circle.id) } }
+        pendingRemovalCircle = nil
+        guard !isWorking else { return }
+        Task { @MainActor in
+            _ = await Self.runMutation(
+                isWorking: &isWorking,
+                errorMessage: &errorMessage,
+                fallbackError: String(localized: "Could not update circle. Check iCloud and try again.", table: "Recent")
+            ) {
+                if circle.isOwnedByMe { try await onDissolve(circle.id) }
+                else { try await onLeave(circle.id) }
+            }
+        }
     }
 }
