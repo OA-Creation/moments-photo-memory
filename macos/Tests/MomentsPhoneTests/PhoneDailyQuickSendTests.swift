@@ -79,14 +79,14 @@ final class PhoneDailyQuickSendTests: XCTestCase {
         let preUndoMoments = try ModelContext(container).fetch(FetchDescriptor<DailyMoment>())
         XCTAssertTrue(preUndoMoments.isEmpty, "Zero rows/bytes should commit during 5 s undo countdown")
 
-        // Undo immediately restores exact draft text and clears banner.
+        // Undo immediately restores exact draft text, clears banner, and rolls back lastSendMemory.
         let restored = coordinator.undoActiveSend()
         XCTAssertEqual(restored?.remarkText, "Latte art!")
         XCTAssertNil(coordinator.activeUndoBanner)
-
-        // 30-minute memory remembers the circle on warm session.
-        let state = coordinator.makeQuickSendState(hasPartnerShare: true, now: Date().addingTimeInterval(60))
-        XCTAssertEqual(state.selectedRecipients, [.circle(id: created.id)])
+        XCTAssertNil(coordinator.lastSendMemory, "Undoing a send must roll back lastSendMemory so the undone circle is not remembered")
+        XCTAssertTrue(coordinator.isColdLaunchSession)
+        let afterUndoState = coordinator.makeQuickSendState(hasPartnerShare: true, now: Date().addingTimeInterval(60))
+        XCTAssertEqual(afterUndoState.selectedRecipients, [.couple])
 
         // External share card renders scrubbed 0-EXIF JPEG off the main thread.
         let cardData = try XCTUnwrap(await coordinator.renderExternalShareCard(imageData: jpeg, content: DailyShareCardContent(remarkText: "Latte art!", placeName: "Old Town")))
@@ -225,6 +225,101 @@ final class PhoneDailyQuickSendTests: XCTestCase {
         XCTAssertFalse(ranWhileBusy, "Double-tap while isWorking must be ignored")
     }
 
+    func testAllowlistDoubleTapDedupCommittedMemoryAndRejectedOrFailedRecovery() async throws {
+        let container = try makeInMemoryContainer()
+        let coordinator = PhoneDailyQuickSend(
+            container: container,
+            dailyCirclesEnabled: { true },
+            rejectedBannerDismissDelay: .milliseconds(80)
+        )
+        let created = try await coordinator.createCircle(name: "Book Club")
+        let jpeg = try makeJPEGData()
+
+        // 1. Unknown / stranger circle is rejected upfront before entering countdown.
+        let strangerDraft = DailySendDraft(id: "stranger-1", recipients: [.circle(id: "unknown-circle-xyz")], remarkText: "Hi")
+        let strangerResult = coordinator.enqueueSend(draft: strangerDraft, imageSource: .encodedData(jpeg), recipientNames: ["Stranger"])
+        if case .failure(let error) = strangerResult {
+            XCTAssertEqual(error, .invalidRecipients)
+        } else {
+            XCTFail("Unknown circle must be rejected upfront")
+        }
+        XCTAssertNil(coordinator.activeUndoBanner)
+
+        // 2. Double-tap on same photo+recipient+remark returns duplicateDraftID without flushing first countdown early.
+        let firstDraft = DailySendDraft(
+            id: "tap-1",
+            recipients: [.circle(id: created.id)],
+            remarkText: "Great read",
+            photosLocalIdentifier: "photo-local-42"
+        )
+        let secondTapDifferentUUID = DailySendDraft(
+            id: "tap-2",
+            recipients: [.circle(id: created.id)],
+            remarkText: "Great read",
+            photosLocalIdentifier: "photo-local-42"
+        )
+        guard case .success = coordinator.enqueueSend(draft: firstDraft, imageSource: .encodedData(jpeg), recipientNames: [created.name]) else {
+            return XCTFail("First tap should enqueue")
+        }
+        let dupResult = coordinator.enqueueSend(draft: secondTapDifferentUUID, imageSource: .encodedData(jpeg), recipientNames: [created.name])
+        if case .failure(let error) = dupResult {
+            XCTAssertEqual(error, .duplicateDraftID)
+        } else {
+            XCTFail("Double-tap must be deduplicated rather than flushing the first countdown early")
+        }
+        let preCommitMoments = try ModelContext(container).fetch(FetchDescriptor<DailyMoment>())
+        XCTAssertTrue(preCommitMoments.isEmpty, "Double-tap must not prematurely flush the first draft")
+        _ = coordinator.undoActiveSend()
+
+        // 3. Committed send remembers recipient for 30 minutes, updates circle.lastSentAt, and rejects replay of same draft ID.
+        let fastQueue = DailySendQueue(
+            dispatcher: FailingOrRecordingDispatcher(shouldFail: false),
+            windowSeconds: 0,
+            isDailyCirclesEnabled: { true }
+        )
+        let fastCoordinator = PhoneDailyQuickSend(
+            container: container,
+            dailyCirclesEnabled: { true },
+            sendQueue: fastQueue,
+            rejectedBannerDismissDelay: .milliseconds(60)
+        )
+        fastCoordinator.refreshCircles()
+        let committedDraft = DailySendDraft(id: "commit-1", recipients: [.circle(id: created.id)], remarkText: "Committed")
+        guard case .success = fastCoordinator.enqueueSend(draft: committedDraft, imageSource: .encodedData(jpeg), recipientNames: [created.name]) else {
+            return XCTFail("Zero-window enqueue should succeed")
+        }
+        await fastCoordinator.waitForInFlightSends()
+        XCTAssertEqual(fastCoordinator.lastSendMemory?.recipients, [.circle(id: created.id)])
+
+        // Late undo on already-committed draft shows rejected banner then auto-dismisses.
+        XCTAssertNil(fastCoordinator.undoActiveSend())
+        XCTAssertEqual(fastCoordinator.activeUndoBanner?.undoRejected, true)
+        try await Task.sleep(for: .milliseconds(160))
+        XCTAssertNil(fastCoordinator.activeUndoBanner, "Rejected undo banner must auto-dismiss")
+
+        // 4. Failed send surfaces in failedSends and rolls back lastSendMemory.
+        let failingQueue = DailySendQueue(
+            dispatcher: FailingOrRecordingDispatcher(shouldFail: true),
+            windowSeconds: 0,
+            isDailyCirclesEnabled: { true }
+        )
+        let failingCoordinator = PhoneDailyQuickSend(
+            container: container,
+            dailyCirclesEnabled: { true },
+            sendQueue: failingQueue
+        )
+        failingCoordinator.refreshCircles()
+        let failingDraft = DailySendDraft(id: "fail-1", recipients: [.circle(id: created.id)], remarkText: "Offline")
+        guard case .success = failingCoordinator.enqueueSend(draft: failingDraft, imageSource: .encodedData(jpeg), recipientNames: [created.name]) else {
+            return XCTFail("Enqueue should succeed before dispatch fails")
+        }
+        await failingCoordinator.waitForInFlightSends()
+        XCTAssertEqual(failingCoordinator.failedSends.map(\.id), ["fail-1"])
+        XCTAssertNil(failingCoordinator.lastSendMemory, "Failed send must roll back lastSendMemory")
+        failingCoordinator.dismissFailedSend(draftID: "fail-1")
+        XCTAssertTrue(failingCoordinator.failedSends.isEmpty)
+    }
+
     func testRecipientPickerAndCircleManageSheetsHostInLightAndDark() {
         let couple = DailyRecipientOption(recipient: .couple, name: "Us", kind: .couple, memberCount: 2, avatarInitials: ["M", "L"])
         let circle = PhoneDailyCircleInfo(
@@ -261,5 +356,13 @@ final class PhoneDailyQuickSendTests: XCTestCase {
             manageSheet.view.layoutIfNeeded()
             XCTAssertGreaterThan(manageSheet.view.bounds.height, 0)
         }
+    }
+}
+
+private struct FailingOrRecordingDispatcher: DailySendDispatcher {
+    let shouldFail: Bool
+    func dispatch(draft: DailySendDraft, renderedPreview: SharedPreview.Rendered, targets: [DailyRecipient]) async throws -> [DailyRecipient: String] {
+        if shouldFail { throw DailySendError.dispatchFailed("simulated-offline") }
+        return Dictionary(uniqueKeysWithValues: targets.map { ($0, "\(draft.id)-sent") })
     }
 }
