@@ -35,6 +35,10 @@ public struct SyncArrival: Equatable, Hashable, Sendable {
     /// Circle display name for non-couple circle arrivals, if known.
     public let circleName: String?
 
+    public var isDaily: Bool {
+        kind == .dailyMoment || kind == .dailyReply
+    }
+
     public init(
         kind: Kind,
         recordID: String,
@@ -65,14 +69,27 @@ public enum SyncArrivalNotices {
     public enum Notice: Equatable, Sendable {
         case single(SyncArrival)
         case summary(count: Int)
+        case dailySummary(count: Int)
+    }
+
+    private struct ArrivalKey: Hashable {
+        let kind: SyncArrival.Kind
+        let recordID: String
     }
 
     public static func notices(for arrivals: [SyncArrival]) -> [Notice] {
-        var seen = Set<String>()
-        let unique = arrivals.filter { seen.insert($0.recordID).inserted }
+        var seen = Set<ArrivalKey>()
+        let unique = arrivals.filter { seen.insert(ArrivalKey(kind: $0.kind, recordID: $0.recordID)).inserted }
         guard !unique.isEmpty else { return [] }
-        if unique.count > individualLimit { return [.summary(count: unique.count)] }
-        return unique.map(Notice.single)
+        if unique.count <= individualLimit {
+            return unique.map(Notice.single)
+        }
+        let partnerCount = unique.count { !$0.isDaily }
+        let dailyCount = unique.count - partnerCount
+        var result: [Notice] = []
+        if partnerCount > 0 { result.append(.summary(count: partnerCount)) }
+        if dailyCount > 0 { result.append(.dailySummary(count: dailyCount)) }
+        return result
     }
 
     /// Decides whether a record from the server is an arrival. `known` tells
@@ -166,5 +183,65 @@ public enum SyncArrivalNotices {
             authorName: authorName,
             circleName: resolvedCircle
         )
+    }
+}
+
+/// Rate-limits notification bursts across consecutive sync batches and engines
+/// (private + shared) so offline catch-up never triggers a notification storm.
+public struct SyncArrivalBurstLimiter: Sendable {
+    public let window: TimeInterval
+    public let maxIndividualPerWindow: Int
+
+    private struct ArrivalKey: Hashable, Sendable {
+        let kind: SyncArrival.Kind
+        let recordID: String
+    }
+
+    private var windowStart: Date?
+    private var emittedIndividualCount = 0
+    private var seenKeys = Set<ArrivalKey>()
+
+    public init(
+        window: TimeInterval = 30,
+        maxIndividualPerWindow: Int = SyncArrivalNotices.individualLimit
+    ) {
+        self.window = window
+        self.maxIndividualPerWindow = maxIndividualPerWindow
+    }
+
+    public mutating func consume(_ arrivals: [SyncArrival], now: Date = Date()) -> [SyncArrivalNotices.Notice] {
+        if let start = windowStart, now.timeIntervalSince(start) >= window {
+            windowStart = nil
+            emittedIndividualCount = 0
+            seenKeys.removeAll(keepingCapacity: true)
+        }
+        var fresh: [SyncArrival] = []
+        for arrival in arrivals {
+            let key = ArrivalKey(kind: arrival.kind, recordID: arrival.recordID)
+            if seenKeys.insert(key).inserted {
+                fresh.append(arrival)
+            }
+        }
+        guard !fresh.isEmpty else { return [] }
+        if windowStart == nil { windowStart = now }
+
+        let remainingIndividual = max(0, maxIndividualPerWindow - emittedIndividualCount)
+        if fresh.count <= remainingIndividual {
+            emittedIndividualCount += fresh.count
+            return fresh.map(SyncArrivalNotices.Notice.single)
+        }
+        emittedIndividualCount = maxIndividualPerWindow
+        let partnerCount = fresh.count { !$0.isDaily }
+        let dailyCount = fresh.count - partnerCount
+        var result: [SyncArrivalNotices.Notice] = []
+        if partnerCount > 0 { result.append(.summary(count: partnerCount)) }
+        if dailyCount > 0 { result.append(.dailySummary(count: dailyCount)) }
+        return result
+    }
+
+    public mutating func reset() {
+        windowStart = nil
+        emittedIndividualCount = 0
+        seenKeys.removeAll(keepingCapacity: false)
     }
 }

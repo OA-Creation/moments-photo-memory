@@ -15,6 +15,13 @@ enum PartnerNotifier {
     static let bodyLimit = 140
     /// Maximum wait for on-device translation before posting the original text.
     static let translationTimeout: Duration = .seconds(1)
+    /// Short coalescing window to merge arrivals from private + shared engines
+    /// or consecutive fetch pages into one rate-limited delivery.
+    static let burstCoalesceDelay: Duration = .milliseconds(400)
+
+    private static var burstLimiter = SyncArrivalBurstLimiter()
+    private static var pendingArrivals: [SyncArrival] = []
+    private static var coalesceTask: Task<Void, Never>?
 
     struct Content: Equatable {
         var title: String
@@ -23,6 +30,10 @@ enum PartnerNotifier {
         var memoryID: String?
         /// The daily moment a click/tap should open, when there is one.
         var dailyMomentID: String? = nil
+        /// True for `.dailySummary` notices that open DailyFeedPage without targeting one card.
+        var isDailySummary: Bool = false
+
+        var opensDailyFeed: Bool { isDailySummary || dailyMomentID != nil }
     }
 
     /// What each notice says. `partner` is the other person's label from
@@ -38,6 +49,14 @@ enum PartnerNotifier {
                 title: String(localized: "\(partner) wrote \(count) memories and replies"),
                 body: String(localized: "Open Moments to see them."),
                 memoryID: nil
+            )
+        case .dailySummary(let count):
+            return Content(
+                title: String(localized: "\(count) new daily shares", table: "Recent"),
+                body: String(localized: "Open Moments to see them."),
+                memoryID: nil,
+                dailyMomentID: nil,
+                isDailySummary: true
             )
         case .single(let arrival):
             let title: String
@@ -164,44 +183,88 @@ enum PartnerNotifier {
         }
     }
 
-    /// Posts the arrivals of one fetch, asking for permission the first time.
+    /// Deterministic request identifier so repeated deliveries collapse cleanly
+    /// in Notification Center instead of stacking duplicate banners.
+    static func requestIdentifier(for notice: SyncArrivalNotices.Notice) -> String {
+        switch notice {
+        case .single(let arrival):
+            "moments.arrival.\(arrival.kind.rawValue).\(arrival.recordID)"
+        case .summary:
+            "moments.summary.partner"
+        case .dailySummary:
+            "moments.summary.daily"
+        }
+    }
+
+    /// Routing payload and thread grouping for a prepared notification.
+    static func notificationPayload(for content: Content) -> (userInfo: [AnyHashable: Any], threadIdentifier: String) {
+        if content.opensDailyFeed {
+            if let dailyMomentID = content.dailyMomentID {
+                return ([PageLink.notificationDailyMomentKey: dailyMomentID], "moments.daily")
+            }
+            return ([PageLink.notificationDailyFeedKey: true], "moments.daily")
+        }
+        var info: [AnyHashable: Any] = [:]
+        if let memoryID = content.memoryID {
+            info[PageLink.notificationMemoryKey] = memoryID
+        }
+        return (info, "moments.partner")
+    }
+
+    /// Posts the arrivals of one fetch, coalescing rapid bursts across engines
+    /// and rate-limiting repeated catch-up batches.
     static func post(
         _ arrivals: [SyncArrival],
         defaults: UserDefaults = .standard,
         timeout: Duration = translationTimeout,
         bridge: TranslationSyncBridge = .shared
     ) {
-        let notices = SyncArrivalNotices.notices(for: arrivals)
+        guard !arrivals.isEmpty else { return }
+        pendingArrivals.append(contentsOf: arrivals)
+        coalesceTask?.cancel()
+        coalesceTask = Task { @MainActor in
+            try? await Task.sleep(for: burstCoalesceDelay)
+            guard !Task.isCancelled else { return }
+            let batch = pendingArrivals
+            pendingArrivals.removeAll(keepingCapacity: true)
+            coalesceTask = nil
+            await deliver(batch, defaults: defaults, timeout: timeout, bridge: bridge)
+        }
+    }
+
+    private static func deliver(
+        _ arrivals: [SyncArrival],
+        defaults: UserDefaults,
+        timeout: Duration,
+        bridge: TranslationSyncBridge
+    ) async {
+        let notices = burstLimiter.consume(arrivals)
         guard !notices.isEmpty else { return }
         armInk(for: notices)
         let partner = AuthorNames.label(isOwn: false, defaults: defaults)
         let hasSingle = notices.contains { if case .single = $0 { return true }; return false }
         if !hasSingle { bridge.enqueuePrewarm(arrivals: arrivals, defaults: defaults) }
-        Task {
-            let center = UNUserNotificationCenter.current()
-            let granted = (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false
-            guard granted else {
-                if hasSingle { bridge.enqueuePrewarm(arrivals: arrivals, defaults: defaults) }
-                return
-            }
-            let contents = await prepareContents(
-                for: notices, partner: partner, defaults: defaults, timeout: timeout, bridge: bridge
-            )
+        let center = UNUserNotificationCenter.current()
+        let granted = (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false
+        guard granted else {
             if hasSingle { bridge.enqueuePrewarm(arrivals: arrivals, defaults: defaults) }
-            for content in contents {
-                let note = UNMutableNotificationContent()
-                note.title = content.title
-                note.body = content.body
-                note.sound = .default
-                if let dailyMomentID = content.dailyMomentID {
-                    note.userInfo = [PageLink.notificationDailyMomentKey: dailyMomentID]
-                    note.threadIdentifier = "moments.daily"
-                } else {
-                    if let memoryID = content.memoryID { note.userInfo = [PageLink.notificationMemoryKey: memoryID] }
-                    note.threadIdentifier = "moments.partner"
-                }
-                try? await center.add(UNNotificationRequest(identifier: UUID().uuidString, content: note, trigger: nil))
-            }
+            return
+        }
+        let contents = await prepareContents(
+            for: notices, partner: partner, defaults: defaults, timeout: timeout, bridge: bridge
+        )
+        if hasSingle { bridge.enqueuePrewarm(arrivals: arrivals, defaults: defaults) }
+        for (notice, content) in zip(notices, contents) {
+            let note = UNMutableNotificationContent()
+            note.title = content.title
+            note.body = content.body
+            note.sound = .default
+            let payload = notificationPayload(for: content)
+            note.userInfo = payload.userInfo
+            note.threadIdentifier = payload.threadIdentifier
+            try? await center.add(UNNotificationRequest(
+                identifier: requestIdentifier(for: notice), content: note, trigger: nil
+            ))
         }
     }
 }

@@ -396,6 +396,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private var onCircleZoneEnded: (@Sendable (_ circleID: String, _ zoneID: CKRecordZone.ID) -> Void)?
     private var onAccountChange: (@Sendable (_ engineForgotten: Bool) -> Void)?
     private var onArrivals: (@Sendable ([SyncArrival]) -> Void)?
+    /// Coalesces arrivals across multi-zone / multi-page fetch passes so catch-up
+    /// emits one combined batch instead of firing per zone/page.
+    private var fetchArrivalBatchDepth = 0
+    private var queuedFetchArrivals: [(zoneID: CKRecordZone.ID, arrival: SyncArrival)] = []
     private var onFetchSettled: (@Sendable () -> Void)?
     private var onFetchCompleted: (@Sendable (_ broughtShare: Bool) -> Void)?
     private var onConfirmShare: (@Sendable () -> Void)?
@@ -2423,6 +2427,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         slot.status.catchingUp = false
         slot.announcesArrivals = false
         slot.arrivalsSuppressed = false
+        queuedFetchArrivals.removeAll { $0.zoneID == slot.zoneID }
         slot.troubles.reset()
         try slot.state.reset()
     }
@@ -2452,6 +2457,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             slot.inFlight.removeAll()
             slot.registrationInFlight = nil
         }
+        queuedFetchArrivals.removeAll(keepingCapacity: false)
+        fetchArrivalBatchDepth = 0
         forgotten = true
     }
 
@@ -2677,6 +2684,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
         case .willFetchChanges:
             engineFetching = true
+            beginFetchArrivalBatch()
             ownZoneDeletedInCurrentFetch = false
             for slot in slots {
                 slot.coordinator.zoneIsComplete = false
@@ -2733,6 +2741,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 notifyZoneMembership(for: slot)
             }
             publishAll()
+            endFetchArrivalBatch()
 
         case .willSendChanges:
             for slot in slots {
@@ -3055,7 +3064,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         assetWriteFailedInBatch = false
         batchWrittenPreviewMediaIDs.removeAll(keepingCapacity: true)
         batchPartnerMediaIDs.removeAll(keepingCapacity: true)
-        var arrivals: [SyncArrival] = []
+        var arrivals: [(zoneID: CKRecordZone.ID, arrival: SyncArrival)] = []
         var touchedZoneIDs = Set<CKRecordZone.ID>()
         var touchedPartnerTrips = false
         store.performRemoteBatch {
@@ -3116,7 +3125,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     let canAnnounce = (slot.kind == .partnerShared && (!isDailyRecord || allowsDaily))
                         || (allowsDaily && isDailyRecord && slot.space == .circle && circleStillExists)
                     if canAnnounce, let arrival = slot.coordinator.arrival(of: record, circleName: circleName) {
-                        arrivals.append(arrival)
+                        arrivals.append((zoneID: slot.zoneID, arrival: arrival))
                     }
                 }
                 store.withApplyCircleID(dailyCircleID(for: slot)) {
@@ -3209,7 +3218,29 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
         stopIfUpdateNeeded()
         mirrorPendingIntoEngine()
-        if !arrivals.isEmpty { onArrivals?(arrivals) }
+        emitOrQueueArrivals(arrivals)
+    }
+
+    private func beginFetchArrivalBatch() {
+        fetchArrivalBatchDepth += 1
+    }
+
+    private func endFetchArrivalBatch() {
+        guard fetchArrivalBatchDepth > 0 else { return }
+        fetchArrivalBatchDepth -= 1
+        guard fetchArrivalBatchDepth == 0, !queuedFetchArrivals.isEmpty else { return }
+        let flushed = queuedFetchArrivals.map(\.arrival)
+        queuedFetchArrivals.removeAll(keepingCapacity: true)
+        onArrivals?(flushed)
+    }
+
+    private func emitOrQueueArrivals(_ batch: [(zoneID: CKRecordZone.ID, arrival: SyncArrival)]) {
+        guard !batch.isEmpty else { return }
+        if fetchArrivalBatchDepth > 0 {
+            queuedFetchArrivals.append(contentsOf: batch)
+        } else {
+            onArrivals?(batch.map(\.arrival))
+        }
     }
 
     private func fetchFinished(for slot: ZoneSlot) {
@@ -3358,7 +3389,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         directReading = true
         batchedDirectReadWasTokenTake.removeAll(keepingCapacity: true)
         batchedDirectReadSlotIDs.removeAll(keepingCapacity: true)
+        beginFetchArrivalBatch()
         defer {
+            endFetchArrivalBatch()
             directReading = false
             batchedDirectReadWasTokenTake.removeAll(keepingCapacity: false)
             batchedDirectReadSlotIDs.removeAll(keepingCapacity: false)
@@ -3516,7 +3549,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         guard let database else { return nil }
         slot.troubles.began(.fetch)
         var fetchEnded = false
+        beginFetchArrivalBatch()
         defer {
+            endFetchArrivalBatch()
             if !fetchEnded {
                 // Close the interrupted `.fetch` pass without falsely clearing
                 // prior troubles when an earlier page answered before failure.
@@ -3644,7 +3679,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         guard let database else { return nil }
         slot.troubles.began(.fetch)
         var fetchEnded = false
+        beginFetchArrivalBatch()
         defer {
+            endFetchArrivalBatch()
             if !fetchEnded {
                 slot.troubles.began(.fetch)
                 slot.troubles.ended(.fetch)
@@ -4155,6 +4192,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         guard let slot = slotsByZoneID[zoneID] else { return false }
         return slot.announcesArrivals && !slot.arrivalsSuppressed
     }
+
+    /// Test-only helper: exercises fetch-pass arrival coalescing across multiple
+    /// `testApplyFetched` calls (simulating multi-zone / multi-page catch-up).
+    func testBeginFetchArrivalBatch() { beginFetchArrivalBatch() }
+    func testEndFetchArrivalBatch() { endFetchArrivalBatch() }
 
     /// Test-only helper: marks `space` as having completed a full initial fetch
     /// (enabling partner deletion checks and `SyncDeviceRegistry.maySend`).

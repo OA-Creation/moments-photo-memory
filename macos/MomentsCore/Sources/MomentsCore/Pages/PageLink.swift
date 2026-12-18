@@ -17,11 +17,15 @@ public enum PageLink: Hashable, Sendable {
     public static let notificationPhotoKey = "photoID"
     /// The key a notification about a daily share or daily reply carries its moment id under.
     public static let notificationDailyMomentKey = "dailyMomentID"
+    /// The key a daily summary notification sets to `true` to open the Daily feed without targeting one card.
+    public static let notificationDailyFeedKey = "openDailyFeed"
 
-    /// The link a notification carries, if any: its daily moment, else its memory, else its photo.
+    /// The link a notification carries, if any: its daily moment/feed, else its memory, else its photo.
     public init?(notification userInfo: [AnyHashable: Any]) {
         if let dailyID = userInfo[Self.notificationDailyMomentKey] as? String, !dailyID.isEmpty {
             self = .daily(dailyID)
+        } else if (userInfo[Self.notificationDailyFeedKey] as? Bool) == true {
+            self = .daily(nil)
         } else if let memory = userInfo[Self.notificationMemoryKey] as? String, !memory.isEmpty {
             self = .memory(memory)
         } else if let photo = userInfo[Self.notificationPhotoKey] as? String, !photo.isEmpty {

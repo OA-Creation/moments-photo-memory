@@ -100,6 +100,26 @@ final class PartnerNotifierTests: XCTestCase {
         XCTAssertFalse(sealedDailyOn.body.contains("Secret"))
     }
 
+    func testDailySummaryAttributesDailyNotPartnerRoutesToDailyFeedAndUsesDeterministicRequestIDs() throws {
+        let dailySummary = PartnerNotifier.content(for: .dailySummary(count: 5), partner: "Sam")
+        XCTAssertEqual(dailySummary.title, "5 new daily shares")
+        XCTAssertFalse(dailySummary.title.contains("Sam"))
+        XCTAssertEqual(dailySummary.body, "Open Moments to see them.")
+        XCTAssertNil(dailySummary.memoryID)
+        XCTAssertNil(dailySummary.dailyMomentID)
+        XCTAssertTrue(dailySummary.isDailySummary)
+        XCTAssertTrue(dailySummary.opensDailyFeed)
+
+        let payload = PartnerNotifier.notificationPayload(for: dailySummary)
+        XCTAssertEqual(payload.threadIdentifier, "moments.daily")
+        XCTAssertEqual(PageLink(notification: payload.userInfo), .daily(nil))
+
+        let singleArrival = SyncArrival(kind: .dailyMoment, recordID: "dm-9", memoryID: nil, text: "Hi", dailyMomentID: "dm-9")
+        XCTAssertEqual(PartnerNotifier.requestIdentifier(for: .single(singleArrival)), "moments.arrival.dailyMoment.dm-9")
+        XCTAssertEqual(PartnerNotifier.requestIdentifier(for: .summary(count: 4)), "moments.summary.partner")
+        XCTAssertEqual(PartnerNotifier.requestIdentifier(for: .dailySummary(count: 5)), "moments.summary.daily")
+    }
+
     func testSealedBlindBoxArrivalHidesTextSkipsInkAndSkipsTranslation() async throws {
         let sealedID = "sealed-\(UUID().uuidString)"
         let sealed = SyncArrival(kind: .memory, recordID: sealedID, memoryID: sealedID, text: "Secret anniversary note", isSealed: true)

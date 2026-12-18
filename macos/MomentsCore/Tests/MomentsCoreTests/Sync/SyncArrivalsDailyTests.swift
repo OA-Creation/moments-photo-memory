@@ -64,4 +64,35 @@ final class SyncArrivalsDailyTests: XCTestCase {
         missingMoment.fields.removeValue(forKey: "dailyMomentID")
         XCTAssertNil(SyncArrivalNotices.dailyArrival(of: missingMoment, known: false, accounts: accounts))
     }
+
+    func testNoticesSeparateDailySummariesDedupeByKindAndRateLimitCatchUpBursts() {
+        let dailyFive = (1...5).map { i in
+            SyncArrival(kind: .dailyMoment, recordID: "dm-\(i)", memoryID: nil, text: "Photo \(i)", dailyMomentID: "dm-\(i)", authorName: "Ajie", circleName: "Friends")
+        }
+        XCTAssertEqual(SyncArrivalNotices.notices(for: dailyFive), [.dailySummary(count: 5)])
+
+        let mixed: [SyncArrival] = [
+            SyncArrival(kind: .memory, recordID: "shared-id", memoryID: "shared-id", text: "Memory 1"),
+            SyncArrival(kind: .memory, recordID: "m-2", memoryID: "m-2", text: "Memory 2"),
+            SyncArrival(kind: .dailyMoment, recordID: "shared-id", memoryID: nil, text: "Daily 1", dailyMomentID: "shared-id"),
+            SyncArrival(kind: .dailyReply, recordID: "dr-1", memoryID: nil, text: "Reply 1", dailyMomentID: "shared-id"),
+        ]
+        // Same recordID across distinct kinds (.memory vs .dailyMoment) is kept distinct; >3 collapses per category.
+        XCTAssertEqual(SyncArrivalNotices.notices(for: mixed), [.summary(count: 2), .dailySummary(count: 2)])
+
+        // Multi-batch catch-up across consecutive pages within the 30 s window caps individual notices and collapses overflow.
+        let t0 = Date(timeIntervalSince1970: 1_770_600_000)
+        var limiter = SyncArrivalBurstLimiter(window: 30, maxIndividualPerWindow: 3)
+        let batch1 = limiter.consume(Array(dailyFive.prefix(2)), now: t0)
+        XCTAssertEqual(batch1.count, 2)
+        // Re-delivering the exact same arrival is ignored; 2 more fresh arrivals exceed the remaining 1-notice budget and collapse into 1 dailySummary.
+        let batch2 = limiter.consume([dailyFive[0], dailyFive[2], dailyFive[3]], now: t0.addingTimeInterval(5))
+        XCTAssertEqual(batch2, [.dailySummary(count: 2)])
+        // Subsequent arrival inside the same window also collapses instead of storming.
+        let batch3 = limiter.consume([dailyFive[4]], now: t0.addingTimeInterval(10))
+        XCTAssertEqual(batch3, [.dailySummary(count: 1)])
+        // After the 30 s window expires, budget resets cleanly.
+        let afterWindow = SyncArrival(kind: .dailyMoment, recordID: "dm-6", memoryID: nil, text: "Later", dailyMomentID: "dm-6")
+        XCTAssertEqual(limiter.consume([afterWindow], now: t0.addingTimeInterval(35)), [.single(afterWindow)])
+    }
 }

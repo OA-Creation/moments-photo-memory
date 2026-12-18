@@ -259,4 +259,51 @@ final class DailyCircleArrivalEngineTests: XCTestCase {
         try await manager.leaveCircle(circleID: circleID)
         XCTAssertEqual(events, ["suppress:true", "cloud.leave", "unregister"])
     }
+
+    @MainActor
+    func testMultiZoneAndMultiPageFetchPassCoalescesArrivalsIntoSingleCallback() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(container)
+        let c1 = "c-alpha", c2 = "c-beta"
+        let z1 = circleZoneID(c1), z2 = circleZoneID(c2)
+        for (id, zone, name) in [(c1, z1, "Alpha"), (c2, z2, "Beta")] {
+            container.mainContext.insert(DailyCircle(
+                id: id, zoneName: zone.zoneName, zoneOwnerName: zone.ownerName,
+                isSharedDatabase: true, name: name, kind: .group,
+                ownerAccountID: "_friendOwner", createdAt: t0, updatedAt: t0
+            ))
+        }
+        try container.mainContext.save()
+
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: container, scope: .sharedDatabase,
+            zones: [
+                .init(kind: .circle(id: c1), zoneID: z1, stateFolder: dir("coal-1")),
+                .init(kind: .circle(id: c2), zoneID: z2, stateFolder: dir("coal-2")),
+            ],
+            accounts: accounts, previews: SharedPreviewFiles(folder: dir("previews-coal")),
+            dailyCirclesEnabled: { true }
+        )
+        let received = OSAllocatedUnfairLock<[[SyncArrival]]>(initialState: [])
+        await engine.setArrivalsHandler { batch in received.withLock { $0.append(batch) } }
+        await engine.testCompleteFetchPass(forZoneID: z1)
+        await engine.testCompleteFetchPass(forZoneID: z2)
+
+        await engine.testBeginFetchArrivalBatch()
+        await engine.testApplyFetched(modifications: [
+            try makeCircleMomentCK(id: "dm-a1", authorID: "_f1", authorName: "Ajie", remark: "A1", zoneID: z1),
+            try makeCircleMomentCK(id: "dm-a2", authorID: "_f1", authorName: "Ajie", remark: "A2", zoneID: z1),
+        ])
+        await engine.testApplyFetched(modifications: [
+            try makeCircleMomentCK(id: "dm-b1", authorID: "_f2", authorName: "Mia", remark: "B1", zoneID: z2),
+            try makeCircleMomentCK(id: "dm-b2", authorID: "_f2", authorName: "Mia", remark: "B2", zoneID: z2),
+        ])
+        XCTAssertTrue(received.withLock { $0.isEmpty }, "arrivals must buffer until fetch pass ends")
+        await engine.testEndFetchArrivalBatch()
+
+        let batches = received.withLock { $0 }
+        XCTAssertEqual(batches.count, 1, "multi-zone/multi-page catch-up must emit one coalesced batch")
+        XCTAssertEqual(batches[0].count, 4)
+        XCTAssertEqual(SyncArrivalNotices.notices(for: batches[0]), [.dailySummary(count: 4)])
+    }
 }
