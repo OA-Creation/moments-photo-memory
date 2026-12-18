@@ -714,7 +714,12 @@ struct MomentsApp: App {
     /// opens the photo of a partner memory/comment in the viewer, opens a
     /// photo directly, or jumps to a chapter.
     @MainActor
-    static func openPageLink(_ link: PageLink, selection: SelectionModel, container: ModelContainer) {
+    static func openPageLink(
+        _ link: PageLink,
+        selection: SelectionModel,
+        container: ModelContainer,
+        dailyCirclesEnabled: Bool = DailyCirclesFlag.isEnabled
+    ) {
         let context = container.mainContext
         switch link {
         case .chapter(let chapterID):
@@ -737,6 +742,9 @@ struct MomentsApp: App {
                 selection.openViewer(item.id, in: [item.id])
             }
         case .daily:
+            guard dailyCirclesEnabled else { return }
+            selection.viewerRequest = nil
+            selection.mapScope = nil
             selection.requestedDestination = .recent
         }
     }

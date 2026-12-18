@@ -93,15 +93,24 @@ final class PhoneRouter {
     }
 
     /// Opens a link on the appropriate tab: `.daily` opens `DailyFeedPage` on
-    /// the Recent tab immediately; chapter/photo/memory links open on the
-    /// Chapters tab once `shelf` holds them (else retained as `pending`).
+    /// the Recent tab when `dailyCirclesEnabled` is true (dropped when off);
+    /// chapter/photo/memory links open on the Chapters tab once `shelf` holds
+    /// them (else retained as `pending`).
     @discardableResult
-    func open(_ link: PageLink, in shelf: ChapterShelf, now: Date = Date()) -> Bool {
-        if case .daily(let momentID) = link {
+    func open(
+        _ link: PageLink,
+        in shelf: ChapterShelf,
+        dailyCirclesEnabled: Bool = DailyCirclesFlag.isEnabled,
+        now: Date = Date()
+    ) -> Bool {
+        if case .daily(let rawMomentID) = link {
             pending = nil
             pendingSince = nil
+            guard dailyCirclesEnabled else { return false }
+            let momentID = rawMomentID.flatMap(PageLink.validatedDailyMomentID)
             isShowingSettings = false
             isSelectingMoments = false
+            pendingMomentsFilterRequest = nil
             tab = .recent
             recentPath = [.dailyFeed(momentID: momentID)]
             return true
@@ -128,14 +137,18 @@ final class PhoneRouter {
 
     /// Tries the waiting link again, after the chapters were built again;
     /// drops it once it has waited `pendingLife`.
-    func retryPending(in shelf: ChapterShelf, now: Date = Date()) {
+    func retryPending(
+        in shelf: ChapterShelf,
+        dailyCirclesEnabled: Bool = DailyCirclesFlag.isEnabled,
+        now: Date = Date()
+    ) {
         guard let pending else { return }
         if let pendingSince, now.timeIntervalSince(pendingSince) > Self.pendingLife {
             self.pending = nil
             self.pendingSince = nil
             return
         }
-        open(pending, in: shelf, now: now)
+        open(pending, in: shelf, dailyCirclesEnabled: dailyCirclesEnabled, now: now)
     }
 
     func showSettings() {

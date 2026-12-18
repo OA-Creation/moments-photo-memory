@@ -17,7 +17,7 @@ final class PageLinkTests: XCTestCase {
     }
 
     func testPathsGoBothWays() {
-        for link in [PageLink.chapter("trip-1"), .photo("photo/with/slash"), .memory("m"), .daily(nil), .daily("dm/1")] {
+        for link in [PageLink.chapter("trip-1"), .photo("photo/with/slash"), .memory("m"), .daily(nil), .daily("dm-1")] {
             XCTAssertEqual(PageLink(path: link.path), link)
         }
         XCTAssertNil(PageLink(path: "photo/"))
@@ -30,5 +30,20 @@ final class PageLinkTests: XCTestCase {
         XCTAssertEqual(PageLink.requested(in: ["app", "-MomentsPhoneOpen", "photo/D0003"]), .photo("D0003"))
         XCTAssertNil(PageLink.requested(in: ["app", "-MomentsPhoneOpen"]))
         XCTAssertNil(PageLink.requested(in: ["app"]))
+    }
+
+    func testDailyLinkValidatesIDsAndFallsThroughInvalidNotifications() {
+        for bad in ["", "   ", " dm-1", "dm-1 ", "dm\n1", "dm\01", "dm/1", "dm\\1", "../secret", String(repeating: "a", count: 129)] {
+            XCTAssertNil(PageLink.validatedDailyMomentID(bad), "must reject invalid daily ID: \(bad.debugDescription)")
+            XCTAssertNil(PageLink(path: "daily/\(bad)"), "path must reject invalid daily ID: \(bad.debugDescription)")
+        }
+        XCTAssertEqual(PageLink.daily("").path, "daily")
+        XCTAssertEqual(PageLink(path: PageLink.daily("").path), .daily(nil))
+        XCTAssertEqual(PageLink(notification: [PageLink.notificationDailyFeedKey: true]), .daily(nil))
+        XCTAssertEqual(
+            PageLink(notification: [PageLink.notificationDailyMomentKey: "   ", PageLink.notificationMemoryKey: "mem-1"]),
+            .memory("mem-1"),
+            "invalid dailyMomentID must fall through to valid memoryID"
+        )
     }
 }
