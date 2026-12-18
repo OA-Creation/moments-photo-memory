@@ -288,6 +288,43 @@ final class CoupleRitualSyncSlice2Tests: XCTestCase {
         XCTAssertEqual(ownCoord.pending.pending(inFlightWish.key)?.operation, .delete, "deleting an in-flight wishlist save must leave a delete tombstone")
     }
 
+    func testPhoneSyncWriterLiveCoupleRitualsClosureTracksOffOnOff() throws {
+        let folder = SyncFixtures.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        var enabled = false
+        let ms = milestone(id: "ms-live", dayKey: "2024-06-15", createdBy: SyncAccountMap.localAlias, updatedBy: SyncAccountMap.localAlias, at: 10)
+        let wp = wishlist(id: "wp-live", proposedBy: SyncAccountMap.localAlias, at: 10)
+        let local = InMemorySyncLocalStore([ms, wp])
+        let coord = SyncCoordinator(
+            accounts: ownerAccounts,
+            state: try SyncStateStore(folder: folder),
+            database: .privateDatabase,
+            space: .shared,
+            local: local
+        )
+        let writer = PhoneSyncWriter(coordinator: coord, zone: .shared, coupleRitualsEnabled: { enabled })
+
+        // OFF: blocked.
+        writer.saved([ms.key, wp.key], deleted: [])
+        XCTAssertTrue(coord.pending.isEmpty)
+
+        // OFF -> ON: same writer immediately permits saves and catch-up.
+        enabled = true
+        writer.catchUp(localRecords: [ms, wp])
+        XCTAssertEqual(coord.pending.pending(ms.key)?.operation, .save)
+        XCTAssertEqual(coord.pending.pending(wp.key)?.operation, .save)
+        _ = coord.discardIgnoredPending()
+
+        // ON -> OFF: discards ignored pending and blocks new writes.
+        enabled = false
+        XCTAssertTrue(coord.discardIgnoredPending())
+        let wp2 = wishlist(id: "wp-live-2", proposedBy: SyncAccountMap.localAlias, at: 20)
+        local.write(wp2)
+        writer.saved([wp2.key], deleted: [])
+        XCTAssertTrue(coord.pending.isEmpty)
+    }
+
     // MARK: - Privacy & Zero Notification Arrivals
 
     func testWishlistAndMilestoneSchemaPrivacyAndZeroNotifications() {

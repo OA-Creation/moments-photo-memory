@@ -329,9 +329,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                         coordinator: coordinator,
                         zone: .shared,
                         sharedDailyBelongs: resolvedDailyBelongs,
-                        coupleRitualsEnabled: coupleRitualsEnabled()
+                        coupleRitualsEnabled: coupleRitualsEnabled
                     )
-                    coordinator.coupleRitualsEnabled = coupleRitualsEnabled
                 case .own:
                     let belongs: (SyncRecord) -> Bool
                     if let custom = registration.ownZoneBelongs {
@@ -349,9 +348,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     phoneWriter = PhoneSyncWriter(
                         coordinator: coordinator,
                         zone: .own(belongs: belongs),
-                        coupleRitualsEnabled: coupleRitualsEnabled()
+                        coupleRitualsEnabled: coupleRitualsEnabled
                     )
-                    coordinator.coupleRitualsEnabled = coupleRitualsEnabled
                 case .ownPreviews:
                     throw CloudSyncEngineError.previewZoneNotAllowedInSyncEngine
                 case .circle(let circleID):

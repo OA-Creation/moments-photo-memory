@@ -469,4 +469,99 @@ final class CoupleRitualEngineGateAndLeaveTests: XCTestCase {
             "unchanged shared rituals must produce 0 saves and 0 deletes on ON -> OFF -> ON"
         )
     }
+
+    // MARK: - 5. Review Fix (2): phonePushOnly slots read CoupleRitualsFlag live (OFF -> ON -> OFF)
+
+    func testPhonePushOnlyEngineRespectsLiveCoupleRitualsFlagToggle() async throws {
+        let container = try makeContainer()
+        let ctx = container.mainContext
+
+        let milestone = MilestoneDate(id: MilestoneDate.togetherStartID, title: "Together", kind: .togetherStart, dayKey: "2022-06-15", createdAt: t0, updatedAt: t0)
+        let wishlist = WishlistPlace(id: "wp-phone", displayName: "Synthetic Harbor", reason: "Sunset", createdAt: t0, updatedAt: t0)
+        let capsule = TimeCapsule(id: "cap-phone", text: "Phone sealed note", unlockDayKey: "2028-06-15", sealedAt: t0, createdAt: t0, updatedAt: t0)
+        let opened = LocalDecision(
+            key: CrossDeviceSyncKeys.capsuleOpenedIDsKey,
+            value: try XCTUnwrap(LibraryDecisions.encode(try XCTUnwrap(CrossDeviceSyncKeys.encodeStringSet(["cap-opened-phone"])))),
+            updatedAt: t0
+        )
+        ctx.insert(milestone)
+        ctx.insert(wishlist)
+        ctx.insert(capsule)
+        ctx.insert(opened)
+        try ctx.save()
+
+        let flag = OSAllocatedUnfairLock<Bool>(initialState: false)
+        let root = tempFolder.appending(path: "phone-push-live", directoryHint: .isDirectory)
+        let previews = SharedPreviewFiles(folder: root.appending(path: "previews", directoryHint: .isDirectory))
+        let accounts = SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount)
+        let zones: [CloudSyncEngine.ZoneRegistration] = [
+            .init(
+                space: .shared,
+                zoneID: sharedZoneID,
+                stateFolder: root.appending(path: "shared", directoryHint: .isDirectory),
+                phonePushOnly: true
+            ),
+            .init(
+                space: .own,
+                zoneID: ownZoneID,
+                stateFolder: root.appending(path: "own", directoryHint: .isDirectory),
+                phonePushOnly: true,
+                recordNameKey: ownKey
+            ),
+        ]
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: container,
+            scope: .privateDatabase,
+            zones: zones,
+            accounts: accounts,
+            previews: previews,
+            coupleRitualsEnabled: { flag.withLock { $0 } }
+        )
+        await engine.testMarkZoneComplete(forZoneID: sharedZoneID)
+        await engine.testMarkZoneComplete(forZoneID: ownZoneID)
+
+        let msKey = SyncRecordKey(.milestoneDate, milestone.id)
+        let wpKey = SyncRecordKey(.wishlistPlace, wishlist.id)
+        let capKey = SyncRecordKey(.timeCapsule, capsule.id)
+        let openedKey = SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.capsuleOpenedIDsRecordID)
+
+        // 1) Initialized while OFF: both phonePushOnly slots block all couple rituals + openedIDs.
+        await engine.phoneSyncPrepare(saved: [msKey, wpKey, capKey, openedKey], deleted: [])
+        await engine.testPhoneCatchUp(for: .shared)
+        await engine.testPhoneCatchUp(for: .own)
+        let sharedOff = await engine.testPendingKeys(for: sharedZoneID)
+        let ownOff = await engine.testPendingKeys(for: ownZoneID)
+        XCTAssertTrue(sharedOff.saves.isEmpty, "phonePushOnly .shared must queue 0 saves while flag OFF")
+        XCTAssertTrue(ownOff.saves.isEmpty, "phonePushOnly .own must queue 0 saves while flag OFF")
+
+        // 2) Flip OFF -> ON on the SAME live engine: both slots immediately permit uploads.
+        flag.withLock { $0 = true }
+        await engine.phoneSyncPrepare(saved: [msKey, wpKey, capKey, openedKey], deleted: [])
+        await engine.testPhoneCatchUp(for: .shared)
+        await engine.testPhoneCatchUp(for: .own)
+        let sharedOn = await engine.testPendingKeys(for: sharedZoneID)
+        let ownOn = await engine.testPendingKeys(for: ownZoneID)
+        XCTAssertTrue(sharedOn.saves.contains(msKey), "phonePushOnly .shared must upload MilestoneDate after OFF -> ON")
+        XCTAssertTrue(sharedOn.saves.contains(wpKey), "phonePushOnly .shared must upload WishlistPlace after OFF -> ON")
+        XCTAssertTrue(sharedOn.saves.contains(capKey), "phonePushOnly .shared must upload TimeCapsule after OFF -> ON")
+        XCTAssertTrue(ownOn.saves.contains(openedKey), "phonePushOnly .own must upload moments.capsule.openedIDs after OFF -> ON")
+        XCTAssertTrue(ownOn.saves.contains(msKey), "phonePushOnly .own must upload own MilestoneDate after OFF -> ON")
+
+        _ = await engine.testSendAndConfirmNextBatch(forZoneID: sharedZoneID, now: t0)
+        _ = await engine.testSendAndConfirmNextBatch(forZoneID: ownZoneID, now: t0)
+
+        // 3) Flip ON -> OFF on the SAME live engine: new ritual writes are blocked again.
+        flag.withLock { $0 = false }
+        let wp2 = WishlistPlace(id: "wp-phone-off-again", displayName: "Blocked Harbor", createdAt: t0.addingTimeInterval(60), updatedAt: t0.addingTimeInterval(60))
+        ctx.insert(wp2)
+        try ctx.save()
+        let wp2Key = SyncRecordKey(.wishlistPlace, wp2.id)
+        await engine.phoneSyncPrepare(saved: [wp2Key], deleted: [])
+        await engine.testPhoneCatchUp(for: .shared)
+        await engine.testPhoneCatchUp(for: .own)
+        let sharedOffAgain = await engine.testPendingKeys(for: sharedZoneID)
+        let ownOffAgain = await engine.testPendingKeys(for: ownZoneID)
+        XCTAssertFalse(sharedOffAgain.saves.contains(wp2Key), "phonePushOnly .shared must block new rituals after ON -> OFF")
+        XCTAssertFalse(ownOffAgain.saves.contains(wp2Key), "phonePushOnly .own must block new rituals after ON -> OFF")
+    }
 }
