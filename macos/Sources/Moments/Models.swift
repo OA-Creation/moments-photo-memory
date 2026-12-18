@@ -2019,6 +2019,65 @@ public final class WishlistPlace {
     public var isVisited: Bool { visitedAt != nil }
 }
 
+/// A standalone voice memory attached to a photo by string `mediaID` (no
+/// cross-entity `@Relationship`). Audio bytes live on disk under
+/// `VoiceMemories/Own/` or `VoiceMemories/Cache/` addressed deterministically
+/// by `id` and verified against `audioSHA256` — local paths are never stored
+/// in SwiftData.
+@Model
+public final class VoiceMemory {
+    #Index<VoiceMemory>([\.id], [\.mediaID])
+
+    public var id: String
+    public var mediaID: String
+    public var authorAccountID: String
+    public var durationSeconds: Double
+    public var codecRaw: String
+    public var byteCount: Int
+    public var audioSHA256: String
+    public var waveformBins: Data
+    public var transcript: String?
+    public var transcriptLocale: String?
+    public var transcriptStatusRaw: String
+    public var createdAt: Date
+    public var updatedAt: Date
+
+    public init(
+        id: String = UUID().uuidString,
+        mediaID: String,
+        authorAccountID: String = MomentsAccount.localID,
+        durationSeconds: Double,
+        codecRaw: String = VoiceMemoryRules.defaultCodecRaw,
+        byteCount: Int,
+        audioSHA256: String,
+        waveformBins: Data = WaveformBins.silent,
+        transcript: String? = nil,
+        transcriptLocale: String? = nil,
+        transcriptStatusRaw: String = VoiceTranscriptState.pending.rawValue,
+        createdAt: Date = .now,
+        updatedAt: Date = .now
+    ) {
+        self.id = id
+        self.mediaID = mediaID
+        self.authorAccountID = authorAccountID
+        self.durationSeconds = durationSeconds
+        self.codecRaw = codecRaw
+        self.byteCount = byteCount
+        self.audioSHA256 = audioSHA256
+        self.waveformBins = waveformBins
+        self.transcript = transcript
+        self.transcriptLocale = transcriptLocale
+        self.transcriptStatusRaw = transcriptStatusRaw
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+
+    public var transcriptStatus: VoiceTranscriptState {
+        get { VoiceTranscriptState.from(rawValue: transcriptStatusRaw) }
+        set { transcriptStatusRaw = newValue.rawValue }
+    }
+}
+
 @Model
 public final class Place {
     #Index<Place>([\.id])
@@ -4802,11 +4861,12 @@ public enum SchemaV12: VersionedSchema {
     ]
 }
 
-/// Current live schema: V12 plus two optional fields (`MediaItem.dailySourceJSON`,
+/// V13: V12 plus two optional fields (`MediaItem.dailySourceJSON`,
 /// `Memory.sealedUntilBothWritten`) and four standalone couple-ritual entities
 /// (`MemoryStamp`, `MilestoneDate`, `TimeCapsule`, `WishlistPlace`). Every
 /// addition is an optional column or a new standalone table, so the V12 -> V13
-/// stage is lightweight.
+/// stage is lightweight. V14 does not modify any V13 entity, so V13 continues
+/// referencing the active top-level classes with no frozen schema copy.
 public enum SchemaV13: VersionedSchema {
     public static let versionIdentifier = Schema.Version(13, 0, 0)
     public static let models: [any PersistentModel.Type] = [
@@ -4841,8 +4901,18 @@ public enum SchemaV13: VersionedSchema {
     ]
 }
 
+/// Current live schema: V13 plus the standalone `VoiceMemory` table. No
+/// existing entity changes, so no frozen schema copy is needed and the
+/// V13 -> V14 stage is lightweight.
+public enum SchemaV14: VersionedSchema {
+    public static let versionIdentifier = Schema.Version(14, 0, 0)
+    public static let models: [any PersistentModel.Type] = SchemaV13.models + [
+        VoiceMemory.self
+    ]
+}
+
 public enum MomentsMigrationPlan: SchemaMigrationPlan {
-    public static let schemas: [any VersionedSchema.Type] = [SchemaV1.self, SchemaV2.self, SchemaV3.self, SchemaV4.self, SchemaV5.self, SchemaV6.self, SchemaV7.self, SchemaV8.self, SchemaV9.self, SchemaV10.self, SchemaV11.self, SchemaV12.self, SchemaV13.self]
+    public static let schemas: [any VersionedSchema.Type] = [SchemaV1.self, SchemaV2.self, SchemaV3.self, SchemaV4.self, SchemaV5.self, SchemaV6.self, SchemaV7.self, SchemaV8.self, SchemaV9.self, SchemaV10.self, SchemaV11.self, SchemaV12.self, SchemaV13.self, SchemaV14.self]
 
     /// Legacy v1 stores are handled by the launch-time safety gate below.
     /// Every later stage is lightweight: each version only adds tables,
@@ -4851,7 +4921,8 @@ public enum MomentsMigrationPlan: SchemaMigrationPlan {
     /// V5 and V6 in this file, V7 in SchemaV7Frozen.swift, and the entities
     /// that gained indexes in V11 as V8 to V10 had them, in
     /// SchemaV10Frozen.swift. V11 and V12 share the frozen relationship-graph
-    /// classes in SchemaV11Frozen.swift; V13 is the live, top-level classes.
+    /// classes in SchemaV11Frozen.swift; V13 and V14 use the live, top-level
+    /// classes (V14 only adds standalone `VoiceMemory`).
     /// A new version freezes the shapes it changes and adds a stage here.
     public static let stages: [MigrationStage] = [
         .lightweight(fromVersion: SchemaV2.self, toVersion: SchemaV3.self),
@@ -4864,7 +4935,8 @@ public enum MomentsMigrationPlan: SchemaMigrationPlan {
         .lightweight(fromVersion: SchemaV9.self, toVersion: SchemaV10.self),
         .lightweight(fromVersion: SchemaV10.self, toVersion: SchemaV11.self),
         .lightweight(fromVersion: SchemaV11.self, toVersion: SchemaV12.self),
-        .lightweight(fromVersion: SchemaV12.self, toVersion: SchemaV13.self)
+        .lightweight(fromVersion: SchemaV12.self, toVersion: SchemaV13.self),
+        .lightweight(fromVersion: SchemaV13.self, toVersion: SchemaV14.self)
     ]
 }
 
@@ -4991,7 +5063,7 @@ public enum MomentsPersistence {
         if inMemory {
             let configuration = ModelConfiguration(isStoredInMemoryOnly: true)
             return try ModelContainer(
-                for: Schema(versionedSchema: SchemaV13.self),
+                for: Schema(versionedSchema: SchemaV14.self),
                 migrationPlan: MomentsMigrationPlan.self,
                 configurations: configuration
             )
@@ -5016,12 +5088,12 @@ public enum MomentsPersistence {
 
         let configuration = ModelConfiguration(
             "Moments",
-            schema: Schema(versionedSchema: SchemaV13.self),
+            schema: Schema(versionedSchema: SchemaV14.self),
             url: storeURL,
             cloudKitDatabase: .none
         )
         return try ModelContainer(
-            for: Schema(versionedSchema: SchemaV13.self),
+            for: Schema(versionedSchema: SchemaV14.self),
             migrationPlan: MomentsMigrationPlan.self,
             configurations: configuration
         )
@@ -5234,6 +5306,26 @@ public enum MomentsPersistence {
         )
         return try ModelContainer(
             for: Schema(versionedSchema: SchemaV12.self),
+            configurations: configuration
+        )
+    }
+
+    /// Creates a V13 store (before the V14 standalone `VoiceMemory` table) for
+    /// the V13 -> V14 migration test. Production stores are opened through
+    /// ``makeContainer``.
+    public static func makeV13Container(url: URL) throws -> ModelContainer {
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        let configuration = ModelConfiguration(
+            "Moments-v13",
+            schema: Schema(versionedSchema: SchemaV13.self),
+            url: url,
+            cloudKitDatabase: .none
+        )
+        return try ModelContainer(
+            for: Schema(versionedSchema: SchemaV13.self),
             configurations: configuration
         )
     }
