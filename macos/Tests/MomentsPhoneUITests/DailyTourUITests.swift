@@ -4,9 +4,7 @@ import XCTest
 /// undo banner (group 10, behind `-MomentsDailyCircles YES`).
 final class DailyTourUITests: PhoneTourCase {
     func test10DailyQuickSend() {
-        begin("10", "日常快发", open: "photo/D0028")
-        if app.state != .notRunning { app.terminate() }
-        launch(open: "photo/D0028", language: language, more: ["-MomentsDailyCircles", "YES"])
+        begin("10", "日常快发", open: "photo/D0028", more: ["-MomentsDailyCircles", "YES"])
 
         if let prompt = find("writing.prompt") {
             prompt.tap()

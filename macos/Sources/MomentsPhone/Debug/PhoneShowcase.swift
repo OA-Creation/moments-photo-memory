@@ -20,6 +20,7 @@ struct PhoneShowcase: View {
         case cards
         case plane
         case quickSend = "quick-send"
+        case autoPreselect = "auto-preselect"
         case recipientSheet = "recipient-sheet"
         case circleSheet = "circle-sheet"
         case sheet
@@ -116,6 +117,7 @@ struct PhoneShowcase: View {
         case .cards: ShowcaseCards()
         case .plane: ShowcasePlane()
         case .quickSend: ShowcaseQuickSend()
+        case .autoPreselect: ShowcaseAutoPreselect()
         case .recipientSheet, .circleSheet: ShowcaseQuickSend()
         case .sheet: ShowcaseHeading(title: "Sheet", note: "PhoneNavigationSheet, PhoneSheetPage, phoneGroup") {
             PhoneActionButton("Settings", kind: .plain, size: .small) { showsSheet = true }
@@ -562,6 +564,75 @@ private struct ShowcaseQuickSend: View {
                 .clipShape(RoundedRectangle(cornerRadius: PhoneRadius.photo, style: .continuous))
             content()
                 .padding(.trailing, 12)
+        }
+    }
+}
+
+private struct ShowcaseAutoPreselect: View {
+    private var couple: DailyRecipientOption {
+        DailyRecipientOption(recipient: .couple, name: String(localized: "Us", table: "Recent"), kind: .couple, memberCount: 2, avatarInitials: ["M", "S"])
+    }
+    private var friends: DailyRecipientOption {
+        DailyRecipientOption(recipient: .circle(id: "friends"), name: "Close Friends", kind: .group, memberCount: 3, avatarInitials: ["J", "A"])
+    }
+    private var avatars: [DailyRecipient: [Image]] {
+        [
+            .couple: [SyntheticFace.image(0), SyntheticFace.image(1)],
+            .circle(id: "friends"): [SyntheticFace.image(2), SyntheticFace.image(1)]
+        ]
+    }
+    private var degradedState: DailyQuickSendState {
+        var state = DailyQuickSendState(hasPartnerShare: true, circles: [friends], coupleOption: couple)
+        _ = state.applyAutomaticMatch(
+            resolution: PersonBindingResolution(
+                matchedPersonIDs: ["p-partner", "p-friend"],
+                targets: [.partner, .circle("friends")],
+                deliveryMode: .preselectConfirm,
+                degradedFromAutoSend: true,
+                partnerAutoSendEligibleAlone: true
+            ),
+            matchedNames: ["Lina", "Jie"]
+        )
+        return state
+    }
+
+    var body: some View {
+        let state = degradedState
+        ShowcaseHeading(title: "Person auto-preselect", note: "On-device face binding chips + group-photo degrade badge") {
+            VStack(spacing: 14) {
+                ZStack(alignment: .topTrailing) {
+                    SyntheticPhoto(bright: false)
+                        .frame(height: 260)
+                        .clipShape(RoundedRectangle(cornerRadius: PhoneRadius.photo, style: .continuous))
+                    RecipientSendControl(
+                        mode: state.controlMode,
+                        avatarsByRecipient: avatars,
+                        onOpenPicker: {},
+                        onRemoveAutoChip: { _ in },
+                        onSend: {}
+                    )
+                    .padding(12)
+                }
+
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text(verbatim: "Old Town · Mar 10 at 09:00")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(Paper.muted)
+                        Spacer()
+                    }
+                    Text(verbatim: "Afternoon coffee with Lina and Jie.")
+                        .font(PaperType.memory)
+                        .foregroundStyle(Paper.ink)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .background(Paper.well, in: RoundedRectangle(cornerRadius: PhoneRadius.field, style: .continuous))
+                    WritingQuickSendHintBar(state: state)
+                }
+                .padding(14)
+                .background(Paper.raised, in: RoundedRectangle(cornerRadius: PhoneRadius.card, style: .continuous))
+            }
         }
     }
 }
