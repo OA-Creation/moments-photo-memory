@@ -245,6 +245,28 @@
         }
       }
     },
+    "Already written — yours and theirs open together" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Schon geschrieben – ihr öffnet beide zusammen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Already written — yours and theirs open together"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "对方已经写好了，等你也写完再一起打开"
+          }
+        }
+      }
+    },
     "Browse Moments" : {
       "localizations" : {
         "de" : {
@@ -421,6 +443,50 @@
         }
       }
     },
+    "Create Circle" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gruppe erstellen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Create Circle"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "建好小群"
+          }
+        }
+      }
+    },
+    "Create Circle and Send" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gruppe erstellen und senden"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Create Circle and Send"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "建好小群并发送"
+          }
+        }
+      }
+    },
     "Create a chapter and keep this photo in it" : {
       "localizations" : {
         "de" : {
@@ -465,46 +531,68 @@
         }
       }
     },
-    "Create Circle" : {
+    "Daily" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Gruppe erstellen"
+            "value" : "Alltag"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Create Circle"
+            "value" : "Daily"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "建好小群"
+            "value" : "日常"
           }
         }
       }
     },
-    "Create Circle and Send" : {
+    "Daily shares" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Gruppe erstellen und senden"
+            "value" : "Geteilter Alltag"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Create Circle and Send"
+            "value" : "Daily shares"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "建好小群并发送"
+            "value" : "日常分享"
+          }
+        }
+      }
+    },
+    "Daily shares · %lld unread" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Geteilter Alltag · %lld ungelesen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Daily shares · %lld unread"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "日常分享 · %lld 条未读"
           }
         }
       }
@@ -685,6 +773,28 @@
         }
       }
     },
+    "Keep Writing" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Weiterschreiben"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keep Writing"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "继续写"
+          }
+        }
+      }
+    },
     "Keep in Chapter" : {
       "localizations" : {
         "de" : {
@@ -773,28 +883,6 @@
         }
       }
     },
-    "Keep Writing" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Weiterschreiben"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Keep Writing"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "继续写"
-          }
-        }
-      }
-    },
     "Kept in “%@”" : {
       "localizations" : {
         "de" : {
@@ -879,6 +967,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "退出「%@」？"
+          }
+        }
+      }
+    },
+    "Like" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gefällt mir"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Like"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "喜欢"
           }
         }
       }
@@ -1103,6 +1213,28 @@
         }
       }
     },
+    "No daily shares yet" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Noch nichts aus dem Alltag"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No daily shares yet"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "还没有日常分享"
+          }
+        }
+      }
+    },
     "No recent memories or replies yet." : {
       "localizations" : {
         "de" : {
@@ -1121,6 +1253,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "还没有新的回忆或留言。"
+          }
+        }
+      }
+    },
+    "No shares in this circle yet" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Noch nichts in diesem Kreis"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No shares in this circle yet"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这个小群还没有日常分享"
           }
         }
       }
@@ -1275,6 +1429,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "这个小群的日常照片会从你的日常流移除，已收进篇章的副本会保留。"
+          }
+        }
+      }
+    },
+    "Photos you share from Recent will appear here, separate from your chapters." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fotos, die du aus „Zuletzt“ teilst, erscheinen hier – getrennt von deinen Kapiteln."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Photos you share from Recent will appear here, separate from your chapters."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你在「最近」里随手发出的照片会出现在这里，不会混进篇章。"
           }
         }
       }
@@ -1943,6 +2119,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "方便随时写几句回忆，也能把对方发来的照片收进相簿；原图始终留在「照片」App 里。"
+          }
+        }
+      }
+    },
+    "Write a reply…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Antwort schreiben …"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Write a reply…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "写留言…"
           }
         }
       }
