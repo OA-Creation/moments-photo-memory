@@ -19,7 +19,7 @@ final class MomentsPrivateChapterNameUITests: XCTestCase {
             locale: "zh_CN",
             extraArguments: [
                 "-MomentsUITestPartnerSharedChapter", "journeyA",
-                "-MomentsUITestPartnerOwnerName", "Lin",
+                "-moments.people.partnerName", "Lin",
             ]
         )
 

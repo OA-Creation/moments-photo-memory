@@ -199,4 +199,105 @@ final class MacPrivateChapterNameTests: XCTestCase {
         let candidates = SmartShareSuggestionLoader.candidates(from: [timelineTrip], knownTripIDs: ["shared-1"], sharedTripIDs: [], isShared: { _ in false })
         XCTAssertEqual(candidates.first?.title, "Kyoto Autumn")
     }
+
+    func testOfflineOrPreSyncPartnerInlineRenameFailsClosedWhileOwnerStillRenames() throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let ctx = container.mainContext
+        let sharedTrip = Trip(id: "shared-1", name: "Kyoto", startDate: t0, endDate: t0, updatedAt: t0, updatedBy: "_owner", overrideName: "Kyoto")
+        let sharedPhoto = MediaItem(id: "p-shared", captureDate: t0, title: "Shrine", trip: sharedTrip, localDayKey: "2024-07-03")
+        sharedPhoto.sourceRaw = SyncModelCoding.sharedSourceRaw
+        let ownTrip = Trip(id: "own-1", name: "Weekend", startDate: t0, endDate: t0, updatedAt: t0, updatedBy: MomentsAccount.localID)
+        let ownPhoto = MediaItem(id: "p-own", captureDate: t0, title: "Park", trip: ownTrip, localDayKey: "2024-07-04")
+        ctx.insert(sharedTrip); ctx.insert(sharedPhoto); ctx.insert(ownTrip); ctx.insert(ownPhoto)
+        try ctx.save()
+
+        // Offline / pre-sync partner: role == .participant, syncedSharedTripIDs == [].
+        let offlinePartner = SharingController()
+        offlinePartner.configureForPrivateChapterNameTests(container: container, isOwner: false, syncedSharedTripIDs: [])
+        let owner = SharingController()
+        owner.configureForPrivateChapterNameTests(container: container, isOwner: true, syncedSharedTripIDs: ["shared-1"])
+
+        XCTAssertFalse(offlinePartner.canSetPrivateChapterName(for: sharedTrip.id))
+        XCTAssertTrue(TripRegrouping.isPartnerReceivedChapter(sharedTrip, sharing: offlinePartner, context: ctx))
+        XCTAssertFalse(TripRenaming.rename(sharedTrip, to: "Offline Secret Name", context: ctx, sharing: offlinePartner))
+        XCTAssertEqual(sharedTrip.overrideName, "Kyoto", "Offline partner rename must never mutate shared Trip.overrideName")
+        XCTAssertFalse(PhotoInfoEditing.renameTrip(sharedTrip, to: "Offline Secret Name 2", sharing: offlinePartner))
+        XCTAssertEqual(sharedTrip.overrideName, "Kyoto", "Offline partner PhotoInfoEditing rename must never mutate shared Trip.overrideName")
+
+        // Partner can still rename her own local unshared trip.
+        XCTAssertFalse(TripRegrouping.isPartnerReceivedChapter(ownTrip, sharing: offlinePartner, context: ctx))
+        XCTAssertTrue(TripRenaming.rename(ownTrip, to: "My Weekend", context: ctx, sharing: offlinePartner))
+        XCTAssertEqual(ownTrip.overrideName, "My Weekend")
+
+        // Owner can still rename her own shared trip even when it holds partner-added sharedSourceRaw photos.
+        XCTAssertFalse(TripRegrouping.isPartnerReceivedChapter(sharedTrip, sharing: owner, context: ctx))
+        XCTAssertTrue(TripRenaming.rename(sharedTrip, to: "Owner Renamed Kyoto", context: ctx, sharing: owner))
+        XCTAssertEqual(sharedTrip.overrideName, "Owner Renamed Kyoto")
+    }
+
+    func testGreyLineHiddenWhenOwnerRealTitleMatchesPartnerAlias() throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let ctx = container.mainContext
+        let trip = Trip(id: "shared-1", name: "Kyoto", startDate: t0, endDate: t0, updatedAt: t0)
+        ctx.insert(trip)
+        try ctx.save()
+        LibraryDecisions.shared.configure(container: container, importingFrom: nil)
+
+        let (partner, _) = makePartnerAndOwnerSharing(container: container, sharedTripIDs: ["shared-1"])
+        XCTAssertTrue(partner.setPrivateChapterName("Kyoto Autumn", for: trip.id, realName: trip.effectiveName, now: t0.addingTimeInterval(10)))
+        XCTAssertNotNil(PrivateChapterNamePolicy.greyLine(tripID: trip.id, realTitle: trip.effectiveName, sharing: partner, ownerDisplayName: "Lin"))
+
+        // Owner later renames the chapter to match the partner's alias -> grey line must disappear.
+        trip.overrideName = "Kyoto Autumn"
+        XCTAssertNil(PrivateChapterNamePolicy.greyLine(tripID: trip.id, realTitle: trip.effectiveName, sharing: partner, ownerDisplayName: "Lin"))
+        XCTAssertNil(PrivateChapterNamePolicy.greyLine(tripID: trip.id, realTitle: "  Kyoto Autumn  ", sharing: partner, ownerDisplayName: "Lin"))
+    }
+
+    func testPartnerPrivateNameMatchesSearchIndexDirectSearchAndAutocompleteWhileOwnerNeverSeesIt() throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let ctx = container.mainContext
+        let trip = Trip(id: "shared-1", name: "Kyoto", startDate: t0, endDate: t0, updatedAt: t0, overrideName: "Kyoto Autumn")
+        let photo = MediaItem(id: "p1", captureDate: t0, title: "Leaves", trip: trip, localDayKey: "2024-07-03")
+        ctx.insert(trip)
+        ctx.insert(photo)
+        try ctx.save()
+        LibraryDecisions.shared.configure(container: container, importingFrom: nil)
+
+        let store = LibraryStore()
+        store.start(context: ctx)
+
+        let (partner, owner) = makePartnerAndOwnerSharing(container: container, sharedTripIDs: ["shared-1"])
+        XCTAssertTrue(partner.setPrivateChapterName("Secret Maple Hideaway", for: trip.id, realName: trip.effectiveName, now: t0.addingTimeInterval(10)))
+
+        // Partner: autocomplete proposes alias (with real title in matchTerms), and BOTH alias and real title match search.
+        SharingController.current = partner
+        let partnerTripNames = LibraryTripNames(trips: [trip])
+        let candidates = LibraryView.buildAutocompleteCandidates(
+            peopleEntries: [], places: [], tripNames: partnerTripNames.names, realTripNames: partnerTripNames.realNames
+        )
+        let chapterCandidate = try XCTUnwrap(candidates.first { $0.id == "chapter.shared-1" })
+        XCTAssertEqual(chapterCandidate.title, "Secret Maple Hideaway")
+        XCTAssertEqual(chapterCandidate.queryText, "Secret Maple Hideaway")
+        XCTAssertTrue(chapterCandidate.matchTerms.contains("Kyoto Autumn"))
+
+        XCTAssertTrue(LibraryFilterEngine.matchesSearch(photo, "Secret Maple Hideaway"))
+        XCTAssertTrue(LibraryFilterEngine.matchesSearch(photo, "Kyoto Autumn"))
+        XCTAssertEqual(LibrarySearchIndex.matchingIDs(query: "Secret Maple Hideaway", store: store, people: [], personIndex: [:], context: ctx), Set(["p1"]))
+        XCTAssertEqual(LibrarySearchIndex.matchingIDs(query: "Kyoto Autumn", store: store, people: [], personIndex: [:], context: ctx), Set(["p1"]))
+
+        // Owner: autocomplete and search NEVER see the partner's private alias.
+        SharingController.current = owner
+        let ownerTripNames = LibraryTripNames(trips: [trip])
+        XCTAssertEqual(ownerTripNames.names["shared-1"], "Kyoto Autumn")
+        XCTAssertFalse(LibraryFilterEngine.matchesSearch(photo, "Secret Maple Hideaway"))
+        XCTAssertEqual(LibrarySearchIndex.matchingIDs(query: "Secret Maple Hideaway", store: store, people: [], personIndex: [:], context: ctx), Set())
+        XCTAssertEqual(LibrarySearchIndex.matchingIDs(query: "Kyoto Autumn", store: store, people: [], personIndex: [:], context: ctx), Set(["p1"]))
+
+        // Partner restores -> alias no longer matches search, real title still matches.
+        SharingController.current = partner
+        XCTAssertTrue(partner.setPrivateChapterName(nil, for: trip.id, realName: trip.effectiveName, now: t0.addingTimeInterval(20)))
+        XCTAssertFalse(LibraryFilterEngine.matchesSearch(photo, "Secret Maple Hideaway"))
+        XCTAssertEqual(LibrarySearchIndex.matchingIDs(query: "Secret Maple Hideaway", store: store, people: [], personIndex: [:], context: ctx), Set())
+        XCTAssertEqual(LibrarySearchIndex.matchingIDs(query: "Kyoto Autumn", store: store, people: [], personIndex: [:], context: ctx), Set(["p1"]))
+    }
 }

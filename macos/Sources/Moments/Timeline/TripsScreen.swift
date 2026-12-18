@@ -2003,8 +2003,10 @@ struct TripsScreen: View {
                 case let .trip(trip):
                     if let sharing, sharing.canSetPrivateChapterName(for: trip.id) {
                         _ = sharing.setPrivateChapterName(name, for: trip.id, realName: trip.effectiveName)
+                    } else if isReceivedNow(trip) || TripRegrouping.isPartnerReceivedChapter(trip, sharing: sharing, context: modelContext) {
+                        post(TripNotice(message: PrivateChapterNamePolicy.offlineRefusalMessage))
                     } else {
-                        TripRenaming.rename(trip, to: name, context: modelContext)
+                        TripRenaming.rename(trip, to: name, context: modelContext, sharing: sharing)
                     }
                 case let .group(group):
                     // Only whoever made the chapter renames it (issue #28).
@@ -2266,8 +2268,8 @@ struct TripsScreen: View {
     private func adopt(_ notice: TripNotice) {
         // Waits for edits still running on the edit worker.
         guard BackgroundTripEdits.isIdle else { return BackgroundTripEdits.whenIdle { adopt(notice) } }
-        guard let offer = notice.offer, let trip = tripByID[offer.tripID] else { return }
-        let session = TripEdits.Session(context: modelContext, continuing: notice.undo)
+        guard let offer = notice.offer, let trip = tripByID[offer.tripID], let undo = notice.undo else { return }
+        let session = TripEdits.Session(context: modelContext, continuing: undo)
         TripEdits.add(offer.itemIDs, to: trip, session: session)
         post(TripNotice(message: String(localized: "Added to the trip"), undo: session.undo))
     }
@@ -2275,7 +2277,7 @@ struct TripsScreen: View {
     private func undo(_ notice: TripNotice) {
         undoManager?.removeAllActions(withTarget: selection)
         if modelContext.hasChanges { modelContext.saveOrReport() }
-        undoInBackground(notice.undo)
+        if let undo = notice.undo { undoInBackground(undo) }
         if let places = notice.placesBefore { KnownPlaceStore.save(places) }
         if let frequent = notice.frequentBefore { FrequentPlaceStore.save(frequent) }
         if let judged = notice.judgeUndo { judgeBook = judged.apply() }
@@ -2291,16 +2293,18 @@ struct TripsScreen: View {
         let places = notice.placesBefore
         let frequent = notice.frequentBefore
         let judged = notice.judgeUndo
-        undoManager?.registerUndo(withTarget: selection) { _ in
-            MainActor.assumeIsolated {
-                if context.hasChanges { context.saveOrReport() }
-                Task { @MainActor in await BackgroundTripEdits.undo(undo, container: container) }
-                if let places { KnownPlaceStore.save(places) }
-                if let frequent { FrequentPlaceStore.save(frequent) }
-                if let judged { judged.apply() }
+        if let undo {
+            undoManager?.registerUndo(withTarget: selection) { _ in
+                MainActor.assumeIsolated {
+                    if context.hasChanges { context.saveOrReport() }
+                    Task { @MainActor in await BackgroundTripEdits.undo(undo, container: container) }
+                    if let places { KnownPlaceStore.save(places) }
+                    if let frequent { FrequentPlaceStore.save(frequent) }
+                    if let judged { judged.apply() }
+                }
             }
+            undoManager?.setActionName(notice.message)
         }
-        undoManager?.setActionName(notice.message)
         self.notice = notice
     }
 
@@ -3026,7 +3030,7 @@ struct TripNotice: Identifiable {
 
     let id = UUID()
     let message: String
-    let undo: TripEdits.Undo
+    var undo: TripEdits.Undo? = nil
     var offer: Offer?
     /// The places as they were, when the change also named a place.
     var placesBefore: KnownPlaceBook?
@@ -3095,15 +3099,17 @@ private struct TripNoticeBar: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
-                Image(systemName: "checkmark.circle.fill")
-                    .foregroundStyle(Paper.accent)
+                Image(systemName: notice.undo == nil ? "info.circle.fill" : "checkmark.circle.fill")
+                    .foregroundStyle(notice.undo == nil ? Paper.muted : Paper.accent)
                 Text(notice.message)
                     .foregroundStyle(Paper.ink)
                     .lineLimit(2)
                     .accessibilityIdentifier("trips.notice")
                 Spacer(minLength: 8)
-                Button(String(localized: "Undo"), action: onUndo)
-                    .accessibilityIdentifier("trips.notice.undo")
+                if notice.undo != nil {
+                    Button(String(localized: "Undo"), action: onUndo)
+                        .accessibilityIdentifier("trips.notice.undo")
+                }
                 Button(action: onClose) {
                     Image(systemName: "xmark")
                         .font(.caption.weight(.semibold))

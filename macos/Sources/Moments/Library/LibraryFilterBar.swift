@@ -961,6 +961,7 @@ struct LibraryFilterPublisher: View {
         // Search and the memory filter read notes and trip names, which change
         // without touching the item; only follow them when they matter.
         let readsText = !searchQuery.isEmpty || memoryFilterRaw != LibraryMemoryFilter.all.rawValue
+        if !searchQuery.isEmpty { hasher.combine(PrivateChapterNameStore.shared.revision) }
         hasher.combine(store.photoFaceRevision)
         // A place filter and search read place names.
         if !placeFilterID.isEmpty || !searchQuery.isEmpty { hasher.combine(store.placeRevision) }

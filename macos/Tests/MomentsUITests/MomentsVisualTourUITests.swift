@@ -1638,7 +1638,7 @@ final class MomentsVisualTourUITests: XCTestCase {
 
     /// Partner's private chapter name sheet and grey real-name line (PS-6-Mac).
     func test17PartnerPrivateChapterName() {
-        begin("17", "对方只给自己改名", arguments: ["-MomentsUITestPartnerSharedChapter", "journeyA", "-MomentsUITestPartnerOwnerName", "Lin"])
+        begin("17", "对方只给自己改名", arguments: ["-MomentsUITestPartnerSharedChapter", "journeyA", "-moments.people.partnerName", "Lin"])
         guard let trips = find("sidebar.trips", timeout: 15) else {
             missing("01", "对方只给自己改名弹窗", "没有找到篇章侧栏入口")
             return finish()

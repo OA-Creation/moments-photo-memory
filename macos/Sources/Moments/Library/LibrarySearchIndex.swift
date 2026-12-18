@@ -92,6 +92,9 @@ enum LibrarySearchIndex {
                 if let sceneWords = state.sceneTerms[id] {
                     extras += sceneWords
                 }
+                if let tripID = item.tripID, let privateAlias = state.privateChapterAliases[tripID] {
+                    extras.append(privateAlias)
+                }
                 if !state.translatedTermsBySourceHash.isEmpty {
                     var unreadTexts = item.searchableMemories.map(\.text)
                     if let tripName = item.trip?.effectiveName, !tripName.isEmpty {
@@ -769,6 +772,7 @@ enum LibrarySearchIndex {
         var rowIDs: [PersistentIdentifier: String] = [:]
         var rowsByEntity: [String: Set<PersistentIdentifier>] = [:]
         var writtenMark: LibraryStore.SearchSourceMark?
+        var privateChapterAliases: [String: String] = [:]
         var rowsRead = 0
         var filed: [String: Filed] = [:]
         var photosByDay: [String: Set<String>] = [:]
@@ -1769,6 +1773,34 @@ enum LibrarySearchIndex {
                     PeopleRelationStore.exactSearchWords(people: people, relations: relations)
                 )
             })
+        }
+
+        // Partner's private chapter names: strictly for her own received
+        // shared chapters; always empty for the owner.
+        let currentAliases: [String: String]
+        if let sharing = SharingController.current, sharing.phase == .shared(isOwner: false) {
+            let ledger = sharing.privateChapterNameLedger()
+            var active: [String: String] = [:]
+            for (tripID, alias) in ledger.activeNames where sharing.canSetPrivateChapterName(for: tripID) {
+                active[tripID] = alias
+            }
+            currentAliases = active
+        } else {
+            currentAliases = [:]
+        }
+        if state.privateChapterAliases != currentAliases {
+            var aliasRecords: [String: WrittenTextIndex.Book.Record?] = [:]
+            for tripID in state.privateChapterAliases.keys where currentAliases[tripID] == nil {
+                aliasRecords["TripAlias/\(tripID)"] = .some(nil)
+            }
+            for (tripID, alias) in currentAliases where state.privateChapterAliases[tripID] != alias {
+                aliasRecords["TripAlias/\(tripID)"] = .tripName(tripID: tripID, name: alias)
+            }
+            state.privateChapterAliases = currentAliases
+            if !aliasRecords.isEmpty {
+                let changes = state.book.set(aliasRecords)
+                if !changes.isEmpty { touched.formUnion(state.photos(reachedBy: changes)) }
+            }
         }
 
         if exact {

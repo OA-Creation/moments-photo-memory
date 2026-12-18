@@ -577,7 +577,7 @@ struct PhotoInfoPanel: View {
                             renameForMeRequest = PrivateChapterNamePolicy.SheetRequest(id: trip.id, realTitle: trip.effectiveName)
                         }
                         .accessibilityIdentifier("viewer.trip.renameForMe")
-                    } else {
+                    } else if !TripRegrouping.isPartnerReceivedChapter(trip, sharing: sharing, context: modelContext) {
                         Button(String(localized: "Rename “\(tripDisplayTitle(trip))”…")) {
                             tripNameText = tripDisplayTitle(trip)
                             isRenamingTrip = true
@@ -613,8 +613,9 @@ struct PhotoInfoPanel: View {
             PhotoInfoEditing.moveToNewTrip(named: tripNameText, item: item, context: modelContext)
             save()
         } else if isRenamingTrip, let trip = item.trip {
-            PhotoInfoEditing.renameTrip(trip, to: tripNameText)
-            save()
+            if PhotoInfoEditing.renameTrip(trip, to: tripNameText, sharing: sharing) {
+                save()
+            }
         }
         isRenamingTrip = false
         isCreatingTrip = false

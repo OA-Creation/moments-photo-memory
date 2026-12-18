@@ -54,6 +54,7 @@ private enum LibraryBodyProbe {
 struct LibraryTripNames: Equatable {
     let key: Int
     let names: [String: String]
+    let realNames: [String: String]
 
     @MainActor
     init(trips: [Trip]) {
@@ -61,17 +62,23 @@ struct LibraryTripNames: Equatable {
         let sharing = SharingController.current
         var hasher = Hasher()
         var names: [String: String] = [:]
+        var realNames: [String: String] = [:]
         names.reserveCapacity(trips.count)
+        realNames.reserveCapacity(trips.count)
         for trip in trips {
             let shown = PrivateChapterNamePolicy.displayTitle(for: trip, sharing: sharing)
             hasher.combine(trip.id)
             hasher.combine(trip.name)
             hasher.combine(trip.overrideName)
             hasher.combine(shown)
-            if names[trip.id] == nil { names[trip.id] = shown }
+            if names[trip.id] == nil {
+                names[trip.id] = shown
+                realNames[trip.id] = trip.effectiveName
+            }
         }
         key = hasher.finalize()
         self.names = names
+        self.realNames = realNames
     }
 
     /// Every trip in id order, as `LibraryRowsWatcher`'s query holds them.
@@ -2291,7 +2298,8 @@ struct LibraryView: View {
         Self.buildAutocompleteCandidates(
             peopleEntries: state.peopleEntries,
             places: allPlaces,
-            tripNames: tripNames.names
+            tripNames: tripNames.names,
+            realTripNames: tripNames.realNames
         )
     }
 
@@ -2300,7 +2308,8 @@ struct LibraryView: View {
     static func buildAutocompleteCandidates(
         peopleEntries: [PeopleStripEntry],
         places: [Place],
-        tripNames: [String: String]
+        tripNames: [String: String],
+        realTripNames: [String: String] = [:]
     ) -> [SearchAutocomplete.Candidate] {
         var candidates: [SearchAutocomplete.Candidate] = []
         var activeRelations = Set<PersonRelationFilter>()
@@ -2403,13 +2412,18 @@ struct LibraryView: View {
             guard !title.isEmpty else { continue }
             let folded = SearchFolding.fold(title)
             guard !folded.isEmpty, seenChapters.insert(folded).inserted else { continue }
+            var matchTerms: [String] = []
+            if let real = realTripNames[tripID]?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !real.isEmpty, real != title {
+                matchTerms.append(real)
+            }
             candidates.append(SearchAutocomplete.Candidate(
                 id: "chapter.\(tripID)",
                 kind: .chapter,
                 title: title,
                 subtitle: String(localized: "Chapter"),
                 queryText: title,
-                matchTerms: [],
+                matchTerms: matchTerms,
                 weight: 15
             ))
         }

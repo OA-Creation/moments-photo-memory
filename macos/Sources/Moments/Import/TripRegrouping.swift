@@ -106,6 +106,36 @@ enum TripRegrouping {
         return items.contains { (item: MediaItem) -> Bool in item.sourceRaw == received }
     }
 
+    /// True when this device is a sharing partner viewing a received shared
+    /// chapter whose real `Trip.name` / `Trip.overrideName` is owner-controlled.
+    /// Always returns `false` for the owner, even when partner-added photos exist.
+    @MainActor
+    static func isPartnerReceivedChapter(
+        _ trip: Trip,
+        sharing: SharingController? = nil,
+        context: ModelContext? = nil
+    ) -> Bool {
+        let activeSharing = sharing ?? SharingController.current
+        if let activeSharing {
+            if activeSharing.canSetPrivateChapterName(for: trip.id) { return true }
+            switch activeSharing.phase {
+            case .shared(isOwner: true), .invited:
+                return false
+            case .shared(isOwner: false):
+                break
+            case .checking, .signedOut, .unavailable, .notShared:
+                let ctx = context ?? trip.modelContext
+                guard let ctx, SharingController.sharingOnThisMac(context: ctx).receivesShares else { return false }
+            }
+        } else {
+            guard let ctx = context ?? trip.modelContext,
+                  SharingController.sharingOnThisMac(context: ctx).receivesShares else { return false }
+        }
+        if isReceived(trip) { return true }
+        if let updatedBy = trip.updatedBy, !updatedBy.isEmpty, !AuthorNames.isLocal(updatedBy) { return true }
+        return trip.items.isEmpty
+    }
+
     /// The trips with a memory written about them.
     @MainActor
     static func rememberedTripIDs(context: ModelContext) -> Set<String> {

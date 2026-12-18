@@ -825,6 +825,9 @@ final class ChapterShelf {
             if changed { reloadDecisionViews() }
             return changed
         }
+        if TripRegrouping.isPartnerReceivedChapter(trip, sharing: SharingController.current, context: context) {
+            return false
+        }
         let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         let nextOverride: String? = (trimmed.isEmpty || trimmed == trip.name) ? nil : trimmed
         if trip.overrideName == nextOverride {

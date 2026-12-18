@@ -2801,6 +2801,28 @@
         }
       }
     },
+    "Wait for this shared chapter to finish syncing before renaming it for yourself." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Warte, bis dieses gemeinsame Kapitel synchronisiert ist, bevor du es für dich umbenennst."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wait for this shared chapter to finish syncing before renaming it for yourself."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "等这个共享篇章同步完，再给自己改名。"
+          }
+        }
+      }
+    },
     "Waiting for partner" : {
       "localizations" : {
         "de" : {

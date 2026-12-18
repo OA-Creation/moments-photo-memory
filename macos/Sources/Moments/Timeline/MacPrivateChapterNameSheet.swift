@@ -56,8 +56,17 @@ enum PrivateChapterNamePolicy {
         return sharing.privateChapterNameLedger().alias(for: tripID) != nil
     }
 
+    static var offlineRefusalMessage: String {
+        String(localized: "Wait for this shared chapter to finish syncing before renaming it for yourself.", table: "MainWindow")
+    }
+
     static func greyLine(tripID: String, realTitle: String, sharing: SharingController?, ownerDisplayName: String?) -> String? {
-        guard hasAlias(for: tripID, sharing: sharing) else { return nil }
+        let target = ChapterTitleTarget(tripID: tripID, realTitle: realTitle)
+        guard ChapterDisplayTitleResolver.ownerGreyLine(
+            for: target,
+            viewer: viewer(for: tripID, sharing: sharing),
+            ownerDisplayName: ownerDisplayName
+        ) != nil else { return nil }
         return ChapterDisplayTitleResolver.localizedOwnerGreyLine(real: realTitle, ownerDisplayName: ownerDisplayName)
     }
 }

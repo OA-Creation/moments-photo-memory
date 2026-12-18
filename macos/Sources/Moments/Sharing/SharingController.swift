@@ -441,9 +441,6 @@ final class SharingController {
             settings.role = .participant
             settings.zoneOwnerName = "ui-test-owner"
             syncedSharedTripIDs.insert(tripID)
-            if let ownerName = UserDefaults.standard.string(forKey: "MomentsUITestPartnerOwnerName"), !ownerName.isEmpty {
-                UserDefaults.standard.set(ownerName, forKey: AuthorNames.partnerNameKey)
-            }
             return
         }
         if Self.uiTestStorageFull {
