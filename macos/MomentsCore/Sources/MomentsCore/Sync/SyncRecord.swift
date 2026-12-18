@@ -223,7 +223,8 @@ extension SyncRecord {
             } ?? []
         case .place, .tag, .trip, .userGroup, .placeNote, .collectionMemory,
              .person, .peopleGroup, .knownPlaceBook,
-             .circleMeta, .dailyMoment:
+             .circleMeta, .dailyMoment,
+             .milestoneDate, .wishlistPlace:
             return []
         }
     }
