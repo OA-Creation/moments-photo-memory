@@ -17,6 +17,9 @@ struct ChaptersPage: View {
     @Environment(\.calendar) private var calendar
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    @State private var mode: PhoneChaptersMode = .shelf
+    @State private var selectedRecapYear: Int?
+    @State private var dismissedRecapHintYears: Set<Int> = PhoneYearRecapHintStore.dismissedYears()
     @State private var filter: ChapterFilter = .none
     @State private var isShowingFilter = false
     @State private var isShowingFootprintsMap = false
@@ -44,6 +47,8 @@ struct ChaptersPage: View {
                 NoSharedChaptersView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(Paper.canvas.ignoresSafeArea())
+            } else if mode == .recap {
+                PhoneYearRecapView(selectedYear: $selectedRecapYear, modeBinding: $mode)
             } else {
                 chaptersBody(state: state, displayedCards: displayedCards, filterResult: filterResult)
                     // Always shown: a drawer that hides would collapse on the way back
@@ -58,7 +63,7 @@ struct ChaptersPage: View {
         .navigationTitle("Chapters")
         .navigationBarTitleDisplayMode(.large)
         .toolbar {
-            if state != .noSharedChapters && (!shelf.cards.isEmpty || filter.isActive) {
+            if state != .noSharedChapters && mode == .shelf && (!shelf.cards.isEmpty || filter.isActive) {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         isShowingFilter = true
@@ -151,6 +156,16 @@ struct ChaptersPage: View {
         }
     }
 
+    private var activeRecapHint: YearRecapShelfHint? {
+        let years = Set(PhoneYearRecapHintStore.availableYears(in: shelf, calendar: calendar))
+        return PhoneYearRecapHintStore.activeHint(
+            availableYears: years,
+            surface: .chaptersShelf,
+            calendar: calendar,
+            dismissedYears: dismissedRecapHintYears
+        )
+    }
+
     private var footprintsTaskKey: Int {
         PhoneFootprintsBuilder.taskKey(
             shelfRevision: shelf.revision,
@@ -174,6 +189,29 @@ struct ChaptersPage: View {
                 }
 
                 StatusNoticeStack(horizontalInset: PhoneMetrics.screenInset)
+
+                if !shelf.cards.isEmpty || filter.isActive {
+                    PhoneChaptersModeRow(selection: $mode)
+                }
+
+                if trimmedSearchText.isEmpty, !filter.isActive,
+                   let hint = activeRecapHint {
+                    PhoneYearRecapHintBar(
+                        hint: hint,
+                        onOpen: { year in
+                            selectedRecapYear = year
+                            withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                                mode = .recap
+                            }
+                        },
+                        onDismiss: { year in
+                            withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                                dismissedRecapHintYears = PhoneYearRecapHintStore.dismiss(year: year)
+                            }
+                        }
+                    )
+                    .padding(.horizontal, PhoneMetrics.screenInset)
+                }
 
                 if trimmedSearchText.isEmpty, !filter.isActive, footprintsWorld.compactBarState.isVisible {
                     PhoneFootprintsBar(state: footprintsWorld.compactBarState) {

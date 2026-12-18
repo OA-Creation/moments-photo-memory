@@ -294,6 +294,8 @@ final class PhoneActions {
     @ObservationIgnored private var cachedMemoryDates: [String: Date] = [:]
     @ObservationIgnored private var cachedFavoritesKey: FavoritesCacheKey?
     @ObservationIgnored private var cachedFavoritePhotoIDs: Set<String> = []
+    @ObservationIgnored private var cachedPartnerFavoritesKey: FavoritesCacheKey?
+    @ObservationIgnored private var cachedPartnerFavoritePhotoIDs: Set<String> = []
     @ObservationIgnored private var cachedRecentMediaIndexKey: RecentMediaIndexVersion?
     @ObservationIgnored private var cachedRecentMediaIndexValue: PhoneRecentMediaIndex?
     @ObservationIgnored private var cachedRecentDayMemoriesKey: CollectionMemoriesCacheKey?
@@ -1286,6 +1288,29 @@ final class PhoneActions {
         }
         cachedFavoritesKey = key
         cachedFavoritePhotoIDs = ids
+        return ids
+    }
+
+    /// All photo IDs currently marked as favorite by the partner in one
+    /// revision-cached batch fetch (used by Recap's "Both Favorited" collection).
+    func partnerFavoritePhotoIDs() -> Set<String> {
+        let key = FavoritesCacheKey(
+            favoritesRevision: favoritesRevision,
+            storeFavoriteRevision: store.favoriteRevision,
+            saveGeneration: contextSaveGeneration,
+            accountID: "partner"
+        )
+        if cachedPartnerFavoritesKey == key {
+            return cachedPartnerFavoritePhotoIDs
+        }
+        let descriptor = FetchDescriptor<Favorite>(predicate: #Predicate<Favorite> { $0.isFavorite })
+        let rows: [Favorite] = (try? context.fetch(descriptor)) ?? []
+        var ids = Set<String>()
+        for row in rows where !AuthorNames.isLocal(row.accountID) {
+            if let mediaID = row.mediaID ?? row.mediaItem?.id { ids.insert(mediaID) }
+        }
+        cachedPartnerFavoritesKey = key
+        cachedPartnerFavoritePhotoIDs = ids
         return ids
     }
 

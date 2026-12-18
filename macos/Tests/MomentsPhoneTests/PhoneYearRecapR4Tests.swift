@@ -1,5 +1,6 @@
 import Foundation
 import MomentsCore
+import SwiftData
 import XCTest
 @testable import MomentsPhone
 
@@ -218,5 +219,37 @@ final class PhoneYearRecapR4Tests: XCTestCase {
         XCTAssertNotEqual(baseKey, PhoneRecapBuilder.taskKey(shelfRev: 2, decisionRev: 1, favRev: 1, commentsRev: 1, peopleRev: 1, year: 2026))
         XCTAssertNotEqual(baseKey, PhoneRecapBuilder.taskKey(shelfRev: 1, decisionRev: 1, favRev: 2, commentsRev: 1, peopleRev: 1, year: 2026))
         XCTAssertNotEqual(baseKey, PhoneRecapBuilder.taskKey(shelfRev: 1, decisionRev: 1, favRev: 1, commentsRev: 1, peopleRev: 1, year: 2025))
+    }
+
+    @MainActor
+    func testPartnerFavoritePhotoIDsPopulatesBothFavoritedCollectionInMemory() async throws {
+        let wasEnabled = PhotoReplica.isEnabled
+        PhotoReplica.isEnabled = true
+        defer { PhotoReplica.isEnabled = wasEnabled }
+
+        let session = try PhoneSession.openInMemory(scenario: .threeChapters)
+        let deadline = Date().addingTimeInterval(10)
+        while Date() < deadline {
+            if await session.shelf.refresh() && session.shelf.isBuilt && !session.shelf.cards.isEmpty { break }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        let firstPhotoID = try XCTUnwrap(session.shelf.cards.first?.coverPhotoIDs.first)
+
+        // Mark the same photo as favorited by both local user and partner in the in-memory store.
+        XCTAssertTrue(session.actions.setFavorite(true, for: firstPhotoID))
+        let item = try XCTUnwrap(session.store.liveItem(id: firstPhotoID))
+        let partnerFav = Favorite(mediaID: firstPhotoID, accountID: "partner-account-r4-test", isFavorite: true, mediaItem: item)
+        session.container.mainContext.insert(partnerFav)
+        try session.container.mainContext.save()
+
+        let partnerIDs = session.actions.partnerFavoritePhotoIDs()
+        XCTAssertTrue(partnerIDs.contains(firstPhotoID))
+
+        let input = PhoneRecapBuilder.collectInput(
+            shelf: session.shelf, actions: session.actions, people: session.people, calendar: utcCalendar
+        )
+        let snap = PhoneRecapBuilder.build(input: input, requestedYear: nil)
+        let bothFav = snap.collections.first { $0.kind == .bothFavorited }
+        XCTAssertEqual(bothFav?.photoIDs, [firstPhotoID])
     }
 }

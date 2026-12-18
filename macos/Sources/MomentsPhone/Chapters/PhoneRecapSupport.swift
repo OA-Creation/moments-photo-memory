@@ -24,6 +24,21 @@ struct PhoneChaptersModePicker: View {
     }
 }
 
+/// Top header row placing `Shelf | Recap` cleanly above Chapters content.
+struct PhoneChaptersModeRow: View {
+    @Binding var selection: PhoneChaptersMode
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        HStack {
+            if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 0) }
+            PhoneChaptersModePicker(selection: $selection)
+                .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : 168)
+        }
+        .padding(.horizontal, PhoneMetrics.screenInset)
+    }
+}
+
 /// Bridges `MomentsCore.YearRecapHintPolicy` with `LibraryDecisions` so the
 /// Dec–Jan shelf hint window, surface rule, and warm copy live in one place.
 enum PhoneYearRecapHintStore {
@@ -167,7 +182,7 @@ enum PhoneRecapBuilder {
     @MainActor
     static func collectInput(
         shelf: ChapterShelf, actions: PhoneActions, people: PhonePeople?,
-        partnerFavoritePhotoIDs: Set<String> = [], calendar: Calendar = .autoupdatingCurrent,
+        partnerFavoritePhotoIDs: Set<String>? = nil, calendar: Calendar = .autoupdatingCurrent,
         policy: SmartCollectionsPolicy = .default
     ) -> PhoneRecapBuildInput {
         let entries = people?.people ?? [], facesByPhoto = people?.personIDsByPhoto ?? [:]
@@ -175,7 +190,9 @@ enum PhoneRecapBuilder {
             mePersonID: entries.first(where: { $0.relation?.role == .me })?.id,
             partnerPersonID: entries.first(where: { $0.relation?.role == .partner })?.id
         )
-        let ownFavs = actions.favoritePhotoIDs(), commentsByMemory = actions.commentsByMemoryID()
+        let ownFavs = actions.favoritePhotoIDs()
+        let resolvedPartnerFavs = partnerFavoritePhotoIDs ?? actions.partnerFavoritePhotoIDs()
+        let commentsByMemory = actions.commentsByMemoryID()
         let offline = OfflinePlaces.shipped
         var countryCache: [Int: String?] = [:], seen = Set<String>(), moments: [RecapMomentInput] = []
 
@@ -188,7 +205,7 @@ enum PhoneRecapBuilder {
                     for item in place.items where seen.insert(item.id).inserted {
                         let folded = shelf.foldedPhotoIDs(for: item.id)
                         let isOwnFav = shelf.isMergedFavorite(photoID: item.id) || folded.contains(where: ownFavs.contains)
-                        let isPartnerFav = folded.contains(where: partnerFavoritePhotoIDs.contains)
+                        let isPartnerFav = folded.contains(where: resolvedPartnerFavs.contains)
                         var hasOwn = false, hasPartner = false, ownR = 0, partnerR = 0, snippet: String?
                         for mem in item.memories {
                             let trimmed = mem.text.trimmingCharacters(in: .whitespacesAndNewlines)

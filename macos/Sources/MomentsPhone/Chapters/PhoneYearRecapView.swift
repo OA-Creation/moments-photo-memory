@@ -7,7 +7,8 @@ import SwiftUI
 /// adapting to both warm-paper light and paper-at-night dark appearances (R4).
 struct PhoneYearRecapView: View {
     @Binding var selectedYear: Int?
-    var partnerFavoritePhotoIDs: Set<String> = []
+    var modeBinding: Binding<PhoneChaptersMode>? = nil
+    var partnerFavoritePhotoIDs: Set<String>? = nil
 
     @Environment(ChapterShelf.self) private var shelf
     @Environment(PhoneActions.self) private var actions
@@ -45,6 +46,10 @@ struct PhoneYearRecapView: View {
             } else if let recap = snapshot.recap {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 20) {
+                        if let modeBinding {
+                            PhoneChaptersModeRow(selection: modeBinding)
+                                .padding(.horizontal, -PhoneMetrics.screenInset)
+                        }
                         heroCard(recap)
                         collectionsSection
                     }
@@ -53,11 +58,17 @@ struct PhoneYearRecapView: View {
                 .phoneTabBarScrollTracking(for: .chapters).background(Paper.canvas.ignoresSafeArea())
                 .accessibilityElement(children: .contain).accessibilityIdentifier("recap.page")
             } else {
-                PaperEmptyState(
-                    symbol: "sparkles",
-                    title: String(localized: "No year recap yet", table: "Review"),
-                    message: String(localized: "Once you have dated photos, your year recap will gather here on its own.", table: "Review")
-                )
+                VStack(spacing: 0) {
+                    if let modeBinding {
+                        PhoneChaptersModeRow(selection: modeBinding).padding(.top, 8)
+                    }
+                    PaperEmptyState(
+                        symbol: "sparkles",
+                        title: String(localized: "No year recap yet", table: "Review"),
+                        message: String(localized: "Once you have dated photos, your year recap will gather here on its own.", table: "Review")
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
                 .frame(maxWidth: .infinity, maxHeight: .infinity).background(Paper.canvas.ignoresSafeArea())
                 .accessibilityIdentifier("recap.empty")
             }
