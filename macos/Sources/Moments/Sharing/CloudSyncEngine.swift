@@ -128,6 +128,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         let ownZoneBelongs: (@Sendable (SyncRecord) -> Bool)?
         let dailyBelongs: (@Sendable (SyncRecord) -> Bool)?
         let othersTripsProvider: (@Sendable () -> Set<String>)?
+        let sharedZoneReadyProvider: (@Sendable () -> Bool)?
         let ownerSharedTripIDsProvider: (@Sendable () -> Set<String>)?
         let recordNameKey: Data?
 
@@ -141,6 +142,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             ownZoneBelongs: (@Sendable (SyncRecord) -> Bool)? = nil,
             dailyBelongs: (@Sendable (SyncRecord) -> Bool)? = nil,
             othersTripsProvider: (@Sendable () -> Set<String>)? = nil,
+            sharedZoneReadyProvider: (@Sendable () -> Bool)? = nil,
             ownerSharedTripIDsProvider: (@Sendable () -> Set<String>)? = nil,
             recordNameKey: Data? = nil
         ) {
@@ -154,6 +156,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             self.ownZoneBelongs = ownZoneBelongs
             self.dailyBelongs = dailyBelongs
             self.othersTripsProvider = othersTripsProvider
+            self.sharedZoneReadyProvider = sharedZoneReadyProvider
             self.ownerSharedTripIDsProvider = ownerSharedTripIDsProvider
             self.recordNameKey = recordNameKey
         }
@@ -168,6 +171,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             ownZoneBelongs: (@Sendable (SyncRecord) -> Bool)? = nil,
             dailyBelongs: (@Sendable (SyncRecord) -> Bool)? = nil,
             othersTripsProvider: (@Sendable () -> Set<String>)? = nil,
+            sharedZoneReadyProvider: (@Sendable () -> Bool)? = nil,
             ownerSharedTripIDsProvider: (@Sendable () -> Set<String>)? = nil,
             recordNameKey: Data? = nil
         ) {
@@ -181,6 +185,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             self.ownZoneBelongs = ownZoneBelongs
             self.dailyBelongs = dailyBelongs
             self.othersTripsProvider = othersTripsProvider
+            self.sharedZoneReadyProvider = sharedZoneReadyProvider
             self.ownerSharedTripIDsProvider = ownerSharedTripIDsProvider
             self.recordNameKey = recordNameKey
         }
@@ -222,6 +227,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         var othersTrips: Set<String> = []
     }
 
+    private final class SharedCatchUpGate: @unchecked Sendable {
+        var suppressOwnerSharedTrips = false
+    }
+
     private final class ZoneSlot {
         let instanceID = UUID()
         let kind: ZoneSlotKind
@@ -234,7 +243,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         let phonePushOnly: Bool
         let isPartner: Bool
         let othersTripsProvider: (@Sendable () -> Set<String>)?
+        let sharedZoneReadyProvider: (@Sendable () -> Bool)?
         let partnerTripsBox: PartnerTripsBox
+        let sharedCatchUpGate: SharedCatchUpGate
         let phoneWriter: PhoneSyncWriter?
         let recordNameKey: Data?
         var didPhoneLaunchCatchUp = false
@@ -336,12 +347,14 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             coordinator.formats = formats
 
             let partnerTripsBox = PartnerTripsBox()
+            let sharedCatchUpGate = SharedCatchUpGate()
             let phoneWriter: PhoneSyncWriter?
             if registration.phonePushOnly {
                 let effectiveIsOwner = registration.isOwner && scope == .privateDatabase && !registration.isPartner
+                let rawOwnerSharedTrips = registration.ownerSharedTripIDsProvider ?? { [] }
                 let libraryPolicy = PhoneWriteRule.LibraryWritePolicy.stage3(
                     isOwner: { effectiveIsOwner },
-                    ownerSharedTripIDs: registration.ownerSharedTripIDsProvider ?? { [] }
+                    ownerSharedTripIDs: { sharedCatchUpGate.suppressOwnerSharedTrips ? [] : rawOwnerSharedTrips() }
                 )
                 switch kind {
                 case .partnerShared:
@@ -400,7 +413,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             self.phonePushOnly = registration.phonePushOnly
             self.isPartner = registration.isPartner
             self.othersTripsProvider = registration.othersTripsProvider
+            self.sharedZoneReadyProvider = registration.sharedZoneReadyProvider
             self.partnerTripsBox = partnerTripsBox
+            self.sharedCatchUpGate = sharedCatchUpGate
             self.phoneWriter = phoneWriter
             self.recordNameKey = registration.recordNameKey
             self.formats = formats
@@ -1634,14 +1649,22 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     func phoneSyncPrepare(
         saved: Set<SyncRecordKey>,
         deleted: Set<SyncRecordKey>,
-        localChanges: SyncLocalChanges = SyncLocalChanges()
+        localChanges: SyncLocalChanges = SyncLocalChanges(),
+        partnerOthersTrips: Set<String> = [],
+        sharedZoneReady: Bool = true
     ) async {
-        let phoneSlots = slots.filter { $0.phoneWriter != nil }
+        let phoneSlots = slots.filter { slot in
+            guard slot.phoneWriter != nil else { return false }
+            if slot.kind == .own && slot.isPartner {
+                return sharedZoneReady && (slot.sharedZoneReadyProvider?() ?? true)
+            }
+            return true
+        }
         guard !forgotten, !phoneSlots.isEmpty else { return }
         do {
             var allSaved = saved
             var allDeleted = deleted
-            var needsCatchUp = phoneSlots.contains { !$0.didPhoneLaunchCatchUp }
+            var needsCatchUp = phoneSlots.contains { !$0.didPhoneLaunchCatchUp && !isOwnerSharedSlotAwaitingInitialFetch($0) }
             if !localChanges.isEmpty {
                 if localChanges.isKnown {
                     let resolved = try store.resolveLocalChanges(localChanges)
@@ -1664,7 +1687,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 let previewMediaIDs = Set(allSaved.compactMap { $0.type == .mediaItem ? $0.id : ($0.type == .previewAsset ? SwiftDataSyncStore.mediaID(previewID: $0.id) : nil) })
                 if !previewMediaIDs.isEmpty { store.refreshPreviews(mediaIDs: previewMediaIDs) }
                 for slot in phoneSlots {
-                    refreshPartnerOthersTrips(for: slot)
+                    refreshPartnerOthersTrips(for: slot, extraOthersTrips: partnerOthersTrips)
                     store.withApplyCircleID(dailyCircleID(for: slot)) {
                         slot.phoneWriter?.saved(allSaved, deleted: allDeleted)
                     }
@@ -1673,11 +1696,16 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             if needsCatchUp {
                 let (records, epochBeforeRead) = try allRecordsWithoutPreviewsForPhoneCatchUp()
                 for slot in phoneSlots {
-                    refreshPartnerOthersTrips(for: slot, preloadedRecords: records, preloadedEpoch: epochBeforeRead)
+                    refreshPartnerOthersTrips(for: slot, preloadedRecords: records, preloadedEpoch: epochBeforeRead, extraOthersTrips: partnerOthersTrips)
+                    let suppressSharedTrips = isOwnerSharedSlotAwaitingInitialFetch(slot)
+                    slot.sharedCatchUpGate.suppressOwnerSharedTrips = suppressSharedTrips
+                    defer { slot.sharedCatchUpGate.suppressOwnerSharedTrips = false }
                     store.withApplyCircleID(dailyCircleID(for: slot)) {
                         slot.phoneWriter?.catchUp(localRecords: records)
                     }
-                    slot.didPhoneLaunchCatchUp = true
+                    if !suppressSharedTrips {
+                        slot.didPhoneLaunchCatchUp = true
+                    }
                 }
             }
             try saveLibrary()
@@ -1733,6 +1761,20 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     if !fetchedIDs.isEmpty { store.refreshPreviews(mediaIDs: fetchedIDs); records = try allRecords() }
                 }
             }
+            let targetTrips = tripIDs.intersection(writer.rule.libraryWritePolicy.ownerSharedTripIDs)
+            if !targetTrips.isEmpty, !sharedSlot.coordinator.heldBackKeys.isEmpty {
+                let eligible = records.filter {
+                    if $0.type == .mediaItem { return $0.fields["deletedAt"] == nil && accounts.role(of: $0.fields["ownerAccountID"]?.stringValue) == .me }
+                    if $0.type == .previewAsset { if case .asset(let ref)? = $0.fields["preview"] { return ref.byteCount > 0 }; return false }
+                    return true
+                }
+                let byKey = Dictionary(eligible.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+                let subgraph = SharingScopeResolver.includedKeys(
+                    scope: .selectedTrips(targetTrips), records: eligible, sharedDailyMomentIDs: [],
+                    coupleRitualsEnabled: isCoupleRitualsEnabled, voiceMemoriesEnabled: isVoiceMemoriesEnabled
+                ).filter { $0.type != .milestoneDate && $0.type != .wishlistPlace && !($0.type == .timeCapsule && byKey[$0]?.fields["mediaID"] == nil) }
+                sharedSlot.coordinator.releaseHolds(outside: sharedSlot.coordinator.heldBackKeys.subtracting(subgraph))
+            }
             var queued = Set<SyncRecordKey>()
             store.withApplyCircleID(dailyCircleID(for: sharedSlot)) { queued = writer.shareTrips(tripIDs, localRecords: records) }
             try saveLibrary(); try sharedSlot.coordinator.flush()
@@ -1765,15 +1807,25 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
     }
 
+    private func isOwnerSharedSlotAwaitingInitialFetch(_ slot: ZoneSlot) -> Bool {
+        slot.kind == .partnerShared && slot.status.isInitialFetch && slot.phoneWriter?.rule.libraryWritePolicy.isOwner == true
+    }
+
     private func phoneCatchUp(for slot: ZoneSlot) {
         guard !forgotten, let phoneWriter = slot.phoneWriter else { return }
+        if slot.kind == .own, slot.isPartner, !(slot.sharedZoneReadyProvider?() ?? true) { return }
         do {
             let (records, epochBeforeRead) = try allRecordsWithoutPreviewsForPhoneCatchUp()
             refreshPartnerOthersTrips(for: slot, preloadedRecords: records, preloadedEpoch: epochBeforeRead)
+            let suppressSharedTrips = isOwnerSharedSlotAwaitingInitialFetch(slot)
+            slot.sharedCatchUpGate.suppressOwnerSharedTrips = suppressSharedTrips
+            defer { slot.sharedCatchUpGate.suppressOwnerSharedTrips = false }
             store.withApplyCircleID(dailyCircleID(for: slot)) {
                 phoneWriter.catchUp(localRecords: records)
             }
-            slot.didPhoneLaunchCatchUp = true
+            if !suppressSharedTrips {
+                slot.didPhoneLaunchCatchUp = true
+            }
             try saveLibrary()
             try slot.coordinator.flush()
             slot.troubles.savedHere(applied: false)
@@ -1802,10 +1854,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private func refreshPartnerOthersTrips(
         for slot: ZoneSlot,
         preloadedRecords: [SyncRecord]? = nil,
-        preloadedEpoch: UInt64? = nil
+        preloadedEpoch: UInt64? = nil,
+        extraOthersTrips: Set<String> = []
     ) {
         guard slot.kind == .own, slot.phonePushOnly else { return }
-        var trips = slot.othersTripsProvider?() ?? []
+        var trips = (slot.othersTripsProvider?() ?? []).union(extraOthersTrips)
         if slot.isPartner {
             if let preloadedRecords {
                 let received = OwnZoneScope.receivedTrips(records: preloadedRecords, accounts: accounts)
@@ -2769,6 +2822,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             }
             var limitExceededZones = Set<CKRecordZone.ID>()
             var handledOwnZoneDeletion = false
+            var touchedOwnerSharingScope = false
             for failure in sent.failedRecordSaves {
                 guard let slot = slotsByZoneID[failure.record.recordID.zoneID] else { continue }
                 if failure.record.recordType == SyncSchema.deviceRecordType {
@@ -2788,7 +2842,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                         continue
                     }
                     if let serverRecord = failure.error.serverRecord {
-                        reconcileServerRecordConflict(serverRecord: serverRecord, change: change, recordName: name, in: slot)
+                        if reconcileServerRecordConflict(serverRecord: serverRecord, change: change, recordName: name, in: slot) != nil,
+                           slot.kind == .own,
+                           change.key == SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.ownerSharingScopeRecordID) {
+                            touchedOwnerSharingScope = true
+                        }
                     } else {
                         slot.coordinator.sendRefused(change)
                     }
@@ -2835,7 +2893,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     slot.sendBatchLimit = min(Self.defaultSendBatchLimit, slot.sendBatchLimit * 2)
                 }
             }
-            saveLocal()
+            let saved = saveLocal()
+            if saved, touchedOwnerSharingScope { onOwnerSharingScopeChanged?() }
             if let error = store.takeApplyError() { noteLocalFailure(error, applying: true) }
             for slot in slots {
                 notifyZoneMembership(for: slot)
@@ -3393,6 +3452,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 if record.type == .circleMeta {
                     touchedCircleMeta = true
                 }
+                let fetchedTripID: String? = (slot.kind == .partnerShared && scope == .privateDatabase && !slot.phonePushOnly && record.type == .trip)
+                    ? (record.fields[SyncSchema.idField]?.stringValue ?? SyncRecordName.id(fromPlain: record.id, type: .trip) ?? record.id)
+                    : nil
+                let hadBaseBeforeFetch = fetchedTripID.map { slot.state.hasBase(for: SyncRecordKey(.trip, $0)) } ?? false
                 store.withApplyCircleID(dailyCircleID(for: slot)) {
                     slot.coordinator.fetched(
                         record,
@@ -3404,10 +3467,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 if record.type == .mediaItem || record.type == .trip {
                     touchedPartnerTrips = true
                 }
-                if slot.kind == .partnerShared, scope == .privateDatabase, !slot.phonePushOnly, record.type == .trip {
-                    let tripID = record.fields[SyncSchema.idField]?.stringValue
-                        ?? SyncRecordName.id(fromPlain: record.id, type: .trip)
-                        ?? record.id
+                if let tripID = fetchedTripID, !hadBaseBeforeFetch,
+                   accounts.role(of: record.fields["updatedBy"]?.stringValue) == .me {
                     fetchedOwnerSharedTrips.append((id: tripID, updatedAt: record.date("updatedAt") ?? .now))
                 }
                 if slot.kind == .own, record.type == .peopleGroup,
@@ -4834,7 +4895,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         let outgoing = slot.coordinator.outgoingBatch(limit: 1, now: now)
         guard case .save(_, let name, _, let change)? = outgoing.first else { return nil }
         let merged = reconcileServerRecordConflict(serverRecord: serverRecord, change: change, recordName: name, in: slot)
-        saveLocal()
+        let saved = saveLocal()
+        if saved, merged != nil, slot.kind == .own,
+           change.key == SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.ownerSharingScopeRecordID) {
+            onOwnerSharingScopeChanged?()
+        }
         let baseHasAudio = slot.state.base(for: change.key)?["audio"] != nil
         return merged.map { ($0.needsUpload, baseHasAudio) }
     }

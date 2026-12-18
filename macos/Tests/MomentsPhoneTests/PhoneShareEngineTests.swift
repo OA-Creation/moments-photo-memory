@@ -81,7 +81,12 @@ final class PhoneShareEngineTests: XCTestCase {
         var ensureCalls = 0
         var savedRecords: [String: CKRecord] = [:]
         var deletedRecordIDs: [CKRecord.ID] = []
+        var failModify = false
         private var storedRecords: [String: CKRecord] = [:]
+
+        func setFailModify(_ fail: Bool) {
+            failModify = fail
+        }
 
         func seedRecord(_ record: CKRecord) {
             storedRecords[record.recordID.recordName] = record
@@ -102,6 +107,9 @@ final class PhoneShareEngineTests: XCTestCase {
         }
 
         func modifyRecordsDetailed(saving: [CKRecord], deleting: [CKRecord.ID]) async throws -> OwnPreviewModifyOutcome {
+            if failModify {
+                throw CKError(.networkUnavailable)
+            }
             var saved = Set<CKRecord.ID>()
             for r in saving {
                 savedRecords[r.recordID.recordName] = r
@@ -648,5 +656,503 @@ final class PhoneShareEngineTests: XCTestCase {
         let decodedMerged = try XCTUnwrap(SyncMerger.decodeOwnerSharingScope(mergedRecord.merged["memberPersonIDs"]?.stringValue))
         XCTAssertEqual(decodedMerged.sharedTripIDs, ["tA", "tB"])
         XCTAssertTrue(mergedRecord.conflictingFields.isEmpty)
+    }
+
+    // MARK: 7. MF-1: Partner iPhone never leaks owner's shared Trip into partner's moments-own
+
+    func testPartnerPhoneNeverLeaksOwnerSharedTripIntoOwnZoneDuringLaunchRace() async throws {
+        let partnerAccounts = SyncAccountMap(currentAccountID: partnerAccount, partnerAccountID: ownerAccount)
+        let partnerZoneID = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: ownerAccount)
+        let container = try makeInMemoryContainer()
+        let ctx = container.mainContext
+
+        // Owner's shared trips: one holding ONLY partner's own photo (0 owner photos), one empty.
+        let ownerShared = Trip(id: "t-owner-shared", name: "Owner Shared", startDate: t0, endDate: t0, updatedAt: t0, updatedBy: ownerAccount)
+        let partnerPhotoInOwnerTrip = MediaItem(id: "m-partner-in-owner", captureDate: t0, kind: .photo, source: .file, tripID: "t-owner-shared", updatedAt: t0, updatedBy: MomentsAccount.localID)
+        partnerPhotoInOwnerTrip.ownerAccountID = MomentsAccount.localID
+        partnerPhotoInOwnerTrip.trip = ownerShared
+        let ownerEmpty = Trip(id: "t-owner-empty", name: "Owner Empty", startDate: t0, endDate: t0, updatedAt: t0, updatedBy: ownerAccount)
+        // Partner's genuinely private chapter.
+        let partnerPrivate = Trip(id: "t-partner-private", name: "My Private", startDate: t0, endDate: t0, updatedAt: t0, updatedBy: MomentsAccount.localID)
+        let partnerPrivatePhoto = MediaItem(id: "m-partner-private", captureDate: t0, kind: .photo, source: .file, tripID: "t-partner-private", updatedAt: t0, updatedBy: MomentsAccount.localID)
+        partnerPrivatePhoto.ownerAccountID = MomentsAccount.localID
+        partnerPrivatePhoto.trip = partnerPrivate
+        ctx.insert(ownerShared); ctx.insert(partnerPhotoInOwnerTrip); ctx.insert(ownerEmpty)
+        ctx.insert(partnerPrivate); ctx.insert(partnerPrivatePhoto)
+        try ctx.save()
+
+        let sharedEngine = try CloudSyncEngine.makeForTesting(
+            container: container,
+            scope: .sharedDatabase,
+            zones: [.init(space: .shared, zoneID: partnerZoneID, stateFolder: tempDir("mf1-shared"), phonePushOnly: true, isPartner: true)],
+            accounts: partnerAccounts,
+            previews: SharedPreviewFiles(folder: tempDir("mf1-shared-previews"))
+        )
+        // Simulate launch race: othersTripsProvider initially returns [] because zoneMembership[.shared] isn't wired yet.
+        let ownEngine = try CloudSyncEngine.makeForTesting(
+            container: container,
+            scope: .privateDatabase,
+            zones: [.init(space: .own, zoneID: ownZoneID, stateFolder: tempDir("mf1-own"), phonePushOnly: true, isPartner: true, othersTripsProvider: { [] }, recordNameKey: ownKey)],
+            accounts: partnerAccounts,
+            previews: SharedPreviewFiles(folder: tempDir("mf1-own-previews"))
+        )
+        let settingsStore = try SyncStateStore(folder: tempDir("mf1-settings"))
+        let partnerSettings = SyncStateStore.Settings(scope: .wholeLibrary, partnerAccountID: ownerAccount, role: .participant, zoneOwnerName: ownerAccount, sharingSince: t0)
+        try settingsStore.saveSettings(partnerSettings)
+
+        let controller = SharingController(phonePushOnly: true)
+        controller.testConfigureAccountSwitchState(
+            container: container, accountID: partnerAccount, settingsStore: settingsStore,
+            settings: partnerSettings, ownZoneKey: ownKey, privateEngine: ownEngine, sharedEngine: sharedEngine
+        )
+
+        // (A) Before sharedEngine has fetched or has known keys: .own catchUp must defer (0 leaked owner trips).
+        _ = controller.scheduleSync(after: 0)
+        await controller.testWaitForPendingSync()
+        let beforeReadyOut = await ownEngine.testBuildOutgoingRecords(for: .own, now: t0)
+        let leakedBeforeReady = Set(beforeReadyOut.saves.filter { $0.recordType == "OwnTrip" }.compactMap { $0.encryptedValues[SyncSchema.idField] as? String })
+        XCTAssertTrue(leakedBeforeReady.isEmpty, "Partner .own must defer while shared zone has no known keys and is not complete: \(leakedBeforeReady)")
+
+        // (B) Shared zone fetches owner's trips (still WITHOUT wireAndStartEngine membership callback):
+        // scheduleSync must refresh shared keys synchronously before calling priv.phoneSyncPrepare.
+        var ownerCKs: [CKRecord] = []
+        for id in ["t-owner-shared", "t-owner-empty"] {
+            let rec = CKRecord(recordType: "Trip", recordID: CKRecord.ID(recordName: SyncRecordName.make(type: .trip, id: id), zoneID: partnerZoneID))
+            rec[SyncSchema.idField] = id
+            rec["name"] = id
+            rec["updatedAt"] = t0
+            rec["updatedBy"] = ownerAccount
+            rec[SyncSchema.formatField] = Int64(SyncFormat.current)
+            ownerCKs.append(rec)
+        }
+        await sharedEngine.testApplyFetched(modifications: ownerCKs)
+        _ = controller.scheduleSync(after: 0)
+        await controller.testWaitForPendingSync()
+
+        let afterReadyOut = await ownEngine.testBuildOutgoingRecords(for: .own, now: t0.addingTimeInterval(10))
+        let ownTripIDs = Set(afterReadyOut.saves.filter { $0.recordType == "OwnTrip" }.compactMap { $0.encryptedValues[SyncSchema.idField] as? String })
+        XCTAssertFalse(ownTripIDs.contains("t-owner-shared"), "Owner's shared trip holding partner photo MUST NOT leak into partner's moments-own")
+        XCTAssertFalse(ownTripIDs.contains("t-owner-empty"), "Owner's empty shared trip MUST NOT leak into partner's moments-own")
+        XCTAssertTrue(ownTripIDs.contains("t-partner-private"), "Partner's own private trip must still push to moments-own once shared zone is ready")
+    }
+
+    // MARK: 8. MF-2A: Pre-PS-2 migration preserves Mac shared trips + discoverRole loads ledger
+
+    func testPrePS2MigrationPreservesMacSharedTripsAndDiscoverRoleLoadsLedger() async throws {
+        let container = try makeInMemoryContainer()
+        let settingsStore = try SyncStateStore(folder: tempDir("mf2a-settings"))
+        let prePS2Settings = SyncStateStore.Settings(
+            scope: .selectedTrips(["t1", "t2"]), partnerAccountID: partnerAccount,
+            role: .owner, zoneOwnerName: ownerAccount, sharingSince: t0
+        )
+        try settingsStore.saveSettings(prePS2Settings)
+
+        let macController = SharingController(phonePushOnly: false)
+        macController.testConfigureAccountSwitchState(
+            container: container, accountID: ownerAccount, settingsStore: settingsStore,
+            settings: prePS2Settings, ownZoneKey: ownKey
+        )
+
+        // (A) iPhone writes first ledger {t1: true, t3: true} without knowing Mac's pre-PS-2 shared trip t2.
+        var phoneFirstLedger = OwnerSharingScopeLedger(shareEpoch: OwnerSharingScopeLedger.shareEpoch(from: t0))
+        phoneFirstLedger.record(tripID: "t1", shared: true, at: t0)
+        phoneFirstLedger.record(tripID: "t3", shared: true, at: t0.addingTimeInterval(10))
+        let ctx = ModelContext(container)
+        XCTAssertTrue(try CrossDeviceSyncKeys.saveOwnerSharingScope(phoneFirstLedger, in: ctx, updatedAt: t0.addingTimeInterval(10)))
+        try ctx.save()
+
+        XCTAssertTrue(macController.reloadOwnerSharingScopeFromStore())
+        XCTAssertEqual(macController.sharedTripIDs, ["t1", "t2", "t3"], "Pre-PS-2 Mac shared trip t2 must be preserved alongside iPhone's t3")
+        let persistedAfterMerge = try XCTUnwrap(CrossDeviceSyncKeys.loadOwnerSharingScope(in: ModelContext(container)))
+        XCTAssertEqual(persistedAfterMerge.entries["t2"]?.shared, true, "Merged ledger must persist t2 back to SwiftData")
+
+        // (B) Explicit remote tombstone {t1: false} still unshares t1 cleanly.
+        var tombstoneLedger = persistedAfterMerge
+        tombstoneLedger.record(tripID: "t1", shared: false, at: t0.addingTimeInterval(20))
+        XCTAssertTrue(try CrossDeviceSyncKeys.saveOwnerSharingScope(tombstoneLedger, in: ctx, updatedAt: t0.addingTimeInterval(20)))
+        try ctx.save()
+        XCTAssertTrue(macController.reloadOwnerSharingScopeFromStore())
+        XCTAssertEqual(macController.sharedTripIDs, ["t2", "t3"], "Explicit shared:false tombstone must unshare t1")
+
+        // (C) Fresh post-stopSharing epoch replaces cleanly without carrying over old-epoch trips.
+        var freshEpochLedger = OwnerSharingScopeLedger(shareEpoch: OwnerSharingScopeLedger.shareEpoch(from: t0.addingTimeInterval(600)))
+        freshEpochLedger.record(tripID: "t4", shared: true, at: t0.addingTimeInterval(600))
+        XCTAssertTrue(try CrossDeviceSyncKeys.saveOwnerSharingScope(freshEpochLedger, in: ctx, updatedAt: t0.addingTimeInterval(600)))
+        try ctx.save()
+        XCTAssertTrue(macController.reloadOwnerSharingScopeFromStore())
+        XCTAssertEqual(macController.sharedTripIDs, ["t4"], "Fresher shareEpoch must replace old-epoch scope cleanly")
+
+        // (D) discoverRole loads an existing ownerSharingScope ledger from SwiftData instead of ignoring it.
+        let discoverStore = try SyncStateStore(folder: tempDir("mf2a-discover"))
+        let discoverController = SharingController(phonePushOnly: true)
+        discoverController.testConfigureAccountSwitchState(
+            container: container, accountID: ownerAccount, settingsStore: discoverStore,
+            settings: SyncStateStore.Settings(), ownZoneKey: ownKey
+        )
+        var discoverLedger = OwnerSharingScopeLedger(shareEpoch: OwnerSharingScopeLedger.shareEpoch(from: t0))
+        discoverLedger.record(tripID: "t1", shared: false, at: t0.addingTimeInterval(30))
+        discoverLedger.record(tripID: "t3", shared: true, at: t0.addingTimeInterval(30))
+        XCTAssertTrue(try CrossDeviceSyncKeys.saveOwnerSharingScope(discoverLedger, in: ctx, updatedAt: t0.addingTimeInterval(30)))
+        try ctx.save()
+        discoverController.testRoleDiscoverySnapshot = { [ownerAccount, partnerAccount, t0] _ in
+            ShareRoleDiscovery.Snapshot(
+                currentAccountID: ownerAccount,
+                privateZones: [
+                    ShareRoleDiscovery.PrivateZone(
+                        zoneName: SyncStateStore.defaultZoneName,
+                        hasShare: true,
+                        participants: [ShareRoleDiscovery.Participant(accountID: partnerAccount, isOwner: false, isAccepted: true)],
+                        shareCreatedAt: t0,
+                        tripIDs: ["t1"]
+                    ),
+                ]
+            )
+        }
+        try await discoverController.testDiscoverRole(accountID: ownerAccount, store: discoverStore)
+        XCTAssertEqual(discoverController.sharedTripIDs, ["t3"], "discoverRole must reload existing ownerSharingScope ledger from SwiftData")
+    }
+
+    // MARK: 9. MF-2B: adoptRemoteOwnerSharedTrips rejects partner resurrection & spurious Mac writes
+
+    func testAdoptRemoteOwnerSharedTripsRejectsPartnerResurrectionAndSpuriousMacWrites() async throws {
+        let accounts = SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount)
+        let macContainer = try makeInMemoryContainer()
+        let ctx = macContainer.mainContext
+        let t1 = Trip(id: "t1", name: "Original", startDate: t0, endDate: t0, updatedAt: t0, updatedBy: MomentsAccount.localID)
+        let m1 = MediaItem(id: "m1", captureDate: t0, kind: .photo, source: .file, tripID: "t1", updatedAt: t0, updatedBy: MomentsAccount.localID)
+        m1.ownerAccountID = MomentsAccount.localID; m1.trip = t1
+        ctx.insert(t1); ctx.insert(m1); try ctx.save()
+
+        let macSettingsStore = try SyncStateStore(folder: tempDir("mf2b-settings"))
+        let initialSettings = SyncStateStore.Settings(
+            scope: .selectedTrips(["t1"]), partnerAccountID: partnerAccount,
+            role: .owner, zoneOwnerName: ownerAccount, sharingSince: t0
+        )
+        try macSettingsStore.saveSettings(initialSettings)
+
+        let macEngine = try CloudSyncEngine.makeForTesting(
+            container: macContainer,
+            scope: .privateDatabase,
+            zones: [
+                .init(space: .shared, zoneID: sharedZoneID, stateFolder: tempDir("mf2b-shared")),
+                .init(space: .own, zoneID: ownZoneID, stateFolder: tempDir("mf2b-own"), recordNameKey: ownKey),
+            ],
+            accounts: accounts,
+            previews: SharedPreviewFiles(folder: tempDir("mf2b-previews"))
+        )
+        let macController = SharingController(phonePushOnly: false)
+        macController.testConfigureAccountSwitchState(
+            container: macContainer, accountID: ownerAccount, settingsStore: macSettingsStore,
+            settings: initialSettings, ownZoneKey: ownKey, privateEngine: macEngine
+        )
+        await macController.testWireConfiguredEngines()
+
+        // Seed t1 into Mac's shared base.
+        await macEngine.reconcile(sharingScope: .selectedTrips(["t1"]))
+        _ = await macEngine.testSendAndConfirmNextBatch(forZoneID: sharedZoneID, now: t0)
+
+        // (Probe 4B) Ordinary rename of already-shared Trip/t1 must write ZERO ownerSharingScope rows.
+        let renameT1 = CKRecord(recordType: "Trip", recordID: CKRecord.ID(recordName: SyncRecordName.make(type: .trip, id: "t1"), zoneID: sharedZoneID))
+        renameT1[SyncSchema.idField] = "t1"
+        renameT1["name"] = "Renamed"
+        renameT1["updatedAt"] = t0.addingTimeInterval(30)
+        renameT1["updatedBy"] = ownerAccount
+        renameT1[SyncSchema.formatField] = Int64(SyncFormat.current)
+        await macEngine.testApplyFetched(modifications: [renameT1])
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertNil(CrossDeviceSyncKeys.loadOwnerSharingScope(in: ModelContext(macContainer)), "Ordinary Trip rename must NOT emit spurious ownerSharingScope write")
+        XCTAssertFalse(macController.adoptRemoteOwnerSharedTrips([(id: "t1", updatedAt: t0.addingTimeInterval(40))]))
+
+        // (Probe 4A) Owner Mac unshares t1; partner's concurrent rename with skewed timestamp must NEVER resurrect t1.
+        macController.setTrip("t1", shared: false)
+        XCTAssertFalse(macController.sharedTripIDs.contains("t1"))
+        await macEngine.reconcile(sharingScope: macController.testSettingsSnapshot.scope)
+        _ = await macEngine.testSendAndConfirmNextBatch(forZoneID: sharedZoneID, now: t0.addingTimeInterval(50))
+
+        let partnerEdit = CKRecord(recordType: "Trip", recordID: CKRecord.ID(recordName: SyncRecordName.make(type: .trip, id: "t1"), zoneID: sharedZoneID))
+        partnerEdit[SyncSchema.idField] = "t1"
+        partnerEdit["name"] = "Partner Skewed Rename"
+        partnerEdit["updatedAt"] = Date().addingTimeInterval(120)
+        partnerEdit["updatedBy"] = partnerAccount
+        partnerEdit[SyncSchema.formatField] = Int64(SyncFormat.current)
+        await macEngine.testApplyFetched(modifications: [partnerEdit])
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertFalse(macController.sharedTripIDs.contains("t1"), "Partner edit with skewed clock MUST NOT resurrect owner-unshared trip t1")
+
+        // (.wholeLibrary) Must never write a partial ledger.
+        let wholeContainer = try makeInMemoryContainer()
+        let wholeStore = try SyncStateStore(folder: tempDir("mf2b-whole"))
+        let wholeSettings = SyncStateStore.Settings(scope: .wholeLibrary, partnerAccountID: partnerAccount, role: .owner, zoneOwnerName: ownerAccount, sharingSince: t0)
+        let wholeController = SharingController(phonePushOnly: false)
+        wholeController.testConfigureAccountSwitchState(container: wholeContainer, accountID: ownerAccount, settingsStore: wholeStore, settings: wholeSettings, ownZoneKey: ownKey)
+        XCTAssertFalse(wholeController.adoptRemoteOwnerSharedTrips([(id: "t-any", updatedAt: t0.addingTimeInterval(60))]))
+        XCTAssertNil(CrossDeviceSyncKeys.loadOwnerSharingScope(in: ModelContext(wholeContainer)))
+    }
+
+    // MARK: 10. MF-3: phoneShareTrips releases heldBackKeys after Mac unshare while keeping other holds
+
+    func testPhoneShareTripsReleasesHeldBackKeysAfterMacUnshareWhileKeepingOtherHolds() async throws {
+        let accounts = SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount)
+        let container = try makeInMemoryContainer()
+        let previews = SharedPreviewFiles(folder: tempDir("mf3-previews"))
+        let ctx = container.mainContext
+        for (tid, mid) in [("t1", "m1"), ("t2", "m2")] {
+            let trip = Trip(id: tid, name: tid, startDate: t0, endDate: t0, updatedAt: t0, updatedBy: MomentsAccount.localID)
+            let photo = MediaItem(id: mid, captureDate: t0, kind: .photo, source: .file, tripID: tid, updatedAt: t0, updatedBy: MomentsAccount.localID)
+            photo.sourceRaw = SyncModelCoding.sharedSourceRaw
+            photo.ownerAccountID = MomentsAccount.localID
+            photo.trip = trip
+            ctx.insert(trip); ctx.insert(photo)
+        }
+        try ctx.save()
+
+        let scopeBox = OSAllocatedUnfairLock<Set<String>>(initialState: ["t1", "t2"])
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: container,
+            scope: .privateDatabase,
+            zones: [
+                .init(space: .shared, zoneID: sharedZoneID, stateFolder: tempDir("mf3-shared"), phonePushOnly: true, isOwner: true, ownerSharedTripIDsProvider: { scopeBox.withLock { $0 } }),
+                .init(space: .own, zoneID: ownZoneID, stateFolder: tempDir("mf3-own"), phonePushOnly: true, isOwner: true, recordNameKey: ownKey),
+            ],
+            accounts: accounts,
+            previews: previews
+        )
+        let membership = OSAllocatedUnfairLock<[SyncSpace: Set<SyncRecordKey>]>(initialState: [:])
+        await engine.setZoneMembershipHandler { space, keys in membership.withLock { $0[space] = keys } }
+        await engine.setExternalZoneHold { space, key in
+            membership.withLock { map in map.contains { $0.key != space && $0.value.contains(key) } }
+        }
+
+        // Seed t1+m1 and t2+m2 into both .own and .shared bases.
+        await engine.phoneSyncPrepare(
+            saved: [SyncRecordKey(.trip, "t1"), SyncRecordKey(.mediaItem, "m1"), SyncRecordKey(.trip, "t2"), SyncRecordKey(.mediaItem, "m2")],
+            deleted: []
+        )
+        let ownSeed = await engine.testBuildOutgoingRecords(for: .own, now: t0)
+        await engine.testApplyFetched(modifications: ownSeed.saves)
+        _ = await engine.phoneShareTrips(["t1", "t2"])
+        let sharedSeed = await engine.testBuildOutgoingRecords(for: .shared, now: t0)
+        await engine.testApplyFetched(modifications: sharedSeed.saves)
+        await engine.testCompleteFetchPass(forZoneID: sharedZoneID)
+
+        // Mac unshares both t1 and t2: iPhone fetches deletions from .shared while .own holds them -> heldBackKeys populated.
+        let sharedDeletions: [(id: CKRecord.ID, type: CKRecord.RecordType)] = sharedSeed.saves.map { ($0.recordID, $0.recordType) }
+        await engine.testApplyFetched(modifications: [], deletions: sharedDeletions)
+        XCTAssertEqual(Set(try ctx.fetch(FetchDescriptor<Trip>()).map(\.id)), ["t1", "t2"], "Cross-zone hold must preserve both trips locally")
+
+        // Owner explicitly re-shares ONLY t1 from iPhone -> must release t1's holds and queue Trip/t1 + MediaItem/m1.
+        scopeBox.withLock { $0 = ["t1"] }
+        let requeued = await engine.phoneShareTrips(["t1"])
+        XCTAssertTrue(requeued.contains(SyncRecordKey(.trip, "t1")), "phoneShareTrips must release heldBackKeys for explicitly re-shared t1")
+        XCTAssertTrue(requeued.contains(SyncRecordKey(.mediaItem, "m1")), "phoneShareTrips must release heldBackKeys for m1")
+
+        // Other held-back trip t2 must remain blocked from phoneCatchUp even if scopeBox included it.
+        scopeBox.withLock { $0 = ["t1", "t2"] }
+        await engine.testPhoneCatchUp(for: .shared)
+        let out = await engine.testBuildOutgoingRecords(for: .shared, now: t0.addingTimeInterval(30))
+        let savedIDs = Set(out.saves.compactMap { $0[SyncSchema.idField] as? String })
+        XCTAssertTrue(savedIDs.contains("t1"))
+        XCTAssertTrue(savedIDs.contains("m1"))
+        XCTAssertFalse(savedIDs.contains("t2"), "Other Mac-unshared trip t2 must stay held back from phoneCatchUp")
+        XCTAssertFalse(savedIDs.contains("m2"), "Other Mac-unshared photo m2 must stay held back from phoneCatchUp")
+    }
+
+    // MARK: 11. MF-4: Own preview upload filters partner/deleted and retries after nil transport or failure
+
+    func testPhoneOwnPreviewUploadFiltersPartnerAndDeletedAndRetriesAfterNilOrFailure() async throws {
+        let jpeg = try makeJPEG()
+        let accounts = SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount)
+        let container = try makeInMemoryContainer()
+        let previews = SharedPreviewFiles(folder: tempDir("mf4-previews"))
+        let backend = RecordingOwnPreviewBackend()
+        let transport = OwnPreviewTransport(backend: backend, zoneID: ownPreviewsZoneID, nameKey: ownKey, previews: previews)
+
+        let ctx = container.mainContext
+        let partnerPhoto = MediaItem(id: "m-partner", captureDate: t0, kind: .photo, source: .file, tripID: nil, updatedAt: t0, updatedBy: partnerAccount)
+        partnerPhoto.sourceRaw = SyncModelCoding.sharedSourceRaw
+        partnerPhoto.ownerAccountID = partnerAccount
+        let deletedOwn = MediaItem(id: "m-deleted", captureDate: t0, kind: .photo, source: .file, tripID: nil, updatedAt: t0, updatedBy: MomentsAccount.localID)
+        deletedOwn.ownerAccountID = MomentsAccount.localID
+        deletedOwn.deletedAt = t0
+        let ownPhoto = MediaItem(id: "m-own", captureDate: t0, kind: .photo, source: .file, tripID: nil, updatedAt: t0, updatedBy: MomentsAccount.localID)
+        ownPhoto.ownerAccountID = MomentsAccount.localID
+        let retryPhoto = MediaItem(id: "m-retry", captureDate: t0, kind: .photo, source: .file, tripID: nil, updatedAt: t0, updatedBy: MomentsAccount.localID)
+        retryPhoto.ownerAccountID = MomentsAccount.localID
+        ctx.insert(partnerPhoto); ctx.insert(deletedOwn); ctx.insert(ownPhoto); ctx.insert(retryPhoto)
+        try ctx.save()
+        for id in ["m-partner", "m-deleted", "m-own", "m-retry"] { _ = try previews.write(jpeg, mediaID: id) }
+
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: container,
+            scope: .privateDatabase,
+            zones: [.init(space: .own, zoneID: ownZoneID, stateFolder: tempDir("mf4-own"), phonePushOnly: true, isOwner: true, recordNameKey: ownKey)],
+            accounts: accounts,
+            previews: previews
+        )
+        let settingsStore = try SyncStateStore(folder: tempDir("mf4-settings"))
+        let settings = SyncStateStore.Settings(scope: .selectedTrips([]), partnerAccountID: partnerAccount, role: .owner, zoneOwnerName: ownerAccount, sharingSince: t0)
+        let controller = SharingController(phonePushOnly: true)
+        controller.testConfigureAccountSwitchState(
+            container: container, accountID: ownerAccount, settingsStore: settingsStore,
+            settings: settings, ownZoneKey: ownKey, ownPreviewTransport: transport, privateEngine: engine
+        )
+
+        // (Probe 5A) Partner and deleted media keys must NEVER upload to moments-own-previews.
+        controller.notePhoneSave(saved: [SyncRecordKey(.mediaItem, "m-partner"), SyncRecordKey(.mediaItem, "m-deleted")], deleted: [])
+        _ = controller.scheduleSync(after: 0)
+        await controller.testWaitForPendingSync()
+        let statsA = await backend.stats()
+        XCTAssertTrue(statsA.savedNames.isEmpty, "Partner and deleted photos must NEVER upload to moments-own-previews: \(statsA.savedNames)")
+
+        // (Probe 5B-1) Own photo saved while ownPreviewTransport == nil must survive and upload once transport attaches.
+        controller.testSetOwnPreviewTransport(nil)
+        controller.notePhoneSave(saved: [SyncRecordKey(.mediaItem, "m-own")], deleted: [])
+        _ = controller.scheduleSync(after: 0)
+        await controller.testWaitForPendingSync()
+        let statsNil = await backend.stats()
+        XCTAssertTrue(statsNil.savedNames.isEmpty)
+
+        controller.testSetOwnPreviewTransport(transport)
+        _ = controller.scheduleSync(after: 0)
+        await controller.testWaitForPendingSync()
+        let statsAttached = await backend.stats()
+        XCTAssertTrue(statsAttached.savedNames.contains(OwnPreviewTransport.recordName(mediaID: "m-own", key: ownKey)), "Pending own preview must upload once transport attaches")
+
+        // (Probe 5B-2) Failed/offline upload must re-queue and succeed on next sync when online.
+        await backend.setFailModify(true)
+        controller.notePhoneSave(saved: [SyncRecordKey(.mediaItem, "m-retry")], deleted: [])
+        _ = controller.scheduleSync(after: 0)
+        await controller.testWaitForPendingSync()
+        let statsOffline = await backend.stats()
+        XCTAssertFalse(statsOffline.savedNames.contains(OwnPreviewTransport.recordName(mediaID: "m-retry", key: ownKey)))
+
+        await backend.setFailModify(false)
+        _ = controller.scheduleSync(after: 0)
+        await controller.testWaitForPendingSync()
+        let statsOnline = await backend.stats()
+        XCTAssertTrue(statsOnline.savedNames.contains(OwnPreviewTransport.recordName(mediaID: "m-retry", key: ownKey)), "Failed own preview upload must re-queue and upload when back online")
+    }
+
+    // MARK: 12. MF-5A: ownerSharingScope .serverRecordChanged conflict notifies controller post-save
+
+    func testOwnerSharingScopeConflictNotifiesControllerPostSave() async throws {
+        let accounts = SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount)
+        let macContainer = try makeInMemoryContainer()
+        let macSettingsStore = try SyncStateStore(folder: tempDir("mf5a-settings"))
+        let initialSettings = SyncStateStore.Settings(
+            scope: .selectedTrips(["t1"]), partnerAccountID: partnerAccount,
+            role: .owner, zoneOwnerName: ownerAccount, sharingSince: t0
+        )
+        try macSettingsStore.saveSettings(initialSettings)
+
+        let macEngine = try CloudSyncEngine.makeForTesting(
+            container: macContainer,
+            scope: .privateDatabase,
+            zones: [.init(space: .own, zoneID: ownZoneID, stateFolder: tempDir("mf5a-own"), recordNameKey: ownKey)],
+            accounts: accounts,
+            previews: SharedPreviewFiles(folder: tempDir("mf5a-previews"))
+        )
+        let macController = SharingController(phonePushOnly: false)
+        macController.testConfigureAccountSwitchState(
+            container: macContainer, accountID: ownerAccount, settingsStore: macSettingsStore,
+            settings: initialSettings, ownZoneKey: ownKey, privateEngine: macEngine
+        )
+        await macController.testWireConfiguredEngines()
+
+        // Mac locally shares t2 and queues ownerSharingScope save to .own.
+        macController.recordOwnerSharingScope(tripIDs: ["t2"], shared: true, now: t0.addingTimeInterval(10))
+        await macEngine.reconcile(sharingScope: nil)
+        let pendingOut = await macEngine.testBuildOutgoingRecords(for: .own, now: t0.addingTimeInterval(15))
+        let pendingScope = try XCTUnwrap(pendingOut.saves.first { $0.encryptedValues[SyncSchema.idField] as? String == CrossDeviceSyncKeys.ownerSharingScopeRecordID })
+
+        // Server concurrently holds iPhone's ledger {t1: true, t3: true} -> .serverRecordChanged conflict.
+        var phoneLedger = OwnerSharingScopeLedger(shareEpoch: OwnerSharingScopeLedger.shareEpoch(from: t0))
+        phoneLedger.record(tripID: "t1", shared: true, at: t0)
+        phoneLedger.record(tripID: "t3", shared: true, at: t0.addingTimeInterval(20))
+        var serverSyncRec = accounts.toWire(SyncModelCoding.syncedDecisionRecord(
+            key: CrossDeviceSyncKeys.ownerSharingScopeKey,
+            payload: try XCTUnwrap(CrossDeviceSyncKeys.encodeOwnerSharingScope(phoneLedger)),
+            updatedAt: t0.addingTimeInterval(20)
+        ))
+        serverSyncRec.fields[SyncSchema.idField] = .string(CrossDeviceSyncKeys.ownerSharingScopeRecordID)
+        serverSyncRec.fields[SyncSchema.formatField] = .int(SyncFormat.current)
+        let serverCK = try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+            from: serverSyncRec, space: .own, recordName: pendingScope.recordID.recordName,
+            zoneID: ownZoneID, systemFields: nil, currentAccountID: ownerAccount, assetFileByField: { _, _ in nil }
+        ))
+
+        let result = await macEngine.testSimulateServerRecordConflict(serverRecord: serverCK, for: .own, now: t0.addingTimeInterval(25))
+        XCTAssertNotNil(result)
+
+        for _ in 0..<50 {
+            if macController.sharedTripIDs == ["t1", "t2", "t3"] { break }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(macController.sharedTripIDs, ["t1", "t2", "t3"], "Conflict merge on ownerSharingScope must invoke post-save reload on controller")
+    }
+
+    // MARK: 13. MF-5B: Fresh-launch sharedSlot phoneCatchUp waits until initial fetch completes
+
+    func testFreshLaunchSharedSlotCatchUpWaitsUntilInitialFetchCompletes() async throws {
+        let accounts = SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount)
+        let container = try makeInMemoryContainer()
+        let previews = SharedPreviewFiles(folder: tempDir("mf5b-previews"))
+        let ctx = container.mainContext
+
+        // Fresh owner iPhone already has t1 + m1 (synced on server) plus m2 (created offline on phone)
+        // before moments-shared completes its initial fetch.
+        let t1 = Trip(id: "t1", name: "Already Shared", startDate: t0, endDate: t0, updatedAt: t0, updatedBy: MomentsAccount.localID)
+        let m1 = MediaItem(id: "m1", captureDate: t0, kind: .photo, source: .file, tripID: "t1", updatedAt: t0, updatedBy: MomentsAccount.localID)
+        m1.sourceRaw = SyncModelCoding.sharedSourceRaw
+        m1.ownerAccountID = MomentsAccount.localID
+        m1.trip = t1
+        let m2 = MediaItem(id: "m2", captureDate: t0.addingTimeInterval(20), kind: .photo, source: .file, tripID: "t1", updatedAt: t0.addingTimeInterval(20), updatedBy: MomentsAccount.localID)
+        m2.sourceRaw = SyncModelCoding.sharedSourceRaw
+        m2.ownerAccountID = MomentsAccount.localID
+        m2.trip = t1
+        ctx.insert(t1); ctx.insert(m1); ctx.insert(m2); try ctx.save()
+
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: container,
+            scope: .privateDatabase,
+            zones: [
+                .init(space: .shared, zoneID: sharedZoneID, stateFolder: tempDir("mf5b-shared"), phonePushOnly: true, isOwner: true, ownerSharedTripIDsProvider: { ["t1"] }),
+                .init(space: .own, zoneID: ownZoneID, stateFolder: tempDir("mf5b-own"), phonePushOnly: true, isOwner: true, recordNameKey: ownKey),
+            ],
+            accounts: accounts,
+            previews: previews
+        )
+        let statusBefore = await engine.testStatus(for: .shared)
+        XCTAssertEqual(statusBefore?.isInitialFetch, true)
+
+        // While sharedSlot is in initial fetch, phoneSyncPrepare / phoneCatchUp must NOT enqueue already-shared Trip/MediaItem.
+        await engine.phoneSyncPrepare(saved: [], deleted: [])
+        await engine.testPhoneCatchUp(for: .shared)
+        let duringInitialFetch = await engine.testBuildOutgoingRecords(for: .shared, now: t0)
+        XCTAssertTrue(duringInitialFetch.saves.isEmpty, "Fresh-launch sharedSlot catchUp must NOT enqueue already-shared Trip/MediaItem during isInitialFetch")
+
+        // Simulate moments-shared fetching its bases (t1, m1) and completing initial fetch.
+        var t1Wire = accounts.toWire(SyncModelCoding.record(t1))
+        t1Wire.fields[SyncSchema.idField] = .string("t1")
+        t1Wire.fields[SyncSchema.formatField] = .int(SyncFormat.current)
+        var m1Wire = accounts.toWire(SyncModelCoding.record(m1))
+        m1Wire.fields[SyncSchema.idField] = .string("m1")
+        m1Wire.fields[SyncSchema.formatField] = .int(SyncFormat.current)
+        let t1CK = try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+            from: t1Wire, space: .shared, recordName: SyncRecordName.make(type: .trip, id: "t1"),
+            zoneID: sharedZoneID, systemFields: nil, currentAccountID: ownerAccount, assetFileByField: { _, _ in nil }
+        ))
+        let m1CK = try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+            from: m1Wire, space: .shared, recordName: SyncRecordName.make(type: .mediaItem, id: "m1"),
+            zoneID: sharedZoneID, systemFields: nil, currentAccountID: ownerAccount, assetFileByField: { _, _ in nil }
+        ))
+        await engine.testApplyFetched(modifications: [t1CK, m1CK], finishFetch: false)
+        await engine.testCompleteFetchPass(forZoneID: sharedZoneID)
+
+        // Post-initial-fetch launch catchUp pushes ONLY genuinely new m2 and emits ZERO spurious saves for t1/m1.
+        await engine.phoneSyncPrepare(saved: [], deleted: [])
+        let newPhotoOut = await engine.testBuildOutgoingRecords(for: .shared, now: t0.addingTimeInterval(25))
+        let savedIDs = Set(newPhotoOut.saves.compactMap { $0[SyncSchema.idField] as? String })
+        XCTAssertEqual(savedIDs, ["m2"], "Post-initial-fetch catchUp must push only genuinely new own photo m2 and zero already-shared bases")
     }
 }

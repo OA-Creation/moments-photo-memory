@@ -783,7 +783,6 @@ struct SyncModelApplier {
             let trimmed = payload.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty {
                 try writeDecision(key: decisionKey, value: nil, updatedAt: stamp)
-                NotificationCenter.default.post(name: .momentsOwnerSharingScopeDidChange, object: context.container)
                 return
             }
             guard let incoming = CrossDeviceSyncKeys.decodeOwnerSharingScope(trimmed) else {
@@ -795,7 +794,6 @@ struct SyncModelApplier {
             guard let encoded = CrossDeviceSyncKeys.encodeOwnerSharingScope(merged) else { return }
             let mergedStamp = existingRow.map { $0.updatedAt < stamp ? stamp : $0.updatedAt } ?? stamp
             try writeDecision(key: decisionKey, value: encoded, updatedAt: mergedStamp)
-            NotificationCenter.default.post(name: .momentsOwnerSharingScopeDidChange, object: context.container, userInfo: ["ledger": merged])
             return
         }
 
@@ -1242,9 +1240,6 @@ struct SyncModelApplier {
                 return []
             }
             context.delete(row)
-            if decisionKey == CrossDeviceSyncKeys.ownerSharingScopeKey {
-                NotificationCenter.default.post(name: .momentsOwnerSharingScopeDidChange, object: context.container)
-            }
             return [key]
         }
         var groups = try readPeopleGroups()

@@ -179,6 +179,7 @@ final class SharingController {
     /// partner engines (`sharedCloudDatabase` + `privateCloudDatabase`) still
     /// honor cross-zone holds.
     @ObservationIgnored private let zoneMembership = OSAllocatedUnfairLock<[SyncSpace: Set<SyncRecordKey>]>(initialState: [:])
+    @ObservationIgnored private let partnerSharedZoneReadyLock = OSAllocatedUnfairLock<Bool>(initialState: false)
     @ObservationIgnored private let ownerSharedTripIDsLock = OSAllocatedUnfairLock<Set<String>>(initialState: [])
     /// Cross-engine generation bumped synchronously whenever `sharedEngine` or
     /// received-record cleanup mutates partner media/trips so `privateEngine`'s
@@ -187,7 +188,6 @@ final class SharingController {
     private var saveObserver: NSObjectProtocol?
     private var activationObserver: NSObjectProtocol?
     private var accountObserver: NSObjectProtocol?
-    private var ownerScopeObserver: NSObjectProtocol?
     /// Whether the Mac's connection is watched (``observeNetwork()``).
     private var watchesNetwork = false
     /// Whether `lastError`/`lastErrorCode` came from an account check (cleared
@@ -1005,6 +1005,7 @@ final class SharingController {
             }
             accounts = SyncAccountMap(currentAccountID: accountID, partnerAccountID: partnerAccountID)
             sharedTripIDs = discoveredTripIDs
+            _ = reloadOwnerSharingScopeFromStore()
             phase = partnerJoined ? .shared(isOwner: true) : .invited
             MomentsLog.notice(.sharing, partnerJoined ? "share-role-discovered-owner" : "share-role-discovered-invited")
             try await rebuildEngines(folder: store.folder)
@@ -1406,10 +1407,26 @@ final class SharingController {
 
     @discardableResult
     func reloadOwnerSharingScopeFromStore() -> Bool {
-        guard settings.role == .owner, let container = modelContainer, let store = settingsStore,
-              let ledger = CrossDeviceSyncKeys.loadOwnerSharingScope(in: ModelContext(container)) else { return false }
+        guard settings.role == .owner, let container = modelContainer, let store = settingsStore else { return false }
+        let ctx = ModelContext(container)
+        guard var ledger = CrossDeviceSyncKeys.loadOwnerSharingScope(in: ctx) else { return false }
         let localEpoch = OwnerSharingScopeLedger.shareEpoch(from: settings.sharingSince)
         if localEpoch > 0, ledger.shareEpoch > 0, ledger.shareEpoch < localEpoch { return false }
+        if case .selectedTrips(let currentIDs) = settings.scope, localEpoch > 0, ledger.shareEpoch == localEpoch {
+            let missingIDs = currentIDs.filter { ledger.entries[$0] == nil }
+            if !missingIDs.isEmpty {
+                let seedStamp = settings.sharingSince ?? Date(timeIntervalSince1970: 0)
+                let missingSeed = OwnerSharingScopeLedger.from(scope: .selectedTrips(missingIDs), sharingSince: settings.sharingSince, updatedAt: seedStamp)
+                ledger = OwnerSharingScopeLedger.merge(missingSeed, ledger)
+                if (try? CrossDeviceSyncKeys.saveOwnerSharingScope(ledger, in: ctx, updatedAt: .now)) == true {
+                    _ = ctx.saveOrReport()
+                    if phonePushOnly {
+                        let key = SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.ownerSharingScopeRecordID)
+                        pendingPhoneDeleted.remove(key); pendingPhoneSaved.insert(key)
+                    }
+                }
+            }
+        }
         let updatedScope = ledger.applied(to: settings.scope)
         guard updatedScope != settings.scope else {
             if case .selectedTrips(let ids) = updatedScope, sharedTripIDs != ids { sharedTripIDs = ids }
@@ -1426,7 +1443,10 @@ final class SharingController {
     @discardableResult
     func adoptRemoteOwnerSharedTrips(_ trips: [(id: String, updatedAt: Date)]) -> Bool {
         guard !phonePushOnly, settings.role == .owner, !trips.isEmpty,
+              case .selectedTrips(let currentIDs) = settings.scope,
               let container = modelContainer, let store = settingsStore else { return false }
+        let newTrips = trips.filter { !currentIDs.contains($0.id) }
+        guard !newTrips.isEmpty else { return false }
         let ctx = ModelContext(container)
         let seedStamp = settings.sharingSince ?? Date(timeIntervalSince1970: 0)
         let localEpoch = OwnerSharingScopeLedger.shareEpoch(from: settings.sharingSince)
@@ -1436,7 +1456,7 @@ final class SharingController {
             ledger = OwnerSharingScopeLedger.from(scope: settings.scope, sharingSince: settings.sharingSince, updatedAt: seedStamp)
         }
         var adoptedAny = false, latestStamp = seedStamp
-        for trip in trips where ledger.adoptRemoteSharedTrip(trip.id, updatedAt: trip.updatedAt) {
+        for trip in newTrips where ledger.adoptRemoteSharedTrip(trip.id, updatedAt: trip.updatedAt) {
             adoptedAny = true
             if latestStamp < trip.updatedAt { latestStamp = trip.updatedAt }
         }
@@ -2236,7 +2256,6 @@ final class SharingController {
             await wireAndStartEngine(engine, isSharedDB: isSharedDatabase, startLive: false)
         }
         observeSaves()
-        observeOwnerSharingScope()
         observeActivation()
         observeNetwork()
         return await engine.registeredCircleZoneIDs.count
@@ -2361,8 +2380,15 @@ final class SharingController {
         if phonePushOnly {
             let saved = pendingPhoneSaved, deleted = pendingPhoneDeleted
             pendingPhoneSaved.removeAll(); pendingPhoneDeleted.removeAll()
+            let partnerShared = await partnerSharedZoneSnapshot(isPartner: settings.role == .participant, shared: sharedEngine)
             if shareEngine === privateEngine { await drainPhoneSharingQueues(on: shareEngine) }
-            await shareEngine.phoneSyncPrepare(saved: saved, deleted: deleted, localChanges: changes)
+            await shareEngine.phoneSyncPrepare(
+                saved: saved,
+                deleted: deleted,
+                localChanges: changes,
+                partnerOthersTrips: partnerShared.trips,
+                sharedZoneReady: partnerShared.ready
+            )
         } else {
             if settings.role == .owner { _ = reloadOwnerSharingScopeFromStore() }
             await shareEngine.reconcile(sharingScope: settings.role == .owner ? settings.scope : nil, localChanges: changes)
@@ -2900,8 +2926,11 @@ final class SharingController {
         let plan = Self.engineTopologyPlan(role: settings.role, hasOwnZoneKey: ownZoneKey != nil)
         let deviceID = Self.loadDeviceID(root: folder.deletingLastPathComponent())
         let isPartnerRole = settings.role == .participant
+        partnerSharedZoneReadyLock.withLock { $0 = !(phonePushOnly && isPartnerRole) }
         let membership = self.zoneMembership
+        let sharedReadyLock = self.partnerSharedZoneReadyLock
         let partnerSharedTripsProvider: (@Sendable () -> Set<String>)?
+        let partnerSharedReadyProvider: (@Sendable () -> Bool)?
         if phonePushOnly && isPartnerRole {
             partnerSharedTripsProvider = { @Sendable in
                 membership.withLock { map in
@@ -2909,8 +2938,10 @@ final class SharingController {
                     return Set(keys.lazy.filter { $0.type == .trip }.map(\.id))
                 }
             }
+            partnerSharedReadyProvider = { @Sendable in sharedReadyLock.withLock { $0 } }
         } else {
             partnerSharedTripsProvider = nil
+            partnerSharedReadyProvider = nil
         }
 
         var privateZones: [CloudSyncEngine.ZoneRegistration] = []
@@ -2941,6 +2972,7 @@ final class SharingController {
                             isPartner: isPartnerRole,
                             isOwner: isOwnerRole,
                             othersTripsProvider: partnerSharedTripsProvider,
+                            sharedZoneReadyProvider: partnerSharedReadyProvider,
                             ownerSharedTripIDsProvider: ownerSharedProvider,
                             recordNameKey: key
                         )
@@ -3035,7 +3067,6 @@ final class SharingController {
             }
         }
         observeSaves()
-        observeOwnerSharingScope()
         observeActivation()
         observeNetwork()
         scheduleSync(after: 0)
@@ -3048,9 +3079,11 @@ final class SharingController {
                 map.contains { otherSpace, keys in otherSpace != space && keys.contains(key) }
             }
         }
+        let sharedReadyLock = self.partnerSharedZoneReadyLock
         let membershipUpdate: @Sendable (SyncSpace, Set<SyncRecordKey>) -> Void = { [weak self] space, keys in
             membership.withLock { $0[space] = keys }
             if space == .shared {
+                if !keys.isEmpty { sharedReadyLock.withLock { $0 = true } }
                 let tripIDs = Set(keys.lazy.filter { $0.type == .trip }.map(\.id))
                 Task { @MainActor [weak self] in
                     guard let self, self.syncedSharedTripIDs != tripIDs else { return }
@@ -3196,13 +3229,30 @@ final class SharingController {
         }
     }
 
-    private func observeOwnerSharingScope() {
-        guard ownerScopeObserver == nil, let container = modelContainer else { return }
-        ownerScopeObserver = NotificationCenter.default.addObserver(forName: .momentsOwnerSharingScopeDidChange, object: container, queue: .main) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                if let self, self.reloadOwnerSharingScopeFromStore(), !self.phonePushOnly { self.scheduleSync(after: 0) }
+    private func partnerSharedZoneSnapshot(isPartner: Bool, shared: CloudSyncEngine?) async -> (trips: Set<String>, ready: Bool) {
+        guard isPartner, let shared else { return ([], true) }
+        let keys = await shared.currentZoneKeys(space: .shared)
+        zoneMembership.withLock { $0[.shared] = keys }
+        let complete = await shared.isZoneComplete(space: .shared)
+        let ready = complete || !keys.isEmpty
+        if ready { partnerSharedZoneReadyLock.withLock { $0 = true } }
+        return (Set(keys.lazy.filter { $0.type == .trip }.map(\.id)), ready)
+    }
+
+    private func ownNonDeletedPreviewMediaIDs(from mediaIDs: Set<String>) -> Set<String> {
+        guard !mediaIDs.isEmpty, let container = modelContainer else { return [] }
+        let ctx = ModelContext(container)
+        var allowed = Set<String>()
+        for id in mediaIDs {
+            var descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate<MediaItem> { $0.id == id })
+            descriptor.fetchLimit = 1
+            if let item = try? ctx.fetch(descriptor).first,
+               SyncModelCoding.isOwnPhoto(item),
+               item.deletedAt == nil {
+                allowed.insert(id)
             }
         }
+        return allowed
     }
 
     /// Checks whether `moments-own` already exists on iCloud with keyed
@@ -3392,16 +3442,25 @@ final class SharingController {
             var ownPreviewOutput: CloudSyncEngine.ReconcileOutput?
             var phoneOwnPreviewMediaIDs = Set<String>()
             if self.phonePushOnly {
-                phoneOwnPreviewMediaIDs = self.pendingPhoneOwnPreviewMediaIDs
-                self.pendingPhoneOwnPreviewMediaIDs.removeAll()
                 let saved = self.pendingPhoneSaved, deleted = self.pendingPhoneDeleted
                 self.pendingPhoneSaved.removeAll(); self.pendingPhoneDeleted.removeAll()
+                if self.modelContainer != nil {
+                    phoneOwnPreviewMediaIDs = self.ownNonDeletedPreviewMediaIDs(from: self.pendingPhoneOwnPreviewMediaIDs)
+                    self.pendingPhoneOwnPreviewMediaIDs.removeAll()
+                }
                 if let shared = capturedShared {
                     await shared.phoneSyncPrepare(saved: saved, deleted: deleted, localChanges: changes)
                 }
                 if let priv = capturedPrivate {
+                    let partnerShared = await self.partnerSharedZoneSnapshot(isPartner: isPartner, shared: capturedShared)
                     await self.drainPhoneSharingQueues(on: priv)
-                    await priv.phoneSyncPrepare(saved: saved, deleted: deleted, localChanges: changes)
+                    await priv.phoneSyncPrepare(
+                        saved: saved,
+                        deleted: deleted,
+                        localChanges: changes,
+                        partnerOthersTrips: partnerShared.trips,
+                        sharedZoneReady: partnerShared.ready
+                    )
                 }
             } else {
                 if self.settings.role == .owner { _ = self.reloadOwnerSharingScopeFromStore() }
@@ -3410,32 +3469,26 @@ final class SharingController {
                     await shared.reconcile(sharingScope: nil, localChanges: changes)
                 }
                 if let priv = capturedPrivate {
-                    let partnerTrips: Set<String>
-                    let sharedReady: Bool
-                    if isPartner, let shared = capturedShared {
-                        partnerTrips = await shared.sharedZoneTripIDs()
-                        let complete = await shared.isZoneComplete(space: .shared)
-                        let hasKnownKeys = !(await shared.currentZoneKeys(space: .shared).isEmpty)
-                        sharedReady = complete || hasKnownKeys
-                    } else {
-                        partnerTrips = []
-                        sharedReady = true
-                    }
+                    let partnerShared = await self.partnerSharedZoneSnapshot(isPartner: isPartner, shared: capturedShared)
                     ownPreviewOutput = await priv.reconcile(
                         sharingScope: liveScope,
                         localChanges: changes,
                         isPartner: isPartner,
-                        partnerOthersTrips: partnerTrips,
-                        sharedZoneReady: sharedReady
+                        partnerOthersTrips: partnerShared.trips,
+                        sharedZoneReady: partnerShared.ready
                     )
                 }
             }
             self.reconcilesInFlight -= 1
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled else {
+                if !phoneOwnPreviewMediaIDs.isEmpty, !self.lockedForAccountSwitch, self.privateEngine === capturedPrivate {
+                    self.pendingPhoneOwnPreviewMediaIDs.formUnion(phoneOwnPreviewMediaIDs)
+                }
+                return
+            }
             let readZone = self.readZoneOnNextPass
             self.readZoneOnNextPass = false
             let previous = runningSync
-            let transport = self.ownPreviewTransport
             syncPassesStarted += 1
             let pass = Task {
                 await previous?.value
@@ -3459,14 +3512,31 @@ final class SharingController {
                     NotificationCenter.default.post(name: .momentsOwnZoneDidFetch, object: nil)
                 }
                 #endif
-                if self.phonePushOnly, !phoneOwnPreviewMediaIDs.isEmpty, ownDeletionsBefore == ownDeletionsAfter, let transport {
-                    let prev = self.ownPreviewSyncTask, ids = phoneOwnPreviewMediaIDs
-                    self.ownPreviewSyncTask = Task { await prev?.value; _ = await transport.uploadOwnPhonePreviews(mediaIDs: ids) }
+                if self.phonePushOnly, !phoneOwnPreviewMediaIDs.isEmpty {
+                    let ids = self.ownNonDeletedPreviewMediaIDs(from: phoneOwnPreviewMediaIDs)
+                    if !ids.isEmpty {
+                        if ownDeletionsBefore == ownDeletionsAfter, let transport = self.ownPreviewTransport {
+                            let prev = self.ownPreviewSyncTask
+                            self.ownPreviewSyncTask = Task { [weak self] in
+                                await prev?.value
+                                let uploaded = await transport.uploadOwnPhonePreviews(mediaIDs: ids)
+                                let remaining = ids.subtracting(uploaded)
+                                if !remaining.isEmpty {
+                                    await MainActor.run {
+                                        guard let self, self.ownPreviewTransport === transport, !self.lockedForAccountSwitch else { return }
+                                        self.pendingPhoneOwnPreviewMediaIDs.formUnion(remaining)
+                                    }
+                                }
+                            }
+                        } else if !self.lockedForAccountSwitch {
+                            self.pendingPhoneOwnPreviewMediaIDs.formUnion(ids)
+                        }
+                    }
                 } else if !self.phonePushOnly,
                    ownDeletionsBefore == ownDeletionsAfter,
                    let output = ownPreviewOutput,
                    output.didReconcileOwn,
-                   let transport {
+                   let transport = self.ownPreviewTransport {
                     // Never prune server previews using a pre-fetch snapshot
                     // if the sync pass just fetched new own-zone records or
                     // the own zone has not finished fetching yet.
@@ -3493,9 +3563,6 @@ extension Notification.Name {
     /// Posted on macOS after `moments-own` fetches a new batch of records so
     /// Apple Photos cloud-ID rebinding can run when Photos access is granted.
     static let momentsOwnZoneDidFetch = Notification.Name("moments.ownZoneDidFetch")
-    /// Posted when `CrossDeviceSyncKeys.ownerSharingScopeKey` is applied or cleared
-    /// from `moments-own` so `SharingController` refreshes `settings.scope`.
-    static let momentsOwnerSharingScopeDidChange = Notification.Name("moments.ownerSharingScopeDidChange")
 }
 
 enum SharingError: LocalizedError {
@@ -4053,13 +4120,16 @@ extension SharingController {
     }
 
     func testWireConfiguredEngines() async {
-        observeOwnerSharingScope()
         if let sharedEngine {
             await wireAndStartEngine(sharedEngine, isSharedDB: true, startLive: false)
         }
         if let privateEngine {
             await wireAndStartEngine(privateEngine, isSharedDB: false, startLive: false)
         }
+    }
+
+    func testSetOwnPreviewTransport(_ transport: OwnPreviewTransport?) {
+        ownPreviewTransport = transport
     }
 
     func testWaitForPendingSync() async {
