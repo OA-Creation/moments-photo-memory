@@ -59,6 +59,8 @@ The app's lab commands:
 - `restoreBackup`: `backup` is that folder's name.
   It asks for its restore as Restore… in Settings does, short of starting the app again: the restore runs when the helper's `reopen` starts it.
 - `saveLog`: the app's own log of the last minutes, into the mailbox's `logs/app.log`.
+- `setCoupleRituals`: `enabled` `true` or `false` (debug builds only) toggles `CoupleRitualsFlag` override on `SharingController` without touching `UserDefaults`.
+- `seedCoupleRituals`: seeds synthetic `MemoryStamp`, `TimeCapsule` (standalone, shared-photo, and private-photo), `MilestoneDate`, and `WishlistPlace` rows for `--scenario couple-rituals`.
 
 Every answer carries the app's status, with:
 

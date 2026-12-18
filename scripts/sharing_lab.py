@@ -1481,6 +1481,182 @@ class OwnZoneMacIPhoneScenario:
         return "partner received lab-own-shared with 0 people, 0 faces, 0 groups, 0 known places, 0 private photos"
 
 
+class CoupleRitualsScenario:
+    """Two-account CloudKit Development scenario (`couple-rituals`) for V13-5:
+    verifies CoupleRitualsFlag OFF blocks all 4 ritual tables, flag ON syncs
+    shared rituals while isolating private-photo TimeCapsules, and leaving
+    sharing cleans received partner rituals while keeping own rituals."""
+
+    name = "couple-rituals"
+
+    def __init__(self, owner: Device, partner: Device, partner_account: str, *,
+                 run_id: str | None = None,
+                 wait_timeout: float = 300.0, poll: float = 3.0,
+                 clock: Callable[[], float] = time.monotonic,
+                 sleep: Callable[[float], None] = time.sleep):
+        self.owner = owner
+        self.partner = partner
+        self.partner_account = partner_account
+        self.run_id = run_id or _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+        self.wait_timeout = wait_timeout
+        self.poll = poll
+        self.clock = clock
+        self.sleep = sleep
+        self.report = Report(run_id=self.run_id, started=_dt.datetime.now().isoformat(timespec="seconds"))
+        self.owner_memory_id = ""
+
+    def _ids(self, snap: dict, key: str) -> set[str]:
+        return {row["id"] for row in snap.get(key, []) if isinstance(row, dict) and "id" in row}
+
+    def _wait_for(self, device: Device, want: str, predicate: Callable[[dict], bool],
+                  sync_peer: Device | None = None) -> dict:
+        deadline = self.clock() + self.wait_timeout
+        while True:
+            if sync_peer is not None:
+                sync_peer.send("sync")
+            device.send("sync")
+            last = device.send("snapshot")
+            if predicate(last):
+                return last
+            if self.clock() >= deadline:
+                raise LabError(f"{device.name}: timed out waiting for {want}")
+            self.sleep(self.poll)
+
+    def run(self) -> Report:
+        steps = [
+            ("ready", "Both accounts ready", self.step_ready),
+            ("clean", "Clean cloud state", self.step_clean),
+            ("seed_share", "Seed trips, invite, and share lab-trip-1", self.step_seed_and_share),
+            ("flag_off_gate", "CoupleRitualsFlag OFF blocks all 4 ritual tables", self.step_flag_off_gate),
+            ("flag_on_sync", "CoupleRitualsFlag ON syncs shared rituals and isolates private-photo capsule", self.step_flag_on_sync),
+            ("leave_cleanup", "Leaving sharing removes partner rituals and preserves own rituals", self.step_leave_cleanup),
+            ("cleanup", "Stop sharing and wipe cloud", self.step_cleanup),
+        ]
+        failed = False
+        for name, title, fn in steps:
+            step = Step(name=name, title=title)
+            self.report.steps.append(step)
+            if failed and name != "cleanup":
+                step.status = "skipped"
+                continue
+            started = self.clock()
+            try:
+                step.detail = fn() or ""
+                step.status = "passed"
+            except (LabError, OSError) as error:
+                step.status = "failed"
+                step.detail = str(error)
+                failed = True
+            step.seconds = self.clock() - started
+        return self.report
+
+    def step_ready(self) -> str:
+        out = []
+        for dev in (self.owner, self.partner):
+            deadline = self.clock() + 120
+            snap = dev.send("ping")
+            while snap.get("phase") in {"checking", None} and self.clock() < deadline:
+                self.sleep(self.poll)
+                snap = dev.send("ping")
+            if snap.get("environment") != "development":
+                raise LabError(f"{dev.name}: expected development, got {snap.get('environment')!r}")
+            if snap.get("phase") in {"checking", "unavailable", "signedOut", None}:
+                raise LabError(f"{dev.name}: not ready (phase {snap.get('phase')}, error {snap.get('lastError')})")
+            out.append(f"{dev.name} {snap.get('phase')}")
+        return ", ".join(out)
+
+    def step_clean(self) -> str:
+        for dev in (self.owner, self.partner):
+            dev.send("setCoupleRituals", enabled="false")
+            dev.send("wipeCloud")
+        for dev in (self.owner, self.partner):
+            deadline = self.clock() + 60
+            while dev.send("ping").get("phase") != "notShared" and self.clock() < deadline:
+                self.sleep(self.poll)
+        return "clean"
+
+    def step_seed_and_share(self) -> str:
+        self.owner.send("seed", trips=json.dumps(OWNER_TRIPS))
+        self.partner.send("seed", trips=json.dumps(PARTNER_TRIPS))
+        invited = self.owner.send("invite", account=self.partner_account, trips="lab-trip-1")
+        url = invited.get("url")
+        if not url:
+            raise LabError("owner: invite returned no share url")
+        for attempt in range(4):
+            try:
+                self.partner.send("accept", url=url)
+                break
+            except LabError as error:
+                if attempt == 3 or ("33/8013" not in str(error) and not PASSING_CKERROR.search(str(error))):
+                    raise
+                self.sleep(5)
+        self._wait_for(self.partner, "receiving lab-trip-1",
+                       lambda s: trip(s, "lab-trip-1") is not None, sync_peer=self.owner)
+        self.owner.send("writeMemory", photo="lab-trip-1-p1", text="Owner shared memory for rituals")
+        self._wait_for(self.partner, "receiving owner memory",
+                       lambda s: any(m.get("photo") == "lab-trip-1-p1" for m in s.get("memories", [])),
+                       sync_peer=self.owner)
+        return "lab-trip-1 and memory synced"
+
+    def step_flag_off_gate(self) -> str:
+        mems = [m["id"] for m in self.owner.send("snapshot").get("memories", []) if m.get("photo") == "lab-trip-1-p1"]
+        if not mems:
+            raise LabError("owner: missing memory on lab-trip-1-p1")
+        self.owner_memory_id = mems[0]
+        self.owner.send("seedCoupleRituals", prefix="owner-v13", memory=self.owner_memory_id,
+                        sharedPhoto="lab-trip-1-p1", privatePhoto="lab-private-p1", sharedTrip="lab-trip-1")
+        self.owner.send("sync")
+        self.partner.send("sync")
+        p_snap = self.partner.send("snapshot")
+        for key in ("memoryStamps", "timeCapsules", "milestoneDates", "wishlistPlaces"):
+            if p_snap.get(key):
+                raise LabError(f"partner received {key} while CoupleRitualsFlag was OFF: {p_snap[key]}")
+        return "0 ritual records crossed while flag OFF"
+
+    def step_flag_on_sync(self) -> str:
+        self.owner.send("setCoupleRituals", enabled="true")
+        self.partner.send("setCoupleRituals", enabled="true")
+        want_caps = {"owner-v13-cap-standalone", "owner-v13-cap-shared"}
+        p_snap = self._wait_for(
+            self.partner, "receiving owner couple rituals with flag ON",
+            lambda s: (any(st.get("memoryID") == self.owner_memory_id for st in s.get("memoryStamps", []))
+                       and want_caps.issubset(self._ids(s, "timeCapsules"))
+                       and "couple:together-start" in self._ids(s, "milestoneDates")
+                       and "owner-v13-wish" in self._ids(s, "wishlistPlaces")),
+            sync_peer=self.owner,
+        )
+        if "owner-v13-cap-private" in self._ids(p_snap, "timeCapsules"):
+            raise LabError("privacy leak: owner's private-photo TimeCapsule reached partner")
+        return "all 4 ritual tables synced; private-photo capsule isolated"
+
+    def step_leave_cleanup(self) -> str:
+        self.partner.send("seedCoupleRituals", prefix="partner-own",
+                          milestoneID="partner-own-ms", sharedTrip="lab-trip-1")
+        self.partner.send("leave", sendFirst="false")
+        p_snap = self.partner.send("snapshot")
+        if [st for st in p_snap.get("memoryStamps", []) if not st.get("mine")]:
+            raise LabError("partner still holds received MemoryStamps after leave")
+        left_caps, left_ms, left_wishes = (
+            self._ids(p_snap, "timeCapsules"), self._ids(p_snap, "milestoneDates"), self._ids(p_snap, "wishlistPlaces")
+        )
+        if left_caps & {"owner-v13-cap-standalone", "owner-v13-cap-shared"} or "couple:together-start" in left_ms or "owner-v13-wish" in left_wishes:
+            raise LabError("partner still holds received couple rituals after leave")
+        for kept_set, expected in ((left_caps, "partner-own-cap-standalone"), (left_ms, "partner-own-ms"), (left_wishes, "partner-own-wish")):
+            if expected not in kept_set:
+                raise LabError(f"partner lost own ritual {expected} during leave cleanup")
+        if any(r["id"] == "partner-own-ms" and r.get("linkedTripID") is not None for r in p_snap.get("milestoneDates", [])):
+            raise LabError("dangling linkedTripID not cleared")
+        if any(r["id"] == "partner-own-wish" and r.get("visitedTripID") is not None for r in p_snap.get("wishlistPlaces", [])):
+            raise LabError("dangling visitedTripID not cleared")
+        return "received rituals deleted; own rituals preserved with dangling trip links cleared"
+
+    def step_cleanup(self) -> str:
+        for dev in (self.owner, self.partner):
+            dev.send("setCoupleRituals", enabled="false")
+            dev.send("wipeCloud")
+        return "cleaned"
+
+
 # MARK: The test users
 
 
@@ -2210,6 +2386,14 @@ def run_scenario(lab, args, *, launch: bool, poll: float = 0.25, step_poll: floa
             wait_timeout=args.wait,
             poll=step_poll,
         )
+    elif getattr(args, "scenario", "two-person") == CoupleRitualsScenario.name:
+        scenario = CoupleRitualsScenario(
+            devices["owner"],
+            devices["partner"],
+            account,
+            wait_timeout=args.wait,
+            poll=step_poll,
+        )
     else:
         scenario = Scenario(devices["owner"], devices["partner"], account, wait_timeout=args.wait, poll=step_poll,
                             push_wait=args.push_wait, reopen=reopen)
@@ -2270,7 +2454,7 @@ def main(argv: list[str] | None = None) -> int:
                             "fetch at launch (12-06)")
         p.add_argument("--no-build", action="store_true")
         p.add_argument("--keep-running", action="store_true", help="leave both apps running afterwards")
-        p.add_argument("--scenario", choices=("two-person", OwnZoneMacIPhoneScenario.name), default="two-person",
+        p.add_argument("--scenario", choices=("two-person", OwnZoneMacIPhoneScenario.name, CoupleRitualsScenario.name), default="two-person",
                        help="which lab scenario to run (default: two-person)")
         p.add_argument("--iphone-mailbox", default=None,
                        help="mailbox folder for the same-account iPhone device in own-zone-mac-iphone")
