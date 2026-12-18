@@ -18,6 +18,8 @@ struct MapScreen: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @SceneStorage(MacFootprintsScopePolicy.sceneStorageKey) private var storedScopeRaw = FootprintsScope.all.rawValue
+    @SceneStorage(MacWishlistPolicy.showsPinsStorageKey) private var showsWishlistPins = WishlistDisplayPolicy.default.showsDashedPinsByDefault
+    @Query(sort: \WishlistPlace.createdAt, order: .reverse) private var wishlistPlaces: [WishlistPlace]
     // The map's places and photos are read off `@MainActor` (via `PhotoReplica`'s
     // `PlaceTable` / `MapPhotoSource` with background `ModelContext` fallback);
     // screenshots imported before they were skipped on import stay off the map.
@@ -51,6 +53,7 @@ struct MapScreen: View {
     @State private var fittedScopeGeneration: Int?
     @State private var showingCountries = false
     @State private var showingCities = false
+    @State private var wishlist = MacWishlistUIState()
 
     /// Clustering and routes are rebuilt only when items, the Library filter
     /// or the zoom level change, not on every render or selection change.
@@ -475,6 +478,26 @@ struct MapScreen: View {
             selectedClusterID = nil
             showingCountries = false
             showingCities = false
+            wishlist.showingPopover = false
+        }
+        .onChange(of: wishlist.showingPopover) { _, open in
+            if open { wishlist.tripNames = MacWishlistBridge.tripNames(for: wishlistPlaces, in: modelContext) } else { wishlist.highlightedID = nil }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .libraryDecisionChanged)) { note in
+            if (note.object as? String) == WishlistDismissalState.decisionKey {
+                wishlist.dismissalState = MacWishlistBridge.readDismissalState()
+            }
+        }
+        .sheet(isPresented: $wishlist.showingAddSheet) {
+            MacAddWishlistSheet { name, city, country, point, reason in
+                if let added = MacWishlistBridge.addWish(displayName: name, cityName: city, countryCode: country, point: point, reason: reason, in: modelContext) {
+                    wishlist.highlightedID = added.id
+                    if let point {
+                        let altitude = max(cameraDistance, Self.worldDistanceMetres * 1.1)
+                        moveCamera(to: .camera(MapCamera(centerCoordinate: point.coordinate, distance: altitude)), isGlobe: true)
+                    }
+                }
+            }
         }
         .onChange(of: selection.focusedItemID) { _, focusedItemID in
             focus(on: focusedItemID)
@@ -530,11 +553,19 @@ struct MapScreen: View {
             .padding(.top, 1)
             .clipped()
             .overlay(alignment: .top) {
-                VStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 8) {
                     topBar
+                    if isWishlistAvailable, !wishlist.showingPopover, !showingCountries, !showingCities {
+                        MacWishlistOverlayBanner(
+                            litUpName: wishlist.litUpNotice?.name, prompt: wishlistMatchResult.primaryPrompt,
+                            onAccept: { acceptWishlistArrival($0) },
+                            onDismiss: { wishlist.dismissalState = MacWishlistBridge.dismissArrival($0) }
+                        )
+                    }
                     if networkMonitor.isOffline {
                         mapStatus(text: "Map tiles unavailable", systemImage: "wifi.exclamationmark")
                             .accessibilityIdentifier("map.offlineStatus")
+                            .frame(maxWidth: .infinity)
                     }
                 }
             }
@@ -563,6 +594,10 @@ struct MapScreen: View {
     private var mapView: some View {
         // Worked out once per render instead of inside every pin.
         let selectedID = selectedCluster?.id
+        let wishlistActive = isWishlistAvailable
+        let wishlistPins = wishlistActive ? visibleWishlistPins : []
+        let arrivingWishIDs = wishlistActive ? Set(wishlistMatchResult.pendingPrompts.map(\.wishID)) : []
+        let wishlistByID = wishlistActive ? Dictionary(wishlistPlaces.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }) : [:]
         return Map(position: $cameraPosition, interactionModes: [.pan, .zoom, .rotate, .pitch]) {
             ForEach(isWorldView ? globeSegments : visibleSegments) { segment in
                 if let from = segment.from.center, let to = segment.to.center {
@@ -594,6 +629,26 @@ struct MapScreen: View {
                     }
                 }
             }
+
+            ForEach(wishlistPins) { entry in
+                if let point = entry.coordinate {
+                    Annotation(coordinate: point.coordinate, anchor: .center) {
+                        MacWishlistPinView(
+                            wishID: entry.id, displayName: entry.displayName,
+                            isOwn: AuthorNames.isLocal(wishlistByID[entry.id]?.proposedByAccountID),
+                            isArriving: arrivingWishIDs.contains(entry.id), isLitUp: false, reduceMotion: reduceMotion
+                        ) {
+                            lastMarkerSelection = Date(); wishlist.highlightedID = entry.id
+                            showingCountries = false; showingCities = false; wishlist.showingPopover = true
+                        }
+                    } label: { EmptyView() }
+                }
+            }
+            if wishlistActive, let pin = wishlist.litUpPin {
+                Annotation(coordinate: pin.point.coordinate, anchor: .center) {
+                    MacWishlistPinView(wishID: pin.id, displayName: pin.name, isOwn: true, isArriving: false, isLitUp: true, reduceMotion: reduceMotion) {}
+                } label: { EmptyView() }
+            }
         }
         .mapStyle(mapStyle.value)
         .mapControls {
@@ -623,6 +678,8 @@ struct MapScreen: View {
             cameraWatch.cancelFlight()
             manualRefreshTask?.cancel()
             manualRefreshTask = nil
+            wishlist.confirmationTask?.cancel()
+            wishlist.confirmationTask = nil
         }
         .onTapGesture {
             guard Date().timeIntervalSince(lastMarkerSelection) > 0.4 else { return }
@@ -771,7 +828,7 @@ struct MapScreen: View {
     }
 
     private var showsWorldSummary: Bool {
-        isWorldView && !world.snapshot.cityClusters.isEmpty
+        isWorldView && (!world.snapshot.cityClusters.isEmpty || isWishlistAvailable)
     }
 
     /// The countries card and the map controls share one row when they fit, so
@@ -941,8 +998,7 @@ struct MapScreen: View {
                 identifier: "map.stats.countries",
                 isActive: showingCountries
             ) {
-                showingCities = false
-                showingCountries.toggle()
+                showingCities = false; wishlist.showingPopover = false; showingCountries.toggle()
             }
             .popover(isPresented: $showingCountries, arrowEdge: .bottom) {
                 countryList
@@ -955,11 +1011,20 @@ struct MapScreen: View {
                 identifier: "map.stats.cities",
                 isActive: showingCities
             ) {
-                showingCountries = false
-                showingCities.toggle()
+                showingCountries = false; wishlist.showingPopover = false; showingCities.toggle()
             }
             .popover(isPresented: $showingCities, arrowEdge: .bottom) {
                 cityList
+            }
+
+            if isWishlistAvailable {
+                MacWishlistStatButton(
+                    count: WishlistMatcher.visibleCount(from: MacWishlistBridge.entries(from: wishlistPlaces), for: .macStatsBar),
+                    isActive: wishlist.showingPopover
+                ) {
+                    showingCountries = false; showingCities = false; wishlist.showingPopover.toggle()
+                }
+                .popover(isPresented: $wishlist.showingPopover, arrowEdge: .bottom) { wishlistPopover }
             }
 
             worldStat(value: statistics.formattedKilometres, title: "Kilometres")
@@ -1069,6 +1134,58 @@ struct MapScreen: View {
         }
         .frame(width: 280)
         .frame(maxHeight: 360)
+    }
+
+    // MARK: Wishlist
+
+    private var isWishlistAvailable: Bool { MacWishlistPolicy.current.isAvailable(isTopLevelFootprints: selection.mapScope == nil) }
+
+    private var wishlistMatchResult: WishlistMatchResult {
+        guard isWishlistAvailable, !wishlistPlaces.isEmpty else { return .empty }
+        return MacWishlistBridge.evaluate(
+            places: wishlistPlaces, snapshot: baseWorld.snapshot, geocoding: baseWorld.geocoding, offline: baseWorld.offline,
+            context: togetherContext, manualCoordinates: manualCoordinates?.points ?? [:], dismissalState: wishlist.dismissalState
+        )
+    }
+
+    private var visibleWishlistPins: [WishlistEntry] {
+        WishlistMatcher.visibleMapPins(from: MacWishlistBridge.entries(from: wishlistPlaces), userShowsPins: showsWishlistPins)
+    }
+
+    private var wishlistPopover: some View {
+        let active = wishlistPlaces.filter { !$0.isVisited }
+        let visited = wishlistPlaces.filter(\.isVisited).sorted { ($0.visitedAt ?? .distantPast) > ($1.visitedAt ?? .distantPast) }
+        let arrivals = Dictionary(wishlistMatchResult.pendingPrompts.map { ($0.wishID, $0) }, uniquingKeysWith: { first, _ in first })
+        return MacWishlistPopover(
+            activePlaces: active, visitedPlaces: visited, arrivingMatchesByWishID: arrivals,
+            tripNamesByID: wishlist.tripNames, highlightedWishID: wishlist.highlightedID, showsPins: $showsWishlistPins,
+            onAdd: { wishlist.showingPopover = false; wishlist.showingAddSheet = true },
+            onSelectPlace: { wishlist.showingPopover = false; if let lat = $0.latitude, let lon = $0.longitude { flyTo(GeoPoint(latitude: lat, longitude: lon), latitudeDelta: 4) } },
+            onMarkVisited: { let m = arrivals[$0.id]; _ = MacWishlistBridge.markVisited($0, visitedAt: m?.latestPhotoDate ?? .now, tripID: m?.suggestedTripID, in: modelContext); announceWishlistLitUp($0) },
+            onReopen: { _ = MacWishlistBridge.reopen($0, in: modelContext); wishlist.dismissalState = MacWishlistBridge.readDismissalState() },
+            onRemove: { _ = MacWishlistBridge.remove($0, in: modelContext); wishlist.dismissalState = MacWishlistBridge.readDismissalState() },
+            onOpenTrip: { wishlist.showingPopover = false; selection.showTrip($0) }
+        )
+    }
+
+    private func acceptWishlistArrival(_ match: WishlistArrivalMatch) {
+        guard let place = wishlistPlaces.first(where: { $0.id == match.wishID }) else { return }
+        _ = MacWishlistBridge.markVisited(place, visitedAt: match.latestPhotoDate ?? .now, tripID: match.suggestedTripID, in: modelContext)
+        announceWishlistLitUp(place)
+    }
+
+    private func announceWishlistLitUp(_ place: WishlistPlace) {
+        let name = place.displayName
+        PaperAnnouncement.post(String(format: String(localized: "Added “%@” to your footprints", table: "MainWindow"), name))
+        withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+            wishlist.litUpNotice = (place.id, name)
+            if let lat = place.latitude, let lon = place.longitude { wishlist.litUpPin = (place.id, name, GeoPoint(latitude: lat, longitude: lon)) }
+        }
+        wishlist.confirmationTask?.cancel()
+        wishlist.confirmationTask = Task {
+            try? await Task.sleep(for: Motion.confirmationLifetime); guard !Task.isCancelled else { return }
+            withAnimation(Motion.animation(Motion.fadeOut, reduceMotion: reduceMotion)) { wishlist.litUpNotice = nil; wishlist.litUpPin = nil }
+        }
     }
 
     /// Height of the photo row; a horizontal ScrollView otherwise takes all
