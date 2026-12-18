@@ -1499,6 +1499,29 @@ final class SharingController {
         sharedTripIDs.contains(tripID)
     }
 
+    /// Only the partner viewing a received shared chapter may set a private alias.
+    func canSetPrivateChapterName(for tripID: String) -> Bool { settings.role == .participant && syncedSharedTripIDs.contains(tripID) }
+    func privateChapterNameLedger() -> PrivateChapterNameLedger {
+        if let decoded = CrossDeviceSyncKeys.decodePrivateChapterNames(LibraryDecisions.shared.object(forKey: CrossDeviceSyncKeys.privateChapterNamesKey)) { return decoded }
+        return modelContainer.map { CrossDeviceSyncKeys.loadPrivateChapterNames(in: ModelContext($0)) } ?? PrivateChapterNameLedger()
+    }
+    /// Sets or restores (`nil`) the partner's private chapter name in `LocalDecision` and syncs `.own` only.
+    @discardableResult
+    func setPrivateChapterName(_ rawAlias: String?, for tripID: String, realName: String? = nil, now: Date = .now) -> Bool {
+        guard canSetPrivateChapterName(for: tripID), let container = modelContainer else { return false }
+        let ctx = ModelContext(container)
+        guard let encoded = try? CrossDeviceSyncKeys.setPrivateChapterName(
+            rawAlias, for: tripID, realName: realName, viewerIsOwner: false, in: ctx, updatedAt: now
+        ), ctx.saveOrReport() else { return false }
+        LibraryDecisions.shared.applyPersistedValue(encoded, forKey: CrossDeviceSyncKeys.privateChapterNamesKey, container: container, postNotification: true)
+        if phonePushOnly {
+            let key = SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.privateChapterNamesRecordID)
+            pendingPhoneDeleted.remove(key); pendingPhoneSaved.insert(key)
+        }
+        scheduleSync(after: 0)
+        return true
+    }
+
     /// Ends the share for both people. The owner's photos and memories stay
     /// on this Mac, including what the partner wrote. iCloud first: until
     /// the zone is gone this Mac keeps syncing as before, and with no

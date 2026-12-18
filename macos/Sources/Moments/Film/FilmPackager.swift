@@ -306,10 +306,11 @@ enum FilmPackager {
         let calendar = Calendar.current
         if let best = bestTrip {
             let snapshots = best.items.map { TimelineItemSnapshot(item: $0) }
-            let source = TimelineSourceTrip(id: best.trip.id, name: best.trip.effectiveName, itemIDs: best.items.map(\.id))
+            let realTitle = ChapterDisplayTitleResolver.realTitleForSharing(best.trip)
+            let source = TimelineSourceTrip(id: best.trip.id, name: realTitle, itemIDs: best.items.map(\.id))
             let doc = TimelineBuilder(calendar: calendar).build(items: snapshots, trips: [source])
             if let built = doc.trips.first(where: { $0.id == best.trip.id }) {
-                return (built, best.trip.effectiveName)
+                return (built, realTitle)
             }
         }
 

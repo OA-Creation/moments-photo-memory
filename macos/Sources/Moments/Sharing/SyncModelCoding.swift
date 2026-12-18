@@ -88,6 +88,8 @@ enum SyncModelCoding {
         coverChoices: [String: String]?,
         coverFocuses: [String: [String: CoverFocus]]?
     ) -> SyncRecord {
+        // Real chapter title fields only (see `ChapterDisplayTitleResolver.realTitleForSharing`);
+        // partner private chapter names live exclusively in `moments-own` LocalDecision.
         var record = SyncRecord(type: .trip, id: trip.id)
         record.set("name", trip.name)
         record.set("startDate", trip.startDate)
@@ -648,6 +650,11 @@ enum SyncModelCoding {
             return CrossDeviceSyncKeys.decodeOwnerSharingScope(rawValue)
                 .flatMap(CrossDeviceSyncKeys.encodeOwnerSharingScope)
         }
+        if key == CrossDeviceSyncKeys.privateChapterNamesKey {
+            guard let ledger = CrossDeviceSyncKeys.decodePrivateChapterNames(rawValue),
+                  !ledger.entries.isEmpty else { return nil }
+            return CrossDeviceSyncKeys.encodePrivateChapterNames(ledger)
+        }
         if let boolValue = rawValue as? Bool {
             return boolValue ? "true" : "false"
         }
@@ -899,10 +906,12 @@ enum CrossDeviceSyncKeys {
     static let personRecipientBindingsKey = PeopleDecisionKeys.recipientBindings
     static let capsuleOpenedIDsKey = SyncMerger.capsuleOpenedIDsDecisionKey
     static let ownerSharingScopeKey = SyncMerger.ownerSharingScopeDecisionKey
+    static let privateChapterNamesKey = SyncMerger.privateChapterNamesDecisionKey
     static let syncedDecisionRecordPrefix = "moments.decision:"
     static let personRecipientBindingsRecordID = syncedDecisionRecordPrefix + personRecipientBindingsKey
     static let capsuleOpenedIDsRecordID = SyncMerger.capsuleOpenedIDsRecordID
     static let ownerSharingScopeRecordID = SyncMerger.ownerSharingScopeRecordID
+    static let privateChapterNamesRecordID = SyncMerger.privateChapterNamesRecordID
     static let photosCloudIDShardCount = 32
     static let partnerAssetBindingShardCount = 32
 
@@ -961,6 +970,7 @@ enum CrossDeviceSyncKeys {
             || key == TripCoverFocusChoice.defaultsKey
             || key == recentReadActivityIDs
             || key == ownerSharingScopeKey
+            || key == privateChapterNamesKey
             || key == partnerAutoSaveToPhotosKey
             || key == partnerMomentsAlbumCloudIDKey
             || key.hasPrefix(recentDraftPrefix)
@@ -1032,6 +1042,40 @@ enum CrossDeviceSyncKeys {
         return true
     }
 
+    static func encodePrivateChapterNames(_ ledger: PrivateChapterNameLedger) -> String? { SyncMerger.encodePrivateChapterNames(ledger) }
+    static func decodePrivateChapterNames(_ raw: Any?) -> PrivateChapterNameLedger? {
+        (raw as? String).flatMap(SyncMerger.decodePrivateChapterNames)
+            ?? (raw as? Data).flatMap { SyncMerger.decodePrivateChapterNames(String(data: $0, encoding: .utf8)) }
+    }
+    static func loadPrivateChapterNames(in context: ModelContext) -> PrivateChapterNameLedger {
+        let key = privateChapterNamesKey
+        guard let row = try? SyncModelCoding.find(LocalDecision.self, #Predicate { $0.key == key }, in: context) else { return PrivateChapterNameLedger() }
+        return decodePrivateChapterNames(LibraryDecisions.decode(row.value)) ?? PrivateChapterNameLedger()
+    }
+    static func loadPrivateChapterNames(from store: any DecisionStore = LibraryDecisions.shared) -> PrivateChapterNameLedger {
+        decodePrivateChapterNames(store.object(forKey: privateChapterNamesKey)) ?? PrivateChapterNameLedger()
+    }
+    @discardableResult
+    static func setPrivateChapterName(
+        _ rawAlias: String?, for tripID: String, realName: String? = nil,
+        viewerIsOwner: Bool, in context: ModelContext, updatedAt: Date = .now
+    ) throws -> String? {
+        guard !viewerIsOwner else { return nil }
+        var ledger = loadPrivateChapterNames(in: context)
+        guard ledger.setAlias(rawAlias, for: tripID, realName: realName, viewerIsOwner: false, at: updatedAt),
+              let encoded = encodePrivateChapterNames(ledger), let data = LibraryDecisions.encode(encoded) else { return nil }
+        let key = privateChapterNamesKey
+        if let existing = try SyncModelCoding.find(LocalDecision.self, #Predicate { $0.key == key }, in: context) {
+            existing.value = data
+            if existing.updatedAt < updatedAt { existing.updatedAt = updatedAt }
+        } else { context.insert(LocalDecision(key: key, value: data, updatedAt: updatedAt)) }
+        return encoded
+    }
+    @discardableResult
+    static func restorePrivateChapterName(for tripID: String, viewerIsOwner: Bool = false, in context: ModelContext, updatedAt: Date = .now) throws -> String? {
+        try setPrivateChapterName(nil, for: tripID, viewerIsOwner: viewerIsOwner, in: context, updatedAt: updatedAt)
+    }
+
     static func encodeStringMap(_ map: [String: String]) -> String? {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
@@ -1045,6 +1089,19 @@ enum CrossDeviceSyncKeys {
             return [:]
         }
         return decoded
+    }
+}
+
+extension ChapterDisplayTitleResolver {
+    static func target(for trip: Trip) -> ChapterTitleTarget { ChapterTitleTarget(tripID: trip.id, realTitle: trip.effectiveName) }
+    static func displayTitle(for trip: Trip, viewer: ChapterTitleViewer) -> String { displayTitle(for: target(for: trip), viewer: viewer) }
+    static func realTitleForSharing(_ trip: Trip) -> String { realTitleForSharing(target(for: trip)) }
+    static func localizedOwnerGreyLine(real: String, ownerDisplayName: String?) -> String? {
+        guard let line = ownerGreyLine(real: real, ownerDisplayName: ownerDisplayName) else { return nil }
+        if line.arguments.count == 2 {
+            return String(localized: "Named by \(line.arguments[0]): \(line.arguments[1])", table: "MainWindow")
+        }
+        return String(localized: "Shared chapter name: \(line.arguments[0])", table: "MainWindow")
     }
 }
 

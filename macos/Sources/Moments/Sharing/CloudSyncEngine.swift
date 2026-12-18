@@ -2823,6 +2823,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             var limitExceededZones = Set<CKRecordZone.ID>()
             var handledOwnZoneDeletion = false
             var touchedOwnerSharingScope = false
+            var touchedPrivateChapterNames = false
             for failure in sent.failedRecordSaves {
                 guard let slot = slotsByZoneID[failure.record.recordID.zoneID] else { continue }
                 if failure.record.recordType == SyncSchema.deviceRecordType {
@@ -2843,9 +2844,12 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     }
                     if let serverRecord = failure.error.serverRecord {
                         if reconcileServerRecordConflict(serverRecord: serverRecord, change: change, recordName: name, in: slot) != nil,
-                           slot.kind == .own,
-                           change.key == SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.ownerSharingScopeRecordID) {
-                            touchedOwnerSharingScope = true
+                           slot.kind == .own {
+                            if change.key == SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.ownerSharingScopeRecordID) {
+                                touchedOwnerSharingScope = true
+                            } else if change.key == SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.privateChapterNamesRecordID) {
+                                touchedPrivateChapterNames = true
+                            }
                         }
                     } else {
                         slot.coordinator.sendRefused(change)
@@ -2895,6 +2899,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             }
             let saved = saveLocal()
             if saved, touchedOwnerSharingScope { onOwnerSharingScopeChanged?() }
+            if saved, touchedPrivateChapterNames {
+                Task { @MainActor in LibraryDecisions.shared.reloadKeyFromStore(CrossDeviceSyncKeys.privateChapterNamesKey) }
+            }
             if let error = store.takeApplyError() { noteLocalFailure(error, applying: true) }
             for slot in slots {
                 notifyZoneMembership(for: slot)
@@ -4896,9 +4903,12 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         guard case .save(_, let name, _, let change)? = outgoing.first else { return nil }
         let merged = reconcileServerRecordConflict(serverRecord: serverRecord, change: change, recordName: name, in: slot)
         let saved = saveLocal()
-        if saved, merged != nil, slot.kind == .own,
-           change.key == SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.ownerSharingScopeRecordID) {
-            onOwnerSharingScopeChanged?()
+        if saved, merged != nil, slot.kind == .own {
+            if change.key == SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.ownerSharingScopeRecordID) {
+                onOwnerSharingScopeChanged?()
+            } else if change.key == SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.privateChapterNamesRecordID) {
+                Task { @MainActor in LibraryDecisions.shared.reloadKeyFromStore(CrossDeviceSyncKeys.privateChapterNamesKey) }
+            }
         }
         let baseHasAudio = slot.state.base(for: change.key)?["audio"] != nil
         return merged.map { ($0.needsUpload, baseHasAudio) }

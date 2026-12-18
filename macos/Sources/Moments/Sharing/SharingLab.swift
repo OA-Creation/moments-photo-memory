@@ -630,7 +630,7 @@ final class SharingLabRemote {
             }
             return .object([
                 "id": .string(trip.id),
-                "name": .string(trip.effectiveName),
+                "name": .string(ChapterDisplayTitleResolver.realTitleForSharing(trip)),
                 "photos": .array(items.map(\.id).sorted().map { .string($0) }),
                 "fromPartner": .int(fromPartner.count),
                 "partnerPreviews": .int(withPreview.count),

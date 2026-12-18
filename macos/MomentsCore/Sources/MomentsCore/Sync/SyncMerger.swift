@@ -33,8 +33,15 @@ public enum SyncMerger {
     public static let capsuleOpenedIDsRecordID = "moments.decision:moments.capsule.openedIDs"
     public static let ownerSharingScopeDecisionKey = "moments.sharing.ownerScope"
     public static let ownerSharingScopeRecordID = "moments.decision:moments.sharing.ownerScope"
+    public static let privateChapterNamesDecisionKey = "moments.chapter.privateNames"
+    public static let privateChapterNamesRecordID = "moments.decision:moments.chapter.privateNames"
 
-    public static func encodeOwnerSharingScope(_ ledger: OwnerSharingScopeLedger) -> String? {
+    public static func encodeOwnerSharingScope(_ ledger: OwnerSharingScopeLedger) -> String? { encodeLedger(ledger) }
+    public static func decodeOwnerSharingScope(_ text: String?) -> OwnerSharingScopeLedger? { decodeLedger(OwnerSharingScopeLedger.self, from: text) }
+    public static func encodePrivateChapterNames(_ ledger: PrivateChapterNameLedger) -> String? { encodeLedger(ledger) }
+    public static func decodePrivateChapterNames(_ text: String?) -> PrivateChapterNameLedger? { decodeLedger(PrivateChapterNameLedger.self, from: text) }
+
+    private static func encodeLedger<T: Encodable>(_ ledger: T) -> String? {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         encoder.dateEncodingStrategy = .millisecondsSince1970
@@ -42,14 +49,14 @@ public enum SyncMerger {
         return String(decoding: data, as: UTF8.self)
     }
 
-    public static func decodeOwnerSharingScope(_ text: String?) -> OwnerSharingScopeLedger? {
+    private static func decodeLedger<T: Decodable>(_ type: T.Type, from text: String?) -> T? {
         guard let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines),
               !trimmed.isEmpty,
               let data = trimmed.data(using: .utf8) else { return nil }
         let msDecoder = JSONDecoder()
         msDecoder.dateDecodingStrategy = .millisecondsSince1970
-        if let decoded = try? msDecoder.decode(OwnerSharingScopeLedger.self, from: data) { return decoded }
-        return try? JSONDecoder().decode(OwnerSharingScopeLedger.self, from: data)
+        if let decoded = try? msDecoder.decode(type, from: data) { return decoded }
+        return try? JSONDecoder().decode(type, from: data)
     }
 
     /// Canonical `MemoryRevision.reason` for a concurrent edit conflict on `type`.
@@ -145,6 +152,11 @@ public enum SyncMerger {
                           local.id == Self.ownerSharingScopeRecordID,
                           name == "memberPersonIDs",
                           let merged = mergeOwnerSharingScope(localValue, serverValue) {
+                    value = merged
+                } else if local.type == .peopleGroup,
+                          local.id == Self.privateChapterNamesRecordID,
+                          name == "memberPersonIDs",
+                          let merged = mergePrivateChapterNames(localValue, serverValue) {
                     value = merged
                 } else if local.type == .circleMeta, name == "memberNamesJSON" {
                     let baseJSON = base != nil ? (baseValue?.stringValue ?? "{}") : nil
@@ -294,5 +306,12 @@ public enum SyncMerger {
         }
         guard let encoded = merged.flatMap(encodeOwnerSharingScope) else { return nil }
         return .string(encoded)
+    }
+
+    /// Merges concurrent private chapter name ledgers per trip (LWW; restore wins ties).
+    private static func mergePrivateChapterNames(_ a: SyncValue?, _ b: SyncValue?) -> SyncValue? {
+        let lhs = decodePrivateChapterNames(a?.stringValue), rhs = decodePrivateChapterNames(b?.stringValue)
+        let merged = lhs.map { l in rhs.map { PrivateChapterNameLedger.merge(l, $0) } ?? l } ?? rhs
+        return merged.flatMap(encodePrivateChapterNames).map { .string($0) }
     }
 }

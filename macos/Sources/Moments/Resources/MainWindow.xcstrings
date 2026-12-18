@@ -1631,6 +1631,28 @@
         }
       }
     },
+    "Named by %@: %@" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Von %1$@ benannt: %2$@"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Named by %@: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@取的名字：%2$@"
+          }
+        }
+      }
+    },
     "No memories written for this day yet." : {
       "localizations" : {
         "de" : {
@@ -2179,6 +2201,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已选中：%1$@ · %2$lld 张照片"
+          }
+        }
+      }
+    },
+    "Shared chapter name: %@" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Name des gemeinsamen Kapitels: %@"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shared chapter name: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "共享篇章名：%@"
           }
         }
       }
