@@ -18,12 +18,9 @@ struct PhoneChapterBookSheet: View {
     @State private var options = MemoryBookOptions()
     @State private var pageEstimate: Int?
     @State private var isLoading = true
-    @State private var progress: MemoryBookProgress?
-    @State private var statusText: String?
-    @State private var isError = false
-    @State private var sharePayload: PhoneSharePayload?
+    @State private var loadError: String?
+    @State private var runner = PhoneTempExportRunner()
     @State private var estimateTask: Task<Void, Never>?
-    @State private var exportTask: Task<Void, Never>?
 
     private var includeNotesAndReplies: Binding<Bool> {
         Binding(get: { options.includesPlaceNotes || options.includesComments }, set: { options.includesPlaceNotes = $0; options.includesComments = $0 })
@@ -49,12 +46,12 @@ struct PhoneChapterBookSheet: View {
             }
             .safeAreaInset(edge: .bottom) {
                 PhoneExportFooter(
-                    isExporting: progress != nil,
-                    progressValue: progress.map { Double($0.done) / Double(max($0.total, 1)) },
-                    progressLabel: progress.map { String(localized: "Laying out \($0.dayLabel) · \($0.done) / \($0.total)") },
-                    statusMessage: statusText, isError: isError, privacyNote: PhoneExportStatus.privacyNote,
-                    actionTitle: String(localized: "Share PDF…", table: "Review"), actionDisabled: book == nil,
-                    actionID: "phone.chapterBook.share", onAction: startExport, onStop: { exportTask?.cancel() }
+                    isExporting: runner.isExporting,
+                    progressValue: runner.progress.map { Double($0.done) / Double(max($0.total, 1)) },
+                    progressLabel: runner.progress.map { String(localized: "Laying out \($0.dayLabel) · \($0.done) / \($0.total)") },
+                    statusMessage: loadError ?? runner.statusText, isError: loadError != nil || runner.isError,
+                    actionDisabled: book == nil, privacyNote: PhoneExportStatus.privacyNote,
+                    actionTitle: String(localized: "Share PDF…", table: "Review"), actionID: "phone.chapterBook.share", onAction: startExport, onStop: { runner.stop() }
                 )
             }
             .navigationTitle(Text("Make Memory Book PDF", tableName: "Review"))
@@ -65,10 +62,12 @@ struct PhoneChapterBookSheet: View {
             }
             .accessibilityElement(children: .contain).accessibilityIdentifier("phone.chapterBook.sheet")
         }
-        .sheet(item: $sharePayload) { payload in PhoneShareActivityBridge(url: payload.url) { sharePayload = nil } }
+        .sheet(item: $runner.sharePayload, onDismiss: { runner.cleanupShare() }) { payload in
+            PhoneShareActivityBridge(url: payload.url) { runner.cleanupShare() }
+        }
         .task { await loadBook() }
         .onChange(of: options) { _, _ in estimatePages() }
-        .onDisappear { estimateTask?.cancel(); exportTask?.cancel(); PhoneExportService.cleanupTemporaryFile(sharePayload?.url) }
+        .onDisappear { estimateTask?.cancel(); runner.cancelAndCleanup() }
     }
 
     private var spreadPreview: some View {
@@ -114,15 +113,15 @@ struct PhoneChapterBookSheet: View {
                     .accessibilityLabel(Text("Place descriptions and replies", tableName: "Review")).accessibilityIdentifier("phone.chapterBook.details")
             }
         }
-        .phoneGroup().disabled(progress != nil)
+        .phoneGroup().disabled(runner.isExporting)
     }
 
     private func loadBook() async {
-        isLoading = true
+        isLoading = true; loadError = nil
         let loaded = await exportService.loadChapterBook(chapter: chapter)
         guard !Task.isCancelled else { return }
         book = loaded.book; tzOffsets = loaded.photoTimeZoneOffsets; isLoading = false
-        if loaded.book == nil { isError = true; statusText = String(localized: "The chapter could not be read.") }
+        if loaded.book == nil { loadError = String(localized: "The chapter could not be read.") }
         else { estimatePages() }
     }
 
@@ -146,27 +145,17 @@ struct PhoneChapterBookSheet: View {
     }
 
     private func startExport() {
-        guard let book, progress == nil else { return }
+        guard let book, !runner.isExporting else { return }
         let prepared = MemoryBookPlan.prepared(book.document, options: options)
         let words = strings, offsets = tzOffsets, cover = coverPhotoID, focus = coverFocus
         let loader = exportService.makePDFImageLoader(sources: book.sources)
-        statusText = nil; isError = false
-        progress = MemoryBookProgress(done: 0, total: max(prepared.photos.count, 1), dayLabel: chapter.name)
-        exportTask = Task {
-            let work = Task.detached(priority: .userInitiated) { () throws -> URL in
-                let destination = try PhoneExportService.makeTemporaryExportURL(fileName: chapter.name, ext: "pdf")
-                return try await MemoryBookExporter.export(
-                    prepared, sources: book.sources, format: .pdf, strings: words, to: destination,
-                    coverPhotoID: cover, coverFocus: focus, photoTimeZoneOffsets: offsets,
-                    routeStops: book.routeStops, imageLoader: loader, progress: { p in Task { @MainActor in progress = p } }
-                ).url
-            }
-            let outcome = await withTaskCancellationHandler { await work.result } onCancel: { work.cancel() }
-            progress = nil
-            switch outcome {
-            case let .success(url): sharePayload = PhoneSharePayload(url: url)
-            case let .failure(err): let r = PhoneExportStatus.failureMessage(for: err); statusText = r.message; isError = r.isError
-            }
+        let initial = MemoryBookProgress(done: 0, total: max(prepared.photos.count, 1), dayLabel: chapter.name)
+        runner.startPDF(fileName: chapter.name, initialProgress: initial) { destination, report in
+            try await MemoryBookExporter.export(
+                prepared, sources: book.sources, format: .pdf, strings: words, to: destination,
+                coverPhotoID: cover, coverFocus: focus, photoTimeZoneOffsets: offsets,
+                routeStops: book.routeStops, imageLoader: loader, progress: report
+            ).url
         }
     }
 }

@@ -1,5 +1,82 @@
 import MomentsCore
+import Observation
 import SwiftUI
+
+/// State machine mirroring Mac's `YearRecapPDFModel`: toggling options invalidates any stale
+/// plan immediately and snapshots options at export start, backed by `PhoneTempExportRunner`.
+@MainActor
+@Observable
+final class PhoneYearRecapPDFModel {
+    var data: YearRecapPDFData?
+    var plan: YearRecapPDFPlan?
+    var isLoading = true
+    var isPlanning = false
+    var loadError: String?
+    private(set) var desiredYear: Int?
+    private(set) var plannedYear: Int?
+    private(set) var desiredOptions = YearRecapPDFOptions()
+    private(set) var plannedOptions: YearRecapPDFOptions?
+    private(set) var desiredLocale: Locale = .autoupdatingCurrent
+    let runner = PhoneTempExportRunner()
+    private var cache: [Int: YearRecapPDFData] = [:]
+    private var planTask: Task<Void, Never>?
+    private var loadGeneration: UInt64 = 0
+    private var planGeneration: UInt64 = 0
+
+    var sharePayload: PhoneSharePayload? { get { runner.sharePayload } set { runner.sharePayload = newValue } }
+    var canExport: Bool {
+        guard !isLoading, !isPlanning, !runner.isExporting, let plan else { return false }
+        return plannedYear == desiredYear && plannedOptions == desiredOptions && plan.pageCount > 0
+    }
+
+    func load(year: Int, options: YearRecapPDFOptions, locale: Locale, loader: @escaping @Sendable () async -> YearRecapPDFData?) async {
+        desiredYear = year; desiredOptions = options; desiredLocale = locale
+        planTask?.cancel(); planTask = nil; plan = nil; plannedYear = nil; plannedOptions = nil; isPlanning = false; loadError = nil
+        if !runner.isExporting { runner.clearStatus() }
+        loadGeneration &+= 1; let gen = loadGeneration
+        if let cached = cache[year] { data = cached; isLoading = false; replan(options: desiredOptions, locale: desiredLocale); return }
+        data = nil; isLoading = true
+        let loaded = await loader()
+        guard !Task.isCancelled, loadGeneration == gen, desiredYear == year else { return }
+        isLoading = false
+        if let loaded { cache[year] = loaded; data = loaded; replan(options: desiredOptions, locale: desiredLocale) }
+        else { data = nil; plan = nil; loadError = String(localized: "The year recap could not be read.", table: "Review") }
+    }
+
+    func updateOptions(_ options: YearRecapPDFOptions, locale: Locale) {
+        desiredOptions = options; desiredLocale = locale; replan(options: options, locale: locale)
+    }
+
+    func replan(options: YearRecapPDFOptions, locale: Locale) {
+        planTask?.cancel(); planTask = nil; plan = nil; plannedYear = nil; plannedOptions = nil
+        if !runner.isExporting { runner.clearStatus() }
+        guard let data, data.year == desiredYear else { isPlanning = false; return }
+        isPlanning = true; planGeneration &+= 1
+        let gen = planGeneration, snapYear = data.year, snapOpts = options, snapLoc = locale
+        planTask = Task { [weak self] in
+            let work = Task.detached(priority: .utility) { MemoryBookPDF.yearRecapPlan(data: data, options: snapOpts, locale: snapLoc) }
+            let built = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+            guard !Task.isCancelled, let self, self.planGeneration == gen, self.desiredYear == snapYear, self.desiredOptions == snapOpts else { return }
+            self.plan = built; self.plannedYear = snapYear; self.plannedOptions = snapOpts; self.isPlanning = false
+        }
+    }
+
+    func startExport(imageLoader: @escaping @Sendable (String) async -> (image: CGImage?, quality: MemoryBookImages.Quality)) {
+        let snapYear = desiredYear, snapOpts = desiredOptions, snapLoc = desiredLocale
+        guard !runner.isExporting, let data, data.year == snapYear else { return }
+        let readyPlan = (plannedYear == snapYear && plannedOptions == snapOpts) ? plan : nil
+        let title = readyPlan?.title ?? String(format: MemoryBookPDF.localizedReview("Our %lld", locale: snapLoc), Int64(data.year))
+        let initial = MemoryBookProgress(done: 0, total: max(readyPlan?.pageCount ?? 1, 1), dayLabel: title)
+        runner.startPDF(fileName: title, initialProgress: initial) { destination, report in
+            let planToExport = readyPlan ?? MemoryBookPDF.yearRecapPlan(data: data, options: snapOpts, locale: snapLoc)
+            try Task.checkCancellation()
+            return try await MemoryBookPDF.exportYearRecap(planToExport, sources: data.sources, to: destination, imageLoader: imageLoader, progress: report).url
+        }
+    }
+
+    func cancelAll() { planTask?.cancel(); planTask = nil; runner.cancelAndCleanup() }
+    func waitForCurrentTasksForTesting() async { await planTask?.value; await runner.waitForExportForTesting() }
+}
 
 /// Public native half-height iPhone sheet for exporting a year's recap as a printable
 /// memory book PDF, mirroring Mac R3 (`YearRecapPDFSheet`) and reusing `MemoryBookPDF`.
@@ -16,15 +93,7 @@ public struct PhoneYearRecapPDFSheet: View {
 
     @State private var selectedYear: Int
     @State private var options = YearRecapPDFOptions()
-    @State private var data: YearRecapPDFData?
-    @State private var plan: YearRecapPDFPlan?
-    @State private var isLoading = true
-    @State private var progress: MemoryBookProgress?
-    @State private var statusText: String?
-    @State private var isError = false
-    @State private var sharePayload: PhoneSharePayload?
-    @State private var planTask: Task<Void, Never>?
-    @State private var exportTask: Task<Void, Never>?
+    @State private var model = PhoneYearRecapPDFModel()
 
     public init(initialYear: Int, availableYears: [Int], coverIDs: Set<String> = []) {
         self.availableYears = availableYears.contains(initialYear) ? availableYears : [initialYear] + availableYears
@@ -35,35 +104,36 @@ public struct PhoneYearRecapPDFSheet: View {
     public var body: some View {
         PhoneNavigationSheet {
             PhoneSheetPage {
-                if isLoading && data == nil { WaitingIndicator().frame(maxWidth: .infinity, minHeight: 180) }
+                if model.isLoading && model.data == nil { WaitingIndicator().frame(maxWidth: .infinity, minHeight: 180) }
                 else { VStack(alignment: .leading, spacing: 12) { spreadPreview; optionsGroup } }
             }
             .safeAreaInset(edge: .bottom) {
                 PhoneExportFooter(
-                    isExporting: progress != nil,
-                    progressValue: progress.map { Double($0.done) / Double(max($0.total, 1)) },
-                    progressLabel: progress.map { String(localized: "Laying out page \($0.done) of \($0.total)…", table: "Review") },
-                    statusMessage: statusText, isError: isError, privacyNote: PhoneExportStatus.privacyNote,
-                    actionTitle: String(localized: "Share PDF…", table: "Review"),
-                    actionDisabled: plan == nil || (plan?.pageCount ?? 0) == 0,
-                    actionID: "phone.yearPDF.share", onAction: startExport, onStop: { exportTask?.cancel() }
+                    isExporting: model.runner.isExporting,
+                    progressValue: model.runner.progress.map { Double($0.done) / Double(max($0.total, 1)) },
+                    progressLabel: model.runner.progress.map { String(localized: "Laying out page \($0.done) of \($0.total)…", table: "Review") },
+                    statusMessage: model.loadError ?? model.runner.statusText, isError: model.loadError != nil || model.runner.isError,
+                    actionDisabled: !model.canExport, privacyNote: PhoneExportStatus.privacyNote,
+                    actionTitle: String(localized: "Share PDF…", table: "Review"), actionID: "phone.yearPDF.share",
+                    onAction: { if let sources = model.data?.sources { model.startExport(imageLoader: exportService.makePDFImageLoader(sources: sources)) } },
+                    onStop: { model.runner.stop() }
                 )
             }
             .navigationTitle(Text("Save Year as Memory Book PDF", tableName: "Review"))
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(role: .close) { dismiss() }.accessibilityIdentifier("phone.yearPDF.close")
-                }
-            }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button(role: .close) { dismiss() }.accessibilityIdentifier("phone.yearPDF.close") } }
             .accessibilityElement(children: .contain).accessibilityIdentifier("phone.yearPDF.sheet")
         }
-        .sheet(item: $sharePayload) { payload in PhoneShareActivityBridge(url: payload.url) { sharePayload = nil } }
-        .task(id: selectedYear) { await loadYear() }
-        .onChange(of: options) { _, _ in replan() }
-        .onDisappear { planTask?.cancel(); exportTask?.cancel(); PhoneExportService.cleanupTemporaryFile(sharePayload?.url) }
+        .sheet(item: $model.sharePayload, onDismiss: { model.runner.cleanupShare() }) { PhoneShareActivityBridge(url: $0.url) { model.runner.cleanupShare() } }
+        .task(id: selectedYear) {
+            let service = exportService, year = selectedYear, covers = coverIDs, me = myName, partner = partnerName
+            await model.load(year: year, options: options, locale: locale) { await service.loadYearRecapData(year: year, coverIDs: covers, myName: me, partnerName: partner) }
+        }
+        .onChange(of: options) { _, updated in model.updateOptions(updated, locale: locale) }
+        .onDisappear { model.cancelAll() }
     }
 
     private var spreadPreview: some View {
+        let plan = model.plan, data = model.data
         let sizeText = plan.map {
             let formatted = ByteCountFormatter.string(fromByteCount: $0.estimatedBytes, countStyle: .file)
             return String(localized: "Estimated file size: about \(formatted) (print quality)", table: "Review")
@@ -117,47 +187,6 @@ public struct PhoneYearRecapPDFSheet: View {
                 .pickerStyle(.menu).labelsHidden().accessibilityIdentifier("phone.yearPDF.pageSize")
             }
         }
-        .phoneGroup().disabled(progress != nil)
-    }
-
-    private func loadYear() async {
-        isLoading = true; data = nil; plan = nil; statusText = nil; isError = false
-        let loaded = await exportService.loadYearRecapData(year: selectedYear, coverIDs: coverIDs, myName: myName, partnerName: partnerName)
-        guard !Task.isCancelled else { return }
-        data = loaded; isLoading = false
-        if loaded == nil { isError = true; statusText = String(localized: "The year recap could not be read.", table: "Review") }
-        else { replan() }
-    }
-
-    private func replan() {
-        planTask?.cancel(); guard let data else { return }
-        let opts = options, loc = locale
-        planTask = Task {
-            let built = await Task.detached(priority: .utility) { MemoryBookPDF.yearRecapPlan(data: data, options: opts, locale: loc) }.value
-            guard !Task.isCancelled else { return }
-            plan = built
-        }
-    }
-
-    private func startExport() {
-        guard let data, let plan, progress == nil else { return }
-        let loader = exportService.makePDFImageLoader(sources: data.sources)
-        statusText = nil; isError = false
-        progress = MemoryBookProgress(done: 0, total: max(plan.pages.count, 1), dayLabel: plan.title)
-        exportTask = Task {
-            let work = Task.detached(priority: .userInitiated) { () throws -> URL in
-                let destination = try PhoneExportService.makeTemporaryExportURL(fileName: plan.title, ext: "pdf")
-                return try await MemoryBookPDF.exportYearRecap(
-                    plan, sources: data.sources, to: destination, imageLoader: loader,
-                    progress: { p in Task { @MainActor in progress = p } }
-                ).url
-            }
-            let outcome = await withTaskCancellationHandler { await work.result } onCancel: { work.cancel() }
-            progress = nil
-            switch outcome {
-            case let .success(url): sharePayload = PhoneSharePayload(url: url)
-            case let .failure(err): let r = PhoneExportStatus.failureMessage(for: err); statusText = r.message; isError = r.isError
-            }
-        }
+        .phoneGroup().disabled(model.runner.isExporting)
     }
 }

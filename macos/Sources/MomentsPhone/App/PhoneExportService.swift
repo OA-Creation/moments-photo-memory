@@ -60,50 +60,12 @@ final class PhoneExportService {
     }
 
     func loadYearRecapData(year: Int, coverIDs: Set<String>, myName: String, partnerName: String, calendar: Calendar = .autoupdatingCurrent) async -> YearRecapPDFData? {
-        let container = self.container, relations = store.relations
-        let couple = RecapCouplePeople(mePersonID: relations.personID(for: .me), partnerPersonID: relations.personID(for: .partner))
-        return await Task.detached(priority: .userInitiated) {
-            let context = ModelContext(container)
-            let items = ((try? context.fetch(FetchDescriptor<MediaItem>())) ?? []).filter { $0.deletedAt == nil && !$0.isScreenshot }
-            let memoryIDs = Set(items.flatMap(\.writtenMemories).map(\.id))
-            let commentsByMemory = (try? MemoryBookCollector.commentsByMemory(memoryIDs, context: context)) ?? [:]
-            let offline = OfflinePlaces.shipped
-            let moments: [RecapMomentInput] = items.map { item in
-                let ownM = item.writtenMemories.filter(\.isOwn), partnerM = item.writtenMemories.filter { !$0.isOwn }
-                let allC = item.writtenMemories.flatMap { commentsByMemory[$0.id] ?? [] }
-                let city = item.place.flatMap(PlaceDisplayName.preferredCityName(of:)) ?? item.namedPlace
-                let country = item.latitude.flatMap { lat in item.longitude.flatMap { offline?.place(at: GeoPoint(latitude: lat, longitude: $0))?.countryCode } }
-                return RecapMomentInput(
-                    id: item.id, captureDate: item.effectiveCaptureDate, localDayKey: item.localDayKey,
-                    isVideo: item.kind == .video, isOwnFavorite: item.isFavorite,
-                    hasOwnMemory: !ownM.isEmpty, hasPartnerMemory: !partnerM.isEmpty,
-                    ownReplyCount: allC.filter(\.isOwn).count, partnerReplyCount: allC.filter { !$0.isOwn }.count,
-                    countryKey: country, cityName: city, chapterID: item.tripID,
-                    isChapterCover: coverIDs.contains(item.id), isPortrait: item.height > item.width
-                )
-            }
-            guard let recap = YearRecapBuilder.build(year: year, from: moments, couple: couple, calendar: calendar) else { return nil }
-            let collections = SmartCollectionsBuilder.buildAll(from: moments, couple: couple, year: year, calendar: calendar)
-            let yearMoments = moments.filter { $0.isEligible && MemoryBookPDF.resolvedYear(of: $0, calendar: calendar) == year }
-            let yearIDs = Set(yearMoments.map(\.id))
-            let names = MemoryBookCollector.resolvedAuthorNames(myName: myName, partnerName: partnerName, container: container)
-            var photosByID: [String: MemoryBookPhoto] = [:], sources: [String: MemoryBookImages.Source] = [:], tzOffsets: [String: Int] = [:]
-            var rawStops: [(Date, String, Double, Double)] = []
-            for item in items where yearIDs.contains(item.id) {
-                let memories = item.writtenMemories.map { MemoryBookMemory(text: $0.text, isOwn: $0.isOwn, comments: commentsByMemory[$0.id] ?? []) }
-                let city = item.place.flatMap(PlaceDisplayName.preferredCityName(of:)) ?? item.namedPlace
-                photosByID[item.id] = MemoryBookPhoto(id: item.id, date: item.effectiveCaptureDate, placeName: city, memories: memories)
-                sources[item.id] = MemoryBookCollector.source(for: item)
-                if let offset = item.localTimeZoneOffsetMinutes { tzOffsets[item.id] = offset }
-                if let lat = item.latitude, let lon = item.longitude, let city, let date = item.effectiveCaptureDate { rawStops.append((date, city, lat, lon)) }
-            }
-            var routeStops: [TripRouteStop] = [], seenCities: Set<String> = []
-            for stop in rawStops.sorted(by: { $0.0 < $1.0 }) where seenCities.insert(stop.1.lowercased()).inserted {
-                routeStops.append(TripRouteStop(name: stop.1, latitude: stop.2, longitude: stop.3))
-                if routeStops.count >= 12 { break }
-            }
-            return YearRecapPDFData(year: year, recap: recap, moments: yearMoments, collections: collections, photosByID: photosByID, sources: sources, photoTimeZoneOffsets: tzOffsets, routeStops: routeStops, myName: names.myName, partnerName: names.partnerName)
-        }.value
+        let snapshot = await YearRecapLoader.loadSnapshot(store: store, container: container, coverIDs: coverIDs, calendar: calendar)
+        guard !Task.isCancelled else { return nil }
+        return await MemoryBookCollector.collectYearRecapData(
+            year: year, container: container, couple: snapshot.couple, coverIDs: coverIDs,
+            myName: myName, partnerName: partnerName, calendar: calendar, snapshot: snapshot
+        )
     }
 
     nonisolated static func downscaledPreview(_ image: CGImage, maxPixelSize: Int = 640) -> CGImage {
@@ -144,6 +106,23 @@ final class PhoneExportService {
             let url = try writeTemporaryFile(data, fileName: fileName, ext: ext)
             if Task.isCancelled { cleanupTemporaryFile(url); throw CancellationError() }
             return url
+        }
+        let outcome = await withTaskCancellationHandler { await work.result } onCancel: { work.cancel() }
+        if case let .success(url) = outcome, Task.isCancelled { cleanupTemporaryFile(url); return .failure(CancellationError()) }
+        return outcome
+    }
+
+    /// Runs an async PDF `export` into a fresh temporary directory with structured cancellation
+    /// propagation and guaranteed temp-directory cleanup on error, cancellation, or post-finish race.
+    nonisolated static func runTempPDFExport(fileName: String, export: @escaping @Sendable (URL) async throws -> URL) async -> Result<URL, Error> {
+        let work = Task.detached(priority: .userInitiated) { () throws -> URL in
+            try Task.checkCancellation()
+            let destination = try makeTemporaryExportURL(fileName: fileName, ext: "pdf")
+            do {
+                let url = try await export(destination)
+                if Task.isCancelled { cleanupTemporaryFile(url); if url != destination { cleanupTemporaryFile(destination) }; throw CancellationError() }
+                return url
+            } catch { cleanupTemporaryFile(destination); throw error }
         }
         let outcome = await withTaskCancellationHandler { await work.result } onCancel: { work.cancel() }
         if case let .success(url) = outcome, Task.isCancelled { cleanupTemporaryFile(url); return .failure(CancellationError()) }

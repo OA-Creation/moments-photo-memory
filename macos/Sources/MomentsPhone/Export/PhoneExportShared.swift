@@ -24,6 +24,7 @@ struct PhoneShareActivityBridge: UIViewControllerRepresentable {
 @Observable
 final class PhoneTempExportRunner {
     var isExporting = false
+    var progress: MemoryBookProgress?
     var statusText: String?
     var isError = false
     var sharePayload: PhoneSharePayload?
@@ -34,34 +35,55 @@ final class PhoneTempExportRunner {
     func start(fileName: String, ext: String, render: @escaping @Sendable () throws -> Data?) {
         guard !isExporting else { return }
         cleanupShare(); generation &+= 1; let token = generation
-        isExporting = true; statusText = nil; isError = false
+        isExporting = true; progress = nil; statusText = nil; isError = false
         exportTask = Task { [weak self] in
             let outcome = await PhoneExportService.runTempFileExport(fileName: fileName, ext: ext, render: render)
-            guard let self, !Task.isCancelled, self.generation == token else {
-                if case let .success(url) = outcome { PhoneExportService.cleanupTemporaryFile(url) }
-                return
+            self?.finish(outcome, token: token)
+        }
+    }
+
+    func startPDF(
+        fileName: String, initialProgress: MemoryBookProgress,
+        export: @escaping @Sendable (URL, @escaping @Sendable (MemoryBookProgress) -> Void) async throws -> URL
+    ) {
+        guard !isExporting else { return }
+        cleanupShare(); generation &+= 1; let token = generation
+        isExporting = true; progress = initialProgress; statusText = nil; isError = false
+        let report: @Sendable (MemoryBookProgress) -> Void = { [weak self] update in
+            Task { @MainActor [weak self] in
+                guard let self, self.generation == token, self.isExporting else { return }
+                self.progress = update
             }
-            self.isExporting = false
-            switch outcome {
-            case let .success(url): self.activeShareURL = url; self.sharePayload = PhoneSharePayload(url: url)
-            case let .failure(err): let r = PhoneExportStatus.failureMessage(for: err); self.statusText = r.message; self.isError = r.isError
-            }
+        }
+        exportTask = Task { [weak self] in
+            let outcome = await PhoneExportService.runTempPDFExport(fileName: fileName) { try await export($0, report) }
+            self?.finish(outcome, token: token)
+        }
+    }
+
+    private func finish(_ outcome: Result<URL, Error>, token: UInt64) {
+        guard !Task.isCancelled, generation == token else {
+            if case let .success(url) = outcome { PhoneExportService.cleanupTemporaryFile(url) }
+            return
+        }
+        generation &+= 1; isExporting = false; progress = nil
+        switch outcome {
+        case let .success(url): activeShareURL = url; sharePayload = PhoneSharePayload(url: url)
+        case let .failure(err): let r = PhoneExportStatus.failureMessage(for: err); statusText = r.message; isError = r.isError
         }
     }
 
     func stop() {
         generation &+= 1; exportTask?.cancel(); exportTask = nil
         guard isExporting else { return }
-        isExporting = false
+        isExporting = false; progress = nil
         let r = PhoneExportStatus.failureMessage(for: CancellationError()); statusText = r.message; isError = r.isError
     }
 
-    func cleanupShare() {
-        let url = sharePayload?.url ?? activeShareURL
-        sharePayload = nil; activeShareURL = nil; PhoneExportService.cleanupTemporaryFile(url)
-    }
-
-    func cancelAndCleanup() { generation &+= 1; exportTask?.cancel(); exportTask = nil; isExporting = false; cleanupShare() }
+    func clearStatus() { statusText = nil; isError = false }
+    func cleanupShare() { let url = sharePayload?.url ?? activeShareURL; sharePayload = nil; activeShareURL = nil; PhoneExportService.cleanupTemporaryFile(url) }
+    func cancelAndCleanup() { generation &+= 1; exportTask?.cancel(); exportTask = nil; isExporting = false; progress = nil; cleanupShare() }
+    func waitForExportForTesting() async { await exportTask?.value }
 }
 
 enum PhoneExportStatus {

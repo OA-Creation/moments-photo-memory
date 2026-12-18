@@ -192,6 +192,7 @@ Timeline/TripEditWorker.swift
 Timeline/TripEdits.swift
 Timeline/TripRouteMap.swift
 Timeline/WorldOutline.swift
+Timeline/YearRecapLoader.swift
 
 # Translation
 Translation/AppleTranslationEngine.swift

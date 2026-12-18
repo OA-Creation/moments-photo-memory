@@ -129,7 +129,7 @@ enum YearRecapLoader {
         }
     }
 
-    @MainActor private static var cachedSnapshot: (refreshKey: Int, snapshot: YearRecapLibrarySnapshot)?
+    @MainActor private static var cachedSnapshot: (refreshKey: Int, coverIDs: Set<String>, snapshot: YearRecapLibrarySnapshot)?
     @MainActor private static var cachedPages: (refreshKey: Int, pages: [Int: YearRecapBuiltPage])?
 
     @MainActor
@@ -207,30 +207,40 @@ enum YearRecapLoader {
             return YearRecapLoadResult(availableYears: snapshot.availableYears, page: built, smartCollections: snapshot.smartCollections, momentByID: snapshot.momentByID)
         }
 
-        let relations = store.relations
-        let couple = RecapCouplePeople(
-            mePersonID: relations.personID(for: .me),
-            partnerPersonID: relations.personID(for: .partner)
-        )
-        let our = ChapterCoverRunner.ourPhotos(index: await store.peopleIndex(), relations: relations)
-        let regularIDs = store.regularIDs
-        let handOff = store.photoReplica.isReady ? store.photoReplica.photosSnapshot().map(SnapshotHandOff.init) : nil
-        let (snapshot, page) = await loadAndBuildOffMain(
-            regularIDs: regularIDs,
-            handOff: handOff,
-            container: container,
-            couple: couple,
-            myPhotoIDs: our.mine,
-            partnerPhotoIDs: our.theirs,
-            coverIDs: coverIDs,
-            requestedYear: requestedYear,
-            calendar: calendar
-        )
+        let (snapshot, page) = await loadOffMain(store: store, container: container, coverIDs: coverIDs, requestedYear: requestedYear, calendar: calendar)
         if !Task.isCancelled {
-            cachedSnapshot = (refreshKey, snapshot)
+            cachedSnapshot = (refreshKey, coverIDs, snapshot)
             cachedPages = (refreshKey, page.map { [$0.year: $0] } ?? [:])
         }
         return YearRecapLoadResult(availableYears: snapshot.availableYears, page: page, smartCollections: snapshot.smartCollections, momentByID: snapshot.momentByID)
+    }
+
+    @MainActor
+    static func loadSnapshot(store: LibraryStore, container: ModelContainer, coverIDs: Set<String>, calendar: Calendar = .autoupdatingCurrent) async -> YearRecapLibrarySnapshot {
+        let key = refreshKey(for: store)
+        if let cachedSnapshot, cachedSnapshot.refreshKey == key, coverIDs.isEmpty || cachedSnapshot.coverIDs == coverIDs {
+            return cachedSnapshot.snapshot
+        }
+        let (snapshot, page) = await loadOffMain(store: store, container: container, coverIDs: coverIDs, requestedYear: nil, calendar: calendar)
+        if !Task.isCancelled {
+            cachedSnapshot = (key, coverIDs, snapshot)
+            cachedPages = (key, page.map { [$0.year: $0] } ?? [:])
+        }
+        return snapshot
+    }
+
+    @MainActor
+    private static func loadOffMain(
+        store: LibraryStore, container: ModelContainer, coverIDs: Set<String>, requestedYear: Int?, calendar: Calendar
+    ) async -> (snapshot: YearRecapLibrarySnapshot, page: YearRecapBuiltPage?) {
+        let relations = store.relations
+        let couple = RecapCouplePeople(mePersonID: relations.personID(for: .me), partnerPersonID: relations.personID(for: .partner))
+        let our = ChapterCoverRunner.ourPhotos(index: await store.peopleIndex(), relations: relations)
+        let handOff = store.photoReplica.isReady ? store.photoReplica.photosSnapshot().map(SnapshotHandOff.init) : nil
+        return await loadAndBuildOffMain(
+            regularIDs: store.regularIDs, handOff: handOff, container: container, couple: couple,
+            myPhotoIDs: our.mine, partnerPhotoIDs: our.theirs, coverIDs: coverIDs, requestedYear: requestedYear, calendar: calendar
+        )
     }
 
     nonisolated static func loadFromContainer(
