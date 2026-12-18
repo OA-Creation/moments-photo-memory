@@ -1949,6 +1949,11 @@ final class SharingController {
                     try SyncStateStore(folder: SyncStateStore.circleEngineFolder(accountFolder: store.folder, circleID: circleID)).setZonePendingDeletion(pending)
                 }
             },
+            setCircleArrivalsSuppressed: { [weak self] suppressed, zoneID, isSharedDatabase in
+                guard let self else { return }
+                let target = isSharedDatabase ? self.sharedEngine : self.privateEngine
+                await target?.setCircleArrivalsSuppressed(suppressed, zoneID: zoneID)
+            },
             scheduleSync: { [weak self] readZone in _ = self?.scheduleSync(after: 0, readZone: readZone) }
         )
     }

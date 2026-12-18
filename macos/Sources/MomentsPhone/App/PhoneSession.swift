@@ -1448,6 +1448,6 @@ final class PhoneApp {
             router.hold(link)
             return
         }
-        router.open(link, in: session.shelf)
+        router.open(link, in: session.shelf, dailyCirclesEnabled: session.daily.isDailyCirclesEnabled)
     }
 }

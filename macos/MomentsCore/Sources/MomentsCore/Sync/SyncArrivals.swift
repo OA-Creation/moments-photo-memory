@@ -13,6 +13,10 @@ public struct SyncArrival: Equatable, Hashable, Sendable {
         case comment
         /// The other person replied to this person's comment.
         case reply
+        /// Someone shared a new daily photo in the couple or a friend circle.
+        case dailyMoment
+        /// Someone replied on a daily photo.
+        case dailyReply
     }
 
     public let kind: Kind
@@ -24,13 +28,40 @@ public struct SyncArrival: Equatable, Hashable, Sendable {
     public let text: String
     /// Whether this partner memory is sealed as a blind box ("write before revealing together").
     public let isSealed: Bool
+    /// The daily moment a click/tap should open (for `.dailyMoment` / `.dailyReply`).
+    public let dailyMomentID: String?
+    /// Display name sent on the daily record, if any.
+    public let authorName: String?
+    /// Circle display name for non-couple circle arrivals, if known.
+    public let circleName: String?
+    /// True when the arrival came from a non-couple friend circle (even if its name is unknown),
+    /// so notifications never fall back to the partner's name.
+    public let isCircle: Bool
 
-    public init(kind: Kind, recordID: String, memoryID: String?, text: String, isSealed: Bool = false) {
+    public var isDaily: Bool {
+        kind == .dailyMoment || kind == .dailyReply
+    }
+
+    public init(
+        kind: Kind,
+        recordID: String,
+        memoryID: String?,
+        text: String,
+        isSealed: Bool = false,
+        dailyMomentID: String? = nil,
+        authorName: String? = nil,
+        circleName: String? = nil,
+        isCircle: Bool? = nil
+    ) {
         self.kind = kind
         self.recordID = recordID
         self.memoryID = memoryID
         self.text = isSealed ? "" : text
         self.isSealed = isSealed
+        self.dailyMomentID = dailyMomentID
+        self.authorName = authorName
+        self.circleName = circleName
+        self.isCircle = isCircle ?? (circleName != nil)
     }
 }
 
@@ -43,14 +74,35 @@ public enum SyncArrivalNotices {
     public enum Notice: Equatable, Sendable {
         case single(SyncArrival)
         case summary(count: Int)
+        case dailySummary(count: Int)
+    }
+
+    private struct ArrivalKey: Hashable {
+        let kind: SyncArrival.Kind
+        let recordID: String
     }
 
     public static func notices(for arrivals: [SyncArrival]) -> [Notice] {
-        var seen = Set<String>()
-        let unique = arrivals.filter { seen.insert($0.recordID).inserted }
+        var seen = Set<ArrivalKey>()
+        let unique = arrivals.filter { seen.insert(ArrivalKey(kind: $0.kind, recordID: $0.recordID)).inserted }
         guard !unique.isEmpty else { return [] }
-        if unique.count > individualLimit { return [.summary(count: unique.count)] }
-        return unique.map(Notice.single)
+        if unique.count <= individualLimit {
+            return unique.map(Notice.single)
+        }
+        let partner = unique.filter { !$0.isDaily }
+        let daily = unique.filter(\.isDaily)
+        var result: [Notice] = []
+        if partner.count == 1 {
+            result.append(.single(partner[0]))
+        } else if partner.count > 1 {
+            result.append(.summary(count: partner.count))
+        }
+        if daily.count == 1 {
+            result.append(.single(daily[0]))
+        } else if daily.count > 1 {
+            result.append(.dailySummary(count: daily.count))
+        }
+        return result
     }
 
     /// Decides whether a record from the server is an arrival. `known` tells
@@ -92,5 +144,189 @@ public enum SyncArrivalNotices {
         // unknown parent (not here yet) stays quiet.
         guard let found = author(about), accounts.role(of: found) == .me else { return nil }
         return SyncArrival(kind: kind, recordID: record.id, memoryID: memoryID, text: text)
+    }
+
+    /// Sanitizes an author or circle display name for lock-screen notifications
+    /// and translation glossaries: collapses newlines, rejects raw CloudKit account
+    /// IDs (`_<hex>`), `local-me`, `__defaultOwner__`, and known account IDs, and
+    /// clamps length via `PromotedDailySource.sanitizedDisplayName`.
+    public static func sanitizedNotificationName(
+        _ raw: String?,
+        forbiddenAccountIDs: Set<String> = []
+    ) -> String? {
+        guard let raw else { return nil }
+        let singleLine = raw.split(whereSeparator: \.isNewline).joined(separator: " ")
+        let cleaned = PromotedDailySource.sanitizedDisplayName(singleLine, forbiddenAccountIDs: forbiddenAccountIDs)
+        return cleaned.isEmpty ? nil : cleaned
+    }
+
+    /// Decides whether a daily record (`.dailyMoment` or `.dailyReply`) from the
+    /// server is an arrival from someone else worth notifying.
+    public static func dailyArrival(
+        of record: SyncRecord,
+        known: Bool,
+        accounts: SyncAccountMap,
+        circleName: String? = nil,
+        isCircle: Bool? = nil,
+        circleMemberName: ((String) -> String?)? = nil,
+        isParentMomentDeleted: ((String) -> Bool)? = nil
+    ) -> SyncArrival? {
+        guard !known, record.type == .dailyMoment || record.type == .dailyReply else { return nil }
+        guard record.fields["deletedAt"] == nil else { return nil }
+        guard let authorID = record.fields["authorAccountID"]?.stringValue,
+              !authorID.isEmpty,
+              accounts.role(of: authorID) != .me else {
+            return nil
+        }
+        var forbidden: Set<String> = [authorID]
+        if !accounts.currentAccountID.isEmpty { forbidden.insert(accounts.currentAccountID) }
+        if let partnerID = accounts.partnerAccountID, !partnerID.isEmpty { forbidden.insert(partnerID) }
+
+        let authorName = sanitizedNotificationName(
+            record.fields["authorDisplayName"]?.stringValue,
+            forbiddenAccountIDs: forbidden
+        ) ?? sanitizedNotificationName(
+            circleMemberName?(authorID),
+            forbiddenAccountIDs: forbidden
+        )
+        let resolvedCircle = sanitizedNotificationName(circleName, forbiddenAccountIDs: forbidden)
+        let resolvedIsCircle = isCircle ?? (resolvedCircle != nil)
+
+        let isSealed = record.bool("sealedUntilBothWritten") == true
+        if record.type == .dailyMoment {
+            let text = (record.fields["remarkText"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return SyncArrival(
+                kind: .dailyMoment,
+                recordID: record.id,
+                memoryID: nil,
+                text: isSealed ? "" : text,
+                isSealed: isSealed,
+                dailyMomentID: record.id,
+                authorName: authorName,
+                circleName: resolvedCircle,
+                isCircle: resolvedIsCircle
+            )
+        }
+        let text = (record.fields["text"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty,
+              let dailyMomentID = record.fields["dailyMomentID"]?.stringValue,
+              !dailyMomentID.isEmpty else {
+            return nil
+        }
+        if isParentMomentDeleted?(dailyMomentID) == true { return nil }
+        return SyncArrival(
+            kind: .dailyReply,
+            recordID: record.id,
+            memoryID: nil,
+            text: isSealed ? "" : text,
+            isSealed: isSealed,
+            dailyMomentID: dailyMomentID,
+            authorName: authorName,
+            circleName: resolvedCircle,
+            isCircle: resolvedIsCircle
+        )
+    }
+}
+
+/// Rate-limits notification bursts across consecutive sync batches and engines
+/// (private + shared) so offline catch-up never triggers a notification storm.
+/// Summary counts accumulate across waves within the same window so replacing
+/// the same deterministic notification identifier never regresses an earlier count.
+public struct SyncArrivalBurstLimiter: Sendable {
+    public struct EmittedNotice: Equatable, Sendable {
+        public let notice: SyncArrivalNotices.Notice
+        /// True when updating an already-posted summary in the current window
+        /// (so the notifier can update quietly without repeating the alert sound).
+        public let isQuietUpdate: Bool
+
+        public init(notice: SyncArrivalNotices.Notice, isQuietUpdate: Bool) {
+            self.notice = notice
+            self.isQuietUpdate = isQuietUpdate
+        }
+    }
+
+    public let window: TimeInterval
+    public let maxIndividualPerWindow: Int
+
+    private struct ArrivalKey: Hashable, Sendable {
+        let kind: SyncArrival.Kind
+        let recordID: String
+    }
+
+    private var windowStart: Date?
+    private var emittedIndividualCount = 0
+    private var summarizedPartnerCount = 0
+    private var summarizedDailyCount = 0
+    private var seenKeys = Set<ArrivalKey>()
+
+    public init(
+        window: TimeInterval = 30,
+        maxIndividualPerWindow: Int = SyncArrivalNotices.individualLimit
+    ) {
+        self.window = window
+        self.maxIndividualPerWindow = maxIndividualPerWindow
+    }
+
+    public mutating func consume(_ arrivals: [SyncArrival], now: Date = Date()) -> [SyncArrivalNotices.Notice] {
+        consumeDetailed(arrivals, now: now).map(\.notice)
+    }
+
+    public mutating func consumeDetailed(_ arrivals: [SyncArrival], now: Date = Date()) -> [EmittedNotice] {
+        if let start = windowStart, now.timeIntervalSince(start) >= window {
+            windowStart = nil
+            emittedIndividualCount = 0
+            summarizedPartnerCount = 0
+            summarizedDailyCount = 0
+            seenKeys.removeAll(keepingCapacity: true)
+        }
+        var fresh: [SyncArrival] = []
+        for arrival in arrivals {
+            let key = ArrivalKey(kind: arrival.kind, recordID: arrival.recordID)
+            if seenKeys.insert(key).inserted {
+                fresh.append(arrival)
+            }
+        }
+        guard !fresh.isEmpty else { return [] }
+        if windowStart == nil { windowStart = now }
+
+        let remainingIndividual = max(0, maxIndividualPerWindow - emittedIndividualCount)
+        if fresh.count <= remainingIndividual && summarizedPartnerCount == 0 && summarizedDailyCount == 0 {
+            emittedIndividualCount += fresh.count
+            return fresh.map { EmittedNotice(notice: .single($0), isQuietUpdate: false) }
+        }
+
+        emittedIndividualCount = maxIndividualPerWindow
+        let freshPartner = fresh.filter { !$0.isDaily }
+        let freshDaily = fresh.filter(\.isDaily)
+        var result: [EmittedNotice] = []
+
+        if !freshPartner.isEmpty {
+            if summarizedPartnerCount == 0 && freshPartner.count == 1 {
+                result.append(EmittedNotice(notice: .single(freshPartner[0]), isQuietUpdate: false))
+            } else {
+                let wasActive = summarizedPartnerCount > 0
+                summarizedPartnerCount += freshPartner.count
+                result.append(EmittedNotice(notice: .summary(count: summarizedPartnerCount), isQuietUpdate: wasActive))
+            }
+        }
+        if !freshDaily.isEmpty {
+            if summarizedDailyCount == 0 && freshDaily.count == 1 && freshPartner.count > 1 {
+                // Lone daily share alongside a partner summary keeps its single preview.
+                result.append(EmittedNotice(notice: .single(freshDaily[0]), isQuietUpdate: false))
+            } else {
+                let wasActive = summarizedDailyCount > 0
+                summarizedDailyCount += freshDaily.count
+                result.append(EmittedNotice(notice: .dailySummary(count: summarizedDailyCount), isQuietUpdate: wasActive))
+            }
+        }
+        return result
+    }
+
+    public mutating func reset() {
+        windowStart = nil
+        emittedIndividualCount = 0
+        summarizedPartnerCount = 0
+        summarizedDailyCount = 0
+        seenKeys.removeAll(keepingCapacity: false)
     }
 }
