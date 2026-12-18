@@ -576,7 +576,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private var testFakeEngineActive = false
     private var partnerOthersTripsFetchCount = 0
     #endif
-    private var onDemandOwnZoneUnlockedInPass = false
+    private var onDemandOwnZoneCreatedInPass = false
+    private var inSyncNowPass = false
     private var startedFromSavedState = false
     private var engineFetching = false
     private var sentBatches = 0
@@ -2604,19 +2605,27 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 return false
             }
         }
-        onDemandOwnZoneUnlockedInPass = false
+        inSyncNowPass = true
+        onDemandOwnZoneCreatedInPass = false
+        defer {
+            inSyncNowPass = false
+            onDemandOwnZoneCreatedInPass = false
+        }
         let previewSeqBeforePass = sharedPreviewEnqueueSequence
         do {
             try await Self.runPass(on: engine)
-            if self.engine === engine,
-               onDemandOwnZoneUnlockedInPass,
-               !engine.state.pendingRecordZoneChanges.isEmpty {
-                onDemandOwnZoneUnlockedInPass = false
-                try await Self.outsideDelegateCallbacks {
-                    do {
-                        try await engine.sendChanges()
-                    } catch {
-                        throw PassFailure(pass: .send, error: error)
+            if self.engine === engine, onDemandOwnZoneCreatedInPass {
+                onDemandOwnZoneCreatedInPass = false
+                await readZoneDirectly()
+                if self.engine === engine,
+                   !allSlotsNeedUpdate,
+                   !engine.state.pendingRecordZoneChanges.isEmpty {
+                    try await Self.outsideDelegateCallbacks {
+                        do {
+                            try await engine.sendChanges()
+                        } catch {
+                            throw PassFailure(pass: .send, error: error)
+                        }
                     }
                 }
             }
@@ -2709,7 +2718,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
         engine = nil
         engineGeneration &+= 1
-        onDemandOwnZoneUnlockedInPass = false
+        inSyncNowPass = false
+        onDemandOwnZoneCreatedInPass = false
         #if DEBUG
         testSimulatedTokenTakeEngineActive = false
         testFakeEngineActive = false
@@ -2884,7 +2894,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
         engine = nil
         engineGeneration &+= 1
-        onDemandOwnZoneUnlockedInPass = false
+        inSyncNowPass = false
+        onDemandOwnZoneCreatedInPass = false
         #if DEBUG
         testSimulatedTokenTakeEngineActive = false
         testFakeEngineActive = false
@@ -3010,37 +3021,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             }
 
         case .didFetchChanges:
-            engineFetching = false
-            let now = Date.now
-            for slot in slots {
-                // Only mark a zone complete when its fetch did not fail AND
-                // the engine actually read that zone (or already completed an
-                // earlier fetch), so a database-level early exit or single-zone
-                // fetch never tricks a fresh Mac into pruning own previews.
-                let zoneFetched = !slot.zoneFetchFailed && (slot.engineReadTheZone || slot.fetchedSinceStart)
-                slot.coordinator.zoneIsComplete = zoneFetched
-                if zoneFetched {
-                    finishInitialFetchIfNeeded(for: slot)
-                    engineFetchedTheZone(for: slot)
-                    fetchFinished(for: slot)
-                    if slot.kind == .partnerShared, slot.state.isConfirmingShareAfterRestore {
-                        onConfirmShare?()
-                    }
-                }
-                if (zoneFetched || (!slot.zoneFetchFailed && !slot.ownZoneMissingRemotely && canCreatePhoneOwnZoneOnDemand(for: slot))),
-                   slot.directReadToken.load() == nil {
-                    startTakingDirectReadToken(for: slot)
-                }
-                if zoneFetched, canAnnounceSlot(slot) {
-                    slot.announcesArrivals = true
-                }
-                slot.troubles.ended(.fetch)
-                slot.status.lastSync = now
-                notifyZoneMembership(for: slot)
-            }
-            publishAll()
-            engineFetchBatchOpen = false
-            flushQueuedArrivalsIfReady()
+            completeDidFetchChanges()
 
         case .willSendChanges:
             for slot in slots {
@@ -3053,13 +3034,54 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 slot.registrationInFlight = nil
                 slot.troubles.ended(.send)
                 slot.status.lastSync = now
-                if slot.zoneSavedByEngine, !slot.fetchedSinceStart, slot.directReadToken.load() == nil { startTakingDirectReadToken(for: slot) }
+                if slot.zoneSavedByEngine,
+                   !slot.fetchedSinceStart,
+                   slot.directReadToken.load() == nil,
+                   !(inSyncNowPass && onDemandOwnZoneCreatedInPass && slot.kind == .own && slot.phonePushOnly) {
+                    startTakingDirectReadToken(for: slot)
+                }
             }
             publishAll()
 
         default:
             break
         }
+    }
+
+    private func completeDidFetchChanges() {
+        engineFetching = false
+        let now = Date.now
+        for slot in slots {
+            // Only mark a zone complete when its fetch did not fail AND
+            // the engine actually read that zone (or already completed an
+            // earlier fetch), so a database-level early exit or single-zone
+            // fetch never tricks a fresh Mac into pruning own previews.
+            let zoneFetched = !slot.zoneFetchFailed && (slot.engineReadTheZone || slot.fetchedSinceStart)
+            slot.coordinator.zoneIsComplete = zoneFetched
+            if zoneFetched {
+                slot.ownZoneMissingRemotely = false
+                removePendingZoneSaves(for: slot.zoneID)
+                finishInitialFetchIfNeeded(for: slot)
+                engineFetchedTheZone(for: slot)
+                fetchFinished(for: slot)
+                if slot.kind == .partnerShared, slot.state.isConfirmingShareAfterRestore {
+                    onConfirmShare?()
+                }
+            }
+            if (zoneFetched || (!slot.zoneFetchFailed && !slot.ownZoneMissingRemotely && canCreatePhoneOwnZoneOnDemand(for: slot))),
+               slot.directReadToken.load() == nil {
+                startTakingDirectReadToken(for: slot)
+            }
+            if zoneFetched, canAnnounceSlot(slot) {
+                slot.announcesArrivals = true
+            }
+            slot.troubles.ended(.fetch)
+            slot.status.lastSync = now
+            notifyZoneMembership(for: slot)
+        }
+        publishAll()
+        engineFetchBatchOpen = false
+        flushQueuedArrivalsIfReady()
     }
 
     private func applySentRecordZoneChanges(
@@ -3974,16 +3996,15 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                   !slot.state.isZonePendingDeletion,
                   slot.state.allBaseKeys().isEmpty,
                   slot.formats?.needsUpdate != true else { continue }
+            // Do NOT unlock SyncDeviceRegistry blindly: CKModifyRecordZonesOperation
+            // succeeds idempotently if Mac created `moments-own` in the meantime.
+            // Reset directReadGate so syncNow (or .didSendChanges outside syncNow)
+            // reads `moments-own` from `since: nil` first, learns the true zone format
+            // and Mac records, and only then unlocks sending if compatible.
             slot.directReadGate.reset()
-            slot.coordinator.zoneIsComplete = true
-            finishInitialFetchIfNeeded(for: slot)
-            if slot.formats != nil {
-                zoneReadToTheEnd(for: slot, fromStart: true)
-            } else {
-                mirrorPendingIntoEngine(for: slot)
+            if inSyncNowPass {
+                onDemandOwnZoneCreatedInPass = true
             }
-            onDemandOwnZoneUnlockedInPass = true
-            publish(slot: slot)
         }
     }
 
@@ -4444,7 +4465,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         if formatsComplete, !libraryOwesASave {
             slot.ownZoneMissingRemotely = false
             removePendingZoneSaves(for: slot.zoneID)
-            zoneReadToTheEnd(for: slot, fromStart: true)
+            if slot.formats != nil {
+                zoneReadToTheEnd(for: slot, fromStart: true)
+            } else {
+                mirrorPendingIntoEngine(for: slot)
+            }
         } else if missing > 0 {
             MomentsLog.notice(.sharing, "direct-read-records-missing", count: missing)
         }
@@ -4489,7 +4514,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         let generationAtStart = engineGeneration
         let batches = (fetchedBatches, sentBatches)
         var token: CKServerChangeToken?
+        #if DEBUG
         var drainedFakePages = false
+        #else
+        let drainedFakePages = false
+        #endif
         var zoneListingComplete = false
         var listed: [CKRecord] = []
         var present = Set<String>()
@@ -5507,6 +5536,39 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         slot(space: space)?.formats?.maySend ?? true
     }
 
+    func testConfigureFormatCapabilities(for space: SyncSpace, reads: Int, oldestWritable: Int) {
+        guard let slot = slot(space: space), let current = slot.formats else { return }
+        let replacement = SyncDeviceRegistry(
+            file: slot.state.deviceListFile,
+            deviceID: current.deviceID,
+            platform: current.platform,
+            appVersion: current.appVersion,
+            reads: reads,
+            oldestWritable: oldestWritable
+        )
+        slot.formats = replacement
+        slot.coordinator.formats = replacement
+    }
+
+    /// Test-only helper: simulates `.willFetchChanges` -> `.didFetchRecordZoneChanges`
+    /// (success) -> `.didFetchChanges` for `zoneID` (exercising MF-B2 cleanup of stale
+    /// `ownZoneMissingRemotely` and queued `.saveZone`).
+    func testSimulateEngineFetchedZone(forZoneID zoneID: CKRecordZone.ID) {
+        guard let slot = slotsByZoneID[zoneID] else { return }
+        engineFetching = true
+        engineFetchBatchOpen = true
+        ownZoneDeletedInCurrentFetch = false
+        for s in slots {
+            s.coordinator.zoneIsComplete = false
+            s.zoneFetchFailed = false
+            s.engineReadTheZone = false
+            s.troubles.began(.fetch)
+        }
+        slot.engineReadTheZone = true
+        slot.troubles.iCloudAnswered(.fetch)
+        completeDidFetchChanges()
+    }
+
     private func syncNowWithFakeBackend(_ fakeBackend: any TestFakeCloudSyncBackend, readZone: Bool) async -> Bool {
         let generationAtStart = engineGeneration
         for slot in slots { slot.status.isSyncing = true }
@@ -5519,16 +5581,27 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 return false
             }
         }
-        onDemandOwnZoneUnlockedInPass = false
+        inSyncNowPass = true
+        onDemandOwnZoneCreatedInPass = false
+        defer {
+            inSyncNowPass = false
+            onDemandOwnZoneCreatedInPass = false
+        }
         let previewSeqBeforePass = sharedPreviewEnqueueSequence
         await runFakeSendPass(on: fakeBackend, generationAtStart: generationAtStart)
         if testFakeEngineActive,
            engineGeneration == generationAtStart,
            !forgotten,
-           onDemandOwnZoneUnlockedInPass,
-           (!fakeBackend.pendingRecordSaves.isEmpty || !fakeBackend.pendingRecordDeletes.isEmpty) {
-            onDemandOwnZoneUnlockedInPass = false
-            await runFakeSendPass(on: fakeBackend, generationAtStart: generationAtStart)
+           onDemandOwnZoneCreatedInPass {
+            onDemandOwnZoneCreatedInPass = false
+            await readZoneDirectly()
+            if testFakeEngineActive,
+               engineGeneration == generationAtStart,
+               !forgotten,
+               !allSlotsNeedUpdate,
+               (!fakeBackend.pendingRecordSaves.isEmpty || !fakeBackend.pendingRecordDeletes.isEmpty) {
+                await runFakeSendPass(on: fakeBackend, generationAtStart: generationAtStart)
+            }
         }
         if testFakeEngineActive, engineGeneration == generationAtStart, !forgotten {
             lastSentSharedPreviewSequence = previewSeqBeforePass
@@ -5599,7 +5672,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             slot.registrationInFlight = nil
             slot.troubles.ended(.send)
             slot.status.lastSync = now
-            if slot.zoneSavedByEngine, !slot.fetchedSinceStart, slot.directReadToken.load() == nil {
+            if slot.zoneSavedByEngine,
+               !slot.fetchedSinceStart,
+               slot.directReadToken.load() == nil,
+               !(inSyncNowPass && onDemandOwnZoneCreatedInPass && slot.kind == .own && slot.phonePushOnly) {
                 startTakingDirectReadToken(for: slot)
             }
         }

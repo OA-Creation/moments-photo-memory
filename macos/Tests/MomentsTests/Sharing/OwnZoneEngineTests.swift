@@ -1512,6 +1512,377 @@ final class OwnZoneEngineTests: XCTestCase {
         await guardEngine.stop()
     }
 
+    // MARK: - MF-B1 & MF-B2: Mac-vs-iPhone saveZone race & didFetchChanges stale-flag cleanup
+
+    @MainActor
+    func testPhonePushOnlySaveZoneRaceWithNewerMacFormatBlocksUpload() async throws {
+        let modelContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(modelContainer)
+        let ctx = modelContainer.mainContext
+
+        let key = Data(repeating: 0x75, count: 32)
+        let ownZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+        let accounts = SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: nil)
+
+        let phoneTrip = Trip(id: "t-phone-raced-fmt2", name: "Phone Trip", updatedAt: t0, updatedBy: MomentsAccount.localID)
+        ctx.insert(phoneTrip)
+        try ctx.save()
+
+        // Mac creates moments-own with a format-2 device registration and format-2 trip
+        // right between iPhone's initial .zoneNotFound probe and iPhone's queued .saveZone.
+        let futureFormat = SyncFormat.current + 1
+        let macDevice = SyncDeviceRegistration(
+            deviceID: "mac-raced-fmt2",
+            platform: "macOS",
+            appVersion: "9.9.0",
+            reads: futureFormat,
+            writes: futureFormat,
+            lastSeen: t0
+        )
+        let macDeviceCK = CloudKitRecordCoding.ckRecord(
+            device: macDevice,
+            zoneID: ownZoneID,
+            systemFields: nil,
+            currentAccountID: "_synthetic-owner"
+        )
+        var macTripRec = SyncRecord(type: .trip, id: "t-mac-raced-fmt2")
+        macTripRec["name"] = .string("Mac Format-2 Trip")
+        macTripRec["updatedAt"] = .date(t0)
+        macTripRec[SyncSchema.idField] = .string("t-mac-raced-fmt2")
+        macTripRec[SyncSchema.formatField] = .int(futureFormat)
+        let macTripCK = try XCTUnwrap(
+            CloudKitRecordCoding.ckRecord(
+                from: macTripRec,
+                space: .own,
+                recordName: OwnZoneRecordName.make(type: .trip, wireID: "t-mac-raced-fmt2", key: key),
+                zoneID: ownZoneID,
+                systemFields: nil,
+                currentAccountID: "_synthetic-owner",
+                assetFileByField: { _, _ in nil }
+            )
+        )
+
+        let fake = FakeCloudSyncBackend(onBeforeSaveZones: { zoneIDs, backend in
+            if zoneIDs.contains(ownZoneID) {
+                backend.seedZone(ownZoneID)
+                backend.seedRecord(macDeviceCK)
+                backend.seedRecord(macTripCK)
+            }
+        })
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: modelContainer,
+            scope: .privateDatabase,
+            zones: [
+                CloudSyncEngine.ZoneRegistration(
+                    space: .own,
+                    zoneID: ownZoneID,
+                    stateFolder: folder.appending(path: "race-fmt2-own", directoryHint: .isDirectory),
+                    phonePushOnly: true,
+                    recordNameKey: key
+                )
+            ],
+            accounts: accounts,
+            previews: SharedPreviewFiles(folder: folder.appending(path: "race-fmt2-previews", directoryHint: .isDirectory)),
+            deviceID: "dev-phone-raced-fmt2"
+        )
+        await engine.testAttachFakeSyncBackend(fake)
+        await engine.start()
+        await engine.phoneSyncPrepare(saved: [SyncRecordKey(.trip, phoneTrip.id)], deleted: [])
+
+        _ = await engine.syncNow(readZone: false)
+
+        let needsUpdate = await engine.status(for: .own).needsUpdate
+        let maySend = await engine.testFormatsMaySend(for: .own)
+        XCTAssertTrue(needsUpdate, "post-saveZone direct read must detect Mac's format-2 zone and set needsUpdate")
+        XCTAssertFalse(maySend, "SyncDeviceRegistry must remain locked when Mac raced with a newer format")
+        XCTAssertEqual(fake.zoneSaveCount(for: ownZoneID), 1)
+        let recordsInZone = fake.records(in: ownZoneID)
+        XCTAssertEqual(recordsInZone.count, 2, "iPhone must upload ZERO records (0 OwnTrip, 0 SyncDevice) into Mac's format-2 zone")
+        let uploadedIDs = Set(recordsInZone.compactMap { $0.encryptedValues[SyncSchema.idField] as? String })
+        XCTAssertFalse(uploadedIDs.contains(phoneTrip.id), "iPhone format-1 trip must NOT be uploaded into Mac's format-2 zone")
+        XCTAssertFalse(
+            recordsInZone.contains { $0.recordID.recordName == "device-dev-phone-raced-fmt2" },
+            "iPhone format-1 SyncDevice must NOT be uploaded into Mac's format-2 zone"
+        )
+        await engine.stop()
+    }
+
+    @MainActor
+    func testPhonePushOnlySaveZoneRaceWithOlderMacFormatKeepsLowerWriteFormat() async throws {
+        let modelContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(modelContainer)
+        let ctx = modelContainer.mainContext
+
+        let key = Data(repeating: 0x76, count: 32)
+        let ownZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+        let accounts = SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: nil)
+
+        let phoneTrip = Trip(id: "t-phone-v2-build", name: "Phone Trip", updatedAt: t0, updatedBy: MomentsAccount.localID)
+        ctx.insert(phoneTrip)
+        try ctx.save()
+
+        // Active older Mac (reads=1, writes=1) creates moments-own right before newer iPhone (reads=2, oldestWritable=1) runs saveZones.
+        let olderMacDevice = SyncDeviceRegistration(
+            deviceID: "mac-raced-v1",
+            platform: "macOS",
+            appVersion: "1.0.0",
+            reads: 1,
+            writes: 1,
+            lastSeen: Date.now
+        )
+        let olderMacDeviceCK = CloudKitRecordCoding.ckRecord(
+            device: olderMacDevice,
+            zoneID: ownZoneID,
+            systemFields: nil,
+            currentAccountID: "_synthetic-owner"
+        )
+        var macTripRec = SyncRecord(type: .trip, id: "t-mac-v1")
+        macTripRec["name"] = .string("Older Mac Trip")
+        macTripRec["updatedAt"] = .date(t0)
+        macTripRec[SyncSchema.idField] = .string("t-mac-v1")
+        macTripRec[SyncSchema.formatField] = .int(1)
+        let macTripCK = try XCTUnwrap(
+            CloudKitRecordCoding.ckRecord(
+                from: macTripRec,
+                space: .own,
+                recordName: OwnZoneRecordName.make(type: .trip, wireID: "t-mac-v1", key: key),
+                zoneID: ownZoneID,
+                systemFields: nil,
+                currentAccountID: "_synthetic-owner",
+                assetFileByField: { _, _ in nil }
+            )
+        )
+
+        let fake = FakeCloudSyncBackend(onBeforeSaveZones: { zoneIDs, backend in
+            if zoneIDs.contains(ownZoneID) {
+                backend.seedZone(ownZoneID)
+                backend.seedRecord(olderMacDeviceCK)
+                backend.seedRecord(macTripCK)
+            }
+        })
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: modelContainer,
+            scope: .privateDatabase,
+            zones: [
+                CloudSyncEngine.ZoneRegistration(
+                    space: .own,
+                    zoneID: ownZoneID,
+                    stateFolder: folder.appending(path: "race-older-mac-own", directoryHint: .isDirectory),
+                    phonePushOnly: true,
+                    recordNameKey: key
+                )
+            ],
+            accounts: accounts,
+            previews: SharedPreviewFiles(folder: folder.appending(path: "race-older-mac-previews", directoryHint: .isDirectory)),
+            deviceID: "dev-phone-v2-build"
+        )
+        await engine.testConfigureFormatCapabilities(for: .own, reads: 2, oldestWritable: 1)
+        await engine.testAttachFakeSyncBackend(fake)
+        await engine.start()
+        await engine.phoneSyncPrepare(saved: [SyncRecordKey(.trip, phoneTrip.id)], deleted: [])
+
+        _ = await engine.syncNow(readZone: false)
+
+        let recordsInZone = fake.records(in: ownZoneID)
+        let uploadedPhoneTrip = try XCTUnwrap(
+            recordsInZone.first { ($0.encryptedValues[SyncSchema.idField] as? String) == phoneTrip.id },
+            "iPhone pending trip must upload after reading older Mac's zone"
+        )
+        XCTAssertEqual(
+            CloudKitRecordCoding.format(of: uploadedPhoneTrip),
+            1,
+            "iPhone must write format 1 so it never bumps zoneFormat and locks out the active older Mac"
+        )
+        let uploadedPhoneDevice = try XCTUnwrap(
+            recordsInZone.first { $0.recordID.recordName == "device-dev-phone-v2-build" }
+        )
+        XCTAssertEqual(
+            uploadedPhoneDevice["writes"] as? Int64,
+            1,
+            "iPhone SyncDevice must register writes=1 when an active reads=1 Mac is already in moments-own"
+        )
+        let localTripIDs = Set((try ModelContext(modelContainer).fetch(FetchDescriptor<Trip>())).map(\.id))
+        XCTAssertTrue(localTripIDs.contains("t-mac-v1"), "Mac's trip must be fetched during the same syncNow pass")
+        await engine.stop()
+    }
+
+    @MainActor
+    func testPhonePushOnlySaveZoneRaceWithSameFormatMacReadsFirstWithoutOverwriteOrShadow() async throws {
+        let modelContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(modelContainer)
+        let ctx = modelContainer.mainContext
+
+        let phoneKey = Data(repeating: 0x77, count: 32)
+        let macKey = Data(repeating: 0x88, count: 32)
+        let ownZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+        let accounts = SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: nil)
+
+        // Phone queues a private trip AND an overlapping trip (older timestamp, nil overrideName) before sync.
+        let phoneTrip = Trip(id: "t-phone-raced", name: "Phone Trip", updatedAt: t0, updatedBy: MomentsAccount.localID)
+        let phoneOverlap = Trip(id: "t-overlap", name: "Overlap Base", updatedAt: t0, updatedBy: MomentsAccount.localID)
+        ctx.insert(phoneTrip); ctx.insert(phoneOverlap)
+        try ctx.save()
+
+        // Mac wins the race before saveZones, writing Mac's SyncDevice, t-mac-raced, and t-overlap
+        // (with Mac's overrideName and a distinct HMAC key so a blind send would create a shadow duplicate).
+        let macDevice = SyncDeviceRegistration(
+            deviceID: "mac-raced-same",
+            platform: "macOS",
+            appVersion: "1.1.0",
+            reads: SyncFormat.current,
+            writes: SyncFormat.current,
+            lastSeen: t0
+        )
+        let macDeviceCK = CloudKitRecordCoding.ckRecord(
+            device: macDevice,
+            zoneID: ownZoneID,
+            systemFields: nil,
+            currentAccountID: "_synthetic-owner"
+        )
+        var macOnlyRec = SyncRecord(type: .trip, id: "t-mac-raced")
+        macOnlyRec["name"] = .string("Mac Raced Trip")
+        macOnlyRec["updatedAt"] = .date(t0.addingTimeInterval(10))
+        macOnlyRec[SyncSchema.idField] = .string("t-mac-raced")
+        macOnlyRec[SyncSchema.formatField] = .int(SyncFormat.current)
+        let macOnlyCK = try XCTUnwrap(
+            CloudKitRecordCoding.ckRecord(
+                from: macOnlyRec,
+                space: .own,
+                recordName: OwnZoneRecordName.make(type: .trip, wireID: "t-mac-raced", key: macKey),
+                zoneID: ownZoneID,
+                systemFields: nil,
+                currentAccountID: "_synthetic-owner",
+                assetFileByField: { _, _ in nil }
+            )
+        )
+        var macOverlapRec = SyncRecord(type: .trip, id: "t-overlap")
+        macOverlapRec["name"] = .string("Overlap Base")
+        macOverlapRec["overrideName"] = .string("Mac Custom Title")
+        macOverlapRec["updatedAt"] = .date(t0.addingTimeInterval(20))
+        macOverlapRec[SyncSchema.idField] = .string("t-overlap")
+        macOverlapRec[SyncSchema.formatField] = .int(SyncFormat.current)
+        let macOverlapRecordName = OwnZoneRecordName.make(type: .trip, wireID: "t-overlap", key: macKey)
+        let macOverlapCK = try XCTUnwrap(
+            CloudKitRecordCoding.ckRecord(
+                from: macOverlapRec,
+                space: .own,
+                recordName: macOverlapRecordName,
+                zoneID: ownZoneID,
+                systemFields: nil,
+                currentAccountID: "_synthetic-owner",
+                assetFileByField: { _, _ in nil }
+            )
+        )
+
+        let fake = FakeCloudSyncBackend(onBeforeSaveZones: { zoneIDs, backend in
+            if zoneIDs.contains(ownZoneID) {
+                backend.seedZone(ownZoneID)
+                backend.seedRecord(macDeviceCK)
+                backend.seedRecord(macOnlyCK)
+                backend.seedRecord(macOverlapCK)
+            }
+        })
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: modelContainer,
+            scope: .privateDatabase,
+            zones: [
+                CloudSyncEngine.ZoneRegistration(
+                    space: .own,
+                    zoneID: ownZoneID,
+                    stateFolder: folder.appending(path: "race-same-fmt-own", directoryHint: .isDirectory),
+                    phonePushOnly: true,
+                    recordNameKey: phoneKey
+                )
+            ],
+            accounts: accounts,
+            previews: SharedPreviewFiles(folder: folder.appending(path: "race-same-fmt-previews", directoryHint: .isDirectory)),
+            deviceID: "dev-phone-raced-same"
+        )
+        await engine.testAttachFakeSyncBackend(fake)
+        await engine.start()
+        await engine.phoneSyncPrepare(
+            saved: [SyncRecordKey(.trip, phoneTrip.id), SyncRecordKey(.trip, phoneOverlap.id)],
+            deleted: []
+        )
+
+        // Single syncNow(readZone: false) must read Mac's records BEFORE uploading iPhone's pending trip.
+        _ = await engine.syncNow(readZone: false)
+
+        let readCtx = ModelContext(modelContainer)
+        let localTrips = try readCtx.fetch(FetchDescriptor<Trip>())
+        let localByID = Dictionary(uniqueKeysWithValues: localTrips.map { ($0.id, $0) })
+        XCTAssertNotNil(localByID["t-mac-raced"], "Mac's trip must be fetched immediately, never skipped for the session")
+        XCTAssertEqual(localByID["t-overlap"]?.overrideName, "Mac Custom Title", "Mac's overrideName must NOT be clobbered")
+
+        let recordsInZone = fake.records(in: ownZoneID)
+        let uploadedPhoneTrip = try XCTUnwrap(
+            recordsInZone.first { ($0.encryptedValues[SyncSchema.idField] as? String) == phoneTrip.id }
+        )
+        XCTAssertEqual(CloudKitRecordCoding.format(of: uploadedPhoneTrip), SyncFormat.current)
+        let overlapRecords = recordsInZone.filter { ($0.encryptedValues[SyncSchema.idField] as? String) == "t-overlap" }
+        XCTAssertEqual(overlapRecords.count, 1, "reading first must populate Mac's recordName and prevent shadow duplicates")
+        XCTAssertEqual(overlapRecords.first?.recordID.recordName, macOverlapRecordName)
+        XCTAssertEqual(overlapRecords.first?.encryptedValues["overrideName"] as? String, "Mac Custom Title")
+        XCTAssertEqual(fake.zoneSaveCount(for: ownZoneID), 1)
+        let isComplete = await engine.testIsZoneComplete(for: .own)
+        let maySend = await engine.testFormatsMaySend(for: .own)
+        XCTAssertTrue(isComplete)
+        XCTAssertTrue(maySend)
+        await engine.stop()
+    }
+
+    @MainActor
+    func testDidFetchChangesClearsStaleOwnZoneMissingRemotelyAndQueuedSaveZone() async throws {
+        let modelContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(modelContainer)
+        let ctx = modelContainer.mainContext
+
+        let key = Data(repeating: 0x78, count: 32)
+        let ownZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+        let accounts = SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: nil)
+
+        let trip = Trip(id: "t-mfb2", name: "MFB2 Trip", updatedAt: t0, updatedBy: MomentsAccount.localID)
+        ctx.insert(trip)
+        try ctx.save()
+
+        let fake = FakeCloudSyncBackend()
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: modelContainer,
+            scope: .privateDatabase,
+            zones: [
+                CloudSyncEngine.ZoneRegistration(
+                    space: .own,
+                    zoneID: ownZoneID,
+                    stateFolder: folder.appending(path: "mfb2-own", directoryHint: .isDirectory),
+                    phonePushOnly: true,
+                    recordNameKey: key
+                )
+            ],
+            accounts: accounts,
+            previews: SharedPreviewFiles(folder: folder.appending(path: "mfb2-previews", directoryHint: .isDirectory)),
+            deviceID: "dev-phone-mfb2"
+        )
+        await engine.testAttachFakeSyncBackend(fake)
+        await engine.start()
+        await engine.phoneSyncPrepare(saved: [SyncRecordKey(.trip, trip.id)], deleted: [])
+
+        // Direct-read probe observes Zone Not Found -> arms ownZoneMissingRemotely and queues .saveZone(ownZoneID).
+        _ = await engine.readZoneDirectly()
+        XCTAssertEqual(fake.pendingZoneSaves, [ownZoneID], "test precondition: stale .saveZone must be queued after Zone Not Found")
+
+        // Before sendChanges runs, Mac creates moments-own and CKSyncEngine.fetchChanges() fetches it (.didFetchChanges).
+        fake.seedZone(ownZoneID)
+        await engine.testSimulateEngineFetchedZone(forZoneID: ownZoneID)
+
+        // MF-B2: .didFetchChanges with zoneFetched == true must clear stale .saveZone and ownZoneMissingRemotely.
+        XCTAssertTrue(fake.pendingZoneSaves.isEmpty, ".didFetchChanges must remove stale queued .saveZone(moments-own)")
+        _ = await engine.syncNow(readZone: false)
+        XCTAssertEqual(fake.zoneSaveCount(for: ownZoneID), 0, "no redundant .saveZone may be issued once .didFetchChanges read moments-own")
+        let uploadedIDs = Set(fake.records(in: ownZoneID).compactMap { $0.encryptedValues[SyncSchema.idField] as? String })
+        XCTAssertTrue(uploadedIDs.contains(trip.id), "pending own-zone save must still upload cleanly")
+        await engine.stop()
+    }
+
     @MainActor
     func testIncompleteLibraryListingKeepsZoneIncompleteAndBlocksStrayPreviewCleanup() async throws {
         let modelContainer = try MomentsPersistence.makeContainer(inMemory: true)
@@ -2205,14 +2576,28 @@ private final class FakeCloudSyncBackend: TestFakeCloudSyncBackend, @unchecked S
     }
 
     private let state: OSAllocatedUnfairLock<State>
+    private let onBeforeSaveZones: (@Sendable ([CKRecordZone.ID], FakeCloudSyncBackend) -> Void)?
 
-    init(initialZones: [CKRecordZone.ID] = [], initialRecords: [CKRecord] = []) {
+    init(
+        initialZones: [CKRecordZone.ID] = [],
+        initialRecords: [CKRecord] = [],
+        onBeforeSaveZones: (@Sendable ([CKRecordZone.ID], FakeCloudSyncBackend) -> Void)? = nil
+    ) {
         var initial = State()
         initial.zones = Set(initialZones)
         for record in initialRecords {
             initial.recordsByID[record.recordID] = record
         }
         self.state = OSAllocatedUnfairLock(initialState: initial)
+        self.onBeforeSaveZones = onBeforeSaveZones
+    }
+
+    func seedZone(_ zoneID: CKRecordZone.ID) {
+        _ = state.withLock { $0.zones.insert(zoneID) }
+    }
+
+    func seedRecord(_ record: CKRecord) {
+        state.withLock { $0.recordsByID[record.recordID] = record }
     }
 
     var pendingZoneSaves: [CKRecordZone.ID] { state.withLock { $0.pendingZoneSaves } }
@@ -2306,7 +2691,8 @@ private final class FakeCloudSyncBackend: TestFakeCloudSyncBackend, @unchecked S
     }
 
     func saveZones(_ zoneIDs: [CKRecordZone.ID]) async -> (saved: [CKRecordZone.ID], failed: [(CKRecordZone.ID, CKError)]) {
-        state.withLock { s in
+        onBeforeSaveZones?(zoneIDs, self)
+        return state.withLock { s in
             var saved: [CKRecordZone.ID] = []
             for zoneID in zoneIDs {
                 s.zones.insert(zoneID)
