@@ -93,7 +93,7 @@ final class PhoneChapterSearchIT3Tests: XCTestCase {
         let cacheHolder = PhoneChapterSearchTranslationCache()
         let terms = await cacheHolder.loadOnceIfNeeded(coordinator: coordinator)
         XCTAssertEqual(cacheHolder.snapshotLoadCount, 1, "First load should scan TranslationCache once off-main")
-        let cachedTranslations = PhoneChapterSearchTranslation.translations(for: germanText, in: terms)
+        let cachedTranslations = chapterSearchTranslatedTerms(for: [germanText], in: terms)
         XCTAssertTrue(cachedTranslations.contains("晚上在先斗町吃了热腾腾的拉面。"))
 
         // Second lookup on the same session cache must not trigger another SQLite snapshot scan.
@@ -130,7 +130,7 @@ final class PhoneChapterSearchIT3Tests: XCTestCase {
         let doc = ChaptersPage.makeSearchDocument(
             for: card,
             chapter: customChapter,
-            translatedTerms: terms
+            translatedTermsBySourceHash: terms
         )
         XCTAssertTrue(doc.matches(query: "拉面"), "Chapters search document should match cached translated memory text")
 
@@ -248,7 +248,7 @@ final class PhoneChapterSearchIT3Tests: XCTestCase {
         let cacheHolder = PhoneChapterSearchTranslationCache()
         let terms = await cacheHolder.loadOnceIfNeeded(coordinator: coordinator)
         XCTAssertTrue(
-            PhoneChapterSearchTranslation.translations(for: germanSecret, in: terms).contains("晚上在先斗町吃了热腾腾的拉面。"),
+            chapterSearchTranslatedTerms(for: [germanSecret], in: terms).contains("晚上在先斗町吃了热腾腾的拉面。"),
             "Precondition: translated text must be cached before testing blind-box exclusion"
         )
 
@@ -280,7 +280,7 @@ final class PhoneChapterSearchIT3Tests: XCTestCase {
             for: sealedCard,
             chapter: sealedChapter,
             commentsByMemory: ["mem-sealed": ["Geheimer Kommentar."]],
-            translatedTerms: terms
+            translatedTermsBySourceHash: terms
         )
         XCTAssertFalse(sealedDoc.matches(query: "Geheime"), "Sealed blind-box memory must not match by original text on ChaptersPage")
         XCTAssertFalse(sealedDoc.matches(query: "拉面"), "Sealed blind-box memory must not match by translated text on ChaptersPage")
@@ -324,7 +324,7 @@ final class PhoneChapterSearchIT3Tests: XCTestCase {
         let unlockedDoc = ChaptersPage.makeSearchDocument(
             for: ChapterCard(chapter: unlockedChapter, isShared: true),
             chapter: unlockedChapter,
-            translatedTerms: terms
+            translatedTermsBySourceHash: terms
         )
         XCTAssertTrue(unlockedDoc.matches(query: "Geheime"), "Unlocked blind-box memory should match by original text")
         XCTAssertTrue(unlockedDoc.matches(query: "拉面"), "Unlocked blind-box memory should match by translated text")
@@ -357,5 +357,16 @@ final class PhoneChapterSearchIT3Tests: XCTestCase {
         XCTAssertFalse(ChapterReadSearchNavBarHider.shouldHideNavigationBar(
             viewControllerCount: 2, isNavigationBarHidden: true, isTransitioning: false
         ), "Already-hidden navigation bar needs no redundant toggle")
+    }
+
+    func testChapterSearchTranslatedTermsMatchesRawAndTrimmedKeysDeduplicated() {
+        let raw = "  Herbst in Kyoto  "
+        let trimmed = "Herbst in Kyoto"
+        let map: [String: [String]] = [
+            TranslationCacheKey.hashText(raw): ["京都秋日", "京之秋"],
+            TranslationCacheKey.hashText(trimmed): ["京都秋日", "秋游京都"],
+        ]
+        let resolved = chapterSearchTranslatedTerms(for: [raw, trimmed], in: map)
+        XCTAssertEqual(resolved, ["京都秋日", "京之秋", "秋游京都"])
     }
 }

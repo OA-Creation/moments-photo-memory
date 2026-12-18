@@ -126,8 +126,8 @@ struct ChaptersPage: View {
                 makeSearchDocument(
                     for: card,
                     commentsByMemory: commentsByMemory,
-                    translatedTerms: translatedTerms,
-                    peopleByID: peopleByID
+                    peopleByID: peopleByID,
+                    translatedTermsBySourceHash: translatedTerms
                 )
             }
             await searchController.evaluate(documents: docs, query: query, calendar: calendar)
@@ -307,8 +307,8 @@ struct ChaptersPage: View {
     private func makeSearchDocument(
         for card: ChapterCard,
         commentsByMemory: [String: [String]],
-        translatedTerms: [String: [String]],
-        peopleByID: [String: PhonePeople.Entry]
+        peopleByID: [String: PhonePeople.Entry],
+        translatedTermsBySourceHash: [String: [String]] = [:]
     ) -> ChapterSearchDocument {
         let chapter: TimelineTrip? = shelf.chapter(id: card.id)
         let dayKeys: Set<String> = Set(chapter?.days.compactMap(\.memoryKey) ?? [])
@@ -320,10 +320,10 @@ struct ChaptersPage: View {
             chapter: chapter,
             offlinePlaces: shelf.offlinePlaceNames(forChapter: card.id),
             commentsByMemory: commentsByMemory,
-            translatedTerms: translatedTerms,
             collectionMemories: collectionMems,
             personIDsForPhoto: { photoID in people?.personIDs(forPhoto: photoID) },
-            peopleByID: peopleByID
+            peopleByID: peopleByID,
+            translatedTermsBySourceHash: translatedTermsBySourceHash
         )
     }
 
@@ -332,15 +332,15 @@ struct ChaptersPage: View {
         chapter: TimelineTrip?,
         offlinePlaces: [String] = [],
         commentsByMemory: [String: [String]] = [:],
-        translatedTerms: [String: [String]] = [:],
         collectionMemories: [ChapterReadCollectionMemory] = [],
         personIDsForPhoto: (String) -> Set<String>? = { _ in nil },
-        peopleByID: [String: PhonePeople.Entry] = [:]
+        peopleByID: [String: PhonePeople.Entry] = [:],
+        translatedTermsBySourceHash: [String: [String]] = [:]
     ) -> ChapterSearchDocument {
         var places: [String] = card.cityNames + offlinePlaces
         var peopleNames: [String] = []
         var relationWords: [String] = []
-        var memories: [String] = PhoneChapterSearchTranslation.translations(for: card.name, in: translatedTerms)
+        var memories: [String] = []
         var dayKeys: [String] = []
         var seenPersonIDs = Set<String>()
 
@@ -357,12 +357,8 @@ struct ChaptersPage: View {
                         if let hint = item.placeHint, !hint.isEmpty { places.append(hint) }
                         for memory in item.searchableMemories {
                             memories.append(memory.text)
-                            memories.append(contentsOf: PhoneChapterSearchTranslation.translations(for: memory.text, in: translatedTerms))
                             if !memory.memoryID.isEmpty, let comments = commentsByMemory[memory.memoryID] {
                                 memories.append(contentsOf: comments)
-                                for comment in comments {
-                                    memories.append(contentsOf: PhoneChapterSearchTranslation.translations(for: comment, in: translatedTerms))
-                                }
                             }
                         }
                         if let photoPeople = personIDsForPhoto(item.id) {
@@ -381,9 +377,9 @@ struct ChaptersPage: View {
             }
             for mem in collectionMemories {
                 memories.append(mem.text)
-                memories.append(contentsOf: PhoneChapterSearchTranslation.translations(for: mem.text, in: translatedTerms))
             }
         }
+        memories.append(contentsOf: chapterSearchTranslatedTerms(for: [card.name] + memories, in: translatedTermsBySourceHash))
 
         return ChapterSearchDocument(
             chapterID: card.id,

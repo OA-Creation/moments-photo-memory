@@ -96,17 +96,30 @@ final class PhoneChapterSearchTranslationCache {
     }
 }
 
-/// Pure translation lookup helper for iPhone chapter search (Product #18).
-enum PhoneChapterSearchTranslation {
-    static func translations(for rawText: String, in map: [String: [String]]) -> [String] {
-        guard !map.isEmpty else { return [] }
-        var result = map[TranslationCacheKey.hashText(rawText)] ?? []
-        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty, trimmed != rawText, let hits = map[TranslationCacheKey.hashText(trimmed)] {
-            for hit in hits where !result.contains(hit) { result.append(hit) }
+/// Single IT3-local lookup function matching PR #730's
+/// `TranslationSearchFeeder.translatedTerms(for:in:)` signature so whichever
+/// PR merges second resolves in one line with zero duplicated feeder helpers.
+nonisolated func chapterSearchTranslatedTerms(
+    for sourceTexts: [String],
+    in termsBySourceHash: [String: [String]]
+) -> [String] {
+    guard !termsBySourceHash.isEmpty, !sourceTexts.isEmpty else { return [] }
+    var seen = Set<String>()
+    var results: [String] = []
+    for text in sourceTexts where !text.isEmpty {
+        for candidate in termsBySourceHash[TranslationCacheKey.hashText(text)] ?? []
+            where seen.insert(candidate).inserted {
+            results.append(candidate)
         }
-        return result
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty, trimmed != text {
+            for candidate in termsBySourceHash[TranslationCacheKey.hashText(trimmed)] ?? []
+                where seen.insert(candidate).inserted {
+                results.append(candidate)
+            }
+        }
     }
+    return results
 }
 
 /// Debounced, off-main chapter search controller for `ChaptersPage` so typing
@@ -249,9 +262,9 @@ enum PhoneChapterSearchBuilder {
                     var memInputs: [ChapterSearchMemoryInput] = []
                     for m in item.searchableMemories {
                         let memID = m.memoryID.isEmpty ? nil : m.memoryID
-                        memInputs.append(.init(id: m.id, memoryID: memID, text: m.text, displayedTranslation: inMemoryDisplayed(memID ?? m.id, m.text, isOwn: m.isOwn), translatedTexts: PhoneChapterSearchTranslation.translations(for: m.text, in: translatedTerms), isOwn: m.isOwn))
+                        memInputs.append(.init(id: m.id, memoryID: memID, text: m.text, displayedTranslation: inMemoryDisplayed(memID ?? m.id, m.text, isOwn: m.isOwn), translatedTexts: chapterSearchTranslatedTerms(for: [m.text], in: translatedTerms), isOwn: m.isOwn))
                         for c in memID.map(actions.comments(for:)) ?? [] where !c.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            memInputs.append(.init(id: c.id, memoryID: memID, text: c.text, displayedTranslation: inMemoryDisplayed(c.id, c.text, isOwn: c.isOwn), translatedTexts: PhoneChapterSearchTranslation.translations(for: c.text, in: translatedTerms), isOwn: c.isOwn, isComment: true))
+                            memInputs.append(.init(id: c.id, memoryID: memID, text: c.text, displayedTranslation: inMemoryDisplayed(c.id, c.text, isOwn: c.isOwn), translatedTexts: chapterSearchTranslatedTerms(for: [c.text], in: translatedTerms), isOwn: c.isOwn, isComment: true))
                         }
                     }
                     inputs.append(.init(id: item.id, date: item.date ?? day.date, placeName: placeNameByPhotoID[item.id] ?? item.placeHint ?? place.cityName, additionalPlaces: places, peopleNames: peopleNames, relationExactWords: relationWords, dayKey: item.dayKey ?? day.memoryKey, memories: memInputs))
