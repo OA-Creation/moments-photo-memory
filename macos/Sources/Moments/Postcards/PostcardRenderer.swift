@@ -1,4 +1,12 @@
+#if os(macOS)
 import AppKit
+private typealias PlatformFont = NSFont
+private typealias PlatformFontDescriptor = NSFontDescriptor
+#elseif os(iOS)
+import UIKit
+private typealias PlatformFont = UIFont
+private typealias PlatformFontDescriptor = UIFontDescriptor
+#endif
 import CoreText
 import MomentsCore
 
@@ -30,6 +38,7 @@ enum PostcardRenderer {
 
     // MARK: Colours
 
+    #if os(macOS)
     /// The print colours, in CMYK so the PDF needs no conversion at the shop.
     private static let cmyk = CGColorSpace(name: CGColorSpace.genericCMYK)!
 
@@ -37,6 +46,11 @@ enum PostcardRenderer {
         let rgb = CGColor(srgbRed: red, green: green, blue: blue, alpha: alpha)
         return rgb.converted(to: cmyk, intent: .perceptual, options: nil) ?? rgb
     }
+    #else
+    private static func printColor(_ red: CGFloat, _ green: CGFloat, _ blue: CGFloat, alpha: CGFloat = 1) -> CGColor {
+        CGColor(srgbRed: red, green: green, blue: blue, alpha: alpha)
+    }
+    #endif
 
     static let paper = printColor(0.992, 0.980, 0.965)
     static let ink = printColor(0.227, 0.165, 0.141)
@@ -94,10 +108,18 @@ enum PostcardRenderer {
         guard let cropped = image.cropping(to: source.integral) else { return image }
         let width = min(cropped.width, spec.pixels(forMillimetres: frame.width))
         let height = min(cropped.height, spec.pixels(forMillimetres: frame.height))
+        #if os(macOS)
         guard let bitmap = CGContext(
             data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
             space: cmyk, bitmapInfo: CGImageAlphaInfo.none.rawValue
         ) else { return cropped }
+        #else
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let bitmap = CGContext(
+                  data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                  space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+              ) else { return cropped }
+        #endif
         bitmap.interpolationQuality = .high
         bitmap.draw(cropped, in: CGRect(x: 0, y: 0, width: width, height: height))
         return bitmap.makeImage() ?? cropped
@@ -330,29 +352,37 @@ enum PostcardRenderer {
     /// A size in points, as millimetres of the drawing space.
     private static func mm(_ points: Double) -> CGFloat { points / PostcardSpec.pointsPerMillimetre }
 
-    private static func serif(_ points: Double) -> NSFont {
+    private static func serif(_ points: Double) -> PlatformFont {
         // design-allow: font-size 明信片按毫米排版的固定字号，不跟系统字号走
-        let base = NSFont.systemFont(ofSize: mm(points))
-        if let descriptor = base.fontDescriptor.withDesign(.serif), let font = NSFont(descriptor: descriptor, size: mm(points)) {
-            return font
+        let base = PlatformFont.systemFont(ofSize: mm(points))
+        if let descriptor = base.fontDescriptor.withDesign(.serif) {
+            #if os(macOS)
+            if let font = NSFont(descriptor: descriptor, size: mm(points)) { return font }
+            #else
+            return UIFont(descriptor: descriptor, size: mm(points))
+            #endif
         }
         return base
     }
 
     /// The message's face: Baskerville, with Songti SC for Chinese. Both
-    /// come with macOS. Faces that macOS only downloads on first use (Kaiti
+    /// come with macOS/iOS. Faces that Apple only downloads on first use (Kaiti
     /// SC, STKaiti) are never asked for by name: asking blocks the caller
     /// until the download ends, which froze the sheet for minutes.
-    private static func hand(_ points: Double) -> NSFont {
+    private static func hand(_ points: Double) -> PlatformFont {
         let size = mm(points)
         // design-allow: font-size 明信片按毫米排版的固定字号，不跟系统字号走
-        guard installedFamilies.contains("Baskerville"), let base = NSFont(name: "Baskerville", size: size) else {
+        guard installedFamilies.contains("Baskerville"), let base = PlatformFont(name: "Baskerville", size: size) else {
             return serif(points)
         }
         guard installedFamilies.contains("Songti SC") else { return base }
-        let chinese = NSFontDescriptor(fontAttributes: [.family: "Songti SC"])
+        let chinese = PlatformFontDescriptor(fontAttributes: [.family: "Songti SC"])
         let descriptor = base.fontDescriptor.addingAttributes([.cascadeList: [chinese]])
+        #if os(macOS)
         return NSFont(descriptor: descriptor, size: size) ?? base
+        #else
+        return UIFont(descriptor: descriptor, size: size)
+        #endif
     }
 
     /// The font families installed on this Mac, read once.
@@ -373,7 +403,7 @@ enum PostcardRenderer {
     @discardableResult
     private static func drawText(
         _ string: String,
-        font: NSFont,
+        font: PlatformFont,
         color: CGColor,
         in rect: CGRect,
         alignment: NSTextAlignment = .left,
