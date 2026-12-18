@@ -63,6 +63,57 @@ final class DailyQuickSendControlTests: XCTestCase {
         }
     }
 
+    func testLongPressSuppressesSubsequentSendTapAndAllowsLaterNormalTap() {
+        var gate = RecipientSendTapGate()
+        var sendCount = 0
+        var pickerCount = 0
+
+        // Normal tap fires send.
+        if gate.shouldFireSendOnTap() { sendCount += 1 }
+        XCTAssertEqual(sendCount, 1)
+
+        // Long-press opens picker and suppresses the trailing button tap on finger lift.
+        gate.noteLongPressTriggered()
+        pickerCount += 1
+        if gate.shouldFireSendOnTap() { sendCount += 1 }
+        XCTAssertEqual(pickerCount, 1)
+        XCTAssertEqual(sendCount, 1, "Long-press release must never also fire onSend()")
+
+        // Subsequent normal tap works again.
+        if gate.shouldFireSendOnTap() { sendCount += 1 }
+        XCTAssertEqual(sendCount, 2)
+    }
+
+    func testUndoBannerSubtitleNeverShowsZeroSecondCountdown() {
+        let expiredNotRejected = UndoSendBannerState(
+            draftID: "draft-expired",
+            recipientNames: ["Us"],
+            remainingSeconds: 0,
+            progress: 0,
+            undoRejected: false
+        )
+        XCTAssertFalse(expiredNotRejected.canUndo)
+        XCTAssertEqual(UndoSendBanner.subtitleKind(for: expiredNotRejected), .none)
+
+        let active = UndoSendBannerState(
+            draftID: "draft-active",
+            recipientNames: ["Us"],
+            remainingSeconds: 2.3,
+            progress: 0.46,
+            undoRejected: false
+        )
+        XCTAssertEqual(UndoSendBanner.subtitleKind(for: active), .countdown(3))
+
+        let rejected = UndoSendBannerState(
+            draftID: "draft-rejected",
+            recipientNames: ["Us"],
+            remainingSeconds: 0,
+            progress: 0,
+            undoRejected: true
+        )
+        XCTAssertEqual(UndoSendBanner.subtitleKind(for: rejected), .rejected)
+    }
+
     func testQuickSendStringsResolveFromRecentCatalog() {
         let keys = [
             "Us", "Only me", "Choose…", "Send to", "Undo Send",

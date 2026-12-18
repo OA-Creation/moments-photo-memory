@@ -4,6 +4,18 @@ import SwiftUI
 /// Floating warm-paper glass 5-second undo bar shown above the tab bar after
 /// sending a daily photo. Zero bytes leave the device while this bar counts down.
 struct UndoSendBanner: View {
+    enum SubtitleKind: Equatable, Sendable {
+        case countdown(Int)
+        case rejected
+        case none
+    }
+
+    static func subtitleKind(for state: UndoSendBannerState) -> SubtitleKind {
+        if state.undoRejected { return .rejected }
+        if state.canUndo, state.displayCountdownSeconds > 0 { return .countdown(state.displayCountdownSeconds) }
+        return .none
+    }
+
     let state: UndoSendBannerState
     var avatars: [Image] = []
     let onUndo: () -> Void
@@ -11,6 +23,7 @@ struct UndoSendBanner: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: PhoneRadius.card, style: .continuous)
+        let subtitle = Self.subtitleKind(for: state)
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 DailyRecipientBadge(initials: state.avatarInitials, avatars: avatars, side: 28, isCouple: state.recipientNames.count == 1)
@@ -20,22 +33,25 @@ struct UndoSendBanner: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Paper.ink)
                         .lineLimit(1)
-                    if state.undoRejected {
+                    switch subtitle {
+                    case .rejected:
                         Text("Already sending — could not undo", tableName: "Recent")
                             .font(.footnote)
                             .foregroundStyle(Paper.accent)
                             .lineLimit(2)
-                    } else {
-                        Text("Undo within \(state.displayCountdownSeconds) s to stop notifications", tableName: "Recent")
+                    case .countdown(let seconds):
+                        Text("Undo within \(seconds) s to stop notifications", tableName: "Recent")
                             .font(.footnote)
                             .foregroundStyle(Paper.muted)
                             .monospacedDigit()
                             .lineLimit(2)
+                    case .none:
+                        EmptyView()
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                if state.canUndo {
+                if state.canUndo, case .countdown = subtitle {
                     Button(action: onUndo) {
                         Text("Undo Send", tableName: "Recent")
                             .font(.subheadline.weight(.semibold))
