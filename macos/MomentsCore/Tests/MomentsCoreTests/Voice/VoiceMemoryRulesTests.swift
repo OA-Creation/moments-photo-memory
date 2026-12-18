@@ -143,4 +143,21 @@ final class VoiceMemoryRulesTests: XCTestCase {
         XCTAssertEqual(VoiceMemoryRules.formatDuration(38.0), "0:38")
         XCTAssertEqual(VoiceMemoryRules.formatDuration(180.0), "3:00")
     }
+
+    func testFormatDurationClampsHugeAndNonFiniteDoublesWithoutOverflow() {
+        XCTAssertEqual(VoiceMemoryRules.formatDuration(.infinity), "0:00")
+        XCTAssertEqual(VoiceMemoryRules.formatDuration(-.infinity), "0:00")
+        XCTAssertEqual(VoiceMemoryRules.formatDuration(200.0), "3:20")
+
+        let expectedMax = "35791394:07"
+        XCTAssertEqual(VoiceMemoryRules.formatDuration(Double(Int32.max)), expectedMax)
+        XCTAssertEqual(VoiceMemoryRules.formatDuration(Double(Int.max)), expectedMax)
+        XCTAssertEqual(VoiceMemoryRules.formatDuration(1e20), expectedMax)
+        XCTAssertEqual(VoiceMemoryRules.formatDuration(.greatestFiniteMagnitude), expectedMax)
+    }
+
+    func testSHA256HexMatchesFilmHashOnMaximumTwoMiBPayload() {
+        let payload = Data(repeating: 0xAB, count: VoiceMemoryRules.maximumByteCount)
+        XCTAssertEqual(VoiceMemoryRules.sha256Hex(of: payload), FilmHash.sha256Hex(payload))
+    }
 }

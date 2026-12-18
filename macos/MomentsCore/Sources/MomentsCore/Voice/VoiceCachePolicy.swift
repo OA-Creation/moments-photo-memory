@@ -55,7 +55,7 @@ public enum VoiceCachePolicy {
 
     /// Deterministic local filename `<sha256-16hex(voiceID)>.m4a`.
     public static func fileName(for voiceID: String) -> String {
-        let digest = OwnZoneRecordName.sha256(Data(voiceID.utf8))
+        let digest = FilmHash.sha256(Data(voiceID.utf8))
         return VoiceMemoryRules.hexString(digest.prefix(8)) + "." + VoiceMemoryRules.fileExtension
     }
 
@@ -64,7 +64,12 @@ public enum VoiceCachePolicy {
         "\(rootFolderName)/\(bucket.folderName)/\(fileName(for: voiceID))"
     }
 
-    /// Mac `Own/` stays in system/library backups (`false`); iPhone `Own/` and all `Cache/` exclude (`true`).
+    /// Mac `Own/` stays in system/library backups (`false`); iPhone `Own/` and all `Cache/`
+    /// exclude (`true`) per V14 plan §1.4 (3) so voice files do not bloat iCloud device
+    /// backups. On iPhone, `moments-own` is the cloud copy (`isPinned` blocks local LRU
+    /// eviction until confirmed uploaded), and `PhoneLibrary.prepare()` already marks the
+    /// parent store folder `isExcludedFromBackup = true` recursively (so pre-upload
+    /// recordings share the same unsynced window as offline `Moments.store` edits).
     public static func shouldExcludeFromSystemBackup(bucket: StorageBucket, platform: Platform) -> Bool {
         !(bucket == .own && platform == .macOS)
     }
