@@ -12,12 +12,46 @@ struct MacDailyCirclesSheet: View {
     @State private var errorMessage: String?
     @State private var pendingAction: PendingAction?
 
-    private enum PendingAction: Identifiable {
-        case leave(MacDailyCircleSummary), dissolve(MacDailyCircleSummary)
+    enum PendingAction: Identifiable, Equatable {
+        case leave(MacDailyCircleSummary)
+        case dissolve(MacDailyCircleSummary)
+        case removeMember(circle: MacDailyCircleSummary, member: MacDailyCircleMember)
+
         var id: String {
             switch self {
             case .leave(let c): return "leave.\(c.id)"
             case .dissolve(let c): return "dissolve.\(c.id)"
+            case .removeMember(let c, let m): return "remove.\(c.id).\(m.accountID)"
+            }
+        }
+
+        var circleID: String {
+            switch self {
+            case .leave(let c), .dissolve(let c), .removeMember(let c, _): return c.id
+            }
+        }
+
+        var title: String {
+            switch self {
+            case .leave(let c): return String(localized: "Leave “\(c.name)”?", table: "Recent")
+            case .dissolve(let c): return String(localized: "Dissolve “\(c.name)”?", table: "Recent")
+            case .removeMember(_, let m): return String(localized: "Remove “\(m.displayName)”?", table: "Recent")
+            }
+        }
+
+        var message: String {
+            switch self {
+            case .leave: return String(localized: "Its daily photos will be removed from this Mac. Anything you already kept in a chapter stays.", table: "Recent")
+            case .dissolve: return String(localized: "This removes the small group for everyone. Anything already kept in a chapter stays.", table: "Recent")
+            case .removeMember: return String(localized: "They will no longer see new photos in this small group. Anything already kept in a chapter stays.", table: "Recent")
+            }
+        }
+
+        var destructiveButtonTitle: String {
+            switch self {
+            case .leave: return String(localized: "Leave Group", table: "Recent")
+            case .dissolve: return String(localized: "Dissolve Group", table: "Recent")
+            case .removeMember: return String(localized: "Remove Member", table: "Recent")
             }
         }
     }
@@ -61,21 +95,23 @@ struct MacDailyCirclesSheet: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("daily.groups.sheet")
         .confirmationDialog(
-            confirmationTitle,
+            pendingAction?.title ?? "",
             isPresented: Binding(get: { pendingAction != nil }, set: { if !$0 { pendingAction = nil } }),
             titleVisibility: .visible
         ) {
             if let pendingAction {
                 switch pendingAction {
                 case .leave(let c):
-                    Button(String(localized: "Leave Group", table: "Recent"), role: .destructive) { runGroupAction(circleID: c.id) { try await $0.leaveCircle(circleID: c.id) } }
+                    Button(pendingAction.destructiveButtonTitle, role: .destructive) { runGroupAction(circleID: c.id) { try await $0.leaveCircle(circleID: c.id) } }
                 case .dissolve(let c):
-                    Button(String(localized: "Dissolve Group", table: "Recent"), role: .destructive) { runGroupAction(circleID: c.id) { try await $0.dissolveCircle(circleID: c.id) } }
+                    Button(pendingAction.destructiveButtonTitle, role: .destructive) { runGroupAction(circleID: c.id) { try await $0.dissolveCircle(circleID: c.id) } }
+                case .removeMember(let c, let m):
+                    Button(pendingAction.destructiveButtonTitle, role: .destructive) { runGroupAction(circleID: c.id) { try await $0.removeCircleMember(accountID: m.accountID, fromCircleID: c.id) } }
                 }
             }
             Button(String(localized: "Cancel"), role: .cancel) { pendingAction = nil }
         } message: {
-            Text(confirmationMessage)
+            Text(pendingAction?.message ?? "")
         }
     }
 
@@ -109,7 +145,7 @@ struct MacDailyCirclesSheet: View {
                             Spacer(minLength: 8)
                             if circle.isOwner && !member.isOwner && !member.isLocalUser {
                                 Button(String(localized: "Remove")) {
-                                    runGroupAction(circleID: circle.id) { try await $0.removeCircleMember(accountID: member.accountID, fromCircleID: circle.id) }
+                                    pendingAction = .removeMember(circle: circle, member: member)
                                 }
                                 .buttonStyle(.plain).font(.caption).foregroundStyle(Paper.muted).disabled(isBusy)
                                 .accessibilityLabel(String(localized: "Remove \(member.displayName)", table: "Recent"))
@@ -123,22 +159,6 @@ struct MacDailyCirclesSheet: View {
         .paperWell(padding: 12)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("daily.groups.item.\(circle.id)")
-    }
-
-    private var confirmationTitle: String {
-        switch pendingAction {
-        case .leave(let c): return String(localized: "Leave “\(c.name)”?", table: "Recent")
-        case .dissolve(let c): return String(localized: "Dissolve “\(c.name)”?", table: "Recent")
-        case nil: return ""
-        }
-    }
-
-    private var confirmationMessage: String {
-        switch pendingAction {
-        case .leave: return String(localized: "Its daily photos will be removed from this Mac. Anything you already kept in a chapter stays.", table: "Recent")
-        case .dissolve: return String(localized: "This removes the small group for everyone. Anything already kept in a chapter stays.", table: "Recent")
-        case nil: return ""
-        }
     }
 
     private func runGroupAction(circleID: String, operation: @escaping @MainActor (SharingController) async throws -> Void) {

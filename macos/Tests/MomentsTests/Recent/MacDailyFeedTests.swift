@@ -164,4 +164,23 @@ final class MacDailyFeedTests: XCTestCase {
         XCTAssertEqual(refreshed.promotedTripID, "trip-harbor")
         XCTAssertNotNil(refreshed.promotedMediaID)
     }
+
+    func testCirclesSheetStagesConfirmationBeforeRemovingMember() {
+        let now = Date(timeIntervalSince1970: 1_760_000_000)
+        let owner = MacDailyCircleMember(accountID: MomentsAccount.localID, displayName: "Robin", isOwner: true, isLocalUser: true)
+        let friend = MacDailyCircleMember(accountID: "friend-alex", displayName: "Alex", isOwner: false, isLocalUser: false)
+        let circle = MacDailyCircleSummary(
+            id: "circle-berlin", name: "Berlin Crew", isOwner: true, isSharedDatabase: false,
+            members: [owner, friend], momentCount: 2, latestActivityAt: now
+        )
+
+        let action = MacDailyCirclesSheet.PendingAction.removeMember(circle: circle, member: friend)
+        XCTAssertEqual(action.id, "remove.circle-berlin.friend-alex")
+        XCTAssertEqual(action.circleID, "circle-berlin")
+        XCTAssertTrue(action.title.contains("Alex"), "Remove confirmation title should name the member")
+        XCTAssertFalse(action.message.isEmpty, "Remove confirmation should explain the impact")
+        XCTAssertFalse(action.destructiveButtonTitle.isEmpty, "Remove confirmation should provide a destructive action label")
+        XCTAssertNotEqual(action, .dissolve(circle))
+        XCTAssertNotEqual(action, .leave(circle))
+    }
 }
