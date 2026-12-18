@@ -44,7 +44,7 @@ final class PhonePersonBindingsSettingsTests: XCTestCase {
         session.daily.refresh()
 
         // Couple marker is excluded; friend circles are projected alphabetically when lastSentAt is nil.
-        XCTAssertEqual(session.daily.circles.map(\.id), ["c-family", "c-friends"])
+        XCTAssertEqual(session.daily.bindingCircles.map(\.id), ["c-family", "c-friends"])
         XCTAssertEqual(session.daily.circleName(for: "c-friends"), "Friends")
 
         // Binding `.me` must fail cleanly.

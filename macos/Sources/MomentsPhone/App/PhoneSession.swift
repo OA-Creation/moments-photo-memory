@@ -1,8 +1,10 @@
 import CloudKit
+import CoreGraphics
 import Foundation
 import MomentsCore
 import Observation
 import SwiftData
+import SwiftUI
 import UserNotifications
 
 /// Everything the iPhone's pages read, opened once per launch and wired the
@@ -78,6 +80,7 @@ final class PhoneSession {
         autosaveDelay: Duration = PhoneActions.defaultAutosaveDelay,
         onLocalSave: ((Set<SyncRecordKey>, Set<SyncRecordKey>) -> Void)? = nil,
         dailyPreviews: SharedPreviewFiles? = nil,
+        dailyDefaults: UserDefaults = .standard,
         dailyCirclesEnabled: @escaping @MainActor () -> Bool = { DailyCirclesFlag.isEnabled },
         translationSessionHost: TranslationSessionHostController,
         translationCoordinator: TranslationCoordinator,
@@ -122,12 +125,9 @@ final class PhoneSession {
             onLocalSave: reportSave
         )
         daily = Self.makeDailyStore(
-            container: container,
-            shelf: shelf,
-            sharing: sharing,
-            previews: dailyPreviews,
-            dailyCirclesEnabled: dailyCirclesEnabled,
-            onBindingSyncChange: reportSave
+            container: container, shelf: shelf, sharing: sharing,
+            previews: dailyPreviews, defaults: dailyDefaults, dailyCirclesEnabled: dailyCirclesEnabled,
+            onLocalSave: reportSave
         )
         status.onRetryJoining = { [weak self] in
             await self?.retryJoining()
@@ -146,6 +146,8 @@ final class PhoneSession {
         commentDraftsDefaults: UserDefaults? = nil,
         autosaveDelay: Duration = PhoneActions.defaultAutosaveDelay,
         dailyPreviews: SharedPreviewFiles? = nil,
+        dailyDefaults: UserDefaults = .standard,
+        dailyCirclesEnabled: @escaping @MainActor () -> Bool = { DailyCirclesFlag.isEnabled },
         translationSessionHost: TranslationSessionHostController,
         translationCoordinator: TranslationCoordinator
     ) {
@@ -187,11 +189,9 @@ final class PhoneSession {
             onLocalSave: reportSave
         )
         daily = Self.makeDailyStore(
-            container: container,
-            shelf: shelf,
-            sharing: sharing,
-            previews: dailyPreviews,
-            onBindingSyncChange: reportSave
+            container: container, shelf: shelf, sharing: sharing,
+            previews: dailyPreviews, defaults: dailyDefaults, dailyCirclesEnabled: dailyCirclesEnabled,
+            onLocalSave: reportSave
         )
         status.onRetryJoining = { [weak self] in
             await self?.retryJoining()
@@ -200,21 +200,19 @@ final class PhoneSession {
     #endif
 
     private static func makeDailyStore(
-        container: ModelContainer,
-        shelf: ChapterShelf,
-        sharing: SharingController?,
-        previews: SharedPreviewFiles?,
+        container: ModelContainer, shelf: ChapterShelf, sharing: SharingController?,
+        previews: SharedPreviewFiles?, defaults: UserDefaults = .standard,
         dailyCirclesEnabled: @escaping @MainActor () -> Bool = { DailyCirclesFlag.isEnabled },
-        onBindingSyncChange: (@MainActor (Set<SyncRecordKey>, Set<SyncRecordKey>) -> Void)? = nil
+        onLocalSave: @escaping (Set<SyncRecordKey>, Set<SyncRecordKey>) -> Void = { _, _ in }
     ) -> PhoneDailyStore {
         PhoneDailyStore(
-            container: container, shelf: shelf, previews: previews,
+            container: container, shelf: shelf, previews: previews, defaults: defaults,
             sharingScope: { [weak sharing, weak shelf] in
                 if let sharing { return .selectedTrips(sharing.effectiveSharedTripIDs) }
                 return shelf?.sharedChapterIDs.map(SharingScope.selectedTrips) ?? .wholeLibrary
             },
             dailyCirclesEnabled: dailyCirclesEnabled,
-            onBindingSyncChange: onBindingSyncChange
+            onLocalSave: onLocalSave
         )
     }
 
@@ -250,7 +248,8 @@ final class PhoneSession {
         library: PhoneLibrary,
         defaults: UserDefaults = .standard,
         lookUp: (@MainActor () async -> PhoneAccount.Check)? = nil,
-        acceptShare: AcceptShare? = nil
+        acceptShare: AcceptShare? = nil,
+        dailyCirclesEnabled: (@MainActor () -> Bool)? = nil
     ) async throws -> PhoneSession {
         try library.prepare()
         let ask: @MainActor () async -> PhoneAccount.Check = lookUp ?? { await PhoneAccount.lookUp(defaults: defaults) }
@@ -300,6 +299,7 @@ final class PhoneSession {
             engine: AppleTranslationEngine(hostBridge: translationSessionHost),
             cache: translationCache
         )
+        let resolvedDailyCirclesEnabled: @MainActor () -> Bool = dailyCirclesEnabled ?? { DailyCirclesFlag.isEnabled }
         #if DEBUG
         let session = PhoneSession(
             container: container,
@@ -312,6 +312,8 @@ final class PhoneSession {
             authorNamesDefaults: defaults,
             commentDraftsDefaults: defaults,
             dailyPreviews: SharedPreviewFiles.standard,
+            dailyDefaults: defaults,
+            dailyCirclesEnabled: resolvedDailyCirclesEnabled,
             translationSessionHost: translationSessionHost,
             translationCoordinator: translationCoordinator,
             demo: nil
@@ -328,6 +330,8 @@ final class PhoneSession {
             authorNamesDefaults: defaults,
             commentDraftsDefaults: defaults,
             dailyPreviews: SharedPreviewFiles.standard,
+            dailyDefaults: defaults,
+            dailyCirclesEnabled: resolvedDailyCirclesEnabled,
             translationSessionHost: translationSessionHost,
             translationCoordinator: translationCoordinator
         )
@@ -800,11 +804,17 @@ final class PhoneSession {
         autosaveDelay: Duration = PhoneActions.defaultAutosaveDelay,
         onLocalSave: ((Set<SyncRecordKey>, Set<SyncRecordKey>) -> Void)? = nil,
         dailyPreviews: SharedPreviewFiles? = nil,
+        dailyDefaults: UserDefaults? = nil,
         dailyCirclesEnabled: (@MainActor () -> Bool)? = nil
     ) throws -> PhoneSession {
         let container: ModelContainer = try MomentsPersistence.makeContainer(inMemory: true)
         LibraryDecisions.shared.configure(container: container, importingFrom: nil)
         let isDailyEnabled: @MainActor () -> Bool = dailyCirclesEnabled ?? { DailyCirclesFlag.isEnabled }
+        let arguments = ProcessInfo.processInfo.arguments
+        let resolvedDailyDefaults: UserDefaults = dailyDefaults
+            ?? UserDefaults(suiteName: "moments.inMemory.daily.\(UUID().uuidString)")
+            ?? .standard
+        var resolvedDailyPreviews: SharedPreviewFiles? = dailyPreviews
         var demo: DemoSeeder.SharedChapters?
         if let scenario, scenario.hasChapters {
             demo = try DemoSeeder.seedSharedChapters(
@@ -812,7 +822,17 @@ final class PhoneSession {
                 unsent: scenario.unsentMemories,
                 dailyCirclesEnabled: isDailyEnabled()
             )
-            if let bulk = DemoSeeder.requestedBulkPhotos(in: ProcessInfo.processInfo.arguments) {
+            if isDailyEnabled() && arguments.contains("-MomentsDailyFeedDemo") {
+                let previewStore: SharedPreviewFiles = resolvedDailyPreviews ?? {
+                    let dir = FileManager.default.temporaryDirectory
+                        .appending(path: "MomentsPhone-UITest-DailyPreviews", directoryHint: .isDirectory)
+                    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                    return SharedPreviewFiles(folder: dir)
+                }()
+                resolvedDailyPreviews = previewStore
+                try Self.seedDailyFeedDemo(context: container.mainContext, previews: previewStore)
+            }
+            if let bulk = DemoSeeder.requestedBulkPhotos(in: arguments) {
                 try DemoSeeder.seedBulkPhotos(context: container.mainContext, count: bulk)
             }
         }
@@ -831,7 +851,6 @@ final class PhoneSession {
         )
         let cache = ThumbnailCache(directory: nil, photos: nil)
         let translationSessionHost = TranslationSessionHostController()
-        let arguments = ProcessInfo.processInfo.arguments
         let translationCoordinator: TranslationCoordinator
         if arguments.contains("-MomentsPhoneUITestTranslation") {
             let isolatedTranslationCache = TranslationCache(
@@ -877,7 +896,8 @@ final class PhoneSession {
             thumbnailCache: cache,
             autosaveDelay: autosaveDelay,
             onLocalSave: onLocalSave,
-            dailyPreviews: dailyPreviews,
+            dailyPreviews: resolvedDailyPreviews,
+            dailyDefaults: resolvedDailyDefaults,
             dailyCirclesEnabled: isDailyEnabled,
             translationSessionHost: translationSessionHost,
             translationCoordinator: translationCoordinator,
@@ -991,6 +1011,64 @@ final class PhoneSession {
         context.insert(tripMemory)
 
         try context.save()
+    }
+
+    /// Seeds synthetic multi-circle partner and friend daily moments (+ temp-dir
+    /// synthetic previews) for Daily feed UI tests and tour captures.
+    private static func seedDailyFeedDemo(context: ModelContext, previews: SharedPreviewFiles) throws {
+        let now = Date(), friendsCircleID = "demo-circle-friends", partnerMomentID = "demo-daily-partner-1", friendMomentID = "demo-daily-friend-1"
+        if try SyncModelCoding.find(DailyCircle.self, #Predicate { $0.id == friendsCircleID }, in: context) == nil {
+            context.insert(DailyCircle(
+                id: friendsCircleID, zoneName: "moments-circle-\(friendsCircleID)", name: "Good Friends",
+                kind: .group, ownerAccountID: MomentsAccount.localID,
+                createdAt: now.addingTimeInterval(-86_400), updatedAt: now.addingTimeInterval(-3_600)
+            ))
+        }
+        if try SyncModelCoding.find(DailyMoment.self, #Predicate { $0.id == partnerMomentID }, in: context) == nil {
+            let posted = now.addingTimeInterval(-720)
+            context.insert(DailyMoment(
+                id: partnerMomentID, circleID: SyncModelCoding.coupleCircleID, authorAccountID: DemoSeeder.demoPartnerAccountID,
+                authorDisplayName: "Lina", captureDate: posted, createdAt: posted, updatedAt: posted, mediaKind: .photo,
+                placeName: "Harbor walk",
+                remarkText: "Am Kamogawa war der Wind etwas kühl, aber mit dem heißen Kakao in der Hand mussten wir einfach loslachen.",
+                aiPlaceName: "Harbor overlook"
+            ))
+            context.insert(DailyReply(
+                id: "demo-daily-reply-partner-1", dailyMomentID: partnerMomentID, authorAccountID: MomentsAccount.localID,
+                authorDisplayName: "Me", text: "I will meet you for dinner right after work.",
+                createdAt: posted.addingTimeInterval(180), updatedAt: posted.addingTimeInterval(180)
+            ))
+            context.insert(DailyReaction(dailyMomentID: partnerMomentID, accountID: MomentsAccount.localID, isLiked: true, changedAt: posted.addingTimeInterval(120)))
+        }
+        if try SyncModelCoding.find(DailyMoment.self, #Predicate { $0.id == friendMomentID }, in: context) == nil {
+            let posted = now.addingTimeInterval(-10_800)
+            context.insert(DailyMoment(
+                id: friendMomentID, circleID: friendsCircleID, authorAccountID: "demo-friend-ajie",
+                authorDisplayName: "Ajie", captureDate: posted, createdAt: posted, updatedAt: posted, mediaKind: .photo,
+                placeName: "Corner flower shop", remarkText: "Spotted an orange cat napping in the warm sun outside the flower shop."
+            ))
+            context.insert(DailyReply(
+                id: "demo-daily-reply-friend-1", dailyMomentID: friendMomentID, authorAccountID: "demo-friend-mia",
+                authorDisplayName: "Mia", text: "That cat owns the whole street.",
+                createdAt: posted.addingTimeInterval(600), updatedAt: posted.addingTimeInterval(600)
+            ))
+        }
+        try context.save()
+        for (id, base, hi) in [(partnerMomentID, Paper.accent, Paper.well), (friendMomentID, Paper.positive, Paper.raised), (DemoSeeder.demoOwnDailyMomentID, Paper.partner, Paper.well)] {
+            let key = SharedPreview.dailyMomentPreviewKey(momentID: id)
+            guard !SharedPreviewFiles.isNonEmptyFile(at: previews.url(mediaID: key)),
+                  let data = Self.makeSyntheticDailyPreview(base: base, highlight: hi) else { continue }
+            _ = try? previews.write(data, mediaID: key)
+        }
+    }
+
+    private static func makeSyntheticDailyPreview(base: Color, highlight: Color) -> Data? {
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(data: nil, width: 480, height: 360, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        ctx.setFillColor(Paper.cgColor(base, opacity: 0.72)); ctx.fill(CGRect(x: 0, y: 0, width: 480, height: 360))
+        ctx.setFillColor(Paper.cgColor(highlight, opacity: 0.85)); ctx.fillEllipse(in: CGRect(x: 170, y: 150, width: 140, height: 140))
+        return ctx.makeImage().flatMap { SharedPreview.render($0, maxPixelSize: 512, stripMetadata: true)?.data }
     }
 
     private static func makeDebugNoteService(arguments: [String]) -> PhotoNoteService {

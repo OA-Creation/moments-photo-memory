@@ -1,6 +1,7 @@
 import CloudKit
 import CoreGraphics
 import Foundation
+import ImageIO
 import MomentsCore
 import SwiftData
 import XCTest
@@ -657,5 +658,430 @@ final class DailyPromotionServiceTests: XCTestCase {
         await engine.reconcile(sharingScope: .selectedTrips([sharedTrip.id, privateTrip.id]), localChanges: .unknown)
         let expandedPending = await engine.testPendingKeys(for: sharedZoneID)
         XCTAssertTrue(expandedPending.saves.contains(SyncRecordKey(.mediaItem, privateRes.mediaItemID)))
+    }
+
+    // MARK: - 7. S4-1b Friend & Partner Daily Promotion With Sanitized Provenance Copy
+
+    @MainActor
+    func testS41bPromotesFriendAndPartnerMomentsWithSanitizedDailySourceJSON() throws {
+        let container = try makeContainer()
+        let context = container.mainContext
+        let previews = SharedPreviewFiles(folder: dir("previews-s41b"))
+        let cleanJPEG = try makePreviewJPEG(width: 640, height: 480)
+        // Inject a synthetic APP1 EXIF segment right after SOI (FF D8) to verify EXIF stripping.
+        var exifPayload = Data([0xFF, 0xE1, 0x00, 0x10])
+        exifPayload.append(Data("Exif\0\0FAKEEXIF".utf8))
+        var dirtyJPEG = Data(cleanJPEG.prefix(2))
+        dirtyJPEG.append(exifPayload)
+        dirtyJPEG.append(cleanJPEG.dropFirst(2))
+        XCTAssertTrue(dirtyJPEG.range(of: Data("FAKEEXIF".utf8)) != nil)
+
+        let sharedTrip = Trip(id: "trip-shared", name: "December Walk", startDate: t0, endDate: t0, updatedAt: t0)
+        let friendCircle = DailyCircle(
+            id: "c-friends",
+            zoneName: SyncStateStore.circleZoneName(for: "c-friends"),
+            name: "Coffee Friends",
+            kind: .group,
+            memberNamesJSON: #"{"_friend-ajie":"A-Jie","_friend-lin":"Lin"}"#
+        )
+        context.insert(sharedTrip)
+        context.insert(friendCircle)
+
+        let friendMoment = DailyMoment(
+            id: "dm-friend-s41b",
+            circleID: "c-friends",
+            authorAccountID: "_friend-ajie",
+            authorDisplayName: "",
+            captureDate: t0,
+            createdAt: t0,
+            updatedAt: t0,
+            originalContentHash: "friend-hash-must-not-copy",
+            photosLocalIdentifier: "friend-local-id-must-not-copy",
+            placeName: "Corner Bakery",
+            remarkText: "  Fresh croissants right out of the oven  "
+        )
+        let partnerMoment = DailyMoment(
+            id: "dm-partner-s41b",
+            circleID: SyncModelCoding.coupleCircleID,
+            authorAccountID: "_partner",
+            authorDisplayName: "Sam",
+            captureDate: t0,
+            createdAt: t0.addingTimeInterval(30),
+            updatedAt: t0.addingTimeInterval(30),
+            remarkText: "Sunset by the harbor"
+        )
+        let foreignOnlyMe = DailyMoment(
+            id: "dm-foreign-onlyme",
+            circleID: "",
+            authorAccountID: "_other",
+            authorDisplayName: "Other",
+            captureDate: t0,
+            createdAt: t0,
+            updatedAt: t0
+        )
+        context.insert(friendMoment)
+        context.insert(partnerMoment)
+        context.insert(foreignOnlyMe)
+
+        // Replies under friendMoment: 2 friend replies (out of order) + 2 promoter own replies + 1 blank reply.
+        context.insert(DailyReply(id: "fr-2", dailyMomentID: friendMoment.id, authorAccountID: "_friend-lin", authorDisplayName: "", text: "Save me one!", createdAt: t0.addingTimeInterval(40), updatedAt: t0.addingTimeInterval(40)))
+        context.insert(DailyReply(id: "fr-1", dailyMomentID: friendMoment.id, authorAccountID: "_friend-ajie", authorDisplayName: "A-Jie", text: "Still warm", createdAt: t0.addingTimeInterval(10), updatedAt: t0.addingTimeInterval(10)))
+        context.insert(DailyReply(id: "own-2", dailyMomentID: friendMoment.id, authorAccountID: MomentsAccount.localID, authorDisplayName: "Me", text: "Let's go again next Sunday", createdAt: t0.addingTimeInterval(50), updatedAt: t0.addingTimeInterval(50)))
+        context.insert(DailyReply(id: "own-1", dailyMomentID: friendMoment.id, authorAccountID: MomentsAccount.localID, authorDisplayName: "Me", text: "My favorite bakery in town", createdAt: t0.addingTimeInterval(20), updatedAt: t0.addingTimeInterval(20)))
+        context.insert(DailyReply(id: "fr-blank", dailyMomentID: friendMoment.id, authorAccountID: "_friend-lin", authorDisplayName: "Lin", text: "   ", createdAt: t0.addingTimeInterval(25), updatedAt: t0.addingTimeInterval(25)))
+
+        _ = try previews.write(dirtyJPEG, mediaID: SharedPreview.dailyMomentPreviewKey(momentID: friendMoment.id))
+        _ = try previews.write(cleanJPEG, mediaID: SharedPreview.dailyMomentPreviewKey(momentID: partnerMoment.id))
+        try context.save()
+
+        XCTAssertTrue(DailyPromotionService.canPromote(moment: friendMoment, allowOthers: true))
+        XCTAssertTrue(DailyPromotionService.canPromote(moment: partnerMoment, allowOthers: true))
+        XCTAssertFalse(DailyPromotionService.canPromote(moment: foreignOnlyMe, allowOthers: true))
+
+        XCTAssertThrowsError(try DailyPromotionService.promote(
+            momentID: foreignOnlyMe.id, to: .existingChapter(tripID: sharedTrip.id),
+            in: context, previews: previews, dailyCirclesEnabled: true, allowOthers: true
+        )) { XCTAssertEqual($0 as? DailyPromotionError, .notOwnMoment) }
+
+        // 1. Promote friend moment into sharedTrip.
+        let friendResult = try DailyPromotionService.promote(
+            momentID: friendMoment.id, to: .existingChapter(tripID: sharedTrip.id),
+            in: context, previews: previews, includeReplies: true, now: t0.addingTimeInterval(100),
+            dailyCirclesEnabled: true, allowOthers: true
+        )
+        XCTAssertFalse(friendResult.linkedExistingMedia)
+        XCTAssertFalse(friendResult.alreadyPromoted)
+
+        let read1 = ModelContext(container)
+        let friendMediaID = friendResult.mediaItemID
+        let copiedMedia = try XCTUnwrap(try SyncModelCoding.find(MediaItem.self, #Predicate { $0.id == friendMediaID }, in: read1))
+        XCTAssertEqual(copiedMedia.ownerAccountID, MomentsAccount.localID)
+        XCTAssertEqual(copiedMedia.sourceRaw, SyncModelCoding.sharedSourceRaw)
+        XCTAssertNil(copiedMedia.latitude)
+        XCTAssertNil(copiedMedia.longitude)
+        XCTAssertNil(copiedMedia.photosLocalIdentifier)
+        XCTAssertNil(copiedMedia.originalContentHash)
+
+        // Copied preview must be EXIF-stripped.
+        let copiedPreview = try XCTUnwrap(previews.data(mediaID: copiedMedia.id))
+        XCTAssertNil(copiedPreview.range(of: Data("FAKEEXIF".utf8)), "EXIF must be stripped from S4-1b promoted preview")
+
+        // Verify dailySourceJSON provenance and zero raw accountID leaks.
+        let rawJSON = try XCTUnwrap(copiedMedia.dailySourceJSON)
+        XCTAssertFalse(rawJSON.contains("_friend-ajie"))
+        XCTAssertFalse(rawJSON.contains("_friend-lin"))
+        XCTAssertFalse(rawJSON.contains(MomentsAccount.localID))
+        let decodedSource = try XCTUnwrap(PromotedDailySource.decode(from: rawJSON))
+        XCTAssertEqual(decodedSource.schemaVersion, 1)
+        XCTAssertEqual(decodedSource.authorDisplayName, "A-Jie")
+        XCTAssertEqual(decodedSource.circleName, "Coffee Friends")
+        XCTAssertEqual(decodedSource.circleKind, .group)
+        XCTAssertEqual(decodedSource.remarkText, "Fresh croissants right out of the oven")
+        XCTAssertEqual(decodedSource.sourceDailyMomentID, friendMoment.id)
+        XCTAssertEqual(decodedSource.friendReplies.map(\.id), ["fr-1", "fr-2"])
+        XCTAssertEqual(decodedSource.friendReplies.map(\.authorDisplayName), ["A-Jie", "Lin"])
+        XCTAssertEqual(decodedSource.friendReplies.map(\.text), ["Still warm", "Save me one!"])
+
+        // Promoter's own replies became normal own Memory + own Comment; friend's remark did NOT become Memory.
+        let ownMemID = try XCTUnwrap(friendResult.memoryID)
+        let ownMem = try XCTUnwrap(try SyncModelCoding.find(Memory.self, #Predicate { $0.id == ownMemID }, in: read1))
+        XCTAssertEqual(ownMem.text, "My favorite bakery in town")
+        XCTAssertEqual(ownMem.author, .me)
+        XCTAssertEqual(ownMem.authorAccountID, MomentsAccount.localID)
+        let ownComments = try read1.fetch(FetchDescriptor<Comment>(predicate: #Predicate { $0.memoryID == ownMemID }))
+        XCTAssertEqual(ownComments.map(\.text), ["Let's go again next Sunday"])
+        XCTAssertTrue(ownComments.allSatisfy { $0.authorAccountID == MomentsAccount.localID })
+
+        // 2. Promote partner moment (no own replies -> memoryID == nil, provenance stays in dailySourceJSON).
+        let partnerResult = try DailyPromotionService.promote(
+            momentID: partnerMoment.id, to: .existingChapter(tripID: sharedTrip.id),
+            in: context, previews: previews, includeReplies: true, dailyCirclesEnabled: true, allowOthers: true
+        )
+        XCTAssertNil(partnerResult.memoryID)
+        let read2 = ModelContext(container)
+        let partnerMediaID = partnerResult.mediaItemID
+        let partnerCopy = try XCTUnwrap(try SyncModelCoding.find(MediaItem.self, #Predicate { $0.id == partnerMediaID }, in: read2))
+        XCTAssertTrue(partnerCopy.memories.isEmpty)
+        let partnerSource = try XCTUnwrap(PromotedDailySource.decode(from: partnerCopy.dailySourceJSON))
+        XCTAssertEqual(partnerSource.authorDisplayName, "Sam")
+        XCTAssertEqual(partnerSource.circleKind, .couple)
+        XCTAssertEqual(partnerSource.remarkText, "Sunset by the harbor")
+        XCTAssertTrue(partnerSource.friendReplies.isEmpty)
+    }
+
+    @MainActor
+    func testS41bPromotedCopySurvivesOriginalDeletionEditAndCircleLeave() throws {
+        let container = try makeContainer()
+        let context = container.mainContext
+        let previews = SharedPreviewFiles(folder: dir("previews-s41b-survive"))
+        let previewJPEG = try makePreviewJPEG()
+
+        let sharedTrip = Trip(id: "trip-keep", name: "Keep Forever", startDate: t0, endDate: t0, updatedAt: t0)
+        let circle = DailyCircle(id: "c-leave", zoneName: SyncStateStore.circleZoneName(for: "c-leave"), name: "Weekend Crew", kind: .direct)
+        let moment = DailyMoment(
+            id: "dm-leave", circleID: "c-leave", authorAccountID: "_friend-sam", authorDisplayName: "Sam",
+            captureDate: t0, createdAt: t0, updatedAt: t0, remarkText: "Original moment words"
+        )
+        let reply = DailyReply(id: "r-leave", dailyMomentID: moment.id, authorAccountID: "_friend-sam", authorDisplayName: "Sam", text: "Friend reply", createdAt: t0.addingTimeInterval(5), updatedAt: t0.addingTimeInterval(5))
+        let ownReply = DailyReply(id: "r-own", dailyMomentID: moment.id, authorAccountID: MomentsAccount.localID, text: "My memory of that day", createdAt: t0.addingTimeInterval(10), updatedAt: t0.addingTimeInterval(10))
+        context.insert(sharedTrip); context.insert(circle); context.insert(moment); context.insert(reply); context.insert(ownReply)
+        _ = try previews.write(previewJPEG, mediaID: SharedPreview.dailyMomentPreviewKey(momentID: moment.id))
+        try context.save()
+
+        let result = try DailyPromotionService.promote(
+            momentID: moment.id, to: .existingChapter(tripID: sharedTrip.id),
+            in: context, previews: previews, dailyCirclesEnabled: true, allowOthers: true
+        )
+
+        // Mutate, delete original moment/replies/circle, and remove original daily preview file.
+        moment.remarkText = "Edited after promotion"
+        context.delete(reply)
+        context.delete(ownReply)
+        context.delete(moment)
+        context.delete(circle)
+        try context.save()
+        previews.remove(mediaID: SharedPreview.dailyMomentPreviewKey(momentID: "dm-leave"))
+
+        // Promoted copy, dailySourceJSON, preview file, and own Memory stay 100% intact.
+        let verifyContext = ModelContext(container)
+        let mediaID = result.mediaItemID
+        let copy = try XCTUnwrap(try SyncModelCoding.find(MediaItem.self, #Predicate { $0.id == mediaID }, in: verifyContext))
+        let source = try XCTUnwrap(PromotedDailySource.decode(from: copy.dailySourceJSON))
+        XCTAssertEqual(source.authorDisplayName, "Sam")
+        XCTAssertEqual(source.circleName, "Weekend Crew")
+        XCTAssertEqual(source.circleKind, .direct)
+        XCTAssertEqual(source.remarkText, "Original moment words")
+        XCTAssertEqual(source.friendReplies.map(\.text), ["Friend reply"])
+        XCTAssertNotNil(previews.data(mediaID: copy.id))
+        XCTAssertEqual(copy.memories.map(\.text), ["My memory of that day"])
+
+        // Promoted copy follows its chapter into SharingScopeResolver.
+        let syncStore = SwiftDataSyncStore(context: verifyContext, accounts: accounts, orphans: SyncOrphanLinks(file: nil), previews: previews)
+        let records = try syncStore.allRecords()
+        let included = SharingScopeResolver.includedKeys(scope: .selectedTrips([sharedTrip.id]), records: records)
+        XCTAssertTrue(included.contains(SyncRecordKey(.mediaItem, copy.id)))
+    }
+
+    @MainActor
+    func testS41bDeleteAndRePromoteCreatesNewMediaItemUUIDWithFreshDailySourceJSON() throws {
+        let container = try makeContainer()
+        let context = container.mainContext
+        let previews = SharedPreviewFiles(folder: dir("previews-s41b-repromote"))
+        let previewJPEG = try makePreviewJPEG()
+
+        let trip = Trip(id: "trip-repromote", name: "Re-Promote Chapter", startDate: t0, endDate: t0, updatedAt: t0)
+        let circle = DailyCircle(id: "c-repromote", zoneName: SyncStateStore.circleZoneName(for: "c-repromote"), name: "Weekend Crew", kind: .group)
+        let moment = DailyMoment(
+            id: "dm-repromote", circleID: "c-repromote", authorAccountID: "_friend-lin", authorDisplayName: "Lin",
+            captureDate: t0, createdAt: t0, updatedAt: t0, remarkText: "First capture"
+        )
+        context.insert(trip); context.insert(circle); context.insert(moment)
+        _ = try previews.write(previewJPEG, mediaID: SharedPreview.dailyMomentPreviewKey(momentID: moment.id))
+        try context.save()
+
+        let first = try DailyPromotionService.promote(
+            momentID: moment.id, to: .existingChapter(tripID: trip.id),
+            in: context, previews: previews, dailyCirclesEnabled: true, allowOthers: true
+        )
+        XCTAssertFalse(first.alreadyPromoted)
+
+        // Soft-delete the first promoted copy and re-promote -> fresh MediaItem UUID + fresh dailySourceJSON.
+        let deleteCtx = ModelContext(container)
+        let firstID = first.mediaItemID
+        let firstMedia = try XCTUnwrap(try SyncModelCoding.find(MediaItem.self, #Predicate { $0.id == firstID }, in: deleteCtx))
+        firstMedia.deletedAt = t0.addingTimeInterval(60)
+        try deleteCtx.save()
+
+        let second = try DailyPromotionService.promote(
+            momentID: moment.id, to: .existingChapter(tripID: trip.id),
+            in: context, previews: previews, dailyCirclesEnabled: true, allowOthers: true
+        )
+        XCTAssertFalse(second.alreadyPromoted)
+        XCTAssertNotEqual(second.mediaItemID, first.mediaItemID, "Re-promoting after delete must allocate a new MediaItem UUID")
+
+        let readCtx = ModelContext(container)
+        let secondID = second.mediaItemID
+        let secondMedia = try XCTUnwrap(try SyncModelCoding.find(MediaItem.self, #Predicate { $0.id == secondID }, in: readCtx))
+        let secondSource = try XCTUnwrap(PromotedDailySource.decode(from: secondMedia.dailySourceJSON))
+        XCTAssertEqual(secondSource.authorDisplayName, "Lin")
+        XCTAssertEqual(secondSource.remarkText, "First capture")
+    }
+
+    @MainActor
+    func testS41bOversizedNamesClampInsteadOfSilentlyNilAndFailClosedWhenUnencodable() throws {
+        let container = try makeContainer()
+        let context = container.mainContext
+        let previews = SharedPreviewFiles(folder: dir("previews-s41b-oversized"))
+        let previewJPEG = try makePreviewJPEG()
+
+        let trip = Trip(id: "trip-oversized", name: "Oversized Test", startDate: t0, endDate: t0, updatedAt: t0)
+        let hugeCircleName = String(repeating: "Coffee", count: 8_000) // 48 KB
+        let hugeAuthorName = String(repeating: "Friend", count: 8_000) // 48 KB
+        let circle = DailyCircle(id: "c-huge", zoneName: SyncStateStore.circleZoneName(for: "c-huge"), name: hugeCircleName, kind: .group)
+        let moment = DailyMoment(
+            id: "dm-huge-names", circleID: "c-huge", authorAccountID: "_friend-huge", authorDisplayName: hugeAuthorName,
+            captureDate: t0, createdAt: t0, updatedAt: t0, remarkText: "Great afternoon"
+        )
+        context.insert(trip); context.insert(circle); context.insert(moment)
+        _ = try previews.write(previewJPEG, mediaID: SharedPreview.dailyMomentPreviewKey(momentID: moment.id))
+        try context.save()
+
+        let result = try DailyPromotionService.promote(
+            momentID: moment.id, to: .existingChapter(tripID: trip.id),
+            in: context, previews: previews, dailyCirclesEnabled: true, allowOthers: true
+        )
+        let readCtx = ModelContext(container)
+        let mediaID = result.mediaItemID
+        let copied = try XCTUnwrap(try SyncModelCoding.find(MediaItem.self, #Predicate { $0.id == mediaID }, in: readCtx))
+        let rawJSON = try XCTUnwrap(copied.dailySourceJSON, "Oversized names must clamp cleanly and never silently yield dailySourceJSON = nil")
+        XCTAssertLessThanOrEqual(rawJSON.utf8.count, PromotedDailySource.maxEncodedBytes)
+        let decoded = try XCTUnwrap(PromotedDailySource.decode(from: rawJSON))
+        XCTAssertEqual(decoded.circleName.count, PromotedDailySource.maxNameCharacters)
+        XCTAssertEqual(decoded.authorDisplayName.count, PromotedDailySource.maxNameCharacters)
+
+        // If encoding itself ever fails (e.g., an absurdly huge 40 KB sourceDailyMomentID), fail closed with zero persistence.
+        let unencodableID = String(repeating: "m", count: 40_000)
+        let impossibleMoment = DailyMoment(
+            id: unencodableID, circleID: "c-huge", authorAccountID: "_friend-huge", authorDisplayName: "Lin",
+            captureDate: t0, createdAt: t0, updatedAt: t0, remarkText: "Note"
+        )
+        context.insert(impossibleMoment)
+        try context.save()
+        let mediaCountBefore = try readCtx.fetch(FetchDescriptor<MediaItem>()).count
+        XCTAssertThrowsError(try DailyPromotionService.promote(
+            momentID: unencodableID, to: .existingChapter(tripID: trip.id),
+            in: context, previews: previews, dailyCirclesEnabled: true, allowOthers: true
+        )) { error in
+            XCTAssertEqual(error as? DailyPromotionError, .sourceEncodingFailed)
+        }
+        let mediaCountAfter = try ModelContext(container).fetch(FetchDescriptor<MediaItem>()).count
+        XCTAssertEqual(mediaCountAfter, mediaCountBefore, "Failed source encoding must persist zero MediaItems")
+    }
+
+    @MainActor
+    func testS41bScrubsMemberNamesKeysAndCKCurrentUserDefaultNameAndFallsBackToMemberName() throws {
+        let container = try makeContainer()
+        let context = container.mainContext
+        let previews = SharedPreviewFiles(folder: dir("previews-s41b-scrub"))
+        let previewJPEG = try makePreviewJPEG()
+
+        let trip = Trip(id: "trip-scrub", name: "Scrub Test", startDate: t0, endDate: t0, updatedAt: t0)
+        let circle = DailyCircle(
+            id: "c-scrub",
+            zoneName: SyncStateStore.circleZoneName(for: "c-scrub"),
+            name: "member-lurker-id", // matches a non-participating memberNames key -> must be scrubbed!
+            kind: .group,
+            memberNamesJSON: #"{"_friend-ajie":"A-Jie","member-lurker-id":"Lurker","reply-acct":"Lin"}"#
+        )
+        // Moment author's explicit display name is CKCurrentUserDefaultName -> scrubs empty and falls back to memberNames["_friend-ajie"] = "A-Jie".
+        let moment = DailyMoment(
+            id: "dm-scrub", circleID: "c-scrub", authorAccountID: "_friend-ajie",
+            authorDisplayName: CKCurrentUserDefaultName,
+            captureDate: t0, createdAt: t0, updatedAt: t0, remarkText: "Scrub check"
+        )
+        // Reply 1: explicit display name is another member's account key -> scrubs empty and falls back to "Lin".
+        let replyFallback = DailyReply(
+            id: "r-fallback", dailyMomentID: moment.id, authorAccountID: "reply-acct",
+            authorDisplayName: "member-lurker-id", text: "Fallback reply",
+            createdAt: t0.addingTimeInterval(10), updatedAt: t0.addingTimeInterval(10)
+        )
+        // Reply 2: explicit display name is CKCurrentUserDefaultName and account is absent from memberNames -> becomes "".
+        let replyDefaultOwner = DailyReply(
+            id: "r-default-owner", dailyMomentID: moment.id, authorAccountID: "_unlisted-friend",
+            authorDisplayName: CKCurrentUserDefaultName, text: "Default owner reply",
+            createdAt: t0.addingTimeInterval(20), updatedAt: t0.addingTimeInterval(20)
+        )
+        context.insert(trip); context.insert(circle); context.insert(moment)
+        context.insert(replyFallback); context.insert(replyDefaultOwner)
+        _ = try previews.write(previewJPEG, mediaID: SharedPreview.dailyMomentPreviewKey(momentID: moment.id))
+        try context.save()
+
+        let result = try DailyPromotionService.promote(
+            momentID: moment.id, to: .existingChapter(tripID: trip.id),
+            in: context, previews: previews, dailyCirclesEnabled: true, allowOthers: true
+        )
+        let readCtx = ModelContext(container)
+        let mediaID = result.mediaItemID
+        let copied = try XCTUnwrap(try SyncModelCoding.find(MediaItem.self, #Predicate { $0.id == mediaID }, in: readCtx))
+        let rawJSON = try XCTUnwrap(copied.dailySourceJSON)
+        XCTAssertFalse(rawJSON.contains("member-lurker-id"))
+        XCTAssertFalse(rawJSON.contains(CKCurrentUserDefaultName))
+        XCTAssertFalse(rawJSON.contains("_friend-ajie"))
+        XCTAssertFalse(rawJSON.contains("reply-acct"))
+
+        let decoded = try XCTUnwrap(PromotedDailySource.decode(from: rawJSON))
+        XCTAssertEqual(decoded.circleName, "", "circleName matching memberNames.keys must be scrubbed")
+        XCTAssertEqual(decoded.authorDisplayName, "A-Jie", "Scrubbed explicit display name should fall back to memberNames")
+        XCTAssertEqual(decoded.friendReplies.map(\.authorDisplayName), ["Lin", ""])
+    }
+
+    @MainActor
+    func testS41bCorruptPreviewFailsClosedAndNonJPEGFallsBackToScrubbedJPEG() throws {
+        let container = try makeContainer()
+        let context = container.mainContext
+        let previewFolder = dir("previews-s41b-corrupt-png")
+        let previews = SharedPreviewFiles(folder: previewFolder)
+
+        let trip = Trip(id: "trip-img", name: "Image Paths", startDate: t0, endDate: t0, updatedAt: t0)
+        let circle = DailyCircle(id: "c-img", zoneName: SyncStateStore.circleZoneName(for: "c-img"), name: "Photo Friends", kind: .group)
+        let corruptMoment = DailyMoment(
+            id: "dm-corrupt", circleID: "c-img", authorAccountID: "_friend-a", authorDisplayName: "A-Jie",
+            captureDate: t0, createdAt: t0, updatedAt: t0, remarkText: "Corrupt bytes"
+        )
+        let pngMoment = DailyMoment(
+            id: "dm-png", circleID: "c-img", authorAccountID: "_friend-a", authorDisplayName: "A-Jie",
+            captureDate: t0, createdAt: t0.addingTimeInterval(10), updatedAt: t0.addingTimeInterval(10), remarkText: "PNG bytes"
+        )
+        context.insert(trip); context.insert(circle); context.insert(corruptMoment); context.insert(pngMoment)
+
+        // 1. Corrupt/unscrubbable preview bytes -> throws .previewCopyFailed with zero MediaItem & zero new preview files saved.
+        _ = try previews.write(Data("NOT_AN_IMAGE_AT_ALL_0123456789".utf8), mediaID: SharedPreview.dailyMomentPreviewKey(momentID: corruptMoment.id))
+        try context.save()
+
+        let filesBefore = try FileManager.default.contentsOfDirectory(atPath: previewFolder.path)
+        XCTAssertThrowsError(try DailyPromotionService.promote(
+            momentID: corruptMoment.id, to: .existingChapter(tripID: trip.id),
+            in: context, previews: previews, dailyCirclesEnabled: true, allowOthers: true
+        )) { error in
+            XCTAssertEqual(error as? DailyPromotionError, .previewCopyFailed)
+        }
+        XCTAssertTrue(try ModelContext(container).fetch(FetchDescriptor<MediaItem>()).isEmpty, "Corrupt preview must persist zero MediaItems")
+        let filesAfter = try FileManager.default.contentsOfDirectory(atPath: previewFolder.path)
+        XCTAssertEqual(filesAfter, filesBefore, "Corrupt preview must leave zero copied preview files")
+
+        // 2. Non-JPEG PNG with EXIF/GPS metadata -> falls back to SharedPreview.render(imageData:) and outputs clean scrubbed JPEG.
+        let space = CGColorSpace(name: CGColorSpace.sRGB)!
+        let cgCtx = try XCTUnwrap(CGContext(
+            data: nil, width: 320, height: 240, bitsPerComponent: 8, bytesPerRow: 0,
+            space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ))
+        cgCtx.setFillColor(CGColor(srgbRed: 0.25, green: 0.55, blue: 0.75, alpha: 1))
+        cgCtx.fill(CGRect(x: 0, y: 0, width: 320, height: 240))
+        let cgImage = try XCTUnwrap(cgCtx.makeImage())
+
+        let pngBuffer = NSMutableData()
+        let dest = try XCTUnwrap(CGImageDestinationCreateWithData(pngBuffer, "public.png" as CFString, 1, nil))
+        let pngMeta: [CFString: Any] = [
+            kCGImagePropertyExifDictionary: [kCGImagePropertyExifUserComment: "SECRET_PNG_EXIF_MARKER"],
+            kCGImagePropertyGPSDictionary: [kCGImagePropertyGPSLatitude: 33.5731, kCGImagePropertyGPSLongitude: -7.5898],
+        ]
+        CGImageDestinationAddImage(dest, cgImage, pngMeta as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(dest))
+        let pngData = pngBuffer as Data
+        // Verify SharedPreview.stripMetadataSegments returns nil for PNG (forcing the render fallback).
+        XCTAssertNil(SharedPreview.stripMetadataSegments(from: pngData))
+
+        _ = try previews.write(pngData, mediaID: SharedPreview.dailyMomentPreviewKey(momentID: pngMoment.id))
+        let pngResult = try DailyPromotionService.promote(
+            momentID: pngMoment.id, to: .existingChapter(tripID: trip.id),
+            in: context, previews: previews, dailyCirclesEnabled: true, allowOthers: true
+        )
+        let renderedBytes = try XCTUnwrap(previews.data(mediaID: pngResult.mediaItemID))
+        XCTAssertEqual(Array(renderedBytes.prefix(2)), [0xFF, 0xD8], "PNG fallback must produce a JPEG preview")
+        XCTAssertNil(renderedBytes.range(of: Data("SECRET_PNG_EXIF_MARKER".utf8)))
+        let renderedSource = try XCTUnwrap(CGImageSourceCreateWithData(renderedBytes as CFData, nil))
+        let renderedProps = (CGImageSourceCopyPropertiesAtIndex(renderedSource, 0, nil) as? [CFString: Any]) ?? [:]
+        XCTAssertNil(renderedProps[kCGImagePropertyExifDictionary], "Rendered JPEG must contain zero EXIF dictionary")
+        XCTAssertNil(renderedProps[kCGImagePropertyGPSDictionary], "Rendered JPEG must contain zero GPS dictionary")
     }
 }

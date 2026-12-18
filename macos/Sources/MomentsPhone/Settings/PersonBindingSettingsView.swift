@@ -21,7 +21,7 @@ struct PersonBindingSettingsView: View {
         }
         return PersonBindingListModel.build(
             people: summaries,
-            circles: (daily?.circles ?? []).map(\.summary),
+            circles: daily?.bindingCircles ?? [],
             bindings: daily?.personBindings ?? PersonRecipientBindings()
         )
     }
