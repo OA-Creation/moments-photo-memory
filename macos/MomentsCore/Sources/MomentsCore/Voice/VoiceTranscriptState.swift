@@ -38,8 +38,29 @@ public enum VoiceTranscriptState: String, CaseIterable, Codable, Equatable, Send
         state == .pending && elapsedSeconds.isFinite && elapsedSeconds >= progressRevealDelaySeconds
     }
 
+    /// Transitions a voice memory into `.pending` before starting automatic
+    /// transcription or user-requested re-transcription. Protects `.edited` and
+    /// existing non-empty `.ready` transcripts unless `forceOverwrite` is `true`.
+    public static func beginTranscription(
+        currentState: VoiceTranscriptState,
+        currentTranscript: String?,
+        currentLocale: String?,
+        forceOverwrite: Bool = false
+    ) -> Update {
+        if !forceOverwrite {
+            if currentState.isProtectedFromAutoOverwrite {
+                return Update(transcript: currentTranscript, locale: currentLocale, state: .edited)
+            }
+            if currentState == .ready, let existing = normalizedText(currentTranscript) {
+                return Update(transcript: existing, locale: currentLocale, state: .ready)
+            }
+        }
+        return Update(transcript: currentTranscript, locale: currentLocale, state: .pending)
+    }
+
     /// Applies an automatic on-device transcription result while protecting `.edited` text
-    /// unless `forceOverwrite` is explicitly `true`.
+    /// and existing non-empty `.ready`/`.pending` transcripts against empty overwrites unless
+    /// `forceOverwrite` is explicitly `true`.
     public static func applyAutomaticTranscription(
         text: String?,
         locale: String?,
@@ -56,6 +77,11 @@ public enum VoiceTranscriptState: String, CaseIterable, Codable, Equatable, Send
         if let cleaned {
             return Update(transcript: cleaned, locale: resolvedLocale, state: .ready)
         }
+        if !forceOverwrite,
+           (currentState == .ready || currentState == .pending),
+           let existing = normalizedText(currentTranscript) {
+            return Update(transcript: existing, locale: currentLocale, state: .ready)
+        }
         return Update(transcript: nil, locale: resolvedLocale, state: .ambient)
     }
 
@@ -64,14 +90,18 @@ public enum VoiceTranscriptState: String, CaseIterable, Codable, Equatable, Send
         Update(transcript: normalizedText(text), locale: currentLocale, state: .edited)
     }
 
-    /// Records unavailable transcription without wiping an existing manual or ready transcript.
+    /// Records unavailable transcription without wiping an existing manual or ready transcript,
+    /// always settling `.pending` out of an in-progress state.
     public static func applyUnavailable(
         currentState: VoiceTranscriptState,
         currentTranscript: String?,
         currentLocale: String?
     ) -> Update {
-        if currentState.isProtectedFromAutoOverwrite || normalizedText(currentTranscript) != nil {
-            return Update(transcript: currentTranscript, locale: currentLocale, state: currentState)
+        if currentState.isProtectedFromAutoOverwrite {
+            return Update(transcript: currentTranscript, locale: currentLocale, state: .edited)
+        }
+        if let existing = normalizedText(currentTranscript) {
+            return Update(transcript: existing, locale: currentLocale, state: .ready)
         }
         return Update(transcript: nil, locale: currentLocale, state: .unavailable)
     }

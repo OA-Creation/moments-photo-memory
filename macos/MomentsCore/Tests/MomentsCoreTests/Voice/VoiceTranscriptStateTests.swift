@@ -84,4 +84,96 @@ final class VoiceTranscriptStateTests: XCTestCase {
         XCTAssertFalse(VoiceTranscriptState.shouldShowProgressIndicator(state: .ready, elapsedSeconds: 2.0))
         XCTAssertFalse(VoiceTranscriptState.shouldShowProgressIndicator(state: .pending, elapsedSeconds: .nan))
     }
+
+    func testUnavailableFromPendingWithExistingTranscriptSettlesToReady() {
+        // Re-transcribing an existing transcript enters .pending; if unavailable, it must
+        // settle back to .ready rather than staying stuck in .pending forever.
+        let settled = VoiceTranscriptState.applyUnavailable(
+            currentState: .pending,
+            currentTranscript: "  Waves on the rocks  ",
+            currentLocale: "en-US"
+        )
+        XCTAssertEqual(settled, .init(transcript: "Waves on the rocks", locale: "en-US", state: .ready))
+        XCTAssertFalse(settled.state.isInProgress)
+        XCTAssertFalse(VoiceTranscriptState.shouldShowProgressIndicator(state: settled.state, elapsedSeconds: 999))
+
+        // Cleared .edited state stays .edited even when unavailable.
+        let clearedEdited = VoiceTranscriptState.applyUnavailable(
+            currentState: .edited,
+            currentTranscript: nil,
+            currentLocale: "zh-Hans"
+        )
+        XCTAssertEqual(clearedEdited, .init(transcript: nil, locale: "zh-Hans", state: .edited))
+    }
+
+    func testBeginTranscriptionTransitionsIntoPendingWhileProtectingReadyAndEdited() {
+        let fromUnavailable = VoiceTranscriptState.beginTranscription(
+            currentState: .unavailable,
+            currentTranscript: nil,
+            currentLocale: nil
+        )
+        XCTAssertEqual(fromUnavailable, .init(transcript: nil, locale: nil, state: .pending))
+
+        let fromAmbient = VoiceTranscriptState.beginTranscription(
+            currentState: .ambient,
+            currentTranscript: nil,
+            currentLocale: "en-US"
+        )
+        XCTAssertEqual(fromAmbient, .init(transcript: nil, locale: "en-US", state: .pending))
+
+        let protectedReady = VoiceTranscriptState.beginTranscription(
+            currentState: .ready,
+            currentTranscript: "Sunset breeze",
+            currentLocale: "en-US"
+        )
+        XCTAssertEqual(protectedReady, .init(transcript: "Sunset breeze", locale: "en-US", state: .ready))
+
+        let protectedEdited = VoiceTranscriptState.beginTranscription(
+            currentState: .edited,
+            currentTranscript: "Manual words",
+            currentLocale: "zh-Hans"
+        )
+        XCTAssertEqual(protectedEdited, .init(transcript: "Manual words", locale: "zh-Hans", state: .edited))
+
+        let forcedFromEdited = VoiceTranscriptState.beginTranscription(
+            currentState: .edited,
+            currentTranscript: "Manual words",
+            currentLocale: "zh-Hans",
+            forceOverwrite: true
+        )
+        XCTAssertEqual(forcedFromEdited, .init(transcript: "Manual words", locale: "zh-Hans", state: .pending))
+    }
+
+    func testNonForcedEmptyAutoTranscriptionNeverWipesExistingReadyTranscript() {
+        let preserved = VoiceTranscriptState.applyAutomaticTranscription(
+            text: nil,
+            locale: "en-US",
+            currentState: .ready,
+            currentTranscript: "好美的海浪",
+            currentLocale: "zh-Hans",
+            forceOverwrite: false
+        )
+        XCTAssertEqual(preserved, .init(transcript: "好美的海浪", locale: "zh-Hans", state: .ready))
+
+        let preservedBlank = VoiceTranscriptState.applyAutomaticTranscription(
+            text: "   \n",
+            locale: "en-US",
+            currentState: .pending,
+            currentTranscript: "好美的海浪",
+            currentLocale: "zh-Hans",
+            forceOverwrite: false
+        )
+        XCTAssertEqual(preservedBlank, .init(transcript: "好美的海浪", locale: "zh-Hans", state: .ready))
+
+        // Explicit forced re-transcription may transition an existing transcript to .ambient.
+        let forcedAmbient = VoiceTranscriptState.applyAutomaticTranscription(
+            text: nil,
+            locale: "en-US",
+            currentState: .ready,
+            currentTranscript: "好美的海浪",
+            currentLocale: "zh-Hans",
+            forceOverwrite: true
+        )
+        XCTAssertEqual(forcedAmbient, .init(transcript: nil, locale: "en-US", state: .ambient))
+    }
 }
