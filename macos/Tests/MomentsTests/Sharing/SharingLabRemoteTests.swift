@@ -453,4 +453,116 @@ final class SharingLabRemoteTests: XCTestCase {
         XCTAssertNil(SharingLab.folder(arguments: ["Moments", "-MomentsSharingLab"]))
         XCTAssertNil(SharingLab.folder(arguments: ["Moments"]))
     }
+
+    func testPhonePushOnlyArgumentRequiresLabFolder() {
+        XCTAssertTrue(SharingLab.isPhonePushOnly(arguments: ["Moments", "-MomentsSharingLab", "/tmp/lab", "-MomentsPhonePushOnly"]))
+        XCTAssertFalse(SharingLab.isPhonePushOnly(arguments: ["Moments", "-MomentsPhonePushOnly"]))
+        XCTAssertFalse(SharingLab.isPhonePushOnly(arguments: ["Moments", "-MomentsSharingLab", "relative", "-MomentsPhonePushOnly"]))
+        XCTAssertFalse(SharingLab.isPhonePushOnly(arguments: ["Moments", "-MomentsSharingLab", "/tmp/lab"]))
+    }
+
+    func testPhoneLabCommandsRequirePhonePushOnly() async throws {
+        let remote: SharingLabRemote = try makeRemote(environment: "development")
+        let status: [String: SharingLabValue] = try await run(remote, "ping")
+        XCTAssertEqual(status["phonePushOnly"], .bool(false))
+        let ops: [(String, [String: String])] = [
+            ("phoneCreatePrivateChapter", ["trip": "t1", "name": "T1"]),
+            ("phoneAddMediaToTrip", ["trip": "t1", "photo": "p1"]),
+            ("phoneRenameTrip", ["trip": "t1", "name": "Renamed"]),
+            ("phoneLocalDeleteMedia", ["photo": "p1"]),
+        ]
+        for (op, args) in ops {
+            do {
+                _ = try await run(remote, op, args)
+                XCTFail("\(op) should require -MomentsPhonePushOnly")
+            } catch let error as SharingLabError {
+                guard case .refused(let why) = error else { return XCTFail("\(op): \(error)") }
+                XCTAssertTrue(why.contains("-MomentsPhonePushOnly"), why)
+            }
+        }
+    }
+
+    func testPhoneLabCommandsCreateAddRenameDeleteAndQueueSaves() async throws {
+        let container: ModelContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        self.container = container
+        let folder: URL = FileManager.default.temporaryDirectory.appending(path: "lab-phone-\(UUID().uuidString)", directoryHint: .isDirectory)
+        self.folder = folder
+        let sharing = SharingController(phonePushOnly: true)
+        let previews = SharedPreviewFiles(folder: folder.appending(path: "previews"))
+        let remote = SharingLabRemote(
+            mailbox: SharingLabMailbox(folder: folder.appending(path: "mailbox")),
+            sharing: sharing, container: container,
+            originals: folder.appending(path: "originals"), previews: previews,
+            environment: { "development" }
+        )
+        let ping: [String: SharingLabValue] = try await run(remote, "ping")
+        XCTAssertEqual(ping["phonePushOnly"], .bool(true))
+
+        let created = try await run(remote, "phoneCreatePrivateChapter", [
+            "trip": "lab-phone-shared", "name": "Lab Phone Shared", "photos": "2", "memory": "Phone note",
+        ])
+        XCTAssertEqual(trips(created).first?["id"], .string("lab-phone-shared"))
+        XCTAssertEqual(trips(created).first?["photos"], .array([.string("lab-phone-shared-p0"), .string("lab-phone-shared-p1")]))
+        XCTAssertTrue(SharedPreviewFiles.isNonEmptyFile(at: previews.url(mediaID: "lab-phone-shared-p0")))
+        XCTAssertTrue(SharedPreviewFiles.isNonEmptyFile(at: previews.url(mediaID: "lab-phone-shared-p1")))
+        XCTAssertTrue(sharing.testPendingPhoneSavedKeys.contains(SyncRecordKey(.trip, "lab-phone-shared")))
+        XCTAssertTrue(sharing.testPendingPhoneSavedKeys.contains(SyncRecordKey(.mediaItem, "lab-phone-shared-p0")))
+        XCTAssertTrue(sharing.testPendingPhoneSavedKeys.contains(SyncRecordKey(.previewAsset, SharedPreview.recordID(mediaID: "lab-phone-shared-p0"))))
+
+        let renamed = try await run(remote, "phoneRenameTrip", ["trip": "lab-phone-shared", "name": "Renamed On Phone"])
+        XCTAssertEqual(trips(renamed).first?["name"], .string("Renamed On Phone"))
+
+        let added = try await run(remote, "phoneAddMediaToTrip", ["trip": "lab-phone-shared", "photo": "lab-phone-shared-p2"])
+        XCTAssertEqual(trips(added).first?["photos"], .array([.string("lab-phone-shared-p0"), .string("lab-phone-shared-p1"), .string("lab-phone-shared-p2")]))
+        XCTAssertTrue(SharedPreviewFiles.isNonEmptyFile(at: previews.url(mediaID: "lab-phone-shared-p2")))
+        XCTAssertTrue(sharing.testPendingPhoneSavedKeys.contains(SyncRecordKey(.mediaItem, "lab-phone-shared-p2")))
+
+        let deleted = try await run(remote, "phoneLocalDeleteMedia", ["photo": "lab-phone-shared-p2"])
+        XCTAssertEqual(trips(deleted).first?["photos"], .array([.string("lab-phone-shared-p0"), .string("lab-phone-shared-p1")]))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: previews.url(mediaID: "lab-phone-shared-p2").path))
+        XCTAssertFalse(sharing.testPendingPhoneSavedKeys.contains(SyncRecordKey(.mediaItem, "lab-phone-shared-p2")))
+    }
+
+    func testPartnerPhoneRenameTripRefusedForSharedChapterQ3() async throws {
+        let container: ModelContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        self.container = container
+        let folder: URL = FileManager.default.temporaryDirectory.appending(path: "lab-q3-\(UUID().uuidString)", directoryHint: .isDirectory)
+        self.folder = folder
+        let store = try SyncStateStore(folder: folder.appending(path: "sync"))
+        var settings = SyncStateStore.Settings()
+        settings.role = .participant
+        settings.partnerAccountID = "owner-1"
+        let sharing = SharingController(phonePushOnly: true)
+        sharing.testConfigureAccountSwitchState(container: container, accountID: "partner-1", settingsStore: store, settings: settings)
+
+        let sharedTrip = Trip(id: "lab-phone-shared", name: "Owner Real Title", overrideName: "Owner Real Title")
+        let partnerPhoto = MediaItem(id: "lab-phone-shared-p0", tripID: sharedTrip.id)
+        partnerPhoto.ownerAccountID = "owner-1"
+        container.mainContext.insert(sharedTrip)
+        container.mainContext.insert(partnerPhoto)
+        sharedTrip.items.append(partnerPhoto)
+        try container.mainContext.save()
+
+        let remote = SharingLabRemote(
+            mailbox: SharingLabMailbox(folder: folder.appending(path: "mailbox")),
+            sharing: sharing, container: container,
+            originals: folder.appending(path: "originals"),
+            previews: SharedPreviewFiles(folder: folder.appending(path: "previews")),
+            environment: { "development" }
+        )
+        do {
+            _ = try await run(remote, "phoneRenameTrip", ["trip": "lab-phone-shared", "name": "Forbidden Partner Title"])
+            XCTFail("partner must not rename shared chapter real title")
+        } catch let error as SharingLabError {
+            guard case .refused(let why) = error else { return XCTFail("\(error)") }
+            XCTAssertTrue(why.contains("partner cannot rename shared trip"), why)
+        }
+        XCTAssertEqual(sharedTrip.effectiveName, "Owner Real Title")
+
+        // Partner can still rename her own private chapter.
+        _ = try await run(remote, "phoneCreatePrivateChapter", ["trip": "partner-own", "name": "Partner Own", "photos": "1"])
+        let renamedOwn = try await run(remote, "phoneRenameTrip", ["trip": "partner-own", "name": "Partner Own Renamed"])
+        let ownTrip = trips(renamedOwn).first { $0["id"] == .string("partner-own") }
+        XCTAssertEqual(ownTrip?["name"], .string("Partner Own Renamed"))
+    }
 }

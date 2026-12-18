@@ -4,7 +4,7 @@ import XCTest
 /// its Send Diagnostics preview sheet, and its AI Model setup sheet.
 final class SettingsTourUITests: PhoneTourCase {
     func test08Settings() {
-        begin("08", "设置")
+        begin("08", "设置", more: ["-MomentsDailyCircles", "NO"])
         if let button = find("settings.open") {
             button.tap()
             shot("01", "设置", when: "settings", else: "点设置按钮没打开设置")
@@ -43,7 +43,39 @@ final class SettingsTourUITests: PhoneTourCase {
         } else {
             missing("04", "人物自动发给谁", "工具栏没有设置按钮")
         }
+
+        // PS-4: Sharing management subpages (08-06 invited, 08-07 owner, 08-08 partner).
+        openSharingManageInTour(mode: "invitedWaiting") {
+            shot("06", "共享 · 等待接受", when: "settings.sharing.page", else: "点结伴的人没打开共享管理页")
+        } onMissing: {
+            missing("06", "共享 · 等待接受", $0)
+        }
+        openSharingManageInTour(mode: "ownerSharing") {
+            shot("07", "共享 · 拥有者", when: "settings.sharing.page", else: "点结伴的人没打开共享管理页")
+        } onMissing: {
+            missing("07", "共享 · 拥有者", $0)
+        }
+        openSharingManageInTour(mode: "partnerOfflineUnsent") {
+            shot("08", "共享 · 对方", when: "settings.sharing.page", else: "点结伴的人没打开共享管理页")
+        } onMissing: {
+            missing("08", "共享 · 对方", $0)
+        }
         finish()
+    }
+
+    private func openSharingManageInTour(mode: String, onOpen: () -> Void, onMissing: (String) -> Void) {
+        relaunch(more: ["-MomentsPhoneSharingDemo", mode])
+        guard let button = find("settings.open") else {
+            onMissing("工具栏没有设置按钮")
+            return
+        }
+        button.tap()
+        guard let partner = find("settings.partner") else {
+            onMissing("设置里没有结伴的人入口")
+            return
+        }
+        partner.tap()
+        onOpen()
     }
 
     private func scrollToFind(_ identifier: String, swipeUp: Bool) -> XCUIElement? {

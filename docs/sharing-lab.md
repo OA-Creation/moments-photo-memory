@@ -70,6 +70,7 @@ The app's lab commands:
 - `seedDailyReply` and `seedDailyReaction`: insert synthetic `DailyReply` (`moment`, `text`, optional `id`) and `DailyReaction` (`moment`, `liked`) rows.
 - `promoteDailyMoment`: calls `DailyPromotionService.promote` (`moment`, `chapterName` or `trip`, `allowOthers`) to keep a daily photo in a local chapter.
 - `setPersonBinding` and `inspectOwnZoneBinding`: write a `PersonRecipientBinding` (`person`, `target`, `autoSend`) to `LocalDecision` and inspect CloudKit wire storage in `moments-own` (`OwnPeopleGroup`, keyed `ok-*` name, zero plaintext fields, zero copies in `moments-shared` or `moments-circle-*`).
+- `phoneCreatePrivateChapter`, `phoneAddMediaToTrip`, `phoneRenameTrip` and `phoneLocalDeleteMedia` (require `-MomentsPhonePushOnly`): create chapters with rendered `SharedPreviewFiles` previews and explicit `notePhoneSave` wiring, add photos to an existing chapter, rename a chapter (refusing partner renames of a shared chapter's real title per Q3), and locally delete a photo to verify the `PhoneWriteRule` delete guard.
   Snapshots report only redacted daily-circle metadata and never expose remark text, reply text, member names, or sealed time-capsule text.
 
 Every answer carries the app's status, with:
@@ -321,3 +322,18 @@ there, try two accounts in one region before reading it as a bug in Moments.
 10. Owned circles are dissolved, `DailyCirclesFlag` is turned back off and cloud zones are wiped.
 
 `tests/test_sharing_lab.py` (`DailyCircleScenarioTests`) tests all eleven steps on Linux with pure-Python fake devices and fault-injects 5-second undo leaks, friend-circle library/people leaks, promoted chapter share-back, incomplete leave cleanup, partner-share overwrite, plaintext/non-keyed/cross-zone `PersonRecipientBinding` leaks and unredacted snapshot text.
+
+## iPhone sharing (`phone-share`)
+
+`scripts/sharing_lab.py run --scenario phone-share` (and `scenario --scenario phone-share [--owner-mac-mailbox <folder>]`) verifies iPhone push-only sharing (`-MomentsPhonePushOnly`) across Owner-iPhone, Owner-Mac (switched via `sharing_lab_helper.sh` profiles on the owner test user), and Partner-iPhone on CloudKit Development:
+
+1. Owner-iPhone (`phonePushOnly=true`) creates `lab-phone-shared` (with photos, previews, and a memory) and `lab-phone-private` (with photos and previews), then shares only `lab-phone-shared`.
+2. Partner-iPhone (`phonePushOnly=true`) accepts and receives `lab-phone-shared` with previews and the memory, and 0 copies of `lab-phone-private`.
+3. Partner-iPhone attempting `phoneRenameTrip` on `lab-phone-shared` is refused (Q3: owner alone renames a shared chapter's real title; PS-6 adds private partner aliases in `moments-own`); Owner-iPhone renames `lab-phone-shared` and adds a 3rd photo with preview, which reaches Partner-iPhone.
+4. Owner-Mac (`phonePushOnly=false`) syncs `moments-own` and `moments-shared`, fetches `lab-phone-private`'s own preview on demand from `moments-own-previews`, and runs `reconcile` without deleting `lab-phone-shared` from `moments-shared`.
+5. Owner-iPhone unshares `lab-phone-shared`: Partner-iPhone loses it, both owner devices keep it locally, and Owner-Mac's `reconcile` adopts the updated `ownerSharingScope` and never re-pushes it.
+6. Owner-iPhone deletes `lab-phone-private-p1` locally; Owner-Mac and `moments-own` keep the photo intact.
+7. Owner-iPhone re-shares `lab-phone-shared`; Partner-iPhone writes a memory offline (`unsentChanges >= 1`), both offline `leave` modes are refused, then online `leave(sendFirst=true)` delivers the memory to Owner-iPhone and clears Partner-iPhone's received data.
+8. Partner-iPhone rejoins, then Owner-iPhone calls `stopSharing`: `moments-shared` is destroyed, Partner-iPhone clears received data, and both owner devices keep local chapters and `moments-own` intact.
+
+`tests/test_sharing_lab.py` (`PhoneShareScenarioTests`) tests all eleven steps with pure-Python fake devices, profile switching, and fault injection on Linux.

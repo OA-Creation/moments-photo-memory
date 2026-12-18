@@ -7,7 +7,7 @@ import XCTest
 /// unsent cloud indicator.
 final class WritingUITests: PhoneUITestCase {
     func testTypingAutosavesDraftSwitchesAwayWithoutLossAndFinishes() {
-        launch(open: "photo/D0028")
+        launch(open: "photo/D0028", more: ["-MomentsDailyCircles", "NO"])
 
         _ = expect("writing.panel.reading", "opening an unwritten photo from a browse route should land in clean reading mode")
         XCTAssertFalse(
@@ -1173,7 +1173,7 @@ final class WritingUITests: PhoneUITestCase {
         let suffix: String = XCUIDevice.shared.appearance == .dark ? "dark" : "light"
 
         // 1. Explicit write entry from Recent's "Not written yet" strip -> opens typing with keyboard up.
-        launch()
+        launch(more: ["-MomentsDailyCircles", "NO"])
         let unwrittenCard: XCUIElement = expect("recent.unwritten.card", "Recent should show Not written yet card")
         unwrittenCard.tap()
         _ = expect("writing.panel.typing", "tapping Not written yet card should open directly in typing mode")

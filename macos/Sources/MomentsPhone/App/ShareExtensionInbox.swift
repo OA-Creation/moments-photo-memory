@@ -195,11 +195,15 @@ final class ShareExtensionInbox {
                 item.sourceRaw = SyncModelCoding.sharedSourceRaw
                 item.ownerAccountID = MomentsAccount.localID
                 context.insert(item)
+                savedKeys.insert(SyncRecordKey(.mediaItem, item.id))
+                savedKeys.insert(SyncRecordKey(.previewAsset, SharedPreview.recordID(mediaID: item.id)))
                 if let place = entry.placeName?.trimmingCharacters(in: .whitespacesAndNewlines), !place.isEmpty {
-                    context.insert(PlaceOverride(
+                    let override = PlaceOverride(
                         mediaID: item.id, accountID: MomentsAccount.localID, nameOverride: place,
                         updatedAt: now, updatedBy: MomentsAccount.localID, mediaItem: item
-                    ))
+                    )
+                    context.insert(override)
+                    savedKeys.insert(SyncRecordKey(.placeOverride, override.id))
                 }
                 if let targetTrip {
                     let day = calendar.startOfDay(for: captureDate)
@@ -211,6 +215,7 @@ final class ShareExtensionInbox {
                     if tripChanged {
                         targetTrip.updatedAt = now
                         targetTrip.updatedBy = MomentsAccount.localID
+                        savedKeys.insert(SyncRecordKey(.trip, targetTrip.id))
                     }
                 }
                 if index == 0, !trimmedMemory.isEmpty {
@@ -226,9 +231,6 @@ final class ShareExtensionInbox {
         }
         if imported > 0 { try context.save() }
         committed = true
-        // Under `PhoneWriteRule`, `MediaItem` is `.shared` ownership and not
-        // pushed from iPhone yet; `notePhoneSave` pushes the attached `Memory`
-        // once Stage 3 phone photo-push lands.
         if !savedKeys.isEmpty { sharing?.notePhoneSave(saved: savedKeys, deleted: []) }
         if !dailyIDs.isEmpty {
             if let enqueueDailyMoments {
