@@ -1026,19 +1026,14 @@ struct LibraryView: View {
         #endif
         .reportsLibraryGridColumns(to: state)
         .toolbar {
-            if selection.libraryScope == nil {
-                ToolbarItem(placement: .principal) {
-                    Picker(String(localized: "View mode", table: "MainWindow"), selection: browseModeBinding) {
-                        Text(String(localized: "Grid", table: "MainWindow")).tag(MomentsBrowseMode.grid)
-                        Text(String(localized: "Calendar", table: "MainWindow")).tag(MomentsBrowseMode.calendar)
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .accessibilityIdentifier("library.browseMode")
-                }
-            }
             if effectiveBrowseMode.showsZoomControl {
                 ToolbarItem(placement: .primaryAction) { LibraryZoomControl(state: state) }
+            }
+            if selection.libraryScope == nil {
+                // Keep Grid | Calendar out of `.principal` so 900×600 leaves room for the expanded search field.
+                ToolbarItem(placement: .automatic) {
+                    LibraryBrowseModePicker(selection: browseModeBinding, state: state, effectiveBrowseMode: effectiveBrowseMode)
+                }
             }
         }
         .modifier(LibrarySearchField(query: queryBinding))
@@ -4586,5 +4581,31 @@ final class LibraryRowsMemo {
             }
         }
         return (memories: memories, overrides: overrides)
+    }
+}
+
+/// Isolated Grid | Calendar segmented switch so `LibraryView.body` never observes `windowWidth`.
+private struct LibraryBrowseModePicker: View {
+    @Binding var selection: MomentsBrowseMode
+    let state: LibraryViewState
+    let effectiveBrowseMode: MomentsBrowseMode
+
+    var body: some View {
+        let compact = LibraryZoomControl.usesCompactBrowseModeSegments(
+            forWindowWidth: state.windowWidth,
+            showsZoomControl: effectiveBrowseMode.showsZoomControl
+        )
+        Picker(String(localized: "View mode", table: "MainWindow"), selection: $selection) {
+            if compact {
+                Label(String(localized: "Grid", table: "MainWindow"), systemImage: "square.grid.2x2").labelStyle(.iconOnly).tag(MomentsBrowseMode.grid)
+                Label(String(localized: "Calendar", table: "MainWindow"), systemImage: "calendar").labelStyle(.iconOnly).tag(MomentsBrowseMode.calendar)
+            } else {
+                Text(String(localized: "Grid", table: "MainWindow")).tag(MomentsBrowseMode.grid)
+                Text(String(localized: "Calendar", table: "MainWindow")).tag(MomentsBrowseMode.calendar)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .accessibilityIdentifier("library.browseMode")
     }
 }

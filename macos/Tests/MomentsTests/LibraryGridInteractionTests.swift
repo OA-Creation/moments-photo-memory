@@ -199,4 +199,21 @@ final class LibraryGridInteractionTests: XCTestCase {
         XCTAssertEqual(didChangeNotifications, 3)
         XCTAssertEqual(defaults.integer(forKey: LibraryThumbnailSize.storageKey), 8)
     }
+
+    func testZoomControlCompactsOnlyInNarrowWindows() {
+        // 900 pt minimum window hides the 90 pt slider track (keeping − / + buttons)
+        // so the toolbar search field stays expanded with its localized placeholder.
+        XCTAssertFalse(LibraryZoomControl.showsSlider(forWindowWidth: 900))
+        XCTAssertFalse(LibraryZoomControl.showsSlider(forWindowWidth: 1079))
+
+        // Regular and wide windows (plus unmeasured width 0) keep the slider track.
+        XCTAssertTrue(LibraryZoomControl.showsSlider(forWindowWidth: 0))
+        XCTAssertTrue(LibraryZoomControl.showsSlider(forWindowWidth: 1080))
+        XCTAssertTrue(LibraryZoomControl.showsSlider(forWindowWidth: 1440))
+
+        // Compact icon segments apply only in narrow Grid windows (when zoom is shown).
+        XCTAssertTrue(LibraryZoomControl.usesCompactBrowseModeSegments(forWindowWidth: 900, showsZoomControl: true))
+        XCTAssertFalse(LibraryZoomControl.usesCompactBrowseModeSegments(forWindowWidth: 900, showsZoomControl: false))
+        XCTAssertFalse(LibraryZoomControl.usesCompactBrowseModeSegments(forWindowWidth: 1080, showsZoomControl: true))
+    }
 }

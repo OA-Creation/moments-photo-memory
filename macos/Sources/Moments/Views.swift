@@ -180,7 +180,7 @@ struct ContentView: View {
                     // rebuilt on every update; there its popover never opened.
                     if shared.libraryScope == nil {
                         ToolbarItem(placement: .primaryAction) {
-                            LibraryFilterToolbarButton()
+                            AdaptiveLibraryFilterToolbarButton(state: libraryState)
                         }
                     }
                 }
@@ -1001,6 +1001,15 @@ private struct PartnerActivityWatcher: View {
             .task(id: refreshKey) {
                 await model.refresh(container: modelContext.container, store: store)
             }
+    }
+}
+
+/// Isolates `ContentView.body` from `windowWidth` while compacting Filter in narrow windows.
+private struct AdaptiveLibraryFilterToolbarButton: View {
+    let state: LibraryViewState
+
+    var body: some View {
+        LibraryFilterToolbarButton(compact: !LibraryZoomControl.showsSlider(forWindowWidth: state.windowWidth))
     }
 }
 
