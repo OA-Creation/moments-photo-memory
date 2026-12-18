@@ -3,6 +3,7 @@ import AVFoundation
 import Foundation
 import MomentsCore
 import Observation
+import os
 
 enum VoiceRecorderState: Equatable, Sendable { case idle, recording(elapsedSeconds: Double, inWarningWindow: Bool) }
 enum VoiceAutoFinalizeReason: String, Equatable, Sendable { case reachedMaxDuration, audioInterruption, enteredBackground }
@@ -26,71 +27,98 @@ protocol VoiceRecordingBackend: AnyObject {
 
 /// Live `AVAudioRecorder` backend targeting AAC-LC mono 24 kHz 32 kbps `.m4a`.
 @MainActor
-final class AVFoundationVoiceRecordingBackend: VoiceRecordingBackend {
-    private nonisolated(unsafe) var recorder: AVAudioRecorder?
-    private nonisolated(unsafe) var hasActiveSession = false
-    private var outputURL: URL?
-    private var maxObservedElapsed: TimeInterval = 0
+final class AVFoundationVoiceRecordingBackend: VoiceRecordingBackend, @unchecked Sendable {
+    private struct Box: @unchecked Sendable {
+        var recorder: AVAudioRecorder?; var hasActiveSession = false; var outputURL: URL?; var maxObservedElapsed: TimeInterval = 0
+    }
+    private struct Snapshot: @unchecked Sendable {
+        let recorder: AVAudioRecorder?; let hasActiveSession: Bool; let outputURL: URL?; let observed: TimeInterval
+    }
+    private let state = OSAllocatedUnfairLock(initialState: Box())
 
     deinit {
-        recorder?.stop(); recorder = nil
-        if hasActiveSession {
-            #if os(iOS)
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-            #endif
+        let snap = state.withLock { box -> Snapshot in
+            let s = Snapshot(recorder: box.recorder, hasActiveSession: box.hasActiveSession, outputURL: box.outputURL, observed: box.maxObservedElapsed)
+            box.recorder = nil; box.hasActiveSession = false; box.outputURL = nil
+            return s
         }
+        snap.recorder?.stop()
+        Self.deactivateSessionIfNeeded(snap.hasActiveSession)
     }
 
-    func prepareAndStart(outputURL: URL, settings: [String: Any]) throws {
-        maxObservedElapsed = 0
+    func prepareAndStart(outputURL: URL, settings: [String: Any]) throws { try prepareAndStartOffMain(outputURL: outputURL, settings: settings) }
+
+    nonisolated func prepareAndStartOffMain(outputURL: URL, settings: [String: Any]) throws {
+        state.withLock { $0.maxObservedElapsed = 0 }
         #if os(iOS)
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothHFP])
         try session.setActive(true)
-        hasActiveSession = true
+        state.withLock { $0.hasActiveSession = true }
         #endif
         do {
             let audioRecorder = try AVAudioRecorder(url: outputURL, settings: settings)
             audioRecorder.isMeteringEnabled = true
             guard audioRecorder.prepareToRecord(), audioRecorder.record(forDuration: VoiceMemoryRules.maximumDurationSeconds) else {
-                audioRecorder.deleteRecording(); deactivateSession(); throw VoiceRecorderError.backendFailed
+                audioRecorder.deleteRecording(); deactivateSessionOffMain(); throw VoiceRecorderError.backendFailed
             }
-            recorder = audioRecorder; self.outputURL = outputURL
-        } catch { deactivateSession(); throw error }
+            state.withLock { $0.recorder = audioRecorder; $0.outputURL = outputURL }
+        } catch { deactivateSessionOffMain(); throw error }
     }
 
     func currentTime() -> TimeInterval {
-        let live = recorder?.currentTime ?? 0
-        if live.isFinite, live > maxObservedElapsed { maxObservedElapsed = live }
-        return maxObservedElapsed
+        state.withLock { box in
+            let live = box.recorder?.currentTime ?? 0
+            if live.isFinite, live > box.maxObservedElapsed { box.maxObservedElapsed = live }
+            return box.maxObservedElapsed
+        }
     }
 
     func sampleNormalizedPeak() -> Float {
-        guard let recorder else { return 0 }
-        recorder.updateMeters()
-        let db = recorder.peakPower(forChannel: 0)
-        return db.isFinite ? min(1, max(0, (db + 60.0) / 60.0)) : 0
+        state.withLock { box in
+            guard let recorder = box.recorder else { return 0 }
+            recorder.updateMeters()
+            let db = recorder.peakPower(forChannel: 0)
+            return db.isFinite ? min(1, max(0, (db + 60.0) / 60.0)) : 0
+        }
     }
 
-    func finishRecording() -> TimeInterval {
-        let live = recorder?.currentTime ?? 0, url = outputURL
-        recorder?.stop(); recorder = nil; outputURL = nil
-        let measured = url.flatMap { try? AVAudioFile(forReading: $0) }.map {
+    func finishRecording() -> TimeInterval { finishRecordingOffMain() }
+
+    nonisolated func finishRecordingOffMain() -> TimeInterval {
+        let snap = state.withLock { box -> Snapshot in
+            let s = Snapshot(recorder: box.recorder, hasActiveSession: box.hasActiveSession, outputURL: box.outputURL, observed: box.maxObservedElapsed)
+            box.recorder = nil; box.outputURL = nil; box.maxObservedElapsed = 0; box.hasActiveSession = false
+            return s
+        }
+        let live = snap.recorder?.currentTime ?? 0
+        snap.recorder?.stop()
+        let measured = snap.outputURL.flatMap { try? AVAudioFile(forReading: $0) }.map {
             $0.processingFormat.sampleRate > 0 ? Double($0.length) / $0.processingFormat.sampleRate : 0
         } ?? 0
-        let elapsed = max(live.isFinite ? live : 0, maxObservedElapsed, measured)
-        maxObservedElapsed = 0; deactivateSession()
-        return elapsed
+        Self.deactivateSessionIfNeeded(snap.hasActiveSession)
+        return max(live.isFinite ? live : 0, snap.observed, measured)
     }
 
-    func cancelRecording() {
-        recorder?.stop(); recorder?.deleteRecording(); recorder = nil; outputURL = nil; maxObservedElapsed = 0
-        deactivateSession()
+    func cancelRecording() { cancelRecordingOffMain() }
+
+    nonisolated func cancelRecordingOffMain() {
+        let snap = state.withLock { box -> Snapshot in
+            let s = Snapshot(recorder: box.recorder, hasActiveSession: box.hasActiveSession, outputURL: box.outputURL, observed: box.maxObservedElapsed)
+            box.recorder = nil; box.outputURL = nil; box.maxObservedElapsed = 0; box.hasActiveSession = false
+            return s
+        }
+        snap.recorder?.stop(); snap.recorder?.deleteRecording()
+        Self.deactivateSessionIfNeeded(snap.hasActiveSession)
     }
 
-    private func deactivateSession() {
-        guard hasActiveSession else { return }
-        hasActiveSession = false
+    private nonisolated func deactivateSessionOffMain() {
+        let active = state.withLock { box -> Bool in let was = box.hasActiveSession; box.hasActiveSession = false; return was }
+        Self.deactivateSessionIfNeeded(active)
+    }
+
+    private nonisolated static func deactivateSessionIfNeeded(_ active: Bool) {
+        guard active else { return }
         #if os(iOS)
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         #endif
@@ -102,7 +130,7 @@ final class AVFoundationVoiceRecordingBackend: VoiceRecordingBackend {
 @MainActor
 @Observable
 final class VoiceRecorder {
-    static var encodingSettings: [String: Any] {
+    nonisolated static var encodingSettings: [String: Any] {
         [
             AVFormatIDKey: Int(kAudioFormatMPEG4AAC), AVSampleRateKey: VoiceMemoryRules.sampleRateHz,
             AVNumberOfChannelsKey: VoiceMemoryRules.channelCount, AVEncoderBitRateKey: VoiceMemoryRules.targetBitRateBps,
@@ -120,6 +148,7 @@ final class VoiceRecorder {
     private let onWillStartRecording: (@MainActor () -> Void)?
     private let meterIntervalNanoseconds: UInt64
     private var activeOutputURL: URL?
+    private var isTransitioning = false
     private var meterSamples: [Float] = []
     private var maxObservedElapsed: TimeInterval = 0
     private nonisolated(unsafe) var meterTask: Task<Void, Never>?
@@ -156,7 +185,7 @@ final class VoiceRecorder {
 
     func startRecording() throws {
         guard isEnabled() else { throw VoiceRecorderError.featureDisabled }
-        guard state == .idle else { throw VoiceRecorderError.alreadyRecording }
+        guard state == .idle, !isTransitioning else { throw VoiceRecorderError.alreadyRecording }
         TestDataIsolationGuard.assertSafeFileURL(stagingDirectory, purpose: "VoiceRecorder.start")
         try FileManager.default.createDirectory(at: stagingDirectory, withIntermediateDirectories: true)
         let outputURL = stagingDirectory.appendingPathComponent("voice-\(UUID().uuidString).\(VoiceMemoryRules.fileExtension)")
@@ -169,14 +198,51 @@ final class VoiceRecorder {
         startMeterLoop()
     }
 
+    /// Starts recording with directory creation and live AVFoundation setup off the main thread.
+    func startRecordingAsync() async throws {
+        guard isEnabled() else { throw VoiceRecorderError.featureDisabled }
+        guard state == .idle, !isTransitioning else { throw VoiceRecorderError.alreadyRecording }
+        TestDataIsolationGuard.assertSafeFileURL(stagingDirectory, purpose: "VoiceRecorder.start")
+        isTransitioning = true; defer { isTransitioning = false }
+        let dir = stagingDirectory
+        let outputURL = dir.appendingPathComponent("voice-\(UUID().uuidString).\(VoiceMemoryRules.fileExtension)")
+        onWillStartRecording?()
+        let liveBackend = backend as? AVFoundationVoiceRecordingBackend
+        do {
+            try await Task.detached(priority: .userInitiated) {
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                if let liveBackend { try liveBackend.prepareAndStartOffMain(outputURL: outputURL, settings: Self.encodingSettings) }
+            }.value
+            if liveBackend == nil { try backend.prepareAndStart(outputURL: outputURL, settings: Self.encodingSettings) }
+        } catch let error as VoiceRecorderError { throw error }
+        catch { MomentsLog.error(.app, "voiceRecorderStartFailed", error: error); throw VoiceRecorderError.backendFailed }
+        activeOutputURL = outputURL; meterSamples = []; livePeaks = []; maxObservedElapsed = 0
+        state = .recording(elapsedSeconds: 0, inWarningWindow: false)
+        startMeterLoop()
+    }
+
     func stopRecording() throws -> FinishedVoiceRecording { try finalizeActiveRecording(reason: nil) }
+    func stopRecordingAsync() async throws -> FinishedVoiceRecording { try await finalizeActiveRecordingAsync(reason: nil) }
     func cancelRecording() {
         meterTask?.cancel(); meterTask = nil; backend.cancelRecording()
         if let url = activeOutputURL { try? FileManager.default.removeItem(at: url) }
         activeOutputURL = nil; meterSamples = []; livePeaks = []; maxObservedElapsed = 0; state = .idle
     }
+    func cancelRecordingDetached() {
+        meterTask?.cancel(); meterTask = nil
+        let url = activeOutputURL, liveBackend = backend as? AVFoundationVoiceRecordingBackend
+        activeOutputURL = nil; meterSamples = []; livePeaks = []; maxObservedElapsed = 0; state = .idle
+        if liveBackend == nil { backend.cancelRecording() }
+        if liveBackend != nil || url != nil {
+            Task.detached(priority: .utility) {
+                liveBackend?.cancelRecordingOffMain()
+                if let url { try? FileManager.default.removeItem(at: url) }
+            }
+        }
+    }
     @discardableResult func handleAudioInterruption() -> FinishedVoiceRecording? { autoFinalizeIfRecording(reason: .audioInterruption) }
     @discardableResult func handleSceneEnteredBackground() -> FinishedVoiceRecording? { autoFinalizeIfRecording(reason: .enteredBackground) }
+    @discardableResult func handleSceneEnteredBackgroundAsync() async -> FinishedVoiceRecording? { await autoFinalizeIfRecordingAsync(reason: .enteredBackground) }
     func pollMeterTick() {
         guard case .recording = state else { return }
         let raw = backend.currentTime()
@@ -185,8 +251,15 @@ final class VoiceRecorder {
         meterSamples.append(peak)
         livePeaks.append(peak)
         if livePeaks.count > WaveformBins.binCount { livePeaks.removeFirst(livePeaks.count - WaveformBins.binCount) }
-        if maxObservedElapsed >= VoiceMemoryRules.maximumDurationSeconds { _ = autoFinalizeIfRecording(reason: .reachedMaxDuration) }
-        else { state = .recording(elapsedSeconds: maxObservedElapsed, inWarningWindow: VoiceMemoryRules.isInWarningWindow(elapsed: maxObservedElapsed)) }
+        if maxObservedElapsed >= VoiceMemoryRules.maximumDurationSeconds {
+            if backend is AVFoundationVoiceRecordingBackend {
+                Task { @MainActor [weak self] in _ = await self?.autoFinalizeIfRecordingAsync(reason: .reachedMaxDuration) }
+            } else {
+                _ = autoFinalizeIfRecording(reason: .reachedMaxDuration)
+            }
+        } else {
+            state = .recording(elapsedSeconds: maxObservedElapsed, inWarningWindow: VoiceMemoryRules.isInWarningWindow(elapsed: maxObservedElapsed))
+        }
     }
     private func startMeterLoop() {
         meterTask?.cancel(); let interval = meterIntervalNanoseconds
@@ -203,13 +276,38 @@ final class VoiceRecorder {
         do { let finished = try finalizeActiveRecording(reason: reason); onAutoFinalized?(finished); return finished }
         catch { onAutoDiscarded?(reason); return nil }
     }
+    private func autoFinalizeIfRecordingAsync(reason: VoiceAutoFinalizeReason) async -> FinishedVoiceRecording? {
+        guard case .recording = state else { return nil }
+        do { let finished = try await finalizeActiveRecordingAsync(reason: reason); onAutoFinalized?(finished); return finished }
+        catch { onAutoDiscarded?(reason); return nil }
+    }
 
     private func finalizeActiveRecording(reason: VoiceAutoFinalizeReason?) throws -> FinishedVoiceRecording {
         guard case .recording = state, let outputURL = activeOutputURL else { throw VoiceRecorderError.notRecording }
         meterTask?.cancel(); meterTask = nil
         let rawElapsed = backend.finishRecording()
-        let effectiveElapsed = max(rawElapsed.isFinite ? rawElapsed : 0, maxObservedElapsed), samples = meterSamples
+        let observed = maxObservedElapsed, samples = meterSamples
         activeOutputURL = nil; meterSamples = []; livePeaks = []; maxObservedElapsed = 0; state = .idle
+        return try Self.finalizePayload(outputURL: outputURL, rawElapsed: rawElapsed, observedElapsed: observed, samples: samples, reason: reason)
+    }
+
+    private func finalizeActiveRecordingAsync(reason: VoiceAutoFinalizeReason?) async throws -> FinishedVoiceRecording {
+        guard case .recording = state, let outputURL = activeOutputURL else { throw VoiceRecorderError.notRecording }
+        meterTask?.cancel(); meterTask = nil
+        let observed = maxObservedElapsed, samples = meterSamples, liveBackend = backend as? AVFoundationVoiceRecordingBackend
+        activeOutputURL = nil; meterSamples = []; livePeaks = []; maxObservedElapsed = 0; state = .idle
+        let mockElapsed: TimeInterval? = liveBackend == nil ? backend.finishRecording() : nil
+        return try await Task.detached(priority: .userInitiated) {
+            let rawElapsed = liveBackend?.finishRecordingOffMain() ?? mockElapsed ?? 0
+            return try Self.finalizePayload(outputURL: outputURL, rawElapsed: rawElapsed, observedElapsed: observed, samples: samples, reason: reason)
+        }.value
+    }
+
+    private nonisolated static func finalizePayload(
+        outputURL: URL, rawElapsed: TimeInterval, observedElapsed: TimeInterval,
+        samples: [Float], reason: VoiceAutoFinalizeReason?
+    ) throws -> FinishedVoiceRecording {
+        let effectiveElapsed = max(rawElapsed.isFinite ? rawElapsed : 0, observedElapsed)
         switch VoiceMemoryRules.evaluateRecording(durationSeconds: effectiveElapsed) {
         case .tooShort:
             try? FileManager.default.removeItem(at: outputURL); throw VoiceRecorderError.tooShort
