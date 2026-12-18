@@ -157,6 +157,54 @@ final class ChaptersBlindBoxTests: XCTestCase {
         XCTAssertEqual(ChapterEpigraphStore.resolve(ref: ref, trip: unlockedTrip, collectionMemories: [], ritualsEnabled: true)?.text, secret)
     }
 
+    func testCollapsedBurstStackNeverCrossUnmasksSealedPartnerMemoryOnSiblingFrame() throws {
+        let secretOnB = "Burst frame B sealed partner secret"
+        let ownOnA = TimelineMemorySnippet(
+            id: "frame-a-memory-0",
+            text: "My own memory on burst frame A",
+            authorRaw: MemoryAuthor.me.rawValue,
+            isOwn: true,
+            memoryID: "mem-own-a"
+        )
+        let sealedOnB = TimelineMemorySnippet(
+            id: "frame-b-memory-0",
+            text: secretOnB,
+            authorRaw: MemoryAuthor.partner.rawValue,
+            isOwn: false,
+            memoryID: "mem-sealed-b",
+            isSealedUntilBothWritten: true
+        )
+        let frameA = TimelineItemSnapshot(id: "frame-a", date: baseDate, memories: [ownOnA])
+        let frameB = TimelineItemSnapshot(id: "frame-b", date: baseDate.addingTimeInterval(0.3), memories: [sealedOnB])
+
+        let blocks = ChapterEditorialLayout.blocks(
+            shownItems: [(item: frameA, count: 2)],
+            allPlaceItems: [frameA, frameB],
+            stackMembers: { _ in ["frame-a", "frame-b"] }
+        )
+        guard case let .featured(entry) = try XCTUnwrap(blocks.first) else {
+            return XCTFail("Expected a featured block for the collapsed burst stack")
+        }
+        XCTAssertEqual(entry.memories.map(\.memoryID), ["mem-own-a", "mem-sealed-b"])
+
+        // Flag off: byte-identical to main (frame B text visible).
+        let offDisplayB = entry.display(for: sealedOnB, ritualsEnabled: false)
+        XCTAssertFalse(offDisplayB.isMasked)
+        XCTAssertEqual(offDisplayB.text, secretOnB)
+
+        // Flag on: own memory on frame A MUST NOT unseal partner memory on frame B.
+        let onDisplayA = entry.display(for: ownOnA, ritualsEnabled: true)
+        XCTAssertFalse(onDisplayA.isMasked)
+        XCTAssertEqual(onDisplayA.text, ownOnA.text)
+
+        let onDisplayB = entry.display(for: sealedOnB, ritualsEnabled: true)
+        XCTAssertTrue(onDisplayB.isMasked, "own memory on burst frame A must never unmask sealed partner memory on frame B")
+        XCTAssertEqual(onDisplayB.text, BlindBoxVisibility.sealedPartnerPlaceholder)
+        XCTAssertFalse(onDisplayB.text.contains(secretOnB))
+        XCTAssertFalse(onDisplayB.showsComments)
+        XCTAssertFalse(onDisplayB.allowsEpigraph)
+    }
+
     // MARK: - TripMemoryLines Translation Queue & ChapterCoverPicking
 
     func testChapterTranslationQueueAndCoverWordsSkipSealedPartnerMemoriesWhenFlagOn() {

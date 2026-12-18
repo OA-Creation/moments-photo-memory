@@ -5424,7 +5424,7 @@ struct TripPlaceBlock: View {
             ForEach(entry.memories) { memory in
                 let refID = memory.memoryID.isEmpty ? memory.id : memory.memoryID
                 let ref = ChapterEpigraphStore.photoRef(refID)
-                let display = ChapterFeaturedMemoryDisplay.resolve(memory, among: entry.memories)
+                let display = entry.display(for: memory)
                 let isEpigraph = display.allowsEpigraph && epigraphRef == ref
                 let authorLabel = AuthorNames.label(isOwn: memory.isOwn, myName: myName, partnerName: partnerName)
                 let accent = memory.isOwn ? Paper.accent : Paper.partner

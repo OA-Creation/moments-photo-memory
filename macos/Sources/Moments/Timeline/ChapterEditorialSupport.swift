@@ -267,7 +267,23 @@ enum ChapterEditorialLayout {
         let item: TimelineItemSnapshot
         let stackCount: Int
         let memories: [TimelineMemorySnippet]
+        /// Owning photo's memories keyed by `TimelineMemorySnippet.id` so a collapsed
+        /// burst stack never evaluates one frame's sealed partner memory against a
+        /// different burst frame's own memory.
+        var siblingsBySnippetID: [String: [TimelineMemorySnippet]] = [:]
         var id: String { item.id }
+
+        func display(
+            for memory: TimelineMemorySnippet,
+            ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled
+        ) -> ChapterFeaturedMemoryDisplay {
+            let siblings = siblingsBySnippetID[memory.id] ?? item.memories
+            return ChapterFeaturedMemoryDisplay.resolve(
+                memory,
+                among: siblings,
+                ritualsEnabled: ritualsEnabled
+            )
+        }
     }
 
     struct GalleryItem: Identifiable, Equatable {
@@ -307,6 +323,7 @@ enum ChapterEditorialLayout {
             let memberIDs = shown.count > 1 ? stackMembers(shown.item.id) : [shown.item.id]
             var seenMemoryKeys = Set<String>()
             var authoredMemories: [TimelineMemorySnippet] = []
+            var siblingsBySnippetID: [String: [TimelineMemorySnippet]] = [:]
             for memberID in memberIDs {
                 let candidate = placeByID[memberID] ?? (memberID == shown.item.id ? shown.item : nil)
                 guard let candidate else { continue }
@@ -316,6 +333,7 @@ enum ChapterEditorialLayout {
                     let dedupKey = snippet.memoryID.isEmpty ? snippet.id : snippet.memoryID
                     if seenMemoryKeys.insert(dedupKey).inserted {
                         authoredMemories.append(snippet)
+                        siblingsBySnippetID[snippet.id] = candidate.memories
                     }
                 }
             }
@@ -324,7 +342,8 @@ enum ChapterEditorialLayout {
                 result.append(.featured(FeaturedEntry(
                     item: shown.item,
                     stackCount: shown.count,
-                    memories: authoredMemories
+                    memories: authoredMemories,
+                    siblingsBySnippetID: siblingsBySnippetID
                 )))
             } else {
                 pendingGallery.append(GalleryItem(item: shown.item, count: shown.count))
