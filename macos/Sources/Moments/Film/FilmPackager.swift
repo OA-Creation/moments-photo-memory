@@ -53,14 +53,47 @@ enum FilmPackager {
 
     // MARK: Words, days, places and people
 
+    static let charactersReferenceID = "characters-reference"
+    static let chapterGroupIDPrefix = "chapter."
+
+    /// Resolves the chapter's real title from SwiftData so a partner's private
+    /// chapter name can never leak into a film package, persisted film record, or
+    /// the shared Film Relay. Fails closed (`nil`) whenever the chapter record is
+    /// missing or unreadable, never falling back to a caller-supplied display title.
+    static func realTitleForSharing(chapterID: String, container: ModelContainer) -> String? {
+        let context = ModelContext(container)
+        var tripDescriptor = FetchDescriptor<Trip>(predicate: #Predicate { $0.id == chapterID })
+        tripDescriptor.fetchLimit = 1
+        if let trip = try? context.fetch(tripDescriptor).first {
+            return ChapterDisplayTitleResolver.realTitleForSharing(trip)
+        }
+        if chapterID.hasPrefix(chapterGroupIDPrefix) {
+            let groupID = String(chapterID.dropFirst(chapterGroupIDPrefix.count))
+            let chapterKind = UserGroup.Kind.chapter.rawValue
+            var groupDescriptor = FetchDescriptor<UserGroup>(
+                predicate: #Predicate { $0.id == groupID && $0.kindRaw == chapterKind }
+            )
+            groupDescriptor.fetchLimit = 1
+            if let group = try? context.fetch(groupDescriptor).first {
+                return group.name
+            }
+        }
+        if chapterID == charactersReferenceID || chapterID == FilmDirector.charactersID {
+            return String(localized: "Characters")
+        }
+        return nil
+    }
+
     /// Reads the chapter on a context of its own. `isRelayOwner`: this Mac set
     /// up the relay, so its person is "A" in every film (the partner's "B").
     static func prepare(_ trip: TimelineTrip, title: String, kind: String, isRelayOwner: Bool, character: FilmJSON?,
                         container: ModelContainer, relations: PersonRelations = PeopleRelationStore.relations(),
                         knownPlaces: KnownPlaceBook = KnownPlaceStore.book(),
                         ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled) throws -> Prepared {
+        let sharingTitle = realTitleForSharing(chapterID: trip.id, container: container)
+            ?? (kind == FilmJob.Kind.character.rawValue ? String(localized: "Characters") : "")
         let book = try MemoryBookCollector.book(
-            trip, title: title, startDate: nil, endDate: nil,
+            trip, title: sharingTitle, startDate: nil, endDate: nil,
             container: container, ritualsEnabled: ritualsEnabled,
             voiceMemoriesEnabled: false
         )
@@ -157,7 +190,7 @@ enum FilmPackager {
         for note in book.document.chapterMemories { memories.append(.init(scope: .chapter, by: author(note.isOwn), text: note.text)) }
 
         let input = FilmPackage.Input(
-            title: title, kind: kind,
+            title: sharingTitle, kind: kind,
             startDate: book.document.startDate, endDate: book.document.endDate,
             people: people, days: days, route: routePoints,
             photos: photos, memories: memories, placeNotes: placeNotes,
@@ -307,10 +340,11 @@ enum FilmPackager {
         let calendar = Calendar.current
         if let best = bestTrip {
             let snapshots = best.items.map { TimelineItemSnapshot(item: $0) }
-            let source = TimelineSourceTrip(id: best.trip.id, name: best.trip.effectiveName, itemIDs: best.items.map(\.id))
+            let realTitle = ChapterDisplayTitleResolver.realTitleForSharing(best.trip)
+            let source = TimelineSourceTrip(id: best.trip.id, name: realTitle, itemIDs: best.items.map(\.id))
             let doc = TimelineBuilder(calendar: calendar).build(items: snapshots, trips: [source])
             if let built = doc.trips.first(where: { $0.id == best.trip.id }) {
-                return (built, best.trip.effectiveName)
+                return (built, realTitle)
             }
         }
 
@@ -324,7 +358,7 @@ enum FilmPackager {
             .prefix(80)
         let picked = prioritized.compactMap { itemByID[$0.id] }
         guard !picked.isEmpty else { return nil }
-        let syntheticID = "characters-reference"
+        let syntheticID = Self.charactersReferenceID
         let title = String(localized: "Characters")
         let snapshots = picked.map { TimelineItemSnapshot(item: $0) }
         let source = TimelineSourceTrip(id: syntheticID, name: title, itemIDs: picked.map(\.id))
