@@ -235,4 +235,48 @@ final class MacDailyFeedTests: XCTestCase {
         XCTAssertEqual(fallbackReply.authorDisplayName, AuthorNames.label(isOwn: true, myName: "", partnerName: ""))
         XCTAssertFalse(fallbackReply.authorDisplayName.isEmpty)
     }
+
+    func testDailyPreviewLoaderValidatesAndDecodesOffMainThread() async throws {
+        let tempFolder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MacDailyPreviewLoaderTests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempFolder) }
+        let previews = SharedPreviewFiles(folder: tempFolder)
+        let presence = PreviewPresence()
+
+        let colorSpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let ctx = try XCTUnwrap(CGContext(
+            data: nil, width: 64, height: 48, bitsPerComponent: 8, bytesPerRow: 0,
+            space: colorSpace, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ))
+        ctx.setFillColor(red: 0.8, green: 0.7, blue: 0.6, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: 64, height: 48))
+        let rendered = try XCTUnwrap(SharedPreview.render(try XCTUnwrap(ctx.makeImage()), maxPixelSize: 64, stripMetadata: true))
+        let momentID = "preview-offmain-1"
+        _ = try previews.write(rendered.data, mediaID: SharedPreview.dailyMomentPreviewKey(momentID: momentID))
+
+        final class ThreadFlag: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value: Bool?
+            func record(_ isMain: Bool) { lock.lock(); value = isMain; lock.unlock() }
+            var ranOnMain: Bool? { lock.lock(); defer { lock.unlock() }; return value }
+        }
+        let flag = ThreadFlag()
+        let decoded = await MacDailyPreviewLoader.loadThumbnail(
+            momentID: momentID,
+            maxPixelSize: 64,
+            files: previews,
+            presence: presence,
+            onBackgroundWorkStart: { flag.record(Thread.isMainThread) }
+        )
+        XCTAssertEqual(flag.ranOnMain, false, "Preview URL validation and decode must execute off the main thread")
+        XCTAssertNotNil(decoded)
+
+        let missing = await MacDailyPreviewLoader.loadThumbnail(
+            momentID: "no-such-moment",
+            maxPixelSize: 64,
+            files: previews,
+            presence: presence
+        )
+        XCTAssertNil(missing)
+    }
 }
