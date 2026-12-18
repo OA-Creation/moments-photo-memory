@@ -1,5 +1,7 @@
 import Foundation
 import MomentsCore
+import Observation
+import os
 import XCTest
 @testable import MomentsPhone
 
@@ -544,5 +546,119 @@ final class PhoneChapterSearchIT3Tests: XCTestCase {
         controller.resyncOnAppear("   ")
         XCTAssertEqual(controller.debouncedQuery, "")
         XCTAssertNil(controller.matchingChapterIDs)
+    }
+
+    func testSearchTaskKeySkipsTranslationRevisionsWhileQueryIsEmptyAndTracksWhenActive() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("it3-search-task-key-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let cache = TranslationCache(directoryURL: tempDir)
+        let feeder = TranslationSearchFeeder()
+        feeder.attach(cache: cache, loadSynchronously: true)
+        defer { feeder.detach(clearIndex: false) }
+
+        let coordinator = TranslationCoordinator(engine: PhoneSearchStubTranslationEngine(), cache: cache)
+        let searchCache = PhoneChapterSearchTranslationCache()
+        _ = await searchCache.loadOnceIfNeeded(coordinator: coordinator)
+        defer { searchCache.resetForTests() }
+
+        let controller = ChaptersSearchController()
+
+        // Empty query: reading searchTaskKey must return a constant key and must NOT
+        // subscribe to TranslationSearchFeeder.revision or PhoneChapterSearchTranslationCache.revision.
+        let invalidatedWhileEmpty = OSAllocatedUnfairLock(initialState: false)
+        let emptyKeyBefore = withObservationTracking {
+            ChaptersPage.makeSearchTaskKey(
+                searchController: controller,
+                shelfRevision: 1,
+                commentsRevision: 1,
+                peopleRevision: 1,
+                translationCache: searchCache,
+                translationFeeder: feeder
+            )
+        } onChange: {
+            invalidatedWhileEmpty.withLock { $0 = true }
+        }
+        XCTAssertEqual(emptyKeyBefore, "")
+
+        let feederRevBefore = feeder.revision
+        let cacheRevBefore = searchCache.revision
+        let hashA = TranslationCacheKey.hashText("Abends Ramen gegessen.")
+        feeder.applyEvent(.updated(translationsBySourceHash: [hashA: ["晚上吃了拉面。"]], version: 1), from: cache)
+        searchCache.applyEvent(.updated(translationsBySourceHash: [hashA: ["晚上吃了拉面。"]], version: 1), from: cache)
+        XCTAssertGreaterThan(feeder.revision, feederRevBefore, "Feeder revision must bump")
+        XCTAssertGreaterThan(searchCache.revision, cacheRevBefore, "Search cache revision must bump")
+        XCTAssertFalse(
+            invalidatedWhileEmpty.withLock { $0 },
+            "Translation revision bumps with an empty search query must not trigger ChaptersPage observation invalidation"
+        )
+
+        let emptyKeyAfter = ChaptersPage.makeSearchTaskKey(
+            searchController: controller,
+            shelfRevision: 1,
+            commentsRevision: 1,
+            peopleRevision: 1,
+            translationCache: searchCache,
+            translationFeeder: feeder
+        )
+        XCTAssertEqual(emptyKeyAfter, emptyKeyBefore, "Key must stay constant while query is empty")
+
+        // Active query: searchTaskKey must include and observe TranslationSearchFeeder.revision
+        // and PhoneChapterSearchTranslationCache.revision.
+        controller.resyncOnAppear("ramen")
+        let invalidatedByFeeder = OSAllocatedUnfairLock(initialState: false)
+        let activeKeyBefore = withObservationTracking {
+            ChaptersPage.makeSearchTaskKey(
+                searchController: controller,
+                shelfRevision: 1,
+                commentsRevision: 1,
+                peopleRevision: 1,
+                translationCache: searchCache,
+                translationFeeder: feeder
+            )
+        } onChange: {
+            invalidatedByFeeder.withLock { $0 = true }
+        }
+        XCTAssertFalse(activeKeyBefore.isEmpty)
+
+        let hashB = TranslationCacheKey.hashText("Frühstück am Fluss.")
+        feeder.applyEvent(.updated(translationsBySourceHash: [hashB: ["河边早餐。"]], version: 2), from: cache)
+        XCTAssertTrue(
+            invalidatedByFeeder.withLock { $0 },
+            "Feeder revision bump while searching must trigger ChaptersPage observation invalidation"
+        )
+
+        let invalidatedByCache = OSAllocatedUnfairLock(initialState: false)
+        let activeKeyAfterFeeder = withObservationTracking {
+            ChaptersPage.makeSearchTaskKey(
+                searchController: controller,
+                shelfRevision: 1,
+                commentsRevision: 1,
+                peopleRevision: 1,
+                translationCache: searchCache,
+                translationFeeder: feeder
+            )
+        } onChange: {
+            invalidatedByCache.withLock { $0 = true }
+        }
+        XCTAssertNotEqual(activeKeyAfterFeeder, activeKeyBefore, "Active search key must change when feeder revision bumps")
+
+        searchCache.applyEvent(.updated(translationsBySourceHash: [hashB: ["河边早餐。"]], version: 2), from: cache)
+        XCTAssertTrue(
+            invalidatedByCache.withLock { $0 },
+            "Search cache revision bump while searching must trigger ChaptersPage observation invalidation"
+        )
+
+        let activeKeyAfterCache = ChaptersPage.makeSearchTaskKey(
+            searchController: controller,
+            shelfRevision: 1,
+            commentsRevision: 1,
+            peopleRevision: 1,
+            translationCache: searchCache,
+            translationFeeder: feeder
+        )
+        XCTAssertNotEqual(activeKeyAfterCache, activeKeyAfterFeeder, "Active search key must change when search cache revision bumps")
     }
 }

@@ -293,8 +293,27 @@ struct ChaptersPage: View {
     }
 
     private var searchTaskKey: String {
-        guard !searchController.debouncedQuery.isEmpty else { return "" }
-        return "\(searchController.debouncedQuery)|\(searchController.resyncRevision)|\(shelf.revision)|\(actions.commentsRevision)|\(people?.revision ?? 0)|\(PhoneChapterSearchTranslationCache.shared.revision)|\(TranslationSearchFeeder.shared.revision)"
+        Self.makeSearchTaskKey(
+            searchController: searchController,
+            shelfRevision: shelf.revision,
+            commentsRevision: actions.commentsRevision,
+            peopleRevision: people?.revision ?? 0,
+            translationCache: PhoneChapterSearchTranslationCache.shared,
+            translationFeeder: TranslationSearchFeeder.shared
+        )
+    }
+
+    static func makeSearchTaskKey(
+        searchController: ChaptersSearchController,
+        shelfRevision: @autoclosure () -> Int,
+        commentsRevision: @autoclosure () -> Int,
+        peopleRevision: @autoclosure () -> Int,
+        translationCache: PhoneChapterSearchTranslationCache,
+        translationFeeder: TranslationSearchFeeder
+    ) -> String {
+        let query = searchController.debouncedQuery
+        guard !query.isEmpty else { return "" }
+        return "\(query)|\(searchController.resyncRevision)|\(shelfRevision())|\(commentsRevision())|\(peopleRevision())|\(translationCache.revision)|\(translationFeeder.revision)"
     }
 
     private func visibleCards(using result: ChapterFilterResult?, matchingSearchIDs: Set<String>?) -> [ChapterCard] {
