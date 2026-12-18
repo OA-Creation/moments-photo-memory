@@ -1,0 +1,157 @@
+import XCTest
+
+/// Verifies Line CA1b on Mac Recent:
+/// - Feature flag off by default hides all couple-ritual entry points.
+/// - With `-MomentsCoupleRituals YES`, the days-together one-line capsule sits
+///   directly under the Recent large title, Important Days keeps reminders off
+///   by default, due time capsules appear in the single Today slot and open cleanly,
+///   sealed capsules hide their body, and the author can retract & re-seal within 24 h.
+final class MomentsCoupleRitualsRecentUITests: XCTestCase {
+    private let timeout: TimeInterval = 15
+
+    override func setUp() {
+        super.setUp()
+        continueAfterFailure = false
+    }
+
+    func testCoupleRitualsHiddenWhenFlagOff() {
+        let app = launchRecent(language: "zh-Hans", locale: "zh_CN", extraArguments: [])
+        XCTAssertTrue(element(app, "recent.title").waitForExistence(timeout: timeout))
+        XCTAssertFalse(element(app, "recent.daysTogether").waitForExistence(timeout: 2), "Days capsule must stay hidden when CoupleRitualsFlag is off")
+        XCTAssertFalse(element(app, "recent.capsule.compose").exists, "Seal button must stay hidden when CoupleRitualsFlag is off")
+        XCTAssertFalse(element(app, "recent.todayCapsule").exists, "Due capsule card must stay hidden when CoupleRitualsFlag is off")
+        app.terminate()
+    }
+
+    func testDaysCapsuleImportantDatesAndTimeCapsuleFlowsInChinese() {
+        let app = launchRecent(
+            language: "zh-Hans",
+            locale: "zh_CN",
+            extraArguments: ["-MomentsCoupleRituals", "YES", "-MomentsUITestCoupleRitualsSeed"]
+        )
+
+        let title = element(app, "recent.title")
+        let daysCapsule = element(app, "recent.daysTogether")
+        XCTAssertTrue(title.waitForExistence(timeout: timeout))
+        XCTAssertTrue(daysCapsule.waitForExistence(timeout: timeout), "Expected days-together capsule when flag is on")
+        XCTAssertGreaterThan(daysCapsule.frame.minY, title.frame.minY, "Days capsule must sit below the Recent large title (maple 12-16)")
+
+        let todayCapsule = element(app, "recent.todayCapsule")
+        XCTAssertTrue(todayCapsule.waitForExistence(timeout: timeout), "Expected seeded due capsule in Today slot")
+
+        // Verify sealed capsule hides its secret body while showing 24h retract button.
+        let retractButton = element(app, "recent.capsule.retract.seed-sealed")
+        XCTAssertTrue(retractButton.waitForExistence(timeout: timeout), "Expected 24h Retract & edit button for author's sealed capsule")
+        XCTAssertFalse(app.staticTexts["Secret body that must stay hidden until unlock day."].exists, "Sealed capsule body must never leak")
+
+        Thread.sleep(forTimeInterval: 0.6)
+        capture(app, "ca1b-mac-recent-zh")
+
+        // 1. Open due time capsule and verify warm-paper letter reader + per-person opened persistence.
+        let openDue = element(app, "recent.todayCapsule.open")
+        XCTAssertTrue(openDue.waitForExistence(timeout: timeout))
+        openDue.click()
+
+        let readSheet = element(app, "capsule.read.sheet")
+        XCTAssertTrue(readSheet.waitForExistence(timeout: timeout), "Expected read letter sheet")
+        XCTAssertTrue(element(app, "capsule.read.body").waitForExistence(timeout: timeout))
+        Thread.sleep(forTimeInterval: 0.5)
+        capture(app, "ca1b-mac-capsule-open-zh")
+
+        element(app, "capsule.read.done").click()
+        XCTAssertTrue(waitUntilGone(readSheet, timeout: 6))
+        XCTAssertTrue(waitUntilGone(todayCapsule, timeout: 6), "Opened capsule must leave the due Today slot")
+        XCTAssertTrue(element(app, "recent.capsule.read.seed-due").waitForExistence(timeout: timeout), "Opened capsule stays readable")
+
+        // 2. Open Important Days sheet, verify reminder toggle defaults OFF, and add a new date.
+        daysCapsule.click()
+        let milestonesSheet = element(app, "milestones.sheet")
+        XCTAssertTrue(milestonesSheet.waitForExistence(timeout: timeout))
+        XCTAssertTrue(element(app, "milestones.hero").waitForExistence(timeout: timeout))
+
+        let reminderToggle = element(app, "milestones.reminder.toggle")
+        XCTAssertTrue(reminderToggle.waitForExistence(timeout: timeout))
+        XCTAssertEqual(reminderToggle.value as? Int ?? 0, 0, "Milestone reminders must be OFF by default")
+
+        element(app, "milestones.add.toggle").click()
+        let titleField = element(app, "milestones.add.title")
+        XCTAssertTrue(titleField.waitForExistence(timeout: timeout))
+        titleField.click()
+        titleField.typeText("第一次看雪")
+        element(app, "milestones.add.save").click()
+        XCTAssertTrue(app.staticTexts["第一次看雪"].waitForExistence(timeout: timeout))
+
+        Thread.sleep(forTimeInterval: 0.5)
+        capture(app, "ca1b-mac-important-days-zh")
+
+        element(app, "milestones.done").click()
+        XCTAssertTrue(waitUntilGone(milestonesSheet, timeout: 6))
+
+        // 3. Retract & edit sealed capsule within 24 h.
+        retractButton.click()
+        let sealSheet = element(app, "capsule.seal.sheet")
+        XCTAssertTrue(sealSheet.waitForExistence(timeout: timeout))
+        XCTAssertTrue(element(app, "capsule.seal.delete").waitForExistence(timeout: timeout), "Retract sheet offers Delete")
+        let sealTitle = element(app, "capsule.seal.title")
+        XCTAssertTrue(sealTitle.waitForExistence(timeout: timeout))
+        sealTitle.click()
+        sealTitle.typeKey("a", modifierFlags: .command)
+        sealTitle.typeText("明年冬天的信")
+        Thread.sleep(forTimeInterval: 0.4)
+        capture(app, "ca1b-mac-capsule-seal-zh")
+        element(app, "capsule.seal.confirm").click()
+        XCTAssertTrue(waitUntilGone(sealSheet, timeout: 6))
+        XCTAssertTrue(app.staticTexts["明年冬天的信"].waitForExistence(timeout: timeout))
+
+        app.terminate()
+    }
+
+    func testRecentDaysCapsuleFitsSmallWindowInEnglish() {
+        let app = launchRecent(
+            language: "en",
+            locale: "en_US",
+            extraArguments: ["-MomentsCoupleRituals", "YES", "-MomentsUITestCoupleRitualsSeed", "-MomentsUITestSmallWindow"]
+        )
+        let windowFrame = app.windows.firstMatch.frame
+        let daysCapsule = element(app, "recent.daysTogether")
+        XCTAssertTrue(daysCapsule.waitForExistence(timeout: timeout))
+        XCTAssertTrue(windowFrame.contains(daysCapsule.frame), "Days capsule must fit inside 900x600 window: \(daysCapsule.frame) vs \(windowFrame)")
+        Thread.sleep(forTimeInterval: 0.6)
+        capture(app, "ca1b-mac-recent-en-900x600")
+        app.terminate()
+    }
+
+    private func launchRecent(language: String, locale: String, extraArguments: [String]) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "-MomentsUITesting",
+            "-AppleLanguages", "(\(language))",
+            "-AppleLocale", locale
+        ] + extraArguments
+        app.launch()
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: timeout))
+        XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout: timeout))
+        app.assertForeground()
+        XCTAssertTrue(element(app, "recent.page").waitForExistence(timeout: timeout))
+        return app
+    }
+
+    private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: id).firstMatch
+    }
+
+    private func waitUntilGone(_ element: XCUIElement, timeout: TimeInterval) -> Bool {
+        let predicate = NSPredicate(format: "exists == false")
+        let exp = XCTNSPredicateExpectation(predicate: predicate, object: element)
+        return XCTWaiter().wait(for: [exp], timeout: timeout) == .completed
+    }
+
+    private func capture(_ app: XCUIApplication, _ name: String) {
+        let shot = app.windows.firstMatch.screenshot()
+        let attachment = XCTAttachment(screenshot: shot)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+}
