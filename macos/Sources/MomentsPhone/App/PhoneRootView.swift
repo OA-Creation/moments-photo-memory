@@ -361,7 +361,11 @@ private struct PhoneSessionView: View {
             if session.daily.isDailyCirclesEnabled, let undoBanner = session.daily.quickSend?.activeUndoBanner {
                 UndoSendBanner(
                     state: undoBanner,
-                    avatars: undoBanner.recipientNames.count == 1 ? [selfFace, partnerFace].compactMap { $0 } : []
+                    avatars: PhoneDailyUndoBannerAvatars.resolve(
+                        for: undoBanner,
+                        selfFace: selfFace,
+                        partnerFace: partnerFace
+                    )
                 ) {
                     handleUndoDailySend()
                 }
@@ -536,6 +540,20 @@ private struct PhoneSessionView: View {
         .overlay(alignment: .top) {
             StatusLayer(topPadding: PhoneMetrics.control + 12)
         }
+    }
+}
+
+/// Resolves face avatars for `UndoSendBanner`: only passes couple face photos when
+/// the active daily send targets `[.couple]` exclusively — never for a single friend
+/// circle or multi-circle send.
+enum PhoneDailyUndoBannerAvatars {
+    static func resolve(
+        for state: UndoSendBannerState,
+        selfFace: Image?,
+        partnerFace: Image?
+    ) -> [Image] {
+        guard state.isCoupleOnly else { return [] }
+        return [selfFace, partnerFace].compactMap { $0 }
     }
 }
 

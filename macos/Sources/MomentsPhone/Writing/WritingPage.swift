@@ -2889,7 +2889,7 @@ struct WritingPage: View {
             authorDisplayName: AuthorNames.label(isOwn: true, myName: myName, partnerName: partnerName)
         )
         let names = state.selectedSharedOptions.map(\.name)
-        let initials = state.selectedSharedOptions.prefix(2).compactMap { $0.avatarInitials.first }
+        let initials = WritingQuickSendActions.bannerAvatarInitials(for: state.selectedSharedOptions)
         let source = DailySendImageSource.deferred { snapshotImage?.jpegData(compressionQuality: 0.9) }
         if case .success(let item) = quickSend.enqueueSend(
             draft: draft, imageSource: source,

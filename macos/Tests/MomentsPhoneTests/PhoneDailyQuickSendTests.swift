@@ -619,6 +619,73 @@ final class PhoneDailyQuickSendTests: XCTestCase {
         }
         window.isHidden = true
     }
+
+    func testUndoBannerUsesBothUsInitialsAndNeverInjectsCoupleFacesForFriendCircles() async throws {
+        let couple = DailyRecipientOption(recipient: .couple, name: "Us", kind: .couple, memberCount: 2, avatarInitials: ["M", "S"])
+        let coffee = DailyRecipientOption(recipient: .circle(id: "c-coffee"), name: "Weekend Coffee", kind: .group, memberCount: 2, avatarInitials: ["J", "A"])
+        let solo = DailyRecipientOption(recipient: .circle(id: "c-solo"), name: "Mom", kind: .group, memberCount: 1, avatarInitials: ["W"])
+
+        // 1. Initials: single "Us" keeps BOTH initials ["M", "S"], single 2-member circle keeps ["J", "A"], single 1-member keeps ["W"], multi-select takes leading initial per target.
+        XCTAssertEqual(WritingQuickSendActions.bannerAvatarInitials(for: [couple]), ["M", "S"])
+        XCTAssertEqual(WritingQuickSendActions.bannerAvatarInitials(for: [coffee]), ["J", "A"])
+        XCTAssertEqual(WritingQuickSendActions.bannerAvatarInitials(for: [solo]), ["W"])
+        XCTAssertEqual(WritingQuickSendActions.bannerAvatarInitials(for: [couple, coffee]), ["M", "J"])
+
+        // 2. PhoneDailyQuickSend sets isCoupleOnly ONLY for [.couple] sends, never for 1 friend circle or multi-circle sends.
+        let container = try makeInMemoryContainer()
+        let coordinator = PhoneDailyQuickSend(container: container, dailyCirclesEnabled: { true })
+        let created = try await coordinator.createCircle(name: "Weekend Coffee")
+        let jpeg = try makeJPEGData()
+        let selfFace = Image(systemName: "person.circle")
+        let partnerFace = Image(systemName: "person.circle.fill")
+
+        // Couple-only send -> isCoupleOnly == true, couple faces allowed, both initials preserved.
+        let coupleDraft = DailySendDraft(id: "banner-couple", recipients: [.couple], remarkText: "Hi")
+        guard case .success = coordinator.enqueueSend(
+            draft: coupleDraft,
+            imageSource: .encodedData(jpeg),
+            recipientNames: ["Us"],
+            avatarInitials: WritingQuickSendActions.bannerAvatarInitials(for: [couple]),
+            hasPartnerShare: true
+        ) else { return XCTFail("Couple send should enqueue") }
+        let coupleBanner = try XCTUnwrap(coordinator.activeUndoBanner)
+        XCTAssertTrue(coupleBanner.isCoupleOnly)
+        XCTAssertEqual(coupleBanner.avatarInitials, ["M", "S"])
+        XCTAssertEqual(PhoneDailyUndoBannerAvatars.resolve(for: coupleBanner, selfFace: selfFace, partnerFace: partnerFace).count, 2)
+        _ = coordinator.undoActiveSend()
+
+        // Single friend circle -> recipientNames.count == 1, yet isCoupleOnly MUST be false and couple faces MUST NOT be injected.
+        let friendDraft = DailySendDraft(id: "banner-friend", recipients: [.circle(id: created.id)], remarkText: "Latte")
+        guard case .success = coordinator.enqueueSend(
+            draft: friendDraft,
+            imageSource: .encodedData(jpeg),
+            recipientNames: [created.name],
+            avatarInitials: ["W"],
+            hasPartnerShare: true
+        ) else { return XCTFail("Friend circle send should enqueue") }
+        let friendBanner = try XCTUnwrap(coordinator.activeUndoBanner)
+        XCTAssertEqual(friendBanner.recipientNames.count, 1)
+        XCTAssertFalse(friendBanner.isCoupleOnly, "Single friend circle must never be flagged as couple-only")
+        XCTAssertTrue(
+            PhoneDailyUndoBannerAvatars.resolve(for: friendBanner, selfFace: selfFace, partnerFace: partnerFace).isEmpty,
+            "Couple faces must never be shown for a single friend circle"
+        )
+        _ = coordinator.undoActiveSend()
+
+        // Multi-target (Us + friend circle) -> isCoupleOnly MUST be false and couple faces MUST NOT be injected.
+        let multiDraft = DailySendDraft(id: "banner-multi", recipients: [.couple, .circle(id: created.id)], remarkText: "Both")
+        guard case .success = coordinator.enqueueSend(
+            draft: multiDraft,
+            imageSource: .encodedData(jpeg),
+            recipientNames: ["Us", created.name],
+            avatarInitials: ["M", "W"],
+            hasPartnerShare: true
+        ) else { return XCTFail("Multi-target send should enqueue") }
+        let multiBanner = try XCTUnwrap(coordinator.activeUndoBanner)
+        XCTAssertFalse(multiBanner.isCoupleOnly)
+        XCTAssertTrue(PhoneDailyUndoBannerAvatars.resolve(for: multiBanner, selfFace: selfFace, partnerFace: partnerFace).isEmpty)
+        _ = coordinator.undoActiveSend()
+    }
 }
 
 private struct FailingOrRecordingDispatcher: DailySendDispatcher {

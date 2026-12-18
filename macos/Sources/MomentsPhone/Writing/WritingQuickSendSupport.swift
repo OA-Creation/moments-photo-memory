@@ -115,4 +115,14 @@ enum WritingQuickSendActions {
     static func shouldSendAfterCircleCreate(mode: CircleManageSheet.Mode, didCreate: Bool) -> Bool {
         didCreate && mode == .create(sendAfterCreating: true)
     }
+
+    /// Computes up to 2 initials for `UndoSendBanner`: preserves both initials for
+    /// a single selected target (such as `"Us"` -> `["M", "S"]` or a 2-member circle),
+    /// and takes the leading initial from each target when multi-selecting circles.
+    static func bannerAvatarInitials(for options: [DailyRecipientOption]) -> [String] {
+        if options.count == 1, let single = options.first {
+            return Array(single.avatarInitials.prefix(2))
+        }
+        return options.prefix(2).compactMap { $0.avatarInitials.first }
+    }
 }

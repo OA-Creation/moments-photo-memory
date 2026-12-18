@@ -191,13 +191,16 @@ public struct DailyQuickSendState: Equatable, Sendable {
 /// Pure display model for `UndoSendBanner` during the 5-second local undo window.
 public struct UndoSendBannerState: Equatable, Sendable {
     public let draftID: String; public let recipientNames: [String]; public let avatarInitials: [String]
+    public let isCoupleOnly: Bool
     public let remainingSeconds: TimeInterval; public let progress: Double; public let undoRejected: Bool
 
     public init(
         draftID: String, recipientNames: [String], avatarInitials: [String] = [],
+        isCoupleOnly: Bool = false,
         remainingSeconds: TimeInterval, progress: Double, undoRejected: Bool = false
     ) {
         self.draftID = draftID; self.recipientNames = recipientNames; self.avatarInitials = avatarInitials
+        self.isCoupleOnly = isCoupleOnly
         self.remainingSeconds = max(0, remainingSeconds); self.progress = min(1, max(0, progress))
         self.undoRejected = undoRejected
     }
