@@ -40,6 +40,16 @@ extension DemoSeeder {
             if markKyotoTogether && sample.name == "kyoto-2" { item.ownerAccountID = "demo-partner" }
             context.insert(item)
         }
+        if ProcessInfo.processInfo.arguments.contains("-MomentsUITestWishlistSamples") {
+            let created = day.addingTimeInterval(-86_400 * 10)
+            let samples: [WishlistPlace] = [
+                WishlistPlace(id: "demo-wish-kyoto", displayName: "Kyoto", cityName: nil, countryCode: "JP", latitude: 35.01, longitude: 135.76, proposedByAccountID: "demo-partner", reason: "Walk along the canal under autumn maples.", createdAt: created, updatedAt: created),
+                WishlistPlace(id: "demo-wish-lisbon", displayName: "Lisbon", cityName: "Lisbon", countryCode: "PT", latitude: 38.7223, longitude: -9.1393, proposedByAccountID: MomentsAccount.localID, reason: "Ride the yellow tram and watch sunset over the Atlantic.", createdAt: created.addingTimeInterval(60), updatedAt: created),
+                WishlistPlace(id: "demo-wish-chiangmai", displayName: "Chiang Mai", cityName: "Chiang Mai", countryCode: "TH", latitude: 18.7883, longitude: 98.9853, proposedByAccountID: "demo-partner", reason: "Spend a quiet afternoon in a wooden cafe.", createdAt: created.addingTimeInterval(120), updatedAt: created),
+                WishlistPlace(id: "demo-wish-nara", displayName: "Nara", cityName: "Nara", countryCode: "JP", latitude: 34.6851, longitude: 135.8048, proposedByAccountID: MomentsAccount.localID, reason: "Feed deer in the morning park.", visitedAt: day, createdAt: created, updatedAt: day)
+            ]
+            for wish in samples { context.insert(wish) }
+        }
         try context.save()
     }
 }
