@@ -114,6 +114,16 @@ public enum SyncRecordType: String, CaseIterable, Sendable, Codable {
     case dailyMoment = "DailyMoment"
     case dailyReply = "DailyReply"
     case dailyReaction = "DailyReaction"
+    case memoryStamp = "MemoryStamp"
+    case timeCapsule = "TimeCapsule"
+
+    /// Whether this record type belongs to V13 couple rituals gated by ``CoupleRitualsFlag``.
+    public var isCoupleRitualType: Bool {
+        switch self {
+        case .memoryStamp, .timeCapsule: return true
+        default: return false
+        }
+    }
 
     /// Parents go up before children so a partner never receives a child
     /// whose parent is still missing for long; deletes go the other way.
@@ -123,8 +133,8 @@ public enum SyncRecordType: String, CaseIterable, Sendable, Codable {
         case .trip, .peopleGroup: return 1
         case .mediaItem, .dailyMoment: return 2
         case .previewAsset, .memory, .mediaTag, .favorite, .placeOverride, .userGroupItem, .photoNote, .faceObservation,
-             .dailyReply, .dailyReaction: return 3
-        case .memoryRevision, .placeNote, .collectionMemory, .comment: return 4
+             .dailyReply, .dailyReaction, .timeCapsule: return 3
+        case .memoryRevision, .placeNote, .collectionMemory, .comment, .memoryStamp: return 4
         }
     }
 
@@ -485,6 +495,35 @@ public enum SyncSchema {
                 SyncFieldSpec("changedAt", .date, .stamp)
             ],
             ownership: .perAccount(field: "accountID"), stampField: "changedAt", editorField: "accountID"
+        ),
+        // Quiet per-account stamp on a memory (soft-cleared via nil `stampKindRaw`).
+        // Synced only in `[.shared, .own]`; never enters `.circle`.
+        .memoryStamp: SyncTypeSpec(
+            fields: [
+                SyncFieldSpec("memoryID", .reference, .immutable, target: .memory),
+                SyncFieldSpec("accountID", .string, .immutable, account: true, nilMeansLocal: true),
+                SyncFieldSpec("stampKindRaw", .string, .latestWins),
+                SyncFieldSpec("changedAt", .date, .stamp)
+            ],
+            ownership: .perAccount(field: "accountID"), stampField: "changedAt", editorField: "accountID"
+        ),
+        // Sealed letter to the future, standalone (`mediaID == nil`) or attached
+        // to a photo (`mediaID != nil`). `text: false` prevents sealed words from
+        // entering `MemoryRevision`. Synced only in `[.shared, .own]`.
+        .timeCapsule: SyncTypeSpec(
+            fields: [
+                SyncFieldSpec("groupID", .string, .immutable),
+                SyncFieldSpec("mediaID", .reference, .immutable, target: .mediaItem),
+                SyncFieldSpec("tripID", .reference, .latestWins, target: .trip),
+                SyncFieldSpec("authorAccountID", .string, .immutable, account: true, nilMeansLocal: true),
+                SyncFieldSpec("title", .string, .latestWins),
+                SyncFieldSpec("text", .string, .latestWins, text: false),
+                SyncFieldSpec("unlockDayKey", .string, .latestWins),
+                SyncFieldSpec("sealedAt", .date, .latestWins),
+                SyncFieldSpec("createdAt", .date, .immutable),
+                SyncFieldSpec("updatedAt", .date, .stamp)
+            ],
+            ownership: .authored(field: "authorAccountID"), stampField: "updatedAt", editorField: "authorAccountID"
         )
     ]
 
