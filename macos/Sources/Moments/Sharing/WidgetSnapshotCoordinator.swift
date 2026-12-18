@@ -136,19 +136,26 @@ final class WidgetSnapshotCoordinator {
         let memories = (try? context.fetch(FetchDescriptor<Memory>())) ?? []
         let favorites = (try? context.fetch(FetchDescriptor<Favorite>(predicate: #Predicate { $0.isFavorite }))) ?? []
         let trips = (try? context.fetch(FetchDescriptor<Trip>())) ?? []
-        let tripNames: [String: String] = Dictionary(uniqueKeysWithValues: trips.compactMap { t in
+        let tripNames = Dictionary(trips.compactMap { t -> (String, (updatedAt: Date, name: String))? in
             guard t.id != TimelineBuilder.unassignedTripID else { return nil }
             let n = t.effectiveName.trimmingCharacters(in: .whitespacesAndNewlines)
-            return n.isEmpty ? nil : (t.id, n)
+            return n.isEmpty ? nil : (t.id, (t.updatedAt, n))
+        }, uniquingKeysWith: { lhs, rhs in
+            if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt < rhs.updatedAt ? rhs : lhs }
+            return lhs.name <= rhs.name ? lhs : rhs
         })
-        var favoriteIDs: Set<String> = []; var itemsByID: [String: MediaItem] = [:]
+        var favoriteIDs: Set<String> = []; var itemsByID: [String: MediaItem] = [:]; var missingIDs: Set<String> = []
         for fav in favorites {
-            if let item = fav.mediaItem, item.deletedAt == nil {
+            if let item = fav.mediaItem {
+                guard item.deletedAt == nil else { continue }
                 if fav.accountID == MomentsAccount.localID { favoriteIDs.insert(item.id) }
                 itemsByID[item.id] = item
-            } else if fav.accountID == MomentsAccount.localID, let mid = fav.mediaID { favoriteIDs.insert(mid) }
+            } else if fav.accountID == MomentsAccount.localID, let mid = fav.mediaID, !mid.isEmpty {
+                favoriteIDs.insert(mid)
+                if itemsByID[mid] == nil { missingIDs.insert(mid) }
+            }
         }
-        var memoriesByPhoto: [String: [WidgetSnapshotBuilder.MemoryInput]] = [:]; var missingIDs: Set<String> = []
+        var memoriesByPhoto: [String: [WidgetSnapshotBuilder.MemoryInput]] = [:]
         for mem in memories {
             let text = mem.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { continue }
@@ -164,24 +171,24 @@ final class WidgetSnapshotCoordinator {
             var d = FetchDescriptor<MediaItem>(predicate: #Predicate { $0.id == mid && $0.deletedAt == nil }); d.fetchLimit = 1
             if let item = try? context.fetch(d).first { itemsByID[item.id] = item }
         }
-        let inputByID: [String: WidgetSnapshotBuilder.PhotoInput] = Dictionary(uniqueKeysWithValues: itemsByID.values.compactMap { item in
+        let inputByID: [String: WidgetSnapshotBuilder.PhotoInput] = Dictionary(itemsByID.values.compactMap { item in
             guard item.deletedAt == nil else { return nil }
             let tripName = item.trip.flatMap { $0.id == TimelineBuilder.unassignedTripID ? nil : $0.effectiveName.trimmingCharacters(in: .whitespacesAndNewlines) }
-            let chapter = (tripName?.isEmpty == false ? tripName : nil) ?? item.tripID.flatMap { tripNames[$0] }
+            let chapter = (tripName?.isEmpty == false ? tripName : nil) ?? item.tripID.flatMap { tripNames[$0]?.name }
             return (item.id, .init(
                 photoID: item.id, tripID: item.tripID, chapterName: chapter, placeName: item.namedPlace,
                 coarseCity: strictCoarseCity(of: item.place), captureDate: item.effectiveCaptureDate,
                 localDayKey: item.localDayKey, isFavorite: favoriteIDs.contains(item.id),
                 isScreenshot: item.isScreenshot, memories: memoriesByPhoto[item.id] ?? []
             ))
-        })
+        }, uniquingKeysWith: { first, _ in first })
         let preview = WidgetSnapshotBuilder.build(
             photos: Array(inputByID.values), myDisplayName: myName, partnerDisplayName: partnerName,
             defaultMyName: defaultMy, defaultPartnerName: defaultPartner, now: now, calendar: calendar, privacyPolicy: policy
         )
         var selectedIDs = Set(preview.onThisDay.map(\.photoID))
         if let pid = preview.latestFromPartner?.photoID { selectedIDs.insert(pid) }
-        let sources = Dictionary(uniqueKeysWithValues: selectedIDs.compactMap { pid in itemsByID[pid].map { (pid, ThumbnailSource(item: $0)) } })
+        let sources = Dictionary(selectedIDs.compactMap { pid in itemsByID[pid].map { (pid, ThumbnailSource(item: $0)) } }, uniquingKeysWith: { first, _ in first })
         return BuiltInputs(selectedInputs: selectedIDs.compactMap { inputByID[$0] }, sourcesByPhotoID: sources)
     }
 

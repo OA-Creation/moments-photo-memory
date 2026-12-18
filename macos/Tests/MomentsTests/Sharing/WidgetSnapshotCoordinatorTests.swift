@@ -249,4 +249,56 @@ final class WidgetSnapshotCoordinatorTests: XCTestCase {
         XCTAssertFalse(MacNotificationRouter.shared.handleDeepLinkURL(try XCTUnwrap(URL(string: "moments://open/photo/photo-dl?x=1"))))
         XCTAssertNil(MacNotificationRouter.shared.consumePendingLink())
     }
+
+    func testCoordinatorHandlesDuplicateTripIDsAndResolvesDetachedLocalFavorites() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let context = container.mainContext
+
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let now = cal.date(from: DateComponents(year: 2026, month: 12, day: 17, hour: 12))!
+        let pastDate = cal.date(from: DateComponents(year: 2024, month: 12, day: 17, hour: 10))!
+
+        // Two Trip rows sharing the same ID must never trap Dictionary(uniqueKeysWithValues:) and must pick deterministically.
+        context.insert(Trip(id: "trip-dup", name: "Older Trip Name", updatedAt: pastDate))
+        context.insert(Trip(id: "trip-dup", name: "Newest Trip Name", updatedAt: now))
+
+        // Live photo with detached local Favorite (mediaItem == nil, mediaID set) and no memories.
+        let liveDetached = MediaItem(
+            id: "detached-fav-live", captureDate: pastDate, title: "Coast",
+            tripID: "trip-dup", localDayKey: "2024-12-17"
+        )
+        let deletedDetached = MediaItem(
+            id: "detached-fav-deleted", captureDate: pastDate, title: "Trashed",
+            tripID: "trip-dup", localDayKey: "2024-12-17"
+        )
+        deletedDetached.deletedAt = now
+        let partnerOnlyFav = MediaItem(
+            id: "detached-fav-partner", captureDate: cal.date(from: DateComponents(year: 2023, month: 12, day: 17, hour: 10))!,
+            title: "PartnerFav", tripID: "trip-dup", localDayKey: "2023-12-17"
+        )
+        context.insert(liveDetached)
+        context.insert(deletedDetached)
+        context.insert(partnerOnlyFav)
+        context.insert(Favorite(mediaID: liveDetached.id, accountID: MomentsAccount.localID, isFavorite: true, mediaItem: nil))
+        context.insert(Favorite(mediaID: deletedDetached.id, accountID: MomentsAccount.localID, isFavorite: true, mediaItem: nil))
+        context.insert(Favorite(mediaID: partnerOnlyFav.id, accountID: "partner-account", isFavorite: true, mediaItem: nil))
+        try context.save()
+
+        let writer = WidgetSnapshotWriter(
+            containerURL: tempRoot, defaults: defaults, defaultsSuiteName: defaultsSuiteName, reloadTimelines: {}
+        )
+        let coordinator = WidgetSnapshotCoordinator(
+            writer: writer, authorNamesDefaults: authorDefaults, now: { now }, calendar: { cal }, thumbnailLoader: { _ in nil }
+        )
+        coordinator.configure(container: container, triggerInitialRefresh: false)
+        defer { coordinator.stop() }
+
+        let wrote = await coordinator.refreshNow()
+        XCTAssertTrue(wrote)
+        let snapshot = try XCTUnwrap(writer.readSnapshot())
+        XCTAssertEqual(snapshot.onThisDay.map(\.photoID), ["detached-fav-live"])
+        XCTAssertEqual(snapshot.onThisDay.first?.placeTitle, "Newest Trip Name")
+        XCTAssertEqual(snapshot.onThisDay.first?.isFavorite, true)
+    }
 }
