@@ -291,6 +291,7 @@ struct ChapterReadPage: View {
                 .background(ChapterReadSearchNavBarHider())
             } else {
             ZStack(alignment: .top) {
+            ScrollViewReader { scrollProxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     ChapterReadCover(
@@ -346,6 +347,15 @@ struct ChapterReadPage: View {
                                             onOpenAISettings: openAISettings
                                         )
                                     }
+                                }
+                            }
+                        }
+
+                        if !visibleDays.isEmpty,
+                           let chapterRoute = PhoneChapterRoute.build(chapter: chapter, visibleDays: visibleDays, calendar: calendar) {
+                            PhoneChapterRouteCard(route: chapterRoute) { (dayID: String) in
+                                withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) {
+                                    scrollProxy.scrollTo(dayID, anchor: .top)
                                 }
                             }
                         }
@@ -435,6 +445,7 @@ struct ChapterReadPage: View {
                                     ) { (minY: Double) in
                                         scrollTracker.updateDayPosition(dayID: day.id, minY: minY)
                                     }
+                                    .id(day.id)
                                 }
                             }
                         }
@@ -476,6 +487,7 @@ struct ChapterReadPage: View {
                         }
                     }
                 )
+            }
             }
 
             makeTopBar(false)

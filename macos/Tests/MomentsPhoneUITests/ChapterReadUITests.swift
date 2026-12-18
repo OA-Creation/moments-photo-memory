@@ -402,4 +402,61 @@ final class ChapterReadUITests: PhoneUITestCase {
             "ChapterRead cover height changed after Back tap (before=\(beforeCoverHeight), after=\(tapSettledCoverHeight))"
         )
     }
+
+    func testChapterRouteCardVisibleSwitchesStopAndExpandsLargeMap() {
+        let captureAppearance = ProcessInfo.processInfo.environment["M4_APPEARANCE"]
+        let shouldCapture = ProcessInfo.processInfo.environment["M4_CAPTURE_SHOTS"] == "1"
+        if let captureAppearance {
+            XCUIDevice.shared.appearance = captureAppearance == "dark" ? .dark : .light
+        }
+        defer {
+            if captureAppearance != nil { XCUIDevice.shared.appearance = .light }
+        }
+        func attachShot(_ name: String) {
+            guard shouldCapture else { return }
+            settle(0.8)
+            let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+        let suffix = captureAppearance == "dark" ? "dark" : "light"
+
+        launch(open: "chapter/journeyB", language: "zh-Hans", more: ["-MomentsPhoneUITestChapterRouteSamples"])
+
+        let routeCard: XCUIElement = expect("chapter.route.card", "the compact route card did not appear below the chapter cover")
+        XCTAssertGreaterThanOrEqual(routeCard.frame.height, 122, "Compact route card height should be >= 122 pt, got \(routeCard.frame.height)")
+        XCTAssertLessThanOrEqual(routeCard.frame.height, 148, "Compact route card height should be <= 148 pt, got \(routeCard.frame.height)")
+
+        let summary: XCUIElement = expect("chapter.route.selectedSummary", "selected stop summary missing on route card")
+        XCTAssertTrue(summary.label.contains("京都"), "Default selected stop should be 京都: \(summary.label)")
+        XCTAssertTrue(summary.label.contains("1–2"), "Default selected stop should show day range 1–2: \(summary.label)")
+        attachShot("m4-route-card-\(suffix)")
+
+        let stop2: XCUIElement = expect("chapter.route.stop.2", "second route stop marker missing on compact card")
+        stop2.tap()
+        settle(0.3)
+        XCTAssertTrue(summary.label.contains("宇治"), "Tapping stop 2 should switch summary to 宇治: \(summary.label)")
+
+        let expandButton: XCUIElement = expect("chapter.route.expand", "Expand Map button missing on route card")
+        expandButton.tap()
+
+        expect("chapter.route.map", "tapping Expand Map did not open the large route map")
+        let headline: XCUIElement = expect("chapter.route.map.headline", "route headline missing on expanded map")
+        XCTAssertTrue(headline.label.contains("京都") && headline.label.contains("大阪"), "Unexpected route headline: \(headline.label)")
+        attachShot("m4-route-map-\(suffix)")
+
+        let chip3: XCUIElement = expect("chapter.route.map.chip.3", "stop 3 chip missing on expanded map")
+        chip3.tap()
+        settle(0.4)
+        let detail: XCUIElement = expect("chapter.route.map.selectedDetail", "selected stop detail missing on expanded map")
+        XCTAssertTrue(detail.label.contains("大阪"), "Tapping stop 3 chip should update detail to 大阪: \(detail.label)")
+
+        expect("chapter.route.map.close", "Close button missing on expanded route map").tap()
+        XCTAssertTrue(
+            app.descendants(matching: .any)["chapter.route.map"].waitForNonExistence(timeout: timeout),
+            "Expanded route map did not dismiss cleanly"
+        )
+        expect("chapter.route.card", "compact route card did not remain visible after closing large map")
+    }
 }

@@ -38,6 +38,23 @@ final class ChapterReadTourUITests: PhoneTourCase {
             missing("04", "长按照片", "篇章里没有照片")
         }
 
+        if let scrollView = app.scrollViews.firstMatch.exists ? app.scrollViews.firstMatch : nil {
+            for _ in 0..<4 {
+                if find("chapter.route.expand", timeout: 1) != nil { break }
+                scrollView.swipeDown()
+                settle(0.3)
+            }
+        }
+        if let expandRoute = find("chapter.route.expand", timeout: 5) {
+            expandRoute.tap()
+            shot("05", "篇章小路线大图", when: "chapter.route.map", else: "点展开地图后没有打开篇章路线大图")
+            if let closeMap = find("chapter.route.map.close", timeout: 5) {
+                closeMap.tap()
+            }
+        } else {
+            missing("05", "篇章小路线大图", "篇章页封面下没有小路线卡展开按钮")
+        }
+
         finish()
     }
 }
