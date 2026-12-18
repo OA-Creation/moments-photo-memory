@@ -44,6 +44,7 @@ struct PhoneVoiceRecorderControl<IdleLeading: View>: View {
     @State private var phase: PhoneVoiceGestureRule.Phase = .idle
     @State private var pressStartedAt: Date?
     @State private var didReachHoldThreshold = false
+    @State private var gestureStartAttempted = false
     @State private var hapticTick = 0
     @State private var announcedWarning = false
     @State private var showingDiscardConfirm = false
@@ -202,8 +203,18 @@ struct PhoneVoiceRecorderControl<IdleLeading: View>: View {
     }
 
     private func beginHoldIfNeeded(canRecord: Bool) {
-        guard pressStartedAt == nil, canRecord else { return }
+        guard pressStartedAt == nil, !gestureStartAttempted, canRecord else { return }
+        gestureStartAttempted = true
         onWillStartRecording?()
+        if actions.currentVoiceMicPermission == .undetermined {
+            Task { @MainActor in
+                if await actions.requestVoiceRecording(for: photoID) {
+                    phase = .handsFree; announcedWarning = false; hapticTick &+= 1
+                    PaperAnnouncement.post(String(localized: "Recording, \(VoiceMemoryRules.formatDuration(0))", table: "Voice"))
+                }
+            }
+            return
+        }
         guard actions.startVoiceRecording(for: photoID) else { return }
         pressStartedAt = Date(); announcedWarning = false; hapticTick &+= 1
         phase = UIAccessibility.isVoiceOverRunning ? .handsFree : .holding(cancelArmed: false, lockArmed: false)
@@ -218,6 +229,7 @@ struct PhoneVoiceRecorderControl<IdleLeading: View>: View {
     }
 
     private func handleDragEnded(_ value: DragGesture.Value) {
+        gestureStartAttempted = false
         guard let started = pressStartedAt else { didReachHoldThreshold = false; return }
         let heldLongEnough = didReachHoldThreshold
         pressStartedAt = nil; didReachHoldThreshold = false
@@ -233,12 +245,21 @@ struct PhoneVoiceRecorderControl<IdleLeading: View>: View {
     private func enterHandsFree() {
         guard actions.canRecordVoice(for: photoID) else { return }
         onWillStartRecording?()
+        if actions.currentVoiceMicPermission == .undetermined {
+            Task { @MainActor in
+                if await actions.requestVoiceRecording(for: photoID) {
+                    phase = .handsFree; pressStartedAt = nil; didReachHoldThreshold = false; announcedWarning = false; hapticTick &+= 1
+                    PaperAnnouncement.post(String(localized: "Recording, \(VoiceMemoryRules.formatDuration(0))", table: "Voice"))
+                }
+            }
+            return
+        }
         guard actions.startVoiceRecording(for: photoID) else { return }
         phase = .handsFree; pressStartedAt = nil; didReachHoldThreshold = false; announcedWarning = false; hapticTick &+= 1
         PaperAnnouncement.post(String(localized: "Recording, \(VoiceMemoryRules.formatDuration(0))", table: "Voice"))
     }
-    private func cancelNow() { phase = .idle; pressStartedAt = nil; didReachHoldThreshold = false; announcedWarning = false; actions.cancelVoiceRecording() }
-    private func finishNow() { phase = .idle; pressStartedAt = nil; didReachHoldThreshold = false; announcedWarning = false; if actions.finishVoiceRecording() != nil { hapticTick &+= 1 } }
+    private func cancelNow() { phase = .idle; pressStartedAt = nil; didReachHoldThreshold = false; gestureStartAttempted = false; announcedWarning = false; actions.cancelVoiceRecording() }
+    private func finishNow() { phase = .idle; pressStartedAt = nil; didReachHoldThreshold = false; gestureStartAttempted = false; announcedWarning = false; if actions.finishVoiceRecording() { hapticTick &+= 1 } }
 }
 
 /// Renders a stack of shared `VoiceMemoryStrip` cards wired to `PhoneActions`.

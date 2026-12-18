@@ -96,6 +96,7 @@ final class PhoneSession {
         voiceRecorder: VoiceRecorder? = nil,
         voicePlayer: VoicePlayer? = nil,
         voiceTranscriber: VoiceTranscriber? = nil,
+        voiceMicPermission: PhoneMicrophonePermissionClient = .live,
         demo: DemoSeeder.SharedChapters?
     ) {
         self.container = container
@@ -138,6 +139,7 @@ final class PhoneSession {
             voiceRecorder: voiceRecorder,
             voicePlayer: voicePlayer,
             voiceTranscriber: voiceTranscriber,
+            voiceMicPermission: voiceMicPermission,
             onLocalSave: reportSave
         )
         daily = Self.makeDailyStore(
@@ -1090,6 +1092,7 @@ final class PhoneSession {
             voiceRecorder: uiVoiceRecorder,
             voicePlayer: uiVoicePlayer,
             voiceTranscriber: uiVoiceTranscriber,
+            voiceMicPermission: .alwaysGranted,
             demo: demo
         )
         if startsStore {

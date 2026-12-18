@@ -88,8 +88,12 @@ private actor FakePhoneVoiceTranscriptionBackend: VoiceTranscriptionBackend {
 @MainActor
 final class PhoneVoiceActionsTests: XCTestCase {
     private var tempDir: URL!
+    private var wasReplicaEnabled = false
+    private var activeContainers: [ModelContainer] = []
 
     override func setUpWithError() throws {
+        wasReplicaEnabled = PhotoReplica.isEnabled
+        PhotoReplica.isEnabled = true
         let tempRoot = FileManager.default.temporaryDirectory.standardizedFileURL.resolvingSymlinksInPath()
         let dir = tempRoot.appendingPathComponent("PhoneVoiceActionsTests-\(UUID().uuidString)", isDirectory: true)
         guard dir.standardizedFileURL.resolvingSymlinksInPath().path.hasPrefix(tempRoot.path + "/") else {
@@ -102,14 +106,19 @@ final class PhoneVoiceActionsTests: XCTestCase {
     }
 
     override func tearDownWithError() throws {
+        activeContainers.removeAll()
+        PhotoReplica.isEnabled = wasReplicaEnabled
         if let tempDir { try? FileManager.default.removeItem(at: tempDir) }
     }
 
     private func makeHarness(
         enabled: Bool = true,
-        txStatus: VoiceTranscriptionModelStatus = .installed
+        txStatus: VoiceTranscriptionModelStatus = .installed,
+        micPermission: PhoneMicrophonePermissionClient = .alwaysGranted
     ) async throws -> (
         actions: PhoneActions,
+        store: LibraryStore,
+        shelf: ChapterShelf,
         context: ModelContext,
         audioStore: VoiceAudioStore,
         recBackend: FakePhoneVoiceRecordingBackend,
@@ -120,13 +129,20 @@ final class PhoneVoiceActionsTests: XCTestCase {
         deletedLog: () -> [Set<SyncRecordKey>]
     ) {
         let container = try MomentsPersistence.makeContainer(inMemory: true)
+        activeContainers.append(container)
         let context = container.mainContext
-        let photo = MediaItem(id: "P1", captureDate: Date(), kind: .photo, width: 600, height: 450, source: .demo, title: "Demo P1")
+        let store = LibraryStore(); store.start(context: context)
+        let now = Date(timeIntervalSince1970: 1_732_300_000)
+        let trip = Trip(id: "T1", name: "River Trip", startDate: now, endDate: now)
+        let photo = MediaItem(id: "P1", captureDate: now, kind: .photo, width: 600, height: 450, source: .demo, title: "Demo P1", tripID: "T1", trip: trip)
         let handwritten = Memory(id: "M1", text: "Handwritten memory stays untouched.", author: .me, authorAccountID: MomentsAccount.localID, mediaItem: photo)
-        context.insert(photo); context.insert(handwritten)
+        let sealedPhoto = MediaItem(id: "P2", captureDate: now.addingTimeInterval(60), kind: .photo, width: 600, height: 450, source: .demo, title: "Demo P2", tripID: "T1", trip: trip)
+        let sealedPartner = Memory(id: "M2", text: "Sealed partner memory.", author: .partner, authorAccountID: "partner-acc", mediaItem: sealedPhoto, sealedUntilBothWritten: true)
+        trip.items = [photo, sealedPhoto]
+        context.insert(trip); context.insert(photo); context.insert(handwritten); context.insert(sealedPhoto); context.insert(sealedPartner)
         try context.save()
 
-        let store = LibraryStore(); store.start(context: context)
+        let shelf = ChapterShelf(store: store)
         let notes = PhotoNoteService()
         let audioStore = VoiceAudioStore(storeFolder: tempDir, platform: .iOS, isEnabled: { enabled })
         let recBackend = FakePhoneVoiceRecordingBackend()
@@ -147,13 +163,13 @@ final class PhoneVoiceActionsTests: XCTestCase {
         let actions = PhoneActions(
             store: store, context: context, notes: notes,
             voiceAudioStore: audioStore, voiceRecorder: recorder, voicePlayer: player, voiceTranscriber: transcriber,
-            voiceMemoriesEnabled: { enabled },
+            voiceMemoriesEnabled: { enabled }, voiceMicPermission: micPermission,
             onLocalSave: { saved, deleted in
                 if !saved.isEmpty { savedHistory.append(saved) }
                 if !deleted.isEmpty { deletedHistory.append(deleted) }
             }
         )
-        return (actions, context, audioStore, recBackend, playBackend, txBackend, recorder, { savedHistory }, { deletedHistory })
+        return (actions, store, shelf, context, audioStore, recBackend, playBackend, txBackend, recorder, { savedHistory }, { deletedHistory })
     }
 
     func testFlagOffBlocksEveryVoiceEntryPointAndRead() async throws {
@@ -169,7 +185,9 @@ final class PhoneVoiceActionsTests: XCTestCase {
     func testRecordTranscribePlayEditPreservesHandwrittenMemoryAndDelete() async throws {
         let h = try await makeHarness(enabled: true, txStatus: .installed)
         XCTAssertTrue(h.actions.startVoiceRecording(for: "P1"))
-        let saved = try XCTUnwrap(h.actions.finishVoiceRecording())
+        XCTAssertTrue(h.actions.finishVoiceRecording())
+        let savedValue = await h.actions.lastVoiceCommitTask?.value
+        let saved = try XCTUnwrap(savedValue)
         XCTAssertEqual(saved.mediaID, "P1")
         XCTAssertTrue(saved.isOwn)
         XCTAssertEqual(h.actions.ownVoiceCount(for: "P1"), 1)
@@ -182,9 +200,10 @@ final class PhoneVoiceActionsTests: XCTestCase {
         }
         XCTAssertEqual(h.actions.voiceMemories(for: "P1").first?.transcript, "Warm river breeze at dusk.")
 
-        // Playback: play -> pause -> resume -> seek -> cycle speed.
+        // Playback (actor-isolated lookup off main thread): play -> pause -> resume -> seek -> cycle speed.
         let stripItem = try XCTUnwrap(h.actions.voiceMemories(for: "P1").first)
         h.actions.toggleVoicePlayback(for: stripItem)
+        await h.actions.lastVoicePlaybackTask?.value
         XCTAssertEqual(h.playBackend.loadedURLs.count, 1)
         h.actions.toggleVoicePlayback(for: stripItem)
         XCTAssertEqual(h.playBackend.pauseCount, 1)
@@ -207,12 +226,15 @@ final class PhoneVoiceActionsTests: XCTestCase {
         // Clearing transcript keeps audio file intact.
         h.actions.saveVoiceTranscript("   ", for: saved.id)
         XCTAssertNil(h.actions.voiceMemories(for: "P1").first?.transcript)
-        XCTAssertNotNil(VoiceAudioStore.existingAudioFileURL(for: saved.id, in: VoiceAudioStore.rootFolder(in: tempDir)))
+        let stillExists = await h.audioStore.existingAudio(for: saved.id)
+        XCTAssertNotNil(stillExists)
 
-        // Delete removes SwiftData row, deletes .m4a file, stops playback, and queues sync deletion.
+        // Delete removes SwiftData row, deletes .m4a file off main thread via actor, stops playback, and queues sync deletion.
         XCTAssertTrue(h.actions.deleteVoiceMemory(id: saved.id))
+        await h.actions.lastVoiceDeleteTask?.value
         XCTAssertEqual(h.actions.voiceMemories(for: "P1"), [])
-        XCTAssertNil(VoiceAudioStore.existingAudioFileURL(for: saved.id, in: VoiceAudioStore.rootFolder(in: tempDir)))
+        let afterDelete = await h.audioStore.existingAudio(for: saved.id)
+        XCTAssertNil(afterDelete)
         XCTAssertEqual(h.actions.voicePlaybackState, .idle)
         XCTAssertTrue(h.deletedLog().contains { $0.contains(SyncRecordKey(.voiceMemory, saved.id)) })
         XCTAssertEqual(h.actions.savedOwnMemoryText(for: "P1"), "Handwritten memory stays untouched.")
@@ -224,7 +246,7 @@ final class PhoneVoiceActionsTests: XCTestCase {
         // Too short (< 0.5 s) discarded with gentle notice.
         h.recBackend.simulatedElapsed = 0.2
         XCTAssertTrue(h.actions.startVoiceRecording(for: "P1"))
-        XCTAssertNil(h.actions.finishVoiceRecording())
+        XCTAssertFalse(h.actions.finishVoiceRecording())
         XCTAssertNotNil(h.actions.voiceErrorNotice)
         XCTAssertEqual(h.actions.ownVoiceCount(for: "P1"), 0)
 
@@ -248,8 +270,9 @@ final class PhoneVoiceActionsTests: XCTestCase {
             if idx == 3 {
                 _ = h.recorder.handleAudioInterruption()
             } else {
-                XCTAssertNotNil(h.actions.finishVoiceRecording())
+                XCTAssertTrue(h.actions.finishVoiceRecording())
             }
+            _ = await h.actions.lastVoiceCommitTask?.value
         }
         XCTAssertEqual(h.actions.ownVoiceCount(for: "P1"), 3)
         XCTAssertFalse(h.actions.canRecordVoice(for: "P1"))
@@ -316,5 +339,158 @@ final class PhoneVoiceActionsTests: XCTestCase {
         let unmasked = PhoneVoiceGestureRule.visibleVoices([partner, own], masksPartner: false)
         XCTAssertEqual(unmasked.partner, [partner])
         XCTAssertEqual(unmasked.own, [own])
+    }
+
+    func testMicrophonePermissionDeniedAndUndeterminedTransitions() async throws {
+        let expectedDenial = String(localized: "Couldn’t start recording. Check microphone access in Settings.", table: "Voice")
+
+        // 1. Denied: never calls recording backend and surfaces approved denial copy.
+        let deniedHarness = try await makeHarness(
+            enabled: true,
+            micPermission: PhoneMicrophonePermissionClient(status: { .denied }, request: { false })
+        )
+        XCTAssertFalse(deniedHarness.actions.startVoiceRecording(for: "P1"))
+        XCTAssertEqual(deniedHarness.recBackend.startCalls, 0, "Denied permission must never record silence")
+        XCTAssertEqual(deniedHarness.actions.voiceErrorNotice, expectedDenial)
+        let deniedAsync = await deniedHarness.actions.requestVoiceRecording(for: "P1")
+        XCTAssertFalse(deniedAsync)
+        XCTAssertEqual(deniedHarness.recBackend.startCalls, 0)
+        XCTAssertEqual(deniedHarness.actions.voiceErrorNotice, expectedDenial)
+
+        // 2. Undetermined -> denied: sync start refuses without recording silence; async request asks once and sets denial copy.
+        final class PermBox: @unchecked Sendable {
+            var state: PhoneMicrophonePermission = .undetermined
+            var requestCount = 0
+            let grantOnRequest: Bool
+            init(grantOnRequest: Bool) { self.grantOnRequest = grantOnRequest }
+        }
+        let denyBox = PermBox(grantOnRequest: false)
+        let undeterminedDeny = try await makeHarness(
+            enabled: true,
+            micPermission: PhoneMicrophonePermissionClient(
+                status: { denyBox.state },
+                request: {
+                    denyBox.requestCount += 1
+                    denyBox.state = denyBox.grantOnRequest ? .granted : .denied
+                    return denyBox.grantOnRequest
+                }
+            )
+        )
+        XCTAssertFalse(undeterminedDeny.actions.startVoiceRecording(for: "P1"))
+        XCTAssertEqual(undeterminedDeny.recBackend.startCalls, 0)
+        let denyResult = await undeterminedDeny.actions.requestVoiceRecording(for: "P1")
+        XCTAssertFalse(denyResult)
+        XCTAssertEqual(denyBox.requestCount, 1)
+        XCTAssertEqual(undeterminedDeny.recBackend.startCalls, 0)
+        XCTAssertEqual(undeterminedDeny.actions.voiceErrorNotice, expectedDenial)
+
+        // 3. Undetermined -> granted: async request prompts once and starts recording only after grant.
+        let grantBox = PermBox(grantOnRequest: true)
+        let undeterminedGrant = try await makeHarness(
+            enabled: true,
+            micPermission: PhoneMicrophonePermissionClient(
+                status: { grantBox.state },
+                request: {
+                    grantBox.requestCount += 1
+                    grantBox.state = .granted
+                    return true
+                }
+            )
+        )
+        XCTAssertEqual(undeterminedGrant.recBackend.startCalls, 0)
+        let grantResult = await undeterminedGrant.actions.requestVoiceRecording(for: "P1")
+        XCTAssertTrue(grantResult)
+        XCTAssertEqual(grantBox.requestCount, 1)
+        XCTAssertEqual(undeterminedGrant.recBackend.startCalls, 1)
+        XCTAssertEqual(undeterminedGrant.actions.voiceRecordingPhotoID, "P1")
+        undeterminedGrant.actions.cancelVoiceRecording()
+    }
+
+    func testSearchIndexesVoiceTranscriptReindexesOnEditAndDeleteAndMasksBlindBox() async throws {
+        func waitForShelf(_ shelf: ChapterShelf) async {
+            for _ in 0..<80 {
+                if await shelf.refresh(), shelf.photo(id: "P1") != nil, shelf.photo(id: "P2") != nil { break }
+                try? await Task.sleep(for: .milliseconds(25))
+            }
+            XCTAssertNotNil(shelf.photo(id: "P1"))
+            XCTAssertNotNil(shelf.photo(id: "P2"))
+        }
+
+        // Flag OFF: voice transcripts never enter iPhone search index (handwritten memory still matches).
+        let offHarness = try await makeHarness(enabled: false)
+        await waitForShelf(offHarness.shelf)
+        let offVoice = VoiceMemory(
+            id: "v-off", mediaID: "P1", authorAccountID: MomentsAccount.localID, durationSeconds: 10,
+            byteCount: 512, audioSHA256: String(repeating: "b", count: 64),
+            transcript: "Lanterns along the river", transcriptStatusRaw: VoiceTranscriptState.ready.rawValue
+        )
+        offHarness.context.insert(offVoice); try offHarness.context.save()
+        let offSnap = MomentsGridProjection.captureSourceSnapshot(from: offHarness.shelf, actions: offHarness.actions)
+        let offInputs = MomentsGridProjection.buildInputs(from: offSnap)
+        let offIndex = MomentsGridProjection.buildSearchIndex(from: offInputs)
+        XCTAssertEqual(
+            MomentsGridProjection.sections(from: offInputs, filter: .none, searchQuery: "Handwritten", searchIndex: offIndex).flatMap(\.photos).map(\.id),
+            ["P1"]
+        )
+        XCTAssertTrue(MomentsGridProjection.sections(from: offInputs, filter: .none, searchQuery: "Lanterns", searchIndex: offIndex).isEmpty)
+
+        // Flag ON: indexes own voice transcript, masks sealed partner blind-box voice transcript,
+        // and bumps voiceRevision (invalidating MomentsInputsCacheKey) on edit & delete.
+        let h = try await makeHarness(enabled: true)
+        await waitForShelf(h.shelf)
+        let ownVoice = VoiceMemory(
+            id: "v-own", mediaID: "P1", authorAccountID: MomentsAccount.localID, durationSeconds: 12,
+            byteCount: 512, audioSHA256: String(repeating: "c", count: 64),
+            transcript: "Lanterns along the river", transcriptStatusRaw: VoiceTranscriptState.ready.rawValue
+        )
+        let sealedPartnerVoice = VoiceMemory(
+            id: "v-sealed", mediaID: "P2", authorAccountID: "partner-acc", durationSeconds: 14,
+            byteCount: 512, audioSHA256: String(repeating: "d", count: 64),
+            transcript: "Secret partner waterfall", transcriptStatusRaw: VoiceTranscriptState.ready.rawValue
+        )
+        h.context.insert(ownVoice); h.context.insert(sealedPartnerVoice); try h.context.save()
+
+        func searchIDs(_ query: String) -> [String] {
+            let snap = MomentsGridProjection.captureSourceSnapshot(from: h.shelf, actions: h.actions)
+            let inputs = MomentsGridProjection.buildInputs(from: snap)
+            let index = MomentsGridProjection.buildSearchIndex(from: inputs)
+            return MomentsGridProjection.sections(from: inputs, filter: .none, searchQuery: query, searchIndex: index).flatMap(\.photos).map(\.id)
+        }
+
+        func makeCacheKey() -> MomentsInputsCacheKey {
+            MomentsInputsCacheKey(
+                shelfRevision: h.shelf.revision,
+                collectionMemoriesRevision: h.shelf.collectionMemoriesRevision,
+                cardCount: h.shelf.cards.count,
+                commentsRevision: h.actions.commentsRevision,
+                favoritesRevision: h.actions.favoritesRevision,
+                recentDayDraftVersion: h.actions.recentDayDraftVersion,
+                mediaIndexVersion: h.actions.mediaIndexVersion,
+                peopleRevision: 0,
+                translationRevision: 0,
+                voiceRevision: h.actions.isVoiceMemoriesEnabled ? h.actions.voiceRevision : 0,
+                noSharedChapters: true,
+                calendarKey: MomentsGridCalendarKey(.autoupdatingCurrent)
+            )
+        }
+
+        XCTAssertEqual(searchIDs("Lanterns"), ["P1"], "Own voice transcript must be searchable")
+        XCTAssertEqual(searchIDs("waterfall"), [], "Partner voice transcript under sealed blind box must never match search")
+
+        // Edit transcript -> voiceRevision bumps (invalidating MomentsInputsCacheKey) and search matches new text only.
+        let keyBeforeEdit = makeCacheKey()
+        h.actions.saveVoiceTranscript("Moonlight harbor walk", for: "v-own")
+        let keyAfterEdit = makeCacheKey()
+        XCTAssertNotEqual(keyBeforeEdit, keyAfterEdit, "Editing transcript must invalidate MomentsInputsCacheKey via voiceRevision")
+        XCTAssertEqual(searchIDs("Moonlight"), ["P1"])
+        XCTAssertEqual(searchIDs("Lanterns"), [], "Old transcript text must no longer match after edit")
+
+        // Delete voice memory -> voiceRevision bumps and search no longer matches deleted transcript.
+        let keyBeforeDelete = makeCacheKey()
+        XCTAssertTrue(h.actions.deleteVoiceMemory(id: "v-own"))
+        await h.actions.lastVoiceDeleteTask?.value
+        let keyAfterDelete = makeCacheKey()
+        XCTAssertNotEqual(keyBeforeDelete, keyAfterDelete, "Deleting voice memory must invalidate MomentsInputsCacheKey via voiceRevision")
+        XCTAssertEqual(searchIDs("Moonlight"), [], "Deleted voice transcript must be removed from search")
     }
 }
