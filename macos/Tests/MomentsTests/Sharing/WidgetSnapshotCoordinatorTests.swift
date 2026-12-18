@@ -228,20 +228,31 @@ final class WidgetSnapshotCoordinatorTests: XCTestCase {
         XCTAssertEqual(selection.openTripID, "trip-dl")
         XCTAssertEqual(selection.requestedDestination, .trips)
 
-        XCTAssertTrue(MacNotificationRouter.shared.handleDeepLinkURL(try XCTUnwrap(URL(string: "moments://open/chapter/group-chapter-dl"))))
-        let customChapterLink = try XCTUnwrap(MacNotificationRouter.shared.consumePendingLink())
-        MomentsApp.openPageLink(customChapterLink, selection: selection, container: container)
-        XCTAssertEqual(selection.openTripID, "group-chapter-dl")
-        XCTAssertEqual(selection.requestedDestination, .trips)
-
-        // Unknown, unassigned, and non-chapter group IDs must never open a bogus trip; fall back to Chapters list.
-        for badChapterID in ["does-not-exist", TimelineBuilder.unassignedTripID, "group-stack-dl"] {
-            selection.openViewer("photo-dl", in: ["photo-dl"])
-            selection.openTripID = "trip-dl"
-            MomentsApp.openPageLink(.chapter(badChapterID), selection: selection, container: container)
-            XCTAssertNil(selection.openTripID, "Invalid chapter ID \(badChapterID) must fall back to Chapters list")
-            XCTAssertNil(selection.viewerRequest)
+        // Custom chapter UserGroup accepts both bare group ID and chapter.<group ID>, opening group.chapterPageID.
+        for customURL in ["moments://open/chapter/group-chapter-dl", "moments://open/chapter/chapter.group-chapter-dl"] {
+            selection.openTripID = nil
+            selection.requestedDestination = nil
+            XCTAssertTrue(MacNotificationRouter.shared.handleDeepLinkURL(try XCTUnwrap(URL(string: customURL))))
+            let customChapterLink = try XCTUnwrap(MacNotificationRouter.shared.consumePendingLink())
+            MomentsApp.openPageLink(customChapterLink, selection: selection, container: container)
+            XCTAssertEqual(selection.openTripID, customChapter.chapterPageID, "Custom chapter \(customURL) must open group.chapterPageID")
             XCTAssertEqual(selection.requestedDestination, .trips)
+        }
+
+        // Unknown, unassigned, and non-chapter group IDs must be a complete no-op (leaving selection unchanged).
+        for badChapterID in ["does-not-exist", TimelineBuilder.unassignedTripID, "group-stack-dl", "chapter.group-stack-dl", "chapter."] {
+            selection.page = .library
+            selection.requestedDestination = nil
+            selection.openTripID = "trip-dl"
+            selection.openViewer("photo-dl", in: ["photo-dl"])
+            let beforeViewer = selection.viewerRequest
+            let beforeBackStack = selection.backStack
+            MomentsApp.openPageLink(.chapter(badChapterID), selection: selection, container: container)
+            XCTAssertEqual(selection.page, .library, "Invalid chapter ID \(badChapterID) must not change page")
+            XCTAssertEqual(selection.openTripID, "trip-dl", "Invalid chapter ID \(badChapterID) must not change openTripID")
+            XCTAssertNil(selection.requestedDestination, "Invalid chapter ID \(badChapterID) must not set requestedDestination")
+            XCTAssertEqual(selection.viewerRequest, beforeViewer, "Invalid chapter ID \(badChapterID) must not dismiss viewer")
+            XCTAssertEqual(selection.backStack, beforeBackStack, "Invalid chapter ID \(badChapterID) must not mutate backStack")
         }
 
         // Invalid link rejected without mutating pendingLink

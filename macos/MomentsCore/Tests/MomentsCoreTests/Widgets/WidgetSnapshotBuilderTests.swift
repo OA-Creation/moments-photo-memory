@@ -230,6 +230,20 @@ final class WidgetSnapshotBuilderTests: XCTestCase {
         XCTAssertEqual(WidgetDeepLink.pageLink(from: try XCTUnwrap(URL(string: "moments://open/chapter/c-789"))), .chapter("c-789"))
         XCTAssertEqual(WidgetDeepLink.pageLink(from: try XCTUnwrap(URL(string: "MOMENTS://OPEN/photo/ABC/L0/001"))), .photo("ABC/L0/001"))
 
+        // Legitimate ID formats used across Moments (UUIDs, colon-scoped IDs, custom chapterPageIDs, Photos local identifiers).
+        let legitimateLinks: [PageLink] = [
+            .photo("550E8400-E29B-41D4-A716-446655440000"),
+            .memory("550E8400-E29B-41D4-A716-446655440000"),
+            .chapter("couple:together-start"),
+            .memory("daily:550E8400-E29B-41D4-A716-446655440000:couple"),
+            .chapter("chapter.550E8400-E29B-41D4-A716-446655440000"),
+            .photo("4F2C9A1E-1234-5678-9ABC-DEF012345678/L0/001"),
+        ]
+        for link in legitimateLinks {
+            let url = try XCTUnwrap(WidgetDeepLink.url(for: link), "Must build deep link URL for \(link)")
+            XCTAssertEqual(WidgetDeepLink.pageLink(from: url), link, "Must round-trip legitimate deep link: \(url)")
+        }
+
         XCTAssertNil(WidgetDeepLink.pageLink(from: try XCTUnwrap(URL(string: "https://open/photo/p-1"))))
         XCTAssertNil(WidgetDeepLink.pageLink(from: try XCTUnwrap(URL(string: "moments://other/photo/p-1"))))
         XCTAssertNil(WidgetDeepLink.pageLink(from: try XCTUnwrap(URL(string: "moments://open/"))))

@@ -723,16 +723,20 @@ struct MomentsApp: App {
         let context = container.mainContext
         switch link {
         case .chapter(let chapterID):
-            let id = chapterID, chapterKind = UserGroup.Kind.chapter.rawValue
+            guard chapterID != TimelineBuilder.unassignedTripID else { return }
+            let id = chapterID
             var tripDesc = FetchDescriptor<Trip>(predicate: #Predicate { $0.id == id }); tripDesc.fetchLimit = 1
-            var groupDesc = FetchDescriptor<UserGroup>(predicate: #Predicate { $0.id == id && $0.kindRaw == chapterKind }); groupDesc.fetchLimit = 1
-            if id != TimelineBuilder.unassignedTripID,
-               (try? context.fetch(tripDesc).first) != nil || (try? context.fetch(groupDesc).first) != nil {
+            if (try? context.fetch(tripDesc).first) != nil {
                 selection.showTrip(id)
-            } else {
-                selection.viewerRequest = nil
-                selection.openTripID = nil
-                selection.requestedDestination = .trips
+                return
+            }
+            let groupID = id.hasPrefix("chapter.") ? String(id.dropFirst("chapter.".count)) : id
+            guard !groupID.isEmpty else { return }
+            let chapterKind = UserGroup.Kind.chapter.rawValue
+            var groupDesc = FetchDescriptor<UserGroup>(predicate: #Predicate { $0.id == groupID && $0.kindRaw == chapterKind })
+            groupDesc.fetchLimit = 1
+            if let group = try? context.fetch(groupDesc).first {
+                selection.showTrip(group.chapterPageID)
             }
         case .photo(let photoID):
             let id = photoID
