@@ -10,6 +10,8 @@ import SwiftData
 struct ChapterCard: Identifiable, Equatable, Sendable {
     let id: String
     let name: String
+    let realName: String
+    var isAliased: Bool { name != realName }
     let startDate: Date?
     let endDate: Date?
     /// Its days on the calendar, as every page counts them: a day without
@@ -28,9 +30,10 @@ struct ChapterCard: Identifiable, Equatable, Sendable {
     /// Shown with the "Shared" mark.
     let isShared: Bool
 
-    init(chapter: TimelineTrip, isShared: Bool, coverPhotoIDsOverride: [String]? = nil) {
+    init(chapter: TimelineTrip, isShared: Bool, coverPhotoIDsOverride: [String]? = nil, realName: String? = nil) {
         id = chapter.id
         name = chapter.name
+        self.realName = realName ?? chapter.name
         startDate = chapter.startDate
         endDate = chapter.endDate
         dayCount = chapter.chapterDays()?.count ?? 0
@@ -129,6 +132,7 @@ enum ChapterBurstGrouping {
 struct ChapterSearchDocument: Sendable {
     let chapterID: String
     let title: String
+    var alternateTitles: [String] = []
     let placeNames: [String]
     let peopleNames: [String]
     let relationExactWords: [String]
@@ -177,6 +181,7 @@ struct ChapterSearchDocument: Sendable {
         }
 
         appendStructured(title)
+        for alt in alternateTitles { appendStructured(alt) }
         for place in placeNames { appendStructured(place) }
         for person in peopleNames { appendStructured(person) }
         for word in relationExactWords {
@@ -190,6 +195,7 @@ struct ChapterSearchDocument: Sendable {
         if !translatedTermsBySourceHash.isEmpty {
             var sourceTexts: [String] = memoryTexts
             if !title.isEmpty { sourceTexts.append(title) }
+            for alt in alternateTitles where !alt.isEmpty { sourceTexts.append(alt) }
             for translated in TranslationSearchFeeder.translatedTerms(for: sourceTexts, in: translatedTermsBySourceHash) {
                 let clean = translated.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !clean.isEmpty { foldedStrings.append(SearchFolding.fold(clean)) }
@@ -513,13 +519,22 @@ final class ChapterShelf {
     /// Which chapters carry the "Shared" mark; nil marks every chapter
     /// (the iPhone's library holds shared chapters only).
     var sharedChapterIDs: Set<String>? {
-        didSet { if oldValue != sharedChapterIDs { cards = cards.map { (card: ChapterCard) -> ChapterCard in remark(card) } } }
+        didSet { if oldValue != sharedChapterIDs { reapplyPrivateChapterNames() } }
     }
+
+    /// Partner-only private chapter alias bridge backed by `SharingController` (PS-6a).
+    struct PrivateChapterNameBridge {
+        var canSetAlias: @MainActor (String) -> Bool
+        var ledger: @MainActor () -> PrivateChapterNameLedger
+        var setAlias: @MainActor (String?, String, String?) -> Bool
+    }
+    @ObservationIgnored var privateChapterNames: PrivateChapterNameBridge?
 
     @ObservationIgnored private let store: LibraryStore
     @ObservationIgnored private let decisions: any DecisionStore
     @ObservationIgnored private let filmCache: ChapterFilmCache
     @ObservationIgnored private let filmFolder: FilmFolder?
+    @ObservationIgnored private var rawChapters: [String: TimelineTrip] = [:]
     @ObservationIgnored private var chapters: [String: TimelineTrip] = [:]
     /// Each photo on the shelf, with the chapter it is in.
     @ObservationIgnored private var photos: [String: (chapterID: String, photo: TimelineItemSnapshot)] = [:]
@@ -583,6 +598,7 @@ final class ChapterShelf {
                     || key == TripCoverChoice.defaultsKey
                     || key == TripCoverFocusChoice.defaultsKey
                     || key == ChapterCoverStore.key
+                    || key == CrossDeviceSyncKeys.privateChapterNamesKey
                     || (key?.hasPrefix("moments.film.available.") == true) {
                     self.reloadDecisionViews()
                 }
@@ -810,10 +826,80 @@ final class ChapterShelf {
 
     // MARK: Light Chapter Management (Rename + Set Cover) & CollectionMemory
 
+    func canSetPrivateChapterName(for chapterID: String) -> Bool {
+        _ = decisionRevision
+        return privateChapterNames?.canSetAlias(chapterID) ?? false
+    }
+
+    func canEditRealChapterMetadata(for chapterID: String) -> Bool {
+        !canSetPrivateChapterName(for: chapterID)
+    }
+
+    func realChapterName(for chapterID: String) -> String? {
+        _ = revision
+        return rawChapters[chapterID]?.name ?? chapters[chapterID]?.name
+    }
+
+    func displayTitle(for chapterID: String, realName: String) -> String {
+        _ = decisionRevision
+        guard let bridge = privateChapterNames, bridge.canSetAlias(chapterID) else { return realName }
+        return ChapterDisplayTitleResolver.displayTitle(
+            for: ChapterTitleTarget(tripID: chapterID, realTitle: realName),
+            viewer: .partner(bridge.ledger())
+        )
+    }
+
+    @discardableResult
+    func setPrivateChapterName(_ rawAlias: String?, forChapter chapterID: String) -> Bool {
+        guard let bridge = privateChapterNames, bridge.canSetAlias(chapterID) else { return false }
+        let changed = bridge.setAlias(rawAlias, chapterID, realChapterName(for: chapterID))
+        if changed { reapplyPrivateChapterNames() }
+        return changed
+    }
+
+    func reapplyPrivateChapterNames() {
+        let ledger = privateChapterNames?.ledger() ?? PrivateChapterNameLedger()
+        var titleChanged = false
+        for (id, raw) in rawChapters {
+            let projected = projectChapter(raw, ledger: ledger)
+            if chapters[id]?.name != projected.name { titleChanged = true }
+            chapters[id] = projected
+        }
+        cards = cards.map { card in
+            guard let chapter = chapters[card.id] else { return card }
+            let realName = rawChapters[card.id]?.name ?? card.realName
+            return ChapterCard(
+                chapter: chapter,
+                isShared: sharedChapterIDs?.contains(card.id) ?? true,
+                coverPhotoIDsOverride: card.coverPhotoIDs,
+                realName: realName
+            )
+        }
+        decisionRevision &+= 1
+        if titleChanged { revision &+= 1 }
+    }
+
+    private func projectChapter(_ raw: TimelineTrip, ledger: PrivateChapterNameLedger) -> TimelineTrip {
+        guard let bridge = privateChapterNames, bridge.canSetAlias(raw.id) else { return raw }
+        let display = ChapterDisplayTitleResolver.displayTitle(
+            for: ChapterTitleTarget(tripID: raw.id, realTitle: raw.name),
+            viewer: .partner(ledger)
+        )
+        guard display != raw.name else { return raw }
+        return TimelineTrip(
+            id: raw.id,
+            name: display,
+            days: raw.days,
+            startDate: raw.startDate,
+            plannedEndDate: raw.plannedEndDate
+        )
+    }
+
     /// Renames `chapterID` using the same `Trip.overrideName` semantics as Mac
     /// (`TripRenaming`), saves via `saveOrReport()`, and notifies iPhone sync.
     @discardableResult
     func renameChapter(id chapterID: String, to newName: String, now: Date = .now) -> Bool {
+        guard canEditRealChapterMetadata(for: chapterID) else { return false }
         guard let context = liveModelContext(preferringChapterID: chapterID) else { return false }
         let targetID = chapterID
         var descriptor = FetchDescriptor<Trip>(predicate: #Predicate<Trip> { $0.id == targetID })
@@ -832,7 +918,7 @@ final class ChapterShelf {
 
         // Immediately reflect the new title in memory so the UI does not wait
         // for the asynchronous replica pass.
-        if let existing = chapters[chapterID] {
+        if let existing = rawChapters[chapterID] ?? chapters[chapterID] {
             let renamed = TimelineTrip(
                 id: existing.id,
                 name: trip.effectiveName,
@@ -840,10 +926,11 @@ final class ChapterShelf {
                 startDate: existing.startDate,
                 plannedEndDate: existing.plannedEndDate
             )
+            rawChapters[chapterID] = renamed
             chapters[chapterID] = renamed
             cards = cards.map { card in
                 card.id == chapterID
-                    ? ChapterCard(chapter: renamed, isShared: card.isShared, coverPhotoIDsOverride: card.coverPhotoIDs)
+                    ? ChapterCard(chapter: renamed, isShared: card.isShared, coverPhotoIDsOverride: card.coverPhotoIDs, realName: renamed.name)
                     : card
             }
             revision &+= 1
@@ -855,6 +942,7 @@ final class ChapterShelf {
     /// (`photoID == nil`) along with any manual framing override
     /// (`TripCoverFocusChoice`) to restore automatic cover selection.
     func setChapterCover(_ photoID: String?, forChapter chapterID: String) {
+        guard canEditRealChapterMetadata(for: chapterID) else { return }
         var choices = TripCoverChoice.decode(decisions.string(forKey: TripCoverChoice.defaultsKey) ?? "")
         if let photoID, !photoID.isEmpty {
             choices[chapterID] = photoID
@@ -965,16 +1053,25 @@ final class ChapterShelf {
         return try await filmCache.fetch(chapterID: chapterID, availability: availability, transport: transport)
     }
 
-    /// Re-applies cover choices and framing decisions to already-built cards.
+    /// Re-applies cover choices, framing decisions, and partner private names to already-built cards.
     func reloadDecisionViews() {
         let chosen = decodedManualCovers()
         let book = ChapterCoverStore.book(defaults: decisions)
+        let ledger = privateChapterNames?.ledger() ?? PrivateChapterNameLedger()
+        var titleChanged = false
+        for (id, raw) in rawChapters {
+            let projected = projectChapter(raw, ledger: ledger)
+            if chapters[id]?.name != projected.name { titleChanged = true }
+            chapters[id] = projected
+        }
         cards = cards.map { card in
             guard let chapter = chapters[card.id] else { return card }
             let covers = Self.resolvedCoverPhotoIDs(for: chapter, chosen: chosen, book: book, resolution: duplicateResolution)
-            return ChapterCard(chapter: chapter, isShared: card.isShared, coverPhotoIDsOverride: covers)
+            let realName = rawChapters[card.id]?.name ?? card.realName
+            return ChapterCard(chapter: chapter, isShared: card.isShared, coverPhotoIDsOverride: covers, realName: realName)
         }
         decisionRevision &+= 1
+        if titleChanged { revision &+= 1 }
     }
 
     private struct ShelfStructureKey: Equatable {
@@ -1090,9 +1187,12 @@ final class ChapterShelf {
         // A newer build began meanwhile: it has the newer library.
         guard build == buildsBegun else { return false }
         let shelved: [TimelineTrip] = built.shelved
-        chapters = Dictionary(shelved.map { (chapter: TimelineTrip) -> (String, TimelineTrip) in (chapter.id, chapter) }, uniquingKeysWith: { (first: TimelineTrip, _: TimelineTrip) -> TimelineTrip in first })
+        let ledger = privateChapterNames?.ledger() ?? PrivateChapterNameLedger()
+        rawChapters = Dictionary(shelved.map { (chapter: TimelineTrip) -> (String, TimelineTrip) in (chapter.id, chapter) }, uniquingKeysWith: { (first: TimelineTrip, _: TimelineTrip) -> TimelineTrip in first })
+        let projectedShelved: [TimelineTrip] = shelved.map { projectChapter($0, ledger: ledger) }
+        chapters = Dictionary(projectedShelved.map { (chapter: TimelineTrip) -> (String, TimelineTrip) in (chapter.id, chapter) }, uniquingKeysWith: { (first: TimelineTrip, _: TimelineTrip) -> TimelineTrip in first })
         var byPhoto: [String: (chapterID: String, photo: TimelineItemSnapshot)] = [:]
-        for chapter in shelved {
+        for chapter in projectedShelved {
             for photo in chapter.orderedItems where byPhoto[photo.id] == nil {
                 byPhoto[photo.id] = (chapter.id, photo)
             }
@@ -1108,12 +1208,13 @@ final class ChapterShelf {
         offlinePlacesByChapterID = built.offlinePlacesByChapterID
         let chosen = decodedManualCovers()
         let book = ChapterCoverStore.book(defaults: decisions)
-        cards = shelved.map { (chapter: TimelineTrip) -> ChapterCard in
+        cards = zip(shelved, projectedShelved).map { (raw: TimelineTrip, chapter: TimelineTrip) -> ChapterCard in
             let coverIDs = Self.resolvedCoverPhotoIDs(for: chapter, chosen: chosen, book: book, resolution: built.duplicateResolution)
             return ChapterCard(
                 chapter: chapter,
                 isShared: sharedChapterIDs?.contains(chapter.id) ?? true,
-                coverPhotoIDsOverride: coverIDs
+                coverPhotoIDsOverride: coverIDs,
+                realName: raw.name
             )
         }
         isBuilt = true
@@ -1554,15 +1655,6 @@ final class ChapterShelf {
             }
         let undated: [TimelineTrip] = listed.filter { (chapter: TimelineTrip) -> Bool in chapter.startDate == nil }
         return dated + undated
-    }
-
-    private func remark(_ card: ChapterCard) -> ChapterCard {
-        guard let chapter = chapters[card.id] else { return card }
-        return ChapterCard(
-            chapter: chapter,
-            isShared: sharedChapterIDs?.contains(card.id) ?? true,
-            coverPhotoIDsOverride: card.coverPhotoIDs
-        )
     }
 }
 

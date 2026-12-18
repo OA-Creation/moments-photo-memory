@@ -1631,6 +1631,28 @@
         }
       }
     },
+    "Name only you see" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Name nur für dich"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Name only you see"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只有你看到的名字"
+          }
+        }
+      }
+    },
     "Named by %@: %@" : {
       "localizations" : {
         "de" : {
@@ -1759,6 +1781,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "写一句让你心动的理由…"
+          }
+        }
+      }
+    },
+    "Only you see this name. The chapter’s real name stays “%@”." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nur du siehst diesen Namen. Der echte Kapitelname bleibt „%@“."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Only you see this name. The chapter’s real name stays “%@”."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只有你自己看得到这个名字。这个篇章原本叫「%@」。"
           }
         }
       }
@@ -2069,6 +2113,72 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "取消小印"
+          }
+        }
+      }
+    },
+    "Rename for me" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nur für mich umbenennen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rename for me"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只给自己改名"
+          }
+        }
+      }
+    },
+    "Rename for me…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nur für mich umbenennen…"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rename for me…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只给自己改名…"
+          }
+        }
+      }
+    },
+    "Restore original name" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Originalnamen wiederherstellen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Restore original name"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "恢复原名"
           }
         }
       }
@@ -2488,6 +2598,50 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已盖印"
+          }
+        }
+      }
+    },
+    "Stored in your own private iCloud zone" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In deinem eigenen privaten iCloud-Bereich gespeichert"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stored in your own private iCloud zone"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "存在你自己的 iCloud 私人区"
+          }
+        }
+      }
+    },
+    "Syncs to your own devices. Never changes the real name or sends to your partner." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wird nur auf deine eigenen Geräte synchronisiert, ändert nicht den echten Namen und wird nicht geteilt."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Syncs to your own devices. Never changes the real name or sends to your partner."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "会同步到你自己的其他设备，不会改写原名，也不会发给对方。"
           }
         }
       }

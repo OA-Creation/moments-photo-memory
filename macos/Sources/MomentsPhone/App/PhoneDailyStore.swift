@@ -225,7 +225,9 @@ final class PhoneDailyStore {
         })
         var fallbackTripNames: [String: String] = [:]
         if !missingTripIDs.isEmpty, let trips = try? readContext.fetch(FetchDescriptor<Trip>()) {
-            for trip in trips where missingTripIDs.contains(trip.id) { fallbackTripNames[trip.id] = trip.effectiveName }
+            for trip in trips where missingTripIDs.contains(trip.id) {
+                fallbackTripNames[trip.id] = shelf.displayTitle(for: trip.id, realName: trip.effectiveName)
+            }
         }
         let projected: [PhoneDailyMoment] = fetched.map { m in
             let promotedName = m.promotedTripID.flatMap { shelfNames[$0] ?? shelf.chapter(id: $0)?.name ?? fallbackTripNames[$0] }
@@ -462,7 +464,7 @@ final class PhoneDailyStore {
             let start = rec.startDate ?? card?.startDate, end = rec.endDate ?? card?.endDate
             let matchesDate = rec.matchesCaptureDate || ((rec.startDate == nil || rec.endDate == nil) && Self.rangeCovers(day: anchorDay, start: start, end: end, calendar: calendar))
             return DailyPromotionChapterOption(
-                id: rec.tripID, name: rec.name, startDate: start, endDate: end,
+                id: rec.tripID, name: card?.name ?? shelf.displayTitle(for: rec.tripID, realName: rec.name), startDate: start, endDate: end,
                 isSharedWithPartner: rec.isSharedWithPartner, matchesCaptureDate: matchesDate, coverPhotoID: coverPhotoID
             )
         }

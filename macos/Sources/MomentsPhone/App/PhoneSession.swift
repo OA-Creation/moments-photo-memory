@@ -100,6 +100,7 @@ final class PhoneSession {
         self.translationCoordinator = translationCoordinator
         self.demo = demo
         shelf = ChapterShelf(store: store)
+        shelf.privateChapterNames = Self.makePrivateChapterNameBridge(sharing: sharing)
         people = PhonePeople(
             store: store,
             context: container.mainContext,
@@ -167,6 +168,7 @@ final class PhoneSession {
         self.translationSessionHost = translationSessionHost
         self.translationCoordinator = translationCoordinator
         shelf = ChapterShelf(store: store)
+        shelf.privateChapterNames = Self.makePrivateChapterNameBridge(sharing: sharing)
         people = PhonePeople(
             store: store,
             context: container.mainContext,
@@ -208,6 +210,15 @@ final class PhoneSession {
         }
     }
     #endif
+
+    private static func makePrivateChapterNameBridge(sharing: SharingController?) -> ChapterShelf.PrivateChapterNameBridge? {
+        guard let sharing else { return nil }
+        return ChapterShelf.PrivateChapterNameBridge(
+            canSetAlias: { [weak sharing] tripID in sharing?.canSetPrivateChapterName(for: tripID) ?? false },
+            ledger: { [weak sharing] in sharing?.privateChapterNameLedger() ?? PrivateChapterNameLedger() },
+            setAlias: { [weak sharing] alias, tripID, realName in sharing?.setPrivateChapterName(alias, for: tripID, realName: realName) ?? false }
+        )
+    }
 
     private static func makeDailyStore(
         container: ModelContainer, shelf: ChapterShelf, status: PhoneStatus, sharing: SharingController?,
@@ -667,6 +678,8 @@ final class PhoneSession {
         let sharedIDs = sharing.effectiveSharedTripIDs
         if shelf.sharedChapterIDs != sharedIDs {
             shelf.sharedChapterIDs = sharedIDs
+        } else {
+            shelf.reapplyPrivateChapterNames()
         }
     }
 
@@ -1059,6 +1072,43 @@ final class PhoneSession {
             translationCoordinator: translationCoordinator,
             demo: demo
         )
+        if arguments.contains("-MomentsPhoneUITestPartnerAlias") {
+            let receivedTripIDs = Set(demo?.chapterIDs ?? [])
+            if let seedIdx = arguments.firstIndex(of: "-MomentsPhoneUITestPartnerAliasOwnerName"),
+               arguments.indices.contains(seedIdx + 1) {
+                UserDefaults.standard.set(arguments[seedIdx + 1], forKey: AuthorNames.partnerNameKey)
+            }
+            if let aliasIdx = arguments.firstIndex(of: "-MomentsPhoneUITestPartnerAliasSeed"),
+               arguments.indices.contains(aliasIdx + 2) {
+                let tripID = arguments[aliasIdx + 1]
+                let seededAlias = arguments[aliasIdx + 2]
+                if let encoded = try? CrossDeviceSyncKeys.setPrivateChapterName(
+                    seededAlias, for: tripID, viewerIsOwner: false, in: container.mainContext
+                ) {
+                    _ = container.mainContext.saveOrReport()
+                    LibraryDecisions.shared.applyPersistedValue(
+                        encoded, forKey: CrossDeviceSyncKeys.privateChapterNamesKey,
+                        container: container, postNotification: false
+                    )
+                }
+            }
+            session.shelf.privateChapterNames = ChapterShelf.PrivateChapterNameBridge(
+                canSetAlias: { tripID in receivedTripIDs.contains(tripID) },
+                ledger: { CrossDeviceSyncKeys.loadPrivateChapterNames(in: ModelContext(container)) },
+                setAlias: { alias, tripID, realName in
+                    guard receivedTripIDs.contains(tripID) else { return false }
+                    let ctx = ModelContext(container)
+                    guard let encoded = try? CrossDeviceSyncKeys.setPrivateChapterName(
+                        alias, for: tripID, realName: realName, viewerIsOwner: false, in: ctx
+                    ), ctx.saveOrReport() else { return false }
+                    LibraryDecisions.shared.applyPersistedValue(
+                        encoded, forKey: CrossDeviceSyncKeys.privateChapterNamesKey,
+                        container: container, postNotification: true
+                    )
+                    return true
+                }
+            )
+        }
         if startsStore {
             if arguments.contains("-MomentsPhoneUITestPersonBindings") {
                 session.people.refresh()

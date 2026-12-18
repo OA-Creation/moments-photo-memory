@@ -27,22 +27,39 @@ final class WidgetSnapshotCoordinator {
     private let minimumInterval: TimeInterval
     private let now: @Sendable () -> Date; private let calendar: @Sendable () -> Calendar
     private let thumbnailLoader: @Sendable (ThumbnailSource) async -> CGImage?
+    private let privateChapterNameContextProvider: @MainActor () -> PrivateChapterNameContext
     private var container: ModelContainer?; private var debouncer: WidgetRefreshDebouncer?
     private var configGeneration: UInt64 = 0; private var nextRefreshID: UInt64 = 0
     private var activeRefresh: (id: UInt64, task: Task<Bool, Never>)?
     private var refreshWaiters: [(id: UUID, continuation: CheckedContinuation<Void, Never>)] = []
     private var observers: [NSObjectProtocol] = []
 
+    struct PrivateChapterNameContext: Sendable {
+        let viewer: ChapterTitleViewer
+        let partnerSharedTripIDs: Set<String>
+        static let owner = PrivateChapterNameContext(viewer: .owner, partnerSharedTripIDs: [])
+    }
+
     init(
         writer: WidgetSnapshotWriter = .shared, authorNamesDefaults: UserDefaults = .standard,
         minimumInterval: TimeInterval = WidgetRefreshDebouncer.defaultMinimumInterval,
         now: @escaping @Sendable () -> Date = { Date() },
         calendar: @escaping @Sendable () -> Calendar = { .autoupdatingCurrent },
-        thumbnailLoader: (@Sendable (ThumbnailSource) async -> CGImage?)? = nil
+        thumbnailLoader: (@Sendable (ThumbnailSource) async -> CGImage?)? = nil,
+        privateChapterNameContextProvider: (@MainActor () -> PrivateChapterNameContext)? = nil
     ) {
         self.writer = writer; self.authorNamesDefaults = authorNamesDefaults
         self.minimumInterval = minimumInterval; self.now = now; self.calendar = calendar
         self.thumbnailLoader = thumbnailLoader ?? { await Self.defaultThumbnailLoader($0) }
+        self.privateChapterNameContextProvider = privateChapterNameContextProvider ?? { Self.defaultPrivateChapterNameContext() }
+    }
+
+    private static func defaultPrivateChapterNameContext() -> PrivateChapterNameContext {
+        guard let sharing = SharingController.current, sharing.settings.role == .participant else { return .owner }
+        return PrivateChapterNameContext(
+            viewer: .partner(sharing.privateChapterNameLedger()),
+            partnerSharedTripIDs: sharing.syncedSharedTripIDs
+        )
     }
 
     func configure(container: ModelContainer, authorNamesDefaults: UserDefaults? = nil, triggerInitialRefresh: Bool = true) {
@@ -127,11 +144,13 @@ final class WidgetSnapshotCoordinator {
         let defaultPartner = AuthorNames.label(isOwn: false, myName: "", partnerName: "")
         let policy = WidgetPrivacyPolicy(hidePrivateTextOnLockScreen: true, alwaysHideTextOnLockScreen: writer.alwaysHideTextOnLockScreen)
         let currentNow = now(), currentCalendar = calendar(), writer = self.writer, loader = self.thumbnailLoader
+        let aliasContext = privateChapterNameContextProvider()
 
         let buildTask = Task.detached(priority: .utility) {
             Self.buildSnapshotInputs(container: container, myName: myRaw, partnerName: partnerRaw,
                                      defaultMy: defaultMy, defaultPartner: defaultPartner,
-                                     now: currentNow, calendar: currentCalendar, policy: policy)
+                                     now: currentNow, calendar: currentCalendar, policy: policy,
+                                     aliasContext: aliasContext)
         }
         let built = await withTaskCancellationHandler { await buildTask.value } onCancel: { buildTask.cancel() }
         guard !Task.isCancelled else { return false }
@@ -181,6 +200,11 @@ final class WidgetSnapshotCoordinator {
                 Task { @MainActor [weak self] in self?.requestRefresh() }
             })
         }
+        observers.append(center.addObserver(forName: .libraryDecisionChanged, object: nil, queue: .main) { [weak self] note in
+            let key = note.object as? String
+            guard key == nil || key == CrossDeviceSyncKeys.privateChapterNamesKey else { return }
+            Task { @MainActor [weak self] in self?.requestRefresh() }
+        })
     }
 
     private struct BuiltInputs: Sendable {
@@ -189,15 +213,22 @@ final class WidgetSnapshotCoordinator {
 
     private nonisolated static func buildSnapshotInputs(
         container: ModelContainer, myName: String, partnerName: String,
-        defaultMy: String, defaultPartner: String, now: Date, calendar: Calendar, policy: WidgetPrivacyPolicy
+        defaultMy: String, defaultPartner: String, now: Date, calendar: Calendar, policy: WidgetPrivacyPolicy,
+        aliasContext: PrivateChapterNameContext = .owner
     ) -> BuiltInputs {
         let context = ModelContext(container)
         let memories = (try? context.fetch(FetchDescriptor<Memory>())) ?? []
         let favorites = (try? context.fetch(FetchDescriptor<Favorite>(predicate: #Predicate { $0.isFavorite }))) ?? []
         let trips = (try? context.fetch(FetchDescriptor<Trip>())) ?? []
+        func resolvedChapterName(tripID: String, rawEffectiveName: String) -> String {
+            let trimmed = rawEffectiveName.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return "" }
+            let viewer: ChapterTitleViewer = aliasContext.partnerSharedTripIDs.contains(tripID) ? aliasContext.viewer : .owner
+            return ChapterDisplayTitleResolver.displayTitle(for: ChapterTitleTarget(tripID: tripID, realTitle: trimmed), viewer: viewer)
+        }
         let tripNames = Dictionary(trips.compactMap { t -> (String, (updatedAt: Date, name: String))? in
             guard t.id != TimelineBuilder.unassignedTripID else { return nil }
-            let n = t.effectiveName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let n = resolvedChapterName(tripID: t.id, rawEffectiveName: t.effectiveName)
             return n.isEmpty ? nil : (t.id, (t.updatedAt, n))
         }, uniquingKeysWith: { lhs, rhs in
             if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt < rhs.updatedAt ? rhs : lhs }
@@ -232,7 +263,7 @@ final class WidgetSnapshotCoordinator {
         }
         let inputByID: [String: WidgetSnapshotBuilder.PhotoInput] = Dictionary(itemsByID.values.compactMap { item in
             guard item.deletedAt == nil else { return nil }
-            let tripName = item.trip.flatMap { $0.id == TimelineBuilder.unassignedTripID ? nil : $0.effectiveName.trimmingCharacters(in: .whitespacesAndNewlines) }
+            let tripName = item.trip.flatMap { $0.id == TimelineBuilder.unassignedTripID ? nil : resolvedChapterName(tripID: $0.id, rawEffectiveName: $0.effectiveName) }
             let chapter = (tripName?.isEmpty == false ? tripName : nil) ?? item.tripID.flatMap { tripNames[$0]?.name }
             return (item.id, .init(
                 photoID: item.id, tripID: item.tripID, chapterName: chapter, placeName: item.namedPlace,

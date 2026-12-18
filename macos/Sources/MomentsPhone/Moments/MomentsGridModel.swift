@@ -315,6 +315,12 @@ enum MomentsGridProjection {
             var chapterSearchPlaces: [String] = []
             var seenChapterSearchPlaces = Set<String>()
             if !isDailyLife {
+                if card.isAliased {
+                    let cleanReal = card.realName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !cleanReal.isEmpty, seenChapterSearchPlaces.insert(cleanReal).inserted {
+                        chapterSearchPlaces.append(cleanReal)
+                    }
+                }
                 for city in card.cityNames {
                     let clean = city.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !clean.isEmpty, seenChapterSearchPlaces.insert(clean).inserted {

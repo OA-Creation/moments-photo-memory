@@ -141,6 +141,7 @@ struct ChapterReadPage: View {
     @State private var expandedStackIDs: Set<String> = []
     @State private var editingCollectionMemory: ChapterCollectionMemoryTarget?
     @State private var renamingTarget: ChapterRenameTarget?
+    @State private var aliasTarget: PhoneChapterAliasTarget?
     @State private var isLoadingFilm = false
     @State private var playingFilm: ChapterFilmPlaybackItem?
     @State private var filmLoadFailed = false
@@ -207,7 +208,7 @@ struct ChapterReadPage: View {
         let _ = shelf.collectionMemoriesRevision
         let card: ChapterCard? = shelf.cards.first { (entry: ChapterCard) -> Bool in entry.id == chapterID }
         let isShared: Bool = card?.isShared ?? false
-        let isPartnerNamedTitle: Bool = actions.isChapterNamedByPartner(
+        let isPartnerNamedTitle: Bool = !(card?.isAliased ?? false) && actions.isChapterNamedByPartner(
             chapter.id,
             isShared: isShared,
             isShareOwner: status?.isShareOwner ?? true
@@ -605,6 +606,14 @@ struct ChapterReadPage: View {
         }
         .chapterRenameAlert(target: $renamingTarget) { (target: ChapterRenameTarget, updatedName: String) in
             _ = shelf.renameChapter(id: target.id, to: updatedName)
+        }
+        .sheet(item: $aliasTarget) { (target: PhoneChapterAliasTarget) in
+            PhoneChapterAliasSheet(
+                target: target,
+                ownerDisplayName: PhoneChapterAliasOwnerName.resolve(partnerName: partnerName, people: people?.people)
+            ) { (updatedAlias: String?) in
+                _ = shelf.setPrivateChapterName(updatedAlias, forChapter: target.id)
+            }
         }
         .fullScreenCover(item: $playingFilm) { (item: ChapterFilmPlaybackItem) in
             ChapterFilmPlayerView(url: item.url)
