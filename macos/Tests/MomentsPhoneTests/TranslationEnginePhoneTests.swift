@@ -1154,7 +1154,7 @@ final class TranslationEnginePhoneTests: XCTestCase {
             engineTier: .appleHighFidelity,
             providerDisplayName: "Apple"
         )
-        session.translationCoordinator.applyManualOverride(sessionResult, forSourceText: sessionText)
+        session.translationCoordinator.storeOverride(sessionResult, forSourceText: sessionText)
         XCTAssertEqual(sharedCache.count, 1)
         XCTAssertFalse(session.translationCoordinator.statesByLookupKey.isEmpty)
         XCTAssertFalse(feeder.termsBySourceHash.isEmpty)
@@ -1165,7 +1165,7 @@ final class TranslationEnginePhoneTests: XCTestCase {
         XCTAssertTrue(feeder.termsBySourceHash.isEmpty)
 
         // 3. Leaving a share on iPhone clears sharedCache (memory + disk), coordinator states, feeder, and cancels in-flight bridge prewarms.
-        session.translationCoordinator.applyManualOverride(sessionResult, forSourceText: sessionText)
+        session.translationCoordinator.storeOverride(sessionResult, forSourceText: sessionText)
         XCTAssertEqual(sharedCache.count, 1)
         XCTAssertFalse(session.translationCoordinator.statesByLookupKey.isEmpty)
         XCTAssertFalse(feeder.termsBySourceHash.isEmpty)
@@ -1251,42 +1251,19 @@ final class TranslationEnginePhoneTests: XCTestCase {
         )
 
         func makeChapter(memories: [TimelineMemorySnippet]) -> (ChapterCard, TimelineTrip) {
-            let item = TimelinePhotoItem(
+            let item = TimelineItemSnapshot(
                 id: "photo-bb-1",
-                date: date,
-                dayKey: "2026-04-12",
                 title: "IMG_1001.JPG",
+                date: date,
                 kindRaw: MediaKind.photo.rawValue,
-                width: 1200,
-                height: 900,
-                duration: nil,
-                placeHint: nil,
-                latitude: nil,
-                longitude: nil,
+                tripID: "trip-bb",
                 memories: memories,
-                isFavorite: false,
-                isOwnPhoto: false
+                dayKey: "2026-04-12"
             )
-            let place = TimelinePlace(id: "pl-bb", name: "Park", cityName: "Berlin", items: [item])
-            let day = TimelineDay(id: "day-bb", date: date, memoryKey: "2026-04-12", places: [place])
-            let trip = TimelineTrip(id: "trip-bb", name: "Berlin", startDate: date, endDate: date, isUnsorted: false, days: [day])
-            let card = ChapterCard(
-                id: "trip-bb",
-                name: "Berlin",
-                startDate: date,
-                endDate: date,
-                isUnsorted: false,
-                isShared: true,
-                photoCount: 1,
-                videoCount: 0,
-                coverPhotoID: "photo-bb-1",
-                coverFocusX: 0.5,
-                coverFocusY: 0.5,
-                cityNames: ["Berlin"],
-                ownMemoryCount: memories.filter(\.isOwn).count,
-                partnerMemoryCount: memories.filter { !$0.isOwn }.count,
-                latestActivityDate: date
-            )
+            let place = TimelinePlace(id: "pl-bb", date: date, name: "Park", cityName: "Berlin", items: [item])
+            let day = TimelineDay(id: "day-bb", date: date, events: [.place(place)], memoryKey: "2026-04-12")
+            let trip = TimelineTrip(id: "trip-bb", name: "Berlin", days: [day], startDate: date)
+            let card = ChapterCard(chapter: trip, isShared: true)
             return (card, trip)
         }
 
@@ -1540,47 +1517,24 @@ final class TranslationEnginePhoneTests: XCTestCase {
             )
         }
 
-        let items: [TimelinePhotoItem] = (0..<12).map { index in
+        let items: [TimelineItemSnapshot] = (0..<12).map { index in
             let memories: [TimelineMemorySnippet] = index == 0
                 ? [TimelineMemorySnippet(id: "m-0", text: photoMemory, authorRaw: MemoryAuthor.partner.rawValue, isOwn: false, memoryID: "mem-0")]
                 : []
-            return TimelinePhotoItem(
+            return TimelineItemSnapshot(
                 id: "p-\(index)",
-                date: date.addingTimeInterval(Double(index) * 60),
-                dayKey: "2026-10-15",
                 title: "IMG_\(1000 + index).JPG",
+                date: date.addingTimeInterval(Double(index) * 60),
                 kindRaw: MediaKind.photo.rawValue,
-                width: 1200,
-                height: 900,
-                duration: nil,
-                placeHint: nil,
-                latitude: nil,
-                longitude: nil,
+                tripID: "trip-h",
                 memories: memories,
-                isFavorite: false,
-                isOwnPhoto: false
+                dayKey: "2026-10-15"
             )
         }
-        let place = TimelinePlace(id: "pl-h", name: "Arashiyama", cityName: "Kyoto", items: items)
-        let day = TimelineDay(id: "day-h", date: date, memoryKey: "2026-10-15", places: [place])
-        let trip = TimelineTrip(id: "trip-h", name: chapterTitle, startDate: date, endDate: date, isUnsorted: false, days: [day])
-        let card = ChapterCard(
-            id: "trip-h",
-            name: chapterTitle,
-            startDate: date,
-            endDate: date,
-            isUnsorted: false,
-            isShared: true,
-            photoCount: items.count,
-            videoCount: 0,
-            coverPhotoID: "p-0",
-            coverFocusX: 0.5,
-            coverFocusY: 0.5,
-            cityNames: ["Kyoto"],
-            ownMemoryCount: 0,
-            partnerMemoryCount: 1,
-            latestActivityDate: date
-        )
+        let place = TimelinePlace(id: "pl-h", date: date, name: "Arashiyama", cityName: "Kyoto", items: items)
+        let day = TimelineDay(id: "day-h", date: date, events: [.place(place)], memoryKey: "2026-10-15")
+        let trip = TimelineTrip(id: "trip-h", name: chapterTitle, days: [day], startDate: date)
+        let card = ChapterCard(chapter: trip, isShared: true)
         let snapshot = MomentsProjectionSourceSnapshot(
             bundles: [.init(
                 card: card,
