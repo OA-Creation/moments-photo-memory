@@ -360,7 +360,7 @@ enum MemoryBookCollector {
 
     /// Each memory's comments in reading order: a comment, then the answers
     /// to it, oldest first.
-    private static func commentsByMemory(_ memoryIDs: Set<String>, context: ModelContext) throws -> [String: [MemoryBookComment]] {
+    static func commentsByMemory(_ memoryIDs: Set<String>, context: ModelContext) throws -> [String: [MemoryBookComment]] {
         guard !memoryIDs.isEmpty else { return [:] }
         let all = try context.fetch(FetchDescriptor<Comment>())
             .filter { memoryIDs.contains($0.memoryID) && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }

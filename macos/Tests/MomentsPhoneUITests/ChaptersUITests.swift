@@ -393,4 +393,130 @@ final class ChaptersUITests: PhoneUITestCase {
         XCTAssertNil(find("footprints.map.scope", timeout: 1.0), "Together switch must stay hidden without partner or sharing")
         expect("footprints.map.close", "Close button missing").tap()
     }
+
+    func testFootprintsWishlistDashedPinsHalfSheetAddAndArrivalLoopInChinese() {
+        let captureAppearance = ProcessInfo.processInfo.environment["CB2_APPEARANCE"]
+        let shouldCapture = ProcessInfo.processInfo.environment["CB2_CAPTURE_SHOTS"] == "1"
+        if let captureAppearance {
+            XCUIDevice.shared.appearance = captureAppearance == "dark" ? .dark : .light
+        }
+        defer {
+            if captureAppearance != nil { XCUIDevice.shared.appearance = .light }
+        }
+        func attachShot(_ name: String) {
+            guard shouldCapture else { return }
+            settle(0.8)
+            let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+        let suffix = captureAppearance == "dark" ? "dark" : "light"
+
+        launch(
+            language: "zh-Hans",
+            more: [
+                "-MomentsCoupleRituals", "YES",
+                "-MomentsPhoneUITestFootprintsSamples",
+                "-MomentsPhoneUITestWishlistSamples",
+            ]
+        )
+        XCTAssertTrue(openTab("tab.chapters"), "the tab bar has no Chapters tab")
+        expect("chapters.footprints.bar", "Footprints bar missing").tap()
+        expect("footprints.map.screen", "World map did not open")
+
+        // Dashed wishlist pins, top-right To visit button, bottom wishlist link, and arrival banner.
+        let wishlistBtn = expect("footprints.map.wishlist", "Top-right wishlist button missing")
+        XCTAssertTrue(wishlistBtn.label.contains("想去 3"), "Wishlist count mismatch: \(wishlistBtn.label)")
+        expect("footprints.map.wishlistLink", "Bottom card wishlist link missing")
+        expect("footprints.wishlist.pin.wish-zurich", "Dashed Zurich wishlist pin missing")
+        expect("footprints.wishlist.pin.wish-santorini", "Dashed Santorini wishlist pin missing")
+        let arrivalBanner = expect("footprints.wishlist.arrival", "Arrival prompt banner missing for Lisbon")
+        XCTAssertTrue(arrivalBanner.exists)
+        let acceptBtn = expect("footprints.wishlist.arrival.accept", "Accept arrival CTA missing")
+        let dismissBtn = expect("footprints.wishlist.arrival.dismiss", "Dismiss arrival CTA missing")
+        XCTAssertGreaterThanOrEqual(acceptBtn.frame.height, 44.0, "Accept arrival button must be at least 44 pt tall: \(acceptBtn.frame)")
+        XCTAssertGreaterThanOrEqual(dismissBtn.frame.height, 44.0, "Dismiss arrival button must be at least 44 pt tall: \(dismissBtn.frame)")
+        attachShot("cb2-map-arrival-\(suffix)")
+
+        // Open half-height wishlist sheet and inspect active rows + arrival strip + visited toggle.
+        wishlistBtn.tap()
+        expect("footprints.wishlist.sheet", "Half-height wishlist sheet did not appear")
+        expect("footprints.wishlist.row.wish-lisbon", "Lisbon active row missing")
+        expect("footprints.wishlist.row.wish-zurich", "Zurich active row missing")
+        expect("footprints.wishlist.row.wish-santorini", "Santorini active row missing")
+        expect("footprints.wishlist.sheet.arrivalStrip", "Arrival strip inside sheet missing")
+        expect("footprints.wishlist.visitedToggle", "Visited wishes collapsible header missing")
+        expect("footprints.wishlist.togglePins", "Show wishlist pins toggle missing")
+        attachShot("cb2-sheet-\(suffix)")
+
+        // Push Add page (strictly 3 inputs: place + who suggested it + optional reason).
+        expect("footprints.wishlist.add", "Add wishlist button missing").tap()
+        expect("footprints.wishlist.add.page", "Add wishlist page did not push")
+        let queryField = expect("footprints.wishlist.add.query", "Place search input missing")
+        expect("footprints.wishlist.add.proposer", "Who suggested it picker missing")
+        let reasonField = expect("footprints.wishlist.add.reason", "Optional reason input missing")
+
+        queryField.tap()
+        queryField.typeText("小樽")
+        expect("footprints.wishlist.add.candidate.syn-otaru", "Synthetic Otaru candidate missing").tap()
+        reasonField.tap()
+        reasonField.typeText("想在冬天看一场大雪，吃热腾腾的汤咖喱。")
+        attachShot("cb2-add-\(suffix)")
+
+        expect("footprints.wishlist.add.save", "Jot down save button missing").tap()
+        expect("footprints.wishlist.sheet", "Did not return to wishlist sheet after saving")
+        XCTAssertTrue(
+            app.staticTexts["北海道 · 小樽"].firstMatch.waitForExistence(timeout: timeout),
+            "Newly added wish should appear in active list"
+        )
+
+        // Arrival archive loop: tap arrival strip inside sheet -> sage confirmation + Visited wishes expanded.
+        expect("footprints.wishlist.sheet.arrivalStrip", "Arrival strip missing before archive").tap()
+        expect("footprints.wishlist.sheet.confirmed", "Sage confirmation missing after archiving arrival")
+        expect("footprints.wishlist.visited.wish-lisbon", "Archived Lisbon wish missing under Visited wishes")
+        expect("footprints.wishlist.visited.chapter.wish-lisbon", "Linked chapter button missing on archived wish")
+        attachShot("cb2-archived-\(suffix)")
+
+        expect("footprints.wishlist.close", "Close wishlist sheet button missing").tap()
+        XCTAssertTrue(
+            app.descendants(matching: .any)["footprints.wishlist.sheet"].waitForNonExistence(timeout: timeout),
+            "Wishlist sheet did not close"
+        )
+        expect("footprints.map.close", "Close map button missing").tap()
+    }
+
+    func testFootprintsWishlistDismissArrivalStaysLocalAndHiddenWhenFlagOff() {
+        launch(
+            language: "zh-Hans",
+            more: [
+                "-MomentsCoupleRituals", "YES",
+                "-MomentsPhoneUITestFootprintsSamples",
+                "-MomentsPhoneUITestWishlistSamples",
+            ]
+        )
+        XCTAssertTrue(openTab("tab.chapters"), "the tab bar has no Chapters tab")
+        expect("chapters.footprints.bar", "Footprints bar missing").tap()
+        expect("footprints.map.screen", "World map did not open")
+
+        expect("footprints.wishlist.arrival", "Arrival banner should show before dismiss")
+        expect("footprints.wishlist.arrival.dismiss", "Keep for now button missing").tap()
+        XCTAssertTrue(
+            app.descendants(matching: .any)["footprints.wishlist.arrival"].waitForNonExistence(timeout: timeout),
+            "Arrival banner should stay hidden after tapping Keep for now"
+        )
+        let wishlistBtn = expect("footprints.map.wishlist", "Wishlist button missing after dismiss")
+        XCTAssertTrue(wishlistBtn.label.contains("想去 3"), "Dismissed wish must stay active: \(wishlistBtn.label)")
+
+        // Default flag off hides all wishlist UI cleanly.
+        app.terminate()
+        launch(language: "zh-Hans", more: ["-MomentsPhoneUITestFootprintsSamples"])
+        XCTAssertTrue(openTab("tab.chapters"), "the tab bar has no Chapters tab")
+        expect("chapters.footprints.bar", "Footprints bar missing with flag off").tap()
+        expect("footprints.map.screen", "World map did not open with flag off")
+        XCTAssertNil(find("footprints.map.wishlist", timeout: 1.0), "Wishlist button must stay hidden when CoupleRitualsFlag is off")
+        XCTAssertNil(find("footprints.wishlist.arrival", timeout: 0.5), "Arrival banner must stay hidden when CoupleRitualsFlag is off")
+        expect("footprints.map.fitAll", "Standard All button should appear when flag is off")
+        expect("footprints.map.close", "Close button missing").tap()
+    }
 }
