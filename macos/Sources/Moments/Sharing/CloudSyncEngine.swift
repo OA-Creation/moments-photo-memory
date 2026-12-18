@@ -124,9 +124,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         let stateFolder: URL
         let phonePushOnly: Bool
         let isPartner: Bool
+        let isOwner: Bool
         let ownZoneBelongs: (@Sendable (SyncRecord) -> Bool)?
         let dailyBelongs: (@Sendable (SyncRecord) -> Bool)?
         let othersTripsProvider: (@Sendable () -> Set<String>)?
+        let ownerSharedTripIDsProvider: (@Sendable () -> Set<String>)?
         let recordNameKey: Data?
 
         init(
@@ -135,9 +137,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             stateFolder: URL,
             phonePushOnly: Bool = false,
             isPartner: Bool = false,
+            isOwner: Bool = false,
             ownZoneBelongs: (@Sendable (SyncRecord) -> Bool)? = nil,
             dailyBelongs: (@Sendable (SyncRecord) -> Bool)? = nil,
             othersTripsProvider: (@Sendable () -> Set<String>)? = nil,
+            ownerSharedTripIDsProvider: (@Sendable () -> Set<String>)? = nil,
             recordNameKey: Data? = nil
         ) {
             self.space = space
@@ -146,9 +150,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             self.stateFolder = stateFolder
             self.phonePushOnly = phonePushOnly
             self.isPartner = isPartner
+            self.isOwner = isOwner
             self.ownZoneBelongs = ownZoneBelongs
             self.dailyBelongs = dailyBelongs
             self.othersTripsProvider = othersTripsProvider
+            self.ownerSharedTripIDsProvider = ownerSharedTripIDsProvider
             self.recordNameKey = recordNameKey
         }
 
@@ -158,9 +164,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             stateFolder: URL,
             phonePushOnly: Bool = false,
             isPartner: Bool = false,
+            isOwner: Bool = false,
             ownZoneBelongs: (@Sendable (SyncRecord) -> Bool)? = nil,
             dailyBelongs: (@Sendable (SyncRecord) -> Bool)? = nil,
             othersTripsProvider: (@Sendable () -> Set<String>)? = nil,
+            ownerSharedTripIDsProvider: (@Sendable () -> Set<String>)? = nil,
             recordNameKey: Data? = nil
         ) {
             self.space = kind.space
@@ -169,9 +177,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             self.stateFolder = stateFolder
             self.phonePushOnly = phonePushOnly
             self.isPartner = isPartner
+            self.isOwner = isOwner
             self.ownZoneBelongs = ownZoneBelongs
             self.dailyBelongs = dailyBelongs
             self.othersTripsProvider = othersTripsProvider
+            self.ownerSharedTripIDsProvider = ownerSharedTripIDsProvider
             self.recordNameKey = recordNameKey
         }
 
@@ -327,6 +337,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             let partnerTripsBox = PartnerTripsBox()
             let phoneWriter: PhoneSyncWriter?
             if registration.phonePushOnly {
+                let effectiveIsOwner = registration.isOwner && scope == .privateDatabase && !registration.isPartner
+                let libraryPolicy = PhoneWriteRule.LibraryWritePolicy.stage3(
+                    isOwner: { effectiveIsOwner },
+                    ownerSharedTripIDs: registration.ownerSharedTripIDsProvider ?? { [] }
+                )
                 switch kind {
                 case .partnerShared:
                     phoneWriter = PhoneSyncWriter(
@@ -334,7 +349,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                         zone: .shared,
                         sharedDailyBelongs: resolvedDailyBelongs,
                         coupleRitualsEnabled: coupleRitualsEnabled,
-                        voiceMemoriesEnabled: voiceMemoriesEnabled
+                        voiceMemoriesEnabled: voiceMemoriesEnabled,
+                        libraryWritePolicy: libraryPolicy
                     )
                 case .own:
                     let belongs: (SyncRecord) -> Bool
@@ -355,7 +371,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                         coordinator: coordinator,
                         zone: .own(belongs: belongs),
                         coupleRitualsEnabled: coupleRitualsEnabled,
-                        voiceMemoriesEnabled: voiceMemoriesEnabled
+                        voiceMemoriesEnabled: voiceMemoriesEnabled,
+                        libraryWritePolicy: libraryPolicy
                     )
                 case .ownPreviews:
                     throw CloudSyncEngineError.previewZoneNotAllowedInSyncEngine
@@ -444,6 +461,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private var onTroubleRetry: (@Sendable () -> Void)?
     private var onStorageRetry: (@Sendable () -> Void)?
     private var onOwnZoneRecreated: (@Sendable () -> Void)?
+    private var onOwnerSharedTripsFetched: (@Sendable ([(id: String, updatedAt: Date)]) -> Void)?
+    private var onOwnerSharingScopeChanged: (@Sendable () -> Void)?
     private var onPartnerTripsChanged: (@Sendable () -> Void)?
     private var partnerTripsEpochProvider: (@Sendable () -> UInt64)?
     private var lastObservedPartnerTripsEpoch: UInt64 = 0
@@ -1237,6 +1256,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         onOwnZoneRecreated = handler
     }
 
+    func setOwnerSharedTripsFetchedHandler(_ handler: (@Sendable ([(id: String, updatedAt: Date)]) -> Void)?) { onOwnerSharedTripsFetched = handler }
+    func setOwnerSharingScopeChangedHandler(_ handler: (@Sendable () -> Void)?) { onOwnerSharingScopeChanged = handler }
+
     func setPartnerTripsChangedHandler(_ handler: (@Sendable () -> Void)?) {
         onPartnerTripsChanged = handler
     }
@@ -1368,6 +1390,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         phonePushOnly: Bool = false
     ) -> Bool {
         !phonePushOnly && scope == .privateDatabase && !hasSavedEngineState && !zonePendingDeletion
+    }
+
+    /// Q5 A: creates `moments-own` on `.zoneNotFound` for explicit `phonePushOnly` `pendingSaves` only.
+    static func shouldCreateOwnZoneOnZoneNotFound(scope: SyncDatabaseScope, phonePushOnly: Bool, hasSavedBases: Bool, zonePendingDeletion: Bool, hasPendingSaves: Bool) -> Bool {
+        scope == .privateDatabase && !hasSavedBases && !zonePendingDeletion && (!phonePushOnly || hasPendingSaves)
     }
 
     /// Creates the `CKSyncEngine` from the freshest saved state among its
@@ -1627,6 +1654,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 }
             }
             if !allSaved.isEmpty || !allDeleted.isEmpty {
+                let previewMediaIDs = Set(allSaved.compactMap { $0.type == .mediaItem ? $0.id : ($0.type == .previewAsset ? SwiftDataSyncStore.mediaID(previewID: $0.id) : nil) })
+                if !previewMediaIDs.isEmpty { store.refreshPreviews(mediaIDs: previewMediaIDs) }
                 for slot in phoneSlots {
                     refreshPartnerOthersTrips(for: slot)
                     store.withApplyCircleID(dailyCircleID(for: slot)) {
@@ -1653,6 +1682,80 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             noteLocalFailure(error)
         }
         mirrorPendingIntoEngine()
+    }
+
+    /// Owner-only iPhone explicit push of chosen trips and their `SharingScopeResolver`
+    /// subgraph into `moments-shared`, backfilling missing previews without ever emitting deletes.
+    @discardableResult
+    func phoneShareTrips(
+        _ tripIDs: Set<String>,
+        fetchMissingPreview: (@Sendable (String) async -> URL?)? = nil
+    ) async -> Set<SyncRecordKey> {
+        guard !forgotten, !tripIDs.isEmpty, scope == .privateDatabase,
+              let sharedSlot, sharedSlot.phonePushOnly,
+              let writer = sharedSlot.phoneWriter, writer.rule.libraryWritePolicy.isOwner else { return [] }
+        do {
+            var records = try allRecords()
+            if let fetchMissingPreview {
+                let missing = records.compactMap { r -> String? in
+                    guard r.type == .mediaItem, r.fields["deletedAt"] == nil,
+                          accounts.role(of: r.fields["ownerAccountID"]?.stringValue) == .me,
+                          let tid = r.fields["tripID"]?.stringValue, tripIDs.contains(tid),
+                          !SharedPreviewFiles.isNonEmptyFile(at: previews.url(mediaID: r.id)) else { return nil }
+                    return r.id
+                }.sorted()
+                if !missing.isEmpty {
+                    var fetchedIDs = Set<String>()
+                    for start in stride(from: 0, to: missing.count, by: 4) {
+                        guard !forgotten else { return [] }
+                        let slice = missing[start..<min(start + 4, missing.count)]
+                        let done: [String] = await withTaskGroup(of: String?.self) { group in
+                            for id in slice {
+                                group.addTask {
+                                    guard let url = await fetchMissingPreview(id), SharedPreviewFiles.isNonEmptyFile(at: url) else { return nil }
+                                    return id
+                                }
+                            }
+                            var ids: [String] = []
+                            for await id in group { if let id { ids.append(id) } }
+                            return ids
+                        }
+                        fetchedIDs.formUnion(done)
+                    }
+                    guard !forgotten else { return [] }
+                    if !fetchedIDs.isEmpty { store.refreshPreviews(mediaIDs: fetchedIDs); records = try allRecords() }
+                }
+            }
+            var queued = Set<SyncRecordKey>()
+            store.withApplyCircleID(dailyCircleID(for: sharedSlot)) { queued = writer.shareTrips(tripIDs, localRecords: records) }
+            try saveLibrary(); try sharedSlot.coordinator.flush()
+            sharedSlot.troubles.savedHere(applied: false); notifyZoneMembership(for: sharedSlot); mirrorPendingIntoEngine()
+            return queued
+        } catch {
+            noteLocalFailure(error, slot: sharedSlot); mirrorPendingIntoEngine()
+            return []
+        }
+    }
+
+    /// Owner-only iPhone explicit removal of chosen trips from `moments-shared` ONLY.
+    @discardableResult
+    func phoneUnshareTrips(_ tripIDs: Set<String>, remainingSharedTripIDs: Set<String>) async -> Set<SyncRecordKey> {
+        guard !forgotten, !tripIDs.isEmpty, scope == .privateDatabase,
+              let sharedSlot, sharedSlot.phonePushOnly,
+              let writer = sharedSlot.phoneWriter, writer.rule.libraryWritePolicy.isOwner else { return [] }
+        do {
+            let dailyIDs = (try? sharedDailyMomentIDs()) ?? []
+            var removed = Set<SyncRecordKey>()
+            store.withApplyCircleID(dailyCircleID(for: sharedSlot)) {
+                removed = writer.unshareTrips(tripIDs, remainingSharedTripIDs: remainingSharedTripIDs, sharedDailyMomentIDs: dailyIDs)
+            }
+            try saveLibrary(); try sharedSlot.coordinator.flush()
+            sharedSlot.troubles.savedHere(applied: false); notifyZoneMembership(for: sharedSlot); mirrorPendingIntoEngine()
+            return removed
+        } catch {
+            noteLocalFailure(error, slot: sharedSlot); mirrorPendingIntoEngine()
+            return []
+        }
     }
 
     private func phoneCatchUp(for slot: ZoneSlot) {
@@ -3045,7 +3148,13 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 handledOwnZoneDeletion = true
                 let reason: OwnZoneRemoteDeletionReason = code == .userDeletedZone ? .userPurged : .zoneDeleted
                 await handleOwnZoneRemotelyDeleted(slot: slot, engine: engine, reason: reason)
-            } else if !slot.phonePushOnly, scope == .privateDatabase {
+            } else if Self.shouldCreateOwnZoneOnZoneNotFound(
+                scope: scope,
+                phonePushOnly: slot.phonePushOnly,
+                hasSavedBases: false,
+                zonePendingDeletion: slot.state.isZonePendingDeletion,
+                hasPendingSaves: !slot.coordinator.pending.keys(for: .save).isEmpty
+            ) {
                 engine?.state.add(pendingDatabaseChanges: [.saveZone(CKRecordZone(zoneID: slot.zoneID))])
             }
             return
@@ -3193,6 +3302,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         var arrivals: [(zoneID: CKRecordZone.ID, arrival: SyncArrival)] = []
         var touchedZoneIDs = Set<CKRecordZone.ID>()
         var touchedPartnerTrips = false
+        var fetchedOwnerSharedTrips: [(id: String, updatedAt: Date)] = []
+        var touchedOwnerSharingScope = false
         store.performRemoteBatch {
             for ckRecord in modifications {
                 guard let slot = slotsByZoneID[ckRecord.recordID.zoneID] else { continue }
@@ -3278,6 +3389,12 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 if record.type == .mediaItem || record.type == .trip {
                     touchedPartnerTrips = true
                 }
+                if slot.kind == .partnerShared, scope == .privateDatabase, !slot.phonePushOnly, record.type == .trip {
+                    fetchedOwnerSharedTrips.append((id: record.id, updatedAt: record.date("updatedAt") ?? .now))
+                }
+                if slot.kind == .own, record.type == .peopleGroup, record.id == CrossDeviceSyncKeys.ownerSharingScopeRecordID {
+                    touchedOwnerSharingScope = true
+                }
                 if record.type == .mediaItem {
                     verifiedPreviewReadyMediaIDs.remove(record.id)
                     if slot.kind == .partnerShared {
@@ -3322,6 +3439,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                slot.coordinator.localKey(type: type, recordName: deletion.id.recordName)?.id == CrossDeviceSyncKeys.personRecipientBindingsRecordID {
                 continue
             }
+            if slot.kind == .own,
+               type == .peopleGroup,
+               slot.coordinator.localKey(type: type, recordName: deletion.id.recordName)?.id == CrossDeviceSyncKeys.ownerSharingScopeRecordID {
+                touchedOwnerSharingScope = true
+            }
             store.withApplyCircleID(dailyCircleID(for: slot)) {
                 slot.coordinator.fetchedDeletion(type: type, recordName: deletion.id.recordName)
             }
@@ -3360,6 +3482,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 }
             }
         }
+        if saved, !fetchedOwnerSharedTrips.isEmpty { onOwnerSharedTripsFetched?(fetchedOwnerSharedTrips) }
+        if saved, touchedOwnerSharingScope { onOwnerSharingScopeChanged?() }
         let arrivedPartnerMediaIDs = batchPartnerMediaIDs
         batchPartnerMediaIDs.removeAll(keepingCapacity: true)
         if saved, !arrivedPartnerMediaIDs.isEmpty, !PartnerPhotosAutoSaver.isAutomatedTestHost {

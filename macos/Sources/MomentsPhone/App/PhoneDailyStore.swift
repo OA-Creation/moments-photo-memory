@@ -436,6 +436,23 @@ final class PhoneDailyStore {
             momentID: momentID, to: target, in: ModelContext(container), previews: previews,
             includeReplies: includeReplies, calendar: calendar, now: now, dailyCirclesEnabled: isDailyCirclesEnabled
         )
+        if !result.alreadyPromoted {
+            var savedKeys: Set<SyncRecordKey> = [SyncRecordKey(.trip, result.tripID), SyncRecordKey(.mediaItem, result.mediaItemID)]
+            if let previews, SharedPreviewFiles.isNonEmptyFile(at: previews.url(mediaID: result.mediaItemID)) {
+                savedKeys.insert(SyncRecordKey(.previewAsset, SharedPreview.recordID(mediaID: result.mediaItemID)))
+            }
+            let readContext = ModelContext(container), targetMediaID: String? = result.mediaItemID
+            for o in (try? readContext.fetch(FetchDescriptor<PlaceOverride>(predicate: #Predicate { $0.mediaID == targetMediaID }))) ?? [] {
+                savedKeys.insert(SyncRecordKey(.placeOverride, o.id))
+            }
+            if let memoryID = result.memoryID {
+                savedKeys.insert(SyncRecordKey(.memory, memoryID))
+                for c in (try? readContext.fetch(FetchDescriptor<Comment>(predicate: #Predicate { $0.memoryID == memoryID }))) ?? [] {
+                    savedKeys.insert(SyncRecordKey(.comment, c.id))
+                }
+            }
+            onLocalSave(savedKeys, [])
+        }
         refresh(); onPromoted?(result); return result
     }
 

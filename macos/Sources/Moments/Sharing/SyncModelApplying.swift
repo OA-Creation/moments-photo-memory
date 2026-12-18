@@ -777,6 +777,26 @@ struct SyncModelApplier {
             return
         }
 
+        if decisionKey == CrossDeviceSyncKeys.ownerSharingScopeKey {
+            let trimmed = payload.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+                try writeDecision(key: decisionKey, value: nil, updatedAt: stamp)
+                NotificationCenter.default.post(name: .momentsOwnerSharingScopeDidChange, object: context.container)
+                return
+            }
+            guard let incoming = CrossDeviceSyncKeys.decodeOwnerSharingScope(trimmed) else {
+                MomentsLog.error(.sharing, "owner-sharing-scope-decode-failed"); return
+            }
+            let existingRow = try find(LocalDecision.self, #Predicate { $0.key == decisionKey })
+            let local = existingRow.flatMap { LibraryDecisions.decode($0.value) }.flatMap(CrossDeviceSyncKeys.decodeOwnerSharingScope)
+            let merged = local.map { OwnerSharingScopeLedger.merge($0, incoming) } ?? incoming
+            guard let encoded = CrossDeviceSyncKeys.encodeOwnerSharingScope(merged) else { return }
+            let mergedStamp = existingRow.map { $0.updatedAt < stamp ? stamp : $0.updatedAt } ?? stamp
+            try writeDecision(key: decisionKey, value: encoded, updatedAt: mergedStamp)
+            NotificationCenter.default.post(name: .momentsOwnerSharingScopeDidChange, object: context.container, userInfo: ["ledger": merged])
+            return
+        }
+
         if decisionKey.hasPrefix(CrossDeviceSyncKeys.partnerAssetBindingShardPrefix) {
             let incomingMap = PartnerAssetBindingShardCodec.decode(payload)
             let existingRow = try find(LocalDecision.self, #Predicate { $0.key == decisionKey })
@@ -1220,6 +1240,9 @@ struct SyncModelApplier {
                 return []
             }
             context.delete(row)
+            if decisionKey == CrossDeviceSyncKeys.ownerSharingScopeKey {
+                NotificationCenter.default.post(name: .momentsOwnerSharingScopeDidChange, object: context.container)
+            }
             return [key]
         }
         var groups = try readPeopleGroups()
