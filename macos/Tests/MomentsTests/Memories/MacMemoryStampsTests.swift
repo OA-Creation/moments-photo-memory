@@ -338,4 +338,77 @@ final class MacMemoryStampsTests: XCTestCase {
         XCTAssertTrue(revealed.showsRevisions)
         XCTAssertTrue(revealed.showsComments)
     }
+
+    func testCalendarQuickLookDrawerMasksSealedPartnerMemoryUntilOwnMemorySaved() throws {
+        let store = try makeInMemoryStore()
+        let context = store.context
+        defer { _ = store.container }
+
+        let photo = MediaItem(id: "photo-cal-sealed", kind: .photo, localDayKey: "2026-11-14")
+        let sealedPartner = Memory(
+            id: "mem-cal-partner-sealed",
+            text: "Secret seaside letter tucked in your coat pocket.",
+            author: .partner,
+            authorAccountID: "acct-partner",
+            mediaItem: photo,
+            sealedUntilBothWritten: true
+        )
+        context.insert(photo)
+        context.insert(sealedPartner)
+        try context.save()
+
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(identifier: "UTC") ?? .gmt
+        let calendarSnapshot = CalendarBrowseBuilder.build(
+            input: CalendarAggregationInput(
+                photos: [CalendarPhotoItem(id: photo.id, localDayKey: "2026-11-14", hasPartnerMemory: true)],
+                dayMemories: [],
+                ownPhotoByID: [photo.id: true]
+            ),
+            calendar: utc
+        )
+        let day = try XCTUnwrap(calendarSnapshot.index.monthSummary(year: 2026, month: 11)?.day(number: 14))
+
+        // 1. Flag ON + no own memory: drawer shows blind-box placeholder, never secret text.
+        let veiledEntries = CalendarBrowseBuilder.dayMemoryEntries(
+            for: day,
+            memories: [sealedPartner],
+            dayMemories: [],
+            ritualsEnabled: true
+        )
+        XCTAssertEqual(veiledEntries.count, 1)
+        XCTAssertEqual(veiledEntries[0].text, MacCoupleRitualPolicy.blindBoxMaskText(for: .blindBoxWaitingForViewer))
+        XCTAssertFalse(veiledEntries[0].text.contains("coat pocket"))
+
+        // 2. Flag OFF: drawer shows exact main behavior (plaintext).
+        let flagOffEntries = CalendarBrowseBuilder.dayMemoryEntries(
+            for: day,
+            memories: [sealedPartner],
+            dayMemories: [],
+            ritualsEnabled: false
+        )
+        XCTAssertEqual(flagOffEntries.count, 1)
+        XCTAssertEqual(flagOffEntries[0].text, sealedPartner.text)
+
+        // 3. Saved own memory unseals the drawer entry.
+        let own = Memory(
+            id: "mem-cal-own",
+            text: "Cold wind on the pier and warm coffee.",
+            author: .me,
+            authorAccountID: MomentsAccount.localID,
+            mediaItem: photo
+        )
+        context.insert(own)
+        try context.save()
+
+        let revealedEntries = CalendarBrowseBuilder.dayMemoryEntries(
+            for: day,
+            memories: [sealedPartner, own],
+            dayMemories: [],
+            ritualsEnabled: true
+        )
+        XCTAssertEqual(revealedEntries.count, 2)
+        XCTAssertTrue(revealedEntries.contains { $0.text == sealedPartner.text })
+        XCTAssertTrue(revealedEntries.contains { $0.text == own.text })
+    }
 }
