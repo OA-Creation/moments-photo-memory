@@ -107,6 +107,9 @@ struct ChaptersPage: View {
         .onChange(of: searchText) { (_: String, updated: String) in
             searchController.updateQuery(updated)
         }
+        .onAppear {
+            searchController.resyncOnAppear(searchText)
+        }
         .onDisappear {
             searchController.cancelAll()
         }
@@ -289,7 +292,7 @@ struct ChaptersPage: View {
     }
 
     private var searchTaskKey: String {
-        "\(searchController.debouncedQuery)|\(shelf.revision)|\(actions.commentsRevision)|\(people?.revision ?? 0)|\(PhoneChapterSearchTranslationCache.shared.revision)|\(TranslationSearchFeeder.shared.termsBySourceHash.count)"
+        "\(searchController.debouncedQuery)|\(searchController.resyncRevision)|\(shelf.revision)|\(actions.commentsRevision)|\(people?.revision ?? 0)|\(PhoneChapterSearchTranslationCache.shared.revision)|\(TranslationSearchFeeder.shared.termsBySourceHash.count)"
     }
 
     private func visibleCards(using result: ChapterFilterResult?, matchingSearchIDs: Set<String>?) -> [ChapterCard] {
