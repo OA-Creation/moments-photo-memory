@@ -1378,3 +1378,107 @@ struct RecentOnThisDayCardView: View {
         .accessibilityIdentifier("recent.onThisDay.open")
     }
 }
+
+/// Top daily shares preview card on the Recent tab (mock-up 01-recents-to-send-flow):
+/// header ("Daily shares" + optional unread count + "All ›") and up to 2 photo+text rows.
+struct RecentDailyPreviewSectionView: View {
+    let preview: DailyFeedPreview, moments: [PhoneDailyMoment]
+    let myName: String, partnerName: String
+    var glossary: TranslationGlossary = .empty
+    let onOpenAll: () -> Void
+    let onOpenMoment: (PhoneDailyMoment) -> Void
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        let headerTitle = preview.unreadCount > 0
+            ? String(localized: "Daily shares · \(preview.unreadCount) unread", table: "Recent")
+            : String(localized: "Daily shares", table: "Recent")
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(headerTitle)
+                    .font(.footnote.weight(.medium)).foregroundStyle(Paper.muted)
+                    .accessibilityAddTraits(.isHeader).accessibilityIdentifier("recent.daily.heading")
+                Spacer(minLength: 8)
+                Button(action: onOpenAll) {
+                    HStack(spacing: 3) {
+                        Text("All")
+                        Image(systemName: "chevron.forward").font(.caption2.weight(.semibold)).accessibilityHidden(true)
+                    }
+                    .font(.footnote.weight(.medium)).foregroundStyle(Paper.accent).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).accessibilityIdentifier("recent.daily.all")
+            }
+            .padding(.horizontal, PhoneMetrics.textInset)
+
+            VStack(spacing: 0) {
+                ForEach(Array(moments.enumerated()), id: \.element.id) { index, moment in
+                    if index > 0 {
+                        Rectangle().fill(Paper.line).frame(height: 0.5).padding(.horizontal, 14).accessibilityHidden(true)
+                    }
+                    RecentDailyPreviewRowView(
+                        moment: moment, myName: myName, partnerName: partnerName,
+                        glossary: glossary, isAccessibilitySize: dynamicTypeSize.isAccessibilitySize
+                    ) { onOpenMoment(moment) }
+                }
+            }
+            .phoneCard(padding: 0).padding(.horizontal, PhoneMetrics.screenInset)
+            .accessibilityElement(children: .contain).accessibilityIdentifier("recent.daily.card")
+        }
+    }
+}
+
+private struct RecentDailyPreviewRowView: View {
+    let moment: PhoneDailyMoment, myName: String, partnerName: String
+    let glossary: TranslationGlossary, isAccessibilitySize: Bool
+    let action: () -> Void
+
+    var body: some View {
+        let headline = "\(DailyFeedDisplay.authorName(for: moment, myName: myName, partnerName: partnerName)) · \(DailyFeedDisplay.circleLabel(for: moment))"
+        let timeText = RecentDateFormat.string(for: moment.createdAt)
+        Button(action: action) {
+            HStack(alignment: .center, spacing: 12) {
+                DailyMomentPreviewImage(momentID: moment.id, maxPixelSize: 220, cornerRadius: PhoneRadius.thumbnail)
+                    .frame(width: 52, height: 52)
+                VStack(alignment: .leading, spacing: 4) {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            headlineView(headline, lineLimit: 1); Spacer(minLength: 8); timestampView(timeText)
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            headlineView(headline, lineLimit: isAccessibilitySize ? nil : 2); timestampView(timeText)
+                        }
+                    }
+                    if !moment.remarkText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        TranslatedTextBlock(
+                            itemID: "daily-\(moment.id)", text: moment.remarkText,
+                            author: moment.isOwn ? .own : .partner, glossary: glossary,
+                            presentation: .compact(lineLimit: isAccessibilitySize ? 2 : 1),
+                            font: PaperType.comment, foregroundStyle: Paper.muted, lineSpacing: 0,
+                            accessibilityIDPrefix: "recent.daily.preview.\(moment.id)"
+                        )
+                        .multilineTextAlignment(.leading).truncationMode(.tail)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, 14).padding(.vertical, 12).contentShape(Rectangle())
+        }
+        .buttonStyle(RecentRowPressStyle()).accessibilityIdentifier("recent.daily.row.\(moment.id)")
+    }
+
+    private func headlineView(_ text: String, lineLimit: Int?) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            if moment.isUnread {
+                Circle().fill(Paper.accent).frame(width: 7, height: 7)
+                    .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 3.5 }
+                    .accessibilityHidden(true).accessibilityIdentifier("recent.daily.unreadDot.\(moment.id)")
+            }
+            Text(text).font(.subheadline.weight(.semibold)).foregroundStyle(Paper.ink)
+                .lineLimit(lineLimit).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func timestampView(_ value: String) -> some View {
+        Text(value).font(.caption).monospacedDigit().foregroundStyle(Paper.muted).lineLimit(1)
+    }
+}
