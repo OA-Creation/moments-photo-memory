@@ -868,4 +868,92 @@ final class PrivateChapterNameSyncTests: XCTestCase {
         XCTAssertFalse(bannerTitle.contains("“”"))
         XCTAssertTrue(bannerTitle.contains("Summer Wedding"))
     }
+
+    // MARK: - R4-MF-1 (Probes E1 & E2): Partner or post-leave Film Relay owner fails closed on rewrite/draw/restyle when Trip is missing
+
+    func testPartnerRelayOwnerRewriteDrawRestyleFailClosedWhenTripIsMissing() async throws {
+        let secretAlias = "Partner Secret Alias"
+        let script = try FilmScript(data: Data(FilmStandInSamples.script.utf8))
+        let photoDir = tempDir("probeE-photo")
+        try FileManager.default.createDirectory(at: photoDir, withIntermediateDirectories: true)
+        let photoURL = photoDir.appending(path: "frame.jpg")
+        try FilmStandInSamples.poster().write(to: photoURL)
+        let bookmark = try photoURL.bookmarkData()
+
+        func makeDirector(
+            role: FilmStudio.PartnerSharingRole,
+            folderLabel: String
+        ) async throws -> (director: FilmDirector, trip: TimelineTrip, container: ModelContainer) {
+            let container = try makeContainer()
+            let ctx = container.mainContext
+            let item = MediaItem(id: "m-probeE-\(folderLabel)", captureDate: t0, width: 480, height: 270, originalBookmarkData: bookmark, localDayKey: "2024-07-03")
+            item.tripID = "t1"; item.updatedAt = t0
+            ctx.insert(item)
+            try ctx.save()
+
+            let relay = FilmRelayStandIn()
+            relay.outputs[.script] = ["script.json": Data(FilmStandInSamples.script.utf8)]
+            relay.outputs[.draw] = ["film.mp4": Data([1, 2]), "poster.jpg": FilmStandInSamples.poster(), "source.zip": Data([3])]
+            let studio = FilmStudio(store: FilmStandInStore(relay: relay), partnerSharingRole: { role })
+            // This Mac owns the Film Relay (link.isOwner == true), independent of CloudKit sharing role.
+            try await studio.join(relay.invite(owner: true))
+
+            let folder = FilmFolder(root: tempDir("probeE-\(folderLabel)"))
+            try folder.saveScript(script, for: "t1")
+            let baseRecord = FilmChapterRecord(
+                chapterID: "t1", title: secretAlias, style: FilmStyle.defaultID,
+                scriptReady: true
+            )
+            let version = FilmChapterRecord.Version(id: "v1", style: FilmStyle.defaultID, madeAt: t0)
+            _ = try folder.addVersion(
+                version,
+                files: ["film.mp4": Data([1]), "poster.jpg": FilmStandInSamples.poster(), "script.json": try script.data()],
+                to: baseRecord
+            )
+            let director = FilmDirector(studio: studio, folder: folder, pollInterval: .seconds(30))
+            let doc = TimelineBuilder(calendar: .current).build(
+                items: [TimelineItemSnapshot(item: item)],
+                trips: [TimelineSourceTrip(id: "t1", name: secretAlias, itemIDs: [item.id])]
+            )
+            let chapter = try XCTUnwrap(doc.trips.first { $0.id == "t1" })
+            return (director, chapter, container)
+        }
+
+        // Probe E1: CloudKit sharing .partner who is the Film Relay owner (link.isOwner == true), missing Trip("t1").
+        // Even with no ledger entry or with an active alias, rewrite/draw/restyle MUST fail closed (nil job, zero alias sent).
+        let (e1Director, e1Chapter, e1Container) = try await makeDirector(role: .partner, folderLabel: "e1")
+        await e1Director.rewrite(e1Chapter, wish: "More warmth", container: e1Container)
+        XCTAssertNil(e1Director.records["t1"]?.jobID, "Probe E1: CloudKit partner relay owner must fail closed on rewrite")
+        XCTAssertNil(e1Director.jobs["t1"])
+        await e1Director.draw(e1Chapter, script: script, container: e1Container)
+        XCTAssertNil(e1Director.records["t1"]?.jobID, "Probe E1: CloudKit partner relay owner must fail closed on draw")
+        XCTAssertNil(e1Director.jobs["t1"])
+        await e1Director.restyle(e1Chapter, style: FilmStyle.defaultID, container: e1Container)
+        XCTAssertNil(e1Director.records["t1"]?.jobID, "Probe E1: CloudKit partner relay owner must fail closed on restyle")
+        XCTAssertNil(e1Director.jobs["t1"])
+
+        // Also with an active alias set in LocalDecision for t1.
+        XCTAssertNotNil(try CrossDeviceSyncKeys.setPrivateChapterName(secretAlias, for: "t1", viewerIsOwner: false, in: e1Container.mainContext, updatedAt: t0.addingTimeInterval(5)))
+        try e1Container.mainContext.save()
+        await e1Director.rewrite(e1Chapter, wish: "Warmer palette", container: e1Container)
+        XCTAssertNil(e1Director.records["t1"]?.jobID, "Probe E1 (active alias): partner relay owner must fail closed on rewrite")
+        XCTAssertNil(e1Director.jobs["t1"])
+
+        // Probe E2: Post-leave CloudKit .none relay owner (link.isOwner == true), missing Trip("t1"),
+        // with a nil tombstone for "t1" in PrivateChapterNameLedger.entries["t1"] -> MUST fail closed on rewrite/draw/restyle.
+        let (e2Director, e2Chapter, e2Container) = try await makeDirector(role: .none, folderLabel: "e2")
+        XCTAssertNotNil(try CrossDeviceSyncKeys.setPrivateChapterName(secretAlias, for: "t1", viewerIsOwner: false, in: e2Container.mainContext, updatedAt: t0.addingTimeInterval(5)))
+        XCTAssertNotNil(try CrossDeviceSyncKeys.restorePrivateChapterName(for: "t1", in: e2Container.mainContext, updatedAt: t0.addingTimeInterval(10)))
+        try e2Container.mainContext.save()
+
+        await e2Director.rewrite(e2Chapter, wish: "More sunset", container: e2Container)
+        XCTAssertNil(e2Director.records["t1"]?.jobID, "Probe E2: post-leave relay owner with tombstone must fail closed on rewrite")
+        XCTAssertNil(e2Director.jobs["t1"])
+        await e2Director.draw(e2Chapter, script: script, container: e2Container)
+        XCTAssertNil(e2Director.records["t1"]?.jobID, "Probe E2: post-leave relay owner with tombstone must fail closed on draw")
+        XCTAssertNil(e2Director.jobs["t1"])
+        await e2Director.restyle(e2Chapter, style: FilmStyle.defaultID, container: e2Container)
+        XCTAssertNil(e2Director.records["t1"]?.jobID, "Probe E2: post-leave relay owner with tombstone must fail closed on restyle")
+        XCTAssertNil(e2Director.jobs["t1"])
+    }
 }

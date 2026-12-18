@@ -645,10 +645,14 @@ final class FilmDirector {
             )
         } else if let resolvedTitle = FilmPackager.realTitleForSharing(chapterID: trip.id, container: container) {
             sharingTitle = Self.nonEmptyTitle(resolvedTitle)
-        } else if isOwner, records[trip.id] != nil {
-            // Owners never hold partner private aliases; keep rewrite/draw/restyle on an
-            // existing FilmChapterRecord working even when SwiftData lacks a Trip row.
-            sharingTitle = Self.nonEmptyTitle(title)
+        } else if isOwner, !share, studio.sharingRole != .partner, let storedRecord = records[trip.id] {
+            let candidate = Self.nonEmptyTitle(storedRecord.title)
+            let ledger = CrossDeviceSyncKeys.loadPrivateChapterNames(in: ModelContext(container))
+            guard ledger.entries[trip.id] == nil,
+                  !ledger.activeNames.values.contains(candidate) else {
+                return nil
+            }
+            sharingTitle = candidate
         } else {
             return nil
         }
