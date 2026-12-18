@@ -138,7 +138,7 @@ private struct PhoneSessionView: View {
                     checkForNewPartnerActivity()
                     session.daily.refresh()
                 }
-                .onChange(of: session.sharing?.effectiveSharedTripIDs) { (_: Set<String>?, _: Set<String>?) in
+                .onChange(of: session.status.sharedTripIDs) { (_: Set<String>, _: Set<String>) in
                     session.syncSharedChapterIDs()
                 }
                 .onChange(of: session.sharing?.isOwnZoneActive) { (_: Bool?, active: Bool?) in

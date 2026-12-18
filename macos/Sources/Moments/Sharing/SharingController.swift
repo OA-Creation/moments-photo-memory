@@ -338,7 +338,11 @@ final class SharingController {
         #if os(iOS)
         return true
         #else
+        #if DEBUG
+        return SharingLab.isPhonePushOnly
+        #else
         return false
+        #endif
         #endif
     }
     /// The sync under way, if any.
@@ -3791,8 +3795,12 @@ extension SharingController {
             for active in activeEngines {
                 await active.tryNow()
             }
+            if let transport = ownPreviewTransport {
+                await transport.tryNow()
+            }
         }
         await syncAndWait(readZone: pressingSyncNow)
+        await ownPreviewSyncTask?.value
     }
 
     func labPretendOffline(_ offline: Bool) async throws {
