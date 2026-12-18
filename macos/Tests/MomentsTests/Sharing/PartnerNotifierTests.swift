@@ -120,6 +120,36 @@ final class PartnerNotifierTests: XCTestCase {
         XCTAssertEqual(PartnerNotifier.requestIdentifier(for: .dailySummary(count: 5)), "moments.summary.daily")
     }
 
+    func testCircleAndDailySummaryTitlesResolveInCompiledBundleLocales() throws {
+        let appBundle = Bundle.main
+        let zhPath = try XCTUnwrap(appBundle.path(forResource: "zh-Hans", ofType: "lproj"))
+        let dePath = try XCTUnwrap(appBundle.path(forResource: "de", ofType: "lproj"))
+        let zhBundle = try XCTUnwrap(Bundle(path: zhPath))
+        let deBundle = try XCTUnwrap(Bundle(path: dePath))
+
+        let sender = "Ajie"
+        let circle = "Good Friends"
+        XCTAssertNotEqual(zhBundle.localizedString(forKey: "%@ (%@) shared a photo", value: "<MISSING>", table: "Recent"), "<MISSING>")
+        XCTAssertNotEqual(deBundle.localizedString(forKey: "%@ (%@) shared a photo", value: "<MISSING>", table: "Recent"), "<MISSING>")
+        XCTAssertNotEqual(zhBundle.localizedString(forKey: "%@ (%@) replied in Daily", value: "<MISSING>", table: "Recent"), "<MISSING>")
+        XCTAssertNotEqual(deBundle.localizedString(forKey: "%@ (%@) replied in Daily", value: "<MISSING>", table: "Recent"), "<MISSING>")
+        let zhPhoto = String(localized: "\(sender) (\(circle)) shared a photo", table: "Recent", bundle: zhBundle)
+        let dePhoto = String(localized: "\(sender) (\(circle)) shared a photo", table: "Recent", bundle: deBundle)
+        XCTAssertEqual(zhPhoto, "Ajie（Good Friends）分享了一张照片")
+        XCTAssertEqual(dePhoto, "Ajie (Good Friends) hat ein Foto geteilt")
+
+        let zhReply = String(localized: "\(sender) (\(circle)) replied in Daily", table: "Recent", bundle: zhBundle)
+        let deReply = String(localized: "\(sender) (\(circle)) replied in Daily", table: "Recent", bundle: deBundle)
+        XCTAssertEqual(zhReply, "Ajie（Good Friends）在日常里留了言")
+        XCTAssertEqual(deReply, "Ajie (Good Friends) hat im Alltag geantwortet")
+
+        let count = 5
+        let zhSummary = String(localized: "\(count) new daily shares", table: "Recent", bundle: zhBundle)
+        let deSummary = String(localized: "\(count) new daily shares", table: "Recent", bundle: deBundle)
+        XCTAssertEqual(zhSummary, "5 条新日常分享")
+        XCTAssertEqual(deSummary, "5 neue Alltagsfotos")
+    }
+
     func testSealedBlindBoxArrivalHidesTextSkipsInkAndSkipsTranslation() async throws {
         let sealedID = "sealed-\(UUID().uuidString)"
         let sealed = SyncArrival(kind: .memory, recordID: sealedID, memoryID: sealedID, text: "Secret anniversary note", isSealed: true)

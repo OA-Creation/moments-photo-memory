@@ -1,7 +1,7 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
-    "%1$@ (%2$@) replied in Daily" : {
+    "%@ (%@) replied in Daily" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -23,7 +23,7 @@
         }
       }
     },
-    "%1$@ (%2$@) shared a photo" : {
+    "%@ (%@) shared a photo" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
