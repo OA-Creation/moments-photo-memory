@@ -99,6 +99,112 @@ final class MomentsChaptersRecapUITests: XCTestCase {
         }
     }
 
+    func testSmartCollectionsAndShareSuggestionBannerInChinese() {
+        let app = launchChapters(
+            dateArg: "2000-12-15",
+            language: "zh-Hans",
+            locale: "zh_CN",
+            extraArguments: ["-MomentsUITestSmartRecap"]
+        )
+
+        // #22 Phase 1 quiet share suggestion banner appears on Shelf when couple trip qualifies.
+        let shareBanner = element(app, "trips.shareSuggestion")
+        XCTAssertTrue(shareBanner.waitForExistence(timeout: timeout), "Expected #22 trip share suggestion banner on Shelf")
+        XCTAssertTrue(element(app, "trips.shareSuggestion.share").waitForExistence(timeout: 5), "Missing Share Chapter button")
+        let dismissShare = element(app, "trips.shareSuggestion.dismiss")
+        XCTAssertTrue(dismissShare.waitForExistence(timeout: 5), "Missing No Thanks button")
+        Thread.sleep(forTimeInterval: 0.8)
+        capture(app, "r2b-shelf-share-suggestion-zh")
+
+        // Dismissing remembers the choice via LocalDecision and hides the banner.
+        dismissShare.click()
+        XCTAssertTrue(waitUntilGone(shareBanner, timeout: 6), "Share suggestion banner should hide after dismissal")
+
+        // Switch to Recap and verify the three automatic collections cards below the year recap.
+        let modeControl = element(app, "trips.mode")
+        let recapButton = segment(in: modeControl, id: "trips.mode.recap", index: 1)
+        XCTAssertTrue(recapButton.waitForExistence(timeout: timeout), "Missing Recap segment")
+        recapButton.click()
+
+        let recapPage = element(app, "recap.page")
+        XCTAssertTrue(recapPage.waitForExistence(timeout: timeout), "Missing Recap page")
+        recapPage.scroll(byDeltaX: 0, deltaY: -420)
+        Thread.sleep(forTimeInterval: 0.6)
+        let smartSection = element(app, "recap.smartCollections")
+        XCTAssertTrue(smartSection.waitForExistence(timeout: timeout), "Missing smart collections section below year recap")
+        let twoOfUsCard = element(app, "recap.smart.bothOfUsInFrame")
+        let bothFavCard = element(app, "recap.smart.bothFavorited")
+        let storiesCard = element(app, "recap.smart.fullOfStories")
+        XCTAssertTrue(twoOfUsCard.waitForExistence(timeout: timeout), "Missing The Two of Us card")
+        XCTAssertTrue(bothFavCard.waitForExistence(timeout: timeout), "Missing Both Favorited card")
+        XCTAssertTrue(storiesCard.waitForExistence(timeout: timeout), "Missing Full of Stories card")
+        capture(app, "r2b-recap-smart-cards-zh")
+
+        // Open The Two of Us smart collection native grid page.
+        twoOfUsCard.click()
+        let smartHeading = element(app, "smartCollections.heading")
+        XCTAssertTrue(smartHeading.waitForExistence(timeout: timeout), "Missing Smart Collections heading")
+        let smartPicker = element(app, "smartCollections.picker")
+        XCTAssertTrue(smartPicker.waitForExistence(timeout: timeout), "Missing Smart Collections segmented picker")
+        let smartPhotos = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "smartCollections.photo."))
+        XCTAssertTrue(smartPhotos.firstMatch.waitForExistence(timeout: timeout), "Expected photos in The Two of Us")
+        Thread.sleep(forTimeInterval: 0.8)
+        capture(app, "r2b-smart-collections-zh")
+
+        // Switch to Both Favorited and Full of Stories via toolbar segmented control.
+        let favSegment = segment(in: smartPicker, id: "smartCollections.tab.bothFavorited", index: 1)
+        XCTAssertTrue(favSegment.waitForExistence(timeout: 5), "Missing Both Favorited segment")
+        favSegment.click()
+        XCTAssertTrue(smartPhotos.firstMatch.waitForExistence(timeout: timeout), "Expected photos in Both Favorited")
+
+        let storiesSegment = segment(in: smartPicker, id: "smartCollections.tab.fullOfStories", index: 2)
+        XCTAssertTrue(storiesSegment.waitForExistence(timeout: 5), "Missing Full of Stories segment")
+        storiesSegment.click()
+        XCTAssertTrue(smartPhotos.firstMatch.waitForExistence(timeout: timeout), "Expected photos in Full of Stories")
+
+        // Clicking a photo card opens the native large viewer.
+        smartPhotos.firstMatch.click()
+        let viewer = element(app, "viewer")
+        XCTAssertTrue(viewer.waitForExistence(timeout: timeout), "Expected clicking smart collection card to open large viewer")
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(waitUntilGone(viewer, timeout: 6), "Viewer should close on Escape")
+
+        // Return to Recap via the native back button.
+        let backButton = element(app, "smartCollections.back")
+        XCTAssertTrue(backButton.waitForExistence(timeout: 5), "Missing Back to Recap button")
+        backButton.click()
+        XCTAssertTrue(element(app, "recap.heading").waitForExistence(timeout: timeout), "Should return to Year Recap")
+    }
+
+    func testSmartCollectionsAndShareBannerFitSmallWindowInEnglishAndGerman() {
+        for (language, locale) in [("en", "en_US"), ("de", "de_DE")] {
+            let app = launchChapters(
+                dateArg: "2000-12-15",
+                language: language,
+                locale: locale,
+                extraArguments: ["-MomentsUITestSmartRecap", "-MomentsUITestSmallWindow"]
+            )
+            let windowFrame = app.windows.firstMatch.frame
+            let shareBanner = element(app, "trips.shareSuggestion")
+            XCTAssertTrue(shareBanner.waitForExistence(timeout: timeout), "Missing share suggestion in \(language)")
+            XCTAssertTrue(windowFrame.contains(shareBanner.frame), "Share banner spilled outside 900x600 in \(language): \(shareBanner.frame) vs \(windowFrame)")
+
+            let modeControl = element(app, "trips.mode")
+            segment(in: modeControl, id: "trips.mode.recap", index: 1).click()
+            let recapPage = element(app, "recap.page")
+            XCTAssertTrue(recapPage.waitForExistence(timeout: timeout), "Missing Recap page in \(language)")
+            recapPage.scroll(byDeltaX: 0, deltaY: -800)
+            Thread.sleep(forTimeInterval: 0.4)
+            let twoOfUsCard = element(app, "recap.smart.bothOfUsInFrame")
+            XCTAssertTrue(twoOfUsCard.waitForExistence(timeout: timeout), "Missing smart card in \(language)")
+            twoOfUsCard.click()
+            XCTAssertTrue(element(app, "smartCollections.heading").waitForExistence(timeout: timeout), "Missing smart heading in \(language)")
+            let smartPicker = element(app, "smartCollections.picker")
+            XCTAssertTrue(smartPicker.waitForExistence(timeout: timeout), "Missing smart picker in \(language)")
+            app.terminate()
+        }
+    }
+
     private func launchChapters(
         dateArg: String,
         language: String,

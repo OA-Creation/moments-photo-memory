@@ -242,6 +242,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         /// False while this zone is downloaded for the first time, so joining
         /// a share does not announce everything already in it.
         var announcesArrivals = false
+        /// True while leaving/dissolving a circle so in-flight fetches never announce.
+        var arrivalsSuppressed = false
         var fetchBroughtShare = false
         var fetchedSinceStart = false
         var fetchBroughtDeletions = false
@@ -394,6 +396,20 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private var onCircleZoneEnded: (@Sendable (_ circleID: String, _ zoneID: CKRecordZone.ID) -> Void)?
     private var onAccountChange: (@Sendable (_ engineForgotten: Bool) -> Void)?
     private var onArrivals: (@Sendable ([SyncArrival]) -> Void)?
+    /// Latest serialized `CKSyncEngine.State` seen in `.stateUpdate`, flushed to
+    /// newly joined `.circle` slots once their initial fetch finishes in `.didFetchChanges`.
+    private var lastEngineStateData: Data?
+    /// Coalesces arrivals across multi-zone / multi-page fetch passes so catch-up
+    /// emits one combined batch instead of firing per zone/page. Kept split so
+    /// `stop()`/`start()` can reset `engineFetchBatchOpen` independently of
+    /// `defer`-balanced direct-read loops.
+    private var engineFetchBatchOpen = false
+    private var directReadBatchDepth = 0
+    private var queuedFetchArrivals: [(zoneID: CKRecordZone.ID, arrival: SyncArrival)] = []
+
+    private var isBatchingArrivals: Bool {
+        engineFetchBatchOpen || directReadBatchDepth > 0
+    }
     private var onFetchSettled: (@Sendable () -> Void)?
     private var onFetchCompleted: (@Sendable (_ broughtShare: Bool) -> Void)?
     private var onConfirmShare: (@Sendable () -> Void)?
@@ -860,6 +876,16 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         return true
     }
 
+    /// Suppresses or restores arrival notifications for a `.circle` slot while
+    /// leaving or dissolving the circle (closing the network-await race window).
+    func setCircleArrivalsSuppressed(_ suppressed: Bool, zoneID: CKRecordZone.ID) {
+        guard let slot = slotsByZoneID[zoneID], slot.space == .circle else { return }
+        slot.arrivalsSuppressed = suppressed
+        if suppressed {
+            queuedFetchArrivals.removeAll { $0.zoneID == zoneID }
+        }
+    }
+
     /// Unregisters a `.circle(id:)` slot by `zoneID` without affecting
     /// `moments-shared`, `moments-own`, `moments-own-previews`, or other circles.
     @discardableResult
@@ -878,6 +904,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 try? slot.coordinator.flush()
             }
         }
+        queuedFetchArrivals.removeAll { $0.zoneID == zoneID }
         slots.removeAll { $0.zoneID == zoneID }
         slotsByZoneID.removeValue(forKey: zoneID)
         zoneIDByKind.removeValue(forKey: slot.kind)
@@ -1300,14 +1327,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
         let saved = loadFreshestEngineState()
         startedFromSavedState = saved != nil
-        for slot in slots {
-            let slotHadState = slot.state.engineState(for: scope) != nil
-            slot.status.catchingUp = slot.state.isCatchingUpAfterRestore
-            slot.status.isInitialFetch = !slotHadState
-            slot.announcesArrivals = slot.kind == .partnerShared && slotHadState && !slot.status.catchingUp
-            slot.coordinator.zoneIsComplete = false
-            slot.fetchedSinceStart = false
-        }
+        initializeSlotsForStart()
         let configuration = CKSyncEngine.Configuration(database: database, stateSerialization: saved, delegate: self)
         let engine = CKSyncEngine(configuration)
         self.engine = engine
@@ -2283,6 +2303,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
         engine = nil
         engineGeneration &+= 1
+        lastEngineStateData = nil
+        engineFetchBatchOpen = false
+        flushQueuedArrivalsIfReady()
         directReadSharedGate.reset()
         if isScaleEnabled && libraryOwesASave { _ = saveLocal() }
         for slot in slots {
@@ -2412,6 +2435,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             onPartnerTripsChanged?()
         }
         slot.status.catchingUp = false
+        slot.announcesArrivals = false
+        slot.arrivalsSuppressed = false
+        queuedFetchArrivals.removeAll { $0.zoneID == slot.zoneID }
         slot.troubles.reset()
         try slot.state.reset()
     }
@@ -2437,10 +2463,14 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
         engine = nil
         engineGeneration &+= 1
+        lastEngineStateData = nil
         for slot in slots {
             slot.inFlight.removeAll()
             slot.registrationInFlight = nil
         }
+        queuedFetchArrivals.removeAll(keepingCapacity: false)
+        engineFetchBatchOpen = false
+        directReadBatchDepth = 0
         forgotten = true
     }
 
@@ -2466,10 +2496,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     try slot.coordinator.flush()
                 }
                 let data = try JSONEncoder().encode(update.stateSerialization)
-                for slot in slots {
-                    try slot.state.saveEngineState(data, for: scope)
-                    slot.troubles.savedHere(applied: false)
-                }
+                try persistEngineState(data)
                 publishIfTroubleChanged()
             } catch {
                 noteLocalFailure(error)
@@ -2665,6 +2692,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
         case .willFetchChanges:
             engineFetching = true
+            engineFetchBatchOpen = true
             ownZoneDeletedInCurrentFetch = false
             for slot in slots {
                 slot.coordinator.zoneIsComplete = false
@@ -2703,7 +2731,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 let zoneFetched = !slot.zoneFetchFailed && (slot.engineReadTheZone || slot.fetchedSinceStart)
                 slot.coordinator.zoneIsComplete = zoneFetched
                 if zoneFetched {
-                    slot.status.isInitialFetch = false
+                    finishInitialFetchIfNeeded(for: slot)
                     engineFetchedTheZone(for: slot)
                     fetchFinished(for: slot)
                     if slot.kind == .partnerShared, slot.state.isConfirmingShareAfterRestore {
@@ -2713,7 +2741,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 if zoneFetched, slot.directReadToken.load() == nil {
                     startTakingDirectReadToken(for: slot)
                 }
-                if zoneFetched, slot.kind == .partnerShared {
+                if zoneFetched, canAnnounceSlot(slot) {
                     slot.announcesArrivals = true
                 }
                 slot.troubles.ended(.fetch)
@@ -2721,6 +2749,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 notifyZoneMembership(for: slot)
             }
             publishAll()
+            engineFetchBatchOpen = false
+            flushQueuedArrivalsIfReady()
 
         case .willSendChanges:
             for slot in slots {
@@ -3043,7 +3073,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         assetWriteFailedInBatch = false
         batchWrittenPreviewMediaIDs.removeAll(keepingCapacity: true)
         batchPartnerMediaIDs.removeAll(keepingCapacity: true)
-        var arrivals: [SyncArrival] = []
+        var arrivals: [(zoneID: CKRecordZone.ID, arrival: SyncArrival)] = []
         var touchedZoneIDs = Set<CKRecordZone.ID>()
         var touchedPartnerTrips = false
         store.performRemoteBatch {
@@ -3092,8 +3122,22 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     }
                 ) else { continue }
                 guard inboundRecordMatchesSlot(record, slot: slot) else { continue }
-                if slot.kind == .partnerShared, slot.announcesArrivals, let arrival = slot.coordinator.arrival(of: record) {
-                    arrivals.append(arrival)
+                if slot.announcesArrivals, !slot.arrivalsSuppressed {
+                    let isDailyRecord = record.type == .dailyMoment || record.type == .dailyReply
+                    let allowsDaily = isDailyCirclesEnabled
+                    var circleID: String? = nil
+                    var circleName: String? = nil
+                    var circleStillExists = true
+                    if case .circle(let id) = slot.kind {
+                        circleID = id
+                        circleStillExists = slot.coordinator.hasLocalCircle(id: id)
+                        circleName = circleStillExists ? slot.coordinator.localCircleName(id: id) : nil
+                    }
+                    let canAnnounce = (slot.kind == .partnerShared && (!isDailyRecord || allowsDaily))
+                        || (allowsDaily && isDailyRecord && slot.space == .circle && circleStillExists)
+                    if canAnnounce, let arrival = slot.coordinator.arrival(of: record, circleID: circleID, circleName: circleName) {
+                        arrivals.append((zoneID: slot.zoneID, arrival: arrival))
+                    }
                 }
                 store.withApplyCircleID(dailyCircleID(for: slot)) {
                     slot.coordinator.fetched(
@@ -3185,7 +3229,43 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
         stopIfUpdateNeeded()
         mirrorPendingIntoEngine()
-        if !arrivals.isEmpty { onArrivals?(arrivals) }
+        emitOrQueueArrivals(arrivals)
+    }
+
+    private func beginDirectReadArrivalBatch() {
+        directReadBatchDepth += 1
+    }
+
+    private func endDirectReadArrivalBatch() {
+        guard directReadBatchDepth > 0 else { return }
+        directReadBatchDepth -= 1
+        flushQueuedArrivalsIfReady()
+    }
+
+    private func flushQueuedArrivalsIfReady() {
+        guard !isBatchingArrivals, !queuedFetchArrivals.isEmpty else { return }
+        let eligible = queuedFetchArrivals.compactMap { entry -> SyncArrival? in
+            guard let slot = slotsByZoneID[entry.zoneID],
+                  slot.announcesArrivals,
+                  !slot.arrivalsSuppressed else { return nil }
+            if case .circle(let id) = slot.kind {
+                guard isDailyCirclesEnabled, slot.coordinator.hasLocalCircle(id: id) else { return nil }
+            } else if entry.arrival.isDaily {
+                guard isDailyCirclesEnabled else { return nil }
+            }
+            return entry.arrival
+        }
+        queuedFetchArrivals.removeAll(keepingCapacity: true)
+        if !eligible.isEmpty { onArrivals?(eligible) }
+    }
+
+    private func emitOrQueueArrivals(_ batch: [(zoneID: CKRecordZone.ID, arrival: SyncArrival)]) {
+        guard !batch.isEmpty else { return }
+        if isBatchingArrivals {
+            queuedFetchArrivals.append(contentsOf: batch)
+        } else {
+            onArrivals?(batch.map(\.arrival))
+        }
     }
 
     private func fetchFinished(for slot: ZoneSlot) {
@@ -3334,7 +3414,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         directReading = true
         batchedDirectReadWasTokenTake.removeAll(keepingCapacity: true)
         batchedDirectReadSlotIDs.removeAll(keepingCapacity: true)
+        beginDirectReadArrivalBatch()
         defer {
+            endDirectReadArrivalBatch()
             directReading = false
             batchedDirectReadWasTokenTake.removeAll(keepingCapacity: false)
             batchedDirectReadSlotIDs.removeAll(keepingCapacity: false)
@@ -3492,7 +3574,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         guard let database else { return nil }
         slot.troubles.began(.fetch)
         var fetchEnded = false
+        beginDirectReadArrivalBatch()
         defer {
+            endDirectReadArrivalBatch()
             if !fetchEnded {
                 // Close the interrupted `.fetch` pass without falsely clearing
                 // prior troubles when an earlier page answered before failure.
@@ -3620,7 +3704,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         guard let database else { return nil }
         slot.troubles.began(.fetch)
         var fetchEnded = false
+        beginDirectReadArrivalBatch()
         defer {
+            endDirectReadArrivalBatch()
             if !fetchEnded {
                 slot.troubles.began(.fetch)
                 slot.troubles.ended(.fetch)
@@ -4100,6 +4186,50 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         slot.formats?.fetchFromStartCompleted()
     }
 
+    /// Test-only helper: simulates `.didFetchChanges` completing for `zoneID`,
+    /// flipping `isInitialFetch` off, flushing cached engine state to circle slots,
+    /// and enabling `announcesArrivals` for eligible slots.
+    func testCompleteFetchPass(forZoneID zoneID: CKRecordZone.ID) {
+        guard let slot = slotsByZoneID[zoneID] else { return }
+        finishInitialFetchIfNeeded(for: slot)
+        slot.coordinator.zoneIsComplete = true
+        slot.formats?.fetchFromStartCompleted()
+        if canAnnounceSlot(slot) {
+            slot.announcesArrivals = true
+        }
+    }
+
+    /// Test-only helper: simulates `.stateUpdate` persistence across slots.
+    func testPersistEngineState(_ data: Data) throws {
+        try persistEngineState(data)
+    }
+
+    /// Test-only helper: runs the exact slot-initialization pass from `start()`
+    /// so tests can verify restart state without a live `CKDatabase`.
+    func testInitializeSlotsForStart() {
+        initializeSlotsForStart()
+    }
+
+    /// Test-only helper: triggers `circleZoneEnded(slot:)` without awaiting async unregistration.
+    func testSimulateCircleZoneEnded(forZoneID zoneID: CKRecordZone.ID) {
+        guard let slot = slotsByZoneID[zoneID] else { return }
+        circleZoneEnded(slot: slot)
+    }
+
+    /// Test-only helper: reports whether `zoneID` is currently allowed to announce arrivals.
+    func testIsAnnouncingArrivals(forZoneID zoneID: CKRecordZone.ID) -> Bool {
+        guard let slot = slotsByZoneID[zoneID] else { return false }
+        return slot.announcesArrivals && !slot.arrivalsSuppressed
+    }
+
+    /// Test-only helper: exercises fetch-pass arrival coalescing across multiple
+    /// `testApplyFetched` calls (simulating `.willFetchChanges` .. `.didFetchChanges`).
+    func testBeginFetchArrivalBatch() { engineFetchBatchOpen = true }
+    func testEndFetchArrivalBatch() {
+        engineFetchBatchOpen = false
+        flushQueuedArrivalsIfReady()
+    }
+
     /// Test-only helper: marks `space` as having completed a full initial fetch
     /// (enabling partner deletion checks and `SyncDeviceRegistry.maySend`).
     func testMarkZoneComplete(for space: SyncSpace) {
@@ -4386,6 +4516,40 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         case .sharedDatabase:
             return slot.fetchedSinceStart || slot.directReadToken.load() != nil || slot.directReadToken.expired
         }
+    }
+
+    private func initializeSlotsForStart() {
+        engineFetchBatchOpen = false
+        for slot in slots {
+            let slotHadState = slot.state.engineState(for: scope) != nil
+            slot.status.catchingUp = slot.state.isCatchingUpAfterRestore
+            slot.status.isInitialFetch = !slotHadState
+            slot.announcesArrivals = canAnnounceSlot(slot) && slotHadState && !slot.status.catchingUp
+            slot.coordinator.zoneIsComplete = false
+            slot.fetchedSinceStart = false
+        }
+    }
+
+    private func persistEngineState(_ data: Data) throws {
+        lastEngineStateData = data
+        for slot in slots {
+            if slot.space == .circle, slot.status.isInitialFetch { continue }
+            try slot.state.saveEngineState(data, for: scope)
+            slot.troubles.savedHere(applied: false)
+        }
+    }
+
+    private func finishInitialFetchIfNeeded(for slot: ZoneSlot) {
+        let wasInitialFetch = slot.status.isInitialFetch
+        slot.status.isInitialFetch = false
+        if wasInitialFetch, slot.space == .circle, let stateData = lastEngineStateData {
+            try? slot.state.saveEngineState(stateData, for: scope)
+            slot.troubles.savedHere(applied: false)
+        }
+    }
+
+    private func canAnnounceSlot(_ slot: ZoneSlot) -> Bool {
+        slot.kind == .partnerShared || (isDailyCirclesEnabled && slot.space == .circle)
     }
 
     private func circleZoneEnded(slot: ZoneSlot) {

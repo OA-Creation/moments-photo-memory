@@ -49,6 +49,22 @@ enum Paper {
     /// The white border of a printed photo, the only near-white surface.
     static let printPaper = pair(light: Color(red: 0.998, green: 0.996, blue: 0.992), dark: Color(red: 0.902, green: 0.859, blue: 0.812))
 
+    /// Warm-night values ("paper at night", from `docs/design/ui.md`),
+    /// exposed explicitly for Mac surfaces with a lights-off toggle while the
+    /// rest of the Mac app stays on light warm paper.
+    enum Night {
+        static let canvas = Color(red: 0.122, green: 0.102, blue: 0.090)
+        static let raised = Color(red: 0.165, green: 0.137, blue: 0.125)
+        static let well = Color(red: 0.204, green: 0.173, blue: 0.157)
+        static let ink = Color(red: 0.941, green: 0.898, blue: 0.855)
+        static let muted = Color(red: 0.690, green: 0.604, blue: 0.549)
+        static let accent = Color(red: 0.886, green: 0.502, blue: 0.373)
+        static let shadow = Color(red: 0.000, green: 0.000, blue: 0.000)
+        static let positive = Color(red: 0.639, green: 0.745, blue: 0.573)
+        static let partner = Color(red: 0.780, green: 0.608, blue: 0.788)
+        static let printPaper = Color(red: 0.902, green: 0.859, blue: 0.812)
+    }
+
     /// One of the colours above for drawing with Core Graphics (a PDF, a
     /// postcard), so drawn pages use the same tones as the screen. Drawn
     /// pages are paper: always the light value.
