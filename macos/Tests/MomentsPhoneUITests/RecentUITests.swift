@@ -10,6 +10,10 @@ final class RecentUITests: PhoneUITestCase {
     func testRecentShowsWhatsNewAndUnwrittenAndOpensPhoto() {
         launch()
         expectRootTitle(for: "tab.recent", "the Recent heading did not appear")
+        XCTAssertFalse(
+            app.descendants(matching: .any).matching(identifier: "recent.daily.card").firstMatch.exists,
+            "Recent daily preview card must stay hidden when DailyCirclesFlag is off"
+        )
         expect("recent.whatsNew.card", "the What's new card did not appear")
         expect("recent.unwritten.heading", "the Not written yet heading did not appear")
 
@@ -434,8 +438,13 @@ final class RecentUITests: PhoneUITestCase {
         _ = expect("daily.card.demo-daily-partner-1", "partner daily card missing in feed")
         _ = expect("daily.remark.demo-daily-partner-1.toggle", "TranslatedTextBlock toggle missing on German partner daily card")
 
-        // Filter to Good Friends circle and verify only friend card remains visible.
+        // Unvisited Good Friends circle keeps its unread badge on DailyFeedPage appear
+        // until the user selects or scrolls to it.
         let friendChip: XCUIElement = expect("daily.filter.circle.demo-circle-friends", "Good Friends filter chip missing")
+        XCTAssertEqual(
+            friendChip.value as? String, "1",
+            "opening DailyFeedPage must preserve the unread indicator on an unvisited circle chip"
+        )
         friendChip.tap()
         _ = expect("daily.card.demo-daily-friend-1", "friend daily card missing under Good Friends filter")
         XCTAssertTrue(
@@ -443,6 +452,15 @@ final class RecentUITests: PhoneUITestCase {
                 .waitForNonExistence(timeout: timeout),
             "partner couple card should be filtered out under Good Friends circle"
         )
+
+        // Switching back to All confirms Good Friends unread badge is now cleared, then return to Good Friends.
+        expect("daily.filter.all", "All filter chip missing").tap()
+        XCTAssertEqual(
+            friendChip.value as? String ?? "", "",
+            "visiting Good Friends circle should clear its unread badge"
+        )
+        friendChip.tap()
+        _ = expect("daily.card.demo-daily-friend-1", "friend daily card missing after returning to Good Friends filter")
 
         // Toggle like on friend card and send an inline reply.
         let likeButton: XCUIElement = expect("daily.card.like.demo-daily-friend-1", "like button missing on friend card")
