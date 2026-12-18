@@ -94,6 +94,34 @@ class ReleaseIOSTests(unittest.TestCase):
         languages = catalog["strings"]["NSPhotoLibraryUsageDescription"]["localizations"]
         self.assertEqual(set(languages), {"en", "de", "zh-Hans"})
 
+    def test_iphone_app_explains_microphone_access_in_four_languages(self):
+        import json
+        expected_copy = {
+            "de": "Moments nutzt das Mikrofon, damit du Spracherinnerungen und die Geräusche des Augenblicks zu deinen Fotos aufnehmen kannst. Aufnahmen bleiben in deiner Mediathek und in den Kapiteln, die du teilst.",
+            "en": "Moments uses the microphone so you can record voice memories and the sounds around a photo. Recordings stay in your library and the chapters you choose to share.",
+            "es": "Moments usa el micrófono para que puedas grabar recuerdos de voz y el sonido del momento junto a tus fotos. Las grabaciones se quedan en tu biblioteca y en los capítulos que elijas compartir.",
+            "zh-Hans": "Moments 需要使用麦克风，帮你把此刻的声音和想说的话留成照片下的语音回忆。录音只保存在你的资料库和你选择共享的篇章里。",
+        }
+        project = (ROOT / "macos/project.yml").read_text(encoding="utf-8")
+        phone = project.split("  MomentsPhone:\n", 1)[1].split("\n  MomentsPhoneTests:\n", 1)[0]
+        self.assertIn(f'INFOPLIST_KEY_NSMicrophoneUsageDescription: "{expected_copy["en"]}"', phone)
+        self.assertNotIn("INFOPLIST_KEY_NSSpeechRecognitionUsageDescription", phone)
+        catalog = json.loads((ROOT / "macos/Sources/MomentsPhone/App/InfoPlist.xcstrings").read_text(encoding="utf-8"))
+        self.assertNotIn("NSSpeechRecognitionUsageDescription", catalog["strings"])
+        languages = catalog["strings"]["NSMicrophoneUsageDescription"]["localizations"]
+        self.assertEqual(set(languages), set(expected_copy))
+        for lang, expected in expected_copy.items():
+            unit = languages[lang]["stringUnit"]
+            self.assertEqual(unit["state"], "translated")
+            self.assertEqual(unit["value"], expected)
+
+    def test_release_ios_script_checks_microphone_usage_description_and_syntax(self):
+        bash_bin = "/bin/bash" if Path("/bin/bash").exists() else "bash"
+        syntax = subprocess.run([bash_bin, "-n", str(RELEASE)], capture_output=True, text=True)
+        self.assertEqual(syntax.returncode, 0, syntax.stderr)
+        script = RELEASE.read_text(encoding="utf-8")
+        self.assertIn('[[ -n "$(value NSMicrophoneUsageDescription)" ]]', script)
+
 
 class SelfCheckScriptTests(unittest.TestCase):
     def test_install_signs_the_test_app_for_the_phone(self):
