@@ -52,6 +52,7 @@ final class FilmStudio {
     private let store: FilmLinkStore
     private let cloudMediaStore: OnDemandCloudMediaStore
     private let partnerSharingRole: @MainActor () -> PartnerSharingRole
+    var sharingRole: PartnerSharingRole { partnerSharingRole() }
     private let defaults: UserDefaults
     private let clock = FilmRelayClock()
     private var isSyncingPartnerPairing = false

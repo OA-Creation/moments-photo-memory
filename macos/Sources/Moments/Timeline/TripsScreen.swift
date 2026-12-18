@@ -95,6 +95,8 @@ struct TripsScreen: View {
     @State private var isCreatingTrip = false
     /// The trip "This is not a trip" was chosen on.
     @State private var notTripRequest: NotTripRequest?
+    /// The received shared chapter "Rename for me…" was chosen on.
+    @State private var renameForMeRequest: PrivateChapterNamePolicy.SheetRequest?
     /// Places the photos call home, found after the photos change.
     @State private var foundPlaces: [FoundPlace] = []
     /// Shown once after an import, when nobody named a place yet.
@@ -888,6 +890,9 @@ struct TripsScreen: View {
                 usedTypes: typesPresent.compactMap { if case let .custom(label) = $0 { return label } else { return nil } },
                 onDone: { choice, remember in markNotTrip(request, as: choice, remember: remember) }
             )
+        }
+        .sheet(item: $renameForMeRequest) { request in
+            PrivateChapterNameSheet(tripID: request.id, realTitle: request.realTitle)
         }
         .sheet(isPresented: $isConfirmingPlaces) {
             PlaceConfirmSheet(
@@ -1961,14 +1966,14 @@ struct TripsScreen: View {
                 // photos and old screenshots.
                 if isReceivedNow(other) {
                     guard !isReceivedNow(trip) else { return }
-                    let name = other.effectiveName
+                    let name = PrivateChapterNamePolicy.displayTitle(for: other, sharing: sharing)
                     edit(String(localized: "Merged into “\(name)”")) { SharedTripJoining.merge(trip, into: other, session: $0) }
                     withAnimation(Motion.animation(Motion.open, reduceMotion: reduceMotion)) {
                         selection.openTripID = other.id
                     }
                     return
                 }
-                let name = other.effectiveName
+                let name = PrivateChapterNamePolicy.displayTitle(for: other, sharing: sharing)
                 if isReceivedNow(trip) {
                     edit(String(localized: "Merged “\(name)” into this trip")) { SharedTripJoining.merge(other, into: trip, session: $0) }
                     return
@@ -1995,7 +2000,14 @@ struct TripsScreen: View {
             rename: { target, name in
                 guard BackgroundTripEdits.isIdle else { return BackgroundTripEdits.whenIdle { actions.rename(target, name) } }
                 switch target {
-                case let .trip(trip): TripRenaming.rename(trip, to: name, context: modelContext)
+                case let .trip(trip):
+                    if let sharing, sharing.canSetPrivateChapterName(for: trip.id) {
+                        _ = sharing.setPrivateChapterName(name, for: trip.id, realName: trip.effectiveName)
+                    } else if isReceivedNow(trip) || TripRegrouping.isPartnerReceivedChapter(trip, sharing: sharing, context: modelContext) {
+                        post(TripNotice(message: PrivateChapterNamePolicy.offlineRefusalMessage))
+                    } else {
+                        TripRenaming.rename(trip, to: name, context: modelContext, sharing: sharing)
+                    }
                 case let .group(group):
                     // Only whoever made the chapter renames it (issue #28).
                     guard UserGroupRuleEngine.canEdit(group) else { return }
@@ -2055,7 +2067,10 @@ struct TripsScreen: View {
                     _ = SharedTripJoining.takeOutOwnPhotos(from: trip, session: session)
                 }
             },
-            isReceived: { receivedTripIDs.contains($0) },
+            isReceived: { receivedTripIDs.contains($0) || sharing?.canSetPrivateChapterName(for: $0) == true },
+            renameForMe: { tripID, realTitle in
+                renameForMeRequest = PrivateChapterNamePolicy.SheetRequest(id: tripID, realTitle: realTitle)
+            },
             organizeChapterWithAI: showsManualAIControls ? { chapter, model in
                 Task { await organizeChapterManually(chapter, model: model) }
             } : nil,
@@ -2253,8 +2268,8 @@ struct TripsScreen: View {
     private func adopt(_ notice: TripNotice) {
         // Waits for edits still running on the edit worker.
         guard BackgroundTripEdits.isIdle else { return BackgroundTripEdits.whenIdle { adopt(notice) } }
-        guard let offer = notice.offer, let trip = tripByID[offer.tripID] else { return }
-        let session = TripEdits.Session(context: modelContext, continuing: notice.undo)
+        guard let offer = notice.offer, let trip = tripByID[offer.tripID], let undo = notice.undo else { return }
+        let session = TripEdits.Session(context: modelContext, continuing: undo)
         TripEdits.add(offer.itemIDs, to: trip, session: session)
         post(TripNotice(message: String(localized: "Added to the trip"), undo: session.undo))
     }
@@ -2262,7 +2277,7 @@ struct TripsScreen: View {
     private func undo(_ notice: TripNotice) {
         undoManager?.removeAllActions(withTarget: selection)
         if modelContext.hasChanges { modelContext.saveOrReport() }
-        undoInBackground(notice.undo)
+        if let undo = notice.undo { undoInBackground(undo) }
         if let places = notice.placesBefore { KnownPlaceStore.save(places) }
         if let frequent = notice.frequentBefore { FrequentPlaceStore.save(frequent) }
         if let judged = notice.judgeUndo { judgeBook = judged.apply() }
@@ -2278,16 +2293,18 @@ struct TripsScreen: View {
         let places = notice.placesBefore
         let frequent = notice.frequentBefore
         let judged = notice.judgeUndo
-        undoManager?.registerUndo(withTarget: selection) { _ in
-            MainActor.assumeIsolated {
-                if context.hasChanges { context.saveOrReport() }
-                Task { @MainActor in await BackgroundTripEdits.undo(undo, container: container) }
-                if let places { KnownPlaceStore.save(places) }
-                if let frequent { FrequentPlaceStore.save(frequent) }
-                if let judged { judged.apply() }
+        if let undo {
+            undoManager?.registerUndo(withTarget: selection) { _ in
+                MainActor.assumeIsolated {
+                    if context.hasChanges { context.saveOrReport() }
+                    Task { @MainActor in await BackgroundTripEdits.undo(undo, container: container) }
+                    if let places { KnownPlaceStore.save(places) }
+                    if let frequent { FrequentPlaceStore.save(frequent) }
+                    if let judged { judged.apply() }
+                }
             }
+            undoManager?.setActionName(notice.message)
         }
-        undoManager?.setActionName(notice.message)
         self.notice = notice
     }
 
@@ -2930,6 +2947,8 @@ struct TripActions {
     var takeOutOwnPhotos: (Trip) -> Void = { _ in }
     /// A trip the other person shared with this Mac.
     var isReceived: (String) -> Bool = { _ in false }
+    /// Opens the partner's private chapter name sheet for `(tripID, realTitle)`.
+    var renameForMe: ((String, String) -> Void)? = nil
     /// Explicit manual AI trigger for one chapter (personal coding plans).
     var organizeChapterWithAI: ((TimelineTrip, Trip?) -> Void)? = nil
     /// Explicit manual cloud AI cover pick for one chapter (personal coding plans).
@@ -3011,7 +3030,7 @@ struct TripNotice: Identifiable {
 
     let id = UUID()
     let message: String
-    let undo: TripEdits.Undo
+    var undo: TripEdits.Undo? = nil
     var offer: Offer?
     /// The places as they were, when the change also named a place.
     var placesBefore: KnownPlaceBook?
@@ -3080,15 +3099,17 @@ private struct TripNoticeBar: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
-                Image(systemName: "checkmark.circle.fill")
-                    .foregroundStyle(Paper.accent)
+                Image(systemName: notice.undo == nil ? "info.circle.fill" : "checkmark.circle.fill")
+                    .foregroundStyle(notice.undo == nil ? Paper.muted : Paper.accent)
                 Text(notice.message)
                     .foregroundStyle(Paper.ink)
                     .lineLimit(2)
                     .accessibilityIdentifier("trips.notice")
                 Spacer(minLength: 8)
-                Button(String(localized: "Undo"), action: onUndo)
-                    .accessibilityIdentifier("trips.notice.undo")
+                if notice.undo != nil {
+                    Button(String(localized: "Undo"), action: onUndo)
+                        .accessibilityIdentifier("trips.notice.undo")
+                }
                 Button(action: onClose) {
                     Image(systemName: "xmark")
                         .font(.caption.weight(.semibold))
@@ -3545,8 +3566,22 @@ private struct TripCoverCard: View {
     @Environment(\.locale) private var locale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(SharingController.self) private var sharing: SharingController?
+    @AppStorage(AuthorNames.partnerNameKey) private var partnerName = ""
     @State private var isHovering = false
     @State private var isPickingCover = false
+
+    private var displayedName: String {
+        PrivateChapterNamePolicy.displayTitle(tripID: trip.id, realTitle: TripText.name(trip), sharing: sharing)
+    }
+
+    private var ownerGreyLine: String? {
+        PrivateChapterNamePolicy.greyLine(
+            tripID: trip.id,
+            realTitle: TripText.name(trip),
+            sharing: sharing,
+            ownerDisplayName: partnerName
+        )
+    }
 
     private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: PaperRadius.card, style: .continuous) }
     private var stops: [TripRouteStop] { trip.routeStops }
@@ -3574,7 +3609,7 @@ private struct TripCoverCard: View {
         .frame(maxWidth: 880, alignment: .leading)
         .background(trip.isUnsorted ? Paper.well.opacity(0.6) : Paper.raised, in: shape)
         .overlay(alignment: .topTrailing) {
-            if sharing?.isShared(tripID: trip.id) == true {
+            if sharing?.isShared(tripID: trip.id) == true || sharing?.effectiveSharedTripIDs.contains(trip.id) == true {
                 SharedTripBadge().padding(8)
             }
         }
@@ -3587,11 +3622,21 @@ private struct TripCoverCard: View {
         }
         .help(String(localized: "Open this chapter"))
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(Text(TripText.name(trip)))
+        .accessibilityLabel(Text(displayedName))
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { onOpen() }
         .accessibilityIdentifier("trips.card.\(trip.id)")
         .contextMenu {
+            if !trip.isUnsorted,
+               PrivateChapterNamePolicy.canShowMenuItem(for: trip.id, sharing: sharing),
+               let renameForMe = actions.renameForMe {
+                Button {
+                    renameForMe(trip.id, TripText.name(trip))
+                } label: {
+                    Label(String(localized: "Rename for me…", table: "MainWindow"), systemImage: "pencil")
+                }
+                .accessibilityIdentifier("trips.card.renameForMe.\(trip.id)")
+            }
             if !trip.isUnsorted, let organize = actions.organizeChapterWithAI {
                 Button {
                     organize(trip, target?.trip)
@@ -3610,7 +3655,7 @@ private struct TripCoverCard: View {
                 if let span = TripText.dateSpan(trip, locale: locale) {
                     dates(span: span)
                 }
-                Text(TripText.name(trip))
+                Text(displayedName)
                     .font(PaperType.title)
                     .foregroundStyle(Paper.ink)
                     .lineLimit(1)
@@ -3622,6 +3667,13 @@ private struct TripCoverCard: View {
                             .frame(height: 1)
                     }
                     .accessibilityIdentifier("trips.card.name.\(trip.id)")
+                if let ownerGreyLine {
+                    Text(ownerGreyLine)
+                        .font(.caption)
+                        .foregroundStyle(Paper.muted)
+                        .lineLimit(1)
+                        .accessibilityIdentifier("trips.card.realName.\(trip.id)")
+                }
                 if !trip.cityNames.isEmpty {
                     Text(trip.cityNames.joined(separator: " → "))
                         .font(.callout)
@@ -4325,6 +4377,23 @@ private struct TripDetailView: View {
         isReceived || (model?.updatedBy.map { !$0.isEmpty && !AuthorNames.isLocal($0) } ?? false)
     }
 
+    private var displayedName: String {
+        PrivateChapterNamePolicy.displayTitle(tripID: trip.id, realTitle: TripText.name(trip), sharing: sharing)
+    }
+
+    private var ownerGreyLine: String? {
+        PrivateChapterNamePolicy.greyLine(
+            tripID: trip.id,
+            realTitle: TripText.name(trip),
+            sharing: sharing,
+            ownerDisplayName: partnerName
+        )
+    }
+
+    private var realTitleForExternalSharing: String {
+        model.map(ChapterDisplayTitleResolver.realTitleForSharing) ?? TripText.name(trip)
+    }
+
     var body: some View {
         #if DEBUG
         let _ = ScrollProbe.count("chapter.page.body")
@@ -4337,6 +4406,11 @@ private struct TripDetailView: View {
             if let cover {
                 TranslatedChapterCover(
                     trip: trip,
+                    displayTitle: displayedName,
+                    ownerGreyLine: ownerGreyLine,
+                    onRenameForMe: PrivateChapterNamePolicy.canShowMenuItem(for: trip.id, sharing: sharing)
+                        ? actions.renameForMe.map { openSheet in { openSheet(trip.id, TripText.name(trip)) } }
+                        : nil,
                     isPartnerNamedTitle: isPartnerNamedTitle,
                     summary: TripText.summaryLine(trip, visits: frequent?.visitDays),
                     glossary: chapterGlossary,
@@ -4427,6 +4501,12 @@ private struct TripDetailView: View {
                     // The trip's name is in the title bar and on the cover;
                     // without a cover its dates lead the page.
                     if cover == nil {
+                        if let ownerGreyLine {
+                            Text(ownerGreyLine)
+                                .font(.caption)
+                                .foregroundStyle(Paper.muted)
+                                .accessibilityIdentifier("trips.detail.realName.\(trip.id)")
+                        }
                         dateHeading(onCover: false)
                     }
                     HStack(spacing: 8) {
@@ -4605,7 +4685,7 @@ private struct TripDetailView: View {
         .modifier(ChapterCoverWindowTitle(
             tripID: trip.id,
             hasCover: cover != nil,
-            name: TripText.name(trip),
+            name: displayedName,
             compactLine: TripWindowTitle.compactLine(trip, visits: frequent?.visitDays, locale: locale),
             target: target,
             rename: actions.rename
@@ -4628,7 +4708,7 @@ private struct TripDetailView: View {
             }
             if let model, let sharing, sharing.canOfferSharing {
                 ToolbarItem {
-                    TripShareButton(tripID: model.id, tripName: TripText.name(trip))
+                    TripShareButton(tripID: model.id, tripName: realTitleForExternalSharing)
                 }
             }
             if let target {
@@ -4638,6 +4718,17 @@ private struct TripDetailView: View {
                         help: String(localized: "Merge, make a book or delete"),
                         style: .toolbar
                     ) {
+                        if PrivateChapterNamePolicy.canShowMenuItem(for: trip.id, sharing: sharing),
+                           let renameForMe = actions.renameForMe {
+                            TrailingMenuItem.action(
+                                title: String(localized: "Rename for me…", table: "MainWindow"),
+                                systemImage: "pencil",
+                                identifier: "trips.more.renameForMe"
+                            ) {
+                                renameForMe(trip.id, TripText.name(trip))
+                            }
+                            TrailingMenuItem.divider
+                        }
                         if !trip.orderedItems.isEmpty {
                             TrailingMenuItem.action(
                                 title: String(localized: "Play Slideshow", table: "Review"),
@@ -4693,7 +4784,7 @@ private struct TripDetailView: View {
                             TrailingMenuItem.sectionHeader(String(localized: "Merge with"))
                             otherTrips.map { other in
                                 TrailingMenuItem.action(
-                                    title: other.name,
+                                    title: PrivateChapterNamePolicy.displayTitle(tripID: other.id, realTitle: other.name, sharing: sharing),
                                     identifier: "trips.merge.\(other.id)"
                                 ) {
                                     merge(other, into: model)
@@ -4752,18 +4843,18 @@ private struct TripDetailView: View {
         .sheet(isPresented: $exportingBook) {
             MemoryBookSheet(
                 trip: trip,
-                title: TripText.name(trip),
+                title: displayedName,
                 startDate: target?.startDate,
                 endDate: target?.endDate,
                 visits: frequent?.visitDays.visits ?? []
             )
                 .modelContext(modelContext)
         }
-        .modifier(FilmPanels(trip: trip, title: TripText.name(trip), itemByID: itemByID, panel: $filmPanel, setupPopover: filmSetupPopover))
+        .modifier(FilmPanels(trip: trip, title: realTitleForExternalSharing, itemByID: itemByID, panel: $filmPanel, setupPopover: filmSetupPopover))
         .modifier(ChapterSlideshowHost(
             isPresented: $showingSlideshow,
             trip: trip,
-            title: TripText.name(trip),
+            title: displayedName,
             dateSpan: TripText.dateSpan(trip, locale: locale),
             coverID: cover?.id,
             itemByID: itemByID,

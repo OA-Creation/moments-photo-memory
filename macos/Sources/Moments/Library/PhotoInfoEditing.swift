@@ -105,10 +105,21 @@ enum PhotoInfoEditing {
     }
 
     /// Renames a trip; an empty name goes back to the name it was given.
-    static func renameTrip(_ trip: Trip, to name: String, now: Date = .now) {
+    /// For a partner's received shared chapter, updates only her private name,
+    /// or fails closed (returning `false`) if she cannot set a private name yet.
+    @discardableResult
+    static func renameTrip(_ trip: Trip, to name: String, now: Date = .now, sharing: SharingController? = nil) -> Bool {
+        let activeSharing = sharing ?? SharingController.current
+        if let activeSharing, activeSharing.canSetPrivateChapterName(for: trip.id) {
+            _ = activeSharing.setPrivateChapterName(name, for: trip.id, realName: trip.effectiveName, now: now)
+            return true
+        }
+        if TripRegrouping.isPartnerReceivedChapter(trip, sharing: activeSharing) {
+            return false
+        }
         let value = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let override: String? = value.isEmpty || value == trip.name ? nil : value
-        guard trip.overrideName != override else { return }
+        guard trip.overrideName != override else { return true }
         let log: TripCorrectionSnapshotBuilder? = trip.modelContext.map { (context: ModelContext) -> TripCorrectionSnapshotBuilder in
             TripCorrectionSnapshotBuilder(context: context)
         }
@@ -117,8 +128,9 @@ enum PhotoInfoEditing {
         trip.updatedAt = now
         trip.updatedBy = MomentsAccount.localID
         let after: [TripCorrectionSnapshot] = log.map { (builder: TripCorrectionSnapshotBuilder) -> [TripCorrectionSnapshot] in [builder.trip(trip)] } ?? []
-        guard !before.isEmpty else { return }
+        guard !before.isEmpty else { return true }
         TripCorrectionRecorder.record(.rename, before: before, after: after)
+        return true
     }
 
     private static func touch(_ item: MediaItem, now: Date) {

@@ -54,20 +54,31 @@ private enum LibraryBodyProbe {
 struct LibraryTripNames: Equatable {
     let key: Int
     let names: [String: String]
+    let realNames: [String: String]
 
     @MainActor
     init(trips: [Trip]) {
+        _ = PrivateChapterNameStore.shared.revision
+        let sharing = SharingController.current
         var hasher = Hasher()
         var names: [String: String] = [:]
+        var realNames: [String: String] = [:]
         names.reserveCapacity(trips.count)
+        realNames.reserveCapacity(trips.count)
         for trip in trips {
+            let shown = PrivateChapterNamePolicy.displayTitle(for: trip, sharing: sharing)
             hasher.combine(trip.id)
             hasher.combine(trip.name)
             hasher.combine(trip.overrideName)
-            if names[trip.id] == nil { names[trip.id] = trip.effectiveName }
+            hasher.combine(shown)
+            if names[trip.id] == nil {
+                names[trip.id] = shown
+                realNames[trip.id] = trip.effectiveName
+            }
         }
         key = hasher.finalize()
         self.names = names
+        self.realNames = realNames
     }
 
     /// Every trip in id order, as `LibraryRowsWatcher`'s query holds them.
@@ -2281,7 +2292,8 @@ struct LibraryView: View {
         Self.buildAutocompleteCandidates(
             peopleEntries: state.peopleEntries,
             places: allPlaces,
-            tripNames: tripNames.names
+            tripNames: tripNames.names,
+            realTripNames: tripNames.realNames
         )
     }
 
@@ -2290,7 +2302,8 @@ struct LibraryView: View {
     static func buildAutocompleteCandidates(
         peopleEntries: [PeopleStripEntry],
         places: [Place],
-        tripNames: [String: String]
+        tripNames: [String: String],
+        realTripNames: [String: String] = [:]
     ) -> [SearchAutocomplete.Candidate] {
         var candidates: [SearchAutocomplete.Candidate] = []
         var activeRelations = Set<PersonRelationFilter>()
@@ -2393,13 +2406,18 @@ struct LibraryView: View {
             guard !title.isEmpty else { continue }
             let folded = SearchFolding.fold(title)
             guard !folded.isEmpty, seenChapters.insert(folded).inserted else { continue }
+            var matchTerms: [String] = []
+            if let real = realTripNames[tripID]?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !real.isEmpty, real != title {
+                matchTerms.append(real)
+            }
             candidates.append(SearchAutocomplete.Candidate(
                 id: "chapter.\(tripID)",
                 kind: .chapter,
                 title: title,
                 subtitle: String(localized: "Chapter"),
                 queryText: title,
-                matchTerms: [],
+                matchTerms: matchTerms,
                 weight: 15
             ))
         }
@@ -2786,9 +2804,27 @@ private struct LibrarySectionView: View {
     var dayKeys: Set<String> = []
 
     @Environment(SelectionModel.self) private var selection
+    @Environment(SharingController.self) private var sharing: SharingController?
+    @AppStorage(AuthorNames.partnerNameKey) private var partnerName = ""
+    @State private var renameForMeRequest: PrivateChapterNamePolicy.SheetRequest?
 
     private var sectionTripID: String? {
         section.id.hasPrefix("trip:") ? String(section.id.dropFirst("trip:".count)) : nil
+    }
+
+    private var sectionRealTitle: String? {
+        guard let tripID = sectionTripID, section.id != "trip:unassigned" else { return nil }
+        return items.first(where: { $0.trip?.id == tripID })?.trip?.effectiveName
+    }
+
+    private var sectionGreyLine: String? {
+        guard let tripID = sectionTripID, let realTitle = sectionRealTitle else { return nil }
+        return PrivateChapterNamePolicy.greyLine(
+            tripID: tripID,
+            realTitle: realTitle,
+            sharing: sharing,
+            ownerDisplayName: partnerName
+        )
     }
 
     private func selectSection() {
@@ -2828,7 +2864,17 @@ private struct LibrarySectionView: View {
                     Button(String(localized: "Select these photos")) { selectSection() }
                     if let tripID = sectionTripID, section.id != "trip:unassigned" {
                         Button(String(localized: "Open Chapter")) { selection.showTrip(tripID) }
+                        if let realTitle = sectionRealTitle,
+                           PrivateChapterNamePolicy.canShowMenuItem(for: tripID, sharing: sharing) {
+                            Button(String(localized: "Rename for me…", table: "MainWindow")) {
+                                renameForMeRequest = PrivateChapterNamePolicy.SheetRequest(id: tripID, realTitle: realTitle)
+                            }
+                            .accessibilityIdentifier("library.section.renameForMe.\(tripID)")
+                        }
                     }
+                }
+                .sheet(item: $renameForMeRequest) { request in
+                    PrivateChapterNameSheet(tripID: request.id, realTitle: request.realTitle)
                 }
                 Text(dateSpan)
                     .font(.caption)
@@ -2859,6 +2905,14 @@ private struct LibrarySectionView: View {
                     .rollingDigits(section.media.photos + section.media.videos)
                     .foregroundStyle(LibraryPalette.muted)
                     .accessibilityIdentifier("library.heading.counts.\(section.id)")
+            }
+
+            if let sectionGreyLine, let tripID = sectionTripID {
+                Text(sectionGreyLine)
+                    .font(.caption)
+                    .foregroundStyle(LibraryPalette.muted)
+                    .lineLimit(1)
+                    .accessibilityIdentifier("library.section.realName.\(tripID)")
             }
 
             CollectionMemoryLines(memories: memories)
