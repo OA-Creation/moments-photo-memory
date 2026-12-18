@@ -3728,7 +3728,11 @@ struct PhotoMemories: View {
             let ritualsEnabled = MacCoupleRitualPolicy.isEnabled
             VStack(alignment: .leading, spacing: 2) {
                 if let own {
-                    MacOwnMemoryBylineRow(own: own, showsNames: showsNames, ownName: "")
+                    if ritualsEnabled {
+                        MacOwnMemoryBylineRow(own: own, showsNames: showsNames, ownName: "")
+                    } else {
+                        MemoryByline(memory: own, showsName: showsNames, name: "")
+                    }
                 }
                 MemoryEditor(item: item, state: state, isLarge: true)
                 if ritualsEnabled {
@@ -3892,12 +3896,15 @@ private struct PhotoMemoriesWithOthers: View {
                 }
             }
             VStack(alignment: .leading, spacing: 2) {
-                if isLarge {
+                if isLarge, ritualsEnabled {
                     MacOwnMemoryBylineRow(own: own, showsNames: showsNames, ownName: name(isOwn: true), partnerName: name(isOwn: false))
                 } else if let own {
                     MemoryByline(memory: own, showsName: showsNames, name: name(isOwn: true))
                 } else if showsNames {
-                    Text(name(isOwn: true)).font(.caption).foregroundStyle(LibraryPalette.accent).lineLimit(1)
+                    Text(name(isOwn: true))
+                        .font(.caption)
+                        .foregroundStyle(LibraryPalette.accent)
+                        .lineLimit(1)
                 }
                 if isLarge {
                     MemoryEditor(
@@ -4477,7 +4484,9 @@ struct MemoryEditor: View {
             savedMemory = memory
         case .delete:
             guard let memory else { return true }
-            CoupleRitualDraftState.shared.clearPendingSeal(for: item.id)
+            if MacCoupleRitualPolicy.isEnabled {
+                CoupleRitualDraftState.shared.clearPendingSeal(for: item.id)
+            }
             modelContext.delete(memory)
         case .update:
             guard let memory else { return true }

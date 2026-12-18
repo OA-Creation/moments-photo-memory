@@ -362,6 +362,11 @@ struct PhotoInfoPanel: View {
         }
     }
 
+    static func inFlightPartnerName(defaults: UserDefaults = .standard) -> String {
+        let stored = defaults.string(forKey: AuthorNames.partnerNameKey) ?? ""
+        return AuthorNames.label(isOwn: false, myName: "", partnerName: stored)
+    }
+
     /// Visually identical memory preview shown only while the viewer open
     /// flight is active, avoiding constructing an AppKit vertical `NSTextView`
     /// during the 0.24 s animation while still reserving partner memory lines.
@@ -375,12 +380,20 @@ struct PhotoInfoPanel: View {
             .sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
         let draft = libraryState.draft(for: item)
         let ritualsEnabled = MacCoupleRitualPolicy.isEnabled
+        let isAnsweringBlindBox = MacCoupleRitualPolicy.isAnsweringBlindBox(
+            own: own,
+            others: others,
+            enabled: ritualsEnabled
+        )
+        let placeholder = isAnsweringBlindBox
+            ? String(localized: "Write your memory, then open together…", table: "MainWindow")
+            : String(localized: "Write a memory…")
         return VStack(alignment: .leading, spacing: 10) {
             ForEach(others, id: \.id) { memory in
                 if MacCoupleRitualPolicy.shouldMaskPartner(memory, own: own, surface: .detail, enabled: ritualsEnabled) {
                     MacBlindBoxVeilCard(
                         memoryID: memory.id,
-                        partnerName: AuthorNames.label(isOwn: false, myName: "", partnerName: "")
+                        partnerName: Self.inFlightPartnerName()
                     )
                 } else {
                     Text(memory.text)
@@ -389,7 +402,7 @@ struct PhotoInfoPanel: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
-            Text(draft.isEmpty ? String(localized: "Write a memory…") : draft)
+            Text(draft.isEmpty ? placeholder : draft)
                 .font(.system(.body, design: .serif))
                 .foregroundStyle(draft.isEmpty ? LibraryPalette.muted.opacity(0.6) : LibraryPalette.ink)
                 .lineLimit(4...20)
@@ -943,13 +956,24 @@ struct PhotoInfoPanel: View {
     }
 
     /// Picks which memory should expand its reply composer when opened from
-    /// Partner Activity: prefers the latest partner memory, falling back to the
-    /// latest own memory (e.g. when the partner replied to an own memory).
-    static func autoReplyTargetMemoryID(orderedMemories: [Memory]) -> String? {
-        if let partner = orderedMemories.last(where: { !$0.isOwn }) {
+    /// Partner Activity: prefers the latest visible partner memory, falling
+    /// back to the latest own memory (e.g. when the partner replied to an own
+    /// memory). Never targets a partner memory masked behind a blind-box veil.
+    static func autoReplyTargetMemoryID(
+        orderedMemories: [Memory],
+        own: Memory? = nil,
+        ritualsEnabled: Bool = MacCoupleRitualPolicy.isEnabled
+    ) -> String? {
+        let resolvedOwn = own ?? orderedMemories.filter(\.isOwn).max { $0.updatedAt < $1.updatedAt }
+        let visible = ritualsEnabled
+            ? orderedMemories.filter {
+                !MacCoupleRitualPolicy.shouldMaskPartner($0, own: resolvedOwn, surface: .detail, enabled: true)
+            }
+            : orderedMemories
+        if let partner = visible.last(where: { !$0.isOwn }) {
             return partner.id
         }
-        return orderedMemories.last?.id
+        return visible.last?.id
     }
 }
 
@@ -1116,12 +1140,25 @@ private struct MergedPhotoMemories: View {
     ) -> some View {
         let ritualsEnabled = MacCoupleRitualPolicy.isEnabled
         VStack(alignment: .leading, spacing: 2) {
-            MacOwnMemoryBylineRow(
-                own: own,
-                showsNames: showsNames,
-                ownName: AuthorNames.label(isOwn: true, myName: myName, partnerName: partnerName),
-                partnerName: AuthorNames.label(isOwn: false, myName: myName, partnerName: partnerName)
-            )
+            if ritualsEnabled {
+                MacOwnMemoryBylineRow(
+                    own: own,
+                    showsNames: showsNames,
+                    ownName: AuthorNames.label(isOwn: true, myName: myName, partnerName: partnerName),
+                    partnerName: AuthorNames.label(isOwn: false, myName: myName, partnerName: partnerName)
+                )
+            } else if let own {
+                MemoryByline(
+                    memory: own,
+                    showsName: showsNames,
+                    name: AuthorNames.label(isOwn: true, myName: myName, partnerName: partnerName)
+                )
+            } else if showsNames {
+                Text(AuthorNames.label(isOwn: true, myName: myName, partnerName: partnerName))
+                    .font(.caption)
+                    .foregroundStyle(LibraryPalette.accent)
+                    .lineLimit(1)
+            }
             MemoryEditor(
                 item: targetItem,
                 state: state,

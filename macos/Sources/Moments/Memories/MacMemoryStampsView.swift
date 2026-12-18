@@ -246,22 +246,75 @@ struct MacOwnMemoryPartnerStampBadge: View {
 }
 
 /// Shared own-memory byline row with trailing partner stamp badge in `PhotoInfoPanel`.
+/// Keeps the exact flag-off view hierarchy and avoids inserting a stray `Spacer` row
+/// when there is no visible byline or partner stamp.
 struct MacOwnMemoryBylineRow: View {
     let own: Memory?
     let showsNames: Bool
     let ownName: String
     var partnerName: String? = nil
 
+    static func shouldRenderRow(
+        showsNames: Bool,
+        hasRevisions: Bool,
+        hasPartnerStamp: Bool
+    ) -> Bool {
+        showsNames || hasRevisions || hasPartnerStamp
+    }
+
+    @ViewBuilder
     var body: some View {
-        HStack(alignment: .center, spacing: 8) {
-            if let own {
+        if let own {
+            if MacCoupleRitualPolicy.isEnabled {
+                MacOwnMemoryBylineWithStampRow(
+                    own: own,
+                    showsNames: showsNames,
+                    ownName: ownName,
+                    partnerName: partnerName
+                )
+            } else {
                 MemoryByline(memory: own, showsName: showsNames, name: ownName)
-            } else if showsNames {
-                Text(ownName).font(.caption).foregroundStyle(Paper.accent).lineLimit(1)
             }
-            if MacCoupleRitualPolicy.isEnabled, let own {
-                Spacer(minLength: 4)
-                MacOwnMemoryPartnerStampBadge(memoryID: own.id, partnerName: partnerName)
+        } else if showsNames {
+            Text(ownName).font(.caption).foregroundStyle(Paper.accent).lineLimit(1)
+        }
+    }
+}
+
+private struct MacOwnMemoryBylineWithStampRow: View {
+    @AppStorage(AuthorNames.partnerNameKey) private var storedPartnerName = ""
+    let own: Memory
+    let showsNames: Bool
+    let ownName: String
+    let partnerName: String?
+    @Query private var stamps: [MemoryStamp]
+
+    init(own: Memory, showsNames: Bool, ownName: String, partnerName: String?) {
+        self.own = own
+        self.showsNames = showsNames
+        self.ownName = ownName
+        self.partnerName = partnerName
+        let target = own.id
+        _stamps = Query(filter: #Predicate<MemoryStamp> { $0.memoryID == target }, sort: \MemoryStamp.changedAt)
+    }
+
+    @ViewBuilder
+    var body: some View {
+        let partnerStamp = MemoryStampStore.partnerStamp(in: stamps)
+        if MacOwnMemoryBylineRow.shouldRenderRow(
+            showsNames: showsNames,
+            hasRevisions: !own.revisions.isEmpty,
+            hasPartnerStamp: partnerStamp != nil
+        ) {
+            HStack(alignment: .center, spacing: 8) {
+                MemoryByline(memory: own, showsName: showsNames, name: ownName)
+                if let kind = partnerStamp {
+                    Spacer(minLength: 4)
+                    let label = partnerName ?? AuthorNames.label(isOwn: false, myName: "", partnerName: storedPartnerName)
+                    MacMemoryStampPill(kind: kind, tone: Paper.partner, authorPrefix: label)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("memory.stamps.applied.partner.\(own.id)")
+                }
             }
         }
     }

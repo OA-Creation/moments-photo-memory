@@ -411,4 +411,66 @@ final class MacMemoryStampsTests: XCTestCase {
         XCTAssertTrue(revealedEntries.contains { $0.text == sealedPartner.text })
         XCTAssertTrue(revealedEntries.contains { $0.text == own.text })
     }
+
+    func testOwnMemoryBylineRowVisibilityInFlightPartnerNameAndAutoReplyTarget() throws {
+        // 1. MacOwnMemoryBylineRow emits no stray Spacer row when unstamped with no byline.
+        XCTAssertFalse(MacOwnMemoryBylineRow.shouldRenderRow(showsNames: false, hasRevisions: false, hasPartnerStamp: false))
+        XCTAssertTrue(MacOwnMemoryBylineRow.shouldRenderRow(showsNames: true, hasRevisions: false, hasPartnerStamp: false))
+        XCTAssertTrue(MacOwnMemoryBylineRow.shouldRenderRow(showsNames: false, hasRevisions: true, hasPartnerStamp: false))
+        XCTAssertTrue(MacOwnMemoryBylineRow.shouldRenderRow(showsNames: false, hasRevisions: false, hasPartnerStamp: true))
+
+        // 2. inFlightPartnerName honors configured partner name instead of hardcoding empty strings.
+        let suiteName = "org.example.MomentsTests.InFlightPartnerName.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        XCTAssertEqual(
+            PhotoInfoPanel.inFlightPartnerName(defaults: defaults),
+            AuthorNames.label(isOwn: false, myName: "", partnerName: "")
+        )
+        defaults.set("Lina", forKey: AuthorNames.partnerNameKey)
+        XCTAssertEqual(PhotoInfoPanel.inFlightPartnerName(defaults: defaults), "Lina")
+
+        // 3. autoReplyTargetMemoryID never targets a masked partner memory when rituals are enabled.
+        let store = try makeInMemoryStore()
+        let context = store.context
+        defer { _ = store.container }
+
+        let photo = MediaItem(id: "photo-autoreply-sealed", kind: .photo)
+        let sealedPartner = Memory(
+            id: "mem-autoreply-partner-sealed",
+            text: "Hidden partner memory.",
+            author: .partner,
+            authorAccountID: "acct-partner",
+            mediaItem: photo,
+            sealedUntilBothWritten: true
+        )
+        context.insert(photo)
+        context.insert(sealedPartner)
+        try context.save()
+
+        XCTAssertNil(
+            PhotoInfoPanel.autoReplyTargetMemoryID(orderedMemories: [sealedPartner], ritualsEnabled: true),
+            "Masked partner memory must never be selected as the auto-reply target"
+        )
+        XCTAssertEqual(
+            PhotoInfoPanel.autoReplyTargetMemoryID(orderedMemories: [sealedPartner], ritualsEnabled: false),
+            sealedPartner.id
+        )
+
+        let own = Memory(
+            id: "mem-autoreply-own",
+            text: "My saved memory.",
+            author: .me,
+            authorAccountID: MomentsAccount.localID,
+            mediaItem: photo
+        )
+        context.insert(own)
+        try context.save()
+
+        XCTAssertEqual(
+            PhotoInfoPanel.autoReplyTargetMemoryID(orderedMemories: [sealedPartner, own], ritualsEnabled: true),
+            sealedPartner.id
+        )
+    }
 }
