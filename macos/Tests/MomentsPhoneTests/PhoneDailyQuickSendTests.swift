@@ -89,7 +89,8 @@ final class PhoneDailyQuickSendTests: XCTestCase {
         XCTAssertEqual(afterUndoState.selectedRecipients, [.couple])
 
         // External share card renders scrubbed 0-EXIF JPEG off the main thread.
-        let cardData = try XCTUnwrap(await coordinator.renderExternalShareCard(imageData: jpeg, content: DailyShareCardContent(remarkText: "Latte art!", placeName: "Old Town")))
+        let renderedCard = await coordinator.renderExternalShareCard(imageData: jpeg, content: DailyShareCardContent(remarkText: "Latte art!", placeName: "Old Town"))
+        let cardData = try XCTUnwrap(renderedCard)
         let source = try XCTUnwrap(CGImageSourceCreateWithData(cardData as CFData, nil))
         let props = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
         XCTAssertNil(props[kCGImagePropertyGPSDictionary])
@@ -113,10 +114,11 @@ final class PhoneDailyQuickSendTests: XCTestCase {
                 return DailyShareCardRenderer.render(imageData: data, content: content, dailyCirclesEnabled: enabled)?.jpegData
             }
         )
-        let cardData = try XCTUnwrap(await coordinator.renderExternalShareCard(
+        let renderedCard = await coordinator.renderExternalShareCard(
             imageData: jpeg,
             content: DailyShareCardContent(remarkText: "Coffee walk", placeName: "Old Town")
-        ))
+        )
+        let cardData = try XCTUnwrap(renderedCard)
         lock.lock(); let wasMain = ranOnMainThread; lock.unlock()
         XCTAssertEqual(wasMain, false, "External share card decode/render must never execute on @MainActor")
         let source = try XCTUnwrap(CGImageSourceCreateWithData(cardData as CFData, nil))
