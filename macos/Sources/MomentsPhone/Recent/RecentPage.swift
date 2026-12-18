@@ -13,6 +13,22 @@ import SwiftUI
 /// `RecentStage2Feed`); this view only coordinates layout, navigation and
 /// sheets.
 struct RecentPage: View {
+    var ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled
+    @Environment(PhoneRouter.self) private var router
+
+    var body: some View {
+        if ritualsEnabled {
+            PhoneRecentRitualsHost(onOpenChapter: { router.recentPath.append(.chapter($0)) }) { overlay in
+                RecentPageContent(ritualOverlay: overlay)
+            }
+        } else {
+            RecentPageContent(ritualOverlay: nil)
+        }
+    }
+}
+
+private struct RecentPageContent: View {
+    let ritualOverlay: PhoneRecentRitualOverlay?
     @Environment(ChapterShelf.self) private var shelf
     @Environment(PhoneStatus.self) private var status
     @Environment(PhoneActions.self) private var actions
@@ -240,13 +256,18 @@ struct RecentPage: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Paper.canvas.ignoresSafeArea())
         } else if shelf.cards.isEmpty {
+            let todayKind = activeTodayCardKind(todaySlot: todaySlot)
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     if shelfState == .joining {
                         JoiningBanner()
                     }
+                    ritualOverlay?.daysCapsuleView()
+                    ritualOverlay?.todayCardView(kind: todayKind, reduceMotion: reduceMotion)
                     dailyPreviewSection(partnerName: partnerName)
-                    if !daily.isDailyCirclesEnabled || daily.moments.isEmpty {
+                    ritualOverlay?.capsulesSectionView()
+                    let hasRitualContent = todayKind != nil || !(ritualOverlay?.timeCapsules.isEmpty ?? true)
+                    if (!daily.isDailyCirclesEnabled || daily.moments.isEmpty) && !hasRitualContent {
                         PaperEmptyState(
                             symbol: "clock",
                             title: String(localized: "No chapters yet")
@@ -262,18 +283,24 @@ struct RecentPage: View {
             .phoneTabBarScrollTracking(for: .recent)
             .background(Paper.canvas.ignoresSafeArea())
         } else {
+            let todayKind = activeTodayCardKind(todaySlot: todaySlot)
             ScrollViewReader { (proxy: ScrollViewProxy) in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 24) {
                         if shelfState == .joining {
                             JoiningBanner()
                         }
+                        ritualOverlay?.daysCapsuleView()
+                        ritualOverlay?.todayCardView(kind: todayKind, reduceMotion: reduceMotion)
                         peopleStrip(model: peopleModel)
                         dailyPreviewSection(partnerName: partnerName)
-                        todayCardSlot(todaySlot)
+                        if todayKind == .onThisDay {
+                            todayCardSlot(todaySlot)
+                        }
                         if !feed.updates.isEmpty {
                             whatsNewSection(updates: feed.updates, partnerName: partnerName)
                         }
+                        ritualOverlay?.capsulesSectionView()
                         if !feed.unwritten.isEmpty {
                             unwrittenSection(chapters: feed.unwritten)
                         }
@@ -305,16 +332,22 @@ struct RecentPage: View {
         videoDurationsByPhotoID: [String: Double],
         livePhotoIDs: Set<String>
     ) -> some View {
-        ScrollViewReader { (proxy: ScrollViewProxy) in
+        let todayKind = activeTodayCardKind(todaySlot: todaySlot)
+        let hasTodayOrCapsules = todayKind != nil || !(ritualOverlay?.timeCapsules.isEmpty ?? true)
+        return ScrollViewReader { (proxy: ScrollViewProxy) in
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     if shelfState == .joining {
                         JoiningBanner()
                     }
+                    ritualOverlay?.daysCapsuleView()
+                    ritualOverlay?.todayCardView(kind: todayKind, reduceMotion: reduceMotion)
 
                     peopleStrip(model: peopleModel)
                     dailyPreviewSection(partnerName: partnerName)
-                    todayCardSlot(todaySlot)
+                    if todayKind == .onThisDay {
+                        todayCardSlot(todaySlot)
+                    }
 
                     if photosController.authorization.showsLimitedNotice {
                         RecentPhotosLimitedBanner(
@@ -328,13 +361,14 @@ struct RecentPage: View {
                     if !feed.updates.isEmpty {
                         whatsNewSection(updates: feed.updates, partnerName: partnerName)
                     }
+                    ritualOverlay?.capsulesSectionView()
                     if !feed.unwritten.isEmpty {
                         unwrittenSection(chapters: feed.unwritten)
                     }
 
                     localPhotosSection(
                         feed: feed,
-                        hasTodayCard: todaySlot != nil,
+                        hasTodayCard: hasTodayOrCapsules,
                         dayGroups: dayGroups,
                         videoPhotoIDs: videoPhotoIDs,
                         videoDurationsByPhotoID: videoDurationsByPhotoID,
@@ -444,6 +478,14 @@ struct RecentPage: View {
                 }
             )
         }
+    }
+
+    private func activeTodayCardKind(todaySlot: RecentTodaySlot?) -> TodayCardKind? {
+        guard let overlay = ritualOverlay else { return todaySlot != nil ? .onThisDay : nil }
+        return TodayCardPolicy.select(
+            inputs: TodayCardInputs(hasDueCapsule: overlay.dueCapsule != nil, hasAnniversaryToday: overlay.anniversaryToday != nil, hasOnThisDay: todaySlot != nil, isFiltered: selectedPersonID != nil),
+            now: todaySlot?.now ?? .now, calendar: calendar, dismissedKinds: overlay.dismissedRitualKinds
+        )
     }
 
     @ViewBuilder

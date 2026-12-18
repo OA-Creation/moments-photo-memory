@@ -411,7 +411,7 @@ struct RecentUnwrittenCardView: View {
 
 /// Subtle warm-paper row highlight on press (`Paper.wellHover`, `Motion.press`;
 /// instant under Reduce Motion) for list rows inside cards on Recent.
-private struct RecentRowPressStyle: ButtonStyle {
+struct RecentRowPressStyle: ButtonStyle {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {

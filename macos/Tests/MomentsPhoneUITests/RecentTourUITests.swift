@@ -85,6 +85,49 @@ final class RecentTourUITests: PhoneTourCase {
             missing("08", "日常（圈子筛选与译文）", "「最近」顶部缺少日常分享预览卡的「全部 ›」入口")
             missing("09", "日常（收进篇章）", "「最近」顶部缺少日常分享预览卡的「全部 ›」入口")
         }
+
+        // Couple rituals: days-together capsule, Important Days, Time Capsule open & seal (CA2).
+        relaunchWithArgs(
+            scenario: "threeChapters",
+            more: ["-MomentsCoupleRituals", "YES", "-MomentsUITestCoupleRitualsSeed"]
+        )
+        if openTab("tab.recent") {
+            shot("10", "最近（天数一行与到期胶囊）", when: "recent.daysTogether", else: "「最近」大标题下缺少在一起天数一行胶囊")
+            if let daysCapsule = find("recent.daysTogether", timeout: 4) {
+                daysCapsule.tap()
+                shot("11", "最近（重要日子）", when: "milestones.sheet", else: "点天数胶囊没打开重要日子面板")
+                if let done = find("milestones.done", timeout: 3) {
+                    done.tap()
+                }
+            } else {
+                missing("11", "最近（重要日子）", "缺少在一起天数胶囊入口")
+            }
+            if let openDue = find("recent.todayCapsule.open", timeout: 4) {
+                openDue.tap()
+                shot("12", "最近（拆封时光胶囊）", when: "capsule.read.sheet", else: "点到期时光胶囊没打开暖纸读信页")
+                if let done = find("capsule.read.done", timeout: 3) {
+                    done.tap()
+                }
+            } else {
+                missing("12", "最近（拆封时光胶囊）", "「最近」今天卡缺少到期时光胶囊「拆封」按钮")
+            }
+            for _ in 0..<5 {
+                if let retract = find("recent.capsule.retract.seed-sealed", timeout: 1), retract.isHittable {
+                    retract.tap()
+                    break
+                }
+                app.swipeUp()
+            }
+            shot("13", "最近（封进时光胶囊）", when: "capsule.seal.sheet", else: "点 24 小时撤回修改没打开时光胶囊封存面板")
+            if let close = find("capsule.seal.close", timeout: 3) {
+                close.tap()
+            }
+        } else {
+            missing("10", "最近（天数一行与到期胶囊）", "底栏没有「最近」")
+            missing("11", "最近（重要日子）", "底栏没有「最近」")
+            missing("12", "最近（拆封时光胶囊）", "底栏没有「最近」")
+            missing("13", "最近（封进时光胶囊）", "底栏没有「最近」")
+        }
         finish()
     }
 
