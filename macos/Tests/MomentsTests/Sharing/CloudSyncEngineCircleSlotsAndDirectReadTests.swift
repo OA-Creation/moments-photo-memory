@@ -1433,4 +1433,91 @@ final class CloudSyncEngineCircleSlotsAndDirectReadTests: XCTestCase {
         _ = await shiftEngine.readZoneDirectly()
         XCTAssertEqual(shiftReads.withLock { $0 }, 4, "switching back to flag-off must clear maxHold and keep 600s wait")
     }
+
+    @MainActor
+    func testDynamicallyRegisteredSharedCircleSlotCanTakeDirectReadTokenAndCompletesInitialFetch() async throws {
+        DailyCirclesFlag.setEnabled(true, in: defaults)
+        let flagProvider: @Sendable () -> Bool = { [defaults = self.defaults!] in
+            DailyCirclesFlag.isEnabled(in: defaults)
+        }
+
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(container)
+        let partnerSharedZone = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: "_owner")
+        let circle2Zone = circleZoneID("lab-circle-2", ownerName: "_owner")
+        let circle2Folder = dir("shared-dyn-circle-2")
+
+        container.mainContext.insert(DailyCircle(
+            id: "lab-circle-2",
+            zoneName: circle2Zone.zoneName,
+            zoneOwnerName: circle2Zone.ownerName,
+            isSharedDatabase: true,
+            name: "Lab Circle Two",
+            kind: .group,
+            ownerAccountID: "_owner",
+            createdAt: t0,
+            updatedAt: t0
+        ))
+        try container.mainContext.save()
+
+        // Partner's sharedEngine started fresh for moments-shared (startedFromSavedState == false).
+        let sharedEngine = try CloudSyncEngine.makeForTesting(
+            container: container,
+            scope: .sharedDatabase,
+            zones: [.init(kind: .partnerShared, zoneID: partnerSharedZone, stateFolder: dir("shared-dyn-partner"))],
+            accounts: accounts,
+            previews: SharedPreviewFiles(folder: dir("shared-dyn-previews")),
+            dailyCirclesEnabled: flagProvider
+        )
+
+        // Accepting lab-circle-2 dynamically registers the circle slot on the already-running shared engine.
+        let registered = try await sharedEngine.registerCircleSlot(
+            .init(kind: .circle(id: "lab-circle-2"), zoneID: circle2Zone, stateFolder: circle2Folder)
+        )
+        XCTAssertTrue(registered)
+
+        // Shared-database circle slot MUST be eligible to take its direct-read token without waiting for a push,
+        // while the fresh partnerShared slot keeps its existing guard until fetched.
+        let circleEligible = await sharedEngine.testCanTakeDirectReadToken(forZoneID: circle2Zone)
+        XCTAssertTrue(circleEligible, "accepted shared-database circle slot must be able to take direct-read token without pushes")
+        let partnerSharedEligible = await sharedEngine.testCanTakeDirectReadToken(for: .shared)
+        XCTAssertFalse(partnerSharedEligible, "fresh partnerShared slot must keep its existing direct-read token guard")
+
+        // On privateDatabase, a freshly registered circle slot still waits for `.saveZone` (zoneSavedByEngine).
+        let privEngine = try CloudSyncEngine.makeForTesting(
+            container: container,
+            scope: .privateDatabase,
+            zones: [.init(kind: .own, zoneID: ownZoneID, stateFolder: dir("priv-dyn-own"), recordNameKey: ownKey)],
+            excludedZoneIDs: [ownPreviewsZoneID],
+            accounts: accounts,
+            previews: SharedPreviewFiles(folder: dir("priv-dyn-previews")),
+            dailyCirclesEnabled: flagProvider
+        )
+        let ownCircleZone = circleZoneID("lab-circle-own", ownerName: CKCurrentUserDefaultName)
+        _ = try await privEngine.registerCircleSlot(
+            .init(kind: .circle(id: "lab-circle-own"), zoneID: ownCircleZone, stateFolder: dir("priv-dyn-circle"))
+        )
+        let privCircleBeforeSave = await privEngine.testCanTakeDirectReadToken(forZoneID: ownCircleZone)
+        XCTAssertFalse(privCircleBeforeSave, "privateDatabase circle slot must wait until the zone is saved or fetched")
+        await privEngine.testNoteSavedZones([ownCircleZone])
+        let privCircleAfterSave = await privEngine.testCanTakeDirectReadToken(forZoneID: ownCircleZone)
+        XCTAssertTrue(privCircleAfterSave)
+
+        // Initial-fetch state isolation still holds until direct-read listing finishes,
+        // then completing the listing flushes cached engine state and enables arrival announcements.
+        try await sharedEngine.testPersistEngineState(Data("shared-engine-state".utf8))
+        XCTAssertNil(try SyncStateStore(folder: circle2Folder).engineState(for: .sharedDatabase))
+        let announcingBefore = await sharedEngine.testIsAnnouncingArrivals(forZoneID: circle2Zone)
+        XCTAssertFalse(announcingBefore)
+
+        let listed = await sharedEngine.testCompleteDirectReadTokenListing(forZoneID: circle2Zone, missing: 0)
+        XCTAssertTrue(listed)
+        XCTAssertEqual(
+            try SyncStateStore(folder: circle2Folder).engineState(for: .sharedDatabase),
+            Data("shared-engine-state".utf8),
+            "completing direct-read listing must flush cached shared engine state to the circle slot"
+        )
+        let announcingAfter = await sharedEngine.testIsAnnouncingArrivals(forZoneID: circle2Zone)
+        XCTAssertTrue(announcingAfter)
+    }
 }

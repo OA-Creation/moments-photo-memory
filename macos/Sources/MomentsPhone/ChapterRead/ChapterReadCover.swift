@@ -110,7 +110,8 @@ enum ChapterReadTranslationSupport {
         days: [TimelineDay],
         dayMemoriesByKey: [String: [ChapterReadCollectionMemory]],
         glossary: TranslationGlossary = .empty,
-        commentsByMemoryID: (String) -> [PhoneComment]
+        commentsByMemoryID: (String) -> [PhoneComment],
+        ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled
     ) -> [TranslationItemInput] {
         var items: [TranslationItemInput] = []
         for memory in tripMemories where !memory.isOwn {
@@ -135,6 +136,9 @@ enum ChapterReadTranslationSupport {
             for place in day.places {
                 for photo in place.items {
                     for memory in photo.memories {
+                        if photo.isMasked(memory, surface: .chapterRead, enabled: ritualsEnabled) {
+                            continue
+                        }
                         if !memory.isOwn,
                            !memory.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             let memoryItemID = memory.memoryID.isEmpty ? memory.id : memory.memoryID

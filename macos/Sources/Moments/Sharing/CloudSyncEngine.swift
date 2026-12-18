@@ -3667,7 +3667,15 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         return min(seconds, directReadBatchPolicy.effectiveMaxSharedGateBackoff)
     }
 
-    private func canTakeDirectReadToken(for slot: ZoneSlot) -> Bool { slot.fetchedSinceStart || startedFromSavedState || slot.zoneSavedByEngine }
+    private func canTakeDirectReadToken(for slot: ZoneSlot) -> Bool {
+        // Accepted friend/group circles in sharedCloudDatabase already exist on CloudKit
+        // and never queue `.saveZone`; a slot registered dynamically onto an already-running
+        // shared engine must be able to direct-read its initial listing even without pushes.
+        slot.fetchedSinceStart
+            || startedFromSavedState
+            || slot.zoneSavedByEngine
+            || (scope == .sharedDatabase && slot.space == .circle)
+    }
     private func noteSavedZones(_ zoneIDs: [CKRecordZone.ID]) { for id in zoneIDs { slotsByZoneID[id]?.zoneSavedByEngine = true } }
     private func noteDeletedZones(_ zoneIDs: [CKRecordZone.ID]) { for id in zoneIDs { slotsByZoneID[id]?.zoneSavedByEngine = false } }
 
@@ -4107,6 +4115,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             if slot.status.isInitialFetch {
                 finishInitialFetchIfNeeded(for: slot)
                 clearedInitialFetch = true
+            }
+            if canAnnounceSlot(slot), !slot.state.isCatchingUpAfterRestore {
+                slot.announcesArrivals = true
             }
         }
         if formatsComplete, !libraryOwesASave {
@@ -5031,6 +5042,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     func testNoteSavedZones(_ zoneIDs: [CKRecordZone.ID]) { noteSavedZones(zoneIDs) }
     func testNoteDeletedZones(_ zoneIDs: [CKRecordZone.ID]) { noteDeletedZones(zoneIDs) }
     func testCanTakeDirectReadToken(for space: SyncSpace) -> Bool { slot(space: space).map(canTakeDirectReadToken(for:)) ?? false }
+    func testCanTakeDirectReadToken(forZoneID zoneID: CKRecordZone.ID) -> Bool { slotsByZoneID[zoneID].map(canTakeDirectReadToken(for:)) ?? false }
     @discardableResult
     func testCompleteDirectReadTokenListing(
         for space: SyncSpace,
@@ -5040,6 +5052,23 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         didApplyChanges: Bool = false
     ) -> Bool {
         guard let s = slot(space: space) else { return false }
+        return completeDirectReadTokenListing(
+            for: s,
+            missing: missing,
+            libraryMissing: libraryMissing,
+            drainedAllPages: drainedAllPages,
+            didApplyChanges: didApplyChanges
+        )
+    }
+    @discardableResult
+    func testCompleteDirectReadTokenListing(
+        forZoneID zoneID: CKRecordZone.ID,
+        missing: Int = 0,
+        libraryMissing: Int = 0,
+        drainedAllPages: Bool = true,
+        didApplyChanges: Bool = false
+    ) -> Bool {
+        guard let s = slotsByZoneID[zoneID] else { return false }
         return completeDirectReadTokenListing(
             for: s,
             missing: missing,

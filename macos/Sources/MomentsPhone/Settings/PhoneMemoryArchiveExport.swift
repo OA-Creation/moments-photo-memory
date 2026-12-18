@@ -43,7 +43,8 @@ enum PhoneMemoryArchiveBuilder {
     @MainActor
     static func buildInput(
         shelf: ChapterShelf,
-        actions: PhoneActions?
+        actions: PhoneActions?,
+        ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled
     ) -> MemoryArchive.Input {
         let commentsByMemoryID: [String: [PhoneComment]] = actions?.commentsByMemoryID() ?? [:]
         let allDayMemories: [ChapterReadCollectionMemory] = (actions?.collectionMemories(forChapter: "", dayKeys: []) ?? [])
@@ -63,7 +64,10 @@ enum PhoneMemoryArchiveBuilder {
             for item in trip.orderedItems {
                 if let key = item.dayKey { dayKeys.insert(key) }
                 guard seenPhotoIDs.insert(item.id).inserted else { continue }
-                let memoryEntries: [MemoryBookMemory] = item.memories.compactMap { (snippet: TimelineMemorySnippet) -> MemoryBookMemory? in
+                let memoryEntries: [MemoryBookMemory] = item.unmaskedMemories(
+                    surface: .detail,
+                    enabled: ritualsEnabled
+                ).compactMap { (snippet: TimelineMemorySnippet) -> MemoryBookMemory? in
                     guard !snippet.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
                     let threads: [PhoneCommentThread] = PhoneCommentThread.threads(commentsByMemoryID[snippet.memoryID] ?? [])
                     let bookComments: [MemoryBookComment] = threads.flatMap { (thread: PhoneCommentThread) -> [MemoryBookComment] in
@@ -195,10 +199,11 @@ enum PhoneMemoryArchiveBuilder {
         people: PhonePeople?,
         myName: String,
         partnerName: String,
-        now: Date = .now
+        now: Date = .now,
+        ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled
     ) -> String {
         let names = resolveAuthorNames(myName: myName, partnerName: partnerName, people: people)
-        let input: MemoryArchive.Input = buildInput(shelf: shelf, actions: actions)
+        let input: MemoryArchive.Input = buildInput(shelf: shelf, actions: actions, ritualsEnabled: ritualsEnabled)
         return markdown(input: input, myName: names.myName, partnerName: names.partnerName, now: now)
     }
 

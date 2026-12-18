@@ -739,6 +739,7 @@ struct PhonePartnerToastPresentation: Equatable, Hashable, Sendable {
     let arrival: RecentPartnerArrival
     let kind: RecentActivityKind
     let activityIDs: [String]
+    var isMasked: Bool = false
 }
 
 /// Bottom clearance keeping the root partner toast above the floating Liquid-Glass
@@ -755,7 +756,8 @@ enum PhonePartnerActivityTracker {
     @MainActor
     static func partnerActivities(
         shelf: ChapterShelf,
-        actions: PhoneActions
+        actions: PhoneActions,
+        ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled
     ) -> [RecentActivityInput] {
         var activities: [RecentActivityInput] = []
         let memoryDates: [String: Date] = actions.memoryUpdatedDates()
@@ -764,34 +766,15 @@ enum PhonePartnerActivityTracker {
         for card in shelf.cards {
             guard let chapter = shelf.chapter(id: card.id) else { continue }
             for photo in chapter.orderedItems {
-                for memory in photo.memories {
-                    let resolvedMemoryID: String = memory.memoryID.isEmpty ? memory.id : memory.memoryID
-                    if !memory.isOwn {
-                        let writtenAt: Date? = memory.memoryID.isEmpty ? nil : memoryDates[memory.memoryID]
-                        activities.append(RecentActivityInput(
-                            id: resolvedMemoryID,
-                            kind: .memory,
-                            isOwn: false,
-                            chapterID: chapter.id,
-                            chapterName: chapter.name,
-                            photoID: photo.id,
-                            memoryID: resolvedMemoryID,
-                            text: memory.text,
-                            writtenAt: writtenAt,
-                            sortDate: photo.date ?? chapter.startDate
-                        ))
-                    }
-                    guard !memory.memoryID.isEmpty else { continue }
-                    let comments: [PhoneComment] = commentsByMemory[memory.memoryID] ?? []
-                    activities.append(contentsOf: RecentPartnerCommentActivity.activities(
-                        from: comments,
-                        memoryID: memory.memoryID,
-                        memoryIsOwn: memory.isOwn,
-                        chapterID: chapter.id,
-                        chapterName: chapter.name,
-                        photoID: photo.id
-                    ))
-                }
+                activities.append(contentsOf: PhoneRecentBlindBoxSupport.partnerActivities(
+                    for: photo,
+                    chapterID: chapter.id,
+                    chapterName: chapter.name,
+                    chapterStartDate: chapter.startDate,
+                    memoryDates: memoryDates,
+                    commentsByMemory: commentsByMemory,
+                    ritualsEnabled: ritualsEnabled
+                ))
             }
         }
         return activities
@@ -840,7 +823,8 @@ enum PhonePartnerActivityTracker {
         return PhonePartnerToastPresentation(
             arrival: arrival,
             kind: newest.kind,
-            activityIDs: ordered.map(\.id)
+            activityIDs: ordered.map(\.id),
+            isMasked: newest.isMasked
         )
     }
 
@@ -859,7 +843,10 @@ enum PhonePartnerActivityTracker {
     @MainActor
     static func navigate(to toast: PhonePartnerToastPresentation, on router: PhoneRouter) {
         router.isShowingSettings = false
-        let route = PhoneRoute.photo(toast.arrival.photoID, memoryID: toast.arrival.memoryID)
+        let route = PhoneRoute.photo(
+            toast.arrival.photoID,
+            memoryID: toast.isMasked ? nil : toast.arrival.memoryID
+        )
         if router.rootPath.last != route {
             router.rootPath.append(route)
         }

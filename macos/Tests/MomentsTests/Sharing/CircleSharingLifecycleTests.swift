@@ -1506,6 +1506,203 @@ final class CircleSharingLifecycleTests: XCTestCase {
         XCTAssertEqual(macScheduleCount, scheduleBeforeUnbound + 1, "Mac circle exit must schedule sync when bindings changed")
         XCTAssertEqual(macPhoneSaveCount, 0)
     }
+
+    // MARK: - S7 Regression: notShared account check must not rebuild active circle engines
+
+    func testNotSharedAccountCheckWithActiveCircleEngineNeverRebuildsOrStallsSync() async throws {
+        let container = try makeContainer()
+        let root = dir("s7-account-check-root")
+        let accountFolder = SyncStateStore.accountFolder(root: root, accountID: "_partner")
+        let settingsStore = try SyncStateStore(folder: accountFolder)
+        let ownKey = Data(repeating: 0x7A, count: 32)
+        let accounts = SyncAccountMap(currentAccountID: "_partner", partnerAccountID: nil)
+        let ownZone = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+        let circleZone = CKRecordZone.ID(zoneName: SyncStateStore.circleZoneName(for: "lab-circle-1"), ownerName: "_owner")
+        let circleFolder = SyncStateStore.circleEngineFolder(accountFolder: accountFolder, circleID: "lab-circle-1")
+
+        let ctx = ModelContext(container)
+        ctx.insert(DailyCircle(
+            id: "lab-circle-1",
+            zoneName: circleZone.zoneName,
+            zoneOwnerName: circleZone.ownerName,
+            isSharedDatabase: true,
+            name: "Lab Circle",
+            kind: .group,
+            ownerAccountID: "_owner",
+            createdAt: t0,
+            updatedAt: t0
+        ))
+        try ctx.save()
+        var index = CircleAccountIndex()
+        index.entries["lab-circle-1"] = .init(isSharedDatabase: true, zoneOwnerName: circleZone.ownerName)
+        try index.save(accountFolder: accountFolder)
+
+        let privEngine = try CloudSyncEngine.makeForTesting(
+            container: container,
+            scope: .privateDatabase,
+            zones: [.init(kind: .own, zoneID: ownZone, stateFolder: dir("s7-own"), recordNameKey: ownKey)],
+            excludedZoneIDs: [CKRecordZone.ID(zoneName: SyncStateStore.ownPreviewsZoneName, ownerName: CKCurrentUserDefaultName)],
+            accounts: accounts,
+            previews: SharedPreviewFiles(folder: dir("s7-previews")),
+            dailyCirclesEnabled: { true }
+        )
+        let sharedEngine = try CloudSyncEngine.makeForTesting(
+            container: container,
+            scope: .sharedDatabase,
+            zones: [.init(kind: .circle(id: "lab-circle-1"), zoneID: circleZone, stateFolder: circleFolder)],
+            accounts: accounts,
+            previews: SharedPreviewFiles(folder: dir("s7-previews")),
+            dailyCirclesEnabled: { true }
+        )
+
+        // Simulate the exact S7 lab state: circle-only sharedEngine has no persisted engine state yet
+        // (because persistEngineState defers writes while circle isInitialFetch is true).
+        try await sharedEngine.testPersistEngineState(Data("in-flight-state".utf8))
+        XCTAssertNil(try SyncStateStore(folder: circleFolder).engineState(for: .sharedDatabase))
+
+        let controller = SharingController(phonePushOnly: false)
+        controller.testDailyCirclesEnabled = true
+        controller.testConfigureAccountSwitchState(
+            container: container,
+            accountID: "_partner",
+            settingsStore: settingsStore,
+            settings: SyncStateStore.Settings(),
+            ownZoneKey: ownKey,
+            privateEngine: privEngine,
+            sharedEngine: sharedEngine
+        )
+        await controller.testWireConfiguredEngines()
+
+        var discoveryCalls = 0
+        var rebuildCount = 0
+        controller.testRoleDiscoverySnapshot = { accountID in
+            discoveryCalls += 1
+            return ShareRoleDiscovery.Snapshot(
+                currentAccountID: accountID,
+                zoneName: SharingController.zoneName,
+                privateZones: [],
+                sharedZones: [
+                    ShareRoleDiscovery.SharedZone(
+                        zoneName: circleZone.zoneName,
+                        ownerName: circleZone.ownerName,
+                        hasShare: false
+                    )
+                ]
+            )
+        }
+        controller.testOnRebuildEngines = { _ in
+            rebuildCount += 1
+        }
+
+        // 1. A `.fetchUserID` check while `.notShared` (e.g., from CKSyncEngine's initial `.accountChange(.signIn)`
+        //    or CKAccountChanged) discovers `.none` and MUST leave running engines untouched instead of rebuilding.
+        await controller.testApplyAccountAnswer(.signedIn("_partner"), root: root)
+        XCTAssertEqual(discoveryCalls, 1)
+        XCTAssertEqual(rebuildCount, 0, "rediscoverRoleWhileNotShared returning .none must never tear down and rebuild running engines")
+        XCTAssertTrue(controller.testPrivateEngine === privEngine)
+        XCTAssertTrue(controller.testSharedEngine === sharedEngine)
+        XCTAssertEqual(controller.phase, .notShared)
+
+        // labSyncNow / syncAndWait settles immediately without spinning on replaced pendingReconcile tasks.
+        await controller.labSyncNow(pressingSyncNow: true)
+        XCTAssertEqual(rebuildCount, 0)
+
+        // 2. Initial account load (`rebuildWhenNone: true`) still rebuilds engines when role is `.none`.
+        try await controller.testDiscoverRole(accountID: "_partner", store: settingsStore, rebuildWhenNone: true)
+        XCTAssertEqual(rebuildCount, 1, "initial loadAccount discoverRole(.none) must still build engines")
+
+        // 3. When no engines are running at all while `.notShared`, `.keepNotShared` rebuilds exactly once (not twice).
+        let coldController = SharingController(phonePushOnly: false)
+        coldController.testDailyCirclesEnabled = true
+        coldController.testConfigureAccountSwitchState(
+            container: container,
+            accountID: "_partner",
+            settingsStore: settingsStore,
+            settings: SyncStateStore.Settings(),
+            ownZoneKey: ownKey,
+            privateEngine: nil,
+            sharedEngine: nil
+        )
+        var coldRebuilds = 0
+        coldController.testRoleDiscoverySnapshot = { accountID in
+            ShareRoleDiscovery.Snapshot(currentAccountID: accountID, zoneName: SharingController.zoneName, privateZones: [], sharedZones: [])
+        }
+        coldController.testOnRebuildEngines = { _ in coldRebuilds += 1 }
+        await coldController.testApplyAccountAnswer(.signedIn("_partner"), root: root)
+        XCTAssertEqual(coldRebuilds, 1, "cold notShared check should build engines once, not rebuild a second time in discoverRole(.none)")
+
+        // 4. When rediscoverRoleWhileNotShared genuinely discovers a partner share (`.participant`), it DOES rebuild.
+        controller.testRoleDiscoverySnapshot = { accountID in
+            ShareRoleDiscovery.Snapshot(
+                currentAccountID: accountID,
+                zoneName: SharingController.zoneName,
+                privateZones: [],
+                sharedZones: [
+                    ShareRoleDiscovery.SharedZone(
+                        zoneName: SharingController.zoneName,
+                        ownerName: "_owner",
+                        hasShare: true,
+                        shareOwnerAccountID: "_owner",
+                        shareCreatedAt: self.t0
+                    )
+                ]
+            )
+        }
+        await controller.testApplyAccountAnswer(.signedIn("_partner"), root: root)
+        XCTAssertEqual(controller.phase, .shared(isOwner: false))
+        XCTAssertEqual(rebuildCount, 2, "discovering a real partner share must still rebuild engines")
+    }
+
+    func testCreatingSecondCircleOnWarmPrivateEngineRefreshesCircleMetaInSnapshot() async throws {
+        let container = try makeContainer()
+        let accountFolder = dir("warm-circle-acct")
+        let settingsStore = try SyncStateStore(folder: accountFolder)
+        let ownKey = Data(repeating: 0x52, count: 32)
+        let accounts = SyncAccountMap(currentAccountID: "_owner", partnerAccountID: nil)
+        let ownZone = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+
+        let privEngine = try CloudSyncEngine.makeForTesting(
+            container: container,
+            scope: .privateDatabase,
+            zones: [.init(kind: .own, zoneID: ownZone, stateFolder: dir("warm-own"), recordNameKey: ownKey)],
+            excludedZoneIDs: [CKRecordZone.ID(zoneName: SyncStateStore.ownPreviewsZoneName, ownerName: CKCurrentUserDefaultName)],
+            accounts: accounts,
+            previews: SharedPreviewFiles(folder: dir("warm-previews")),
+            dailyCirclesEnabled: { true }
+        )
+
+        let fakeCloud = FakeCircleCloud()
+        let controller = SharingController(phonePushOnly: false)
+        controller.testCircleCloud = fakeCloud
+        controller.testDailyCirclesEnabled = true
+        controller.testConfigureAccountSwitchState(
+            container: container,
+            accountID: "_owner",
+            settingsStore: settingsStore,
+            settings: SyncStateStore.Settings(),
+            ownZoneKey: ownKey,
+            privateEngine: privEngine
+        )
+        await controller.testWireConfiguredEngines()
+        controller.testObserveSaves()
+        _ = try await controller.createCircle(id: "lab-circle-1", name: "Circle One")
+        await controller.labSyncNow(pressingSyncNow: false)
+        let z1 = CKRecordZone.ID(zoneName: SyncStateStore.circleZoneName(for: "lab-circle-1"), ownerName: CKCurrentUserDefaultName)
+        let pending1 = await privEngine.testPendingKeys(for: z1)
+        XCTAssertTrue(pending1.saves.contains(SyncRecordKey(.circleMeta, "lab-circle-1")))
+
+        // Create circle 2 after snapshot is already warm; observeSaves must observe DailyCircle so circle 2's CircleMeta queues.
+        _ = try await controller.createCircle(id: "lab-circle-2", name: "Circle Two")
+        // Give the MainActor save notification task one hop before reconciling.
+        try? await Task.sleep(for: .milliseconds(50))
+        await controller.labSyncNow(pressingSyncNow: false)
+        let z2 = CKRecordZone.ID(zoneName: SyncStateStore.circleZoneName(for: "lab-circle-2"), ownerName: CKCurrentUserDefaultName)
+        let pending2 = await privEngine.testPendingKeys(for: z2)
+        XCTAssertTrue(
+            pending2.saves.contains(SyncRecordKey(.circleMeta, "lab-circle-2")),
+            "DailyCircle saves must invalidate the warm SyncLibrarySnapshot so lab-circle-2 CircleMeta syncs"
+        )
+    }
 }
 
 private func XCTAssertThrowsErrorAsync<T>(
