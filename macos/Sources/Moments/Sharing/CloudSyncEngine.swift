@@ -3581,29 +3581,37 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             slot.directReadToken.noteExpired()
             MomentsLog.notice(.sharing, "direct-read-token-expired")
         case .wait(let seconds):
-            if isDailyCirclesEnabled {
-                let safeSeconds = clampedDirectReadWaitSeconds(seconds)
-                slot.directReadGate.maxHold = directReadBatchPolicy.effectiveMaxSharedGateBackoff
-                slot.directReadGate.wait(safeSeconds, now: directReadNow())
-                MomentsLog.notice(.sharing, "direct-read-wait", count: ZoneDirectRead.safeLogWaitSeconds(safeSeconds))
-            } else {
-                let finiteWait = (seconds.isFinite && seconds > 0) ? seconds : 0
-                slot.directReadGate.maxHold = nil
-                slot.directReadGate.wait(finiteWait, now: directReadNow())
-                MomentsLog.notice(.sharing, "direct-read-wait", count: ZoneDirectRead.safeLogWaitSeconds(finiteWait))
-            }
+            applyDirectReadWait(seconds, to: slot)
         case .other:
             MomentsLog.error(.sharing, "direct-read-failed", error: error, count: slot.coordinator.pending.count)
         }
     }
 
-    private func startTakingDirectReadToken(for slot: ZoneSlot) {
-        guard !directReading else { return }
+    private func applyDirectReadWait(_ seconds: TimeInterval, to slot: ZoneSlot) {
+        if isDailyCirclesEnabled {
+            let safeSeconds = clampedDirectReadWaitSeconds(seconds)
+            slot.directReadGate.maxHold = directReadBatchPolicy.effectiveMaxSharedGateBackoff
+            slot.directReadGate.wait(safeSeconds, now: directReadNow())
+            MomentsLog.notice(.sharing, "direct-read-wait", count: ZoneDirectRead.safeLogWaitSeconds(safeSeconds))
+        } else {
+            let finiteWait = (seconds.isFinite && seconds > 0) ? seconds : 0
+            slot.directReadGate.maxHold = nil
+            slot.directReadGate.wait(finiteWait, now: directReadNow())
+            MomentsLog.notice(.sharing, "direct-read-wait", count: ZoneDirectRead.safeLogWaitSeconds(finiteWait))
+        }
+    }
+
+    @discardableResult
+    private func startTakingDirectReadToken(for slot: ZoneSlot) -> Bool {
+        guard !directReading,
+              slot.formats?.needsUpdate != true,
+              slot.directReadGate.take(now: directReadNow()) else { return false }
         directReading = true
         let zoneID = slot.zoneID
         Task.detached { [weak self] in
             await self?.takeDirectReadToken(forZoneID: zoneID)
         }
+        return true
     }
 
     private func takeDirectReadToken(forZoneID zoneID: CKRecordZone.ID) async {
@@ -3625,9 +3633,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private func handleDirectReadTokenFailure(_ error: Error, in slot: ZoneSlot) async -> Bool {
         var wantsZoneSave = false
         switch ZoneDirectRead.failure(of: error) {
-        case .wait(let seconds) where isDailyCirclesEnabled:
-            slot.directReadGate.maxHold = directReadBatchPolicy.effectiveMaxSharedGateBackoff
-            slot.directReadGate.wait(clampedDirectReadWaitSeconds(seconds), now: directReadNow())
+        case .wait(let seconds):
+            applyDirectReadWait(seconds, to: slot)
         case .zoneGone:
             slot.zoneSavedByEngine = false
             if slot.kind == .own, !slot.phonePushOnly, scope == .privateDatabase, !slot.state.isZonePendingDeletion {
@@ -4415,6 +4422,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     func testCompleteDirectReadTokenListing(for space: SyncSpace, missing: Int = 0) { if let s = slot(space: space) { completeDirectReadTokenListing(for: s, missing: missing) } }
     @discardableResult
     func testHandleDirectReadTokenFailure(_ error: Error, in space: SyncSpace) async -> Bool { guard let s = slot(space: space) else { return false }; return await handleDirectReadTokenFailure(error, in: s) }
+    func testStartTakingDirectReadToken(for space: SyncSpace) -> Bool { guard let s = slot(space: space) else { return false }; return startTakingDirectReadToken(for: s) }
+    func testIsDirectReading() -> Bool { directReading }
     #endif
 
     private func shouldEndCircleForZoneGone(slot: ZoneSlot, isUserDeletedZone: Bool) -> Bool {

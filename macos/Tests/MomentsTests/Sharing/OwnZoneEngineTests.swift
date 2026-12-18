@@ -739,6 +739,191 @@ final class OwnZoneEngineTests: XCTestCase {
         let saveOnPhone = await phoneEngine.testHandleDirectReadTokenFailure(CKError(.zoneNotFound), in: .own)
         XCTAssertFalse(saveOnPhone)
     }
+
+    @MainActor
+    func testDirectReadTokenFailureEnforcesWaitBackoffRegardlessOfDailyCirclesFlag() async throws {
+        let modelContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(modelContainer)
+
+        let key = Data(repeating: 0x64, count: 32)
+        let ownZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+        let clock = OSAllocatedUnfairLock<Date>(initialState: t0)
+
+        // Flag OFF (production default): valid finite CloudKit waits (> 300s) apply verbatim.
+        let offEngine = try CloudSyncEngine.makeForTesting(
+            container: modelContainer,
+            scope: .privateDatabase,
+            zones: [
+                CloudSyncEngine.ZoneRegistration(
+                    space: .own,
+                    zoneID: ownZoneID,
+                    stateFolder: folder.appending(path: "wait-off-own", directoryHint: .isDirectory),
+                    recordNameKey: key
+                )
+            ],
+            accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: nil),
+            previews: SharedPreviewFiles(folder: folder.appending(path: "wait-off-previews", directoryHint: .isDirectory)),
+            deviceID: "dev-wait-off",
+            dailyCirclesEnabled: { false }
+        )
+        await offEngine.testConfigureDirectRead(now: { clock.withLock { $0 } }, handler: nil)
+
+        await offEngine.testHandleDirectReadTokenFailure(
+            CKError(.requestRateLimited, userInfo: [CKErrorRetryAfterKey: 600.0]),
+            in: .own
+        )
+        let offReady1s = await offEngine.testIsDirectReadGateReady(forZoneID: ownZoneID, now: t0.addingTimeInterval(1))
+        let offReady599s = await offEngine.testIsDirectReadGateReady(forZoneID: ownZoneID, now: t0.addingTimeInterval(599))
+        let offReady600s = await offEngine.testIsDirectReadGateReady(forZoneID: ownZoneID, now: t0.addingTimeInterval(600))
+        XCTAssertFalse(offReady1s, "flag-off token-take must honor CloudKit requestRateLimited Retry-After")
+        XCTAssertFalse(offReady599s, "flag-off token-take must preserve valid >300s Retry-After verbatim")
+        XCTAssertTrue(offReady600s)
+
+        clock.withLock { $0 = t0.addingTimeInterval(600) }
+        await offEngine.testHandleDirectReadTokenFailure(
+            CKError(.zoneBusy, userInfo: [CKErrorRetryAfterKey: 90.0]),
+            in: .own
+        )
+        let busyReady601s = await offEngine.testIsDirectReadGateReady(forZoneID: ownZoneID, now: t0.addingTimeInterval(601))
+        let busyReady689s = await offEngine.testIsDirectReadGateReady(forZoneID: ownZoneID, now: t0.addingTimeInterval(689))
+        let busyReady690s = await offEngine.testIsDirectReadGateReady(forZoneID: ownZoneID, now: t0.addingTimeInterval(690))
+        XCTAssertFalse(busyReady601s, "flag-off token-take must honor CloudKit zoneBusy Retry-After")
+        XCTAssertFalse(busyReady689s)
+        XCTAssertTrue(busyReady690s)
+
+        // Huge Retry-After must not crash log count clamping when flag is OFF.
+        clock.withLock { $0 = t0.addingTimeInterval(690) }
+        await offEngine.testHandleDirectReadTokenFailure(
+            CKError(.requestRateLimited, userInfo: [CKErrorRetryAfterKey: 1e20]),
+            in: .own
+        )
+        let hugeReady = await offEngine.testIsDirectReadGateReady(forZoneID: ownZoneID, now: t0.addingTimeInterval(700))
+        XCTAssertFalse(hugeReady)
+
+        // Flag ON: waits are clamped to effectiveMaxSharedGateBackoff.
+        clock.withLock { $0 = t0 }
+        let onEngine = try CloudSyncEngine.makeForTesting(
+            container: modelContainer,
+            scope: .privateDatabase,
+            zones: [
+                CloudSyncEngine.ZoneRegistration(
+                    space: .own,
+                    zoneID: ownZoneID,
+                    stateFolder: folder.appending(path: "wait-on-own", directoryHint: .isDirectory),
+                    recordNameKey: key
+                )
+            ],
+            accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: nil),
+            previews: SharedPreviewFiles(folder: folder.appending(path: "wait-on-previews", directoryHint: .isDirectory)),
+            deviceID: "dev-wait-on",
+            dailyCirclesEnabled: { true }
+        )
+        await onEngine.testConfigureDirectRead(
+            policy: .init(maxSingleBackoff: 60, maxSharedGateBackoff: 180),
+            now: { clock.withLock { $0 } },
+            handler: nil
+        )
+        await onEngine.testHandleDirectReadTokenFailure(
+            CKError(.requestRateLimited, userInfo: [CKErrorRetryAfterKey: 600.0]),
+            in: .own
+        )
+        let onReady179s = await onEngine.testIsDirectReadGateReady(forZoneID: ownZoneID, now: t0.addingTimeInterval(179))
+        let onReady180s = await onEngine.testIsDirectReadGateReady(forZoneID: ownZoneID, now: t0.addingTimeInterval(180))
+        XCTAssertFalse(onReady179s, "flag-on token-take must hold until clamped shared-gate backoff")
+        XCTAssertTrue(onReady180s, "flag-on token-take must clamp 600s wait to effectiveMaxSharedGateBackoff (180s)")
+    }
+
+    @MainActor
+    func testStartTakingDirectReadTokenRespectsDirectReadGateAndNeedsUpdate() async throws {
+        let modelContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(modelContainer)
+
+        let key = Data(repeating: 0x65, count: 32)
+        let ownZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+        let clock = OSAllocatedUnfairLock<Date>(initialState: t0)
+
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: modelContainer,
+            scope: .privateDatabase,
+            zones: [
+                CloudSyncEngine.ZoneRegistration(
+                    space: .own,
+                    zoneID: ownZoneID,
+                    stateFolder: folder.appending(path: "gate-start-own", directoryHint: .isDirectory),
+                    recordNameKey: key
+                )
+            ],
+            accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: nil),
+            previews: SharedPreviewFiles(folder: folder.appending(path: "gate-start-previews", directoryHint: .isDirectory)),
+            deviceID: "dev-gate-start",
+            dailyCirclesEnabled: { false }
+        )
+        await engine.testConfigureDirectRead(now: { clock.withLock { $0 } }, handler: nil)
+
+        // Active Retry-After backoff on directReadGate must block startTakingDirectReadToken.
+        await engine.testHandleDirectReadTokenFailure(
+            CKError(.requestRateLimited, userInfo: [CKErrorRetryAfterKey: 120.0]),
+            in: .own
+        )
+        clock.withLock { $0 = t0.addingTimeInterval(10) }
+        let startedDuringBackoff = await engine.testStartTakingDirectReadToken(for: .own)
+        XCTAssertFalse(startedDuringBackoff, "startTakingDirectReadToken must respect active directReadGate Retry-After backoff")
+
+        // Once backoff expires, the first token-take starts and claims the gate's minimumGap.
+        clock.withLock { $0 = t0.addingTimeInterval(120) }
+        let startedAfterBackoff = await engine.testStartTakingDirectReadToken(for: .own)
+        XCTAssertTrue(startedAfterBackoff)
+        for _ in 0..<50 {
+            if !(await engine.testIsDirectReading()) { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let isReadingAfterSettle = await engine.testIsDirectReading()
+        XCTAssertFalse(isReadingAfterSettle)
+        clock.withLock { $0 = t0.addingTimeInterval(121) }
+        let startedInsideMinGap = await engine.testStartTakingDirectReadToken(for: .own)
+        XCTAssertFalse(startedInsideMinGap, "startTakingDirectReadToken must honor directReadGate minimumGap")
+
+        // When needsUpdate == true, startTakingDirectReadToken must not start or consume the gate.
+        let updateEngine = try CloudSyncEngine.makeForTesting(
+            container: modelContainer,
+            scope: .privateDatabase,
+            zones: [
+                CloudSyncEngine.ZoneRegistration(
+                    space: .own,
+                    zoneID: ownZoneID,
+                    stateFolder: folder.appending(path: "update-start-own", directoryHint: .isDirectory),
+                    recordNameKey: key
+                )
+            ],
+            accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: nil),
+            previews: SharedPreviewFiles(folder: folder.appending(path: "update-start-previews", directoryHint: .isDirectory)),
+            deviceID: "dev-update-start",
+            dailyCirclesEnabled: { false }
+        )
+        await updateEngine.testConfigureDirectRead(now: { [t0] in t0 }, handler: nil)
+        var futureRecord = SyncRecord(type: .trip, id: "t-future-start")
+        futureRecord["name"] = .string("Future Start")
+        futureRecord["updatedAt"] = .date(t0)
+        futureRecord[SyncSchema.idField] = .string("t-future-start")
+        futureRecord[SyncSchema.formatField] = .int(2)
+        let futureCK = try XCTUnwrap(
+            CloudKitRecordCoding.ckRecord(
+                from: futureRecord,
+                space: .own,
+                recordName: OwnZoneRecordName.make(type: .trip, wireID: "t-future-start", key: key),
+                zoneID: ownZoneID,
+                systemFields: nil,
+                assetFile: { _ in nil }
+            )
+        )
+        await updateEngine.testApplyFetched(modifications: [futureCK])
+        let needsUpdate = await updateEngine.status(for: .own).needsUpdate
+        XCTAssertTrue(needsUpdate)
+        let startedWhenNeedsUpdate = await updateEngine.testStartTakingDirectReadToken(for: .own)
+        XCTAssertFalse(startedWhenNeedsUpdate, "startTakingDirectReadToken must not run when needsUpdate is true")
+        let gateStillReady = await updateEngine.testIsDirectReadGateReady(forZoneID: ownZoneID, now: t0)
+        XCTAssertTrue(gateStillReady, "needsUpdate guard should return before consuming directReadGate")
+    }
 }
 
 // MARK: - Test Doubles
