@@ -921,6 +921,28 @@
         }
       }
     },
+    "Could not update circle. Check iCloud and try again." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gruppe konnte nicht aktualisiert werden. Prüfe iCloud und versuche es erneut."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Could not update circle. Check iCloud and try again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没能更新小群，请检查 iCloud 后重试。"
+          }
+        }
+      }
+    },
     "Couldn’t keep this photo in the chapter right now." : {
       "localizations" : {
         "de" : {
