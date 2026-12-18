@@ -160,4 +160,147 @@ final class WidgetSnapshotWriterPhoneTests: XCTestCase {
         XCTAssertNil(snap.latestFromPartner?.memorySnippet)
         XCTAssertEqual(snap.latestFromPartner?.deepLinkPath, "memory/ios-mem-sealed")
     }
+
+    @MainActor
+    func testPhoneAppRefreshInBackgroundAwaitsSnapshotWriteAndHandlesExpiration() async throws {
+        defer { WidgetSnapshotCoordinator.shared.stop() }
+
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("moments-phone-bg-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+        let suiteName = "moments-phone-bg-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        final class Probe: @unchecked Sendable {
+            private let lock = NSLock()
+            private(set) var reloads = 0
+            private(set) var loaderStarted = false
+            private(set) var loaderCancelled = false
+            private(set) var refreshCalls = 0
+            func incReload() { lock.lock(); reloads += 1; lock.unlock() }
+            func markStarted() { lock.lock(); loaderStarted = true; lock.unlock() }
+            func markCancelled() { lock.lock(); loaderCancelled = true; lock.unlock() }
+            func incCalls() { lock.lock(); refreshCalls += 1; lock.unlock() }
+        }
+
+        // 1. Normal background refresh: refreshInBackground() must await the off-main write before returning.
+        let probe = Probe()
+        let writer = WidgetSnapshotWriter(
+            containerURL: tempRoot, defaults: defaults, defaultsSuiteName: suiteName,
+            reloadTimelines: { probe.incReload() }
+        )
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let now = cal.date(from: DateComponents(year: 2026, month: 12, day: 17, hour: 12))!
+        let coord = WidgetSnapshotCoordinator(
+            writer: writer, authorNamesDefaults: defaults, minimumInterval: 30,
+            now: { now }, calendar: { cal },
+            thumbnailLoader: { _ in
+                try? await Task.sleep(for: .milliseconds(60))
+                return nil
+            }
+        )
+        defer { coord.stop() }
+
+        let launch = PhoneLaunch(library: .inMemory, scenario: nil, link: nil, isUnitTestHost: false)
+        let app = PhoneApp(
+            launch: launch,
+            openSession: { _ in
+                let session = try PhoneSession.openInMemory(scenario: nil, startsStore: false)
+                let photo = MediaItem(id: "bg-photo-1", captureDate: now, title: "Station", localDayKey: "2026-12-17")
+                session.container.mainContext.insert(photo)
+                session.container.mainContext.insert(Memory(
+                    id: "bg-mem-1", text: "Arrived safely in the rain.", author: .partner,
+                    authorAccountID: "partner-bg", createdAt: now, updatedAt: now, mediaItem: photo
+                ))
+                try session.container.mainContext.save()
+                coord.configure(container: session.container, triggerInitialRefresh: false)
+                return session
+            },
+            refreshWidgetSnapshot: {
+                probe.incCalls()
+                return await coord.refreshNow()
+            }
+        )
+
+        await app.refreshInBackground()
+        XCTAssertEqual(probe.refreshCalls, 1)
+        XCTAssertEqual(probe.reloads, 1, "Background refresh must await snapshot write before BGAppRefreshTask ends")
+        let written = try XCTUnwrap(writer.readSnapshot())
+        XCTAssertEqual(written.latestFromPartner?.memoryID, "bg-mem-1")
+        XCTAssertEqual(written.latestFromPartner?.memorySnippet, "Arrived safely in the rain.")
+
+        // 2. Expiration during refresh: cancelling the BGAppRefreshTask stops thumbnail work promptly without writing.
+        let expRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("moments-phone-bg-exp-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: expRoot) }
+        let expSuite = "moments-phone-bg-exp-\(UUID().uuidString)"
+        let expDefaults = try XCTUnwrap(UserDefaults(suiteName: expSuite))
+        defer { expDefaults.removePersistentDomain(forName: expSuite) }
+        let expProbe = Probe()
+        let expWriter = WidgetSnapshotWriter(
+            containerURL: expRoot, defaults: expDefaults, defaultsSuiteName: expSuite,
+            reloadTimelines: { expProbe.incReload() }
+        )
+        let expCoord = WidgetSnapshotCoordinator(
+            writer: expWriter, authorNamesDefaults: expDefaults, minimumInterval: 30,
+            now: { now }, calendar: { cal },
+            thumbnailLoader: { _ in
+                expProbe.markStarted()
+                do { try await Task.sleep(for: .seconds(30)) } catch { expProbe.markCancelled() }
+                return nil
+            }
+        )
+        defer { expCoord.stop() }
+
+        let expApp = PhoneApp(
+            launch: launch,
+            openSession: { _ in
+                let session = try PhoneSession.openInMemory(scenario: nil, startsStore: false)
+                let photo = MediaItem(id: "bg-exp-photo", captureDate: now, title: "Harbor", localDayKey: "2026-12-17")
+                session.container.mainContext.insert(photo)
+                session.container.mainContext.insert(Memory(
+                    id: "bg-exp-mem", text: "Cancelled before write.", author: .partner,
+                    authorAccountID: "partner-bg", createdAt: now, updatedAt: now, mediaItem: photo
+                ))
+                try session.container.mainContext.save()
+                expCoord.configure(container: session.container, triggerInitialRefresh: false)
+                return session
+            },
+            refreshWidgetSnapshot: {
+                expProbe.incCalls()
+                return await expCoord.refreshNow()
+            }
+        )
+
+        let bgTask = Task { @MainActor in await expApp.refreshInBackground() }
+        let startDeadline = Date().addingTimeInterval(5)
+        while !expProbe.loaderStarted && Date() < startDeadline {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(expProbe.loaderStarted)
+        let clock = ContinuousClock()
+        let cancelledAt = clock.now
+        bgTask.cancel()
+        await bgTask.value
+        XCTAssertLessThan(clock.now - cancelledAt, .seconds(2), "Expired background task must unwind promptly")
+        XCTAssertTrue(expProbe.loaderCancelled)
+        XCTAssertEqual(expProbe.reloads, 0)
+        XCTAssertNil(expWriter.readSnapshot(), "Expired background refresh must not write a snapshot")
+
+        // 3. Already expired before refresh starts: snapshot refresh must not even begin.
+        let preCancelProbe = Probe()
+        let preCancelApp = PhoneApp(
+            launch: launch,
+            openSession: { _ in try PhoneSession.openInMemory(scenario: nil, startsStore: false) },
+            refreshWidgetSnapshot: { preCancelProbe.incCalls(); return true }
+        )
+        let preCancelled = Task { @MainActor in
+            withUnsafeCurrentTask { $0?.cancel() }
+            await preCancelApp.refreshInBackground()
+        }
+        await preCancelled.value
+        XCTAssertEqual(preCancelProbe.refreshCalls, 0)
+    }
 }

@@ -28,6 +28,7 @@ final class WidgetSnapshotCoordinator {
     private let now: @Sendable () -> Date; private let calendar: @Sendable () -> Calendar
     private let thumbnailLoader: @Sendable (ThumbnailSource) async -> CGImage?
     private var container: ModelContainer?; private var debouncer: WidgetRefreshDebouncer?
+    private var activeRefreshTask: Task<Bool, Never>?
     private var observers: [NSObjectProtocol] = []
 
     init(
@@ -61,12 +62,29 @@ final class WidgetSnapshotCoordinator {
     func stop() {
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
         observers.removeAll()
+        activeRefreshTask?.cancel(); activeRefreshTask = nil
         if let debouncer { self.debouncer = nil; Task { await debouncer.cancel() } }
     }
 
     @discardableResult
     func refreshNow() async -> Bool {
-        guard writer.isAvailable, let container else { return false }
+        guard !Task.isCancelled, writer.isAvailable, let container else { return false }
+        while let prior = activeRefreshTask {
+            await withTaskCancellationHandler { _ = await prior.value } onCancel: { prior.cancel() }
+            guard !Task.isCancelled else { return false }
+        }
+        guard writer.isAvailable else { return false }
+        let task = Task { @MainActor [weak self] () async -> Bool in
+            guard let self else { return false }
+            return await self.performRefresh(container: container)
+        }
+        activeRefreshTask = task
+        defer { if activeRefreshTask == task { activeRefreshTask = nil } }
+        return await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+    }
+
+    private func performRefresh(container: ModelContainer) async -> Bool {
+        guard !Task.isCancelled else { return false }
         let myRaw = authorNamesDefaults.string(forKey: AuthorNames.myNameKey) ?? ""
         let partnerRaw = authorNamesDefaults.string(forKey: AuthorNames.partnerNameKey) ?? ""
         let defaultMy = AuthorNames.label(isOwn: true, myName: "", partnerName: "")
@@ -74,24 +92,28 @@ final class WidgetSnapshotCoordinator {
         let policy = WidgetPrivacyPolicy(hidePrivateTextOnLockScreen: true, alwaysHideTextOnLockScreen: writer.alwaysHideTextOnLockScreen)
         let currentNow = now(), currentCalendar = calendar(), writer = self.writer, loader = self.thumbnailLoader
 
-        let built = await Task.detached(priority: .utility) {
+        let buildTask = Task.detached(priority: .utility) {
             Self.buildSnapshotInputs(container: container, myName: myRaw, partnerName: partnerRaw,
                                      defaultMy: defaultMy, defaultPartner: defaultPartner,
                                      now: currentNow, calendar: currentCalendar, policy: policy)
-        }.value
+        }
+        let built = await withTaskCancellationHandler { await buildTask.value } onCancel: { buildTask.cancel() }
         guard !Task.isCancelled else { return false }
         var loadedImages: [String: CGImage] = [:]
         for (pid, src) in built.sourcesByPhotoID {
             guard !Task.isCancelled else { return false }
             if let cg = await loader(src) { loadedImages[pid] = cg }
         }
+        guard !Task.isCancelled else { return false }
         // Re-encode stripped 4:3 JPEGs and write App Group files strictly off main thread.
-        return await Task.detached(priority: .utility) {
+        let writeTask = Task.detached(priority: .utility) { () -> Bool in
             var thumbs: [String: Data] = [:]
             for (pid, cg) in loadedImages {
+                guard !Task.isCancelled else { return false }
                 if let name = WidgetSnapshotBuilder.thumbnailFilename(forPhotoID: pid),
                    let jpeg = WidgetSnapshotWriter.prepareThumbnailJPEGData(from: cg) { thumbs[name] = jpeg }
             }
+            guard !Task.isCancelled else { return false }
             let available = Set(thumbs.keys)
             let snapshot = WidgetSnapshotBuilder.build(
                 photos: built.selectedInputs, myDisplayName: myRaw, partnerDisplayName: partnerRaw,
@@ -100,7 +122,8 @@ final class WidgetSnapshotCoordinator {
                 thumbnailFilenameForPhotoID: { id in WidgetSnapshotBuilder.thumbnailFilename(forPhotoID: id).flatMap { available.contains($0) ? $0 : nil } }
             )
             return writer.write(snapshot: snapshot, thumbnailDataByFilename: thumbs)
-        }.value
+        }
+        return await withTaskCancellationHandler { await writeTask.value } onCancel: { writeTask.cancel() }
     }
 
     private func installObservers(for container: ModelContainer) {

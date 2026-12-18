@@ -1254,13 +1254,17 @@ final class PhoneApp {
     @ObservationIgnored private var pendingInvitation: ShareInvitation?
     /// Stand-in session opener for tests; nil opens the real `PhoneSession`.
     @ObservationIgnored private let openSession: (@MainActor (PhoneLaunch) async throws -> PhoneSession)?
+    /// Optional widget snapshot refresh hook for tests; nil awaits `WidgetSnapshotCoordinator.shared.refreshNow()`.
+    @ObservationIgnored private let refreshWidgetSnapshot: (@MainActor () async -> Bool)?
 
     init(
         launch: PhoneLaunch,
-        openSession: (@MainActor (PhoneLaunch) async throws -> PhoneSession)? = nil
+        openSession: (@MainActor (PhoneLaunch) async throws -> PhoneSession)? = nil,
+        refreshWidgetSnapshot: (@MainActor () async -> Bool)? = nil
     ) {
         self.launch = launch
         self.openSession = openSession
+        self.refreshWidgetSnapshot = refreshWidgetSnapshot
         if let link = launch.link { router.hold(link) }
     }
 
@@ -1343,15 +1347,21 @@ final class PhoneApp {
     }
 
     /// A background refresh the system grants now and then: books the
-    /// next, opens the session if this launch has not yet, then fetches and
-    /// sends once (`PhoneBackground`).
+    /// next, opens the session if this launch has not yet, fetches and
+    /// sends once (`PhoneBackground`), then awaits the widget snapshot write
+    /// before returning (exiting promptly if the task expires/cancels).
     func refreshInBackground() async {
         PhoneBackground.bookRefresh()
+        guard !Task.isCancelled else { return }
         await reopenIfFailed()
+        guard !Task.isCancelled else { return }
         await start()
+        guard !Task.isCancelled else { return }
         await session?.syncOnce(within: PhoneBackground.refreshBudget, readsZone: true)
+        guard !Task.isCancelled else { return }
         if !launch.isUnitTestHost, session != nil {
-            WidgetSnapshotCoordinator.shared.requestRefresh()
+            let refresh = refreshWidgetSnapshot ?? { await WidgetSnapshotCoordinator.shared.refreshNow() }
+            _ = await refresh()
         }
     }
 
