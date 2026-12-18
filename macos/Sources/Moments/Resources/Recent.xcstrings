@@ -45,6 +45,28 @@
         }
       }
     },
+    "Already written — yours and theirs open together" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Schon geschrieben – ihr öffnet beide zusammen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Already written — yours and theirs open together"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "对方已经写好了，等你也写完再一起打开"
+          }
+        }
+      }
+    },
     "Browse Moments" : {
       "localizations" : {
         "de" : {
@@ -991,6 +1013,50 @@
         }
       }
     },
+    "Remove Member" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mitglied entfernen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remove Member"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "移出成员"
+          }
+        }
+      }
+    },
+    "Remove “%@”?" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "„%@“ entfernen?"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remove “%@”?"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要移出「%@」吗？"
+          }
+        }
+      }
+    },
     "Save Draft" : {
       "localizations" : {
         "de" : {
@@ -1273,6 +1339,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "按日期推荐"
+          }
+        }
+      }
+    },
+    "They will no longer see new photos in this small group. Anything already kept in a chapter stays." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diese Person sieht keine neuen Fotos in dieser kleinen Gruppe mehr. Was bereits in einem Kapitel liegt, bleibt erhalten."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "They will no longer see new photos in this small group. Anything already kept in a chapter stays."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "移出后对方将不再看到这个小群的新照片，已经收进篇章的照片不受影响。"
           }
         }
       }

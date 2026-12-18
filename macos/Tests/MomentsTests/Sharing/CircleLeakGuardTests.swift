@@ -31,6 +31,7 @@ final class CircleLeakGuardTests: XCTestCase {
 
     private static let dailyTypes: Set<SyncRecordType> = [.circleMeta, .dailyMoment, .dailyReply, .dailyReaction]
     private static let sharedDailyTypes: [SyncRecordType] = [.dailyMoment, .dailyReply, .dailyReaction]
+    private static let coupleRitualTypes: [SyncRecordType] = [.memoryStamp, .timeCapsule]
     private static let legacySharedTypes: [SyncRecordType] = [
         .place, .tag, .trip, .mediaItem, .previewAsset, .memory, .memoryRevision,
         .mediaTag, .favorite, .placeOverride, .userGroup, .userGroupItem,
@@ -115,7 +116,7 @@ final class CircleLeakGuardTests: XCTestCase {
 
     func testEveryNonDailyTypeIsBlockedOutboundInCircleSpace() throws {
         let nonDaily = SyncRecordType.allCases.filter { !Self.dailyTypes.contains($0) }
-        XCTAssertEqual(nonDaily.count, 20)
+        XCTAssertEqual(nonDaily.count, 22)
         XCTAssertEqual(CloudKitRecordCoding.circleAllowedTypes, Self.dailyTypes)
         XCTAssertEqual(SyncWireNames.circleAllowedTypes, Self.dailyTypes)
 
@@ -145,7 +146,7 @@ final class CircleLeakGuardTests: XCTestCase {
 
     func testEveryNonDailyTypeIsBlockedInboundInCircleSpace() {
         let nonDaily = SyncRecordType.allCases.filter { !Self.dailyTypes.contains($0) }
-        XCTAssertEqual(nonDaily.count, 20)
+        XCTAssertEqual(nonDaily.count, 22)
 
         for type in nonDaily {
             let id = "blocked-in-\(type.rawValue.lowercased())"
@@ -521,7 +522,7 @@ final class CircleLeakGuardTests: XCTestCase {
     // MARK: - 7. `.shared`, `.own`, and `.ownPreviews` encoding matches `main` byte-for-byte
 
     func testSharedOwnAndOwnPreviewsEncodingMatchesMainByteForByte() throws {
-        let allSharedTypes = Self.legacySharedTypes + Self.sharedDailyTypes
+        let allSharedTypes = Self.legacySharedTypes + Self.sharedDailyTypes + Self.coupleRitualTypes
         XCTAssertEqual(
             Set(allSharedTypes),
             Set(SyncRecordType.allCases.filter { $0.spaces.contains(.shared) }),
@@ -531,7 +532,7 @@ final class CircleLeakGuardTests: XCTestCase {
             try assertEncodingMatchesMain(type: type, space: .shared, zone: sharedZoneID, checkConvenience: true)
             try assertEncodingMatchesMain(type: type, space: .shared, zone: participantSharedZoneID, checkConvenience: true)
         }
-        for type in Self.legacyOwnTypes {
+        for type in Self.legacyOwnTypes + Self.coupleRitualTypes {
             try assertEncodingMatchesMain(type: type, space: .own, zone: ownZoneID, checkConvenience: false)
         }
         try assertEncodingMatchesMain(type: .previewAsset, space: .ownPreviews, zone: ownPreviewsZoneID, checkConvenience: false)

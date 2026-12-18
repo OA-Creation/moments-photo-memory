@@ -39,7 +39,7 @@ struct MacDailyFeedView: View {
                 .paperCard(padding: 16)
                 .accessibilityIdentifier("recent.daily.empty")
             } else {
-                VStack(alignment: .leading, spacing: 12) {
+                LazyVStack(alignment: .leading, spacing: 12) {
                     ForEach(visibleCards) { card in
                         MacDailyMomentCard(
                             item: card, glossary: glossary, locale: locale,
@@ -269,11 +269,26 @@ private struct MacDailyPrintPhoto: View {
         .background(Paper.printPaper, in: shape)
         .shadow(color: Paper.shadow.opacity(0.06), radius: 2, y: 1)
         .task(id: momentID) {
-            let key = SharedPreview.dailyMomentPreviewKey(momentID: momentID)
-            guard let url = SharedPreviewFiles.presence.validatedURL(mediaID: key, in: SharedPreviewFiles.standard) else {
-                image = nil; return
-            }
-            image = await Task.detached(priority: .userInitiated) { ImageDecoding.thumbnail(at: url, maxPixelSize: 480) }.value
+            image = await MacDailyPreviewLoader.loadThumbnail(momentID: momentID, maxPixelSize: 480)
         }
+    }
+}
+
+/// Validates preview presence and decodes daily moment thumbnails completely
+/// off `@MainActor` so scrolling never performs main-thread disk or ImageIO I/O.
+enum MacDailyPreviewLoader {
+    static func loadThumbnail(
+        momentID: String,
+        maxPixelSize: Int,
+        files: SharedPreviewFiles? = SharedPreviewFiles.standard,
+        presence: PreviewPresence = SharedPreviewFiles.presence,
+        onBackgroundWorkStart: (@Sendable () -> Void)? = nil
+    ) async -> CGImage? {
+        let key = SharedPreview.dailyMomentPreviewKey(momentID: momentID)
+        return await Task.detached(priority: .userInitiated) {
+            onBackgroundWorkStart?()
+            guard let url = presence.validatedURL(mediaID: key, in: files) else { return nil }
+            return ImageDecoding.thumbnail(at: url, maxPixelSize: maxPixelSize)
+        }.value
     }
 }
