@@ -15,13 +15,18 @@ final class DailySendUITests: PhoneUITestCase {
         editor.tap()
         editor.typeText("Fresh coffee downstairs")
 
-        // Top-right combo control appears in typing mode.
+        // Top-right combo control appears in typing mode (default Us + paper plane).
         let pill = expect("writing.recipient.pill", "Recipient avatar pill did not appear in typing mode")
-        _ = expect("writing.recipient.send", "Send paper-plane button did not appear")
+        XCTAssertEqual(pill.label, "Us", "Default recipient pill should show Us")
+        let initialSend = expect("writing.recipient.send", "Send paper-plane button did not appear")
+        XCTAssertEqual(initialSend.label, "Send daily photo", "Default send button should be paper plane")
 
-        // Open RecipientPickerSheet, verify rows, pick Only Me -> morphs to checkmark and saves locally.
+        // Open RecipientPickerSheet in .medium detent: primary CTA must be fully visible & hittable without scrolling.
         pill.tap()
         _ = expect("recipient.picker.sheet", "RecipientPickerSheet did not open")
+        let mediumConfirm = expect("recipient.picker.confirm", "Primary Send CTA missing in .medium detent")
+        XCTAssertTrue(mediumConfirm.isHittable, "RecipientPickerSheet CTA must be hittable in .medium detent")
+        XCTAssertLessThanOrEqual(mediumConfirm.frame.maxY, app.frame.maxY, "RecipientPickerSheet CTA must not clip below .medium detent")
         _ = expect("recipient.picker.option.couple", "Default Us option missing in recipient picker")
         _ = expect("recipient.picker.action.systemShare", "External system share option missing")
         let onlyMe = expect("recipient.picker.action.onlyMe", "Save for Only Me option missing")
@@ -30,18 +35,22 @@ final class DailySendUITests: PhoneUITestCase {
         // Only Me saves privately without showing the daily undo banner.
         XCTAssertNil(find("daily.undo.banner", timeout: 1.5), "Only Me save must not trigger daily undo banner")
 
-        // Re-enter typing, switch back to Us, and send -> 5-second UndoSendBanner appears.
+        // Re-enter typing and observe the Only Me morph (pill -> "Only me", send circle -> checkmark "Save for only me").
         if let editAgain = find("writing.memory.own", timeout: 5) {
             editAgain.tap()
         } else if let prompt = find("writing.prompt", timeout: 3) {
             prompt.tap()
         }
         let pillAgain = expect("writing.recipient.pill", "Recipient pill did not reappear when editing")
+        XCTAssertEqual(pillAgain.label, "Only me", "Recipient pill must reflect Only me selection")
+        let sendCheckmark = expect("writing.recipient.send", "Save-for-only-me checkmark button did not appear")
+        XCTAssertEqual(sendCheckmark.label, "Save for only me", "Send button must morph to checkmark for Only me")
         pillAgain.tap()
         _ = expect("recipient.picker.sheet", "RecipientPickerSheet did not reopen")
         let coupleOption = expect("recipient.picker.option.couple", "Us option did not appear")
         coupleOption.tap()
         let confirm = expect("recipient.picker.confirm", "Confirm button did not appear")
+        XCTAssertTrue(confirm.isHittable, "Send to Us CTA must stay hittable in .medium detent")
         confirm.tap()
 
         // Tapping "Send to Us" directly sends and shows the 5-second UndoSendBanner.
@@ -50,8 +59,14 @@ final class DailySendUITests: PhoneUITestCase {
         let undoButton = expect("daily.undo.button", "Undo Send button missing on banner")
         undoButton.tap()
 
-        // Tapping Undo cancels within the 5-second window and restores the writing editor.
-        _ = expect("writing.editor", "Undo Send did not restore the writing editor", timeout: 8)
+        // Tapping Undo dismisses the banner and restores the writing editor with the exact draft text.
+        XCTAssertTrue(undoBanner.waitForNonExistence(timeout: 3), "UndoSendBanner must dismiss after tapping Undo Send")
+        let restoredEditor = expect("writing.editor", "Undo Send did not restore the writing editor", timeout: 8)
+        let restoredText = (restoredEditor.value as? String) ?? restoredEditor.label
+        XCTAssertTrue(
+            restoredText.contains("Fresh coffee downstairs"),
+            "Undo Send must restore exact draft text into writing.editor; got: \(restoredText)"
+        )
     }
 
     func testCreateNewCircleFromRecipientPickerAndMultiSelect() {
@@ -79,8 +94,9 @@ final class DailySendUITests: PhoneUITestCase {
         submit.tap()
 
         // "Create Circle and Send" immediately sends to the new circle and shows the 5-second UndoSendBanner.
-        _ = expect("daily.undo.banner", "Create Circle and Send did not trigger 5-second UndoSendBanner")
+        let circleUndoBanner = expect("daily.undo.banner", "Create Circle and Send did not trigger 5-second UndoSendBanner")
         expect("daily.undo.button", "Undo Send button missing after Create Circle and Send").tap()
+        XCTAssertTrue(circleUndoBanner.waitForNonExistence(timeout: 3), "UndoSendBanner must dismiss after tapping Undo Send")
 
         // After undoing back to typing mode, reopen picker and confirm the new circle appears and supports multi-select with Us.
         let pillAfter = expect("writing.recipient.pill", "Recipient pill did not reappear after undoing Create Circle and Send")
@@ -89,7 +105,8 @@ final class DailySendUITests: PhoneUITestCase {
         let newCircleOption = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Weekend Coffee")).firstMatch
         XCTAssertTrue(newCircleOption.waitForExistence(timeout: 5), "Created circle Weekend Coffee missing from picker")
         newCircleOption.tap()
-        _ = expect("recipient.picker.count", "Multi-select count badge did not appear")
+        let countBadge = expect("recipient.picker.count", "Multi-select count badge did not appear")
+        XCTAssertEqual(countBadge.label, "2 selected", "Multi-select count badge must show 2 selected after adding Weekend Coffee to Us")
         expect("recipient.picker.close", "Close button missing").tap()
     }
 
