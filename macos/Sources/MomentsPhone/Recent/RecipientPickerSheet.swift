@@ -13,14 +13,23 @@ struct RecipientPickerSheet: View {
     var body: some View {
         PhoneNavigationSheet {
             PhoneSheetPage {
-                VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 12) {
                     stripHeader
                     avatarStrip
                     actionRows
+                }
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                VStack(spacing: 0) {
+                    Divider().overlay(Paper.line)
                     PhoneActionButton(ctaLabel, kind: .prominent, size: .large, action: onConfirm)
                         .disabled(!(state.showsCheckmark || !state.selectedSharedOptions.isEmpty))
                         .accessibilityIdentifier("recipient.picker.confirm")
+                        .padding(.horizontal, PhoneMetrics.screenInset)
+                        .padding(.top, 10)
+                        .padding(.bottom, 12)
                 }
+                .background(Paper.raised.opacity(0.94))
             }
             .navigationTitle(Text("Send to", tableName: "Recent"))
             .toolbar {
@@ -118,7 +127,7 @@ struct RecipientPickerSheet: View {
                 Image(systemName: trailingCheck ? "checkmark" : "chevron.right").font(.footnote.weight(.semibold))
                     .foregroundStyle(trailingCheck ? Paper.accent : Paper.muted).accessibilityHidden(true)
             }
-            .padding(.horizontal, 14).padding(.vertical, 12).contentShape(Rectangle())
+            .padding(.horizontal, 14).padding(.vertical, 10).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier(id)

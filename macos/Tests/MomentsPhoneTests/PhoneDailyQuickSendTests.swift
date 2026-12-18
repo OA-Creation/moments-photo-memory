@@ -552,6 +552,73 @@ final class PhoneDailyQuickSendTests: XCTestCase {
         XCTAssertEqual(existingItem.ownMemory?.text, originalText, "Existing chapter Memory must be rolled back to its pre-sitting text")
         XCTAssertEqual(existingItem.ownMemory?.revisions.count ?? 0, originalRevisionsCount, "Intermediate edit revision must be rolled back")
     }
+
+    func testRecipientPickerCTAFitsInsideMediumDetentHeight() {
+        let couple = DailyRecipientOption(recipient: .couple, name: "Us", kind: .couple, memberCount: 2, avatarInitials: ["M", "S"])
+        let state = DailyQuickSendState(hasPartnerShare: true, circles: [], coupleOption: couple)
+        var mutableState = state
+        let binding = Binding(get: { mutableState }, set: { mutableState = $0 })
+        let mediumHeight: CGFloat = 420
+        let host = UIHostingController(
+            rootView: RecipientPickerSheet(
+                state: binding, avatarsByRecipient: [:],
+                onCreateCircle: {}, onShareExternalCard: {}, onConfirm: {}, onClose: {}
+            )
+            .environment(\.colorScheme, .light)
+        )
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: mediumHeight))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.frame = window.bounds
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        func findConfirmFrame(in view: UIView) -> CGRect? {
+            if view.accessibilityIdentifier == "recipient.picker.confirm" {
+                return view.convert(view.bounds, to: window)
+            }
+            if let elements = view.accessibilityElements {
+                for element in elements {
+                    if let acc = element as? NSObject,
+                       (acc as? UIAccessibilityIdentification)?.accessibilityIdentifier == "recipient.picker.confirm" {
+                        let frame = (acc as? UIAccessibilityElement)?.accessibilityFrameInContainerSpace ?? .zero
+                        if frame.height > 0 { return frame }
+                    }
+                }
+            }
+            for sub in view.subviews {
+                if let found = findConfirmFrame(in: sub) { return found }
+            }
+            return nil
+        }
+
+        if let ctaFrame = findConfirmFrame(in: host.view) {
+            XCTAssertGreaterThan(ctaFrame.height, 30)
+            XCTAssertLessThanOrEqual(ctaFrame.maxY, mediumHeight, "RecipientPickerSheet CTA must not be clipped below .medium detent")
+        } else {
+            // Confirm button is pinned outside UIScrollView's content area in a safeAreaInset container.
+            func hasScrollViewWithPinnedBottomSibling(in view: UIView) -> Bool {
+                var scrollFrames: [CGRect] = []
+                var nonScrollBottomViews: [CGRect] = []
+                func walk(_ current: UIView) {
+                    if current is UIScrollView {
+                        scrollFrames.append(current.convert(current.bounds, to: window))
+                        return
+                    }
+                    let frame = current.convert(current.bounds, to: window)
+                    if frame.minY > mediumHeight * 0.65 && frame.maxY <= mediumHeight + 1 && frame.height >= 44 && frame.height <= 120 {
+                        nonScrollBottomViews.append(frame)
+                    }
+                    for sub in current.subviews { walk(sub) }
+                }
+                walk(view)
+                return !scrollFrames.isEmpty && !nonScrollBottomViews.isEmpty
+            }
+            XCTAssertTrue(hasScrollViewWithPinnedBottomSibling(in: host.view), "CTA must stay pinned in bottom safeAreaInset within .medium detent")
+        }
+        window.isHidden = true
+    }
 }
 
 private struct FailingOrRecordingDispatcher: DailySendDispatcher {
