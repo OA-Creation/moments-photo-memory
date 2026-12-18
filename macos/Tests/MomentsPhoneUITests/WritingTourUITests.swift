@@ -84,6 +84,13 @@ final class WritingTourUITests: PhoneTourCase {
             missing("08", "新建日常小群面板", "因为没打开收件人面板，无法进入新建小群")
             missing("09", "系统分享卡片面板", "因为没打开收件人面板，无法拉起系统分享")
         }
+
+        // Batch 5 SC2: full-screen bottom filmstrip in reading mode and clean unwritten browse mode.
+        relaunch(open: "photo/D0029")
+        shot("10", "底部缩略图条 · 阅读态常显", when: "writing.filmstrip", else: "多张照片阅读态没显示底部缩略图条")
+
+        relaunch(open: "photo/D0028")
+        shot("11", "底部缩略图条 · 未写干净浏览", when: "writing.filmstrip", else: "未写回忆干净浏览态没显示底部缩略图条")
         finish()
     }
 }

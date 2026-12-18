@@ -378,6 +378,7 @@ struct WritingPage: View {
     @State private var livePhotoLoader = PhoneLivePhotoLoader()
     @State private var livePhotoPlayTrigger = 0
     @State private var isLivePhotoPlaying = false
+    @State private var isScrubbingFilmstrip = false
 
     @FocusState private var isEditorFocused: Bool
     @FocusState private var focusedCommentTarget: CommentsComposerTarget?
@@ -521,6 +522,17 @@ struct WritingPage: View {
         )
     }
 
+    private func scrubberVisibilityDecision(photoCount: Int) -> ViewerScrubberPolicy.VisibilityDecision {
+        ViewerScrubberPolicy.evaluate(ViewerScrubberPolicy.VisibilityInput(
+            photoCount: photoCount, mode: mode, isInputFocused: isAnyWritingInputFocused,
+            isChromeHidden: isChromeHidden, isPhotoZoomed: isPhotoZoomed,
+            isDraggingToDismiss: isDraggingVertically, isDismissing: isDismissing,
+            hasPresentedSheet: hasPresentedModalSheet || isShowingQuickSendModal || isShowingPostcard,
+            isPanelShown: panelShown, isShowingPlaceDescription: isShowingPlaceDescription,
+            isScrubbing: isScrubbingFilmstrip
+        ))
+    }
+
     private var isImmersiveFullscreen: Bool {
         !isEditorFocused && (isChromeHidden || isZoomed)
     }
@@ -613,6 +625,7 @@ struct WritingPage: View {
         let fullscreen: Bool = isImmersiveFullscreen
         let stageBackgroundTone: Color = fullscreen ? Color.black : Paper.canvas
         let activeIDs: [String] = pagingPhotoIDs
+        let scrubberDecision: ViewerScrubberPolicy.VisibilityDecision = scrubberVisibilityDecision(photoCount: activeIDs.count)
         let activeThumbnailEdition: Int = libraryID.map { thumbnails.edition(of: $0) } ?? 0
         let fullViewport = WritingComposerMetrics.mediaViewportDimensions(
             screenWidth: Double(fixedWindowSize.width),
@@ -628,6 +641,7 @@ struct WritingPage: View {
                 activeID: currentID,
                 viewportSize: fullViewportSize,
                 fullscreen: fullscreen,
+                isScrubberVisible: scrubberDecision.isVisible,
                 zoomChromeOpacity: zoomChromeOpacity
             )
             : 0
@@ -774,24 +788,42 @@ struct WritingPage: View {
                                         .transition(.opacity)
                                 }
 
-                                if let photo {
-                                    floatingBottomOverlay(
-                                        photo: photo,
-                                        memories: memories,
-                                        screenHeight: fullViewportSize.height,
-                                        availableOverlayHeight: overlayProxy.size.height
+                                if scrubberDecision.isVisible {
+                                    PhoneViewerFilmstripBar(
+                                        itemIDs: activeIDs, currentID: currentID,
+                                        activeAspectRatio: resolvedAspectRatio(for: currentID) ?? (4.0 / 3.0),
+                                        reduceMotion: reduceMotion, thumbnails: thumbnails,
+                                        customImageLoader: localImageLoader,
+                                        aspectRatioForPhoto: { resolvedAspectRatio(for: $0) },
+                                        onSelect: { switchToPhoto($0) },
+                                        onScrubbingChange: { isScrubbingFilmstrip = $0 }
                                     )
-                                } else if let deckPhoto {
-                                    floatingLocalBottomOverlay(
-                                        localPhoto: deckPhoto,
-                                        memories: memories,
-                                        screenHeight: fullViewportSize.height,
-                                        availableOverlayHeight: overlayProxy.size.height
-                                    )
+                                    .padding(.bottom, CGFloat(ViewerScrubberPolicy.Configuration.approved.spacingAboveMemoryCard))
+                                    .allowsHitTesting(scrubberDecision.allowsInteraction)
+                                    .transition(.opacity)
                                 }
+
+                                Group {
+                                    if let photo {
+                                        floatingBottomOverlay(
+                                            photo: photo,
+                                            memories: memories,
+                                            screenHeight: fullViewportSize.height,
+                                            availableOverlayHeight: overlayProxy.size.height
+                                        )
+                                    } else if let deckPhoto {
+                                        floatingLocalBottomOverlay(
+                                            localPhoto: deckPhoto,
+                                            memories: memories,
+                                            screenHeight: fullViewportSize.height,
+                                            availableOverlayHeight: overlayProxy.size.height
+                                        )
+                                    }
+                                }
+                                .padding(.horizontal, PhoneMetrics.screenInset)
                             }
-                            .padding(.horizontal, PhoneMetrics.screenInset)
                             .padding(.bottom, (mode == .typing && isEditorFocused) ? 8 : 10)
+                            .animation(Self.chromeToggleAnimation(hiding: !scrubberDecision.isVisible), value: scrubberDecision.isVisible)
                             .offset(y: panelShown || reduceMotion ? 0 : 48)
                             .opacity(panelShown ? 1 : 0)
                             .opacity(dragFadeOpacity)
@@ -887,6 +919,7 @@ struct WritingPage: View {
             syncZoomSessionState()
         }
         .onDisappear {
+            isScrubbingFilmstrip = false
             videoController.stop()
             livePhotoLoader.stop()
             if !didSendDailyQuickSend {
@@ -1045,6 +1078,7 @@ struct WritingPage: View {
         activeID: String,
         viewportSize: CGSize,
         fullscreen: Bool,
+        isScrubberVisible: Bool,
         zoomChromeOpacity: Double
     ) -> CGFloat {
         let topClearance: CGFloat = fixedSafeTop + PhoneMetrics.control + 16
@@ -1068,7 +1102,11 @@ struct WritingPage: View {
         } else {
             videoBarExtra = 0
         }
-        let occupiedBottom: Double = Double(bottomOverlayHeight + videoBarExtra + 10 + fixedSafeBottom + 12)
+        let bottomWithScrubber: Double = ViewerScrubberPolicy.effectiveBottomOverlayHeight(
+            memoryCardHeight: Double(bottomOverlayHeight),
+            isScrubberVisible: isScrubberVisible
+        )
+        let occupiedBottom: Double = bottomWithScrubber + Double(videoBarExtra + 10 + fixedSafeBottom + 12)
         let centeredOffset: Double = WritingComposerMetrics.readingPhotoVerticalOffset(
             windowWidth: Double(viewportSize.width),
             windowHeight: Double(viewportSize.height),
@@ -1114,7 +1152,7 @@ struct WritingPage: View {
                 viewportSize: viewportSize,
                 displayScale: displayScale,
                 activeThumbnailEdition: activeThumbnailEdition,
-                isScrollEnabled: !isZoomed && !isDraggingVertically && !isEditorFocused,
+                isScrollEnabled: !isZoomed && !isDraggingVertically && !isEditorFocused && !isScrubbingFilmstrip,
                 isZoomEnabled: !isEditorFocused,
                 reduceMotion: reduceMotion,
                 resetZoomToken: zoomResetToken,
@@ -1966,9 +2004,10 @@ struct WritingPage: View {
             }
         }
 
+        let maxScrollHeight: CGFloat = maxHeight > 34 ? (maxHeight - 34) : maxHeight
         let resolvedScrollHeight: CGFloat? = {
             guard readingContentHeight > 0 else { return nil }
-            return maxHeight > 0 ? min(readingContentHeight, maxHeight) : readingContentHeight
+            return maxScrollHeight > 0 ? min(readingContentHeight, maxScrollHeight) : readingContentHeight
         }()
 
         return ScrollView(.vertical, showsIndicators: false) {
@@ -1984,7 +2023,7 @@ struct WritingPage: View {
                 bottomOverlayHeight = measuredHeight
             }
         }
-        .frame(maxHeight: maxHeight > 0 ? maxHeight : nil, alignment: .bottom)
+        .frame(maxHeight: resolvedScrollHeight == nil && maxHeight > 0 ? maxHeight : nil, alignment: .bottom)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("writing.panel.reading")
     }
@@ -2497,6 +2536,7 @@ struct WritingPage: View {
     }
 
     private func startEditing() {
+        isScrubbingFilmstrip = false
         videoController.pause()
         focusedCommentTarget = nil
         isChromeHidden = false
