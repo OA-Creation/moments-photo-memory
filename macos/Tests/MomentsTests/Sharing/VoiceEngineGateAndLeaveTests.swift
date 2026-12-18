@@ -235,9 +235,10 @@ final class VoiceEngineGateAndLeaveTests: XCTestCase {
         // Tampered inbound audio (declared SHA does not match bytes) must NOT write to Cache/.
         let tampered = try makeIncomingVoiceCKRecord(
             id: "v-partner-tampered", mediaID: "m-shared", authorAccountID: partnerAccount,
-            audioURL: ambientFixture.url, sha256: partnerFixture.sha256, byteCount: ambientFixture.data.count,
+            audioURL: ambientFixture.url, sha256: ambientFixture.sha256, byteCount: ambientFixture.data.count,
             transcript: "Bad audio", space: .shared
         )
+        tampered["audioSHA256"] = partnerFixture.sha256 as NSString
         await engineOn.testApplyFetched(modifications: [incomingShared, incomingAmbient, tampered])
 
         let verifyOn = ModelContext(container)

@@ -397,6 +397,8 @@ final class VoiceMemorySyncTests: XCTestCase {
         XCTAssertFalse(ownWriter.rule.maySend(partnerVoice, in: ownCoord))
     }
 
+    // MARK: - 7. Partner arrival notifications for VoiceMemory
+
     func testVoiceMemoryArrivalEmitsForPartnerOnlyAndRespectsFlag() throws {
         let folder = try validatedTempFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -437,5 +439,60 @@ final class VoiceMemorySyncTests: XCTestCase {
         // Already-known record must not re-announce on edits.
         state.setBase(partnerSpeech, recordName: SyncRecordName.make(type: .voiceMemory, id: partnerSpeech.id), systemFields: nil)
         XCTAssertNil(coord.arrival(of: partnerSpeech), "edited/already-known voice must not announce again")
+    }
+
+    // MARK: - 8. Partner restore catch-up includes VoiceMemory so deleted voice does not resurrect
+
+    func testPartnerRestoreCatchUpDeletesVoiceMemoryWithoutResurrecting() throws {
+        let root = try validatedTempFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let partnerAccounts = SyncAccountMap(
+            currentAccountID: SyncFixtures.partnerAccount,
+            partnerAccountID: SyncFixtures.ownerAccount
+        )
+        let accountFolder = SyncStateStore.accountFolder(root: root, accountID: SyncFixtures.partnerAccount)
+        try SyncStateStore(folder: accountFolder).saveSettings(SyncStateStore.Settings(
+            scope: .selectedTrips(["t1"]),
+            partnerAccountID: SyncFixtures.ownerAccount,
+            role: .participant,
+            zoneOwnerName: SyncFixtures.ownerAccount
+        ))
+        let engineFolder = SyncStateStore.engineFolder(accountFolder: accountFolder, role: .participant)
+        let initialState = try SyncStateStore(folder: engineFolder)
+        try initialState.saveEngineState(Data("pre-restore".utf8), for: .sharedDatabase)
+        try SyncStateStore.forgetProgressAfterRestore(root: root, restoredAt: SyncFixtures.at(200))
+
+        let state = try SyncStateStore(folder: engineFolder)
+        XCTAssertTrue(state.isCatchingUpAfterRestore)
+
+        let trip = SyncFixtures.trip("t1")
+        let ownerPhoto = makePhoto("m1", trip: "t1", owner: SyncFixtures.ownerAccount)
+        let partnerVoice = makeVoice(id: "v-partner-deleted", mediaID: "m1", author: me, transcript: "Before restore", at: 100)
+        let backupRecords = [trip, ownerPhoto, partnerVoice]
+
+        let local = InMemorySyncLocalStore(backupRecords)
+        let coordinator = SyncCoordinator(
+            accounts: partnerAccounts,
+            state: state,
+            database: .sharedDatabase,
+            space: .shared,
+            local: local
+        )
+        coordinator.voiceMemoriesEnabled = { true }
+
+        // First catch-up pass records the partner's restored share (via partnersShareInTheBackup).
+        coordinator.updateSharedKeys([])
+        coordinator.reconcile(localRecords: backupRecords)
+
+        // Partner deletes their restored voice memory before the zone sends it down.
+        _ = local.applyDeletion(partnerVoice.key)
+        XCTAssertNil(local.record(for: partnerVoice.key))
+
+        // Server delivers the old copy during catch-up: goneSinceRestore must recognize it and NOT resurrect it.
+        let wireVoice = partnerAccounts.toWire(partnerVoice)
+        let wireName = SyncRecordName.make(type: .voiceMemory, id: partnerVoice.id)
+        _ = coordinator.fetched(wireVoice, recordName: wireName, systemFields: nil)
+        XCTAssertNil(local.record(for: partnerVoice.key), "voice memory deleted during partner restore catch-up must not resurrect")
     }
 }
