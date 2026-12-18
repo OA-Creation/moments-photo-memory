@@ -7,16 +7,50 @@ public enum PageLink: Hashable, Sendable {
     case chapter(String)
     case photo(String)
     case memory(String)
+    /// Opens the Daily feed, optionally scrolling to a specific `DailyMoment` id.
+    case daily(String?)
 
     /// The key a notification about a memory or comment carries the
     /// memory's id under (`PartnerNotifier`).
     public static let notificationMemoryKey = "memoryID"
     /// The key a notification about a photo carries its id under.
     public static let notificationPhotoKey = "photoID"
+    /// The key a notification about a daily share or daily reply carries its moment id under.
+    public static let notificationDailyMomentKey = "dailyMomentID"
+    /// The key a daily summary notification sets to `true` to open the Daily feed without targeting one card.
+    public static let notificationDailyFeedKey = "openDailyFeed"
+    /// Maximum accepted length for a `DailyMoment` identifier in deep links.
+    public static let maxDailyMomentIDLength = 128
 
-    /// The link a notification carries, if any: its memory, else its photo.
+    /// Validates a flat `DailyMoment` identifier: rejects empty strings, leading/trailing
+    /// or interior whitespace, control characters (including newlines/NUL), path separators
+    /// (`/` or `\`), traversal (`..`), and overlong strings (> 128 characters).
+    public static func validatedDailyMomentID(_ raw: String) -> String? {
+        guard !raw.isEmpty,
+              raw.count <= maxDailyMomentIDLength,
+              !raw.contains("/"),
+              !raw.contains("\\"),
+              !raw.contains("..") else {
+            return nil
+        }
+        guard raw.unicodeScalars.allSatisfy({ scalar in
+            !scalar.properties.isWhitespace
+                && scalar.properties.generalCategory != .control
+                && scalar.value != 0
+        }) else {
+            return nil
+        }
+        return raw
+    }
+
+    /// The link a notification carries, if any: its daily moment/feed, else its memory, else its photo.
     public init?(notification userInfo: [AnyHashable: Any]) {
-        if let memory = userInfo[Self.notificationMemoryKey] as? String, !memory.isEmpty {
+        if let rawDailyID = userInfo[Self.notificationDailyMomentKey] as? String,
+           let dailyID = Self.validatedDailyMomentID(rawDailyID) {
+            self = .daily(dailyID)
+        } else if (userInfo[Self.notificationDailyFeedKey] as? Bool) == true {
+            self = .daily(nil)
+        } else if let memory = userInfo[Self.notificationMemoryKey] as? String, !memory.isEmpty {
             self = .memory(memory)
         } else if let photo = userInfo[Self.notificationPhotoKey] as? String, !photo.isEmpty {
             self = .photo(photo)
@@ -25,9 +59,13 @@ public enum PageLink: Hashable, Sendable {
         }
     }
 
-    /// `chapter/<id>`, `photo/<id>` or `memory/<id>`; the id may hold
-    /// further slashes.
+    /// `chapter/<id>`, `photo/<id>`, `memory/<id>`, `daily`, or `daily/<id>`;
+    /// non-daily ids may hold further slashes.
     public init?(path: String) {
+        if path == "daily" {
+            self = .daily(nil)
+            return
+        }
         let parts = path.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
         guard parts.count == 2, !parts[1].isEmpty else { return nil }
         let id = String(parts[1])
@@ -35,6 +73,9 @@ public enum PageLink: Hashable, Sendable {
         case "chapter": self = .chapter(id)
         case "photo": self = .photo(id)
         case "memory": self = .memory(id)
+        case "daily":
+            guard let validID = Self.validatedDailyMomentID(id) else { return nil }
+            self = .daily(validID)
         default: return nil
         }
     }
@@ -44,6 +85,7 @@ public enum PageLink: Hashable, Sendable {
         case .chapter(let id): "chapter/" + id
         case .photo(let id): "photo/" + id
         case .memory(let id): "memory/" + id
+        case .daily(let id): id.flatMap(Self.validatedDailyMomentID).map { "daily/" + $0 } ?? "daily"
         }
     }
 
