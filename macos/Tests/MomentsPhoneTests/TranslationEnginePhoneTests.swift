@@ -1098,4 +1098,250 @@ final class TranslationEnginePhoneTests: XCTestCase {
         let afterClear = MomentsGridProjection.sections(from: clearedInputs, searchQuery: "热可可", searchIndex: clearedIndex, calendar: calendar)
         XCTAssertTrue(afterClear.isEmpty)
     }
+
+    func testPhoneSessionLeaveShareAndAccountSwitchInvalidateSharedTranslationCacheCoordinatorAndFeeder() async throws {
+        let libraryFolder = tempRoot.appendingPathComponent("AccountSwitchPhoneLibrary", isDirectory: true)
+        let library = PhoneLibrary(folder: libraryFolder)
+        try library.prepare()
+        try library.mark(owner: PhoneAccount.mark(of: "account-a"))
+        // Create an existing store for account-a so moveAside + reconcileLibraryIdentity triggers cleanly.
+        _ = try library.open(notices: defaults)
+
+        let cacheDir = TranslationCache.directoryURL(storeFolder: libraryFolder)
+        let sharedCache = TranslationCache(directoryURL: cacheDir)
+        _ = sharedCache.reconcileLibraryIdentity(storeFolder: libraryFolder, defaults: defaults)
+
+        let feeder = TranslationSearchFeeder()
+        feeder.attach(cache: sharedCache, loadSynchronously: true)
+        defer { feeder.detach(clearIndex: false) }
+
+        let oldCoordinator = TranslationCoordinator(
+            engine: PhoneStubTranslationEngine(),
+            cache: sharedCache,
+            settingsDefaults: defaults,
+            targetLanguageProvider: { .chineseSimplified },
+            cloudEngineProvider: { PhoneUnavailableCloudEngine() },
+            transitionGate: nil
+        )
+
+        let oldPartnerText = "Alte Erinnerung aus dem Konto A im Café."
+        _ = await oldCoordinator.translate(TranslationItemInput(id: "old-a-1", text: oldPartnerText, author: .partner))
+        XCTAssertEqual(sharedCache.count, 1)
+        XCTAssertFalse(oldCoordinator.statesByLookupKey.isEmpty)
+        XCTAssertFalse(feeder.termsBySourceHash.isEmpty)
+
+        // 1. Cold-start account switch (`account-a` -> `account-b`): moveAside + reconcileLibraryIdentity clears sharedCache, feeder, and coordinator state.
+        let session = try await PhoneSession.openOwn(
+            library: library,
+            defaults: defaults,
+            lookUp: { .signedIn(PhoneAccount.mark(of: "account-b")) },
+            translationCacheDirectoryMatch: cacheDir,
+            sharedTranslationCache: { sharedCache }
+        )
+        XCTAssertTrue(session.translationCoordinator.cache === sharedCache)
+        XCTAssertEqual(sharedCache.count, 0, "Cold-start account switch must clear shared TranslationCache")
+        XCTAssertTrue(oldCoordinator.statesByLookupKey.isEmpty, "Cache .cleared must clear observing TranslationCoordinator state")
+        XCTAssertTrue(feeder.termsBySourceHash.isEmpty, "Cache .cleared must clear TranslationSearchFeeder")
+        XCTAssertEqual(TranslationCache(directoryURL: cacheDir).count, 0, "On-disk SQLite cache must be empty after account switch")
+
+        // 2. Mid-session foreign account detection on open PhoneSession clears coordinator, sharedCache, and feeder immediately.
+        let sessionText = "Neue Erinnerung in Konto B am Strand."
+        let sessionResult = TranslationResult(
+            id: "b-1",
+            translatedText: "账号 B 的海边回忆。",
+            sourceLanguage: .german,
+            targetLanguage: .chineseSimplified,
+            engineTier: .appleHighFidelity,
+            providerDisplayName: "Apple"
+        )
+        session.translationCoordinator.applyManualOverride(sessionResult, forSourceText: sessionText)
+        XCTAssertEqual(sharedCache.count, 1)
+        XCTAssertFalse(session.translationCoordinator.statesByLookupKey.isEmpty)
+        XCTAssertFalse(feeder.termsBySourceHash.isEmpty)
+
+        session.handleForeignAccountDetected(mark: PhoneAccount.mark(of: "account-c"))
+        XCTAssertEqual(sharedCache.count, 0, "Mid-session foreign account detection must clear shared TranslationCache")
+        XCTAssertTrue(session.translationCoordinator.statesByLookupKey.isEmpty)
+        XCTAssertTrue(feeder.termsBySourceHash.isEmpty)
+
+        // 3. Leaving a share on iPhone clears sharedCache (memory + disk), coordinator states, feeder, and cancels in-flight bridge prewarms.
+        session.translationCoordinator.applyManualOverride(sessionResult, forSourceText: sessionText)
+        XCTAssertEqual(sharedCache.count, 1)
+        XCTAssertFalse(session.translationCoordinator.statesByLookupKey.isEmpty)
+        XCTAssertFalse(feeder.termsBySourceHash.isEmpty)
+
+        let bridge = TranslationSyncBridge(
+            engine: PhoneStubTranslationEngine(),
+            cache: sharedCache,
+            settingsDefaults: defaults,
+            targetLanguageProvider: { .chineseSimplified },
+            transitionGate: nil
+        )
+        let sharing = try XCTUnwrap(session.sharing)
+        let syncStore = SyncStateStore(folder: tempRoot.appendingPathComponent("PhoneSyncState", isDirectory: true))
+        sharing.testConfigureLifecycleState(
+            container: session.container,
+            settingsStore: syncStore,
+            settings: SyncStateStore.Settings(role: .participant),
+            phase: .shared
+        )
+        sharing.onTranslationReset = {
+            bridge.invalidateForShareOrAccountReset()
+        }
+        await sharing.testForgetSyncing(removingReceived: true)
+
+        XCTAssertEqual(sharedCache.count, 0, "Leaving share on iPhone must clear shared TranslationCache")
+        XCTAssertTrue(session.translationCoordinator.statesByLookupKey.isEmpty)
+        XCTAssertTrue(feeder.termsBySourceHash.isEmpty)
+        XCTAssertEqual(TranslationCache(directoryURL: cacheDir).count, 0)
+    }
+
+    func testSealedBlindBoxCachedTranslationsStayHiddenInChaptersAndMomentsSearchUntilOpened() {
+        let calendar = Calendar(identifier: .gregorian)
+        let date = Date(timeIntervalSince1970: 1_776_000_000)
+        let sealedGermanMemory = "Geheimer Blindbox Brief mit Erdbeerkuchen."
+        let sealedGermanComment = "Geheimer Kommentar über Blaubeeren."
+
+        let cache = TranslationCache(
+            directoryURL: tempRoot.appendingPathComponent("BlindBoxSearchCache", isDirectory: true)
+        )
+        let feeder = TranslationSearchFeeder()
+        feeder.attach(cache: cache, loadSynchronously: true)
+        defer { feeder.detach(clearIndex: false) }
+
+        // Even if translations for sealed text already sit in TranslationCache, they must never leak into search.
+        cache.store(
+            result: TranslationResult(
+                id: "bb-m",
+                translatedText: "藏起来的草莓蛋糕盲盒信件。",
+                sourceLanguage: .german,
+                targetLanguage: .chineseSimplified,
+                engineTier: .appleHighFidelity,
+                providerDisplayName: "Apple"
+            ),
+            sourceText: sealedGermanMemory
+        )
+        cache.store(
+            result: TranslationResult(
+                id: "bb-c",
+                translatedText: "关于蓝莓的秘密回复。",
+                sourceLanguage: .german,
+                targetLanguage: .chineseSimplified,
+                engineTier: .appleHighFidelity,
+                providerDisplayName: "Apple"
+            ),
+            sourceText: sealedGermanComment
+        )
+
+        let sealedPartnerSnippet = TimelineMemorySnippet(
+            id: "s-partner",
+            text: sealedGermanMemory,
+            authorRaw: MemoryAuthor.partner.rawValue,
+            isOwn: false,
+            memoryID: "mem-bb-1",
+            isSealedUntilBothWritten: true
+        )
+        let ownSnippet = TimelineMemorySnippet(
+            id: "s-own",
+            text: "我也写完了！",
+            authorRaw: MemoryAuthor.me.rawValue,
+            isOwn: true,
+            memoryID: "mem-bb-own",
+            isSealedUntilBothWritten: false
+        )
+
+        func makeChapter(memories: [TimelineMemorySnippet]) -> (ChapterCard, TimelineTrip) {
+            let item = TimelinePhotoItem(
+                id: "photo-bb-1",
+                date: date,
+                dayKey: "2026-04-12",
+                title: "IMG_1001.JPG",
+                kindRaw: MediaKind.photo.rawValue,
+                width: 1200,
+                height: 900,
+                duration: nil,
+                placeHint: nil,
+                latitude: nil,
+                longitude: nil,
+                memories: memories,
+                isFavorite: false,
+                isOwnPhoto: false
+            )
+            let place = TimelinePlace(id: "pl-bb", name: "Park", cityName: "Berlin", items: [item])
+            let day = TimelineDay(id: "day-bb", date: date, memoryKey: "2026-04-12", places: [place])
+            let trip = TimelineTrip(id: "trip-bb", name: "Berlin", startDate: date, endDate: date, isUnsorted: false, days: [day])
+            let card = ChapterCard(
+                id: "trip-bb",
+                name: "Berlin",
+                startDate: date,
+                endDate: date,
+                isUnsorted: false,
+                isShared: true,
+                photoCount: 1,
+                videoCount: 0,
+                coverPhotoID: "photo-bb-1",
+                coverFocusX: 0.5,
+                coverFocusY: 0.5,
+                cityNames: ["Berlin"],
+                ownMemoryCount: memories.filter(\.isOwn).count,
+                partnerMemoryCount: memories.filter { !$0.isOwn }.count,
+                latestActivityDate: date
+            )
+            return (card, trip)
+        }
+
+        // 1. Sealed state (no own memory yet): cached translations must NOT match in Chapters or Moments search.
+        let (sealedCard, sealedTrip) = makeChapter(memories: [sealedPartnerSnippet])
+        let sealedChapterDoc = ChaptersPage.makeSearchDocument(
+            for: sealedCard,
+            chapter: sealedTrip,
+            commentsByMemory: ["mem-bb-1": [sealedGermanComment]],
+            translatedTermsBySourceHash: feeder.termsBySourceHash
+        )
+        XCTAssertFalse(sealedChapterDoc.matches(query: "草莓蛋糕", calendar: calendar))
+        XCTAssertFalse(sealedChapterDoc.matches(query: "蓝莓", calendar: calendar))
+
+        let sealedSnapshot = MomentsProjectionSourceSnapshot(
+            bundles: [.init(card: sealedCard, chapter: sealedTrip, offlinePlaceNames: [], chapterMemories: [], dayMemoriesByDayKey: [:])],
+            dailyLifeTitle: "Daily life",
+            commentsByMemory: ["mem-bb-1": [sealedGermanComment]],
+            favoritePhotoIDs: [],
+            livePhotoIDs: [],
+            personIDsByPhoto: [:],
+            personTermsByID: [:],
+            includeComments: true,
+            translatedTermsBySourceHash: feeder.termsBySourceHash
+        )
+        let sealedInputs = MomentsGridProjection.buildInputs(from: sealedSnapshot)
+        let sealedIndex = MomentsGridProjection.buildSearchIndex(from: sealedInputs, calendar: calendar)
+        XCTAssertTrue(MomentsGridProjection.sections(from: sealedInputs, searchQuery: "草莓蛋糕", searchIndex: sealedIndex, calendar: calendar).isEmpty)
+        XCTAssertTrue(MomentsGridProjection.sections(from: sealedInputs, searchQuery: "蓝莓", searchIndex: sealedIndex, calendar: calendar).isEmpty)
+
+        // 2. Opened state (own memory written): cached translations now match in both Chapters and Moments search.
+        let (openedCard, openedTrip) = makeChapter(memories: [sealedPartnerSnippet, ownSnippet])
+        let openedChapterDoc = ChaptersPage.makeSearchDocument(
+            for: openedCard,
+            chapter: openedTrip,
+            commentsByMemory: ["mem-bb-1": [sealedGermanComment]],
+            translatedTermsBySourceHash: feeder.termsBySourceHash
+        )
+        XCTAssertTrue(openedChapterDoc.matches(query: "草莓蛋糕", calendar: calendar))
+        XCTAssertTrue(openedChapterDoc.matches(query: "蓝莓", calendar: calendar))
+
+        let openedSnapshot = MomentsProjectionSourceSnapshot(
+            bundles: [.init(card: openedCard, chapter: openedTrip, offlinePlaceNames: [], chapterMemories: [], dayMemoriesByDayKey: [:])],
+            dailyLifeTitle: "Daily life",
+            commentsByMemory: ["mem-bb-1": [sealedGermanComment]],
+            favoritePhotoIDs: [],
+            livePhotoIDs: [],
+            personIDsByPhoto: [:],
+            personTermsByID: [:],
+            includeComments: true,
+            translatedTermsBySourceHash: feeder.termsBySourceHash
+        )
+        let openedInputs = MomentsGridProjection.buildInputs(from: openedSnapshot)
+        let openedIndex = MomentsGridProjection.buildSearchIndex(from: openedInputs, calendar: calendar)
+        XCTAssertEqual(MomentsGridProjection.sections(from: openedInputs, searchQuery: "草莓蛋糕", searchIndex: openedIndex, calendar: calendar).flatMap(\.photos).map(\.id), ["photo-bb-1"])
+        XCTAssertEqual(MomentsGridProjection.sections(from: openedInputs, searchQuery: "蓝莓", searchIndex: openedIndex, calendar: calendar).flatMap(\.photos).map(\.id), ["photo-bb-1"])
+    }
 }

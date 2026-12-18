@@ -479,6 +479,8 @@ final class PhoneSession {
            status.connection != .otherAccount {
             status.connection = .otherAccount
             if status.invitationState == .pending { status.invitationState = .idle }
+            translationCoordinator.resetCache()
+            TranslationSyncBridge.invalidateSharedForShareOrAccountReset()
             MomentsLog.notice(.sharing, "phone-library-of-another-account")
         }
     }

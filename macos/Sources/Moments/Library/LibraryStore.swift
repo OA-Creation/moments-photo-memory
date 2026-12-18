@@ -872,7 +872,6 @@ final class LibraryStore {
             return
         }
         refreshNow()
-        syncProtectedTranslationGlossary()
         photoReplica.start(container: context.container)
     }
 
@@ -1566,6 +1565,7 @@ final class LibraryStore {
         // favorites are told to look again, whatever `revision` did.
         favoriteRevision &+= 1
         bumpRevisionIfNeeded()
+        syncProtectedTranslationGlossary()
     }
 
     // MARK: - Reading a save

@@ -36,6 +36,7 @@ final class TranslationSyncBridge: @unchecked Sendable {
     private var baseGlossary: TranslationGlossary
     private var pendingPrewarmTasks: [UUID: Task<Void, Never>] = [:]
     private var inFlightSlots: [String: SyncBridgeInFlightSlot] = [:]
+    private var invalidationEpoch: UInt64 = 0
 
     var pendingPrewarmTaskCount: Int {
         stateLock.lock()
@@ -116,6 +117,34 @@ final class TranslationSyncBridge: @unchecked Sendable {
         pendingPrewarmTasks.removeAll()
         stateLock.unlock()
         for task in tasks { task.cancel() }
+    }
+
+    /// Cancels in-flight background pre-warms, invalidates any running batch so
+    /// stale translations can never be written back after reset, and clears the
+    /// backing `TranslationCache` (broadcasting `.cleared` to
+    /// `TranslationSearchFeeder` and any observing `TranslationCoordinator`).
+    func invalidateForShareOrAccountReset() {
+        stateLock.lock()
+        invalidationEpoch &+= 1
+        let tasks = Array(pendingPrewarmTasks.values)
+        pendingPrewarmTasks.removeAll()
+        stateLock.unlock()
+        for task in tasks { task.cancel() }
+        cache.clearAll()
+    }
+
+    /// Production convenience entry point for sharing/account reset paths.
+    /// Skips touching shared singletons under automated test hosts so tests
+    /// remain isolated unless they inject a dedicated bridge/cache.
+    static func invalidateSharedForShareOrAccountReset() {
+        guard !TranslationSearchFeeder.skipsSharedCacheInTests else { return }
+        shared.invalidateForShareOrAccountReset()
+    }
+
+    private func currentInvalidationEpoch() -> UInt64 {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return invalidationEpoch
     }
 
     @discardableResult
@@ -213,6 +242,7 @@ final class TranslationSyncBridge: @unchecked Sendable {
         var awaitedExisting: [(item: TranslationItemInput, slot: SyncBridgeInFlightSlot)] = []
         var requestsBySource: [TranslationLanguage: [TranslationRequest]] = [:]
         var sourceOrder: [TranslationLanguage] = []
+        let startEpoch = currentInvalidationEpoch()
         let now = clock()
 
         defer {
@@ -291,10 +321,11 @@ final class TranslationSyncBridge: @unchecked Sendable {
                 catch TranslationEngineError.cancelled, is CancellationError { return outcome }
                 catch { MomentsLog.error(.app, logTag, error: error); failedSources.insert(source) }
             }
-            guard !Task.isCancelled else { return outcome }
+            guard !Task.isCancelled, currentInvalidationEpoch() == startEpoch else { return outcome }
 
             let storeTime = clock()
             for group in plannedGroups {
+                guard !Task.isCancelled, currentInvalidationEpoch() == startEpoch else { return outcome }
                 let sources = Self.orderedSourceLanguages(in: group.plan)
                 if sources.contains(where: { availabilityBySource[$0] == .supported }) {
                     outcome.missingPackCount += group.memberIDs.count
