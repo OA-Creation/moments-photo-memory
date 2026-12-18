@@ -85,6 +85,8 @@ targets:
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.photography
         INFOPLIST_KEY_NSPhotoLibraryUsageDescription: "Moments reads your photos to bring them in. Your originals stay in Photos."
+        # Translated in Sources/Moments/Resources/InfoPlist.xcstrings.
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: "Moments uses the microphone so you can record voice memories and the sounds around a photo. Recordings stay in your library and the chapters you choose to share."
     postBuildScripts:
       - name: Copy synthetic demo seed
         basedOnDependencyAnalysis: false
@@ -176,6 +178,7 @@ targets:
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.photography
         # Translated in App/InfoPlist.xcstrings.
         INFOPLIST_KEY_NSPhotoLibraryUsageDescription: "Moments shows your recent photos by day so you can write memories anytime, and saves photos from your partner to your albums. Your originals stay in Apple Photos."
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: "Moments uses the microphone so you can record voice memories and the sounds around a photo. Recordings stay in your library and the chapters you choose to share."
         INFOPLIST_KEY_UILaunchScreen_Generation: "YES"
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: "YES"
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait

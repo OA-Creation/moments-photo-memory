@@ -313,6 +313,8 @@ if [[ $dry_run -eq 0 ]]; then
     || { echo "release: the signed app has no WeatherKit entitlement" >&2; exit 1; }
   [[ "$(entitlement com.apple.security.personal-information.photos-library)" == "true" ]] \
     || { echo "release: the signed app has no Photos entitlement" >&2; exit 1; }
+  [[ "$(entitlement com.apple.security.device.audio-input)" == "true" ]] \
+    || { echo "release: the signed app has no microphone (audio-input) entitlement" >&2; exit 1; }
   # Export re-signs with the Developer ID profile, which may rewrite these;
   # BUILD-INFO records what the signed app actually carries.
   signed_container_env="$(entitlement com.apple.developer.icloud-container-environment)"
@@ -343,6 +345,8 @@ if [[ $dry_run -eq 0 ]]; then
   built_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")"
   [[ "$built_id" == "$bundle_id" ]] \
     || { echo "release: built bundle identifier $built_id, expected $bundle_id" >&2; exit 1; }
+  [[ -n "$(/usr/libexec/PlistBuddy -c 'Print :NSMicrophoneUsageDescription' "$app/Contents/Info.plist" 2>/dev/null || true)" ]] \
+    || { echo "release: Info.plist has no NSMicrophoneUsageDescription" >&2; exit 1; }
   # Embedded Mac extensions (MomentsMacWidgets.appex and any future .appex).
   mac_widget_appex="$app/Contents/PlugIns/MomentsMacWidgets.appex"
   [[ -d "$mac_widget_appex" ]] \

@@ -62,8 +62,32 @@ class ReleaseConfigurationTests(unittest.TestCase):
         )
         self.assertEqual(entitlements["com.apple.developer.aps-environment"], "$(MOMENTS_APS_ENVIRONMENT)")
         self.assertIs(entitlements["com.apple.security.personal-information.photos-library"], True)
+        self.assertIs(entitlements["com.apple.security.device.audio-input"], True)
         # Not sandboxed: the app reads folders and other placeholder builds' settings.
         self.assertNotIn("com.apple.security.app-sandbox", entitlements)
+
+    def test_mac_microphone_usage_description_and_four_language_catalog(self):
+        expected_copy = {
+            "de": "Moments nutzt das Mikrofon, damit du Spracherinnerungen und die Geräusche des Augenblicks zu deinen Fotos aufnehmen kannst. Aufnahmen bleiben in deiner Mediathek und in den Kapiteln, die du teilst.",
+            "en": "Moments uses the microphone so you can record voice memories and the sounds around a photo. Recordings stay in your library and the chapters you choose to share.",
+            "es": "Moments usa el micrófono para que puedas grabar recuerdos de voz y el sonido del momento junto a tus fotos. Las grabaciones se quedan en tu biblioteca y en los capítulos que elijas compartir.",
+            "zh-Hans": "Moments 需要使用麦克风，帮你把此刻的声音和想说的话留成照片下的语音回忆。录音只保存在你的资料库和你选择共享的篇章里。",
+        }
+        project = (MACOS / "project.yml").read_text(encoding="utf-8")
+        app_block = project.split("  Moments:\n", 1)[1].split("\n  MomentsTests:\n", 1)[0]
+        self.assertIn(f'INFOPLIST_KEY_NSMicrophoneUsageDescription: "{expected_copy["en"]}"', app_block)
+        # SpeechAnalyzer on macOS 26+ uses no legacy SFSpeechRecognizer prompt;
+        # NSSpeechRecognitionUsageDescription stays a prepared conditional fallback only.
+        self.assertNotIn("INFOPLIST_KEY_NSSpeechRecognitionUsageDescription", app_block)
+
+        catalog = json.loads((MACOS / "Sources/Moments/Resources/InfoPlist.xcstrings").read_text(encoding="utf-8"))
+        self.assertNotIn("NSSpeechRecognitionUsageDescription", catalog["strings"])
+        entry = catalog["strings"]["NSMicrophoneUsageDescription"]["localizations"]
+        self.assertEqual(set(entry), set(expected_copy))
+        for lang, expected in expected_copy.items():
+            unit = entry[lang]["stringUnit"]
+            self.assertEqual(unit["state"], "translated")
+            self.assertEqual(unit["value"], expected)
 
     def test_info_plist_exposes_the_container_and_accepts_shares(self):
         with open(MACOS / "Config" / "Moments-Info.plist", "rb") as handle:
@@ -602,6 +626,7 @@ class CloudReleaseWorkflowTests(unittest.TestCase):
                 self.assertEqual(entitlements["com.apple.developer.icloud-container-identifiers"], [CONTAINER])
                 self.assertEqual(entitlements["com.apple.developer.aps-environment"], "production")
                 self.assertIs(entitlements["com.apple.security.personal-information.photos-library"], True)
+                self.assertIs(entitlements["com.apple.security.device.audio-input"], True)
                 self.assertEqual(entitlements["keychain-access-groups"], [f"{team_id}.{BUNDLE_ID}"])
 
                 codesign_invocations = codesign_log.read_text(encoding="utf-8").splitlines()
@@ -641,6 +666,18 @@ class CloudReleaseWorkflowTests(unittest.TestCase):
         mac_script = SCRIPT.read_text(encoding="utf-8")
         self.assertIn('MOMENTS_APP_GROUP=$app_group', mac_script)
         self.assertIn('<string>$app_group</string>', mac_script)
+
+    def test_verify_step_and_release_mac_script_check_audio_input_and_microphone_usage(self):
+        verify_script = self.script_for("Verify signature, entitlements, icon, archs and Date symbols")
+        self.assertIn("com.apple.security.device.audio-input", verify_script)
+        self.assertIn("NSMicrophoneUsageDescription", verify_script)
+        # audio-input is a local Hardened Runtime entitlement, not a Portal profile capability.
+        profile_script = self.script_for("Configure temporary keychain, Developer ID certificate and provisioning profile")
+        self.assertNotIn("com.apple.security.device.audio-input", profile_script)
+
+        mac_script = SCRIPT.read_text(encoding="utf-8")
+        self.assertIn("com.apple.security.device.audio-input", mac_script)
+        self.assertIn("NSMicrophoneUsageDescription", mac_script)
 
     def test_release_mac_script_passes_system_bash_syntax_check(self):
         result = subprocess.run(

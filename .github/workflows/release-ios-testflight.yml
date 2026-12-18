@@ -362,6 +362,8 @@ jobs:
             || { echo "::error::MomentsAppGroupIdentifier is '$(plist_val MomentsAppGroupIdentifier)', expected 'group.com.momentsphotomemory.Moments'."; exit 1; }
           [[ -n "$(plist_val NSPhotoLibraryUsageDescription)" ]] \
             || { echo "::error::NSPhotoLibraryUsageDescription is missing."; exit 1; }
+          [[ -n "$(plist_val NSMicrophoneUsageDescription)" ]] \
+            || { echo "::error::NSMicrophoneUsageDescription is missing."; exit 1; }
 
           test -f "$app/PrivacyInfo.xcprivacy" \
             || { echo "::error::PrivacyInfo.xcprivacy is missing from app bundle."; exit 1; }

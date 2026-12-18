@@ -262,6 +262,7 @@ public final class SyncStateStore {
     private static let deletedHereFileName = "deleted-here.json"
     private static let zonePendingDeletionFileName = "zone-pending-deletion.json"
     private static let heldBackFileName = "held-back.json"
+    private static let authorizedZoneRemovalsFileName = "authorized-zone-removals.json"
 
     private struct ZoneDeletionMark: Codable {
         var pending = true
@@ -579,6 +580,16 @@ public final class SyncStateStore {
         } else {
             try save(keys.sorted(), to: Self.heldBackFileName)
         }
+    }
+
+    /// Keys explicitly authorized for removal from the owner's `moments-shared` zone.
+    public func loadAuthorizedZoneRemovals() -> Set<SyncRecordKey> {
+        load([SyncRecordKey].self, from: Self.authorizedZoneRemovalsFileName).map(Set.init) ?? []
+    }
+
+    public func saveAuthorizedZoneRemovals(_ keys: Set<SyncRecordKey>) throws {
+        if keys.isEmpty { try removeIfPresent(folder.appendingPathComponent(Self.authorizedZoneRemovalsFileName)) }
+        else { try save(keys.sorted(), to: Self.authorizedZoneRemovalsFileName) }
     }
 
     public func loadSettings() -> Settings {

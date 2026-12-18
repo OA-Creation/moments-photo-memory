@@ -112,6 +112,7 @@ struct SyncModelApplier {
         case .timeCapsule: try applyTimeCapsule(record)
         case .milestoneDate: try applyMilestoneDate(record)
         case .wishlistPlace: try applyWishlistPlace(record)
+        case .voiceMemory: try applyVoiceMemory(record)
         case .previewAsset: break
         }
     }
@@ -212,6 +213,7 @@ struct SyncModelApplier {
         case .timeCapsule: return try deleteModel(TimeCapsule.self, #Predicate { $0.id == id }, key)
         case .milestoneDate: return try deleteModel(MilestoneDate.self, #Predicate { $0.id == id }, key)
         case .wishlistPlace: return try deleteModel(WishlistPlace.self, #Predicate { $0.id == id }, key)
+        case .voiceMemory: return try deleteModel(VoiceMemory.self, #Predicate { $0.id == id }, key)
         case .previewAsset: return []
         }
     }
@@ -1119,6 +1121,69 @@ struct SyncModelApplier {
                 updatedBy: local(r.string("updatedBy"))
             ))
         }
+    }
+
+    private func applyVoiceMemory(_ r: SyncRecord) throws {
+        let id = r.id
+        let incomingTranscript = r.string("transcript")
+        let incomingLocale = r.string("transcriptLocale")
+        let hasIncomingTranscript = incomingTranscript.map {
+            !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        } ?? false
+
+        if let voice = try find(VoiceMemory.self, #Predicate { $0.id == id }) {
+            let transcriptChanged = voice.transcript != incomingTranscript
+            voice.transcript = incomingTranscript
+            voice.transcriptLocale = incomingLocale
+            voice.updatedAt = r.date("updatedAt") ?? .now
+            if transcriptChanged, voice.transcriptStatus != .edited {
+                voice.transcriptStatus = hasIncomingTranscript ? .ready : .ambient
+            }
+            return
+        }
+
+        guard let rawMediaID = r.string("mediaID") else { return }
+        let mediaID = rawMediaID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !mediaID.isEmpty,
+              let durationSeconds = r.double("durationSeconds"),
+              let byteCount = r.int("byteCount"),
+              let codecRaw = r.string("codecRaw"),
+              let audioSHA256 = r.string("audioSHA256"),
+              VoiceMemoryRules.validatePayload(
+                  durationSeconds: durationSeconds,
+                  byteCount: byteCount,
+                  codecRaw: codecRaw,
+                  audioSHA256: audioSHA256
+              ) == nil else {
+            return
+        }
+        if case .asset(let assetRef)? = r["audio"] {
+            guard assetRef.sha256 == audioSHA256,
+                  assetRef.byteCount == byteCount else {
+                return
+            }
+        }
+        let authorAccountID: String = {
+            let trimmed = local(r.string("authorAccountID"))?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (trimmed?.isEmpty == false) ? trimmed! : SyncAccountMap.localAlias
+        }()
+        let waveform = WaveformBins.normalizedData(r.data("waveformBins") ?? WaveformBins.silent)
+        let status: VoiceTranscriptState = hasIncomingTranscript ? .ready : .ambient
+        _ = insert(VoiceMemory(
+            id: id,
+            mediaID: mediaID,
+            authorAccountID: authorAccountID,
+            durationSeconds: durationSeconds,
+            codecRaw: codecRaw,
+            byteCount: byteCount,
+            audioSHA256: audioSHA256,
+            waveformBins: waveform,
+            transcript: incomingTranscript,
+            transcriptLocale: incomingLocale,
+            transcriptStatusRaw: status.rawValue,
+            createdAt: r.date("createdAt") ?? .now,
+            updatedAt: r.date("updatedAt") ?? .now
+        ))
     }
 
     private func deletePerson(_ id: String, _ key: SyncRecordKey) throws -> Set<SyncRecordKey> {
