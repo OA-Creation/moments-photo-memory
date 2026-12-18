@@ -57,14 +57,18 @@ struct LibraryTripNames: Equatable {
 
     @MainActor
     init(trips: [Trip]) {
+        _ = PrivateChapterNameStore.shared.revision
+        let sharing = SharingController.current
         var hasher = Hasher()
         var names: [String: String] = [:]
         names.reserveCapacity(trips.count)
         for trip in trips {
+            let shown = PrivateChapterNamePolicy.displayTitle(for: trip, sharing: sharing)
             hasher.combine(trip.id)
             hasher.combine(trip.name)
             hasher.combine(trip.overrideName)
-            if names[trip.id] == nil { names[trip.id] = trip.effectiveName }
+            hasher.combine(shown)
+            if names[trip.id] == nil { names[trip.id] = shown }
         }
         key = hasher.finalize()
         self.names = names
@@ -2792,9 +2796,26 @@ private struct LibrarySectionView: View {
     var dayKeys: Set<String> = []
 
     @Environment(SelectionModel.self) private var selection
+    @Environment(SharingController.self) private var sharing: SharingController?
+    @AppStorage(AuthorNames.partnerNameKey) private var partnerName = ""
 
     private var sectionTripID: String? {
         section.id.hasPrefix("trip:") ? String(section.id.dropFirst("trip:".count)) : nil
+    }
+
+    private var sectionRealTitle: String? {
+        guard let tripID = sectionTripID, section.id != "trip:unassigned" else { return nil }
+        return items.first(where: { $0.trip?.id == tripID })?.trip?.effectiveName
+    }
+
+    private var sectionGreyLine: String? {
+        guard let tripID = sectionTripID, let realTitle = sectionRealTitle else { return nil }
+        return PrivateChapterNamePolicy.greyLine(
+            tripID: tripID,
+            realTitle: realTitle,
+            sharing: sharing,
+            ownerDisplayName: partnerName
+        )
     }
 
     private func selectSection() {
@@ -2865,6 +2886,14 @@ private struct LibrarySectionView: View {
                     .rollingDigits(section.media.photos + section.media.videos)
                     .foregroundStyle(LibraryPalette.muted)
                     .accessibilityIdentifier("library.heading.counts.\(section.id)")
+            }
+
+            if let sectionGreyLine, let tripID = sectionTripID {
+                Text(sectionGreyLine)
+                    .font(.caption)
+                    .foregroundStyle(LibraryPalette.muted)
+                    .lineLimit(1)
+                    .accessibilityIdentifier("library.section.realName.\(tripID)")
             }
 
             CollectionMemoryLines(memories: memories)

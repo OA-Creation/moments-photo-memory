@@ -241,7 +241,9 @@ enum MemoryBookCollector {
     /// goes with its trip, else the earliest chapter it was added to.
     static func archive(
         container: ModelContainer,
-        ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled
+        ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled,
+        partnerPrivateNames: PrivateChapterNameLedger? = nil,
+        partnerSharedTripIDs: Set<String> = []
     ) throws -> MemoryArchive.Input {
         let context = ModelContext(container)
         let memories = try context.fetch(FetchDescriptor<Memory>())
@@ -254,7 +256,9 @@ enum MemoryBookCollector {
         let groups = try context.fetch(FetchDescriptor<UserGroup>(predicate: #Predicate { $0.kindRaw == chapterRaw }))
         var chapters: [String: MemoryArchive.Chapter] = [:]
         for trip in trips {
-            chapters[trip.id] = MemoryArchive.Chapter(id: trip.id, title: trip.effectiveName, startDate: trip.startDate, endDate: trip.endDate, dayKeys: dayKeys(from: trip.startDate, to: trip.endDate))
+            let viewer: ChapterTitleViewer = (partnerSharedTripIDs.contains(trip.id) ? partnerPrivateNames.map(ChapterTitleViewer.partner) : nil) ?? .owner
+            let title = ChapterDisplayTitleResolver.displayTitle(for: trip, viewer: viewer)
+            chapters[trip.id] = MemoryArchive.Chapter(id: trip.id, title: title, startDate: trip.startDate, endDate: trip.endDate, dayKeys: dayKeys(from: trip.startDate, to: trip.endDate))
         }
         for group in groups {
             let info = group.chapterInfo

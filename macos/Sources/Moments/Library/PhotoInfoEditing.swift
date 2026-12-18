@@ -105,7 +105,12 @@ enum PhotoInfoEditing {
     }
 
     /// Renames a trip; an empty name goes back to the name it was given.
-    static func renameTrip(_ trip: Trip, to name: String, now: Date = .now) {
+    /// For a partner's received shared chapter, updates only her private name.
+    static func renameTrip(_ trip: Trip, to name: String, now: Date = .now, sharing: SharingController? = nil) {
+        if let activeSharing = sharing ?? SharingController.current, activeSharing.canSetPrivateChapterName(for: trip.id) {
+            activeSharing.setPrivateChapterName(name, for: trip.id, realName: trip.effectiveName, now: now)
+            return
+        }
         let value = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let override: String? = value.isEmpty || value == trip.name ? nil : value
         guard trip.overrideName != override else { return }

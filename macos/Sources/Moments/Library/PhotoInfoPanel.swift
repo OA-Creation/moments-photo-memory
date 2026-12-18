@@ -11,6 +11,7 @@ struct PhotoInfoPanel: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(SelectionModel.self) private var selection
     @Environment(LibraryStore.self) private var store
+    @Environment(SharingController.self) private var sharing: SharingController?
     let item: MediaItem
     /// Folded cross-partner duplicate counterparts whose memories and comments
     /// merge seamlessly into this photo's Memory section.
@@ -517,10 +518,14 @@ struct PhotoInfoPanel: View {
 
     // MARK: Trip
 
+    private func tripDisplayTitle(_ trip: Trip) -> String {
+        PrivateChapterNamePolicy.displayTitle(for: trip, sharing: sharing)
+    }
+
     @ViewBuilder
     private var tripField: some View {
         if isInFlight {
-            InlineMenuLabel(text: item.trip?.effectiveName ?? String(localized: "Not in a chapter"), isPlaceholder: item.trip == nil)
+            InlineMenuLabel(text: item.trip.map(tripDisplayTitle) ?? String(localized: "Not in a chapter"), isPlaceholder: item.trip == nil)
         } else if isCreatingTrip || (isRenamingTrip && item.trip != nil) {
             TextField("", text: $tripNameText, prompt: Text(isCreatingTrip ? String(localized: "Chapter name") : item.trip?.name ?? ""))
                 .textFieldStyle(.plain)
@@ -546,9 +551,9 @@ struct PhotoInfoPanel: View {
                         save()
                     } label: {
                         if trip.id == item.trip?.id {
-                            Label(trip.effectiveName, systemImage: "checkmark")
+                            Label(tripDisplayTitle(trip), systemImage: "checkmark")
                         } else {
-                            Text(trip.effectiveName)
+                            Text(tripDisplayTitle(trip))
                         }
                     }
                 }
@@ -566,13 +571,13 @@ struct PhotoInfoPanel: View {
                 if let trip = item.trip {
                     Divider()
                     Button(String(localized: "Open Chapter")) { selection.showTrip(trip.id) }
-                    Button(String(localized: "Rename “\(trip.effectiveName)”…")) {
-                        tripNameText = trip.effectiveName
+                    Button(String(localized: "Rename “\(tripDisplayTitle(trip))”…")) {
+                        tripNameText = tripDisplayTitle(trip)
                         isRenamingTrip = true
                     }
                 }
             } label: {
-                InlineMenuLabel(text: item.trip?.effectiveName ?? String(localized: "Not in a chapter"), isPlaceholder: item.trip == nil)
+                InlineMenuLabel(text: item.trip.map(tripDisplayTitle) ?? String(localized: "Not in a chapter"), isPlaceholder: item.trip == nil)
             }
             .inlineMenuStyle()
             .accessibilityIdentifier("viewer.trip")

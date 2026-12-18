@@ -436,6 +436,16 @@ final class SharingController {
         if let tripID = UserDefaults.standard.string(forKey: "MomentsUITestSharedChapter"), !tripID.isEmpty {
             sharedTripIDs.insert(tripID)
         }
+        if let tripID = UserDefaults.standard.string(forKey: "MomentsUITestPartnerSharedChapter"), !tripID.isEmpty {
+            phase = .shared(isOwner: false)
+            settings.role = .participant
+            settings.zoneOwnerName = "ui-test-owner"
+            syncedSharedTripIDs.insert(tripID)
+            if let ownerName = UserDefaults.standard.string(forKey: "MomentsUITestPartnerOwnerName"), !ownerName.isEmpty {
+                UserDefaults.standard.set(ownerName, forKey: AuthorNames.partnerNameKey)
+            }
+            return
+        }
         if Self.uiTestStorageFull {
             phase = .shared(isOwner: true)
             // With `-MomentsUITestSyncTrouble` as well, a sync problem the
@@ -1521,6 +1531,16 @@ final class SharingController {
         scheduleSync(after: 0)
         return true
     }
+
+    #if DEBUG
+    func configureForPrivateChapterNameTests(container: ModelContainer, isOwner: Bool, syncedSharedTripIDs: Set<String>) {
+        modelContainer = container
+        settings.role = isOwner ? .owner : .participant
+        phase = isOwner ? .shared(isOwner: true) : .shared(isOwner: false)
+        self.syncedSharedTripIDs = syncedSharedTripIDs
+        sharedTripIDs = isOwner ? syncedSharedTripIDs : []
+    }
+    #endif
 
     /// Ends the share for both people. The owner's photos and memories stay
     /// on this Mac, including what the partner wrote. iCloud first: until

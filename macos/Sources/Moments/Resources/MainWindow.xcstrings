@@ -1763,6 +1763,28 @@
         }
       }
     },
+    "Only you see this name. It syncs across your devices and is never shown to the owner." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nur du siehst diesen Namen. Er wird auf deinen Geräten synchronisiert und der anderen Person nie angezeigt."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Only you see this name. It syncs across your devices and is never shown to the owner."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只有你自己看得到这个名字，会同步到你的其他设备，对方永远看不到。"
+          }
+        }
+      }
+    },
     "Open “%@”" : {
       "localizations" : {
         "de" : {
@@ -2047,6 +2069,72 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "取消小印"
+          }
+        }
+      }
+    },
+    "Rename for me" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nur für mich umbenennen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rename for me"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只给自己改名"
+          }
+        }
+      }
+    },
+    "Rename for me…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nur für mich umbenennen …"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rename for me…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只给自己改名…"
+          }
+        }
+      }
+    },
+    "Restore original name" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ursprünglichen Namen wiederherstellen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Restore original name"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "恢复原名"
           }
         }
       }

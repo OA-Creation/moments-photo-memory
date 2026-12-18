@@ -7,6 +7,7 @@ import SwiftData
 /// emptied field goes back to it.
 struct EditableTripTitle: View {
     @Environment(\.modelContext) private var modelContext
+    @Environment(SharingController.self) private var sharing: SharingController?
     let tripID: String
     let title: String
     var font: Font = PaperType.title
@@ -65,6 +66,10 @@ struct EditableTripTitle: View {
         guard value != title else { return }
         let id = tripID
         guard let trip = try? modelContext.fetch(FetchDescriptor<Trip>(predicate: #Predicate { $0.id == id })).first else { return }
+        if let sharing, sharing.canSetPrivateChapterName(for: id) {
+            sharing.setPrivateChapterName(value, for: id, realName: trip.effectiveName)
+            return
+        }
         TripRenaming.rename(trip, to: value, context: modelContext)
     }
 }
@@ -72,7 +77,11 @@ struct EditableTripTitle: View {
 enum TripRenaming {
     /// An empty name goes back to the trip's default name.
     @MainActor
-    static func rename(_ trip: Trip, to name: String, context: ModelContext) {
+    static func rename(_ trip: Trip, to name: String, context: ModelContext, sharing: SharingController? = nil) {
+        if let activeSharing = sharing ?? SharingController.current, activeSharing.canSetPrivateChapterName(for: trip.id) {
+            activeSharing.setPrivateChapterName(name, for: trip.id, realName: trip.effectiveName)
+            return
+        }
         let value = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let log = TripCorrectionSnapshotBuilder(context: context)
         let before = [log.trip(trip)]
