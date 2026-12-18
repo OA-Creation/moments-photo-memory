@@ -204,4 +204,23 @@ final class PartnerNotifierTranslationTests: XCTestCase {
         XCTAssertEqual(cached, "今晚我们一起在海边做意面。")
         XCTAssertEqual(engine.batchCallCount, 2)
     }
+
+    func testDailyArrivalReusesNotificationTranslationHookAndPreservesDailyMomentID() async {
+        let engine = T5StubEngine { _ in "海边晚霞把整条街染暖了。" }
+        let bridge = makeBridge(engine: engine)
+        let arrival = SyncArrival(
+            kind: .dailyMoment, recordID: "dm-tr-1", memoryID: nil,
+            text: "Der Sonnenuntergang hat die ganze Straße warm gefärbt.",
+            dailyMomentID: "dm-tr-1", authorName: "Lina", circleName: nil
+        )
+        let contents = await PartnerNotifier.prepareContents(
+            for: [.single(arrival)], partner: "Lina", defaults: defaults, bridge: bridge
+        )
+        XCTAssertEqual(contents, [PartnerNotifier.Content(
+            title: "Lina shared a photo",
+            body: "海边晚霞把整条街染暖了。",
+            memoryID: nil,
+            dailyMomentID: "dm-tr-1"
+        )])
+    }
 }

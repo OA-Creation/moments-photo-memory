@@ -146,6 +146,7 @@ struct CircleSharingContext {
     let registerSlot: @MainActor (_ registration: CloudSyncEngine.ZoneRegistration, _ isSharedDatabase: Bool) async throws -> Int
     let unregisterSlot: @MainActor (_ zoneID: CKRecordZone.ID, _ isSharedDatabase: Bool, _ forgetState: Bool) async throws -> Bool
     let setZonePendingDeletion: @MainActor (_ pending: Bool, _ zoneID: CKRecordZone.ID) async throws -> Void
+    var setCircleArrivalsSuppressed: (@MainActor (_ suppressed: Bool, _ zoneID: CKRecordZone.ID, _ isSharedDatabase: Bool) async -> Void)? = nil
     let scheduleSync: @MainActor (_ readZone: Bool) -> Void
 }
 
@@ -295,7 +296,13 @@ final class CircleSharingManager {
             throw CircleSharingError.circleNotFound
         }
         let zoneID = CKRecordZone.ID(zoneName: circle.zoneName.isEmpty ? SyncStateStore.circleZoneName(for: validID) : circle.zoneName, ownerName: circle.zoneOwnerName)
-        try await context.cloud.leaveSharedCircle(zoneID: zoneID)
+        await context.setCircleArrivalsSuppressed?(true, zoneID, true)
+        do {
+            try await context.cloud.leaveSharedCircle(zoneID: zoneID)
+        } catch {
+            await context.setCircleArrivalsSuppressed?(false, zoneID, true)
+            throw error
+        }
         let purged = try await cleanupCircleLocalState(circleID: validID, zoneID: zoneID, isSharedDatabase: true, context: context)
         MomentsLog.notice(.sharing, "circle-left", count: purged)
     }
@@ -308,8 +315,13 @@ final class CircleSharingManager {
         let zoneID = CKRecordZone.ID(zoneName: circle.zoneName.isEmpty ? SyncStateStore.circleZoneName(for: validID) : circle.zoneName, ownerName: CKCurrentUserDefaultName)
 
         try? await context.setZonePendingDeletion(true, zoneID)
+        await context.setCircleArrivalsSuppressed?(true, zoneID, false)
         do { try await context.cloud.deleteOwnedCircleZone(zoneID: zoneID) }
-        catch { try? await context.setZonePendingDeletion(false, zoneID); throw error }
+        catch {
+            try? await context.setZonePendingDeletion(false, zoneID)
+            await context.setCircleArrivalsSuppressed?(false, zoneID, false)
+            throw error
+        }
         let purged = try await cleanupCircleLocalState(circleID: validID, zoneID: zoneID, isSharedDatabase: false, context: context)
         MomentsLog.notice(.sharing, "circle-dissolved", count: purged)
     }
