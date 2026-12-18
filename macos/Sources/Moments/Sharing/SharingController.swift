@@ -122,6 +122,9 @@ final class SharingController {
     @ObservationIgnored var testRemoveReceivedOverride: (() throws -> Void)?
     /// Unit-test hook to inject a fake CloudKit transport for daily circles.
     @ObservationIgnored var testCircleCloud: (any CircleSharingCloud)?
+    /// Unit-test hooks to drive `discoverRole` and observe `rebuildEngines` headlessly.
+    @ObservationIgnored var testRoleDiscoverySnapshot: (@MainActor (String) async throws -> ShareRoleDiscovery.Snapshot)?
+    @ObservationIgnored var testOnRebuildEngines: (@MainActor (URL) async throws -> Void)?
     /// Thread-safe override for ``DailyCirclesFlag/isEnabled`` without touching `UserDefaults.standard`.
     @ObservationIgnored private let debugDailyCirclesOverride = OSAllocatedUnfairLock<Bool?>(initialState: nil)
     var testDailyCirclesEnabled: Bool? {
@@ -918,11 +921,12 @@ final class SharingController {
     /// Re-checks CloudKit when an explicit full account check runs while this
     /// device has no local sharing role yet (for example, after the partner
     /// accepts on another device). Transient failures leave `.notShared` alone
-    /// and record only the diagnostic error code.
+    /// and record only the diagnostic error code. When CloudKit still shows no
+    /// partner share (`.none`), running own-zone / circle engines stay intact.
     private func rediscoverRoleWhileNotShared(accountID: String, store: SyncStateStore, allowWhilePaused: Bool) async {
         guard settings.role == nil, settingsStore === store else { return }
         do {
-            try await discoverRole(accountID: accountID, store: store, allowWhilePaused: allowWhilePaused)
+            try await discoverRole(accountID: accountID, store: store, allowWhilePaused: allowWhilePaused, rebuildWhenNone: false)
         } catch {
             noteAccountCheckDiagnosticOnly(error)
         }
@@ -931,51 +935,37 @@ final class SharingController {
     /// Inspects the signed-in account's private and shared CloudKit databases,
     /// hands the observations to `ShareRoleDiscovery.infer(from:)`, saves any
     /// discovered sharing settings locally, and starts the sync engine.
-    private func discoverRole(accountID: String, store: SyncStateStore, allowWhilePaused: Bool) async throws {
-        guard let cloud else {
-            phase = .notShared
-            sharedTripIDs = []
-            return
-        }
-        let ownZoneID = CKRecordZone.ID(zoneName: Self.zoneName, ownerName: CKCurrentUserDefaultName)
-        var privateZones: [ShareRoleDiscovery.PrivateZone] = []
-        if let share = try await fetchZoneWideShare(in: cloud.privateCloudDatabase, zoneID: ownZoneID) {
+    private func discoverRole(
+        accountID: String,
+        store: SyncStateStore,
+        allowWhilePaused: Bool,
+        rebuildWhenNone: Bool = true
+    ) async throws {
+        let snapshot: ShareRoleDiscovery.Snapshot
+        #if DEBUG
+        if let testSnapshot = testRoleDiscoverySnapshot {
+            snapshot = try await testSnapshot(accountID)
             if !allowWhilePaused, accountCheckQueue.isPaused { return }
-            if let tripIDs = try await fetchSharedTripIDs(in: cloud.privateCloudDatabase, zoneID: ownZoneID) {
-                privateZones.append(Self.privateZoneObservation(zoneName: Self.zoneName, share: share, tripIDs: tripIDs))
-            }
+        } else {
+            guard let loaded = try await fetchRoleDiscoverySnapshot(accountID: accountID, allowWhilePaused: allowWhilePaused) else { return }
+            snapshot = loaded
         }
-        if !allowWhilePaused, accountCheckQueue.isPaused { return }
-
-        let allSharedZones = try await cloud.sharedCloudDatabase.allRecordZones()
-        if !allowWhilePaused, accountCheckQueue.isPaused { return }
-        var sharedZones: [ShareRoleDiscovery.SharedZone] = []
-        for zone in allSharedZones {
-            let share: CKShare?
-            if zone.zoneID.zoneName == Self.zoneName {
-                share = try await fetchZoneWideShare(in: cloud.sharedCloudDatabase, zoneID: zone.zoneID)
-                if !allowWhilePaused, accountCheckQueue.isPaused { return }
-            } else {
-                share = nil
-            }
-            sharedZones.append(Self.sharedZoneObservation(zone: zone, share: share))
-        }
+        #else
+        guard let loaded = try await fetchRoleDiscoverySnapshot(accountID: accountID, allowWhilePaused: allowWhilePaused) else { return }
+        snapshot = loaded
+        #endif
 
         // Another action (accept, stop, leave, account switch) may have changed
         // local state while iCloud answered.
         guard settings.role == nil, settingsStore === store else { return }
-        let snapshot = ShareRoleDiscovery.Snapshot(
-            currentAccountID: accountID,
-            zoneName: Self.zoneName,
-            privateZones: privateZones,
-            sharedZones: sharedZones
-        )
         let outcome = ShareRoleDiscovery.infer(from: snapshot)
         switch outcome {
         case .none:
             phase = .notShared
             sharedTripIDs = []
-            try await rebuildEngines(folder: store.folder)
+            if rebuildWhenNone {
+                try await rebuildEngines(folder: store.folder)
+            }
         case .owner(let partnerAccountID, let partnerJoined, _, let discoveredTripIDs):
             if let discovered = ShareRoleDiscovery.settings(for: outcome, currentAccountID: accountID, zoneName: Self.zoneName) {
                 settings = discovered
@@ -997,6 +987,43 @@ final class SharingController {
             MomentsLog.notice(.sharing, "share-role-discovered-participant")
             try await rebuildEngines(folder: store.folder)
         }
+    }
+
+    private func fetchRoleDiscoverySnapshot(accountID: String, allowWhilePaused: Bool) async throws -> ShareRoleDiscovery.Snapshot? {
+        guard let cloud else {
+            phase = .notShared
+            sharedTripIDs = []
+            return nil
+        }
+        let ownZoneID = CKRecordZone.ID(zoneName: Self.zoneName, ownerName: CKCurrentUserDefaultName)
+        var privateZones: [ShareRoleDiscovery.PrivateZone] = []
+        if let share = try await fetchZoneWideShare(in: cloud.privateCloudDatabase, zoneID: ownZoneID) {
+            if !allowWhilePaused, accountCheckQueue.isPaused { return nil }
+            if let tripIDs = try await fetchSharedTripIDs(in: cloud.privateCloudDatabase, zoneID: ownZoneID) {
+                privateZones.append(Self.privateZoneObservation(zoneName: Self.zoneName, share: share, tripIDs: tripIDs))
+            }
+        }
+        if !allowWhilePaused, accountCheckQueue.isPaused { return nil }
+
+        let allSharedZones = try await cloud.sharedCloudDatabase.allRecordZones()
+        if !allowWhilePaused, accountCheckQueue.isPaused { return nil }
+        var sharedZones: [ShareRoleDiscovery.SharedZone] = []
+        for zone in allSharedZones {
+            let share: CKShare?
+            if zone.zoneID.zoneName == Self.zoneName {
+                share = try await fetchZoneWideShare(in: cloud.sharedCloudDatabase, zoneID: zone.zoneID)
+                if !allowWhilePaused, accountCheckQueue.isPaused { return nil }
+            } else {
+                share = nil
+            }
+            sharedZones.append(Self.sharedZoneObservation(zone: zone, share: share))
+        }
+        return ShareRoleDiscovery.Snapshot(
+            currentAccountID: accountID,
+            zoneName: Self.zoneName,
+            privateZones: privateZones,
+            sharedZones: sharedZones
+        )
     }
 
     private func fetchZoneWideShare(in database: CKDatabase, zoneID: CKRecordZone.ID) async throws -> CKShare? {
@@ -2624,7 +2651,14 @@ final class SharingController {
     /// stopping any prior engine first so each `CKDatabase` never hosts more
     /// than one `CKSyncEngine`.
     private func rebuildEngines(folder: URL) async throws {
-        guard !lockedForAccountSwitch, let cloud, let modelContainer, let accounts else { return }
+        guard !lockedForAccountSwitch else { return }
+        #if DEBUG
+        if let testOnRebuildEngines {
+            try await testOnRebuildEngines(folder)
+            return
+        }
+        #endif
+        guard let cloud, let modelContainer, let accounts else { return }
         if ownZoneKey == nil {
             do {
                 let resolution = try await OwnZoneKeychain.resolveKey(
@@ -2941,7 +2975,7 @@ final class SharingController {
     /// together.
     private func observeSaves() {
         guard saveObserver == nil else { return }
-        saveObserver = SyncSaveFilter.observeSaves(spaces: [.shared, .own]) { [weak self] changes, source in
+        saveObserver = SyncSaveFilter.observeSaves(spaces: [.shared, .own, .circle]) { [weak self] changes, source in
             guard let self else { return }
             if let source, self.engineContextIDs.contains(source) { return }
             self.unsyncedChanges.merge(changes)
@@ -3752,6 +3786,10 @@ extension SharingController {
         )
     }
 
+    func testDiscoverRole(accountID: String, store: SyncStateStore, rebuildWhenNone: Bool = true) async throws {
+        try await discoverRole(accountID: accountID, store: store, allowWhilePaused: true, rebuildWhenNone: rebuildWhenNone)
+    }
+
     func testConfigureExitProblem(
         _ problem: ShareExit.Reason,
         lastError: String?,
@@ -3782,6 +3820,10 @@ extension SharingController {
         if let privateEngine {
             await wireAndStartEngine(privateEngine, isSharedDB: false, startLive: false)
         }
+    }
+
+    func testObserveSaves() {
+        observeSaves()
     }
 }
 #endif
