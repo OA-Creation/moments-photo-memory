@@ -55,7 +55,7 @@ final class PhoneDailyQuickSend {
     @ObservationIgnored private let container: ModelContainer; @ObservationIgnored private let sharing: SharingController?
     @ObservationIgnored private let previews: SharedPreviewFiles?; @ObservationIgnored private let dailyCirclesEnabledProvider: @MainActor () -> Bool
     @ObservationIgnored private let onMomentsChanged: (@MainActor () -> Void)?; @ObservationIgnored private var sendQueue: DailySendQueue!
-    @ObservationIgnored private let faceMatcher: OnDemandFaceMatcher; @ObservationIgnored private var activeBannerMeta: (draftID: String, names: [String], initials: [String])?
+    @ObservationIgnored private let faceMatcher: OnDemandFaceMatcher; @ObservationIgnored private var activeBannerMeta: (draftID: String, names: [String], initials: [String], isCoupleOnly: Bool)?
     @ObservationIgnored private var bannerMirrorTask: Task<Void, Never>?
     @ObservationIgnored private var rejectedBannerDismissTask: Task<Void, Never>?
     @ObservationIgnored private let rejectedBannerDismissDelay: Duration
@@ -152,7 +152,7 @@ final class PhoneDailyQuickSend {
             dismissedFailedDraftIDs.remove(item.id)
             isColdLaunchSession = false; lastRestoredDraft = nil
             lastSendMemory = DailyRecipientPolicy.Memory(recipients: item.draft.recipients, sentAt: item.draft.queuedAt)
-            activeBannerMeta = (item.id, recipientNames, avatarInitials)
+            activeBannerMeta = (item.id, recipientNames, avatarInitials, item.draft.recipients == [.couple])
             rejectedBannerDismissTask?.cancel(); rejectedBannerDismissTask = nil
             syncUndoBanner(); startBannerMirrorLoop()
         }
@@ -174,7 +174,7 @@ final class PhoneDailyQuickSend {
             sendKeysByDraftID[queued.id] = makeDedupeKey(for: queued.draft)
             isColdLaunchSession = false; lastRestoredDraft = nil
             lastSendMemory = DailyRecipientPolicy.Memory(recipients: queued.draft.recipients, sentAt: queued.draft.queuedAt)
-            activeBannerMeta = (queued.id, recipientNames, avatarInitials)
+            activeBannerMeta = (queued.id, recipientNames, avatarInitials, queued.draft.recipients == [.couple])
             syncUndoBanner(); startBannerMirrorLoop()
         }
         return result
@@ -200,7 +200,7 @@ final class PhoneDailyQuickSend {
         }
         if sendQueue.lastUndoRejectionDraftID == draftID, let meta = activeBannerMeta {
             bannerMirrorTask?.cancel(); bannerMirrorTask = nil
-            activeUndoBanner = UndoSendBannerState(draftID: meta.draftID, recipientNames: meta.names, avatarInitials: meta.initials, remainingSeconds: 0, progress: 0, undoRejected: true)
+            activeUndoBanner = UndoSendBannerState(draftID: meta.draftID, recipientNames: meta.names, avatarInitials: meta.initials, isCoupleOnly: meta.isCoupleOnly, remainingSeconds: 0, progress: 0, undoRejected: true)
             scheduleRejectedBannerDismiss(for: meta.draftID)
         }
         return nil
@@ -382,7 +382,7 @@ final class PhoneDailyQuickSend {
         guard let active = sendQueue.activeCountdownItem, let meta = activeBannerMeta, active.id == meta.draftID else {
             if activeUndoBanner?.undoRejected != true { activeUndoBanner = nil }; return
         }
-        activeUndoBanner = UndoSendBannerState(draftID: active.id, recipientNames: meta.names, avatarInitials: meta.initials, remainingSeconds: sendQueue.remainingUndoSeconds, progress: sendQueue.remainingUndoProgress)
+        activeUndoBanner = UndoSendBannerState(draftID: active.id, recipientNames: meta.names, avatarInitials: meta.initials, isCoupleOnly: meta.isCoupleOnly, remainingSeconds: sendQueue.remainingUndoSeconds, progress: sendQueue.remainingUndoProgress)
     }
 
     private static func makeDispatcher(container: ModelContainer, sharing: SharingController?, previews: SharedPreviewFiles?) -> any DailySendDispatcher {

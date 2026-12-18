@@ -2,7 +2,8 @@ import XCTest
 
 /// Release tour, a photo and its memories, where one writes (package U3).
 /// Covers B1/B2/E3/offline (05-01..05-04), B3 AI settled + "About this place"
-/// (05-05), and C10 "Earlier versions" sheet (05-06).
+/// (05-05), C10 "Earlier versions" sheet (05-06), and S5a quick-send sheets
+/// behind DailyCirclesFlag (05-07..05-09).
 final class WritingTourUITests: PhoneTourCase {
     func test05Writing() {
         begin("05", "写回忆", open: "memory/demo-memory-D0017-me")
@@ -43,6 +44,45 @@ final class WritingTourUITests: PhoneTourCase {
             shot("06", "以前的版本", when: "writing.earlierVersions.sheet", else: "点开以前的版本后没弹出面板")
         } else {
             missing("06", "以前的版本", "没找到以前的版本入口按钮")
+        }
+
+        // Reuse one -MomentsDailyCircles YES launch for the three S5a quick-send sheets.
+        relaunch(open: "photo/D0028", more: ["-MomentsDailyCircles", "YES"])
+        if let prompt = find("writing.prompt") {
+            prompt.tap()
+        }
+        if let pill = find("writing.recipient.pill") {
+            pill.tap()
+            shot("07", "收件人多选面板", when: "recipient.picker.sheet", else: "点收件人胶囊后没弹出收件人面板")
+
+            if let newCircle = find("recipient.picker.newCircle") {
+                newCircle.tap()
+                shot("08", "新建日常小群面板", when: "circle.manage.sheet", else: "点新建小群后没弹出建群面板")
+                find("circle.manage.close")?.tap()
+            } else {
+                missing("08", "新建日常小群面板", "没找到新建小群入口")
+            }
+
+            if let pillAgain = find("writing.recipient.pill") {
+                pillAgain.tap()
+                if let systemShare = find("recipient.picker.action.systemShare") {
+                    systemShare.tap()
+                    let shareSheet = app.otherElements["ActivityListView"]
+                    if shareSheet.waitForExistence(timeout: 8) || app.buttons["Close"].waitForExistence(timeout: 4) {
+                        shot("09", "系统分享卡片面板")
+                    } else {
+                        missing("09", "系统分享卡片面板", "点分享给其他朋友后没弹出系统分享面板")
+                    }
+                } else {
+                    missing("09", "系统分享卡片面板", "没找到分享给其他朋友入口")
+                }
+            } else {
+                missing("09", "系统分享卡片面板", "关闭建群面板后没找到收件人胶囊")
+            }
+        } else {
+            missing("07", "收件人多选面板", "没找到右上角收件人胶囊")
+            missing("08", "新建日常小群面板", "因为没打开收件人面板，无法进入新建小群")
+            missing("09", "系统分享卡片面板", "因为没打开收件人面板，无法拉起系统分享")
         }
         finish()
     }

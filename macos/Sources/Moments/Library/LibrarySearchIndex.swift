@@ -240,9 +240,20 @@ enum LibrarySearchIndex {
         var recordKey: String { "Memory/\(id)" }
     }
 
+    private struct PhotoNoteBlindBoxEntry: Sendable, Equatable {
+        let id: String
+        let mediaID: String
+        let text: String
+        let isOwn: Bool
+
+        var recordKey: String { "PhotoNote/\(id)" }
+    }
+
     private struct MemoryBlindBoxTracker: Sendable {
         private var entriesByRow: [PersistentIdentifier: MemoryBlindBoxEntry] = [:]
         private var rowsByMediaID: [String: Set<PersistentIdentifier>] = [:]
+        private var photoNotesByRow: [PersistentIdentifier: PhotoNoteBlindBoxEntry] = [:]
+        private var photoNoteRowsByMediaID: [String: Set<PersistentIdentifier>] = [:]
 
         mutating func set(
             row: PersistentIdentifier,
@@ -269,21 +280,66 @@ enum LibrarySearchIndex {
             }
         }
 
+        mutating func setPhotoNote(
+            row: PersistentIdentifier,
+            entry newEntry: PhotoNoteBlindBoxEntry?,
+            dirtyMediaIDs: inout Set<String>,
+            into changes: inout [String: WrittenTextIndex.Book.Record?]
+        ) {
+            if let oldEntry = photoNotesByRow[row] {
+                photoNoteRowsByMediaID[oldEntry.mediaID]?.remove(row)
+                if photoNoteRowsByMediaID[oldEntry.mediaID]?.isEmpty == true {
+                    photoNoteRowsByMediaID[oldEntry.mediaID] = nil
+                }
+                dirtyMediaIDs.insert(oldEntry.mediaID)
+                if newEntry == nil || newEntry?.id != oldEntry.id {
+                    changes[oldEntry.recordKey] = .some(nil)
+                }
+            }
+            if let newEntry {
+                photoNotesByRow[row] = newEntry
+                photoNoteRowsByMediaID[newEntry.mediaID, default: []].insert(row)
+                dirtyMediaIDs.insert(newEntry.mediaID)
+            } else {
+                photoNotesByRow[row] = nil
+            }
+        }
+
         func flush(
             dirtyMediaIDs: Set<String>,
-            into changes: inout [String: WrittenTextIndex.Book.Record?]
+            into changes: inout [String: WrittenTextIndex.Book.Record?],
+            ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled
         ) {
             for mediaID in dirtyMediaIDs {
                 let rows = rowsByMediaID[mediaID] ?? []
                 let entries = rows.compactMap { entriesByRow[$0] }
-                let hasOwnWritten = entries.contains { entry in
-                    entry.isOwn && !entry.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                }
+                let ownText = entries.first {
+                    $0.isOwn && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                }?.text
+                let hasOwnWritten = ownText != nil
+                var hasMaskedPartnerMemory = false
                 for entry in entries {
                     let isMasked = !entry.isOwn && entry.isSealed && !hasOwnWritten
                     changes[entry.recordKey] = isMasked
                         ? .some(nil)
                         : .photo(id: entry.id, mediaID: entry.mediaID, text: entry.text)
+                    if !entry.isOwn && BlindBoxVisibility.shouldMaskPartner(
+                        partnerText: entry.text,
+                        partnerSealed: entry.isSealed,
+                        ownText: ownText,
+                        surface: .detail,
+                        enabled: ritualsEnabled
+                    ) {
+                        hasMaskedPartnerMemory = true
+                    }
+                }
+                let noteRows = photoNoteRowsByMediaID[mediaID] ?? []
+                for noteRow in noteRows {
+                    guard let note = photoNotesByRow[noteRow] else { continue }
+                    let isNoteMasked = !note.isOwn && hasMaskedPartnerMemory
+                    changes[note.recordKey] = isNoteMasked
+                        ? .some(nil)
+                        : .photo(id: nil, mediaID: note.mediaID, text: note.text)
                 }
             }
         }
@@ -365,6 +421,18 @@ enum LibrarySearchIndex {
                             into: &records
                         )
                         rowIDs[row] = memory.id
+                        rowsByEntity[row.entityName, default: []].insert(row)
+                        continue
+                    }
+                    if let note = model as? PhotoNote {
+                        rowsRead += 1
+                        memoryTracker.setPhotoNote(
+                            row: row,
+                            entry: Self.photoNoteBlindBoxEntry(of: note),
+                            dirtyMediaIDs: &dirtyBlindBoxMediaIDs,
+                            into: &records
+                        )
+                        rowIDs[row] = note.id
                         rowsByEntity[row.entityName, default: []].insert(row)
                         continue
                     }
@@ -1749,6 +1817,8 @@ enum LibrarySearchIndex {
         let records: [(String, WrittenTextIndex.Book.Record)]
         let isMemoryRow: Bool
         let memoryEntry: MemoryBlindBoxEntry?
+        var isPhotoNoteRow: Bool = false
+        var photoNoteEntry: PhotoNoteBlindBoxEntry? = nil
     }
 
     private struct OffMainWrittenResult: Sendable {
@@ -1816,6 +1886,16 @@ enum LibrarySearchIndex {
                                     isMemoryRow: true,
                                     memoryEntry: Self.memoryBlindBoxEntry(of: memory)
                                 ))
+                            } else if let note = model as? PhotoNote {
+                                rows.append(OffMainWrittenRow(
+                                    row: model.persistentModelID,
+                                    id: note.id,
+                                    records: [],
+                                    isMemoryRow: false,
+                                    memoryEntry: nil,
+                                    isPhotoNoteRow: true,
+                                    photoNoteEntry: Self.photoNoteBlindBoxEntry(of: note)
+                                ))
                             } else if let parsed = Self.records(of: model) {
                                 rows.append(OffMainWrittenRow(
                                     row: model.persistentModelID,
@@ -1869,6 +1949,16 @@ enum LibrarySearchIndex {
                                         isMemoryRow: true,
                                         memoryEntry: Self.memoryBlindBoxEntry(of: memory)
                                     ))
+                                } else if let note = model as? PhotoNote {
+                                    incFound.append(OffMainWrittenRow(
+                                        row: row,
+                                        id: note.id,
+                                        records: [],
+                                        isMemoryRow: false,
+                                        memoryEntry: nil,
+                                        isPhotoNoteRow: true,
+                                        photoNoteEntry: Self.photoNoteBlindBoxEntry(of: note)
+                                    ))
                                 } else if let parsed = Self.records(of: model) {
                                     incFound.append(OffMainWrittenRow(
                                         row: row,
@@ -1908,6 +1998,17 @@ enum LibrarySearchIndex {
                         state.memoryTracker.set(
                             row: item.row,
                             entry: item.memoryEntry,
+                            dirtyMediaIDs: &dirtyBlindBoxMediaIDs,
+                            into: &records
+                        )
+                        state.rowIDs[item.row] = item.id
+                        state.rowsByEntity[item.row.entityName, default: []].insert(item.row)
+                        return
+                    }
+                    if item.isPhotoNoteRow {
+                        state.memoryTracker.setPhotoNote(
+                            row: item.row,
+                            entry: item.photoNoteEntry,
                             dirtyMediaIDs: &dirtyBlindBoxMediaIDs,
                             into: &records
                         )
@@ -2272,16 +2373,23 @@ enum LibrarySearchIndex {
         )
     }
 
-    /// The records one non-`Memory` row gives, by key: a note, day or trip
+    nonisolated private static func photoNoteBlindBoxEntry(of note: PhotoNote) -> PhotoNoteBlindBoxEntry {
+        PhotoNoteBlindBoxEntry(
+            id: note.id,
+            mediaID: note.mediaID,
+            text: note.text,
+            isOwn: AuthorNames.isLocal(note.authorAccountID)
+        )
+    }
+
+    /// The records one non-`Memory`/`PhotoNote` row gives, by key: a day or trip
     /// memory, comment or trip name gives one; a place note two when its
-    /// stored key no longer matches its name. `Memory` rows are handled through
-    /// `MemoryBlindBoxTracker` so masked partner blind-box memories never enter
+    /// stored key no longer matches its name. `Memory` and `PhotoNote` rows are
+    /// handled through `MemoryBlindBoxTracker` so masked partner blind-box
+    /// memories and their companion partner `PhotoNote`s never enter
     /// `WrittenTextIndex.Book` until the viewer saves an own memory or the author unseals them.
     nonisolated private static func records(of model: any PersistentModel) -> (id: String, records: [(String, WrittenTextIndex.Book.Record)])? {
         switch model {
-        case let note as PhotoNote:
-            // What was typed before the AI organized it.
-            return (note.id, [("PhotoNote/\(note.id)", .photo(id: nil, mediaID: note.mediaID, text: note.text))])
         case let memory as CollectionMemory:
             let record: WrittenTextIndex.Book.Record
             switch memory.scope {
@@ -2327,6 +2435,18 @@ enum LibrarySearchIndex {
             state.rowsByEntity[row.entityName, default: []].insert(row)
             return
         }
+        if let note = model as? PhotoNote {
+            state.rowsRead += 1
+            state.memoryTracker.setPhotoNote(
+                row: row,
+                entry: Self.photoNoteBlindBoxEntry(of: note),
+                dirtyMediaIDs: &dirtyBlindBoxMediaIDs,
+                into: &changes
+            )
+            state.rowIDs[row] = note.id
+            state.rowsByEntity[row.entityName, default: []].insert(row)
+            return
+        }
         guard let read = records(of: model) else { return }
         state.rowsRead += 1
         let newKeys: [String] = read.records.map(\.0)
@@ -2345,6 +2465,7 @@ enum LibrarySearchIndex {
         into changes: inout [String: WrittenTextIndex.Book.Record?]
     ) {
         state.memoryTracker.set(row: row, entry: nil, dirtyMediaIDs: &dirtyBlindBoxMediaIDs, into: &changes)
+        state.memoryTracker.setPhotoNote(row: row, entry: nil, dirtyMediaIDs: &dirtyBlindBoxMediaIDs, into: &changes)
         for key in state.recordKeysByRow.removeValue(forKey: row) ?? [] { changes[key] = .some(nil) }
         state.rowIDs[row] = nil
         state.rowsByEntity[row.entityName]?.remove(row)

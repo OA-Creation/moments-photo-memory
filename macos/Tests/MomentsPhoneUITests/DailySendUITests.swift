@@ -1,0 +1,122 @@
+import XCTest
+
+/// End-to-end iPhone UI tests for S5a quick-send integration (`WritingPage`
+/// `RecipientSendControl`, `RecipientPickerSheet`, `CircleManageSheet`, and
+/// `PhoneRootView` 5-second `UndoSendBanner`) behind `-MomentsDailyCircles YES`.
+final class DailySendUITests: PhoneUITestCase {
+    func testQuickSendRecipientPickerOnlyMeMorphAndUndoBanner() {
+        launch(open: "photo/D0028", more: ["-MomentsDailyCircles", "YES"])
+
+        // Enter typing mode on an unwritten photo.
+        if let prompt = find("writing.prompt", timeout: 8) {
+            prompt.tap()
+        }
+        let editor = expect("writing.editor", "Typing editor did not appear on unwritten photo")
+        editor.tap()
+        editor.typeText("Fresh coffee downstairs")
+
+        // Top-right combo control appears in typing mode (default Us + paper plane).
+        let pill = expect("writing.recipient.pill", "Recipient avatar pill did not appear in typing mode")
+        XCTAssertEqual(pill.label, "Us", "Default recipient pill should show Us")
+        let initialSend = expect("writing.recipient.send", "Send paper-plane button did not appear")
+        XCTAssertEqual(initialSend.label, "Send daily photo", "Default send button should be paper plane")
+
+        // Open RecipientPickerSheet in .medium detent: primary CTA must be fully visible & hittable without scrolling.
+        pill.tap()
+        _ = expect("recipient.picker.sheet", "RecipientPickerSheet did not open")
+        let mediumConfirm = expect("recipient.picker.confirm", "Primary Send CTA missing in .medium detent")
+        XCTAssertTrue(mediumConfirm.isHittable, "RecipientPickerSheet CTA must be hittable in .medium detent")
+        XCTAssertLessThanOrEqual(mediumConfirm.frame.maxY, app.frame.maxY, "RecipientPickerSheet CTA must not clip below .medium detent")
+        _ = expect("recipient.picker.option.couple", "Default Us option missing in recipient picker")
+        _ = expect("recipient.picker.action.systemShare", "External system share option missing")
+        let onlyMe = expect("recipient.picker.action.onlyMe", "Save for Only Me option missing")
+        onlyMe.tap()
+
+        // Only Me saves privately without showing the daily undo banner.
+        XCTAssertNil(find("daily.undo.banner", timeout: 1.5), "Only Me save must not trigger daily undo banner")
+
+        // Re-enter typing and observe the Only Me morph (pill -> "Only me", send circle -> checkmark "Save for only me").
+        if let editAgain = find("writing.memory.own", timeout: 5) {
+            editAgain.tap()
+        } else if let prompt = find("writing.prompt", timeout: 3) {
+            prompt.tap()
+        }
+        let pillAgain = expect("writing.recipient.pill", "Recipient pill did not reappear when editing")
+        XCTAssertEqual(pillAgain.label, "Only me", "Recipient pill must reflect Only me selection")
+        let sendCheckmark = expect("writing.recipient.send", "Save-for-only-me checkmark button did not appear")
+        XCTAssertEqual(sendCheckmark.label, "Save for only me", "Send button must morph to checkmark for Only me")
+        pillAgain.tap()
+        _ = expect("recipient.picker.sheet", "RecipientPickerSheet did not reopen")
+        let coupleOption = expect("recipient.picker.option.couple", "Us option did not appear")
+        coupleOption.tap()
+        let confirm = expect("recipient.picker.confirm", "Confirm button did not appear")
+        XCTAssertTrue(confirm.isHittable, "Send to Us CTA must stay hittable in .medium detent")
+        confirm.tap()
+
+        // Tapping "Send to Us" directly sends and shows the 5-second UndoSendBanner.
+        let undoBanner = expect("daily.undo.banner", "5-second UndoSendBanner did not appear after tapping Send to Us")
+        XCTAssertTrue(undoBanner.exists)
+        let undoButton = expect("daily.undo.button", "Undo Send button missing on banner")
+        undoButton.tap()
+
+        // Tapping Undo dismisses the banner and restores the writing editor with the exact draft text.
+        XCTAssertTrue(undoBanner.waitForNonExistence(timeout: 3), "UndoSendBanner must dismiss after tapping Undo Send")
+        let restoredEditor = expect("writing.editor", "Undo Send did not restore the writing editor", timeout: 8)
+        let restoredText = (restoredEditor.value as? String) ?? restoredEditor.label
+        XCTAssertTrue(
+            restoredText.contains("Fresh coffee downstairs"),
+            "Undo Send must restore exact draft text into writing.editor; got: \(restoredText)"
+        )
+    }
+
+    func testCreateNewCircleFromRecipientPickerAndMultiSelect() {
+        launch(open: "photo/D0028", more: ["-MomentsDailyCircles", "YES"])
+
+        if let prompt = find("writing.prompt", timeout: 8) {
+            prompt.tap()
+        }
+        let pill = expect("writing.recipient.pill", "Recipient pill did not appear")
+        pill.tap()
+        _ = expect("recipient.picker.sheet", "RecipientPickerSheet did not open")
+
+        let newCircle = expect("recipient.picker.newCircle", "New Circle tile did not appear")
+        newCircle.tap()
+
+        _ = expect("circle.manage.sheet", "CircleManageSheet did not open")
+        _ = expect("circle.privacy.promise", "Privacy promise box missing from CircleManageSheet")
+
+        let nameField = expect("circle.create.nameField", "Circle name field missing")
+        nameField.tap()
+        nameField.typeText("Weekend Coffee")
+
+        let submit = expect("circle.create.submit", "Create circle submit button missing")
+        XCTAssertTrue(submit.isEnabled, "Submit should enable once circle name is entered")
+        submit.tap()
+
+        // "Create Circle and Send" immediately sends to the new circle and shows the 5-second UndoSendBanner.
+        let circleUndoBanner = expect("daily.undo.banner", "Create Circle and Send did not trigger 5-second UndoSendBanner")
+        expect("daily.undo.button", "Undo Send button missing after Create Circle and Send").tap()
+        XCTAssertTrue(circleUndoBanner.waitForNonExistence(timeout: 3), "UndoSendBanner must dismiss after tapping Undo Send")
+
+        // After undoing back to typing mode, reopen picker and confirm the new circle appears and supports multi-select with Us.
+        let pillAfter = expect("writing.recipient.pill", "Recipient pill did not reappear after undoing Create Circle and Send")
+        pillAfter.tap()
+        _ = expect("recipient.picker.sheet", "RecipientPickerSheet did not reopen")
+        let newCircleOption = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Weekend Coffee")).firstMatch
+        XCTAssertTrue(newCircleOption.waitForExistence(timeout: 5), "Created circle Weekend Coffee missing from picker")
+        newCircleOption.tap()
+        let countBadge = expect("recipient.picker.count", "Multi-select count badge did not appear")
+        XCTAssertEqual(countBadge.label, "2 selected", "Multi-select count badge must show 2 selected after adding Weekend Coffee to Us")
+        expect("recipient.picker.close", "Close button missing").tap()
+    }
+
+    func testFlagOffKeepsExistingWritingTopBarUnchanged() {
+        launch(open: "photo/D0028")
+        if let prompt = find("writing.prompt", timeout: 8) {
+            prompt.tap()
+        }
+        _ = expect("writing.editor", "Typing editor did not appear")
+        _ = expect("writing.favorite", "Existing favorite heart button should remain when DailyCirclesFlag is off")
+        XCTAssertNil(find("writing.recipient.pill", timeout: 1.0), "RecipientSendControl must stay hidden when flag is off")
+    }
+}

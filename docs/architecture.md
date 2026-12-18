@@ -35,7 +35,7 @@ Paper design layer, motion, and the boundary of `MomentsCore`.
 
 | What | The one way | Where |
 |---|---|---|
-| Stored data | SwiftData models of the current schema version, with every older version kept and a migration stage for each step | `macos/Sources/Moments/Models.swift` (`SchemaV1` … `SchemaV13`, `MomentsMigrationPlan`), frozen older shapes in `SchemaV7Frozen.swift`, `SchemaV10Frozen.swift` and `SchemaV11Frozen.swift` |
+| Stored data | SwiftData models of the current schema version, with every older version kept and a migration stage for each step | `macos/Sources/Moments/Models.swift` (`SchemaV1` … `SchemaV14`, `MomentsMigrationPlan`), frozen older shapes in `SchemaV7Frozen.swift`, `SchemaV10Frozen.swift` and `SchemaV11Frozen.swift` |
 | Saving | `context.saveOrReport()`: a failed save is logged and shown, never dropped | `macos/Sources/Moments/Diagnostics/SaveProblems.swift` |
 | Logging | `MomentsLog`, the app's one logger | `macos/Sources/Moments/Diagnostics/MomentsLog.swift` |
 | Asking a cloud AI model (organizing a memory, judging a chapter, testing the connection, choosing a chapter's cover) | one request and answer reader for every service, and one reading of its failures by what the person has to do (`AIService`, `AIFailure`); every request through the app's one throttle for its service (`AIThrottle.shared`: background work waits in line, a person's request never does), and many questions through `AIBatch`; the words for each failure in the app | `macos/MomentsCore/Sources/MomentsCore/AI/`, `macos/Sources/Moments/Notes/NoteOrganizers.swift`, `AIFailureWords.swift` |
@@ -225,6 +225,7 @@ screens from here together with the shared app files listed in
 | `macos/Sources/MomentsPhone/Comments` | Replies under a photo's memories (U4; a placeholder until then) |
 | `macos/Sources/MomentsPhone/Debug` | Debug builds only: the test app's self-check page (looks up the Mac's photos by iCloud Photos identifier and times a new photo, for `scripts/iphone_selfcheck.sh`) and the design showcase (every shared piece in light, dark and any text size, opened at launch for `-MomentsPhoneShowcase` via `PhoneShowcase.isRequested`) |
 | `macos/Sources/MomentsPhone/Design` | The iPhone's own look on top of `Paper.swift`: its corners and distances, glass buttons, chips, panels and notices, the tab bar, cards, sheets, avatars, the writer dot, the sent paper plane, the two haptic taps (`docs/design/ui.md`, iPhone) |
+| `macos/Sources/MomentsPhone/Export` | Native half-height export sheets for iPhone ending in the system share sheet (`PhonePostcardSheet`, `PhoneStoryCardSheet`, and shared `PhoneShareActivityBridge` / `PhoneExportFooter`), reusing the shared Core Graphics renderers with zero new permissions and automatic temp-file cleanup |
 | `macos/Sources/MomentsPhone/Moments` | The Moments tab: all-photos 3-column grid grouped newest-first by chapter (and daily life), full-text search, filter sheet integration, and warm-paper empty states |
 | `macos/Sources/MomentsPhone/Recent` | The Recent tab (U5; a placeholder until then) |
 | `macos/Sources/MomentsPhone/Settings` | Settings, opened from the avatar (U7; a placeholder until then) |

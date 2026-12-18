@@ -310,12 +310,15 @@ enum ChapterTranslationSupport {
         }
     }
 
-    /// Collects all partner-written strings in a chapter for L1 batch pre-warm.
+    /// Collects all partner-written strings in a chapter for L1 batch pre-warm,
+    /// skipping sealed blind-box partner photo memories so they are never sent
+    /// to on-device or cloud translation before both people write.
     static func prewarmItems(
         trip: TimelineTrip,
         memories: [CollectionMemory],
         isReceived: Bool,
-        glossary: TranslationGlossary = .empty
+        glossary: TranslationGlossary = .empty,
+        ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled
     ) -> [TranslationItemInput] {
         var items: [TranslationItemInput] = []
         if isReceived {
@@ -329,6 +332,7 @@ enum ChapterTranslationSupport {
         }
         for photo in trip.orderedItems {
             for memory in photo.memories where !memory.isOwn {
+                guard !photo.isMasked(memory, surface: .chapterRead, enabled: ritualsEnabled) else { continue }
                 let refID = memory.memoryID.isEmpty ? memory.id : memory.memoryID
                 items.append(TranslationItemInput(id: refID, text: memory.text, author: .partner, glossary: glossary))
             }

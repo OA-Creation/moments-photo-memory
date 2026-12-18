@@ -144,6 +144,7 @@ struct ChapterReadPage: View {
     @State private var isLoadingFilm = false
     @State private var playingFilm: ChapterFilmPlaybackItem?
     @State private var filmLoadFailed = false
+    @State private var isShowingStoryCard = false
 
     private let scrollSpaceName = "chapter.read.scroll"
 
@@ -269,7 +270,8 @@ struct ChapterReadPage: View {
                     let existing = tripMemories.first(where: \.isOwn)?.text ?? ""
                     editingCollectionMemory = ChapterCollectionMemoryTarget(scope: .trip, scopeKey: chapter.id, title: chapter.name, initialText: existing)
                 },
-                hasManualCover: hasManualCover, onUseAutomaticCover: { shelf.setChapterCover(nil, forChapter: chapter.id) }
+                hasManualCover: hasManualCover, onUseAutomaticCover: { shelf.setChapterCover(nil, forChapter: chapter.id) },
+                onMakeStoryCard: { isShowingStoryCard = true }
             )
         }
 
@@ -301,6 +303,7 @@ struct ChapterReadPage: View {
                 }
             } else {
             ZStack(alignment: .top) {
+            ScrollViewReader { scrollProxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     ChapterReadCover(
@@ -355,6 +358,22 @@ struct ChapterReadPage: View {
                                             chapterPartnerItems: chapterPartnerItems,
                                             onOpenAISettings: openAISettings
                                         )
+                                    }
+                                }
+                            }
+                        }
+
+                        if !visibleDays.isEmpty {
+                            PhoneChapterRouteSection(chapter: chapter, visibleDays: visibleDays, shelfRevision: shelf.revision, calendar: calendar) { (dayID: String) in
+                                let anchorID = PhoneChapterRoutePolicy.dayAnchorID(dayID)
+                                let jumpAnchor = PhoneChapterRoutePolicy.dayJumpAnchor(safeTop: safeTop, containerHeight: containerHeight)
+                                if scrollTracker.dayPositions[dayID] != nil {
+                                    withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) { scrollProxy.scrollTo(anchorID, anchor: jumpAnchor) }
+                                } else {
+                                    scrollProxy.scrollTo(dayID, anchor: .center)
+                                    Task { @MainActor in
+                                        try? await Task.sleep(for: .milliseconds(50))
+                                        withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) { scrollProxy.scrollTo(anchorID, anchor: jumpAnchor) }
                                     }
                                 }
                             }
@@ -445,6 +464,8 @@ struct ChapterReadPage: View {
                                     ) { (minY: Double) in
                                         scrollTracker.updateDayPosition(dayID: day.id, minY: minY)
                                     }
+                                    .id(day.id)
+                                    .phoneChapterRouteDayAnchor(dayID: day.id)
                                 }
                             }
                         }
@@ -486,6 +507,7 @@ struct ChapterReadPage: View {
                         }
                     }
                 )
+            }
             }
 
             makeTopBar(false)
@@ -550,6 +572,15 @@ struct ChapterReadPage: View {
                 _ = shelf.saveCollectionMemory(scope: target.scope, scopeKey: target.scopeKey, text: text)
             }
             .presentationDetents([.medium, .large])
+        }
+        .sheet(isPresented: $isShowingStoryCard) {
+            PhoneStoryCardSheet(
+                chapterTitle: chapter.name,
+                coverPhotoID: resolvedCoverID,
+                coverFocus: resolvedCoverFocus,
+                input: makeStoryCardInput(for: chapter, tripMemories: tripMemories, placeName: chapterPlaceName)
+            )
+            .presentationDetents([.fraction(0.75), .large])
         }
         .chapterRenameAlert(target: $renamingTarget) { (target: ChapterRenameTarget, updatedName: String) in
             _ = shelf.renameChapter(id: target.id, to: updatedName)
@@ -628,6 +659,16 @@ struct ChapterReadPage: View {
     }
 
     // MARK: Pure view-model projections
+
+    private func makeStoryCardInput(for chapter: TimelineTrip, tripMemories: [ChapterReadCollectionMemory], placeName: String?) -> StoryCardInput {
+        var quotes = tripMemories.map { StoryCardQuoteCandidate(text: $0.text, isOwn: $0.isOwn, isChapterMemory: true) }
+        for item in chapter.orderedItems { quotes += item.memories.map { StoryCardQuoteCandidate(text: $0.text, isOwn: $0.isOwn) } }
+        let dateText = chapter.chapterDays(calendar: calendar).map { ChapterDateRange.text($0, locale: locale) } ?? ""
+        return StoryCardInput(
+            title: chapter.name, dateRangeText: dateText, statsText: String(localized: "count.photos", defaultValue: "\(chapter.media.photos) photos"),
+            placeName: placeName, myName: myName, partnerName: partnerName, quotes: quotes
+        )
+    }
 
     private func coverSubtitle(for chapter: TimelineTrip) -> String {
         var parts: [String] = []
@@ -734,6 +775,7 @@ private struct ChapterReadScrollAwareTopBar: View {
     var onWriteTripMemory: (() -> Void)? = nil
     var hasManualCover: Bool = false
     var onUseAutomaticCover: (() -> Void)? = nil
+    var onMakeStoryCard: (() -> Void)? = nil
 
     var body: some View {
         ChapterReadTopBar(
@@ -748,7 +790,8 @@ private struct ChapterReadScrollAwareTopBar: View {
             onRename: onRename,
             onWriteTripMemory: onWriteTripMemory,
             hasManualCover: hasManualCover,
-            onUseAutomaticCover: onUseAutomaticCover
+            onUseAutomaticCover: onUseAutomaticCover,
+            onMakeStoryCard: onMakeStoryCard
         )
     }
 }

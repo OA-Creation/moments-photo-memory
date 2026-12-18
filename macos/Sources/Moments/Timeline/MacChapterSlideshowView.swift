@@ -89,6 +89,7 @@ struct MacSlideshowEntry: Identifiable, Equatable, Sendable {
     let partnerCaption: String?
     let partnerMemoryID: String?
     let thumbnailSource: ThumbnailSource?
+    var hasMaskedPartnerMemory: Bool = false
 }
 
 /// Testable state and playback controller for the Mac chapter slideshow.
@@ -160,7 +161,8 @@ final class MacChapterSlideshowModel {
         trip: TimelineTrip, coverID: String?, itemByID: [String: MediaItem],
         collectionMemories: [CollectionMemory], shortlistIDs: Set<String>,
         personIDsByPhoto: [String: Set<String>], relations: PersonRelations,
-        stackIDForPhoto: (String) -> String?
+        stackIDForPhoto: (String) -> String?,
+        ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled
     ) -> (candidates: [SlideshowCandidate], entriesByID: [String: MacSlideshowEntry], memoryCount: Int, endQuote: String?, endPreviewIDs: [String]) {
         var candidates: [SlideshowCandidate] = []
         var entriesByID: [String: MacSlideshowEntry] = [:]
@@ -169,11 +171,15 @@ final class MacChapterSlideshowModel {
 
         for snapshot in trip.orderedItems {
             let item = itemByID[snapshot.id]
-            let ownText = joinedMemoryText(from: snapshot.memories.filter(\.isOwn))
-            let partnerSnippets = snapshot.memories.filter { !$0.isOwn }
+            let visibleMemories = snapshot.unmaskedMemories(surface: .chapterRead, enabled: ritualsEnabled)
+            let ownText = joinedMemoryText(from: visibleMemories.filter(\.isOwn))
+            let partnerSnippets = visibleMemories.filter { !$0.isOwn }
             let partnerText = joinedMemoryText(from: partnerSnippets)
+            let hasMaskedPartner = ritualsEnabled && snapshot.memories.contains {
+                snapshot.isMasked($0, surface: .chapterRead, enabled: true)
+            }
             if ownText != nil { photoMemoryCount += 1 }
-            if partnerText != nil { photoMemoryCount += 1 }
+            if partnerText != nil || hasMaskedPartner { photoMemoryCount += 1 }
             if firstPhotoQuote == nil { firstPhotoQuote = ownText ?? partnerText }
 
             let isPartnerFavorite = item?.favorites.contains { $0.accountID != MomentsAccount.localID && $0.isFavorite } ?? false
@@ -192,7 +198,8 @@ final class MacChapterSlideshowModel {
             entriesByID[snapshot.id] = MacSlideshowEntry(
                 id: snapshot.id, date: snapshot.date, placeLabel: item?.effectivePlaceName ?? snapshot.placeHint,
                 ownCaption: ownText, partnerCaption: partnerText, partnerMemoryID: partnerSnippets.first?.memoryID,
-                thumbnailSource: item.map(ThumbnailSource.init(item:))
+                thumbnailSource: item.map(ThumbnailSource.init(item:)),
+                hasMaskedPartnerMemory: hasMaskedPartner
             )
         }
 
@@ -426,7 +433,7 @@ struct MacChapterSlideshowView: View {
     private var playbackStage: some View {
         GeometryReader { geo in
             let entry = model.currentEntry
-            let hasCaption = entry?.ownCaption != nil || entry?.partnerCaption != nil
+            let hasCaption = entry?.ownCaption != nil || entry?.partnerCaption != nil || entry?.hasMaskedPartnerMemory == true
             let layout = ChapterSlideshowMacPolicy.stageLayout(in: geo.size, controlsVisible: model.controlsVisible, hasCaption: hasCaption)
             let slideAnimation = Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion)
             let chromeAnimation = Motion.animation(model.controlsVisible ? Motion.fadeIn : Motion.fadeOut, reduceMotion: reduceMotion)
@@ -503,6 +510,23 @@ struct MacChapterSlideshowView: View {
                         accessibilityIDPrefix: "slideshow.caption.partner"
                     )
                 }
+            } else if entry.hasMaskedPartnerMemory {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "envelope")
+                        .font(.caption)
+                        .foregroundStyle(palette.partner)
+                        .padding(.top, 3)
+                        .accessibilityHidden(true)
+                    Text(AuthorNames.label(isOwn: false, myName: model.myName, partnerName: model.partnerName))
+                        .font(.callout.weight(.semibold))
+                        .foregroundStyle(palette.partner)
+                    Text(BlindBoxVisibility.sealedPartnerPlaceholder)
+                        .font(.callout)
+                        .foregroundStyle(palette.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("slideshow.caption.partner.masked")
             }
         }
         .padding(.horizontal, 16).padding(.vertical, 12).frame(maxWidth: maxWidth, alignment: .leading)

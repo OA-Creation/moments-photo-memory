@@ -361,6 +361,351 @@ final class PhoneDailyQuickSendTests: XCTestCase {
             XCTAssertGreaterThan(manageSheet.view.bounds.height, 0)
         }
     }
+
+    func testAutoMatchChipsAndManualProtection() {
+        let couple = DailyRecipientOption(recipient: .couple, name: "Us", kind: .couple, memberCount: 2, avatarInitials: ["M", "L"])
+        let friends = DailyRecipientOption(recipient: .circle(id: "friends"), name: "Close Friends", kind: .group, memberCount: 3, avatarInitials: ["J", "A"])
+        var state = DailyQuickSendState(hasPartnerShare: true, circles: [friends], coupleOption: couple)
+        let group = PersonBindingResolution(
+            matchedPersonIDs: ["p-partner", "p-friend"], targets: [.partner, .circle("friends")],
+            deliveryMode: .preselectConfirm, degradedFromAutoSend: true, partnerAutoSendEligibleAlone: true
+        )
+        XCTAssertTrue(state.applyAutomaticMatch(resolution: group, matchedNames: ["Lina", "Jie"]))
+        XCTAssertTrue(state.isDegradedGroupPhoto)
+        XCTAssertEqual(state.controlMode, .autoPreselectChips([couple, friends]))
+        state.removeAutoSelectedChip(.circle(id: "friends"))
+        XCTAssertEqual(state.selectedRecipients, [.couple])
+        XCTAssertFalse(state.isDegradedGroupPhoto)
+        XCTAssertFalse(state.applyAutomaticMatch(resolution: group, matchedNames: ["Lina", "Jie"]))
+    }
+
+    func testQuickSendSheetCTAsAndMissingQuickSendDoNotForceUnwrap() async throws {
+        // 1. Missing daily.quickSend must throw CircleSharingError.notReady instead of force-unwrapping.
+        do {
+            _ = try await WritingQuickSendActions.createCircle(
+                name: "Weekend Coffee",
+                ownerDisplayName: "Maple",
+                quickSend: nil
+            )
+            XCTFail("Expected CircleSharingError.notReady when quickSend is nil")
+        } catch let error as CircleSharingError {
+            XCTAssertEqual(error, .notReady)
+        }
+
+        // 2. RecipientPickerSheet primary CTA ("Send to …" and "Save for Only Me") triggers send for both shared recipients and Only Me, never for empty.
+        let couple = DailyRecipientOption(recipient: .couple, name: "Us", kind: .couple, memberCount: 2, avatarInitials: ["M", "S"])
+        let friends = DailyRecipientOption(recipient: .circle(id: "c1"), name: "Coffee", kind: .group, memberCount: 3, avatarInitials: ["C"])
+        let coupleState = DailyQuickSendState(hasPartnerShare: true, circles: [friends], coupleOption: couple)
+        XCTAssertTrue(WritingQuickSendActions.shouldSendOnPickerConfirm(state: coupleState), "Send to Us CTA must send immediately")
+
+        var circleOnlyState = coupleState
+        circleOnlyState.setManualRecipients([.circle(id: "c1")])
+        XCTAssertTrue(WritingQuickSendActions.shouldSendOnPickerConfirm(state: circleOnlyState), "Send to circle CTA must send immediately")
+
+        var onlyMeState = coupleState
+        onlyMeState.selectOnlyMe()
+        XCTAssertTrue(WritingQuickSendActions.shouldSendOnPickerConfirm(state: onlyMeState), "Save for Only Me CTA must save immediately")
+
+        let emptyState = DailyQuickSendState(hasPartnerShare: false, circles: [], coupleOption: couple)
+        XCTAssertFalse(WritingQuickSendActions.shouldSendOnPickerConfirm(state: emptyState), "Empty selection must not send")
+
+        // 3. CircleManageSheet "Create Circle and Send" sends only when creation succeeds in sendAfterCreating mode.
+        XCTAssertTrue(WritingQuickSendActions.shouldSendAfterCircleCreate(mode: .create(sendAfterCreating: true), didCreate: true))
+        XCTAssertFalse(WritingQuickSendActions.shouldSendAfterCircleCreate(mode: .create(sendAfterCreating: true), didCreate: false))
+        XCTAssertFalse(WritingQuickSendActions.shouldSendAfterCircleCreate(mode: .create(sendAfterCreating: false), didCreate: true))
+        XCTAssertFalse(WritingQuickSendActions.shouldSendAfterCircleCreate(mode: .manage, didCreate: true))
+    }
+
+    func testUndoDailySendRestoresLocalOnlyRecentPhotoAfterDismissAndTabSwitch() async throws {
+        let session = try PhoneSession.openInMemory(scenario: .threeChapters, startsStore: true)
+        let provider = SyntheticRecentPhotosProvider(authorizationStatus: .authorized)
+        let controller = RecentPhotosController(provider: provider)
+        let dayStore = RecentDayMemoryStore(persistsIn: nil)
+        let localPhotoID = "local-only-undo-42"
+        let localPhoto = RecentLocalPhoto(
+            id: localPhotoID,
+            localAssetID: "synth-local-only-42",
+            libraryPhotoID: nil,
+            date: Date(timeIntervalSince1970: 1_764_750_000)
+        )
+        var persistedText = ""
+        let deck = PhoneRecentPhotoDeck(
+            photos: [localPhoto],
+            photosController: controller,
+            dayMemoryStore: dayStore,
+            onPersistDraft: { text, photo in
+                if photo.id == localPhotoID { persistedText = text }
+            }
+        )
+
+        let router = PhoneRouter()
+        router.openRecentLocalPhoto(localPhotoID, deck: deck)
+        XCTAssertNotNil(router.recentLocalDeck)
+
+        let coordinator = PhoneDailyQuickSend(
+            container: try makeInMemoryContainer(),
+            dailyCirclesEnabled: { true }
+        )
+        let jpeg = try makeJPEGData()
+        let draft = DailySendDraft(
+            id: "local-undo-draft-1",
+            recipients: [.couple],
+            remarkText: "Morning espresso by the window",
+            photosLocalIdentifier: localPhotoID
+        )
+        guard case .success(let item) = coordinator.enqueueSend(
+            draft: draft,
+            imageSource: .encodedData(jpeg),
+            recipientNames: ["Us"],
+            hasPartnerShare: true
+        ) else {
+            return XCTFail("Local-only quick send should enqueue")
+        }
+
+        // WritingPage retains the deck across the 5 s undo window, then dismisses (which clears recentLocalDeck).
+        router.retainRecentLocalDeckForUndo(deck, draftID: item.id)
+        router.recentPath.removeAll()
+        XCTAssertNil(router.recentLocalDeck, "Dismissing WritingPage still releases active recentLocalDeck")
+
+        // User switches away to Chapters during the 5-second undo window, then taps Undo Send.
+        router.tab = .chapters
+        let restored = try XCTUnwrap(coordinator.undoActiveSend())
+        let didRestore = PhoneDailyUndoRestorer.restore(
+            restored: restored,
+            shelf: session.shelf,
+            actions: session.actions,
+            router: router
+        )
+
+        XCTAssertTrue(didRestore, "Undo must restore local-only Recent photo after dismiss")
+        XCTAssertEqual(persistedText, "Morning espresso by the window", "Restored remark must be written back to the local deck")
+        XCTAssertEqual(router.tab, .recent, "Undo must return to the Recent tab")
+        XCTAssertNotNil(router.recentLocalDeck, "Undo must reinstate recentLocalDeck for reopened WritingPage")
+        XCTAssertEqual(router.recentPath, [.recentLocalPhoto(localPhotoID, opensForWriting: true)], "Undo must reopen WritingPage in typing mode")
+        XCTAssertNil(router.undoRecentLocalDeck, "Retained undo deck must be consumed once restored")
+
+        // Clearing on countdown expiry / account switch releases any retained undo deck cleanly.
+        router.retainRecentLocalDeckForUndo(deck, draftID: "other-draft")
+        router.clearUndoRecentLocalDeck()
+        XCTAssertNil(router.undoRecentLocalDeck)
+    }
+
+    func testDailyQuickSendOnLibraryPhotoNeverCommitsChapterMemoryEvenAfterAutosaveAndUndo() async throws {
+        let wasReplicaEnabled = PhotoReplica.isEnabled
+        PhotoReplica.isEnabled = true
+        defer { PhotoReplica.isEnabled = wasReplicaEnabled }
+
+        let session = try PhoneSession.openInMemory(scenario: .threeChapters, startsStore: true)
+        let deadline = ContinuousClock.now + .seconds(10)
+        while ContinuousClock.now < deadline {
+            if await session.shelf.refresh(), session.shelf.isBuilt, !session.shelf.cards.isEmpty { break }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+
+        // Locate an unwritten library photo and a second library photo for baseline-preservation check.
+        let allItems = try session.container.mainContext.fetch(FetchDescriptor<MediaItem>())
+        let unwrittenItem = try XCTUnwrap(allItems.first(where: { $0.ownMemory == nil && session.shelf.photo(id: $0.id) != nil }))
+        let unwrittenID = unwrittenItem.id
+        let finishedBefore = session.actions.memoryFinishedCount[unwrittenID] ?? 0
+
+        // Simulate typing on the unwritten library photo, including a >1.2 s pause that flushes an intermediate draft.
+        session.actions.beginWriting(for: unwrittenID)
+        session.actions.updateDraft("Daily-only coffee snap", for: unwrittenID)
+        XCTAssertTrue(session.actions.saveDraft(for: unwrittenID))
+        XCTAssertEqual(unwrittenItem.ownMemory?.text, "Daily-only coffee snap", "Intermediate autosave wrote a draft row")
+
+        // Daily quick-send discards chapter writing without committing a chapter Memory or running AI.
+        session.actions.discardWritingForDailyQuickSend(for: unwrittenID)
+        XCTAssertNil(unwrittenItem.ownMemory, "Daily quick-send must not leave a permanent chapter Memory behind")
+        XCTAssertEqual(session.actions.memoryFinishedCount[unwrittenID] ?? 0, finishedBefore)
+        XCTAssertFalse(session.actions.isOrganizingMemory(for: unwrittenID))
+        XCTAssertNil(session.actions.memoryDrafts[unwrittenID])
+
+        // Tapping 5-second Undo restores the draft text into WritingPage without committing a chapter Memory.
+        let router = PhoneRouter()
+        router.tab = .chapters
+        let restoredDraft = DailySendDraft(
+            id: "lib-undo-1",
+            recipients: [.couple],
+            remarkText: "Daily-only coffee snap",
+            photosLocalIdentifier: unwrittenID
+        )
+        XCTAssertTrue(PhoneDailyUndoRestorer.restore(
+            restored: restoredDraft,
+            shelf: session.shelf,
+            actions: session.actions,
+            router: router
+        ))
+        XCTAssertEqual(session.actions.memoryText(for: unwrittenID), "Daily-only coffee snap")
+        XCTAssertNil(unwrittenItem.ownMemory, "Undo restore must keep chapter Memory empty until user explicitly saves")
+        XCTAssertEqual(router.chaptersPath.last, .photo(unwrittenID, memoryID: nil, opensForWriting: true))
+
+        // On a library photo that already has an existing chapter Memory, daily quick-send preserves it bit-for-bit.
+        let existingItem = try XCTUnwrap(allItems.first(where: { $0.id != unwrittenID && $0.ownMemory != nil }))
+        let existingID = existingItem.id
+        let originalText = try XCTUnwrap(existingItem.ownMemory?.text)
+        let originalRevisionsCount = existingItem.ownMemory?.revisions.count ?? 0
+        session.actions.beginWriting(for: existingID)
+        session.actions.updateDraft("Temporary daily remark", for: existingID)
+        XCTAssertTrue(session.actions.saveDraft(for: existingID))
+        session.actions.discardWritingForDailyQuickSend(for: existingID)
+        XCTAssertEqual(existingItem.ownMemory?.text, originalText, "Existing chapter Memory must be rolled back to its pre-sitting text")
+        XCTAssertEqual(existingItem.ownMemory?.revisions.count ?? 0, originalRevisionsCount, "Intermediate edit revision must be rolled back")
+    }
+
+    func testRecipientPickerCTAFitsInsideMediumDetentHeight() {
+        let couple = DailyRecipientOption(recipient: .couple, name: "Us", kind: .couple, memberCount: 2, avatarInitials: ["M", "S"])
+        let state = DailyQuickSendState(hasPartnerShare: true, circles: [], coupleOption: couple)
+        var mutableState = state
+        let binding = Binding(get: { mutableState }, set: { mutableState = $0 })
+        let mediumHeight: CGFloat = 420
+        let host = UIHostingController(
+            rootView: RecipientPickerSheet(
+                state: binding, avatarsByRecipient: [:],
+                onCreateCircle: {}, onShareExternalCard: {}, onConfirm: {}, onClose: {}
+            )
+            .environment(\.colorScheme, .light)
+        )
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: mediumHeight))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.frame = window.bounds
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        func findConfirmFrame(in view: UIView) -> CGRect? {
+            if view.accessibilityIdentifier == "recipient.picker.confirm" {
+                return view.convert(view.bounds, to: window)
+            }
+            if let elements = view.accessibilityElements {
+                for element in elements {
+                    if let acc = element as? NSObject,
+                       (acc as? UIAccessibilityIdentification)?.accessibilityIdentifier == "recipient.picker.confirm" {
+                        let frame = (acc as? UIAccessibilityElement)?.accessibilityFrameInContainerSpace ?? .zero
+                        if frame.height > 0 { return frame }
+                    }
+                }
+            }
+            for sub in view.subviews {
+                if let found = findConfirmFrame(in: sub) { return found }
+            }
+            return nil
+        }
+
+        if let ctaFrame = findConfirmFrame(in: host.view) {
+            XCTAssertGreaterThan(ctaFrame.height, 30)
+            XCTAssertLessThanOrEqual(ctaFrame.maxY, mediumHeight, "RecipientPickerSheet CTA must not be clipped below .medium detent")
+        } else {
+            // Confirm button is pinned outside UIScrollView's content area in a safeAreaInset container.
+            func hasScrollViewWithPinnedBottomSibling(in view: UIView) -> Bool {
+                var scrollFrames: [CGRect] = []
+                var nonScrollBottomViews: [CGRect] = []
+                func walk(_ current: UIView) {
+                    if current is UIScrollView {
+                        scrollFrames.append(current.convert(current.bounds, to: window))
+                        return
+                    }
+                    let frame = current.convert(current.bounds, to: window)
+                    if frame.minY > mediumHeight * 0.65 && frame.maxY <= mediumHeight + 1 && frame.height >= 44 && frame.height <= 120 {
+                        nonScrollBottomViews.append(frame)
+                    }
+                    for sub in current.subviews { walk(sub) }
+                }
+                walk(view)
+                return !scrollFrames.isEmpty && !nonScrollBottomViews.isEmpty
+            }
+            XCTAssertTrue(hasScrollViewWithPinnedBottomSibling(in: host.view), "CTA must stay pinned in bottom safeAreaInset within .medium detent")
+        }
+        window.isHidden = true
+    }
+
+    func testUndoBannerUsesBothUsInitialsAndNeverInjectsCoupleFacesForFriendCircles() async throws {
+        let couple = DailyRecipientOption(recipient: .couple, name: "Us", kind: .couple, memberCount: 2, avatarInitials: ["M", "S"])
+        let coffee = DailyRecipientOption(recipient: .circle(id: "c-coffee"), name: "Weekend Coffee", kind: .group, memberCount: 2, avatarInitials: ["J", "A"])
+        let solo = DailyRecipientOption(recipient: .circle(id: "c-solo"), name: "Mom", kind: .group, memberCount: 1, avatarInitials: ["W"])
+
+        // 1. Initials: single "Us" keeps BOTH initials ["M", "S"], single 2-member circle keeps ["J", "A"], single 1-member keeps ["W"], multi-select takes leading initial per target.
+        XCTAssertEqual(WritingQuickSendActions.bannerAvatarInitials(for: [couple]), ["M", "S"])
+        XCTAssertEqual(WritingQuickSendActions.bannerAvatarInitials(for: [coffee]), ["J", "A"])
+        XCTAssertEqual(WritingQuickSendActions.bannerAvatarInitials(for: [solo]), ["W"])
+        XCTAssertEqual(WritingQuickSendActions.bannerAvatarInitials(for: [couple, coffee]), ["M", "J"])
+
+        // 2. PhoneDailyQuickSend sets isCoupleOnly ONLY for [.couple] sends, never for 1 friend circle or multi-circle sends.
+        let container = try makeInMemoryContainer()
+        let coordinator = PhoneDailyQuickSend(container: container, dailyCirclesEnabled: { true })
+        let created = try await coordinator.createCircle(name: "Weekend Coffee")
+        let jpeg = try makeJPEGData()
+        let selfFace = Image(systemName: "person.circle")
+        let partnerFace = Image(systemName: "person.circle.fill")
+
+        // Couple-only send -> isCoupleOnly == true, couple faces allowed, both initials preserved.
+        let coupleDraft = DailySendDraft(id: "banner-couple", recipients: [.couple], remarkText: "Hi")
+        guard case .success = coordinator.enqueueSend(
+            draft: coupleDraft,
+            imageSource: .encodedData(jpeg),
+            recipientNames: ["Us"],
+            avatarInitials: WritingQuickSendActions.bannerAvatarInitials(for: [couple]),
+            hasPartnerShare: true
+        ) else { return XCTFail("Couple send should enqueue") }
+        let coupleBanner = try XCTUnwrap(coordinator.activeUndoBanner)
+        XCTAssertTrue(coupleBanner.isCoupleOnly)
+        XCTAssertEqual(coupleBanner.avatarInitials, ["M", "S"])
+        XCTAssertEqual(PhoneDailyUndoBannerAvatars.resolve(for: coupleBanner, selfFace: selfFace, partnerFace: partnerFace).count, 2)
+        _ = coordinator.undoActiveSend()
+
+        // Single friend circle -> recipientNames.count == 1, yet isCoupleOnly MUST be false and couple faces MUST NOT be injected.
+        let friendDraft = DailySendDraft(id: "banner-friend", recipients: [.circle(id: created.id)], remarkText: "Latte")
+        guard case .success = coordinator.enqueueSend(
+            draft: friendDraft,
+            imageSource: .encodedData(jpeg),
+            recipientNames: [created.name],
+            avatarInitials: ["W"],
+            hasPartnerShare: true
+        ) else { return XCTFail("Friend circle send should enqueue") }
+        let friendBanner = try XCTUnwrap(coordinator.activeUndoBanner)
+        XCTAssertEqual(friendBanner.recipientNames.count, 1)
+        XCTAssertFalse(friendBanner.isCoupleOnly, "Single friend circle must never be flagged as couple-only")
+        XCTAssertTrue(
+            PhoneDailyUndoBannerAvatars.resolve(for: friendBanner, selfFace: selfFace, partnerFace: partnerFace).isEmpty,
+            "Couple faces must never be shown for a single friend circle"
+        )
+        _ = coordinator.undoActiveSend()
+
+        // Multi-target (Us + friend circle) -> isCoupleOnly MUST be false and couple faces MUST NOT be injected.
+        let multiDraft = DailySendDraft(id: "banner-multi", recipients: [.couple, .circle(id: created.id)], remarkText: "Both")
+        guard case .success = coordinator.enqueueSend(
+            draft: multiDraft,
+            imageSource: .encodedData(jpeg),
+            recipientNames: ["Us", created.name],
+            avatarInitials: ["M", "W"],
+            hasPartnerShare: true
+        ) else { return XCTFail("Multi-target send should enqueue") }
+        let multiBanner = try XCTUnwrap(coordinator.activeUndoBanner)
+        XCTAssertFalse(multiBanner.isCoupleOnly)
+        XCTAssertTrue(PhoneDailyUndoBannerAvatars.resolve(for: multiBanner, selfFace: selfFace, partnerFace: partnerFace).isEmpty)
+        _ = coordinator.undoActiveSend()
+    }
+
+    func testQuickSendFailureMessageSurfacesRealErrorsAndIgnoresDuplicateTap() {
+        XCTAssertNil(WritingQuickSendActions.failureMessage(for: .duplicateDraftID))
+        XCTAssertNil(WritingQuickSendActions.failureMessage(for: .featureDisabled))
+        XCTAssertEqual(WritingQuickSendActions.failureMessage(for: .invalidRecipients)?.isEmpty, false)
+        XCTAssertEqual(WritingQuickSendActions.failureMessage(for: .targetSlotUnavailable)?.isEmpty, false)
+        XCTAssertEqual(WritingQuickSendActions.failureMessage(for: .previewRenderFailed)?.isEmpty, false)
+        XCTAssertEqual(WritingQuickSendActions.failureMessage(for: .persistenceFailed)?.isEmpty, false)
+        XCTAssertEqual(WritingQuickSendActions.failureMessage(for: .dispatchFailed("offline"))?.isEmpty, false)
+
+        let couple = DailyRecipientOption(recipient: .couple, name: "Us", kind: .couple, memberCount: 2, avatarInitials: ["M", "S"])
+        let state = DailyQuickSendState(hasPartnerShare: true, circles: [], coupleOption: couple)
+        let host = UIHostingController(rootView: WritingQuickSendHintBar(
+            state: state,
+            errorMessage: WritingQuickSendActions.failureMessage(for: .targetSlotUnavailable)
+        ))
+        host.view.frame = CGRect(x: 0, y: 0, width: 350, height: 120)
+        host.view.layoutIfNeeded()
+        XCTAssertGreaterThan(host.view.bounds.height, 0)
+    }
 }
 
 private struct FailingOrRecordingDispatcher: DailySendDispatcher {

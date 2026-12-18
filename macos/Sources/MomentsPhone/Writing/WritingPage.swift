@@ -237,6 +237,7 @@ struct WritingPage: View {
     @Environment(PhoneThumbnails.self) private var thumbnails
     @Environment(PhoneRouter.self) private var router
     @Environment(PhonePeople.self) private var people: PhonePeople?
+    @Environment(PhoneDailyStore.self) private var daily: PhoneDailyStore?
     @Environment(\.writingSupplementary) private var writingSupplementary
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
@@ -274,6 +275,7 @@ struct WritingPage: View {
     @State private var photoBrightness: Double?
     @State private var isShowingPlaceDescription = false
     @State private var isShowingExpandedEditor = false
+    @State private var isShowingPostcard = false
     @State private var skipNextPlaceAnimation = false
     @State private var presentingVersions: WritingMemoryVersionHistory?
     @State private var activeCommentTarget: CommentsComposerTarget?
@@ -284,6 +286,14 @@ struct WritingPage: View {
     @State private var localDraftText = ""
     @State private var localDraftBaseline = ""
     @State private var localAutosaveTask: Task<Void, Never>?
+    @State private var quickSendState: DailyQuickSendState?
+    @State private var quickSendErrorMessage: String?
+    @State private var isShowingRecipientPicker = false
+    @State private var circleSheet: WritingCircleSheetPresentation?
+    @State private var pendingSendAfterCircleCreate = false
+    @State private var didSendDailyQuickSend = false
+    @State private var externalShareItems: [Any]?
+    @State private var quickSendManualFlag = QuickSendManualFlag()
 
     @State private var backShown = false
     @State private var trailingShown = false
@@ -675,6 +685,7 @@ struct WritingPage: View {
                         isFavorite: isFavorite,
                         hasPhoto: hasDisplayablePhoto,
                         showsFavorite: photo != nil,
+                        showsPostcard: photo != nil && photo?.kindRaw != MediaKind.video.rawValue,
                         glass: topBarGlass
                     )
                         .padding(.horizontal, PhoneMetrics.screenInset)
@@ -767,6 +778,9 @@ struct WritingPage: View {
         .phoneFeedback(.closeThreshold, crossed: crossedCloseThreshold)
         .onAppear {
             isDismissing = false
+            pendingSendAfterCircleCreate = false
+            didSendDailyQuickSend = false
+            quickSendErrorMessage = nil
             refreshWindowMetrics()
             if lockedPagingScope == nil {
                 lockedPagingScope = WritingPagingScope.resolve(tab: router.tab, path: router.rootPath)
@@ -792,9 +806,10 @@ struct WritingPage: View {
                 }
                 if isPhotoZoomed {
                     isPhotoZoomed = false
+        quickSendErrorMessage = nil
                     zoomResetToken += 1
                 }
-            } else if wasFocused && !isShowingExpandedEditor && !isDismissing {
+            } else if wasFocused && !isShowingExpandedEditor && !isShowingQuickSendModal && !isDismissing {
                 commitWritingIfNeeded(settleToReading: true)
             }
             syncZoomSessionState()
@@ -820,7 +835,9 @@ struct WritingPage: View {
         .onDisappear {
             videoController.stop()
             livePhotoLoader.stop()
-            commitWritingIfNeeded(settleToReading: false)
+            if !didSendDailyQuickSend {
+                commitWritingIfNeeded(settleToReading: false)
+            }
         }
         .onChange(of: scenePhase) { (_: ScenePhase, phase: ScenePhase) in
             switch phase {
@@ -861,6 +878,9 @@ struct WritingPage: View {
         .task {
             await playEntrance()
         }
+        .task(id: "\(activePhotoID)-\(isDailyQuickSendActive)") {
+            await refreshQuickSendAndMatchFaces()
+        }
         .sheet(item: $presentingVersions) { (history: WritingMemoryVersionHistory) in
             EarlierVersionsSheet(
                 history: history,
@@ -878,6 +898,90 @@ struct WritingPage: View {
         .sheet(isPresented: $isShowingExpandedEditor) {
             WritingExpandedComposerSheet(text: activeDraftBinding)
                 .presentationDetents([.large])
+        }
+        .sheet(isPresented: $isShowingRecipientPicker) {
+            RecipientPickerSheet(
+                state: quickSendStateBinding,
+                avatarsByRecipient: quickSendAvatars,
+                onCreateCircle: {
+                    isShowingRecipientPicker = false
+                    pendingSendAfterCircleCreate = false
+                    circleSheet = WritingCircleSheetPresentation(mode: .create(sendAfterCreating: true))
+                },
+                onShareExternalCard: {
+                    isShowingRecipientPicker = false
+                    presentExternalShareCard()
+                },
+                onConfirm: {
+                    let shouldSend = WritingQuickSendActions.shouldSendOnPickerConfirm(state: resolvedQuickSendState)
+                    isShowingRecipientPicker = false
+                    if shouldSend {
+                        Task { @MainActor in
+                            await Task.yield()
+                            triggerQuickSend()
+                        }
+                    }
+                },
+                onClose: { isShowingRecipientPicker = false }
+            )
+            .presentationDetents([.medium, .large])
+        }
+        .sheet(item: $circleSheet) { presentation in
+            CircleManageSheet(
+                mode: presentation.mode,
+                circles: daily?.quickSend?.circles ?? [],
+                onCreate: { name in
+                    let created = try await WritingQuickSendActions.createCircle(
+                        name: name,
+                        ownerDisplayName: myName,
+                        quickSend: daily?.quickSend
+                    )
+                    syncQuickSendOptions(selecting: .circle(id: created.id))
+                    pendingSendAfterCircleCreate = WritingQuickSendActions.shouldSendAfterCircleCreate(
+                        mode: presentation.mode,
+                        didCreate: true
+                    )
+                    return created
+                },
+                onInvite: { circleID in
+                    if let invite = try await daily?.quickSend?.prepareInvitation(forCircleID: circleID), let provider = invite.itemProvider {
+                        circleSheet = nil
+                        externalShareItems = [provider]
+                    }
+                },
+                onRemoveMember: { accountID, circleID in try await daily?.quickSend?.removeMember(accountID: accountID, fromCircleID: circleID) },
+                onLeave: { circleID in try await daily?.quickSend?.leaveCircle(id: circleID); syncQuickSendOptions() },
+                onDissolve: { circleID in try await daily?.quickSend?.dissolveCircle(id: circleID); syncQuickSendOptions() },
+                onClose: {
+                    let shouldSend = pendingSendAfterCircleCreate
+                    pendingSendAfterCircleCreate = false
+                    circleSheet = nil
+                    if shouldSend {
+                        Task { @MainActor in
+                            await Task.yield()
+                            triggerQuickSend()
+                        }
+                    }
+                }
+            )
+            .presentationDetents([.medium, .large])
+        }
+        .sheet(isPresented: Binding(get: { externalShareItems != nil }, set: { if !$0 { externalShareItems = nil } })) {
+            if let items = externalShareItems {
+                WritingExternalShareSheet(items: items) { externalShareItems = nil }
+            }
+        }
+        .sheet(isPresented: $isShowingPostcard) {
+            if let photo = activeLibraryPhoto {
+                let memories = orderedMemories(for: photo, localDeckPhoto: activeDeckPhoto)
+                PhonePostcardSheet(
+                    photoID: photo.id,
+                    date: photo.date,
+                    placeName: photo.placeHint,
+                    initialMessage: memories.first?.text ?? ""
+                )
+                .presentationDetents([.fraction(0.75), .large])
+            }
         }
     }
 
@@ -1183,7 +1287,7 @@ struct WritingPage: View {
 
     // MARK: Top glass controls
 
-    private func topBar(isFavorite: Bool, hasPhoto: Bool, showsFavorite: Bool, glass: PhoneGlass) -> some View {
+    private func topBar(isFavorite: Bool, hasPhoto: Bool, showsFavorite: Bool, showsPostcard: Bool = false, glass: PhoneGlass) -> some View {
         let showBackImmediately: Bool = !hasPhoto && shelf.isBuilt
         return HStack(spacing: 12) {
             PhoneGlassButton("Back", symbol: "chevron.backward", glass: glass, iconOnly: true) {
@@ -1206,8 +1310,27 @@ struct WritingPage: View {
 
             Spacer(minLength: 0)
 
-            if hasPhoto, showsFavorite {
-                trailingControl(isFavorite: isFavorite, glass: glass)
+            if hasPhoto, isDailyQuickSendActive && mode == .typing {
+                RecipientSendControl(
+                    mode: resolvedQuickSendState.controlMode,
+                    avatarsByRecipient: quickSendAvatars,
+                    onOpenPicker: {
+                        quickSendErrorMessage = nil
+                        isShowingRecipientPicker = true
+                        isEditorFocused = false
+                    },
+                    onRemoveAutoChip: { recipient in
+                        var updated = resolvedQuickSendState
+                        updated.removeAutoSelectedChip(recipient)
+                        quickSendManualFlag.setManual(true)
+                        quickSendState = updated
+                    },
+                    onSend: triggerQuickSend
+                )
+                .scaleEffect(trailingShown || reduceMotion ? 1 : MotionTiming.minimumEntryScale)
+                .opacity(trailingShown ? 1 : 0)
+            } else if hasPhoto, showsFavorite {
+                trailingControl(isFavorite: isFavorite, showsPostcard: showsPostcard, glass: glass)
                     .scaleEffect(trailingShown || reduceMotion ? 1 : MotionTiming.minimumEntryScale)
                     .opacity(trailingShown ? 1 : 0)
             }
@@ -1282,19 +1405,39 @@ struct WritingPage: View {
     }
 
     @ViewBuilder
-    private func trailingControl(isFavorite: Bool, glass: PhoneGlass) -> some View {
+    private func trailingControl(isFavorite: Bool, showsPostcard: Bool, glass: PhoneGlass) -> some View {
         let favoriteKey: LocalizedStringKey = isFavorite ? "Unfavorite" : "Favorite"
-        PhoneGlassButton(
-            favoriteKey,
-            symbol: isFavorite ? "heart.fill" : "heart",
-            glass: glass,
-            iconOnly: true
-        ) {
-            toggleFavorite()
+        GlassEffectContainer(spacing: 8) {
+            HStack(spacing: 8) {
+                PhoneGlassButton(
+                    favoriteKey,
+                    symbol: isFavorite ? "heart.fill" : "heart",
+                    glass: glass,
+                    iconOnly: true
+                ) {
+                    toggleFavorite()
+                }
+                .scaleEffect(favoritePulse && !reduceMotion ? 1.15 : 1)
+                .accessibilityIdentifier("writing.favorite")
+                .accessibilityAddTraits(isFavorite ? .isSelected : [])
+
+                if showsPostcard {
+                    Menu {
+                        Button { isShowingPostcard = true } label: {
+                            Label { Text("Make Postcard…", tableName: "Review") } icon: { Image(systemName: "photo.artframe") }
+                        }
+                        .accessibilityIdentifier("writing.more.postcard")
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .imageScale(.large).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                            .font(.subheadline.weight(.semibold)).foregroundStyle(glass.foreground)
+                            .frame(minWidth: PhoneMetrics.control, minHeight: PhoneMetrics.control).contentShape(Capsule())
+                    }
+                    .glassEffect(glass.glass(interactive: true), in: Capsule())
+                    .accessibilityLabel("More").accessibilityIdentifier("writing.more")
+                }
+            }
         }
-        .scaleEffect(favoritePulse && !reduceMotion ? 1.15 : 1)
-        .accessibilityIdentifier("writing.favorite")
-        .accessibilityAddTraits(isFavorite ? .isSelected : [])
     }
 
     // MARK: Floating Bottom Overlay (Claude 1→6 Line Capsule & Reading Card)
@@ -1628,6 +1771,13 @@ struct WritingPage: View {
 
             if let notImportedHint {
                 notImportedFootnote(notImportedHint)
+            }
+
+            if isDailyQuickSendActive {
+                WritingQuickSendHintBar(
+                    state: resolvedQuickSendState,
+                    errorMessage: quickSendErrorMessage
+                )
             }
 
             if case .failed(let reason) = aiStatusMark,
@@ -2189,7 +2339,23 @@ struct WritingPage: View {
         localDraftBaseline = initial
         hasSavedDraftInSitting = false
         draftHasUnsavedEdits = false
-        mode = .reading
+        let explicitWriteEntry: Bool = activeOpensForWriting
+        if opensForWriting {
+            hasConsumedInitialWriteEntry = true
+        }
+        mode = explicitWriteEntry ? .typing : .reading
+        if explicitWriteEntry {
+            pendingFocusOnTypingAppear = true
+            isEditorFocused = true
+            isChromeHidden = false
+            Task { @MainActor in
+                await Task.yield()
+                if mode == .typing, pendingFocusOnTypingAppear {
+                    pendingFocusOnTypingAppear = false
+                    isEditorFocused = true
+                }
+            }
+        }
     }
 
     private func switchToPhoto(_ nextPhotoID: String, consumeInitialWriteEntry: Bool = true) {
@@ -2215,6 +2381,7 @@ struct WritingPage: View {
         focusedCommentTarget = nil
         activeCommentTarget = nil
         isPhotoZoomed = false
+        quickSendErrorMessage = nil
         zoomResetToken += 1
         dragTranslationY = 0
         isDraggingVertically = false
@@ -2238,7 +2405,7 @@ struct WritingPage: View {
         if immersiveChanged {
             zoomSession.onImmersiveChanged?(immersiveNow)
         }
-        zoomSession.hasPresentedSheet = presentingVersions != nil || isShowingExpandedEditor
+        zoomSession.hasPresentedSheet = presentingVersions != nil || isShowingExpandedEditor || isShowingQuickSendModal
         zoomSession.hasMultiplePages = pagingPhotoIDs.count > 1
         zoomSession.aspectRatioProvider = { [shelf, thumbnails, loadedAspectRatioByPhotoID] id in
             if thumbnails.isSyntheticDemo(photoID: id) {
@@ -2262,6 +2429,7 @@ struct WritingPage: View {
         focusedCommentTarget = nil
         isChromeHidden = false
         isPhotoZoomed = false
+        quickSendErrorMessage = nil
         zoomResetToken += 1
         if !isLocalOnlyPhoto {
             actions.beginWriting(for: ownWritingTargetID)
@@ -2662,6 +2830,167 @@ struct WritingPage: View {
         let safeTop: CGFloat = keyWindow?.safeAreaInsets.top ?? 59
         let safeBottom: CGFloat = keyWindow?.safeAreaInsets.bottom ?? 34
         return (size: size, safeTop: safeTop, safeBottom: safeBottom)
+    }
+
+    // MARK: S5a Quick Send (behind DailyCirclesFlag)
+
+    private var isDailyQuickSendActive: Bool { daily?.isDailyCirclesEnabled == true }
+    private var isShowingQuickSendModal: Bool { isShowingRecipientPicker || circleSheet != nil || externalShareItems != nil }
+    private var hasPartnerShareForQuickSend: Bool { status.facts.sharing == .joined || status.facts.sharing == .invited }
+
+    private var resolvedQuickSendState: DailyQuickSendState {
+        if let quickSendState { return quickSendState }
+        let myInit = myName.trimmingCharacters(in: .whitespacesAndNewlines).first.map(String.init) ?? "M"
+        let partnerInit = partnerName.trimmingCharacters(in: .whitespacesAndNewlines).first.map(String.init) ?? "P"
+        return daily?.quickSend?.makeQuickSendState(
+            hasPartnerShare: hasPartnerShareForQuickSend,
+            myInitial: myInit, partnerInitial: partnerInit
+        ) ?? DailyQuickSendState(hasPartnerShare: hasPartnerShareForQuickSend)
+    }
+
+    private var quickSendStateBinding: Binding<DailyQuickSendState> {
+        Binding(
+            get: { resolvedQuickSendState },
+            set: { updated in
+                quickSendManualFlag.setManual(updated.hasManualSelection)
+                quickSendState = updated
+            }
+        )
+    }
+
+    private var quickSendAvatars: [DailyRecipient: [Image]] {
+        let coupleFaces = [people?.selfAvatarImage(), people?.partnerAvatarImage()].compactMap { $0 }
+        return coupleFaces.isEmpty ? [:] : [.couple: coupleFaces]
+    }
+
+    private func refreshQuickSendAndMatchFaces() async {
+        guard isDailyQuickSendActive, let quickSend = daily?.quickSend else { return }
+        quickSend.refreshCircles()
+        quickSendManualFlag.setManual(false)
+        let myInit = myName.trimmingCharacters(in: .whitespacesAndNewlines).first.map(String.init) ?? "M"
+        let partnerInit = partnerName.trimmingCharacters(in: .whitespacesAndNewlines).first.map(String.init) ?? "P"
+        var initial = quickSend.makeQuickSendState(
+            hasPartnerShare: hasPartnerShareForQuickSend, myInitial: myInit, partnerInitial: partnerInit
+        )
+        quickSendState = initial
+        let knownIDs: Set<String> = activeLibraryPhotoID.map { people?.personIDs(forPhoto: $0) ?? [] } ?? []
+        let photoIDForMatch = activePhotoID
+        let cachedImage = currentDisplayUIImage(for: photoIDForMatch)?.cgImage
+        let manualFlag = quickSendManualFlag
+        let outcome = await quickSend.matchBoundPeople(
+            knownPersonIDs: knownIDs,
+            loadImage: { cachedImage },
+            isManualSelectionActive: { manualFlag.isManual }
+        )
+        guard !Task.isCancelled, activePhotoID == photoIDForMatch, let resolution = outcome.resolution else { return }
+        let namesByID = Dictionary(uniqueKeysWithValues: (people?.people ?? []).map { ($0.id, $0.name) })
+        let matchedNames = resolution.matchedPersonIDs.compactMap { namesByID[$0] }
+        initial = quickSendState ?? initial
+        if initial.applyAutomaticMatch(resolution: resolution, matchedNames: matchedNames) {
+            quickSendState = initial
+        }
+    }
+
+    private func syncQuickSendOptions(selecting target: DailyRecipient? = nil) {
+        guard let quickSend = daily?.quickSend else { return }
+        var state = resolvedQuickSendState
+        let myInit = myName.trimmingCharacters(in: .whitespacesAndNewlines).first.map(String.init) ?? "M"
+        let partnerInit = partnerName.trimmingCharacters(in: .whitespacesAndNewlines).first.map(String.init) ?? "P"
+        let couple = DailyRecipientOption(recipient: .couple, name: String(localized: "Us", table: "Recent"), kind: .couple, memberCount: 2, avatarInitials: [myInit, partnerInit])
+        state.updateAvailableOptions(hasPartnerShare: hasPartnerShareForQuickSend, coupleOption: couple, circles: quickSend.circles.map(\.asOption))
+        if let target {
+            state.setManualRecipients([target])
+            quickSendManualFlag.setManual(true)
+        }
+        quickSendState = state
+    }
+
+    private func triggerQuickSend() {
+        let state = resolvedQuickSendState
+        if state.showsCheckmark {
+            isEditorFocused = false
+            commitWritingIfNeeded(settleToReading: true)
+            return
+        }
+        if state.requiresPickerBeforeSend {
+            isShowingRecipientPicker = true
+            isEditorFocused = false
+            return
+        }
+        guard let quickSend = daily?.quickSend else { return }
+        quickSendErrorMessage = nil
+        let remark = isLocalOnlyPhoto ? localDraftText : actions.memoryText(for: ownWritingTargetID)
+        let targets = state.fanOutTargets
+        guard !targets.isEmpty else { isShowingRecipientPicker = true; return }
+        let capturedID = activePhotoID
+        let snapshotImage = currentDisplayUIImage(for: capturedID)
+        let draft = DailySendDraft(
+            recipients: targets,
+            remarkText: remark,
+            placeName: activeLibraryPhoto?.placeHint,
+            captureDate: activeLibraryPhoto?.date ?? activeDeckPhoto?.date,
+            photosLocalIdentifier: capturedID,
+            authorDisplayName: AuthorNames.label(isOwn: true, myName: myName, partnerName: partnerName)
+        )
+        let names = state.selectedSharedOptions.map(\.name)
+        let initials = WritingQuickSendActions.bannerAvatarInitials(for: state.selectedSharedOptions)
+        let source = DailySendImageSource.deferred { snapshotImage?.jpegData(compressionQuality: 0.9) }
+        switch quickSend.enqueueSend(
+            draft: draft, imageSource: source,
+            recipientNames: names, avatarInitials: initials,
+            hasPartnerShare: hasPartnerShareForQuickSend
+        ) {
+        case .success(let item):
+            didSendDailyQuickSend = true
+            isDismissing = true
+            isEditorFocused = false
+            if isLocalOnlyPhoto {
+                localAutosaveTask?.cancel()
+                localAutosaveTask = nil
+                if let localDeck {
+                    router.retainRecentLocalDeckForUndo(localDeck, draftID: item.id)
+                }
+            } else {
+                actions.discardWritingForDailyQuickSend(for: ownWritingTargetID)
+            }
+            sentPlaneTrigger += 1
+            dismiss()
+        case .failure(let error):
+            quickSendErrorMessage = WritingQuickSendActions.failureMessage(for: error)
+            if error == .invalidRecipients {
+                isShowingRecipientPicker = true
+                isEditorFocused = false
+            }
+        }
+    }
+
+    private func presentExternalShareCard() {
+        guard let quickSend = daily?.quickSend,
+              let image = currentDisplayUIImage(for: activePhotoID) else { return }
+        let remark = isLocalOnlyPhoto ? localDraftText : actions.memoryText(for: ownWritingTargetID)
+        let content = DailyShareCardContent(
+            remarkText: remark,
+            placeName: activeLibraryPhoto?.placeHint,
+            dateText: (activeLibraryPhoto?.date ?? activeDeckPhoto?.date)?.formatted(date: .abbreviated, time: .omitted),
+            authorName: AuthorNames.label(isOwn: true, myName: myName, partnerName: partnerName)
+        )
+        Task { @MainActor in
+            let jpeg: Data? = await Task.detached(priority: .userInitiated) {
+                image.jpegData(compressionQuality: 0.9)
+            }.value
+            guard let jpeg, let cardData = await quickSend.renderExternalShareCard(imageData: jpeg, content: content) else { return }
+            let cardURL: URL? = await Task.detached(priority: .userInitiated) {
+                let url = FileManager.default.temporaryDirectory.appendingPathComponent("Moments-Card-\(UUID().uuidString).jpg")
+                do { try cardData.write(to: url, options: .atomic); return url } catch { return nil }
+            }.value
+            if let cardURL { externalShareItems = [cardURL] }
+        }
+    }
+
+    private func currentDisplayUIImage(for id: String) -> UIImage? {
+        if let local = localDeck?.makeImageLoader(thumbnails: thumbnails, shelf: shelf).bestCachedImage(id) { return local }
+        let libraryID = localDeck?.libraryPhotoID(for: id, in: shelf) ?? id
+        return thumbnails.bestCachedImage(for: libraryID)
     }
 }
 

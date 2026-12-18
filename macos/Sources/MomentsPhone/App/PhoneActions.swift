@@ -320,6 +320,9 @@ final class PhoneActions {
     @ObservationIgnored var checkLocalPhotoPresence: (@Sendable (String) async -> Bool)?
 
     private struct WritingSession {
+        /// The memory's snapshot before this sitting started; never overwritten
+        /// by intermediate autosaves so daily quick-send can roll back cleanly.
+        let initialBaseline: LibraryMemorySnapshot?
         var baseline: LibraryMemorySnapshot?
         /// The memory's words when this sitting began, so `PhotoNoteService`
         /// receives only the newly added words when the person finishes.
@@ -332,6 +335,9 @@ final class PhoneActions {
         /// SwiftData during a typing pause; used on an unchanged leave so a
         /// concurrent remote sync update is never overwritten by `textAtStart`.
         var didPersistIntermediateDraft = false
+        /// Revision IDs inserted by intermediate autosaves during this sitting,
+        /// deleted if the sitting is discarded for a daily-only quick send.
+        var intermediateRevisionIDs: [String] = []
         var saveTask: Task<Void, Never>?
     }
 
@@ -642,13 +648,76 @@ final class PhoneActions {
         let stored: Memory? = liveItem(id: photoID)?.ownMemory
         let existingDraft: String? = memoryDrafts[photoID]
         let initial: String = existingDraft ?? stored?.text ?? ""
+        let initialSnapshot: LibraryMemorySnapshot? = stored.map(LibraryMemorySnapshot.init(memory:))
         writingSessions[photoID] = WritingSession(
-            baseline: stored.map(LibraryMemorySnapshot.init(memory:)),
+            initialBaseline: initialSnapshot,
+            baseline: initialSnapshot,
             textAtStart: initial,
             wasEdited: existingDraft != nil,
             keptPreviousText: false,
             saveTask: nil
         )
+    }
+
+    /// Cancels an open writing sitting after a daily-only quick send so the
+    /// caption is never committed as a chapter `Memory` (honoring "Not added to
+    /// chapters"), rolling back any intermediate 1.2 s autosave to the pre-sitting
+    /// baseline without bumping `memoryFinishedCount` or invoking AI organizing.
+    func discardWritingForDailyQuickSend(for photoID: String) {
+        guard let session = writingSessions.removeValue(forKey: photoID) else {
+            memoryDrafts.removeValue(forKey: photoID)
+            return
+        }
+        session.saveTask?.cancel()
+        memoryDrafts.removeValue(forKey: photoID)
+        guard session.didPersistIntermediateDraft, let item = liveItem(id: photoID) else {
+            return
+        }
+        var savedKeys = Set<SyncRecordKey>()
+        var deletedKeys = Set<SyncRecordKey>()
+        if let initial = session.initialBaseline {
+            if let memory = item.ownMemory,
+               memory.id == initial.id,
+               AuthorNames.isLocal(memory.authorAccountID) {
+                let intermediateIDs = Set(session.intermediateRevisionIDs)
+                if !intermediateIDs.isEmpty {
+                    let toDelete = memory.revisions.filter { intermediateIDs.contains($0.id) }
+                    memory.revisions.removeAll { intermediateIDs.contains($0.id) }
+                    for revision in toDelete {
+                        deletedKeys.insert(SyncRecordKey(.memoryRevision, revision.id))
+                        context.delete(revision)
+                    }
+                }
+                memory.text = initial.text
+                memory.updatedAt = initial.updatedAt
+                memory.revision = initial.revision
+                savedKeys.insert(SyncRecordKey(.memory, memory.id))
+            }
+        } else if let memory = item.ownMemory, AuthorNames.isLocal(memory.authorAccountID) {
+            deletedKeys.insert(SyncRecordKey(.memory, memory.id))
+            for revision in memory.revisions {
+                deletedKeys.insert(SyncRecordKey(.memoryRevision, revision.id))
+            }
+            item.memories.removeAll { $0.id == memory.id }
+            context.delete(memory)
+        }
+        if !savedKeys.isEmpty || !deletedKeys.isEmpty {
+            if saveNonMediaLocally() {
+                onLocalSave(savedKeys, deletedKeys)
+            }
+        }
+    }
+
+    /// Restores a daily-sent remark into an active writing draft on Undo without
+    /// scheduling an immediate chapter SwiftData commit.
+    func restoreDraftForDailyUndo(_ text: String, for photoID: String) {
+        if writingSessions[photoID] == nil {
+            beginWriting(for: photoID)
+        }
+        writingSessions[photoID]?.saveTask?.cancel()
+        writingSessions[photoID]?.saveTask = nil
+        memoryDrafts[photoID] = text
+        writingSessions[photoID]?.wasEdited = true
     }
 
     /// Updates the in-progress draft for `photoID` and schedules a debounced
@@ -896,6 +965,7 @@ final class PhoneActions {
                         memory: memory
                     )
                     context.insert(revision)
+                    session.intermediateRevisionIDs.append(revision.id)
                     memory.text = newText
                     memory.updatedAt = .now
                     memory.updatedBy = MomentsAccount.localID
@@ -945,6 +1015,7 @@ final class PhoneActions {
                     memory: memory
                 )
                 context.insert(revision)
+                session.intermediateRevisionIDs.append(revision.id)
                 savedKeys.insert(SyncRecordKey(.memoryRevision, revision.id))
                 session.keptPreviousText = true
             }
@@ -957,6 +1028,7 @@ final class PhoneActions {
                     memory: memory
                 )
                 context.insert(revision)
+                session.intermediateRevisionIDs.append(revision.id)
                 savedKeys.insert(SyncRecordKey(.memoryRevision, revision.id))
             }
             memory.text = newText
