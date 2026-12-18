@@ -829,4 +829,136 @@ final class LibrarySearchIndexTests: XCTestCase {
         XCTAssertEqual(found("SuperSecretBlindBoxProposal", in: fixture), ["day1-a"])
         XCTAssertEqual(found("HiddenBlindBoxCommentClue", in: fixture), ["day1-a"])
     }
+
+    func testPartnerPhotoNoteForSealedMemoryDoesNotLeakIntoSearchWhenFlagOn() throws {
+        let previousOverride = UserDefaults.standard.object(forKey: CoupleRitualsFlag.defaultsKey) as? Bool
+        defer { CoupleRitualsFlag.setEnabled(previousOverride) }
+
+        let fixture = try makeFixture()
+        let photo = try XCTUnwrap(fixture.store.liveItem(id: "day1-a"))
+        let ownSealedPhoto = try XCTUnwrap(fixture.store.liveItem(id: "day1-b"))
+
+        let partnerSealed = Memory(
+            id: "mem-partner-sealed-note",
+            text: "SealedMemoryBodyHidden",
+            author: .partner,
+            authorAccountID: "_partner",
+            mediaItem: photo,
+            sealedUntilBothWritten: true
+        )
+        let partnerPhotoNote = PhotoNote(
+            id: "note-partner-sealed",
+            mediaID: photo.id,
+            authorAccountID: "_partner",
+            text: "UniqueSyncedPartnerPhotoNoteSpoiler",
+            status: .done
+        )
+        let ownSealed = Memory(
+            id: "mem-own-sealed-note",
+            text: "OwnSealedMemoryBody",
+            author: .me,
+            authorAccountID: MomentsAccount.localID,
+            mediaItem: ownSealedPhoto,
+            sealedUntilBothWritten: true
+        )
+        let ownPhotoNote = PhotoNote(
+            id: "note-own-sealed",
+            mediaID: ownSealedPhoto.id,
+            authorAccountID: MomentsAccount.localID,
+            text: "UniqueOwnPhotoNoteVisible",
+            status: .done
+        )
+        fixture.context.insert(partnerSealed)
+        fixture.context.insert(partnerPhotoNote)
+        fixture.context.insert(ownSealed)
+        fixture.context.insert(ownPhotoNote)
+        try fixture.context.save()
+
+        // 1. Flag off: byte-identical to main (PhotoNote indexed as before).
+        CoupleRitualsFlag.setEnabled(false)
+        LibrarySearchIndex.reset()
+        _ = found("UniqueSyncedPartnerPhotoNoteSpoiler", in: fixture)
+        LibrarySearchIndex.finishReading()
+        XCTAssertEqual(found("UniqueSyncedPartnerPhotoNoteSpoiler", in: fixture), ["day1-a"])
+
+        // 2. Flag on: partner PhotoNote for a sealed partner memory is withheld; own PhotoNote stays searchable.
+        CoupleRitualsFlag.setEnabled(true)
+        LibrarySearchIndex.reset()
+        _ = found("UniqueSyncedPartnerPhotoNoteSpoiler", in: fixture)
+        LibrarySearchIndex.finishReading()
+        XCTAssertEqual(found("UniqueSyncedPartnerPhotoNoteSpoiler", in: fixture), [])
+        XCTAssertEqual(found("UniqueOwnPhotoNoteVisible", in: fixture), ["day1-b"])
+
+        // 3. Saving viewer's own non-empty memory immediately unseals and indexes the partner PhotoNote.
+        let ownMemory = Memory(
+            id: "mem-own-unlock-note",
+            text: "MyOwnMemoryUnsealingNote",
+            author: .me,
+            authorAccountID: MomentsAccount.localID,
+            mediaItem: photo
+        )
+        fixture.context.insert(ownMemory)
+        try fixture.context.save()
+        LibrarySearchIndex.finishReading()
+        XCTAssertEqual(found("UniqueSyncedPartnerPhotoNoteSpoiler", in: fixture), ["day1-a"])
+
+        // 4. Deleting viewer's own memory immediately re-masks the partner PhotoNote.
+        fixture.context.delete(ownMemory)
+        try fixture.context.save()
+        LibrarySearchIndex.finishReading()
+        XCTAssertEqual(found("UniqueSyncedPartnerPhotoNoteSpoiler", in: fixture), [])
+
+        // 5. Partner unsealing their memory indexes the partner PhotoNote without an own memory.
+        partnerSealed.sealedUntilBothWritten = false
+        try fixture.context.save()
+        LibrarySearchIndex.finishReading()
+        XCTAssertEqual(found("UniqueSyncedPartnerPhotoNoteSpoiler", in: fixture), ["day1-a"])
+    }
+
+    func testMemoryEditorSkipsAIOrganizeWhileOwnMemoryIsSealedWaitingForPartner() throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let context = container.mainContext
+        let photo = MediaItem(id: "editor-sealed-1", title: "Harbor")
+        let ownSealed = Memory(
+            id: "editor-m-own-sealed",
+            text: "My sealed surprise note",
+            author: .me,
+            authorAccountID: MomentsAccount.localID,
+            mediaItem: photo,
+            sealedUntilBothWritten: true
+        )
+        let ownOpen = Memory(
+            id: "editor-m-own-open",
+            text: "My normal note",
+            author: .me,
+            authorAccountID: MomentsAccount.localID,
+            mediaItem: photo,
+            sealedUntilBothWritten: false
+        )
+        context.insert(photo)
+        context.insert(ownSealed)
+        context.insert(ownOpen)
+        try context.save()
+
+        // Flag off: byte-identical to main (AI organize still allowed).
+        XCTAssertTrue(MemoryEditor.shouldOrganizeAddedWords(
+            storedMemory: ownSealed, hasPartnerWrittenMemory: false, ritualsEnabled: false
+        ))
+
+        // Flag on + sealed own memory waiting for partner: MUST skip AI organize so no
+        // unsealed synced PhotoNote / CollectionMemory / PlaceNote leaks the secret.
+        XCTAssertFalse(MemoryEditor.shouldOrganizeAddedWords(
+            storedMemory: ownSealed, hasPartnerWrittenMemory: false, ritualsEnabled: true
+        ))
+
+        // Flag on + sealed own memory once partner has written (opened together): allowed.
+        XCTAssertTrue(MemoryEditor.shouldOrganizeAddedWords(
+            storedMemory: ownSealed, hasPartnerWrittenMemory: true, ritualsEnabled: true
+        ))
+
+        // Flag on + unsealed own memory: allowed.
+        XCTAssertTrue(MemoryEditor.shouldOrganizeAddedWords(
+            storedMemory: ownOpen, hasPartnerWrittenMemory: false, ritualsEnabled: true
+        ))
+    }
 }

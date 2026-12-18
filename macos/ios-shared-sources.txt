@@ -137,6 +137,8 @@ Places/PlacesViewModel.swift
 
 # Postcards
 Postcards/DailyShareCardRenderer.swift
+Postcards/PostcardRenderer.swift
+Postcards/StoryCardRenderer.swift
 
 # Sharing
 Sharing/CircleSharingManager.swift
@@ -158,6 +160,7 @@ Sharing/SyncLibrarySnapshot.swift
 Sharing/SyncModelApplying.swift
 Sharing/SyncModelCoding.swift
 Sharing/SyncSaveFilter.swift
+Sharing/WidgetSnapshotCoordinator.swift
 Sharing/WidgetSnapshotWriter.swift
 Sharing/ZoneDirectRead.swift
 
@@ -199,6 +202,12 @@ Translation/TranslationSearchFeeder.swift
 Translation/TranslationSessionHost.swift
 Translation/TranslationSettings.swift
 Translation/TranslationSyncBridge.swift
+
+# Voice
+Voice/VoiceAudioStore.swift
+Voice/VoicePlayer.swift
+Voice/VoiceRecorder.swift
+Voice/VoiceTranscriber.swift
 
 # Weather
 Weather/WeatherBadge.swift

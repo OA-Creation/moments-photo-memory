@@ -275,6 +275,9 @@ struct MomentsApp: App {
                 if ProcessInfo.processInfo.arguments.contains("-MomentsUITestTranslation") {
                     try? Self.seedTranslationSamples(context: container.mainContext)
                 }
+                if ProcessInfo.processInfo.arguments.contains("-MomentsUITestMacDailyFeed") {
+                    try? Self.seedMacDailyFeedSamples(context: container.mainContext)
+                }
                 if ProcessInfo.processInfo.arguments.contains("-MomentsUITestCrowd") {
                     try? DemoSeeder.addSyntheticCrowd(context: container.mainContext)
                 }
@@ -498,6 +501,7 @@ struct MomentsApp: App {
                         if let pendingLink = MacNotificationRouter.shared.consumePendingLink() {
                             Self.openPageLink(pendingLink, selection: selection, container: modelContainer)
                         }
+                        WidgetSnapshotCoordinator.shared.configure(container: modelContainer)
                         // Order pages, forwarded screenshots and the like that
                         // Photos did not mark as screenshots.
                         ScreenImageSweeper.shared.start(container: modelContainer)
@@ -537,6 +541,10 @@ struct MomentsApp: App {
                         _ = MacNotificationRouter.shared.consumePendingLink()
                         Self.openPageLink(link, selection: selection, container: modelContainer)
                     }
+                    .onOpenURL { url in
+                        _ = MacNotificationRouter.shared.handleDeepLinkURL(url)
+                    }
+                    .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
                     // Builds Chapters ahead of time while the app is quiet,
                     // so the first visit reuses a finished build. The trigger lives in its own tiny view,
                     // so values that move on every import save re-evaluate
@@ -723,7 +731,21 @@ struct MomentsApp: App {
         let context = container.mainContext
         switch link {
         case .chapter(let chapterID):
-            selection.showTrip(chapterID)
+            guard chapterID != TimelineBuilder.unassignedTripID else { return }
+            let id = chapterID
+            var tripDesc = FetchDescriptor<Trip>(predicate: #Predicate { $0.id == id }); tripDesc.fetchLimit = 1
+            if (try? context.fetch(tripDesc).first) != nil {
+                selection.showTrip(id)
+                return
+            }
+            let groupID = id.hasPrefix("chapter.") ? String(id.dropFirst("chapter.".count)) : id
+            guard !groupID.isEmpty else { return }
+            let chapterKind = UserGroup.Kind.chapter.rawValue
+            var groupDesc = FetchDescriptor<UserGroup>(predicate: #Predicate { $0.id == groupID && $0.kindRaw == chapterKind })
+            groupDesc.fetchLimit = 1
+            if let group = try? context.fetch(groupDesc).first {
+                selection.showTrip(group.chapterPageID)
+            }
         case .photo(let photoID):
             let id = photoID
             var descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate { $0.id == id && $0.deletedAt == nil })
@@ -736,10 +758,21 @@ struct MomentsApp: App {
             let id = memoryID
             var descriptor = FetchDescriptor<Memory>(predicate: #Predicate { $0.id == id })
             descriptor.fetchLimit = 1
-            if let memory = try? context.fetch(descriptor).first,
-               let item = memory.mediaItem, item.deletedAt == nil {
-                selection.select(item.id)
-                selection.openViewer(item.id, in: [item.id])
+            if let memory = try? context.fetch(descriptor).first {
+                let item: MediaItem?
+                if let direct = memory.mediaItem, direct.deletedAt == nil {
+                    item = direct
+                } else if let mid = memory.mediaID {
+                    var itemDesc = FetchDescriptor<MediaItem>(predicate: #Predicate { $0.id == mid && $0.deletedAt == nil })
+                    itemDesc.fetchLimit = 1
+                    item = try? context.fetch(itemDesc).first
+                } else {
+                    item = nil
+                }
+                if let item {
+                    selection.select(item.id)
+                    selection.openViewer(item.id, in: [item.id], showInfo: true)
+                }
             }
         case .daily:
             guard dailyCirclesEnabled else { return }
@@ -1353,6 +1386,116 @@ extension MomentsApp {
 
         try context.save()
     }
+
+    /// UI tests (`-MomentsUITestMacDailyFeed`): seeds synthetic partner German
+    /// daily moment + reply, a joined friend circle ("Berlin Crew") with one
+    /// friend daily moment, and synthetic preview JPEGs in the isolated test
+    /// preview folder so Mac daily feed and promote UI tests run deterministically.
+    @MainActor
+    private static func seedMacDailyFeedSamples(context: ModelContext) throws {
+        guard TestDataIsolationGuard.isTestProcess else { return }
+        let now = Date.now
+        let partnerMomentID = "demo-daily-partner-1"
+        let friendCircleID = "demo-daily-circle-berlin"
+        let friendMomentID = "demo-daily-friend-1"
+
+        let existingMoments = Set((try? context.fetch(FetchDescriptor<DailyMoment>()))?.map(\.id) ?? [])
+        if !existingMoments.contains(partnerMomentID) {
+            let posted = now.addingTimeInterval(-600)
+            context.insert(DailyMoment(
+                id: partnerMomentID,
+                circleID: SyncModelCoding.coupleCircleID,
+                authorAccountID: "partner-synthetic",
+                authorDisplayName: "Lina",
+                captureDate: posted,
+                createdAt: posted,
+                updatedAt: posted,
+                mediaKind: .photo,
+                placeName: "München",
+                remarkText: "An der Bäckerei an der Ecke roch es nach frischen Zimtschnecken, ich habe dir die Hälfte aufgehoben."
+            ))
+            context.insert(DailyReply(
+                id: "demo-daily-reply-partner-1",
+                dailyMomentID: partnerMomentID,
+                authorAccountID: "partner-synthetic",
+                authorDisplayName: "Lina",
+                text: "Sie stehen schon warm im Ofen.",
+                createdAt: posted.addingTimeInterval(180),
+                updatedAt: posted.addingTimeInterval(180)
+            ))
+        }
+
+        let existingCircles = Set((try? context.fetch(FetchDescriptor<DailyCircle>()))?.map(\.id) ?? [])
+        if !existingCircles.contains(friendCircleID) {
+            let membersJSON = CircleMemberMap.encodeMemberNames([
+                "friend-synthetic-alex": "Alex",
+                "partner-synthetic": "Lina",
+                SyncAccountMap.localAlias: "Robin"
+            ])
+            context.insert(DailyCircle(
+                id: friendCircleID,
+                zoneName: SyncStateStore.circleZoneName(for: friendCircleID),
+                zoneOwnerName: "friend-synthetic-alex",
+                isSharedDatabase: true,
+                name: "Berlin Crew",
+                kind: .group,
+                ownerAccountID: "friend-synthetic-alex",
+                memberNamesJSON: membersJSON,
+                createdAt: now.addingTimeInterval(-86_400),
+                updatedAt: now.addingTimeInterval(-1_800)
+            ))
+        }
+
+        if !existingMoments.contains(friendMomentID) {
+            let posted = now.addingTimeInterval(-1_800)
+            context.insert(DailyMoment(
+                id: friendMomentID,
+                circleID: friendCircleID,
+                authorAccountID: "friend-synthetic-alex",
+                authorDisplayName: "Alex",
+                captureDate: posted,
+                createdAt: posted,
+                updatedAt: posted,
+                mediaKind: .photo,
+                placeName: "Berlin",
+                remarkText: "Sunny afternoon walk along the canal with fresh coffee."
+            ))
+        }
+
+        try context.save()
+
+        if let previews = SharedPreviewFiles.standard {
+            let palette: [(String, (CGFloat, CGFloat, CGFloat))] = [
+                (partnerMomentID, (0.86, 0.72, 0.62)),
+                (DemoSeeder.demoOwnDailyMomentID, (0.72, 0.80, 0.76)),
+                (friendMomentID, (0.82, 0.78, 0.66))
+            ]
+            for (momentID, rgb) in palette {
+                let key = SharedPreview.dailyMomentPreviewKey(momentID: momentID)
+                if previews.data(mediaID: key) == nil,
+                   let data = Self.makeSyntheticDailyPreviewJPEG(r: rgb.0, g: rgb.1, b: rgb.2) {
+                    _ = try? previews.write(data, mediaID: key)
+                }
+            }
+        }
+    }
+
+    private static func makeSyntheticDailyPreviewJPEG(r: CGFloat, g: CGFloat, b: CGFloat) -> Data? {
+        let width = 320, height = 240
+        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(
+                  data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                  space: colorSpace, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+              ) else { return nil }
+        ctx.setFillColor(red: r, green: g, blue: b, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        ctx.setFillColor(red: r * 0.72, green: g * 0.72, blue: b * 0.72, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height / 3))
+        ctx.setFillColor(red: 0.98, green: 0.95, blue: 0.90, alpha: 0.9)
+        ctx.fillEllipse(in: CGRect(x: 118, y: 92, width: 84, height: 84))
+        guard let cgImage = ctx.makeImage() else { return nil }
+        return SharedPreview.render(cgImage, maxPixelSize: 480, stripMetadata: true)?.data
+    }
     #endif
 }
 
@@ -1457,6 +1600,12 @@ private final class UITestTranslationEngine: TranslationEngine, @unchecked Senda
                 "整整五天几乎没看手机，每天就是沿着河走、找热乎乎的汤面吃。",
             "Herbst in Kyoto":
                 "京都秋日",
+            "An der Bäckerei an der Ecke roch es nach frischen Zimtschnecken, ich habe dir die Hälfte aufgehoben.":
+                "路过街角面包店闻到刚出炉的肉桂卷，给你留了一半等回来吃。",
+            "Sie stehen schon warm im Ofen.":
+                "已经放进烤箱保温啦。",
+            "Sunny afternoon walk along the canal with fresh coffee.":
+                "午后沿着运河晒太阳散步，顺路买了杯热咖啡。",
         ]
         let enTable: [String: String] = [
             "Am Kamogawa war der Wind etwas kühl, aber mit dem heißen Kakao in der Hand mussten wir einfach loslachen.":
@@ -1471,6 +1620,10 @@ private final class UITestTranslationEngine: TranslationEngine, @unchecked Senda
                 "Five whole days barely looking at our phones, just walking by the river and eating hot noodle soup.",
             "Herbst in Kyoto":
                 "Autumn in Kyoto",
+            "An der Bäckerei an der Ecke roch es nach frischen Zimtschnecken, ich habe dir die Hälfte aufgehoben.":
+                "Passed the corner bakery smelling fresh cinnamon rolls and saved half for you.",
+            "Sie stehen schon warm im Ofen.":
+                "Keeping them warm in the oven for you.",
         ]
         if target.isChinese, let hit = zhTable[text] { return hit }
         if target.primaryCode == "en", let hit = enTable[text] { return hit }

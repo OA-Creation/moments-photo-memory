@@ -33,6 +33,20 @@
 	<!-- Lets the app accept CloudKit share invitations. -->
 	<key>CKSharingSupported</key>
 	<true/>
+	<!-- Opens moments://open/<PageLink path> deep links from widgets. -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>CFBundleURLName</key>
+			<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>moments</string>
+			</array>
+		</dict>
+	</array>
 	<!-- Only the system's standard encryption (HTTPS, iCloud), which is
 	     exempt from export documentation. -->
 	<key>ITSAppUsesNonExemptEncryption</key>
