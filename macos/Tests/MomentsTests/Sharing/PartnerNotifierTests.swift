@@ -143,11 +143,16 @@ final class PartnerNotifierTests: XCTestCase {
         XCTAssertEqual(zhReply, "Ajie（Good Friends）在日常里留了言")
         XCTAssertEqual(deReply, "Ajie (Good Friends) hat im Alltag geantwortet")
 
+        let one = 1
         let count = 5
-        let zhSummary = String(localized: "\(count) new daily shares", table: "Recent", bundle: zhBundle)
-        let deSummary = String(localized: "\(count) new daily shares", table: "Recent", bundle: deBundle)
-        XCTAssertEqual(zhSummary, "5 条新日常分享")
-        XCTAssertEqual(deSummary, "5 neue Alltagsfotos")
+        let enPath = try XCTUnwrap(appBundle.path(forResource: "en", ofType: "lproj"))
+        let enBundle = try XCTUnwrap(Bundle(path: enPath))
+        XCTAssertEqual(String(localized: "\(one) new daily shares", table: "Recent", bundle: enBundle), "1 new daily share")
+        XCTAssertEqual(String(localized: "\(count) new daily shares", table: "Recent", bundle: enBundle), "5 new daily shares")
+        XCTAssertEqual(String(localized: "\(one) new daily shares", table: "Recent", bundle: deBundle), "1 neues Alltagsfoto")
+        XCTAssertEqual(String(localized: "\(count) new daily shares", table: "Recent", bundle: deBundle), "5 neue Alltagsfotos")
+        XCTAssertEqual(String(localized: "\(one) new daily shares", table: "Recent", bundle: zhBundle), "1 条新日常分享")
+        XCTAssertEqual(String(localized: "\(count) new daily shares", table: "Recent", bundle: zhBundle), "5 条新日常分享")
 
         XCTAssertEqual(String(localized: "New photo in \(circle)", table: "Recent", bundle: zhBundle), "Good Friends有新照片")
         XCTAssertEqual(String(localized: "New reply in \(circle)", table: "Recent", bundle: deBundle), "Neue Antwort in Good Friends")
@@ -173,6 +178,67 @@ final class PartnerNotifierTests: XCTestCase {
         )
         XCTAssertEqual(missingFriendNoCircleName.title, "New reply in Daily")
         XCTAssertFalse(missingFriendNoCircleName.title.contains("Sam"))
+    }
+
+    func testPostSerializesDeliveriesAccumulatesSummariesAndNeverStarvesTimer() async throws {
+        PartnerNotifier.testResetBurstState()
+        defer { PartnerNotifier.testResetBurstState() }
+
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("PartnerNotifierPostTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let suiteName = "com.moments.tests.partner-notifier-post.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        TranslationSettings.setAutoTranslateEnabled(false, in: defaults)
+
+        let bridge = TranslationSyncBridge(
+            engine: T5StubEngine(),
+            cache: TranslationCache(directoryURL: tempDir),
+            settingsDefaults: defaults,
+            targetLanguageProvider: { .chineseSimplified },
+            transitionGate: nil
+        )
+
+        let fixedNow = Date(timeIntervalSince1970: 1_770_700_000)
+        PartnerNotifier.testNowProvider = { fixedNow }
+
+        var activeDelivers = 0
+        var maxConcurrentDelivers = 0
+        var delivered: [(id: String, title: String, isQuietUpdate: Bool)] = []
+        let makeDaily: (Int) -> SyncArrival = { i in
+            SyncArrival(kind: .dailyMoment, recordID: "dm-ser-\(i)", memoryID: nil, text: "Hi \(i)", dailyMomentID: "dm-ser-\(i)", authorName: "Ajie", circleName: "Friends")
+        }
+
+        var injectedFollowUp = false
+        PartnerNotifier.testDeliverySink = { id, content, isQuiet in
+            activeDelivers += 1
+            maxConcurrentDelivers = max(maxConcurrentDelivers, activeDelivers)
+            if !injectedFollowUp {
+                injectedFollowUp = true
+                // Post follow-up arrivals while the first delivery is still in flight.
+                PartnerNotifier.post([makeDaily(6)], defaults: defaults, bridge: bridge, coalesceDelay: .milliseconds(25))
+                PartnerNotifier.post([makeDaily(7)], defaults: defaults, bridge: bridge, coalesceDelay: .milliseconds(25))
+            }
+            try? await Task.sleep(for: .milliseconds(40))
+            delivered.append((id: id, title: content.title, isQuietUpdate: isQuiet))
+            activeDelivers -= 1
+        }
+
+        // First wave trickles in across two calls within the coalesce window (must coalesce without starving).
+        PartnerNotifier.post((1...3).map(makeDaily), defaults: defaults, bridge: bridge, coalesceDelay: .milliseconds(30))
+        try? await Task.sleep(for: .milliseconds(10))
+        PartnerNotifier.post((4...5).map(makeDaily), defaults: defaults, bridge: bridge, coalesceDelay: .milliseconds(30))
+        await PartnerNotifier.testWaitForDrain()
+
+        XCTAssertEqual(maxConcurrentDelivers, 1, "deliver() calls must be strictly serialized")
+        XCTAssertEqual(delivered.count, 2)
+        XCTAssertEqual(delivered[0].id, "moments.summary.daily")
+        XCTAssertEqual(delivered[0].title, "5 new daily shares")
+        XCTAssertFalse(delivered[0].isQuietUpdate)
+        XCTAssertEqual(delivered[1].id, "moments.summary.daily")
+        XCTAssertEqual(delivered[1].title, "7 new daily shares", "follow-up summary must accumulate 5 + 2 = 7 instead of regressing")
+        XCTAssertTrue(delivered[1].isQuietUpdate)
     }
 
     func testSealedBlindBoxArrivalHidesTextSkipsInkAndSkipsTranslation() async throws {

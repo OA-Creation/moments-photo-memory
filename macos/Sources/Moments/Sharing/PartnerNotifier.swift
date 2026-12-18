@@ -21,7 +21,12 @@ enum PartnerNotifier {
 
     private static var burstLimiter = SyncArrivalBurstLimiter()
     private static var pendingArrivals: [SyncArrival] = []
-    private static var coalesceTask: Task<Void, Never>?
+    private static var drainTask: Task<Void, Never>?
+    #if DEBUG
+    typealias DeliverySink = @MainActor (_ identifier: String, _ content: Content, _ isQuietUpdate: Bool) async -> Void
+    static var testDeliverySink: DeliverySink?
+    static var testNowProvider: (@MainActor () -> Date)?
+    #endif
 
     struct Content: Equatable {
         var title: String
@@ -234,25 +239,48 @@ enum PartnerNotifier {
     }
 
     /// Posts the arrivals of one fetch, coalescing rapid bursts across engines
-    /// and rate-limiting repeated catch-up batches.
+    /// without starving the timer and serializing deliveries so concurrent waves
+    /// never race on `UNUserNotificationCenter.add`.
     static func post(
         _ arrivals: [SyncArrival],
         defaults: UserDefaults = .standard,
         timeout: Duration = translationTimeout,
-        bridge: TranslationSyncBridge = .shared
+        bridge: TranslationSyncBridge = .shared,
+        coalesceDelay: Duration = burstCoalesceDelay
     ) {
         guard !arrivals.isEmpty else { return }
         pendingArrivals.append(contentsOf: arrivals)
-        coalesceTask?.cancel()
-        coalesceTask = Task { @MainActor in
-            try? await Task.sleep(for: burstCoalesceDelay)
-            guard !Task.isCancelled else { return }
-            let batch = pendingArrivals
-            pendingArrivals.removeAll(keepingCapacity: true)
-            coalesceTask = nil
-            await deliver(batch, defaults: defaults, timeout: timeout, bridge: bridge)
+        guard drainTask == nil else { return }
+        drainTask = Task { @MainActor in
+            defer { drainTask = nil }
+            while !pendingArrivals.isEmpty {
+                if coalesceDelay > .zero {
+                    try? await Task.sleep(for: coalesceDelay)
+                }
+                let batch = pendingArrivals
+                pendingArrivals.removeAll(keepingCapacity: true)
+                guard !batch.isEmpty else { break }
+                await deliver(batch, defaults: defaults, timeout: timeout, bridge: bridge)
+            }
         }
     }
+
+    #if DEBUG
+    static func testWaitForDrain() async {
+        while let task = drainTask {
+            await task.value
+        }
+    }
+
+    static func testResetBurstState() {
+        drainTask?.cancel()
+        drainTask = nil
+        pendingArrivals.removeAll(keepingCapacity: false)
+        burstLimiter.reset()
+        testDeliverySink = nil
+        testNowProvider = nil
+    }
+    #endif
 
     private static func deliver(
         _ arrivals: [SyncArrival],
@@ -260,12 +288,30 @@ enum PartnerNotifier {
         timeout: Duration,
         bridge: TranslationSyncBridge
     ) async {
-        let notices = burstLimiter.consume(arrivals)
-        guard !notices.isEmpty else { return }
+        #if DEBUG
+        let now = testNowProvider?() ?? Date()
+        #else
+        let now = Date()
+        #endif
+        let emitted = burstLimiter.consumeDetailed(arrivals, now: now)
+        guard !emitted.isEmpty else { return }
+        let notices = emitted.map(\.notice)
         armInk(for: notices)
         let partner = AuthorNames.label(isOwn: false, defaults: defaults)
         let hasSingle = notices.contains { if case .single = $0 { return true }; return false }
         if !hasSingle { bridge.enqueuePrewarm(arrivals: arrivals, defaults: defaults) }
+        #if DEBUG
+        if let sink = testDeliverySink {
+            let contents = await prepareContents(
+                for: notices, partner: partner, defaults: defaults, timeout: timeout, bridge: bridge
+            )
+            if hasSingle { bridge.enqueuePrewarm(arrivals: arrivals, defaults: defaults) }
+            for (item, content) in zip(emitted, contents) {
+                await sink(requestIdentifier(for: item.notice), content, item.isQuietUpdate)
+            }
+            return
+        }
+        #endif
         let center = UNUserNotificationCenter.current()
         let granted = (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false
         guard granted else {
@@ -276,16 +322,16 @@ enum PartnerNotifier {
             for: notices, partner: partner, defaults: defaults, timeout: timeout, bridge: bridge
         )
         if hasSingle { bridge.enqueuePrewarm(arrivals: arrivals, defaults: defaults) }
-        for (notice, content) in zip(notices, contents) {
+        for (item, content) in zip(emitted, contents) {
             let note = UNMutableNotificationContent()
             note.title = content.title
             note.body = content.body
-            note.sound = .default
+            note.sound = item.isQuietUpdate ? nil : .default
             let payload = notificationPayload(for: content)
             note.userInfo = payload.userInfo
             note.threadIdentifier = payload.threadIdentifier
             try? await center.add(UNNotificationRequest(
-                identifier: requestIdentifier(for: notice), content: note, trigger: nil
+                identifier: requestIdentifier(for: item.notice), content: note, trigger: nil
             ))
         }
     }

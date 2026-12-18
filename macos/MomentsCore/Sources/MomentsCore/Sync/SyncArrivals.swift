@@ -89,11 +89,19 @@ public enum SyncArrivalNotices {
         if unique.count <= individualLimit {
             return unique.map(Notice.single)
         }
-        let partnerCount = unique.count { !$0.isDaily }
-        let dailyCount = unique.count - partnerCount
+        let partner = unique.filter { !$0.isDaily }
+        let daily = unique.filter(\.isDaily)
         var result: [Notice] = []
-        if partnerCount > 0 { result.append(.summary(count: partnerCount)) }
-        if dailyCount > 0 { result.append(.dailySummary(count: dailyCount)) }
+        if partner.count == 1 {
+            result.append(.single(partner[0]))
+        } else if partner.count > 1 {
+            result.append(.summary(count: partner.count))
+        }
+        if daily.count == 1 {
+            result.append(.single(daily[0]))
+        } else if daily.count > 1 {
+            result.append(.dailySummary(count: daily.count))
+        }
         return result
     }
 
@@ -222,7 +230,21 @@ public enum SyncArrivalNotices {
 
 /// Rate-limits notification bursts across consecutive sync batches and engines
 /// (private + shared) so offline catch-up never triggers a notification storm.
+/// Summary counts accumulate across waves within the same window so replacing
+/// the same deterministic notification identifier never regresses an earlier count.
 public struct SyncArrivalBurstLimiter: Sendable {
+    public struct EmittedNotice: Equatable, Sendable {
+        public let notice: SyncArrivalNotices.Notice
+        /// True when updating an already-posted summary in the current window
+        /// (so the notifier can update quietly without repeating the alert sound).
+        public let isQuietUpdate: Bool
+
+        public init(notice: SyncArrivalNotices.Notice, isQuietUpdate: Bool) {
+            self.notice = notice
+            self.isQuietUpdate = isQuietUpdate
+        }
+    }
+
     public let window: TimeInterval
     public let maxIndividualPerWindow: Int
 
@@ -233,6 +255,8 @@ public struct SyncArrivalBurstLimiter: Sendable {
 
     private var windowStart: Date?
     private var emittedIndividualCount = 0
+    private var summarizedPartnerCount = 0
+    private var summarizedDailyCount = 0
     private var seenKeys = Set<ArrivalKey>()
 
     public init(
@@ -244,9 +268,15 @@ public struct SyncArrivalBurstLimiter: Sendable {
     }
 
     public mutating func consume(_ arrivals: [SyncArrival], now: Date = Date()) -> [SyncArrivalNotices.Notice] {
+        consumeDetailed(arrivals, now: now).map(\.notice)
+    }
+
+    public mutating func consumeDetailed(_ arrivals: [SyncArrival], now: Date = Date()) -> [EmittedNotice] {
         if let start = windowStart, now.timeIntervalSince(start) >= window {
             windowStart = nil
             emittedIndividualCount = 0
+            summarizedPartnerCount = 0
+            summarizedDailyCount = 0
             seenKeys.removeAll(keepingCapacity: true)
         }
         var fresh: [SyncArrival] = []
@@ -260,22 +290,43 @@ public struct SyncArrivalBurstLimiter: Sendable {
         if windowStart == nil { windowStart = now }
 
         let remainingIndividual = max(0, maxIndividualPerWindow - emittedIndividualCount)
-        if fresh.count <= remainingIndividual {
+        if fresh.count <= remainingIndividual && summarizedPartnerCount == 0 && summarizedDailyCount == 0 {
             emittedIndividualCount += fresh.count
-            return fresh.map(SyncArrivalNotices.Notice.single)
+            return fresh.map { EmittedNotice(notice: .single($0), isQuietUpdate: false) }
         }
+
         emittedIndividualCount = maxIndividualPerWindow
-        let partnerCount = fresh.count { !$0.isDaily }
-        let dailyCount = fresh.count - partnerCount
-        var result: [SyncArrivalNotices.Notice] = []
-        if partnerCount > 0 { result.append(.summary(count: partnerCount)) }
-        if dailyCount > 0 { result.append(.dailySummary(count: dailyCount)) }
+        let freshPartner = fresh.filter { !$0.isDaily }
+        let freshDaily = fresh.filter(\.isDaily)
+        var result: [EmittedNotice] = []
+
+        if !freshPartner.isEmpty {
+            if summarizedPartnerCount == 0 && freshPartner.count == 1 {
+                result.append(EmittedNotice(notice: .single(freshPartner[0]), isQuietUpdate: false))
+            } else {
+                let wasActive = summarizedPartnerCount > 0
+                summarizedPartnerCount += freshPartner.count
+                result.append(EmittedNotice(notice: .summary(count: summarizedPartnerCount), isQuietUpdate: wasActive))
+            }
+        }
+        if !freshDaily.isEmpty {
+            if summarizedDailyCount == 0 && freshDaily.count == 1 && freshPartner.count > 1 {
+                // Lone daily share alongside a partner summary keeps its single preview.
+                result.append(EmittedNotice(notice: .single(freshDaily[0]), isQuietUpdate: false))
+            } else {
+                let wasActive = summarizedDailyCount > 0
+                summarizedDailyCount += freshDaily.count
+                result.append(EmittedNotice(notice: .dailySummary(count: summarizedDailyCount), isQuietUpdate: wasActive))
+            }
+        }
         return result
     }
 
     public mutating func reset() {
         windowStart = nil
         emittedIndividualCount = 0
+        summarizedPartnerCount = 0
+        summarizedDailyCount = 0
         seenKeys.removeAll(keepingCapacity: false)
     }
 }
