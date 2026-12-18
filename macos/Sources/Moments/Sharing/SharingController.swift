@@ -127,6 +127,8 @@ final class SharingController {
     /// Unit-test hooks to drive `discoverRole` and observe `rebuildEngines` headlessly.
     @ObservationIgnored var testRoleDiscoverySnapshot: (@MainActor (String) async throws -> ShareRoleDiscovery.Snapshot)?
     @ObservationIgnored var testOnRebuildEngines: (@MainActor (URL) async throws -> Void)?
+    /// Unit-test hook to drive `refreshOwnerShare()` headlessly without live CloudKit.
+    @ObservationIgnored var testFetchOwnerShareOverride: (@MainActor (CKRecordZone.ID) async throws -> CKShare?)?
     /// Thread-safe override for ``DailyCirclesFlag/isEnabled`` without touching `UserDefaults.standard`.
     @ObservationIgnored private let debugDailyCirclesOverride = OSAllocatedUnfairLock<Bool?>(initialState: nil)
     var testDailyCirclesEnabled: Bool? {
@@ -336,7 +338,11 @@ final class SharingController {
         #if os(iOS)
         return true
         #else
+        #if DEBUG
+        return SharingLab.isPhonePushOnly
+        #else
         return false
+        #endif
         #endif
     }
     /// The sync under way, if any.
@@ -1059,12 +1065,18 @@ final class SharingController {
         )
     }
 
+    private func resolveZoneWideShare(_ fetch: () async throws -> CKShare?) async throws -> CKShare? {
+        do {
+            return try await fetch()
+        } catch where Self.meansShareIsGone(error) {
+            return nil
+        }
+    }
+
     private func fetchZoneWideShare(in database: CKDatabase, zoneID: CKRecordZone.ID) async throws -> CKShare? {
         let shareID = CKRecord.ID(recordName: CKRecordNameZoneWideShare, zoneID: zoneID)
-        do {
-            return try await database.record(for: shareID) as? CKShare
-        } catch let error as CKError where Self.meansShareIsGone(error.code) {
-            return nil
+        return try await resolveZoneWideShare {
+            try await database.record(for: shareID) as? CKShare
         }
     }
 
@@ -1762,11 +1774,20 @@ final class SharingController {
     }
 
     private func refreshOwnerShare() async throws {
-        guard let cloud else { return }
         let zoneID = CKRecordZone.ID(zoneName: Self.zoneName, ownerName: CKCurrentUserDefaultName)
         let found: CKShare?
         do {
-            found = try await existingShare(in: cloud.privateCloudDatabase, zoneID: zoneID)
+            #if DEBUG
+            if let override = testFetchOwnerShareOverride {
+                found = try await resolveZoneWideShare { try await override(zoneID) }
+            } else {
+                guard let cloud else { return }
+                found = try await fetchZoneWideShare(in: cloud.privateCloudDatabase, zoneID: zoneID)
+            }
+            #else
+            guard let cloud else { return }
+            found = try await fetchZoneWideShare(in: cloud.privateCloudDatabase, zoneID: zoneID)
+            #endif
         } catch {
             // Offline or busy: keep what was known (at launch, from the
             // saved settings), and let the engine start; it syncs once the
@@ -1844,17 +1865,28 @@ final class SharingController {
         do {
             _ = try await cloud.sharedCloudDatabase.record(for: CKRecord.ID(recordName: CKRecordNameZoneWideShare, zoneID: zoneID))
             await sharedEngine.shareConfirmedAfterRestore()
-        } catch let error as CKError where Self.meansShareIsGone(error.code) {
+        } catch where Self.meansShareIsGone(error) {
             await shareEnded()
         } catch {
             MomentsLog.error(.sharing, "share-check-after-restore-failed", error: error)
         }
     }
 
-    /// The answer CloudKit gives the partner for a share the owner ended.
+    /// The answer CloudKit gives for a share or shared zone that was deleted.
     nonisolated static func meansShareIsGone(_ code: CKError.Code) -> Bool {
         let gone: [CKError.Code] = [.zoneNotFound, .unknownItem, .userDeletedZone]
         return gone.contains(code)
+    }
+
+    /// Unwraps `.partialFailure` (matching `exitAnswer(for:)`) before testing `meansShareIsGone(_:)`.
+    nonisolated static func meansShareIsGone(_ error: any Error) -> Bool {
+        guard let ckError = error as? CKError else { return false }
+        var code = ckError.code
+        if code == .partialFailure,
+           let inner = ckError.partialErrorsByItemID?.values.compactMap({ ($0 as? CKError)?.code }).first {
+            code = inner
+        }
+        return meansShareIsGone(code)
     }
 
     /// Extracted fields from an incoming CloudKit share invitation so
@@ -3692,8 +3724,12 @@ extension SharingController {
             for active in activeEngines {
                 await active.tryNow()
             }
+            if let transport = ownPreviewTransport {
+                await transport.tryNow()
+            }
         }
         await syncAndWait(readZone: pressingSyncNow)
+        await ownPreviewSyncTask?.value
     }
 
     func labPretendOffline(_ offline: Bool) async throws {
@@ -4140,6 +4176,10 @@ extension SharingController {
 
     func testObserveSaves() {
         observeSaves()
+    }
+
+    func testRefreshOwnerShare() async throws {
+        try await refreshOwnerShare()
     }
 }
 #endif

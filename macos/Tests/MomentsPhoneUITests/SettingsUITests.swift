@@ -157,7 +157,7 @@ final class SettingsUITests: PhoneUITestCase {
     }
 
     func testSettingsPersonBindingsHiddenWhenDailyCirclesFlagIsOff() {
-        launch(more: ["-MomentsPhoneUITestPersonBindings"])
+        launch(more: ["-MomentsDailyCircles", "NO", "-MomentsPhoneUITestPersonBindings"])
         expect("settings.open", "the settings button is missing").tap()
         _ = expect("settings", "settings did not open")
 
@@ -297,6 +297,9 @@ final class SettingsUITests: PhoneUITestCase {
             "partner permissions should mention private chapter name, got: \(permissions.label)"
         )
         _ = expect("sharing.received-chapter.journeyC", "received chapter row is missing")
+        XCTAssertNil(find("sharing.stop", timeout: 0.5), "partner mode must never show owner Stop sharing action")
+        XCTAssertNil(find("sharing.withdraw", timeout: 0.5), "partner mode must never show owner Withdraw invitation action")
+        XCTAssertNil(find("sharing.chapter.unshare.journeyC", timeout: 0.5), "partner mode must never show per-chapter unshare button")
 
         let leaveButton = scrollToElement("sharing.leave", message: "Leave sharing button is missing", listIdentifier: "settings.sharing.page")
         leaveButton.tap()
@@ -344,6 +347,50 @@ final class SettingsUITests: PhoneUITestCase {
         confirmWithdraw.tap()
 
         _ = expect("sharing.not-shared", "withdrawing invitation did not transition to not-shared state")
+    }
+
+    func testSettingsOwnerAndPartnerSharingLayoutAtAccessibilitySize() {
+        // 08-07 ownerSharing at AX text size: status pill, sync row, per-chapter unshare, and Stop sharing stay unclipped.
+        launch(
+            language: "zh-Hans",
+            more: [
+                "-MomentsPhoneSharingDemo", "ownerSharing",
+                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityExtraLarge",
+            ]
+        )
+        expect("settings.open", "the settings button is missing").tap()
+        _ = expect("settings", "settings did not open")
+        expect("settings.partner", "the partner entry row is missing").tap()
+        _ = expect("settings.sharing.page", "Sharing management subpage did not push")
+
+        let ownerPill = expect("sharing.status-pill", "Joined pill missing at AX text size")
+        XCTAssertGreaterThan(ownerPill.frame.width, 20, "Joined pill should not clip at AX text size")
+        _ = expect("sharing.sync", "sync row missing in ownerSharing at AX text size")
+        let ownerUnshare = scrollToElement("sharing.chapter.unshare.journeyC", message: "per-chapter unshare button missing at AX text size", listIdentifier: "settings.sharing.page")
+        XCTAssertGreaterThan(ownerUnshare.frame.height, 20, "per-chapter unshare button should stay full height at AX text size")
+        let stopButton = scrollToElement("sharing.stop", message: "Stop sharing button missing at AX text size", listIdentifier: "settings.sharing.page")
+        XCTAssertGreaterThan(stopButton.frame.height, 24, "Stop sharing button should stay full height at AX text size")
+
+        // 08-08 partnerOfflineUnsent at AX text size: status pill, permissions copy, sync row, and Leave sharing stay unclipped.
+        launch(
+            language: "zh-Hans",
+            more: [
+                "-MomentsPhoneSharingDemo", "partnerOfflineUnsent",
+                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityExtraLarge",
+            ]
+        )
+        expect("settings.open", "the settings button is missing").tap()
+        _ = expect("settings", "settings did not open")
+        expect("settings.partner", "the partner entry row is missing").tap()
+        _ = expect("settings.sharing.page", "Sharing management subpage did not push")
+
+        let partnerPill = expect("sharing.status-pill", "Partner Joined pill missing at AX text size")
+        XCTAssertGreaterThan(partnerPill.frame.width, 20, "Partner Joined pill should not clip at AX text size")
+        let permissions = expect("sharing.partner-permissions", "Partner permissions text missing at AX text size")
+        XCTAssertGreaterThan(permissions.frame.height, 24, "Partner permissions text should not collapse at AX text size")
+        _ = scrollToElement("sharing.sync", message: "sync row missing in partnerOfflineUnsent at AX text size", listIdentifier: "settings.sharing.page")
+        let leaveButton = scrollToElement("sharing.leave", message: "Leave sharing button missing at AX text size", listIdentifier: "settings.sharing.page")
+        XCTAssertGreaterThan(leaveButton.frame.height, 24, "Leave sharing button should stay full height at AX text size")
     }
 
     func testSettingsNotSharedSelectChaptersAndStartInvitation() {

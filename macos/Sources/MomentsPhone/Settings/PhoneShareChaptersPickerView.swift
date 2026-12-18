@@ -14,14 +14,23 @@ enum PhoneShareChapterOwnership {
 }
 
 extension View {
-    /// Shared single-chapter unshare confirmation dialog (Q6 A wording).
-    func chapterUnshareConfirmationDialog(chapter: Binding<ChapterCard?>, onConfirm: @escaping (ChapterCard) -> Void) -> some View {
+    /// Shared single-chapter unshare confirmation dialog (Q6 A wording) with optional re-entrancy guard.
+    func chapterUnshareConfirmationDialog(
+        chapter: Binding<ChapterCard?>,
+        isDisabled: @escaping (ChapterCard) -> Bool = { _ in false },
+        onConfirm: @escaping (ChapterCard) -> Void
+    ) -> some View {
         confirmationDialog(
             String(localized: "Stop sharing “\(chapter.wrappedValue?.name ?? "")” with your partner?"),
             isPresented: Binding(get: { chapter.wrappedValue != nil }, set: { if !$0 { chapter.wrappedValue = nil } }),
             titleVisibility: .visible
         ) {
-            Button(String(localized: "Stop sharing this chapter"), role: .destructive) { if let c = chapter.wrappedValue { onConfirm(c) }; chapter.wrappedValue = nil }
+            Button(String(localized: "Stop sharing this chapter"), role: .destructive) {
+                guard let c = chapter.wrappedValue, !isDisabled(c) else { return }
+                chapter.wrappedValue = nil
+                onConfirm(c)
+            }
+            .disabled(chapter.wrappedValue.map(isDisabled) ?? false)
             Button(String(localized: "Cancel"), role: .cancel) { chapter.wrappedValue = nil }
         } message: {
             Text("Your partner will no longer see this chapter’s photos and memories. What your partner wrote stays on this iPhone, and nothing of yours is deleted. You can share it again later.", tableName: "Settings")

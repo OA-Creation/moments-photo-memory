@@ -4,7 +4,7 @@ import XCTest
 /// (mock-ups A2, N1) and stage 2 (mock-ups A1, B4, C4, C5).
 final class RecentTourUITests: PhoneTourCase {
     func test02Recent() {
-        begin("02", "最近")
+        begin("02", "最近", more: ["-MomentsDailyCircles", "NO", "-MomentsCoupleRituals", "NO"])
         if openTab("tab.recent") {
             shot("01", "最近（三个篇章）", when: "recent.whatsNew.card", else: "「最近」里没有出「新动态」卡片")
         } else {
@@ -142,6 +142,17 @@ final class RecentTourUITests: PhoneTourCase {
             missing("12", "最近（重要日子）", "底栏没有「最近」")
             missing("13", "最近（拆封时光胶囊）", "底栏没有「最近」")
             missing("14", "最近（封进时光胶囊）", "底栏没有「最近」")
+        }
+
+        // V14-7b: Recent partner voice memory row with waveform chip + duration + transcript preview.
+        relaunchWithArgs(
+            scenario: "threeChapters",
+            more: ["-MomentsVoiceMemories", "YES", "-MomentsUITestVoiceSeed"]
+        )
+        if openTab("tab.recent") {
+            shot("15", "最近（对方语音动态行）", when: "recent.update.voiceChip", else: "「最近」新动态卡没看到对方语音波形徽标")
+        } else {
+            missing("15", "最近（对方语音动态行）", "底栏没有「最近」")
         }
         finish()
     }

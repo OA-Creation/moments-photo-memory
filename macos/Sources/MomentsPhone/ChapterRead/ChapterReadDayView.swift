@@ -161,7 +161,8 @@ struct ChapterReadDaySection: View {
 
     private func featuredPhotoBlock(_ photo: TimelineItemSnapshot) -> some View {
         let written: [TimelineMemorySnippet] = writtenMemories(of: photo)
-        let writers: PhoneWriters? = phoneWriters(of: written)
+        let visibleVoices: [VoiceStripItem] = visibleVoiceMemories(for: photo)
+        let writers: PhoneWriters? = phoneWriters(of: written, voices: visibleVoices)
         let placeName: String? = placeNameByPhotoID[photo.id] ?? photo.placeHint
         let aspect: CGFloat = singleTileAspectRatio(for: photo.id, defaultRatio: 4.0 / 3.0)
 
@@ -174,7 +175,7 @@ struct ChapterReadDaySection: View {
                 placeName: placeName
             )
 
-            if placeName != nil || photo.date != nil || !written.isEmpty {
+            if placeName != nil || photo.date != nil || !written.isEmpty || !visibleVoices.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     let showsOpened = PhoneCoupleRitualPolicy.showsOpenedTogetherBadge(for: photo, enabled: ritualsEnabled)
                     if placeName != nil || photo.date != nil || showsOpened {
@@ -199,10 +200,36 @@ struct ChapterReadDaySection: View {
                     ForEach(written) { (memory: TimelineMemorySnippet) in
                         memoryEntry(memory, on: photo)
                     }
+
+                    if !visibleVoices.isEmpty {
+                        PhoneVoiceStripsList(items: visibleVoices, compact: true, glossary: translationGlossary)
+                            .accessibilityIdentifier("chapter.voice.list.\(photo.id)")
+                    }
                 }
                 .padding(.horizontal, PhoneMetrics.textInset - PhoneMetrics.screenInset)
             }
         }
+    }
+
+    private func visibleVoiceMemories(for photo: TimelineItemSnapshot) -> [VoiceStripItem] {
+        guard actions.isVoiceMemoriesEnabled else { return [] }
+        let masksPartner = PhoneCoupleRitualPolicy.isAnsweringBlindBox(
+            for: photo, savedOwnMemoryText: actions.savedOwnMemoryText(for: photo.id), enabled: ritualsEnabled
+        )
+        let split = PhoneVoiceGestureRule.visibleVoices(
+            actions.voiceMemories(for: photo.id, myName: myName, partnerName: partnerName),
+            masksPartner: masksPartner
+        )
+        return split.own + split.partner
+    }
+
+    private func phoneWriters(of memories: [TimelineMemorySnippet], voices: [VoiceStripItem]) -> PhoneWriters? {
+        guard !voices.isEmpty else { return phoneWriters(of: memories) }
+        let hasOwn = memories.contains(where: \.isOwn) || voices.contains(where: \.isOwn)
+        let hasPartner = memories.contains { !$0.isOwn } || voices.contains { !$0.isOwn }
+        if hasOwn && hasPartner { return .both }
+        if hasOwn { return .me }
+        return hasPartner ? .partner : nil
     }
 
     private func memoryEntry(_ memory: TimelineMemorySnippet, on photo: TimelineItemSnapshot) -> some View {

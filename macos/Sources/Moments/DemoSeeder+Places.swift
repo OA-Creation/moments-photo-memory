@@ -10,12 +10,16 @@ extension DemoSeeder {
     /// the middle of Tokyo that afternoon (so the sea photo was taken on the
     /// way), and two in the middle of Kyoto two days later. Public city
     /// centres, never anyone's photos.
-    public static func addSyntheticPlaceSamples(context: ModelContext) throws {
+    public static func addSyntheticPlaceSamples(
+        context: ModelContext,
+        includeWishlistSamples: Bool = ProcessInfo.processInfo.arguments.contains("-MomentsUITestWishlistSamples"),
+        markKyotoTogether: Bool = ProcessInfo.processInfo.arguments.contains("-MomentsUITestTogetherPlaceSamples")
+    ) throws {
         let items = try context.fetch(FetchDescriptor<MediaItem>())
         guard !items.contains(where: { $0.id.hasPrefix("demo-place-") }) else { return }
         // 2001-03-10 00:00 UTC.
         let day = Date(timeIntervalSince1970: 984_182_400)
-        let samples: [(name: String, hours: Double, latitude: Double, longitude: Double)] = [
+        var samples: [(name: String, hours: Double, latitude: Double, longitude: Double)] = [
             (name: "shanghai-1", hours: 9, latitude: 31.23, longitude: 121.47),
             (name: "shanghai-2", hours: 9 + 20.0 / 60, latitude: 31.232, longitude: 121.474),
             (name: "sea", hours: 11, latitude: 31.0, longitude: 127.5),
@@ -24,7 +28,18 @@ extension DemoSeeder {
             (name: "kyoto-1", hours: 58, latitude: 35.0, longitude: 135.76),
             (name: "kyoto-2", hours: 58.5, latitude: 35.002, longitude: 135.764)
         ]
-        let markKyotoTogether = ProcessInfo.processInfo.arguments.contains("-MomentsUITestTogetherPlaceSamples")
+        if includeWishlistSamples {
+            // Balance the East Asia samples with two public European city stops
+            // so the Footprints globe overview frames Eurasia (~57°N, 62°E) and
+            // keeps Lisbon, Chiang Mai, and Kyoto all inside the visible globe
+            // hemisphere (each ~47–53° from centre vs the ~76° horizon).
+            samples += [
+                (name: "madrid-1", hours: 120, latitude: 40.4168, longitude: -3.7038),
+                (name: "madrid-2", hours: 120.5, latitude: 40.419, longitude: -3.701),
+                (name: "seville-1", hours: 168, latitude: 37.3891, longitude: -5.9845),
+                (name: "seville-2", hours: 168.5, latitude: 37.391, longitude: -5.982)
+            ]
+        }
         for (index, sample) in samples.enumerated() {
             let item = MediaItem(
                 id: "demo-place-\(sample.name)",
@@ -40,7 +55,7 @@ extension DemoSeeder {
             if markKyotoTogether && sample.name == "kyoto-2" { item.ownerAccountID = "demo-partner" }
             context.insert(item)
         }
-        if ProcessInfo.processInfo.arguments.contains("-MomentsUITestWishlistSamples") {
+        if includeWishlistSamples {
             let created = day.addingTimeInterval(-86_400 * 10)
             let samples: [WishlistPlace] = [
                 WishlistPlace(id: "demo-wish-kyoto", displayName: "Kyoto", cityName: nil, countryCode: "JP", latitude: 35.01, longitude: 135.76, proposedByAccountID: "demo-partner", reason: "Walk along the canal under autumn maples.", createdAt: created, updatedAt: created),
