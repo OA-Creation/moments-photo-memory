@@ -781,8 +781,11 @@ struct ChapterSlideshowHost: ViewModifier {
             shortlistIDs: Set(ChapterCoverStore.shortlist(for: trip.id)), personIDsByPhoto: store.personIDsByPhoto(),
             relations: PeopleRelationStore.relations(), stackIDForPhoto: { stacks?.stack(containing: $0)?.id }
         )
+        let resolvedTitle = PrivateChapterNamePolicy.displayTitle(
+            tripID: trip.id, realTitle: title, sharing: SharingController.current
+        )
         let model = MacChapterSlideshowModel(
-            chapterTitle: title, dateSpan: dateSpan, dayCount: trip.datedDayCount, isTogether: isTogether,
+            chapterTitle: resolvedTitle, dateSpan: dateSpan, dayCount: trip.datedDayCount, isTogether: isTogether,
             myName: myName, partnerName: partnerName, candidates: built.candidates, entriesByID: built.entriesByID,
             memoryCount: built.memoryCount, endQuote: built.endQuote, endPreviewIDs: built.endPreviewIDs, reduceMotion: reduceMotion
         )

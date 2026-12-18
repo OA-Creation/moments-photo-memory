@@ -310,6 +310,7 @@ enum LibraryFilterEngine {
         return (folded, counts)
     }
 
+    @MainActor
     static func filteredItems(
         _ items: [MediaItem],
         by criteria: LibraryFilterCriteria,
@@ -324,6 +325,7 @@ enum LibraryFilterEngine {
     /// Evaluates a single item against the shared filter semantics. Screenshot
     /// hiding belongs to the Library's normal segment; a caller asking about
     /// one photo can leave it off while still using the same predicate.
+    @MainActor
     static func matches(
         _ item: MediaItem,
         criteria: LibraryFilterCriteria,
@@ -397,17 +399,29 @@ enum LibraryFilterEngine {
         return true
     }
 
-    /// The photo's own words search looks in: its place, its trip, either
+    /// The photo's own words search looks in: its place, its trip (real name
+    /// plus the partner's private chapter name on her own device), either
     /// person's unmasked memory and its tags. `LibrarySearchIndex` indexes the same.
+    @MainActor
     static func searchableOwnTexts(of item: MediaItem) -> [String] {
-        [
+        var tripTexts: [String] = []
+        if let trip = item.trip {
+            tripTexts.append(trip.effectiveName)
+            if let sharing = SharingController.current,
+               sharing.canSetPrivateChapterName(for: trip.id),
+               let alias = sharing.privateChapterNameLedger().alias(for: trip.id),
+               alias != trip.effectiveName {
+                tripTexts.append(alias)
+            }
+        }
+        return [
             item.effectivePlaceName,
             item.displayPlaceName,
-            item.trip?.effectiveName,
-        ].compactMap { $0 } + item.searchableMemories.map(\.text) + item.tags.map(\.displayName)
+        ].compactMap { $0 } + tripTexts + item.searchableMemories.map(\.text) + item.tags.map(\.displayName)
     }
 
     /// Every word must appear somewhere: place, trip, either person's memory or a tag.
+    @MainActor
     static func matchesSearch(_ item: MediaItem, _ text: String) -> Bool {
         let haystack = searchableOwnTexts(of: item)
         let words = text.split(whereSeparator: \.isWhitespace)
@@ -418,6 +432,7 @@ enum LibraryFilterEngine {
 
     /// A search that also looks in `extras`: each word may be in the photo's
     /// own text or in one of them (a person's name, the year, the month).
+    @MainActor
     static func matchesSearch(_ item: MediaItem, _ text: String, extras: [String]) -> Bool {
         guard !extras.isEmpty else { return matchesSearch(item, text) }
         let words = text.split(whereSeparator: \.isWhitespace)
@@ -443,6 +458,7 @@ enum LibraryFilterEngine {
         return ["\(year)", "\(year)-\(padded)", "\(year)年\(month)月", "\(monthName) \(year)"]
     }
 
+    @MainActor
     static func filteredItems(
         _ items: [MediaItem],
         by criteria: LibraryFilterCriteria,
@@ -470,6 +486,7 @@ enum LibraryFilterEngine {
 
     /// Screenshots are a Library-only segment. Other screens receive the same
     /// filters without the segment selector narrowing them to screenshots.
+    @MainActor
     static func publishedItems(
         _ items: [MediaItem],
         by criteria: LibraryFilterCriteria,
@@ -496,6 +513,7 @@ enum LibraryFilterEngine {
     /// What `regroup` needs from the filters, with each photo tested once
     /// in the usual case. Same results as calling `filteredItems` (both
     /// overloads) and `publishedItems` one after another.
+    @MainActor
     static func regroupPasses(
         scopedItems: [MediaItem],
         allItems: [MediaItem],
@@ -539,6 +557,7 @@ enum LibraryFilterEngine {
         return RegroupPasses(filtered: filtered, visible: visible, publishedIDs: publishedIDs)
     }
 
+    @MainActor
     static func filteredItems(
         _ items: [MediaItem],
         by criteria: LibraryFilterCriteria,
@@ -555,6 +574,7 @@ enum LibraryFilterEngine {
 
     /// The legacy burst groups remain available to older callers. LibraryView
     /// uses `sections` below so the visible group matches the selected popup.
+    @MainActor
     static func groupedItems(
         _ items: [MediaItem],
         by criteria: LibraryFilterCriteria,
@@ -565,6 +585,7 @@ enum LibraryFilterEngine {
         return sortOrder == .oldestFirst ? groups : Array(groups.reversed())
     }
 
+    @MainActor
     static func sections(
         _ items: [MediaItem],
         by grouping: LibraryGrouping,

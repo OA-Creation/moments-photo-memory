@@ -158,8 +158,15 @@ struct MemoryArchiveSheet: View {
         let container = modelContext.container
         let currentMy = myName
         let currentPartner = partnerName
+        let sharing = SharingController.current
+        let partnerPrivateNames: PrivateChapterNameLedger? = (sharing?.phase == .shared(isOwner: false)) ? sharing?.privateChapterNameLedger() : nil
+        let partnerSharedTripIDs: Set<String> = (sharing?.phase == .shared(isOwner: false)) ? (sharing?.syncedSharedTripIDs ?? []) : []
         let (loaded, prefilled) = await Task.detached(priority: .userInitiated) {
-            let archive = try? MemoryBookCollector.archive(container: container)
+            let archive = try? MemoryBookCollector.archive(
+                container: container,
+                partnerPrivateNames: partnerPrivateNames,
+                partnerSharedTripIDs: partnerSharedTripIDs
+            )
             let names = MemoryBookCollector.resolvedAuthorNames(myName: currentMy, partnerName: currentPartner, container: container)
             return (archive, names)
         }.value
