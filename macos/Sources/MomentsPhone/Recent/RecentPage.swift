@@ -39,7 +39,6 @@ struct RecentPage: View {
     >()
     @State private var selectedPersonID: String?
     @State private var writingDayGroup: RecentDayGroup?
-    @State private var writingLocalPhoto: RecentLocalPhoto?
     @State private var browsingDayGroup: RecentDayGroup?
     @State private var pendingDaySheetPhoto: RecentLocalPhoto?
 
@@ -162,30 +161,16 @@ struct RecentPage: View {
             }
             .presentationDetents([.medium, .large])
         }
-        .sheet(item: $writingLocalPhoto) { (photo: RecentLocalPhoto) in
-            let cachedCloudID: String? = photo.localAssetID.flatMap { localID in
-                photosController.assets.first(where: { $0.localIdentifier == localID })?.cloudIdentifier
-            }
-            let syncedPhotoDraft: String = actions.recentLocalPhotoDraft(forCloudIdentifier: cachedCloudID)
-            let initialPhotoText: String = syncedPhotoDraft.isEmpty
-                ? dayMemoryStore.localPhotoMemory(for: photo.id)
-                : syncedPhotoDraft
-            let isImported: Bool = photo.libraryPhotoID.map { shelf.photo(id: $0) != nil } ?? false
-            RecentLocalPhotoSheet(
-                photo: photo,
-                initialText: initialPhotoText,
-                photosController: photosController,
-                isVideo: videoPhotoIDs.contains(photo.id),
-                isImportedToLibrary: isImported
-            ) { (savedText: String) in
-                persistLocalPhotoDraft(savedText, for: photo)
-            }
-            .presentationDetents([.medium, .large])
-        }
         .sheet(item: $browsingDayGroup, onDismiss: {
             if let pending = pendingDaySheetPhoto {
                 pendingDaySheetPhoto = nil
-                openDayPhoto(pending)
+                openDayPhoto(
+                    pending,
+                    in: dayGroups,
+                    videoPhotoIDs: videoPhotoIDs,
+                    videoDurationsByPhotoID: videoDurationsByPhotoID,
+                    livePhotoIDs: livePhotoIDs
+                )
             }
         }) { (group: RecentDayGroup) in
             RecentDayAllPhotosSheet(
@@ -396,7 +381,15 @@ struct RecentPage: View {
                         videoPhotoIDs: videoPhotoIDs,
                         videoDurationsByPhotoID: videoDurationsByPhotoID,
                         livePhotoIDs: livePhotoIDs,
-                        onOpenPhoto: { openDayPhoto($0) },
+                        onOpenPhoto: {
+                            openDayPhoto(
+                                $0,
+                                in: dayGroups,
+                                videoPhotoIDs: videoPhotoIDs,
+                                videoDurationsByPhotoID: videoDurationsByPhotoID,
+                                livePhotoIDs: livePhotoIDs
+                            )
+                        },
                         onOpenChapter: { openChapter(id: $0) },
                         onWriteDay: { writingDayGroup = $0 },
                         onOpenDayGrid: { browsingDayGroup = $0 }
@@ -584,28 +577,27 @@ struct RecentPage: View {
         router.recentPath.append(.chapter(chapterID))
     }
 
-    private func openDayPhoto(_ photo: RecentLocalPhoto) {
-        if let libraryPhotoID = photo.libraryPhotoID, shelf.photo(id: libraryPhotoID) != nil {
-            router.recentPath.append(.photo(libraryPhotoID, memoryID: nil))
-        } else {
-            writingLocalPhoto = photo
+    private func openDayPhoto(
+        _ photo: RecentLocalPhoto,
+        in dayGroups: [RecentDayGroup],
+        videoPhotoIDs: Set<String>,
+        videoDurationsByPhotoID: [String: Double],
+        livePhotoIDs: Set<String>
+    ) {
+        var ordered: [RecentLocalPhoto] = dayGroups.flatMap(\.photos)
+        if !ordered.contains(where: { $0.id == photo.id }) {
+            ordered.insert(photo, at: 0)
         }
-    }
-
-    private func persistLocalPhotoDraft(_ text: String, for photo: RecentLocalPhoto) {
-        dayMemoryStore.saveLocalPhotoMemory(text, for: photo.id)
-        let localID: String = photo.localAssetID ?? photo.id
-        Task { @MainActor in
-            let cloudID: String? = await photosController.cloudIdentifier(forLocalIdentifier: localID)
-            let outcome: RecentDraftSaveOutcome = actions.saveRecentLocalPhotoDraft(
-                text,
-                localIdentifier: localID,
-                cloudIdentifier: cloudID
-            )
-            if case .attachedToMediaItem = outcome {
-                dayMemoryStore.saveLocalPhotoMemory("", for: photo.id)
-            }
-        }
+        let deck = PhoneRecentPhotoDeck(
+            photos: ordered,
+            videoPhotoIDs: videoPhotoIDs,
+            videoDurationsByPhotoID: videoDurationsByPhotoID,
+            livePhotoIDs: livePhotoIDs,
+            photosController: photosController,
+            dayMemoryStore: dayMemoryStore,
+            actions: actions
+        )
+        router.openRecentLocalPhoto(photo.id, deck: deck)
     }
 
     private func buildDayGroups(

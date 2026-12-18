@@ -25,7 +25,11 @@ enum PartnerNotifier {
 
     /// What each notice says. `partner` is the other person's label from
     /// Settings, or "Partner".
-    static func content(for notice: SyncArrivalNotices.Notice, partner: String) -> Content {
+    static func content(
+        for notice: SyncArrivalNotices.Notice,
+        partner: String,
+        coupleRitualsEnabled: Bool = CoupleRitualsFlag.isEnabled
+    ) -> Content {
         switch notice {
         case .summary(let count):
             return Content(
@@ -40,15 +44,24 @@ enum PartnerNotifier {
             case .comment: title = String(localized: "\(partner) replied to your memory")
             case .reply: title = String(localized: "\(partner) replied to you")
             }
+            if arrival.isSealed {
+                let body = coupleRitualsEnabled
+                    ? String(localized: "Already written — yours and theirs open together", table: "Recent")
+                    : ""
+                return Content(title: title, body: body, memoryID: arrival.memoryID)
+            }
             return Content(title: title, body: shortened(arrival.text), memoryID: arrival.memoryID)
         }
     }
 
     /// Her new memories come in like ink the first time they are seen. A
-    /// batch (the summary) does not: many words at once simply appear.
+    /// batch (the summary) or a sealed blind-box memory does not.
     static func armInk(for notices: [SyncArrivalNotices.Notice]) {
         for notice in notices {
-            guard case .single(let arrival) = notice, arrival.kind == .memory, let memoryID = arrival.memoryID else { continue }
+            guard case .single(let arrival) = notice,
+                  arrival.kind == .memory,
+                  !arrival.isSealed,
+                  let memoryID = arrival.memoryID else { continue }
             InkReveal.arm(InkReveal.memoryKey(memoryID))
         }
     }
@@ -96,10 +109,11 @@ enum PartnerNotifier {
     ) async -> [Content] {
         guard !notices.isEmpty else { return [] }
         let deadline = ContinuousClock.now.advanced(by: timeout)
+        let coupleRitualsEnabled = CoupleRitualsFlag.isEnabled(in: defaults)
         return await withTaskGroup(of: (Int, Content).self) { group in
             for (index, notice) in notices.enumerated() {
-                let base = content(for: notice, partner: partner)
-                guard case .single(let arrival) = notice else {
+                let base = content(for: notice, partner: partner, coupleRitualsEnabled: coupleRitualsEnabled)
+                guard case .single(let arrival) = notice, !arrival.isSealed else {
                     group.addTask { (index, base) }
                     continue
                 }

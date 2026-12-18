@@ -52,4 +52,58 @@ final class PartnerNotifierTests: XCTestCase {
         XCTAssertTrue(InkReveal.consume(InkReveal.memoryKey(memoryID)))
         XCTAssertFalse(InkReveal.isArmed(InkReveal.memoryKey(commentID)), "A comment is not her memory")
     }
+
+    func testSealedBlindBoxArrivalHidesTextSkipsInkAndSkipsTranslation() async throws {
+        let sealedID = "sealed-\(UUID().uuidString)"
+        let sealed = SyncArrival(kind: .memory, recordID: sealedID, memoryID: sealedID, text: "Secret anniversary note", isSealed: true)
+        XCTAssertEqual(sealed.text, "")
+
+        // Flag off: title only, empty body (never exposes text).
+        let flagOffContent = PartnerNotifier.content(for: .single(sealed), partner: "Sam", coupleRitualsEnabled: false)
+        XCTAssertEqual(flagOffContent, PartnerNotifier.Content(title: "Sam wrote a memory", body: "", memoryID: sealedID))
+
+        // Flag on: title + approved blind-box placeholder (never exposes text).
+        let flagOnContent = PartnerNotifier.content(for: .single(sealed), partner: "Sam", coupleRitualsEnabled: true)
+        XCTAssertEqual(flagOnContent.title, "Sam wrote a memory")
+        XCTAssertEqual(flagOnContent.memoryID, sealedID)
+        XCTAssertFalse(flagOnContent.body.isEmpty)
+        XCTAssertFalse(flagOnContent.body.contains("Secret"))
+
+        // Sealed arrival must not arm ink reveal.
+        PartnerNotifier.armInk(for: [.single(sealed)])
+        XCTAssertFalse(InkReveal.isArmed(InkReveal.memoryKey(sealedID)))
+
+        // Sealed arrival must never be sent to TranslationSyncBridge prewarm or notification translation.
+        XCTAssertTrue(TranslationSyncBridge.itemInputs(from: [sealed]).isEmpty)
+
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("PartnerNotifierSealedTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let suiteName = "com.moments.tests.partner-notifier-sealed.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let stubEngine = T5StubEngine { _ in "Should never translate sealed memory" }
+        let bridge = TranslationSyncBridge(
+            engine: stubEngine,
+            cache: TranslationCache(directoryURL: tempDir),
+            settingsDefaults: defaults,
+            targetLanguageProvider: { .chineseSimplified },
+            transitionGate: nil
+        )
+
+        CoupleRitualsFlag.setEnabled(false, in: defaults)
+        let preparedOff = await PartnerNotifier.prepareContents(
+            for: [.single(sealed)], partner: "Sam", defaults: defaults, timeout: .seconds(1), bridge: bridge
+        )
+        XCTAssertEqual(preparedOff, [flagOffContent])
+        XCTAssertEqual(stubEngine.batchCallCount, 0)
+
+        CoupleRitualsFlag.setEnabled(true, in: defaults)
+        let preparedOn = await PartnerNotifier.prepareContents(
+            for: [.single(sealed)], partner: "Sam", defaults: defaults, timeout: .seconds(1), bridge: bridge
+        )
+        XCTAssertEqual(preparedOn, [flagOnContent])
+        XCTAssertEqual(stubEngine.batchCallCount, 0)
+    }
 }
