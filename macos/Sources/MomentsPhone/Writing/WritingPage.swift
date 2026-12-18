@@ -289,6 +289,7 @@ struct WritingPage: View {
     @State private var isShowingRecipientPicker = false
     @State private var circleSheet: WritingCircleSheetPresentation?
     @State private var pendingSendAfterCircleCreate = false
+    @State private var didSendDailyQuickSend = false
     @State private var externalShareItems: [Any]?
     @State private var quickSendManualFlag = QuickSendManualFlag()
 
@@ -775,6 +776,7 @@ struct WritingPage: View {
         .onAppear {
             isDismissing = false
             pendingSendAfterCircleCreate = false
+            didSendDailyQuickSend = false
             refreshWindowMetrics()
             if lockedPagingScope == nil {
                 lockedPagingScope = WritingPagingScope.resolve(tab: router.tab, path: router.rootPath)
@@ -828,7 +830,9 @@ struct WritingPage: View {
         .onDisappear {
             videoController.stop()
             livePhotoLoader.stop()
-            commitWritingIfNeeded(settleToReading: false)
+            if !didSendDailyQuickSend {
+                commitWritingIfNeeded(settleToReading: false)
+            }
         }
         .onChange(of: scenePhase) { (_: ScenePhase, phase: ScenePhase) in
             switch phase {
@@ -2871,8 +2875,6 @@ struct WritingPage: View {
             return
         }
         guard let quickSend = daily?.quickSend else { return }
-        isEditorFocused = false
-        commitWritingIfNeeded(settleToReading: false)
         let remark = isLocalOnlyPhoto ? localDraftText : actions.memoryText(for: ownWritingTargetID)
         let targets = state.fanOutTargets
         guard !targets.isEmpty else { isShowingRecipientPicker = true; return }
@@ -2894,11 +2896,19 @@ struct WritingPage: View {
             recipientNames: names, avatarInitials: initials,
             hasPartnerShare: hasPartnerShareForQuickSend
         ) {
-            if isLocalOnlyPhoto, let localDeck {
-                router.retainRecentLocalDeckForUndo(localDeck, draftID: item.id)
+            didSendDailyQuickSend = true
+            isDismissing = true
+            isEditorFocused = false
+            if isLocalOnlyPhoto {
+                localAutosaveTask?.cancel()
+                localAutosaveTask = nil
+                if let localDeck {
+                    router.retainRecentLocalDeckForUndo(localDeck, draftID: item.id)
+                }
+            } else {
+                actions.discardWritingForDailyQuickSend(for: ownWritingTargetID)
             }
             sentPlaneTrigger += 1
-            isDismissing = true
             dismiss()
         }
     }

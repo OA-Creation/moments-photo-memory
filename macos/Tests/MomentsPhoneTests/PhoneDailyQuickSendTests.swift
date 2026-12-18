@@ -489,6 +489,69 @@ final class PhoneDailyQuickSendTests: XCTestCase {
         router.clearUndoRecentLocalDeck()
         XCTAssertNil(router.undoRecentLocalDeck)
     }
+
+    func testDailyQuickSendOnLibraryPhotoNeverCommitsChapterMemoryEvenAfterAutosaveAndUndo() async throws {
+        let wasReplicaEnabled = PhotoReplica.isEnabled
+        PhotoReplica.isEnabled = true
+        defer { PhotoReplica.isEnabled = wasReplicaEnabled }
+
+        let session = try PhoneSession.openInMemory(scenario: .threeChapters, startsStore: true)
+        let deadline = ContinuousClock.now + .seconds(10)
+        while ContinuousClock.now < deadline {
+            if await session.shelf.refresh(), session.shelf.isBuilt, !session.shelf.cards.isEmpty { break }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+
+        // Locate an unwritten library photo and a second library photo for baseline-preservation check.
+        let allItems = try session.container.mainContext.fetch(FetchDescriptor<MediaItem>())
+        let unwrittenItem = try XCTUnwrap(allItems.first(where: { $0.ownMemory == nil && session.shelf.photo(id: $0.id) != nil }))
+        let unwrittenID = unwrittenItem.id
+        let finishedBefore = session.actions.memoryFinishedCount[unwrittenID] ?? 0
+
+        // Simulate typing on the unwritten library photo, including a >1.2 s pause that flushes an intermediate draft.
+        session.actions.beginWriting(for: unwrittenID)
+        session.actions.updateDraft("Daily-only coffee snap", for: unwrittenID)
+        XCTAssertTrue(session.actions.saveDraft(for: unwrittenID))
+        XCTAssertEqual(unwrittenItem.ownMemory?.text, "Daily-only coffee snap", "Intermediate autosave wrote a draft row")
+
+        // Daily quick-send discards chapter writing without committing a chapter Memory or running AI.
+        session.actions.discardWritingForDailyQuickSend(for: unwrittenID)
+        XCTAssertNil(unwrittenItem.ownMemory, "Daily quick-send must not leave a permanent chapter Memory behind")
+        XCTAssertEqual(session.actions.memoryFinishedCount[unwrittenID] ?? 0, finishedBefore)
+        XCTAssertFalse(session.actions.isOrganizingMemory(for: unwrittenID))
+        XCTAssertNil(session.actions.memoryDrafts[unwrittenID])
+
+        // Tapping 5-second Undo restores the draft text into WritingPage without committing a chapter Memory.
+        let router = PhoneRouter()
+        router.tab = .chapters
+        let restoredDraft = DailySendDraft(
+            id: "lib-undo-1",
+            recipients: [.couple],
+            remarkText: "Daily-only coffee snap",
+            photosLocalIdentifier: unwrittenID
+        )
+        XCTAssertTrue(PhoneDailyUndoRestorer.restore(
+            restored: restoredDraft,
+            shelf: session.shelf,
+            actions: session.actions,
+            router: router
+        ))
+        XCTAssertEqual(session.actions.memoryText(for: unwrittenID), "Daily-only coffee snap")
+        XCTAssertNil(unwrittenItem.ownMemory, "Undo restore must keep chapter Memory empty until user explicitly saves")
+        XCTAssertEqual(router.chaptersPath.last, .photo(unwrittenID, memoryID: nil, opensForWriting: true))
+
+        // On a library photo that already has an existing chapter Memory, daily quick-send preserves it bit-for-bit.
+        let existingItem = try XCTUnwrap(allItems.first(where: { $0.id != unwrittenID && $0.ownMemory != nil }))
+        let existingID = existingItem.id
+        let originalText = try XCTUnwrap(existingItem.ownMemory?.text)
+        let originalRevisionsCount = existingItem.ownMemory?.revisions.count ?? 0
+        session.actions.beginWriting(for: existingID)
+        session.actions.updateDraft("Temporary daily remark", for: existingID)
+        XCTAssertTrue(session.actions.saveDraft(for: existingID))
+        session.actions.discardWritingForDailyQuickSend(for: existingID)
+        XCTAssertEqual(existingItem.ownMemory?.text, originalText, "Existing chapter Memory must be rolled back to its pre-sitting text")
+        XCTAssertEqual(existingItem.ownMemory?.revisions.count ?? 0, originalRevisionsCount, "Intermediate edit revision must be rolled back")
+    }
 }
 
 private struct FailingOrRecordingDispatcher: DailySendDispatcher {

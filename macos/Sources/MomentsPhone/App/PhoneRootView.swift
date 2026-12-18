@@ -551,7 +551,7 @@ enum PhoneDailyUndoRestorer {
     ) -> Bool {
         guard let photoID = restored.photosLocalIdentifier, !photoID.isEmpty else { return false }
         if shelf.photo(id: photoID) != nil {
-            actions.updateDraft(restored.remarkText, for: photoID)
+            actions.restoreDraftForDailyUndo(restored.remarkText, for: photoID)
             let route = PhoneRoute.photo(photoID, memoryID: nil, opensForWriting: true)
             if router.rootPath.last != route {
                 router.rootPath.append(route)
