@@ -75,8 +75,24 @@ public struct PhoneWriteRule {
     /// than a friend circle. Fail-closed (`nil` rejects new daily records in
     /// `.shared`) so friend-circle posts can never leak into `moments-shared`.
     public let sharedDailyBelongs: ((SyncRecord) -> Bool)?
-    /// Gates V13 couple-ritual phone writes (`MemoryStamp`, `TimeCapsule`).
-    public let coupleRitualsEnabled: Bool
+    private let coupleRitualsEnabledProvider: () -> Bool
+    /// Gates V13 couple-ritual phone writes (`MemoryStamp`, `TimeCapsule`,
+    /// `MilestoneDate`, `WishlistPlace`, and `moments.capsule.openedIDs`),
+    /// evaluated live so toggling the flag updates push-only rules without
+    /// rebuilding the engine.
+    public var coupleRitualsEnabled: Bool { coupleRitualsEnabledProvider() }
+
+    public init(
+        accounts: SyncAccountMap,
+        zone: Zone,
+        sharedDailyBelongs: ((SyncRecord) -> Bool)? = nil,
+        coupleRitualsEnabled: @escaping () -> Bool
+    ) {
+        self.accounts = accounts
+        self.zone = zone
+        self.sharedDailyBelongs = sharedDailyBelongs
+        self.coupleRitualsEnabledProvider = coupleRitualsEnabled
+    }
 
     public init(
         accounts: SyncAccountMap,
@@ -84,10 +100,12 @@ public struct PhoneWriteRule {
         sharedDailyBelongs: ((SyncRecord) -> Bool)? = nil,
         coupleRitualsEnabled: Bool = false
     ) {
-        self.accounts = accounts
-        self.zone = zone
-        self.sharedDailyBelongs = sharedDailyBelongs
-        self.coupleRitualsEnabled = coupleRitualsEnabled
+        self.init(
+            accounts: accounts,
+            zone: zone,
+            sharedDailyBelongs: sharedDailyBelongs,
+            coupleRitualsEnabled: { coupleRitualsEnabled }
+        )
     }
 
     /// The order the phone considers records in: words on other words (a
@@ -365,7 +383,7 @@ public final class PhoneSyncWriter {
         coordinator: SyncCoordinator,
         zone: PhoneWriteRule.Zone,
         sharedDailyBelongs: ((SyncRecord) -> Bool)? = nil,
-        coupleRitualsEnabled: Bool = false
+        coupleRitualsEnabled: @escaping () -> Bool
     ) {
         let rule = PhoneWriteRule(
             accounts: coordinator.accounts,
@@ -376,10 +394,24 @@ public final class PhoneSyncWriter {
         self.rule = rule
         self.coordinator = coordinator
         coordinator.isPhoneMode = true
-        coordinator.coupleRitualsEnabled = { coupleRitualsEnabled }
+        coordinator.coupleRitualsEnabled = coupleRitualsEnabled
         coordinator.pushOnly = { [unowned coordinator, weak self] (record: SyncRecord) -> Bool in
             rule.maySend(record, in: self?.pass ?? coordinator)
         }
+    }
+
+    public convenience init(
+        coordinator: SyncCoordinator,
+        zone: PhoneWriteRule.Zone,
+        sharedDailyBelongs: ((SyncRecord) -> Bool)? = nil,
+        coupleRitualsEnabled: Bool = false
+    ) {
+        self.init(
+            coordinator: coordinator,
+            zone: zone,
+            sharedDailyBelongs: sharedDailyBelongs,
+            coupleRitualsEnabled: { coupleRitualsEnabled }
+        )
     }
 
     /// What this person's own actions saved since the last pass: records

@@ -44,6 +44,8 @@ final class PhoneDailyStore {
     private(set) var circles: [PhoneDailyCircle] = []
     private(set) var readMomentIDs: Set<String>
     private(set) var revision = 0
+    /// S5a-3 quick-send / circle / face-binding coordinator (additive; does not alter existing members).
+    var quickSend: PhoneDailyQuickSend?
 
     var isDailyCirclesEnabled: Bool { dailyCirclesEnabledProvider() }
 
@@ -116,6 +118,7 @@ final class PhoneDailyStore {
             previewCache.removeAllObjects()
             cachedPreviewSizes.removeAll()
             if !moments.isEmpty || !circles.isEmpty { moments = []; circles = []; revision &+= 1 }
+            quickSend?.refreshCircles()
             return
         }
         let readContext = ModelContext(container)
@@ -197,6 +200,7 @@ final class PhoneDailyStore {
         }
         moments = DailyFeedModel.orderedNewestFirst(projected) { $0.feedSummary }
         revision &+= 1
+        quickSend?.refreshCircles()
     }
 
     func moment(id: String) -> PhoneDailyMoment? {
