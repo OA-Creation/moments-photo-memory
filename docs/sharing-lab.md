@@ -59,6 +59,16 @@ The app's lab commands:
 - `restoreBackup`: `backup` is that folder's name.
   It asks for its restore as Restore… in Settings does, short of starting the app again: the restore runs when the helper's `reopen` starts it.
 - `saveLog`: the app's own log of the last minutes, into the mailbox's `logs/app.log`.
+- `setCoupleRituals`: `enabled` `true` or `false` (debug builds only) toggles `CoupleRitualsFlag` override on `SharingController` without touching `UserDefaults`.
+- `seedCoupleRituals`: seeds synthetic `MemoryStamp`, `TimeCapsule` (standalone, shared-photo, and private-photo), `MilestoneDate`, and `WishlistPlace` rows for `--scenario couple-rituals`.
+- `setDailyCircles`: `enabled` `true` or `false` (debug builds only) toggles `DailyCirclesFlag` override on `SharingController` for the lab's two test accounts without touching `UserDefaults`.
+- `writeComment`: adds a synthetic `Comment` (`memory`, `text`, optional `id`) to an existing `Memory`.
+- `createCircle`, `inviteCircle`, `leaveCircle` and `dissolveCircle`: drive `CircleSharingManager` for a `moments-circle-*` zone behind `DailyCirclesFlag` without touching `moments-shared`.
+- `sendDailyMoment`: enqueues a synthetic gradient photo on `DailySendQueue` (`id`, `target` `couple` or `circle:<id>`, optional `remark`, `place`, `undoAfterMs` to undo inside the 5-second window, or `commitNow` to dispatch immediately).
+- `seedDailyReply` and `seedDailyReaction`: insert synthetic `DailyReply` (`moment`, `text`, optional `id`) and `DailyReaction` (`moment`, `liked`) rows.
+- `promoteDailyMoment`: calls `DailyPromotionService.promote` (`moment`, `chapterName` or `trip`, `allowOthers`) to keep a daily photo in a local chapter.
+- `setPersonBinding` and `inspectOwnZoneBinding`: write a `PersonRecipientBinding` (`person`, `target`, `autoSend`) to `LocalDecision` and inspect CloudKit wire storage in `moments-own` (`OwnPeopleGroup`, keyed `ok-*` name, zero plaintext fields, zero copies in `moments-shared` or `moments-circle-*`).
+  Snapshots report only redacted daily-circle metadata and never expose remark text, reply text, member names, or sealed time-capsule text.
 
 Every answer carries the app's status, with:
 
@@ -292,3 +302,20 @@ there, try two accounts in one region before reading it as a bug in Moments.
 8. With a partner side attached, Mac invites the partner to `lab-own-shared`; the partner receives only `lab-own-shared` with zero people, faces, people groups, known places or unshared private trips in `moments-shared`.
 
 `tests/test_sharing_lab.py` (`OwnZoneMacIPhoneScenarioTests`) tests all eight steps and fault-injects plaintext leaks, non-HMAC record names, bulk preview downloads, dropped write-backs, propagated deletions and `moments-shared` leaks on Linux.
+
+## Daily circles (`daily-circle`)
+
+`scripts/sharing_lab.py run --scenario daily-circle` (and `scenario --scenario daily-circle`) runs the two-account daily-circles verification behind `DailyCirclesFlag` on the two lab test accounts:
+
+1. Both accounts signed in on the development environment with `DailyCirclesFlag` off by default; leftovers wiped across `moments-shared`, `moments-own`, `moments-own-previews` and `moments-circle-*`.
+2. The lab turns `DailyCirclesFlag` on for its two test accounts only and seeds the owner library with trips, photos, a memory, a comment, a person with face observation, a people group, a known place and a `PersonRecipientBinding`.
+3. The owner creates `lab-circle-1` and invites the second account, which accepts via `SharingController.accept(_:)` while staying `notShared` (no partner share created).
+4. The owner enqueues a daily moment (`lab-undo-1`) and undoes it within the 5-second `DailySendQueue` window; both sides sync and verify 0 records persisted or received.
+5. The owner sends `lab-daily-1` with a reply and reaction, and the friend replies and reacts back; snapshots verify zero private or sealed text is exposed and the friend circle member holds 0 `Trip`, `MediaItem`, `Memory`, `Comment`, `Person`, `FaceObservation`, `PeopleGroup`, `KnownPlace` and `PersonRecipientBinding` records.
+6. The friend promotes `lab-daily-1` into a new local chapter (`Lab Promoted Chapter`); after syncing both sides, the chapter stays in the promoter's own library and never shares back to the circle owner.
+7. The friend leaves `lab-circle-1`, cleaning all `DailyCircle`, `DailyMoment`, `DailyReply` and `DailyReaction` rows for that circle while keeping the promoted chapter intact.
+8. Both accounts establish a partner share (`lab-trip-1`), then the owner creates `lab-circle-2` and invites the partner; accepting `lab-circle-2`, syncing partner memories and circle dailies concurrently, and leaving `lab-circle-2` all leave the partner share intact.
+9. `inspectOwnZoneBinding` verifies `PersonRecipientBinding` exists only in encrypted `moments-own` (`OwnPeopleGroup`, keyed `ok-*` record name, 0 plaintext fields, 0 copies in `moments-shared` or `moments-circle-*`) with 0 leaked bindings, people or faces on the partner side.
+10. Owned circles are dissolved, `DailyCirclesFlag` is turned back off and cloud zones are wiped.
+
+`tests/test_sharing_lab.py` (`DailyCircleScenarioTests`) tests all eleven steps on Linux with pure-Python fake devices and fault-injects 5-second undo leaks, friend-circle library/people leaks, promoted chapter share-back, incomplete leave cleanup, partner-share overwrite, plaintext/non-keyed/cross-zone `PersonRecipientBinding` leaks and unredacted snapshot text.

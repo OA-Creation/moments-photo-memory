@@ -65,7 +65,11 @@ final class SchemaMigrationV12ToV13Tests: XCTestCase {
     func testSchemaV13EntityCountAndMigrationPlan() {
         XCTAssertEqual(SchemaV12.models.count, 24)
         XCTAssertEqual(SchemaV13.models.count, 28)
-        XCTAssertEqual(MomentsMigrationPlan.schemas.last?.versionIdentifier, Schema.Version(13, 0, 0))
+        let versions = MomentsMigrationPlan.schemas.map { $0.versionIdentifier }
+        guard let v12Index = versions.firstIndex(of: Schema.Version(12, 0, 0)) else {
+            return XCTFail("MomentsMigrationPlan.schemas is missing SchemaV12")
+        }
+        XCTAssertEqual(versions.dropFirst(v12Index + 1).first, Schema.Version(13, 0, 0))
     }
 
     func testFrozenSchemaV12StoreMigratesToV13PreservingDataAndAddingRitualTables() throws {

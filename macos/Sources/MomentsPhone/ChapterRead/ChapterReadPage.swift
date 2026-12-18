@@ -101,12 +101,15 @@ struct ChapterReadPage: View {
     /// Whole-chapter and day-level memories supplied by the shared layer once
     /// wired in `MomentsPhone/App/` (empty until then).
     var collectionMemories: [ChapterReadCollectionMemory] = []
+    /// Optional search keyword carried in from `ChaptersPage` (Product #18).
+    var initialSearchQuery: String? = nil
 
     @Environment(ChapterShelf.self) private var shelf
     @Environment(PhoneActions.self) private var actions
     @Environment(PhoneStatus.self) private var status: PhoneStatus?
     @Environment(PhoneRouter.self) private var router: PhoneRouter?
     @Environment(PhonePeople.self) private var people: PhonePeople?
+    @Environment(\.translationCoordinator) private var translationCoordinator
     @Environment(\.dismiss) private var dismiss
     @Environment(\.locale) private var locale
     @Environment(\.calendar) private var calendar
@@ -115,7 +118,23 @@ struct ChapterReadPage: View {
     @AppStorage(AuthorNames.partnerNameKey) private var partnerName = ""
 
     @State private var filter = ChapterReadFilter()
+    @State private var activeSearchQuery: String?
+    @State private var rawSearchMatch: ChapterSearchMatchResult?
+    @State private var isResolvingSearchMatch: Bool
     @State private var isShowingFilter = false
+
+    init(
+        chapterID: String,
+        collectionMemories: [ChapterReadCollectionMemory] = [],
+        initialSearchQuery: String? = nil
+    ) {
+        self.chapterID = chapterID
+        self.collectionMemories = collectionMemories
+        self.initialSearchQuery = initialSearchQuery
+        let normalized = ChapterSearchMatch.Policy.normalizedQuery(initialSearchQuery)
+        _activeSearchQuery = State(initialValue: normalized)
+        _isResolvingSearchMatch = State(initialValue: normalized != nil)
+    }
     @State private var scrollTracker = ChapterScrollTracker()
     @State private var windowMetrics: ChapterReadWindowMetrics = ChapterReadWindowMetrics.current()
     @State private var bodyShown = false
@@ -125,6 +144,7 @@ struct ChapterReadPage: View {
     @State private var isLoadingFilm = false
     @State private var playingFilm: ChapterFilmPlaybackItem?
     @State private var filmLoadFailed = false
+    @State private var isShowingStoryCard = false
 
     private let scrollSpaceName = "chapter.read.scroll"
 
@@ -162,6 +182,7 @@ struct ChapterReadPage: View {
             refreshWindowMetrics()
         }
         .toolbar(.hidden, for: .navigationBar)
+        .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .tabBar)
         .phoneInteractivePopEnabled()
     }
@@ -234,8 +255,54 @@ struct ChapterReadPage: View {
         let safeTop: Double = windowMetrics.safeTop
         let coverHeight: CGFloat = CGFloat(ChapterReadCoverMetrics.height(forScreenHeight: containerHeight))
         let availablePeople: [PhonePeople.Entry] = chapterPeople(for: photoInputs)
+        let searchMatchResult: ChapterSearchMatchResult? = rawSearchMatch.flatMap { raw in
+            guard ChapterSearchMatch.Policy.shouldShowLocateMode(query: activeSearchQuery, hitCount: raw.count) else { return nil }
+            return matchingIDs.map { raw.filtering(by: $0) } ?? raw
+        }
+        let searchMatchTaskKey: String = "\(chapter.id)|\(activeSearchQuery ?? "")|\(shelf.revision)|\(actions.commentsRevision)|\(people?.revision ?? 0)|\(PhoneChapterSearchTranslationCache.shared.revision)"
+        let makeTopBar: (Bool) -> ChapterReadScrollAwareTopBar = { forceCollapsed in
+            ChapterReadScrollAwareTopBar(
+                tracker: scrollTracker, forceCollapsed: forceCollapsed, chapterID: chapter.id,
+                title: chapter.name, isPartnerNamedTitle: isPartnerNamedTitle, translationGlossary: translationGlossary,
+                activeFilterCount: filter.activeCount, onBack: { dismiss() }, onFilter: { isShowingFilter = true },
+                onRename: { renamingTarget = ChapterRenameTarget(id: chapter.id, currentName: chapter.name) },
+                onWriteTripMemory: {
+                    let existing = tripMemories.first(where: \.isOwn)?.text ?? ""
+                    editingCollectionMemory = ChapterCollectionMemoryTarget(scope: .trip, scopeKey: chapter.id, title: chapter.name, initialText: existing)
+                },
+                hasManualCover: hasManualCover, onUseAutomaticCover: { shelf.setChapterCover(nil, forChapter: chapter.id) },
+                onMakeStoryCard: { isShowingStoryCard = true }
+            )
+        }
 
-        return ZStack(alignment: .top) {
+        return Group {
+            if isResolvingSearchMatch && searchMatchResult == nil {
+                VStack(spacing: 0) {
+                    makeTopBar(true)
+                    Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            } else if let searchMatchResult {
+                VStack(spacing: 0) {
+                    makeTopBar(true)
+                    ScrollView {
+                        ChapterReadSearchLocateView(
+                            result: searchMatchResult, partnerName: partnerName, isFilterActive: !filter.isEmpty,
+                            onClearFilter: { withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) { filter = ChapterReadFilter() } },
+                            onShowAll: {
+                                withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                                    activeSearchQuery = nil
+                                    rawSearchMatch = nil
+                                    isResolvingSearchMatch = false
+                                    scrollTracker.updateHeaderCollapsed(false)
+                                }
+                            }
+                        )
+                        .padding(.top, 8).padding(.bottom, 48)
+                    }
+                    .scrollDismissesKeyboard(.interactively)
+                }
+            } else {
+            ZStack(alignment: .top) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     ChapterReadCover(
@@ -423,34 +490,39 @@ struct ChapterReadPage: View {
                 )
             }
 
-            ChapterReadScrollAwareTopBar(
-                tracker: scrollTracker,
-                chapterID: chapter.id,
-                title: chapter.name,
-                isPartnerNamedTitle: isPartnerNamedTitle,
-                translationGlossary: translationGlossary,
-                activeFilterCount: filter.activeCount,
-                onBack: { dismiss() },
-                onFilter: { isShowingFilter = true },
-                onRename: {
-                    renamingTarget = ChapterRenameTarget(id: chapter.id, currentName: chapter.name)
-                },
-                onWriteTripMemory: {
-                    let existing = tripMemories.first(where: \.isOwn)?.text ?? ""
-                    editingCollectionMemory = ChapterCollectionMemoryTarget(
-                        scope: .trip,
-                        scopeKey: chapter.id,
-                        title: chapter.name,
-                        initialText: existing
-                    )
-                },
-                hasManualCover: hasManualCover,
-                onUseAutomaticCover: {
-                    shelf.setChapterCover(nil, forChapter: chapter.id)
-                }
-            )
+            makeTopBar(false)
+            }
+            }
         }
         .background(Paper.canvas.ignoresSafeArea())
+        .background {
+            if initialSearchQuery != nil {
+                ChapterReadSearchNavBarHider()
+            }
+        }
+        .task(id: searchMatchTaskKey) {
+            guard let query = activeSearchQuery else {
+                rawSearchMatch = nil
+                isResolvingSearchMatch = false
+                return
+            }
+            let matched = await PhoneChapterSearchBuilder.matchAsync(
+                chapter: chapter,
+                query: query,
+                actions: actions,
+                people: people,
+                placeNameByPhotoID: placeNameByPhotoID,
+                translationCoordinator: translationCoordinator,
+                glossary: translationGlossary,
+                calendar: calendar
+            )
+            guard !Task.isCancelled else { return }
+            rawSearchMatch = matched
+            isResolvingSearchMatch = false
+            if !ChapterSearchMatch.Policy.shouldShowLocateMode(query: query, hitCount: matched.count) {
+                activeSearchQuery = nil
+            }
+        }
         .onAppear {
             refreshWindowMetrics()
             guard !bodyShown else { return }
@@ -480,6 +552,15 @@ struct ChapterReadPage: View {
                 _ = shelf.saveCollectionMemory(scope: target.scope, scopeKey: target.scopeKey, text: text)
             }
             .presentationDetents([.medium, .large])
+        }
+        .sheet(isPresented: $isShowingStoryCard) {
+            PhoneStoryCardSheet(
+                chapterTitle: chapter.name,
+                coverPhotoID: resolvedCoverID,
+                coverFocus: resolvedCoverFocus,
+                input: makeStoryCardInput(for: chapter, tripMemories: tripMemories, placeName: chapterPlaceName)
+            )
+            .presentationDetents([.fraction(0.75), .large])
         }
         .chapterRenameAlert(target: $renamingTarget) { (target: ChapterRenameTarget, updatedName: String) in
             _ = shelf.renameChapter(id: target.id, to: updatedName)
@@ -558,6 +639,16 @@ struct ChapterReadPage: View {
     }
 
     // MARK: Pure view-model projections
+
+    private func makeStoryCardInput(for chapter: TimelineTrip, tripMemories: [ChapterReadCollectionMemory], placeName: String?) -> StoryCardInput {
+        var quotes = tripMemories.map { StoryCardQuoteCandidate(text: $0.text, isOwn: $0.isOwn, isChapterMemory: true) }
+        for item in chapter.orderedItems { quotes += item.memories.map { StoryCardQuoteCandidate(text: $0.text, isOwn: $0.isOwn) } }
+        let dateText = chapter.chapterDays(calendar: calendar).map { ChapterDateRange.text($0, locale: locale) } ?? ""
+        return StoryCardInput(
+            title: chapter.name, dateRangeText: dateText, statsText: String(localized: "count.photos", defaultValue: "\(chapter.media.photos) photos"),
+            placeName: placeName, myName: myName, partnerName: partnerName, quotes: quotes
+        )
+    }
 
     private func coverSubtitle(for chapter: TimelineTrip) -> String {
         var parts: [String] = []
@@ -652,6 +743,7 @@ struct ChapterReadPage: View {
 /// state transitions never rebuild `ChapterReadPage.chapterContent`.
 private struct ChapterReadScrollAwareTopBar: View {
     let tracker: ChapterScrollTracker
+    var forceCollapsed: Bool = false
     var chapterID: String = ""
     let title: String
     var isPartnerNamedTitle: Bool = false
@@ -663,6 +755,7 @@ private struct ChapterReadScrollAwareTopBar: View {
     var onWriteTripMemory: (() -> Void)? = nil
     var hasManualCover: Bool = false
     var onUseAutomaticCover: (() -> Void)? = nil
+    var onMakeStoryCard: (() -> Void)? = nil
 
     var body: some View {
         ChapterReadTopBar(
@@ -670,14 +763,15 @@ private struct ChapterReadScrollAwareTopBar: View {
             title: title,
             isPartnerNamedTitle: isPartnerNamedTitle,
             translationGlossary: translationGlossary,
-            isCollapsed: tracker.isHeaderCollapsed,
+            isCollapsed: forceCollapsed || tracker.isHeaderCollapsed,
             activeFilterCount: activeFilterCount,
             onBack: onBack,
             onFilter: onFilter,
             onRename: onRename,
             onWriteTripMemory: onWriteTripMemory,
             hasManualCover: hasManualCover,
-            onUseAutomaticCover: onUseAutomaticCover
+            onUseAutomaticCover: onUseAutomaticCover,
+            onMakeStoryCard: onMakeStoryCard
         )
     }
 }

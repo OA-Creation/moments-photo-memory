@@ -3023,5 +3023,472 @@ class OwnZoneMacIPhoneScenarioTests(unittest.TestCase):
                 self.assertIn(expected, step.detail)
 
 
+class CoupleRitualsScenarioTests(unittest.TestCase):
+    """Fake-device coverage for CoupleRitualsScenario (`--scenario couple-rituals`)."""
+
+    class _FakePeer:
+        def __init__(self, name, cloud, *, leak_when_off=False):
+            self.name = name
+            self.cloud = cloud
+            self.leak_when_off = leak_when_off
+            self.enabled = False
+            self.phase = 'notShared'
+            self.trips = []
+            self.memories = []
+            self.stamps = []
+            self.capsules = []
+            self.milestones = []
+            self.wishes = []
+
+        def send(self, op, **args):
+            if op == 'ping':
+                return {'environment': 'development', 'phase': self.phase}
+            if op == 'setCoupleRituals':
+                self.enabled = (args['enabled'] == 'true')
+                return {'coupleRitualsEnabled': self.enabled}
+            if op == 'wipeCloud':
+                self.cloud.clear()
+                self.phase = 'notShared'
+                self.trips, self.memories, self.stamps, self.capsules, self.milestones, self.wishes = [], [], [], [], [], []
+                return {'phase': self.phase}
+            if op == 'seed':
+                self.trips = [{'id': t['id'], 'name': t['name']} for t in json.loads(args['trips'])]
+                return {'trips': self.trips}
+            if op == 'invite':
+                self.phase = 'sharedOwner'
+                self.cloud['shared_trips'] = [t for t in self.trips if t['id'] in args['trips'].split(',')]
+                return {'url': 'https://example.invalid/share/1', 'phase': self.phase}
+            if op == 'accept':
+                self.phase = 'sharedPartner'
+                return {'phase': self.phase}
+            if op == 'writeMemory':
+                row = {'id': f"mem-{args['photo']}", 'photo': args['photo'], 'text': args['text'], 'mine': True}
+                self.memories.append(row)
+                self.cloud.setdefault('memories', []).append({**row, 'mine': False})
+                return {'ok': True}
+            if op == 'seedCoupleRituals':
+                p = args.get('prefix', 'lab')
+                if args.get('memory'):
+                    self.stamps.append({'id': f"{args['memory']}:me", 'memoryID': args['memory'], 'mine': True})
+                self.capsules.append({'id': f'{p}-cap-standalone', 'mediaID': None, 'tripID': None, 'mine': True})
+                if args.get('sharedPhoto'):
+                    self.capsules.append({'id': f'{p}-cap-shared', 'mediaID': args['sharedPhoto'], 'tripID': args.get('sharedTrip'), 'mine': True})
+                if args.get('privatePhoto'):
+                    self.capsules.append({'id': f'{p}-cap-private', 'mediaID': args['privatePhoto'], 'tripID': None, 'mine': True})
+                self.milestones.append({'id': args.get('milestoneID', 'couple:together-start'), 'linkedTripID': args.get('sharedTrip'), 'mine': True})
+                self.wishes.append({'id': f'{p}-wish', 'visitedTripID': args.get('sharedTrip'), 'mine': True})
+                return self.send('snapshot')
+            if op == 'sync':
+                if self.name == 'owner':
+                    if self.enabled or self.leak_when_off:
+                        self.cloud['stamps'] = [{**s, 'mine': False} for s in self.stamps]
+                        self.cloud['capsules'] = [{**c, 'mine': False} for c in self.capsules if c['mediaID'] != 'lab-private-p1']
+                        self.cloud['milestones'] = [{**m, 'mine': False} for m in self.milestones]
+                        self.cloud['wishes'] = [{**w, 'mine': False} for w in self.wishes]
+                elif self.phase == 'sharedPartner':
+                    for t in self.cloud.get('shared_trips', []):
+                        if not any(x['id'] == t['id'] for x in self.trips):
+                            self.trips.append(t)
+                    for m in self.cloud.get('memories', []):
+                        if not any(x['id'] == m['id'] for x in self.memories):
+                            self.memories.append(m)
+                    if self.enabled or self.leak_when_off:
+                        for attr, key in (('stamps', 'stamps'), ('capsules', 'capsules'), ('milestones', 'milestones'), ('wishes', 'wishes')):
+                            cur = getattr(self, attr)
+                            for row in self.cloud.get(key, []):
+                                if not any(x['id'] == row['id'] for x in cur):
+                                    cur.append(row)
+                return {'phase': self.phase}
+            if op == 'leave':
+                self.phase = 'notShared'
+                removed_trips = {t['id'] for t in self.cloud.get('shared_trips', [])}
+                self.stamps = [s for s in self.stamps if s['mine']]
+                self.capsules = [c for c in self.capsules if c['mine']]
+                self.milestones = [
+                    {**m, 'linkedTripID': None if m.get('linkedTripID') in removed_trips else m.get('linkedTripID')}
+                    for m in self.milestones if m['mine']
+                ]
+                self.wishes = [
+                    {**w, 'visitedTripID': None if w.get('visitedTripID') in removed_trips else w.get('visitedTripID')}
+                    for w in self.wishes if w['mine']
+                ]
+                return {'phase': self.phase}
+            if op == 'snapshot':
+                return {
+                    'phase': self.phase, 'trips': self.trips, 'memories': self.memories,
+                    'memoryStamps': self.stamps, 'timeCapsules': self.capsules,
+                    'milestoneDates': self.milestones, 'wishlistPlaces': self.wishes,
+                }
+            raise AssertionError(f'unexpected op {op}')
+
+    def test_couple_rituals_scenario_passes_and_catches_flag_off_leak(self):
+        cloud = {}
+        owner = self._FakePeer('owner', cloud)
+        partner = self._FakePeer('partner', cloud)
+        report = lab.CoupleRitualsScenario(owner, partner, 'partner@example.invalid', wait_timeout=2, poll=0.0, sleep=lambda _: None).run()
+        self.assertTrue(report.passed, [(s.name, s.status, s.detail) for s in report.steps])
+
+        leaky_cloud = {}
+        leaky_owner = self._FakePeer('owner', leaky_cloud, leak_when_off=True)
+        leaky_partner = self._FakePeer('partner', leaky_cloud, leak_when_off=True)
+        leaky_report = lab.CoupleRitualsScenario(leaky_owner, leaky_partner, 'partner@example.invalid', wait_timeout=2, poll=0.0, sleep=lambda _: None).run()
+        step = next(s for s in leaky_report.steps if s.name == 'flag_off_gate')
+        self.assertEqual(step.status, 'failed')
+        self.assertIn('CoupleRitualsFlag was OFF', step.detail)
+
+
+class DailyCircleScenarioTests(unittest.TestCase):
+    """Pure-Python fake-device coverage for DailyCircleScenario (`--scenario daily-circle`)."""
+
+    class _FakePeer:
+        def __init__(self, name, cloud, *, faults=()):
+            self.name = name
+            self.cloud = cloud
+            self.faults = set(faults)
+            self.enabled = 'flag-on-by-default' in self.faults
+            self.phase = 'notShared'
+            self.shared_trips = set()
+            self.trips = {}
+            self.memories = []
+            self.comments = []
+            self.people = []
+            self.faces = 0
+            self.groups = []
+            self.places = []
+            self.circles = {}
+            self.daily_moments = {}
+            self.daily_replies = {}
+            self.daily_reactions = {}
+            self.bindings = {}
+
+        def send(self, op, **args):
+            if op == 'ping':
+                return {
+                    'environment': 'development', 'phase': self.phase,
+                    'ownZoneActive': True, 'dailyCirclesEnabled': self.enabled,
+                }
+            if op == 'setDailyCircles':
+                self.enabled = (args['enabled'] == 'true')
+                return {'dailyCirclesEnabled': self.enabled, 'phase': self.phase}
+            if op == 'wipeCloud':
+                self.cloud.clear()
+                self.phase = 'notShared'
+                self.shared_trips.clear()
+                self.trips.clear(); self.memories.clear(); self.comments.clear()
+                self.people.clear(); self.faces = 0; self.groups.clear(); self.places.clear()
+                self.circles.clear(); self.daily_moments.clear()
+                self.daily_replies.clear(); self.daily_reactions.clear(); self.bindings.clear()
+                return {'phase': self.phase}
+            if op == 'seed':
+                for t in json.loads(args['trips']):
+                    self.trips[t['id']] = {
+                        'id': t['id'], 'name': t['name'],
+                        'photos': [f"{t['id']}-p{i}" for i in range(t['photos'])],
+                        'shared': False,
+                    }
+                return self.send('snapshot')
+            if op == 'writeMemory':
+                row = {'id': f"mem-{args['photo']}-{len(self.memories)}", 'photo': args['photo'], 'text': args['text'], 'mine': True}
+                self.memories.append(row)
+                if self.phase == 'sharedOwner':
+                    self.cloud.setdefault('partner_memories', []).append({**row, 'mine': False})
+                return self.send('snapshot')
+            if op == 'writeComment':
+                self.comments.append({'id': args.get('id', 'c1'), 'memory': args['memory']})
+                return self.send('snapshot')
+            if op == 'seedOwnZone':
+                self.people.append({'id': args['person'], 'hasAvatar': True, 'faceCount': 1})
+                self.faces += 1
+                self.groups.append({'id': args['group'], 'members': [args['person']]})
+                self.places.append({'id': args['knownPlace'], 'name': args['knownPlaceName']})
+                return self.send('snapshot')
+            if op == 'setPersonBinding':
+                self.bindings[args['person']] = {'personID': args['person'], 'target': args['target'], 'autoSend': args.get('autoSend') == 'true'}
+                return self.send('snapshot')
+            if op == 'createCircle':
+                cid = args['id']
+                self.circles[cid] = {'id': cid, 'zoneName': f'moments-circle-{cid}', 'isSharedDatabase': False, 'kind': args.get('kind', 'group'), 'mine': True}
+                self.cloud.setdefault('circles', {})[cid] = {'moments': {}, 'replies': {}, 'reactions': {}}
+                if 'overwrite-partner-share' in self.faults and self.phase == 'sharedOwner':
+                    self.phase = 'notShared'
+                    self.shared_trips.clear()
+                snap = self.send('snapshot')
+                snap['circleID'] = cid
+                return snap
+            if op == 'inviteCircle':
+                return {'url': f"https://example.invalid/circle/{args['circle']}", 'circleID': args['circle']}
+            if op == 'invite':
+                self.phase = 'invited'
+                self.shared_trips = set(args['trips'].split(','))
+                for tid in self.shared_trips:
+                    if tid in self.trips:
+                        self.trips[tid]['shared'] = True
+                self.cloud['partner_share'] = {'trips': [self.trips[tid] for tid in self.shared_trips if tid in self.trips], 'accepted': False}
+                return {'url': 'https://example.invalid/partner/1', 'phase': self.phase}
+            if op == 'accept':
+                url = args['url']
+                if '/circle/' in url:
+                    cid = url.rsplit('/', 1)[-1]
+                    self.circles[cid] = {'id': cid, 'zoneName': f'moments-circle-{cid}', 'isSharedDatabase': True, 'kind': 'group', 'mine': False}
+                    if 'overwrite-partner-share' in self.faults:
+                        self.phase = 'notShared'
+                        self.trips.pop('lab-trip-1', None)
+                    return {'phase': self.phase}
+                self.phase = 'sharedPartner'
+                self.cloud['partner_share']['accepted'] = True
+                return {'phase': self.phase}
+            if op == 'sendDailyMoment':
+                cid = args['target'].split(':', 1)[1]
+                mid = args['id']
+                if args.get('undoAfterMs') is not None:
+                    if 'undo-leaks' in self.faults:
+                        row = {'id': mid, 'circleID': cid, 'mediaKind': 'photo', 'hasRemark': True, 'hasPreview': True, 'promotedMediaID': None, 'promotedTripID': None, 'mine': False}
+                        self.cloud['circles'][cid]['moments'][mid] = row
+                    snap = self.send('snapshot')
+                    snap.update({'undone': True, 'sent': False})
+                    return snap
+                row = {'id': mid, 'circleID': cid, 'mediaKind': 'photo', 'hasRemark': bool(args.get('remark')), 'hasPreview': True, 'promotedMediaID': None, 'promotedTripID': None, 'mine': True}
+                self.daily_moments[mid] = row
+                self.cloud['circles'][cid]['moments'][mid] = {**row, 'mine': False}
+                snap = self.send('snapshot')
+                snap.update({'undone': False, 'sent': True, 'momentIDs': [mid]})
+                return snap
+            if op == 'seedDailyReply':
+                mid = args['moment']
+                cid = self.daily_moments[mid]['circleID']
+                rid = args.get('id', 'r1')
+                row = {'id': rid, 'dailyMomentID': mid, 'hasText': True, 'mine': True}
+                self.daily_replies[rid] = row
+                self.cloud['circles'][cid]['replies'][rid] = {**row, 'mine': False}
+                return self.send('snapshot')
+            if op == 'seedDailyReaction':
+                mid = args['moment']
+                cid = self.daily_moments[mid]['circleID']
+                rxid = f"{mid}:{self.name}"
+                row = {'id': rxid, 'dailyMomentID': mid, 'isLiked': args.get('liked', 'true') == 'true', 'mine': True}
+                self.daily_reactions[rxid] = row
+                self.cloud['circles'][cid]['reactions'][rxid] = {**row, 'mine': False}
+                return self.send('snapshot')
+            if op == 'promoteDailyMoment':
+                tid = 'lab-promoted-trip-1'
+                media_id = 'lab-promoted-media-1'
+                t_row = {'id': tid, 'name': args['chapterName'], 'photos': [media_id], 'shared': False}
+                self.trips[tid] = t_row
+                if 'promote-shares-back' in self.faults:
+                    self.cloud['leaked_promoted_trip'] = t_row
+                if 'promote-leaks-orphan-media' in self.faults:
+                    self.cloud['promote-leaks-orphan-media'] = True
+                if 'promote-leaks-memory' in self.faults:
+                    self.cloud['promote-leaks-memory'] = True
+                snap = self.send('snapshot')
+                snap.update({'promotedTripID': tid, 'promotedMediaID': media_id, 'createdNewChapter': True, 'alreadyPromoted': False})
+                return snap
+            if op == 'leaveCircle':
+                cid = args['circle']
+                if cid == 'lab-circle-1':
+                    self.cloud['left_lab_circle_1'] = True
+                if 'leave-keeps-circle-records' not in self.faults:
+                    self.circles.pop(cid, None)
+                    removed_mids = {mid for mid, m in self.daily_moments.items() if m['circleID'] == cid}
+                    for mid in removed_mids:
+                        self.daily_moments.pop(mid, None)
+                    self.daily_replies = {k: v for k, v in self.daily_replies.items() if v['dailyMomentID'] not in removed_mids}
+                    self.daily_reactions = {k: v for k, v in self.daily_reactions.items() if v['dailyMomentID'] not in removed_mids}
+                if 'leave-deletes-promoted' in self.faults:
+                    self.trips.pop('lab-promoted-trip-1', None)
+                return self.send('snapshot')
+            if op == 'dissolveCircle':
+                self.circles.pop(args['circle'], None)
+                self.cloud.get('circles', {}).pop(args['circle'], None)
+                return self.send('snapshot')
+            if op == 'sync':
+                if self.name == 'owner':
+                    if self.cloud.get('partner_share', {}).get('accepted') and self.phase == 'invited':
+                        self.phase = 'sharedOwner'
+                    if self.bindings and self.enabled:
+                        self.cloud['own_binding'] = {
+                            'presentInOwnZone': True,
+                            'isKeyedRecordName': 'binding-non-keyed' not in self.faults,
+                            'recordType': 'OwnPeopleGroup',
+                            'plaintextFields': ['memberPersonIDs'] if 'binding-plaintext' in self.faults else [],
+                            'encryptedFieldCount': 7,
+                            'presentInSharedOrCircle': 'binding-in-shared' in self.faults,
+                        }
+                    if 'leaked_promoted_trip' in self.cloud:
+                        t_row = self.cloud['leaked_promoted_trip']
+                        self.trips[t_row['id']] = t_row
+                    if 'promote-leaks-orphan-media' in self.cloud:
+                        self.cloud['owner_extra_media'] = 1
+                    if 'promote-leaks-memory' in self.cloud:
+                        if not any(m['id'] == 'leaked-promoted-mem' for m in self.memories):
+                            self.memories.append({'id': 'leaked-promoted-mem', 'photo': 'lab-promoted-media-1', 'text': 'leaked', 'mine': False})
+                else:
+                    if self.phase == 'sharedPartner':
+                        for t in self.cloud.get('partner_share', {}).get('trips', []):
+                            self.trips[t['id']] = dict(t)
+                        for m in self.cloud.get('partner_memories', []):
+                            if not any(x['id'] == m['id'] for x in self.memories):
+                                self.memories.append(dict(m))
+                    if 'binding-leaks-to-partner' in self.faults and self.phase == 'sharedPartner':
+                        self.bindings['lab-person-1'] = {'personID': 'lab-person-1', 'target': 'partner', 'autoSend': False}
+                    if 'leave-reappears-on-sync' in self.faults and 'left_lab_circle_1' in self.cloud:
+                        self.circles['lab-circle-1'] = {'id': 'lab-circle-1', 'zoneName': 'moments-circle-lab-circle-1', 'isSharedDatabase': True, 'kind': 'group', 'mine': False}
+                for cid in list(self.circles.keys()):
+                    zone = self.cloud.get('circles', {}).get(cid, {})
+                    for mid, m in zone.get('moments', {}).items():
+                        self.daily_moments.setdefault(mid, dict(m))
+                    for rid, r in zone.get('replies', {}).items():
+                        self.daily_replies.setdefault(rid, dict(r))
+                    for rxid, rx in zone.get('reactions', {}).items():
+                        self.daily_reactions.setdefault(rxid, dict(rx))
+                if self.name == 'partner':
+                    if 'late-undo-arrival' in self.faults and 'lab-daily-1' in self.daily_moments:
+                        self.daily_moments['lab-undo-1'] = {
+                            'id': 'lab-undo-1', 'circleID': 'lab-circle-1', 'mediaKind': 'photo',
+                            'hasRemark': True, 'hasPreview': True, 'promotedMediaID': None, 'promotedTripID': None, 'mine': False,
+                        }
+                    if 'leak-trip' in self.faults:
+                        self.trips['leaked-trip'] = {'id': 'leaked-trip', 'name': 'Leaked', 'photos': [], 'shared': False}
+                    if 'leak-memory' in self.faults:
+                        self.memories = [{'id': 'leaked-mem', 'photo': 'p', 'text': 'leaked', 'mine': False}]
+                    if 'leak-comment' in self.faults:
+                        self.comments = [{'id': 'leaked-c', 'memory': 'm'}]
+                    if 'leak-person' in self.faults:
+                        self.people = [{'id': 'leaked-p', 'hasAvatar': False, 'faceCount': 0}]
+                    if 'leak-face' in self.faults:
+                        self.faces = 1
+                return {'phase': self.phase}
+            if op == 'inspectOwnZoneBinding':
+                return {'ownZoneBinding': self.cloud.get('own_binding', {'presentInOwnZone': False})}
+            if op == 'snapshot':
+                moments_out = [dict(v) for v in self.daily_moments.values()]
+                if 'expose-remark-text' in self.faults and moments_out:
+                    moments_out[0]['remarkText'] = 'leaked private remark'
+                extra_media = (1 if 'leak-media' in self.faults else 0) + (self.cloud.get('owner_extra_media', 0) if self.name == 'owner' else 0)
+                media_count = sum(len(t['photos']) for t in self.trips.values()) + extra_media
+                return {
+                    'phase': self.phase, 'sharedTrips': sorted(self.shared_trips),
+                    'ownZoneActive': True, 'dailyCirclesEnabled': self.enabled,
+                    'trips': list(self.trips.values()), 'memories': list(self.memories),
+                    'mediaItemCount': media_count, 'commentCount': len(self.comments),
+                    'people': list(self.people), 'faceObservationCount': self.faces,
+                    'peopleGroups': list(self.groups), 'knownPlaces': list(self.places),
+                    'dailyCircles': list(self.circles.values()), 'dailyMoments': moments_out,
+                    'dailyReplies': list(self.daily_replies.values()), 'dailyReactions': list(self.daily_reactions.values()),
+                    'personBindings': list(self.bindings.values()),
+                }
+            raise AssertionError(f'unexpected op {op}')
+
+    def _run(self, owner_faults=(), partner_faults=(), *, sleep=None):
+        cloud = {}
+        owner = self._FakePeer('owner', cloud, faults=owner_faults)
+        partner = self._FakePeer('partner', cloud, faults=partner_faults)
+        report = lab.DailyCircleScenario(
+            owner, partner, 'partner@example.invalid',
+            run_id='test-daily', wait_timeout=2, poll=0.0, sleep=sleep or (lambda _: None),
+        ).run()
+        return report, owner, partner
+
+    def test_daily_circle_full_flow_passes_and_resets_flag(self):
+        report, owner, partner = self._run()
+        self.assertTrue(report.passed, [(s.name, s.status, s.detail) for s in report.steps])
+        self.assertEqual(
+            [s.name for s in report.steps],
+            ['ready', 'clean', 'enable_and_seed', 'create_and_invite_circle', 'undo_5s_zero_records',
+             'circle_sync_and_isolation', 'promote_no_reshare', 'leave_circle_cleanup',
+             'circle_keeps_partner_share', 'person_binding_own_zone', 'cleanup'],
+        )
+        self.assertFalse(owner.enabled)
+        self.assertFalse(partner.enabled)
+
+    def test_daily_circle_waits_for_undo_expiry_and_direct_read_gate(self):
+        events = []
+
+        class _TracingPeer(self._FakePeer):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self._depth = 0
+
+            def send(self, op, **args):
+                if self._depth == 0:
+                    events.append((self.name, op))
+                self._depth += 1
+                try:
+                    return super().send(op, **args)
+                finally:
+                    self._depth -= 1
+
+        cloud = {}
+        owner = _TracingPeer('owner', cloud)
+        partner = _TracingPeer('partner', cloud)
+        sleeps = []
+
+        def record_sleep(seconds):
+            sleeps.append(seconds)
+            events.append(('sleep', seconds))
+
+        report = lab.DailyCircleScenario(
+            owner, partner, 'partner@example.invalid',
+            run_id='test-timing', wait_timeout=2, poll=0.0, sleep=record_sleep,
+        ).run()
+        self.assertTrue(report.passed, [(s.name, s.status, s.detail) for s in report.steps])
+        # Undo settle wait (> 5.0 s) must occur after sendDailyMoment(undo) and before owner/partner sync.
+        self.assertTrue(any(s >= 5.0 and s < 15.0 for s in sleeps), sleeps)
+        # At least four > 15 s direct-read waits: undo, promote, post-leave, person-binding.
+        direct_read_waits = [s for s in sleeps if s >= 15.0]
+        self.assertGreaterEqual(len(direct_read_waits), 4, sleeps)
+        # Verify ordering: promoteDailyMoment -> partner sync -> sleep >= 15 -> owner sync.
+        p_idx = events.index(('partner', 'promoteDailyMoment'))
+        self.assertEqual(events[p_idx + 1], ('partner', 'sync'))
+        self.assertEqual(events[p_idx + 2][0], 'sleep')
+        self.assertGreaterEqual(events[p_idx + 2][1], 15.0)
+        self.assertEqual(events[p_idx + 3], ('owner', 'sync'))
+        # Verify post-leave sync occurs after sleep >= 15.
+        l_idx = events.index(('partner', 'leaveCircle'))
+        self.assertEqual(events[l_idx + 1][0], 'sleep')
+        self.assertGreaterEqual(events[l_idx + 1][1], 15.0)
+        self.assertEqual(events[l_idx + 2], ('partner', 'sync'))
+
+    def test_daily_circle_fault_injection_catches_every_invariant(self):
+        cases = [
+            ({'undo-leaks'}, set(), 'undo_5s_zero_records', 'undone daily moment'),
+            (set(), {'late-undo-arrival'}, 'circle_sync_and_isolation', 'arrived late'),
+            (set(), {'leak-trip'}, 'circle_sync_and_isolation', 'Trip(1)'),
+            (set(), {'leak-media'}, 'circle_sync_and_isolation', 'MediaItem(1)'),
+            (set(), {'leak-memory'}, 'circle_sync_and_isolation', 'Memory(1)'),
+            (set(), {'leak-comment'}, 'circle_sync_and_isolation', 'Comment(1)'),
+            (set(), {'leak-person'}, 'circle_sync_and_isolation', 'Person(1)'),
+            (set(), {'leak-face'}, 'circle_sync_and_isolation', 'FaceObservation(1)'),
+            (set(), {'expose-remark-text'}, 'circle_sync_and_isolation', 'exposed private/sealed field'),
+            (set(), {'promote-shares-back'}, 'promote_no_reshare', 'shared back to circle owner'),
+            (set(), {'promote-leaks-orphan-media'}, 'promote_no_reshare', 'mediaItemCount grew'),
+            (set(), {'promote-leaks-memory'}, 'promote_no_reshare', 'promoted memory shared back'),
+            (set(), {'leave-keeps-circle-records'}, 'leave_circle_cleanup', 'still present after leaveCircle'),
+            (set(), {'leave-reappears-on-sync'}, 'leave_circle_cleanup', 'after post-leave sync'),
+            (set(), {'leave-deletes-promoted'}, 'leave_circle_cleanup', 'deleted promoter'),
+            ({'overwrite-partner-share'}, set(), 'circle_keeps_partner_share', 'owner: circle creation/invite overwrote partner share'),
+            (set(), {'overwrite-partner-share'}, 'circle_keeps_partner_share', 'partner: accepting circle invite overwrote partner share'),
+            ({'binding-plaintext'}, set(), 'person_binding_own_zone', 'plaintext fields'),
+            ({'binding-non-keyed'}, set(), 'person_binding_own_zone', 'non-HMAC record name'),
+            ({'binding-in-shared'}, set(), 'person_binding_own_zone', 'moments-shared or moments-circle'),
+            (set(), {'binding-leaks-to-partner'}, 'person_binding_own_zone', 'partner received personBindings'),
+            ({'flag-on-by-default'}, set(), 'ready', 'DailyCirclesFlag must be off by default'),
+        ]
+        for owner_faults, partner_faults, step_name, expected in cases:
+            with self.subTest(step=step_name, expected=expected):
+                report, _, _ = self._run(owner_faults=owner_faults, partner_faults=partner_faults)
+                step = next(s for s in report.steps if s.name == step_name)
+                self.assertEqual(step.status, 'failed')
+                self.assertIn(expected, step.detail)
+
+    def test_cli_dispatches_daily_circle_scenario(self):
+        with unittest.mock.patch.object(lab, 'run_scenario', return_value=0) as run_mock, \
+             unittest.mock.patch.object(lab.Lab, 'load', return_value=SimpleNamespace()), \
+             unittest.mock.patch.object(lab, 'stay_awake'):
+            rc = lab.main(['scenario', '--scenario', 'daily-circle'])
+        self.assertEqual(rc, 0)
+        self.assertEqual(run_mock.call_args.args[1].scenario, 'daily-circle')
+
+
 if __name__ == '__main__':
     unittest.main()

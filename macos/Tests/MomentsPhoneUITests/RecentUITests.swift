@@ -234,6 +234,93 @@ final class RecentUITests: PhoneUITestCase {
         )
     }
 
+    func testRecentStage2WriteDayHidesJournalSuggestionsWhenUnavailable() {
+        XCUIDevice.shared.appearance = .light
+        launch(scenario: "empty", more: ["-MomentsPhonePhotosAccess", "authorized", "-MomentsPhoneNoRecentPeople"])
+        expect("recent.days.list", "day-grouped photos did not appear in stage 2")
+
+        expect("recent.day.writeButton", "Write about this day button did not appear").tap()
+        _ = expect("recent.writeDay.editor", "Write Day text editor did not appear")
+
+        // On simulator / unavailable environments, the Journaling Suggestions entry
+        // must be completely hidden so there is never a dead button or crash.
+        XCTAssertFalse(
+            app.descendants(matching: .any).matching(identifier: "recent.writeDay.journalSuggestions").firstMatch.exists,
+            "Journaling Suggestions entry must stay hidden when unavailable on simulator"
+        )
+        XCTAssertFalse(
+            app.descendants(matching: .any).matching(identifier: "recent.writeDay.journalHint").firstMatch.exists,
+            "Journaling Suggestions hint must not appear when unavailable"
+        )
+        attachScreen("p24-hidden-unavailable-light")
+
+        expect("recent.writeDay.close", "Close button missing in Write Day sheet").tap()
+        XCTAssertTrue(
+            app.descendants(matching: .any).matching(identifier: "recent.writeDay.editor").firstMatch
+                .waitForNonExistence(timeout: timeout),
+            "closing unchanged Write Day sheet should dismiss cleanly"
+        )
+    }
+
+    func testRecentStage2WriteDayJournalSuggestionPreviewPrefillsWithoutAutoSaving() {
+        XCUIDevice.shared.appearance = .light
+        defer { XCUIDevice.shared.appearance = .light }
+
+        launch(
+            scenario: "empty",
+            more: [
+                "-MomentsPhonePhotosAccess", "authorized",
+                "-MomentsPhoneNoRecentPeople",
+                "-MomentsPhonePreviewJournalSuggestions"
+            ]
+        )
+        expect("recent.days.list", "day-grouped photos did not appear in stage 2")
+
+        expect("recent.day.writeButton", "Write about this day button did not appear").tap()
+        let editor: XCUIElement = expect("recent.writeDay.editor", "Write Day text editor did not appear")
+        let entry: XCUIElement = expect(
+            "recent.writeDay.journalSuggestions",
+            "Journaling Suggestions preview entry did not appear"
+        )
+        attachScreen("p24-entry-visible-light")
+        entry.tap()
+
+        _ = expect("recent.writeDay.journalHint", "applied suggestion hint did not appear after picking a suggestion")
+        attachScreen("p24-prefilled-draft-light")
+        XCUIDevice.shared.appearance = .dark
+        attachScreen("p24-prefilled-draft-dark")
+        XCUIDevice.shared.appearance = .light
+
+        let editorText: String = (editor.value as? String) ?? ""
+        XCTAssertTrue(
+            editorText.contains("Afternoon walk by the harbor"),
+            "picking a suggestion should prefill the editable editor, got: \(editorText)"
+        )
+
+        // Closing after prefill must ask before discarding and never auto-save.
+        expect("recent.writeDay.close", "Close button missing in Write Day sheet").tap()
+        let discard: XCUIElement = expect("recent.writeDay.confirmDiscard", "Discard choice missing after suggestion prefill")
+        discard.tap()
+
+        XCTAssertTrue(
+            app.descendants(matching: .any).matching(identifier: "recent.writeDay.editor").firstMatch
+                .waitForNonExistence(timeout: timeout),
+            "tapping Discard should dismiss the Write Day sheet"
+        )
+        XCTAssertFalse(
+            app.descendants(matching: .any).matching(identifier: "recent.day.savedMemory").firstMatch.exists,
+            "discarded suggestion prefill must never auto-save as a day memory"
+        )
+    }
+
+    private func attachScreen(_ name: String) {
+        settle(0.4)
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
     func testRecentStage2PhotosLimitedBannerShowsActionsAndSelectedPhotos() {
         launch(scenario: "empty", more: ["-MomentsPhonePhotosAccess", "limited", "-MomentsPhoneLimitedCount", "4"])
         expect("recent.photos.limited", "limited Photos notice did not appear")
@@ -489,6 +576,78 @@ final class RecentUITests: PhoneUITestCase {
             "tapping Done on People filter subpage did not dismiss the filter sheet"
         )
         _ = expectRootTitle(for: "tab.moments", "Moments heading should be visible after dismissing the People filter subpage")
+    }
+
+    func testRecentPeopleAvatarHidesBindMenuWhenDailyCirclesFlagIsOff() {
+        launch(scenario: "threeChapters", more: ["-MomentsPhoneUITestPersonBindings"])
+        _ = expectRootTitle(for: "tab.recent", "the Recent heading did not appear")
+        _ = expect("recent.people.strip", "people strip did not appear")
+
+        // Robin is a real seeded bindable Person (`relation: .mother`) in `PhonePeople.people`,
+        // so reverting RecentPage's DailyCirclesFlag gate exposes the bind context menu and fails this test.
+        let robinAvatar: XCUIElement = expect("recent.people.avatar.demo-person-robin", "seeded bindable Robin avatar missing")
+        robinAvatar.press(forDuration: 1.2)
+        XCTAssertFalse(
+            app.buttons["Us two"].firstMatch.waitForExistence(timeout: 1.0),
+            "bind context menu must stay hidden while DailyCirclesFlag is off"
+        )
+        XCTAssertFalse(
+            app.buttons["Manage people bindings…"].firstMatch.exists,
+            "manage people bindings action must stay hidden while DailyCirclesFlag is off"
+        )
+    }
+
+    func testRecentPeopleAvatarLongPressBindsAndUnbinds() {
+        launch(scenario: "threeChapters", more: ["-MomentsDailyCircles", "YES", "-MomentsPhoneUITestPersonBindings"])
+        _ = expectRootTitle(for: "tab.recent", "the Recent heading did not appear")
+        _ = expect("recent.people.strip", "people strip did not appear")
+
+        // 1. Long-press unbound person (Robin) -> bind to Family circle.
+        let robinAvatar: XCUIElement = expect("recent.people.avatar.demo-person-robin", "Robin avatar missing")
+        robinAvatar.press(forDuration: 1.2)
+        let familyButton: XCUIElement = app.buttons["Family"].firstMatch
+        XCTAssertTrue(familyButton.waitForExistence(timeout: timeout), "Family circle bind action missing in context menu")
+        familyButton.tap()
+        let boundPredicate = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value CONTAINS 'Family'"),
+            object: robinAvatar
+        )
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [boundPredicate], timeout: timeout),
+            .completed,
+            "binding Robin to Family did not update avatar accessibility value (got: \(String(describing: robinAvatar.value)))"
+        )
+
+        // 2. Long-press Robin again -> unbind.
+        robinAvatar.press(forDuration: 1.2)
+        let unbindButton: XCUIElement = app.buttons["Unbind"].firstMatch
+        XCTAssertTrue(unbindButton.waitForExistence(timeout: timeout), "Unbind action missing for bound avatar")
+        unbindButton.tap()
+        let unboundPredicate = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "NOT (value CONTAINS 'Family')"),
+            object: robinAvatar
+        )
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [unboundPredicate], timeout: timeout),
+            .completed,
+            "unbinding Robin did not clear bound state"
+        )
+
+        // 3. Long-press Me (Taylor) -> bind menu must NOT appear.
+        let meAvatar: XCUIElement = expect("recent.people.avatar.demo-person-me", "Me avatar missing")
+        meAvatar.press(forDuration: 1.2)
+        XCTAssertFalse(
+            app.buttons["Us two"].firstMatch.waitForExistence(timeout: 1.0),
+            "Me avatar must never show a bind-to-recipient context menu"
+        )
+
+        // 4. Long-press Alex (partner) -> Manage people bindings opens Settings › Who photos auto-send to.
+        let alexAvatar: XCUIElement = expect("recent.people.avatar.demo-person-alex", "Alex avatar missing")
+        alexAvatar.press(forDuration: 1.2)
+        let manageButton: XCUIElement = app.buttons["Manage people bindings…"].firstMatch
+        XCTAssertTrue(manageButton.waitForExistence(timeout: timeout), "Manage people bindings action missing in context menu")
+        manageButton.tap()
+        _ = expect("settings.personBindings.page", "Manage people bindings did not open Settings person bindings page")
     }
 
     /// Verifies S5b Daily preview card on Recent (unread dot + "All ›"), pushing

@@ -1,5 +1,6 @@
 import Foundation
 import MomentsCore
+import SwiftData
 import XCTest
 @testable import Moments
 
@@ -307,5 +308,171 @@ final class TranslationSyncBridgeTests: XCTestCase {
         XCTAssertNil(notificationResult)
         XCTAssertEqual(cache.count, 0)
         XCTAssertEqual(afterErrorCount, beforeErrorCount)
+    }
+
+    func testLibraryStoreSyncsVisiblePersonGlossaryOnStartAndPersonSave() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let context = container.mainContext
+        let lukas = Person(name: "Lukas")
+        let hidden = Person(name: "HiddenFriend", hidden: true)
+        context.insert(lukas)
+        context.insert(hidden)
+        try context.save()
+
+        defaults.set("Alex", forKey: AuthorNames.myNameKey)
+        defaults.set("小满", forKey: AuthorNames.partnerNameKey)
+
+        let backend = T5FakeAppleBackend(availabilityStatus: .installed, supportsDirectBackgroundSession: true)
+        let (bridge, cache) = makeBridge(
+            engine: AppleTranslationEngine(preferHighFidelity: true, hostBridge: nil, backend: backend)
+        )
+        let store = LibraryStore()
+        store.onProtectedGlossaryChanged = { glossary in
+            bridge.updateProtectedGlossary(glossary)
+        }
+        store.start(context: context)
+
+        let initialViewGlossary = TranslationGlossary.fromAuthorNames(
+            myName: "Alex",
+            partnerName: "小满",
+            personNames: ["Lukas"]
+        )
+        let initialBridgeGlossary = bridge.effectiveGlossary(defaults: defaults)
+        XCTAssertEqual(initialBridgeGlossary.personNames, ["Lukas"])
+        XCTAssertFalse(initialBridgeGlossary.personNames.contains("HiddenFriend"))
+        XCTAssertEqual(initialBridgeGlossary.fingerprint, initialViewGlossary.fingerprint)
+
+        // Add another visible person and verify ModelContext.didSave updates the bridge glossary automatically.
+        let hanna = Person(name: "Hanna")
+        context.insert(hanna)
+        try context.save()
+
+        let updatedViewGlossary = TranslationGlossary.fromAuthorNames(
+            myName: "Alex",
+            partnerName: "小满",
+            personNames: ["Lukas", "Hanna"]
+        )
+        let updatedBridgeGlossary = bridge.effectiveGlossary(defaults: defaults)
+        XCTAssertEqual(Set(updatedBridgeGlossary.personNames), Set(["Lukas", "Hanna"]))
+        XCTAssertEqual(updatedBridgeGlossary.fingerprint, updatedViewGlossary.fingerprint)
+
+        // Prewarm through the bridge: person names stay protected and the view's L0 lookup hits cache with 0 SQLite reads.
+        let source = "Lukas und Hanna trinken Kaffee in München."
+        let arrival = SyncArrival(kind: .memory, recordID: "m-glossary-sync", memoryID: "m-glossary-sync", text: source)
+        let outcome = await bridge.prewarm(arrivals: [arrival], defaults: defaults, waitForTransition: false)
+        XCTAssertEqual(outcome.translatedCount, 1)
+        let translated = try XCTUnwrap(outcome.translationsByID["m-glossary-sync"])
+        XCTAssertTrue(translated.contains("Lukas"))
+        XCTAssertTrue(translated.contains("Hanna"))
+        XCTAssertFalse(translated.contains("WRONG-LUKAS"))
+        XCTAssertFalse(translated.contains("WRONG-HANNA"))
+
+        let readsBefore = cache.sqliteReadCount
+        let hit = cache.bestEntry(sourceText: source, targetLanguage: .chineseSimplified, glossary: updatedViewGlossary)
+        XCTAssertEqual(hit?.translatedText, translated)
+        XCTAssertEqual(cache.sqliteReadCount, readsBefore, "view lookup using matching glossary must hit L0 memory cache")
+
+        // Hiding a person removes them from the protected glossary on save.
+        hanna.hidden = true
+        try context.save()
+        XCTAssertEqual(bridge.effectiveGlossary(defaults: defaults).personNames, ["Lukas"])
+    }
+
+    func testLeaveShareAndAccountSwitchClearCacheCoordinatorFeederAndCancelInFlightPrewarms() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let cacheDir = tempRoot.appendingPathComponent("LeaveShareInvalidationCache", isDirectory: true)
+        let cache = TranslationCache(directoryURL: cacheDir)
+        let feeder = TranslationSearchFeeder()
+        feeder.attach(cache: cache, loadSynchronously: true)
+        defer { feeder.detach(clearIndex: false) }
+
+        let fastEngine = T5StubEngine(translateText: { _ in "前伴侣的京都咖啡回忆" })
+        let slowEngine = T5StubEngine(delay: .milliseconds(350), translateText: { _ in "绝不能在退出共享后写回缓存" })
+
+        var coordinator: TranslationCoordinator? = TranslationCoordinator(
+            engine: fastEngine,
+            cache: cache,
+            settingsDefaults: defaults,
+            targetLanguageProvider: { .chineseSimplified },
+            cloudEngineProvider: { T5StubEngine(tier: .cloudAI(modelID: ""), availabilityStatus: .unsupported) },
+            transitionGate: nil
+        )
+        weak var weakCoordinator = coordinator
+
+        let bridge = TranslationSyncBridge(
+            engine: slowEngine,
+            cache: cache,
+            settingsDefaults: defaults,
+            targetLanguageProvider: { .chineseSimplified },
+            transitionGate: nil
+        )
+
+        let exPartnerText = "Wir saßen heute Nachmittag bei Regen im Café in Kyoto."
+        let input = TranslationItemInput(id: "m-ex-1", text: exPartnerText, author: .partner)
+        let translatedState = await coordinator!.translate(input)
+        guard case .translated(let res) = translatedState else {
+            return XCTFail("Expected translated state before leaving share, got \(translatedState)")
+        }
+        XCTAssertEqual(res.translatedText, "前伴侣的京都咖啡回忆")
+        XCTAssertEqual(cache.count, 1)
+        XCTAssertFalse(coordinator!.statesByLookupKey.isEmpty)
+        XCTAssertFalse(feeder.termsBySourceHash.isEmpty)
+
+        // Start a slow background prewarm that is still in-flight when leaving the share.
+        let inFlightArrival = SyncArrival(
+            kind: .memory,
+            recordID: "m-inflight-1",
+            memoryID: "m-inflight-1",
+            text: "Noch eine neue Erinnerung vom Spaziergang am Fluss."
+        )
+        bridge.enqueuePrewarm(arrivals: [inFlightArrival], defaults: defaults)
+        XCTAssertEqual(bridge.pendingPrewarmTaskCount, 1)
+
+        // 1. Leave share (forgetSyncing) clears cache (memory + disk), coordinator states, feeder, and cancels prewarms.
+        let sharing = SharingController()
+        let syncStore = try SyncStateStore(folder: tempRoot.appendingPathComponent("SyncState", isDirectory: true))
+        sharing.testConfigureLifecycleState(
+            container: container,
+            settingsStore: syncStore,
+            settings: SyncStateStore.Settings(role: .participant),
+            phase: .shared(isOwner: false)
+        )
+        sharing.onTranslationReset = {
+            bridge.invalidateForShareOrAccountReset()
+        }
+        await sharing.testForgetSyncing(removingReceived: true)
+
+        XCTAssertEqual(cache.count, 0, "Leaving share must clear TranslationCache memory and disk entries")
+        XCTAssertTrue(coordinator!.statesByLookupKey.isEmpty, "TranslationCoordinator must clear statesByLookupKey on cache .cleared")
+        XCTAssertTrue(feeder.termsBySourceHash.isEmpty, "TranslationSearchFeeder must clear indexed terms on cache .cleared")
+        XCTAssertEqual(bridge.pendingPrewarmTaskCount, 0, "Leaving share must cancel in-flight TranslationSyncBridge prewarms")
+
+        // Verify disk SQLite is genuinely empty and the cancelled in-flight prewarm never writes back.
+        try? await Task.sleep(for: .milliseconds(450))
+        XCTAssertEqual(cache.count, 0, "Cancelled prewarm must never write stale text back after leave-share reset")
+        let reopened = TranslationCache(directoryURL: cacheDir)
+        XCTAssertEqual(reopened.count, 0, "On-disk SQLite cache must remain empty after leaving share")
+
+        // 2. Account switch (lockForForeignAccountSwitch) clears everything again.
+        _ = await coordinator!.translate(input)
+        XCTAssertEqual(cache.count, 1)
+        XCTAssertFalse(coordinator!.statesByLookupKey.isEmpty)
+        XCTAssertFalse(feeder.termsBySourceHash.isEmpty)
+        bridge.enqueuePrewarm(arrivals: [inFlightArrival], defaults: defaults)
+        XCTAssertEqual(bridge.pendingPrewarmTaskCount, 1)
+
+        await sharing.lockForForeignAccountSwitch(foreignAccountID: "foreign-mac-account-b")
+
+        XCTAssertEqual(cache.count, 0, "Account switch must clear TranslationCache")
+        XCTAssertTrue(coordinator!.statesByLookupKey.isEmpty, "Account switch must clear TranslationCoordinator states")
+        XCTAssertTrue(feeder.termsBySourceHash.isEmpty, "Account switch must clear TranslationSearchFeeder")
+        XCTAssertEqual(bridge.pendingPrewarmTaskCount, 0, "Account switch must cancel in-flight prewarms")
+
+        try? await Task.sleep(for: .milliseconds(450))
+        XCTAssertEqual(cache.count, 0)
+
+        // 3. Verify TranslationCoordinator cache observer does not cause a retain cycle.
+        coordinator = nil
+        XCTAssertNil(weakCoordinator, "TranslationCoordinator must deallocate cleanly without retain cycle from cache observer")
     }
 }

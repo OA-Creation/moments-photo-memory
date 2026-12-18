@@ -4,8 +4,10 @@ import Observation
 
 /// A page pushed onto a tab's stack.
 enum PhoneRoute: Hashable {
-    /// The reading page of a chapter.
-    case chapter(String)
+    /// The reading page of a chapter. `searchQuery` carries an active chapter
+    /// search keyword so the chapter opens on its keyword locate bar and
+    /// highlighted hit photos (Product #18).
+    case chapter(String, searchQuery: String? = nil)
     /// The photo page; `memoryID` names the memory to show first, as a
     /// notification about it opens it. `opensForWriting` is true only for
     /// explicit write entry points (such as Recent's "Not written yet" strip)
@@ -35,6 +37,11 @@ final class PhoneRouter {
         case people
     }
 
+    /// One-shot request for Settings to push a specific subpage on open.
+    enum SettingsSubpageRequest: Equatable, Hashable, Sendable {
+        case personBindings
+    }
+
     var tab: PhoneTab = .recent
     var recentPath: [PhoneRoute] = [] {
         didSet {
@@ -57,6 +64,8 @@ final class PhoneRouter {
     @ObservationIgnored var recentLocalDeck: PhoneRecentPhotoDeck?
     /// Pending filter sheet subpage request consumed by `MomentsPage`.
     private(set) var pendingMomentsFilterRequest: MomentsFilterSheetRequest?
+    /// Pending Settings subpage request consumed by `SettingsPage`.
+    private(set) var pendingSettingsSubpageRequest: SettingsSubpageRequest?
     /// A link that could not be placed yet.
     private(set) var pending: PageLink?
     @ObservationIgnored private var pendingSince: Date?
@@ -152,7 +161,19 @@ final class PhoneRouter {
     }
 
     func showSettings() {
+        pendingSettingsSubpageRequest = nil
         isShowingSettings = true
+    }
+
+    func showPersonBindingsSettings() {
+        pendingSettingsSubpageRequest = .personBindings
+        isShowingSettings = true
+    }
+
+    @discardableResult
+    func consumePendingSettingsSubpageRequest() -> SettingsSubpageRequest? {
+        defer { pendingSettingsSubpageRequest = nil }
+        return pendingSettingsSubpageRequest
     }
 
     /// Pushes a full-screen `WritingPage` backed by `deck` on the Recent tab's

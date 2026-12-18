@@ -79,7 +79,14 @@ final class SyncLibrarySnapshot {
     private var coverChoicesByTrip: [String: String] = [:]
     private var coverFocusesByTrip: [String: [String: CoverFocus]] = [:]
     private var isLoaded = false
+    private var cachedDailyCirclesEnabled: Bool?
+    private var cachedCoupleRitualsEnabled: Bool?
     private var pending = SyncLocalChanges()
+
+    private var flagsChanged: Bool {
+        cachedDailyCirclesEnabled != dailyCirclesEnabled()
+            || cachedCoupleRitualsEnabled != coupleRitualsEnabled()
+    }
 
     /// Whole reads and rows re-read, for tests and the page probe.
     private(set) var wholeReads = 0
@@ -91,6 +98,8 @@ final class SyncLibrarySnapshot {
     /// The next read is a whole one.
     func invalidate() {
         isLoaded = false
+        cachedDailyCirclesEnabled = nil
+        cachedCoupleRitualsEnabled = nil
         pending = SyncLocalChanges()
         rows.removeAll(keepingCapacity: false)
         decisionRecords.removeAll(keepingCapacity: false)
@@ -117,7 +126,7 @@ final class SyncLibrarySnapshot {
     @discardableResult
     func flushPending(in context: ModelContext) -> Set<String> {
         guard isLoaded else { return [] }
-        if context.hasChanges {
+        if context.hasChanges || flagsChanged {
             invalidate()
             return []
         }
@@ -151,7 +160,7 @@ final class SyncLibrarySnapshot {
         }
         let changes = pending
         pending = SyncLocalChanges()
-        if !isLoaded || !changes.isKnown || changes.deleted.contains(where: { Self.deletionsReadWhole.contains($0.entityName) }) {
+        if !isLoaded || flagsChanged || !changes.isKnown || changes.deleted.contains(where: { Self.deletionsReadWhole.contains($0.entityName) }) {
             return try readWhole(in: context)
         }
         var touched = Set<String>()
@@ -179,10 +188,12 @@ final class SyncLibrarySnapshot {
             for model in models { byRow[model.persistentModelID] = encode(model) }
             fresh[type] = byRow
         }
+        let dailyEnabled = dailyCirclesEnabled()
+        let ritualsEnabled = coupleRitualsEnabled()
         let decisions = try SyncModelCoding.decisionSnapshot(
             in: context,
-            dailyCirclesEnabled: dailyCirclesEnabled(),
-            coupleRitualsEnabled: coupleRitualsEnabled()
+            dailyCirclesEnabled: dailyEnabled,
+            coupleRitualsEnabled: ritualsEnabled
         )
         add(.place, try context.fetch(FetchDescriptor<Place>())) { SyncModelCoding.record($0) }
         add(.tag, try context.fetch(FetchDescriptor<Tag>())) { SyncModelCoding.record($0) }
@@ -227,6 +238,8 @@ final class SyncLibrarySnapshot {
         coverChoicesByTrip = decisions.coverChoices
         coverFocusesByTrip = decisions.coverFocuses
         orderedMemo = nil
+        cachedDailyCirclesEnabled = dailyEnabled
+        cachedCoupleRitualsEnabled = ritualsEnabled
         isLoaded = true
         wholeReads += 1
         return Read(records: ordered(), wasWhole: true, touchedMediaIDs: [])
