@@ -230,19 +230,31 @@ enum PhoneChapterSearchBuilder {
         return ChapterSearchMatch.match(photos: inputs, query: query, calendar: calendar)
     }
 
+    /// Pure in-memory lookup in `TranslationCoordinator.statesByLookupKey`.
+    /// Never calls `coordinator.state(for:)` or `cachedTranslation(for:)` so
+    /// `@MainActor` never hits SQLite on an L0 miss.
+    static func inMemoryDisplayedTranslation(
+        text: String,
+        isOwn: Bool,
+        glossary: TranslationGlossary,
+        coordinator: TranslationCoordinator?
+    ) -> String? {
+        guard !isOwn, let coordinator, coordinator.isAutoTranslateEnabled else { return nil }
+        let key = coordinator.lookupKey(for: text, glossary: glossary)
+        if case .translated(let res) = coordinator.statesByLookupKey[key], !res.translatedText.isEmpty {
+            return res.translatedText
+        }
+        return nil
+    }
+
     private static func collectPhotoInputs(
         chapter: TimelineTrip, actions: PhoneActions, people: PhonePeople?,
         placeNameByPhotoID: [String: String], translationCoordinator: TranslationCoordinator?,
         glossary: TranslationGlossary, translatedTerms: [String: [String]]
     ) -> [ChapterSearchPhotoInput] {
         let peopleByID = Dictionary((people?.people ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        func inMemoryDisplayed(_ id: String, _ text: String, isOwn: Bool) -> String? {
-            guard !isOwn, let coordinator = translationCoordinator, coordinator.isAutoTranslateEnabled else { return nil }
-            let input = TranslationItemInput(id: id, text: text, author: .partner, glossary: glossary)
-            if case .translated(let res) = coordinator.state(for: input), !res.translatedText.isEmpty {
-                return res.translatedText
-            }
-            return nil
+        func inMemoryDisplayed(_ text: String, isOwn: Bool) -> String? {
+            inMemoryDisplayedTranslation(text: text, isOwn: isOwn, glossary: glossary, coordinator: translationCoordinator)
         }
         var inputs: [ChapterSearchPhotoInput] = []
         for day in chapter.days {
@@ -262,9 +274,9 @@ enum PhoneChapterSearchBuilder {
                     var memInputs: [ChapterSearchMemoryInput] = []
                     for m in item.searchableMemories {
                         let memID = m.memoryID.isEmpty ? nil : m.memoryID
-                        memInputs.append(.init(id: m.id, memoryID: memID, text: m.text, displayedTranslation: inMemoryDisplayed(memID ?? m.id, m.text, isOwn: m.isOwn), translatedTexts: chapterSearchTranslatedTerms(for: [m.text], in: translatedTerms), isOwn: m.isOwn))
+                        memInputs.append(.init(id: m.id, memoryID: memID, text: m.text, displayedTranslation: inMemoryDisplayed(m.text, isOwn: m.isOwn), translatedTexts: chapterSearchTranslatedTerms(for: [m.text], in: translatedTerms), isOwn: m.isOwn))
                         for c in memID.map(actions.comments(for:)) ?? [] where !c.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            memInputs.append(.init(id: c.id, memoryID: memID, text: c.text, displayedTranslation: inMemoryDisplayed(c.id, c.text, isOwn: c.isOwn), translatedTexts: chapterSearchTranslatedTerms(for: [c.text], in: translatedTerms), isOwn: c.isOwn, isComment: true))
+                            memInputs.append(.init(id: c.id, memoryID: memID, text: c.text, displayedTranslation: inMemoryDisplayed(c.text, isOwn: c.isOwn), translatedTexts: chapterSearchTranslatedTerms(for: [c.text], in: translatedTerms), isOwn: c.isOwn, isComment: true))
                         }
                     }
                     inputs.append(.init(id: item.id, date: item.date ?? day.date, placeName: placeNameByPhotoID[item.id] ?? item.placeHint ?? place.cityName, additionalPlaces: places, peopleNames: peopleNames, relationExactWords: relationWords, dayKey: item.dayKey ?? day.memoryKey, memories: memInputs))

@@ -366,7 +366,72 @@ final class PhoneChapterSearchIT3Tests: XCTestCase {
             TranslationCacheKey.hashText(raw): ["京都秋日", "京之秋"],
             TranslationCacheKey.hashText(trimmed): ["京都秋日", "秋游京都"],
         ]
-        let resolved = chapterSearchTranslatedTerms(for: [raw, trimmed], in: map)
+        let resolved = chapterSearchTranslatedTerms(for: [raw], in: map)
         XCTAssertEqual(resolved, ["京都秋日", "京之秋", "秋游京都"])
+    }
+
+    func testInMemoryDisplayedTranslationDoesNotHitSQLiteOnColdL0Miss() async throws {
+        let cache = TranslationCache(
+            directoryURL: tempRoot.appendingPathComponent("ColdL0Cache", isDirectory: true),
+            maxAge: 90 * 86_400,
+            maxBytes: 20 * 1_024 * 1_024
+        )
+        let seederCoordinator = TranslationCoordinator(
+            engine: PhoneSearchStubTranslationEngine(),
+            cache: cache,
+            settingsDefaults: defaults,
+            targetLanguageProvider: { .chineseSimplified },
+            cloudEngineProvider: { PhoneSearchUnavailableCloudEngine() },
+            transitionGate: nil
+        )
+        let germanText = "Kaltes Bier am Fluss."
+        _ = await seederCoordinator.translate(TranslationItemInput(id: "m-cold", text: germanText, author: .partner))
+
+        // Fresh coordinator sharing the same SQLite cache has empty `statesByLookupKey` (cold L0 miss).
+        let coldCoordinator = TranslationCoordinator(
+            engine: PhoneSearchStubTranslationEngine(),
+            cache: cache,
+            settingsDefaults: defaults,
+            targetLanguageProvider: { .chineseSimplified },
+            cloudEngineProvider: { PhoneSearchUnavailableCloudEngine() },
+            transitionGate: nil
+        )
+        XCTAssertTrue(coldCoordinator.statesByLookupKey.isEmpty)
+        XCTAssertNil(
+            PhoneChapterSearchBuilder.inMemoryDisplayedTranslation(
+                text: germanText, isOwn: false, glossary: .empty, coordinator: coldCoordinator
+            ),
+            "Cold L0 miss must return nil without falling through to coordinator.state(for:) / SQLite"
+        )
+
+        // Populated in-memory coordinator returns the displayed translation without touching SQLite.
+        XCTAssertEqual(
+            PhoneChapterSearchBuilder.inMemoryDisplayedTranslation(
+                text: germanText, isOwn: false, glossary: .empty, coordinator: seederCoordinator
+            ),
+            "晚上在先斗町吃了热腾腾的拉面。"
+        )
+
+        // Off-main matchAsync on the cold coordinator still finds & highlights the SQLite-cached translation via the off-main snapshot.
+        let session = try PhoneSession.openInMemory(scenario: .threeChapters)
+        let photoDate = Date(timeIntervalSince1970: 1_762_257_600)
+        let photo = TimelineItemSnapshot(
+            id: "P-COLD-1", date: photoDate, placeHint: "Kamogawa",
+            memories: [TimelineMemorySnippet(id: "m-cold", text: germanText, authorRaw: "partner", isOwn: false, memoryID: "m-cold")],
+            dayKey: "2025-11-04"
+        )
+        let chapter = TimelineTrip(
+            id: "journey-cold", name: "鸭川",
+            days: [TimelineDay(id: "d-c", date: photoDate, events: [.place(TimelinePlace(id: "pl-c", date: photoDate, name: "Kamogawa", cityName: "Kyoto", items: [photo]))], memoryKey: "2025-11-04")],
+            startDate: photoDate
+        )
+        let cacheHolder = PhoneChapterSearchTranslationCache()
+        let hits = await PhoneChapterSearchBuilder.matchAsync(
+            chapter: chapter, query: "拉面", actions: session.actions, people: session.people,
+            placeNameByPhotoID: ["P-COLD-1": "Kamogawa"], translationCoordinator: coldCoordinator,
+            glossary: .empty, calendar: Calendar(identifier: .gregorian), translationCache: cacheHolder
+        )
+        XCTAssertEqual(hits.hits.map(\.photoID), ["P-COLD-1"])
+        XCTAssertEqual(hits.hits.first?.snippet?.isTranslated, true)
     }
 }
