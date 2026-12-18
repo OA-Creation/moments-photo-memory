@@ -172,6 +172,103 @@ final class CoupleRitualSyncSlice2Tests: XCTestCase {
         XCTAssertTrue(onCoord.pending.isEmpty)
     }
 
+    func testPhoneOwnZoneWriteRuleNeverPushesPartnerMilestoneOrWishlistEvenWhenHeld() throws {
+        let tempRoot = FileManager.default.temporaryDirectory.standardizedFileURL
+        let ownFolder = SyncFixtures.temporaryFolder().standardizedFileURL
+        guard ownFolder.path.hasPrefix(tempRoot.path) else {
+            XCTFail("Test folder must live inside temporary directory")
+            return
+        }
+        defer { try? FileManager.default.removeItem(at: ownFolder) }
+
+        let server = InMemorySyncServer()
+        let ownSingleton = milestone(id: "couple:together-start", dayKey: "2022-06-15", createdBy: SyncAccountMap.localAlias, updatedBy: SyncAccountMap.localAlias, at: 30)
+        let ownWish = wishlist(id: "wp-own", proposedBy: SyncAccountMap.localAlias, at: 30)
+        let partnerMilestone = milestone(id: "ms-partner", dayKey: "2023-01-01", createdBy: partner, updatedBy: partner, at: 30)
+        let partnerWish = wishlist(id: "wp-partner", proposedBy: partner, at: 30)
+
+        let ownLocal = InMemorySyncLocalStore([ownSingleton, ownWish, partnerMilestone, partnerWish])
+        let ownCoord = SyncCoordinator(
+            accounts: ownerAccounts,
+            state: try SyncStateStore(folder: ownFolder),
+            database: .privateDatabase,
+            space: .own,
+            local: ownLocal
+        )
+        let ownScopeOff = OwnZoneScope(accounts: ownerAccounts, coupleRitualsEnabled: false)
+        let ownScopeOn = OwnZoneScope(accounts: ownerAccounts, coupleRitualsEnabled: true)
+
+        // 1) Flag OFF in `.own`: even own-created milestone & wishlist are blocked.
+        let writerOff = PhoneSyncWriter(
+            coordinator: ownCoord,
+            zone: .own(belongs: { ownScopeOff.verdict(for: $0, lookup: ownLocal.record(for:)) == .belongs }),
+            coupleRitualsEnabled: false
+        )
+        XCTAssertFalse(writerOff.rule.maySend(ownSingleton, in: ownCoord))
+        XCTAssertFalse(writerOff.rule.maySend(ownWish, in: ownCoord))
+        writerOff.saved([ownSingleton.key, ownWish.key], deleted: [])
+        writerOff.catchUp(localRecords: [ownSingleton, ownWish])
+        XCTAssertTrue(ownCoord.pending.isEmpty)
+
+        // 2) Flag ON in `.own`: own-created records go to `.own`; partner-created records stay out (`held == nil`).
+        let writerOn = PhoneSyncWriter(
+            coordinator: ownCoord,
+            zone: .own(belongs: { ownScopeOn.verdict(for: $0, lookup: ownLocal.record(for:)) == .belongs }),
+            coupleRitualsEnabled: true
+        )
+        XCTAssertTrue(writerOn.rule.maySend(ownSingleton, in: ownCoord))
+        XCTAssertTrue(writerOn.rule.maySend(ownWish, in: ownCoord))
+        XCTAssertFalse(writerOn.rule.maySend(partnerMilestone, in: ownCoord))
+        XCTAssertFalse(writerOn.rule.maySend(partnerWish, in: ownCoord))
+
+        writerOn.saved([ownSingleton.key, ownWish.key, partnerMilestone.key, partnerWish.key], deleted: [])
+        XCTAssertEqual(Set(ownCoord.pending.keys(for: .save)), [ownSingleton.key, ownWish.key])
+        InMemorySyncDriver(coordinator: ownCoord, server: server).send()
+        XCTAssertTrue(ownCoord.isInZone(ownSingleton.key))
+        XCTAssertTrue(ownCoord.isInZone(ownWish.key))
+        XCTAssertFalse(ownCoord.isInZone(partnerMilestone.key))
+        XCTAssertFalse(ownCoord.isInZone(partnerWish.key))
+
+        // 3) `held != nil`: after `"couple:together-start"` converges to partner's creator in `.shared`,
+        // iPhone MUST NOT push partner-owned updates into `.own` even though `.own` still holds `held`.
+        let convergedNewer = milestone(
+            id: "couple:together-start",
+            dayKey: "2022-06-16",
+            createdBy: partner,
+            updatedBy: SyncAccountMap.localAlias,
+            at: 50
+        )
+        ownLocal.write(convergedNewer)
+        XCTAssertFalse(writerOn.rule.maySend(convergedNewer, in: ownCoord), "maySend must never bypass belongs(record) in .own when held != nil")
+        writerOn.saved([convergedNewer.key], deleted: [])
+        writerOn.catchUp(localRecords: [convergedNewer])
+        XCTAssertTrue(ownCoord.pending.isEmpty, "partner-owned singleton must not queue a save into .own")
+
+        // Also check older-stamped converged singleton in `catchUp`: must NOT overwrite local copy with stale `.own` base.
+        let convergedOlder = milestone(
+            id: "couple:together-start",
+            dayKey: "2022-06-14",
+            createdBy: partner,
+            updatedBy: partner,
+            at: 20
+        )
+        ownLocal.write(convergedOlder)
+        writerOn.catchUp(localRecords: [convergedOlder])
+        XCTAssertEqual(ownLocal.record(for: convergedOlder.key)?.string("createdByAccountID"), partner, "catchUp must not overwrite partner-owned singleton from .own base")
+        XCTAssertEqual(ownLocal.record(for: convergedOlder.key)?.string("dayKey"), "2022-06-14")
+        XCTAssertTrue(ownCoord.pending.isEmpty)
+
+        // 4) Deleting an in-flight save for a new WishlistPlace in `.own` leaves a delete tombstone.
+        let inFlightWish = wishlist(id: "wp-inflight", proposedBy: SyncAccountMap.localAlias, at: 60)
+        ownLocal.write(inFlightWish)
+        writerOn.saved([inFlightWish.key], deleted: [])
+        let batch = ownCoord.outgoingBatch(markInFlight: true)
+        XCTAssertEqual(batch.count, 1)
+        _ = ownLocal.applyDeletion(inFlightWish.key)
+        writerOn.saved([], deleted: [inFlightWish.key])
+        XCTAssertEqual(ownCoord.pending.pending(inFlightWish.key)?.operation, .delete, "deleting an in-flight wishlist save must leave a delete tombstone")
+    }
+
     // MARK: - Privacy & Zero Notification Arrivals
 
     func testWishlistAndMilestoneSchemaPrivacyAndZeroNotifications() {

@@ -166,6 +166,13 @@ public struct PhoneWriteRule {
             }
         }
         guard isPhoneEditable(record) else { return false }
+        if case .own(let belongs) = zone {
+            guard belongs(record) else { return false }
+            if let held = zoneCopy.zoneRecord(for: record.key) {
+                return isPhoneEditable(held) && belongs(held)
+            }
+            return true
+        }
         if let held = zoneCopy.zoneRecord(for: record.key) { return isPhoneEditable(held) }
         switch zone {
         case .own(let belongs):
@@ -413,7 +420,7 @@ public final class PhoneSyncWriter {
                 if let base = coordinator.state.base(for: record.key) {
                     if SyncCoordinator.comparable(record).digest == SyncCoordinator.comparable(base).digest { continue }
                     if Self.isOlder(record, than: base) {
-                        if rule.isOwnWords(base) || rule.isPhoneCoupleRitualWrite(base) {
+                        if rule.maySend(record, in: pass ?? coordinator) {
                             coordinator.resolveOlderLocalCopy(record, against: base)
                         }
                         continue
