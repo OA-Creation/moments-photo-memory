@@ -52,6 +52,8 @@ targets:
       - package: Sparkle
       # Linked explicitly: the large viewer plays videos with AVPlayerView.
       - sdk: AVKit.framework
+      - target: MomentsMacWidgets
+        embed: true
     resources:
       - path: Sources/Moments/Resources/Localizable.xcstrings
       - path: Sources/Moments/Resources/InfoPlist.xcstrings
@@ -151,6 +153,8 @@ targets:
       - path: Sources/Moments/People/SFace.mlpackage
     dependencies:
       - package: MomentsCore
+      - target: MomentsPhoneWidgets
+        embed: true
     settings:
       base:
         TARGETED_DEVICE_FAMILY: "1"
@@ -210,6 +214,69 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
         IPHONEOS_DEPLOYMENT_TARGET: "26.0"
         PRODUCT_BUNDLE_IDENTIFIER: org.example.MomentsPhoneUITests
+
+  # Mac Desktop WidgetKit extension (4:3 print-paper cards, sandboxed, App Group only).
+  MomentsMacWidgets:
+    type: app-extension
+    platform: macOS
+    configFiles:
+      Debug: Config/Signing.xcconfig
+      Release: Config/Signing.xcconfig
+    sources:
+      - path: Sources/MomentsWidgets
+        excludes:
+          - PrivacyInfo.xcprivacy
+      - path: Sources/MomentsWidgets/PrivacyInfo.xcprivacy
+        buildPhase: resources
+    dependencies:
+      - package: MomentsCore
+      - sdk: WidgetKit.framework
+      - sdk: SwiftUI.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(MOMENTS_BUNDLE_ID).MacWidgets
+        MARKETING_VERSION: "1.0.2"
+        CURRENT_PROJECT_VERSION: "1"
+        INFOPLIST_FILE: Config/MomentsMacWidgets-Info.plist
+        CODE_SIGN_ENTITLEMENTS: $(MOMENTS_MAC_WIDGET_ENTITLEMENTS)
+        ENABLE_HARDENED_RUNTIME: $(MOMENTS_HARDENED_RUNTIME)
+        SKIP_INSTALL: "YES"
+        LD_RUNPATH_SEARCH_PATHS:
+          - $(inherited)
+          - "@executable_path/../Frameworks"
+          - "@executable_path/../../../../Frameworks"
+
+  # iPhone Home/Lock/StandBy WidgetKit extension (4:3 print-paper cards, App Group only).
+  MomentsPhoneWidgets:
+    type: app-extension
+    platform: iOS
+    configFiles:
+      Debug: Config/MomentsPhone.xcconfig
+      Release: Config/MomentsPhone.xcconfig
+    sources:
+      - path: Sources/MomentsWidgets
+        excludes:
+          - PrivacyInfo.xcprivacy
+      - path: Sources/MomentsWidgets/PrivacyInfo.xcprivacy
+        buildPhase: resources
+    dependencies:
+      - package: MomentsCore
+      - sdk: WidgetKit.framework
+      - sdk: SwiftUI.framework
+    settings:
+      base:
+        TARGETED_DEVICE_FAMILY: "1"
+        IPHONEOS_DEPLOYMENT_TARGET: "26.0"
+        PRODUCT_BUNDLE_IDENTIFIER: $(MOMENTS_PHONE_BUNDLE_ID).PhoneWidgets
+        MARKETING_VERSION: "1.0.2"
+        CURRENT_PROJECT_VERSION: "1"
+        INFOPLIST_FILE: Config/MomentsPhoneWidgets-Info.plist
+        CODE_SIGN_ENTITLEMENTS: $(MOMENTS_PHONE_WIDGET_ENTITLEMENTS)
+        SKIP_INSTALL: "YES"
+        LD_RUNPATH_SEARCH_PATHS:
+          - $(inherited)
+          - "@executable_path/Frameworks"
+          - "@executable_path/../../Frameworks"
 
 schemes:
   Moments:

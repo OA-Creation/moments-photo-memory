@@ -60,6 +60,8 @@ struct SyncModelApplier {
     /// `moments.people.recipientBindings`) so flag-off devices perform zero
     /// writes or deletions on them.
     let dailyCirclesEnabled: Bool
+    /// Gates `CoupleRitualsFlag`-guarded synced decisions (`moments.capsule.openedIDs`).
+    let coupleRitualsEnabled: Bool
 
     init(
         context: ModelContext,
@@ -68,7 +70,8 @@ struct SyncModelApplier {
         avatars: PersonAvatarFiles? = nil,
         mediaChildLinkBatch: MediaChildLinkBatch? = nil,
         defaultDailyCircleID: String? = nil,
-        dailyCirclesEnabled: Bool = DailyCirclesFlag.isEnabled
+        dailyCirclesEnabled: Bool = DailyCirclesFlag.isEnabled,
+        coupleRitualsEnabled: Bool = CoupleRitualsFlag.isEnabled
     ) {
         self.context = context
         self.accounts = accounts
@@ -77,6 +80,7 @@ struct SyncModelApplier {
         self.mediaChildLinkBatch = mediaChildLinkBatch
         self.defaultDailyCircleID = defaultDailyCircleID
         self.dailyCirclesEnabled = dailyCirclesEnabled
+        self.coupleRitualsEnabled = coupleRitualsEnabled
     }
 
     func apply(_ record: SyncRecord) throws {
@@ -104,6 +108,8 @@ struct SyncModelApplier {
         case .dailyMoment: try applyDailyMoment(record)
         case .dailyReply: try applyDailyReply(record)
         case .dailyReaction: try applyDailyReaction(record)
+        case .memoryStamp: try applyMemoryStamp(record)
+        case .timeCapsule: try applyTimeCapsule(record)
         case .previewAsset: break
         }
     }
@@ -198,6 +204,8 @@ struct SyncModelApplier {
             }
             context.delete(reaction)
             return [key]
+        case .memoryStamp: return try deleteModel(MemoryStamp.self, #Predicate { $0.id == id }, key)
+        case .timeCapsule: return try deleteModel(TimeCapsule.self, #Predicate { $0.id == id }, key)
         case .previewAsset: return []
         }
     }
@@ -709,7 +717,11 @@ struct SyncModelApplier {
     }
 
     private func applySyncedDecisionEnvelope(_ r: SyncRecord, decisionKey: String) throws {
-        guard CrossDeviceSyncKeys.isSyncedDecisionKey(decisionKey, dailyCirclesEnabled: dailyCirclesEnabled) else { return }
+        guard CrossDeviceSyncKeys.isSyncedDecisionKey(
+            decisionKey,
+            dailyCirclesEnabled: dailyCirclesEnabled,
+            coupleRitualsEnabled: coupleRitualsEnabled
+        ) else { return }
         let stamp = SyncRecord.normalizedDate(r.date("updatedAt") ?? .now)
         let payload = r.string("memberPersonIDs") ?? ""
 
@@ -739,6 +751,21 @@ struct SyncModelApplier {
             try writeDecision(
                 key: decisionKey,
                 value: merged.isEmpty ? nil : SyncedReadStateStore.encode(merged),
+                updatedAt: stamp
+            )
+            return
+        }
+
+        if decisionKey == CrossDeviceSyncKeys.capsuleOpenedIDsKey {
+            let incoming = CrossDeviceSyncKeys.decodeStringSet(payload)
+            let existingRow = try find(LocalDecision.self, #Predicate { $0.key == decisionKey })
+            let existing = existingRow
+                .flatMap { LibraryDecisions.decode($0.value) }
+                .map(CrossDeviceSyncKeys.decodeStringSet) ?? []
+            let merged = existing.union(incoming).sorted()
+            try writeDecision(
+                key: decisionKey,
+                value: merged.isEmpty ? nil : CrossDeviceSyncKeys.encodeStringSet(merged),
                 updatedAt: stamp
             )
             return
@@ -971,6 +998,46 @@ struct SyncModelApplier {
         reaction.changedAt = r.date("changedAt") ?? .now
     }
 
+    private func applyMemoryStamp(_ r: SyncRecord) throws {
+        let id = r.id
+        let stamp = try find(MemoryStamp.self, #Predicate { $0.id == id })
+            ?? insert(MemoryStamp(id: id, memoryID: r.string("memoryID") ?? "", accountID: SyncAccountMap.localAlias))
+        stamp.memoryID = r.string("memoryID") ?? stamp.memoryID
+        stamp.accountID = local(r.string("accountID")) ?? SyncAccountMap.localAlias
+        stamp.stampKindRaw = r.string("stampKindRaw")
+        stamp.changedAt = r.date("changedAt") ?? .now
+    }
+
+    private func applyTimeCapsule(_ r: SyncRecord) throws {
+        let id = r.id
+        let validUnlockDayKey: String? = r.string("unlockDayKey")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .flatMap { CalendarDay(isoString: $0)?.isoString }
+        if let capsule = try find(TimeCapsule.self, #Predicate { $0.id == id }) {
+            if let validUnlockDayKey { capsule.unlockDayKey = validUnlockDayKey }
+            capsule.tripID = r.string("tripID")
+            capsule.title = r.string("title")
+            capsule.text = r.string("text") ?? ""
+            capsule.sealedAt = r.date("sealedAt") ?? capsule.sealedAt
+            capsule.updatedAt = r.date("updatedAt") ?? .now
+        } else {
+            guard let unlockDayKey = validUnlockDayKey else { return }
+            _ = insert(TimeCapsule(
+                id: id,
+                groupID: r.string("groupID"),
+                mediaID: r.string("mediaID"),
+                tripID: r.string("tripID"),
+                authorAccountID: local(r.string("authorAccountID")) ?? SyncAccountMap.localAlias,
+                title: r.string("title"),
+                text: r.string("text") ?? "",
+                unlockDayKey: unlockDayKey,
+                sealedAt: r.date("sealedAt") ?? .now,
+                createdAt: r.date("createdAt") ?? .now,
+                updatedAt: r.date("updatedAt") ?? .now
+            ))
+        }
+    }
+
     private func deletePerson(_ id: String, _ key: SyncRecordKey) throws -> Set<SyncRecordKey> {
         let existing = try find(Person.self, #Predicate { $0.id == id })
         if let existing { context.delete(existing) }
@@ -998,7 +1065,11 @@ struct SyncModelApplier {
 
     private func deletePeopleGroup(_ id: String, _ key: SyncRecordKey) throws -> Set<SyncRecordKey> {
         if let decisionKey = CrossDeviceSyncKeys.decisionKey(fromSyncedRecordID: id) {
-            guard CrossDeviceSyncKeys.isSyncedDecisionKey(decisionKey, dailyCirclesEnabled: dailyCirclesEnabled),
+            guard CrossDeviceSyncKeys.isSyncedDecisionKey(
+                decisionKey,
+                dailyCirclesEnabled: dailyCirclesEnabled,
+                coupleRitualsEnabled: coupleRitualsEnabled
+            ),
                   let row = try find(LocalDecision.self, #Predicate { $0.key == decisionKey }) else {
                 return []
             }
