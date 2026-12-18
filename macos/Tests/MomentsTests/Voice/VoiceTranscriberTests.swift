@@ -1,7 +1,40 @@
+import CoreMedia
 import Foundation
 import MomentsCore
 import XCTest
 @testable import Moments
+
+private final class MockSpeechFileSession: SpeechFileAnalysisSession, @unchecked Sendable {
+    var lastSampleTime: CMTime? = CMTime(seconds: 2.0, preferredTimescale: 600)
+    var segments: [String] = ["Harbor", "bells"]
+    var shouldThrowOnAnalyze = false
+    private(set) var finalizedThrough: CMTime?
+    private(set) var cancelCount = 0
+    private(set) var wasFinalizedBeforeCollectorFinished = false
+
+    func analyzeFile() async throws -> CMTime? {
+        if shouldThrowOnAnalyze { throw VoiceTranscriptionBackendError.unreadableAudio }
+        return lastSampleTime
+    }
+
+    func finalize(through time: CMTime) async throws {
+        finalizedThrough = time
+    }
+
+    func cancelAndFinish() async {
+        cancelCount += 1
+    }
+
+    func collectFinalSegments() async throws -> [String] {
+        // Yield so analyzeFile + finalize run while collector is actively awaiting results.
+        for _ in 0..<20 {
+            if finalizedThrough != nil || cancelCount > 0 { break }
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+        wasFinalizedBeforeCollectorFinished = (finalizedThrough != nil)
+        return segments
+    }
+}
 
 private actor MockVoiceTranscriptionBackend: VoiceTranscriptionBackend {
     nonisolated let isPlatformSupported: Bool
@@ -113,5 +146,31 @@ final class VoiceTranscriberTests: XCTestCase {
             currentState: .edited, currentTranscript: "My manual caption", currentLocale: "zh-Hans"
         )
         XCTAssertEqual(preserved, .completed(.init(transcript: "My manual caption", locale: "zh-Hans", state: .edited)))
+    }
+
+    func testLiveSpeechFileAnalysisKeepsSessionAliveThroughFinalizeAndCancelsOnEmptyOrError() async throws {
+        let session = MockSpeechFileSession()
+        let text = try await LiveSpeechAnalyzerBackend.runFileAnalysis(session: session)
+        XCTAssertEqual(text, "Harbor bells")
+        XCTAssertEqual(session.finalizedThrough, CMTime(seconds: 2.0, preferredTimescale: 600))
+        XCTAssertTrue(session.wasFinalizedBeforeCollectorFinished)
+        XCTAssertEqual(session.cancelCount, 0)
+
+        let emptySession = MockSpeechFileSession()
+        emptySession.lastSampleTime = nil
+        emptySession.segments = []
+        let emptyText = try await LiveSpeechAnalyzerBackend.runFileAnalysis(session: emptySession)
+        XCTAssertNil(emptyText)
+        XCTAssertEqual(emptySession.cancelCount, 1)
+
+        let failingSession = MockSpeechFileSession()
+        failingSession.shouldThrowOnAnalyze = true
+        do {
+            _ = try await LiveSpeechAnalyzerBackend.runFileAnalysis(session: failingSession)
+            XCTFail("Expected analyze error")
+        } catch let error as VoiceTranscriptionBackendError {
+            XCTAssertEqual(error, .unreadableAudio)
+        }
+        XCTAssertGreaterThanOrEqual(failingSession.cancelCount, 1)
     }
 }
