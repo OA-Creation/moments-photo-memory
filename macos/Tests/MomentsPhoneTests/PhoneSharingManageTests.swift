@@ -1,3 +1,4 @@
+import CloudKit
 import Foundation
 import MomentsCore
 import SwiftData
@@ -8,6 +9,27 @@ import XCTest
 
 @MainActor
 final class PhoneSharingManageTests: XCTestCase {
+    private var wasReplicaEnabled = false
+    private var tempFolders: [URL] = []
+
+    override func setUp() async throws {
+        wasReplicaEnabled = PhotoReplica.isEnabled
+        PhotoReplica.isEnabled = true
+    }
+
+    override func tearDown() async throws {
+        PhotoReplica.isEnabled = wasReplicaEnabled
+        for folder in tempFolders { try? FileManager.default.removeItem(at: folder) }
+        tempFolders.removeAll()
+    }
+
+    private func makeTempDir(_ label: String) -> URL {
+        let base = FileManager.default.temporaryDirectory.standardizedFileURL
+        let url = base.appending(path: "PhoneSharingManageTests-\(label)-\(UUID().uuidString)", directoryHint: .isDirectory)
+        precondition(url.standardizedFileURL.path.hasPrefix(base.path), "Test folder must stay inside temporaryDirectory")
+        tempFolders.append(url)
+        return url
+    }
     func testPhoneStatusFixedSharingStateAndActionCallbacks() async {
         let joinedDate = Date(timeIntervalSince1970: 1_778_000_000)
         let status = PhoneStatus(
@@ -115,5 +137,262 @@ final class PhoneSharingManageTests: XCTestCase {
         )
         host.loadViewIfNeeded()
         XCTAssertNotNil(host.view)
+    }
+
+    func testExitActionsGuardAgainstConcurrentDoubleTapAndDisableDuringFlight() async {
+        let status = PhoneStatus(
+            fixed: SyncStatusFacts(account: .signedIn, sharing: .joined, isOnline: true, unsent: 2),
+            ownZoneActive: true
+        )
+        status.updateFixedSharing(role: .owner, sharedTripIDs: ["t1", "t2"])
+
+        var stopCalls = 0
+        var leaveCalls = 0
+        var leaveArgs: [Bool] = []
+        var setTripCalls = 0
+        var stopResume: CheckedContinuation<Void, Never>?
+        var leaveResume: CheckedContinuation<Void, Never>?
+
+        status.onStopSharing = {
+            stopCalls += 1
+            await withCheckedContinuation { continuation in stopResume = continuation }
+        }
+        status.onLeave = { sendingFirst in
+            leaveCalls += 1
+            leaveArgs.append(sendingFirst)
+            await withCheckedContinuation { continuation in leaveResume = continuation }
+        }
+        status.onSetTripShared = { _, _ in setTripCalls += 1 }
+
+        // 1. Concurrent double call to stopSharing (also backs Withdraw invitation): runs once and blocks sibling actions.
+        let firstStop = Task { await status.stopSharing() }
+        while stopResume == nil { await Task.yield() }
+        XCTAssertTrue(status.isExiting, "isExiting must be true while stopSharing is in flight")
+
+        let secondStop = Task { await status.stopSharing() }
+        let blockedLeave = Task { await status.leave(sendingFirst: true) }
+        status.setTrip("t1", shared: false)
+        await secondStop.value
+        await blockedLeave.value
+        XCTAssertEqual(stopCalls, 1, "Concurrent double-tap on stopSharing must invoke engine exactly once")
+        XCTAssertEqual(leaveCalls, 0, "leave must be ignored while stopSharing is in flight")
+        XCTAssertEqual(setTripCalls, 0, "per-chapter unshare must be ignored while stopSharing is in flight")
+
+        stopResume?.resume()
+        await firstStop.value
+        XCTAssertFalse(status.isExiting, "isExiting must reset to false after stopSharing completes")
+
+        // 2. Concurrent double call to leave(sendingFirst:): runs once and blocks concurrent stopSharing/leave.
+        let firstLeave = Task { await status.leave(sendingFirst: true) }
+        while leaveResume == nil { await Task.yield() }
+        XCTAssertTrue(status.isExiting, "isExiting must be true while leave is in flight")
+
+        let secondLeave = Task { await status.leave(sendingFirst: false) }
+        let blockedStop = Task { await status.stopSharing() }
+        await secondLeave.value
+        await blockedStop.value
+        XCTAssertEqual(leaveCalls, 1, "Concurrent double-tap on leave must invoke engine exactly once")
+        XCTAssertEqual(leaveArgs, [true])
+        XCTAssertEqual(stopCalls, 1, "stopSharing must be ignored while leave is in flight")
+
+        leaveResume?.resume()
+        await firstLeave.value
+        XCTAssertFalse(status.isExiting, "isExiting must reset to false after leave completes")
+    }
+
+    func testPerChapterUnshareGuardsAgainstDoubleInvocationAndReenablesAfterReshare() async throws {
+        // Case A: Mock callback that does not synchronously remove tripID keeps trip marked unsharing until re-shared.
+        let status = PhoneStatus(
+            fixed: SyncStatusFacts(account: .signedIn, sharing: .joined, isOnline: true),
+            ownZoneActive: true
+        )
+        status.updateFixedSharing(role: .owner, sharedTripIDs: ["t1", "t2"])
+
+        var calls: [(String, Bool)] = []
+        status.onSetTripShared = { id, shared in calls.append((id, shared)) }
+
+        status.setTrip("t1", shared: false)
+        XCTAssertTrue(status.isUnsharingTrip("t1"), "Unsharing trip must mark button disabled while pending")
+        status.setTrip("t1", shared: false)
+        XCTAssertEqual(calls.count, 1, "Rapid double unshare on the same chapter must invoke callback exactly once")
+
+        status.setTrip("t1", shared: true)
+        XCTAssertFalse(status.isUnsharingTrip("t1"), "Re-sharing must clear unsharing lock")
+        status.setTrip("t1", shared: false)
+        XCTAssertEqual(calls.count, 3)
+
+        // Case B: Interactive ownerSharing demo drops chapter on first call and ignores duplicate unshare.
+        let session = try PhoneSession.openInMemory(scenario: .threeChapters)
+        let chapterIDs = try XCTUnwrap(session.demo?.chapterIDs)
+        PhoneSession.configureSharingDemo(mode: "ownerSharing", session: session, chapterIDs: chapterIDs)
+
+        let originalHandler = session.status.onSetTripShared
+        var demoUnshareCalls = 0
+        session.status.onSetTripShared = { id, shared in
+            demoUnshareCalls += 1
+            originalHandler?(id, shared)
+        }
+        session.status.setTrip(chapterIDs[0], shared: false)
+        session.status.setTrip(chapterIDs[0], shared: false)
+        XCTAssertEqual(demoUnshareCalls, 1, "Duplicate per-chapter unshare must be ignored once chapter is unshared")
+        XCTAssertFalse(session.status.sharedTripIDs.contains(chapterIDs[0]))
+    }
+
+    private func waitForShelf(_ shelf: ChapterShelf, timeout: TimeInterval = 5) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if await shelf.refresh(), shelf.isBuilt { return true }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        return shelf.isBuilt
+    }
+
+    func testUnsharingLastChapterInOwnerAndInvitedDoesNotResurrectShelfChapters() async throws {
+        let session = try PhoneSession.openInMemory(scenario: .threeChapters)
+        let built = await waitForShelf(session.shelf)
+        XCTAssertTrue(built, "threeChapters shelf did not build")
+        let chapterIDs = try XCTUnwrap(session.demo?.chapterIDs)
+        XCTAssertEqual(chapterIDs.count, 3)
+
+        // Owner mode: unshare every chapter including the last one.
+        PhoneSession.configureSharingDemo(mode: "ownerSharing", session: session, chapterIDs: chapterIDs)
+        let staleAllSharedCards = session.shelf.cards
+        XCTAssertEqual(staleAllSharedCards.count, 3)
+        XCTAssertTrue(staleAllSharedCards.allSatisfy(\.isShared))
+
+        for id in chapterIDs {
+            session.status.setTrip(id, shared: false)
+        }
+        XCTAssertTrue(session.status.sharedTripIDs.isEmpty)
+        XCTAssertTrue(session.status.hasExplicitSharedTripIDs)
+        XCTAssertEqual(session.shelf.sharedChapterIDs, [])
+        XCTAssertTrue(
+            PhoneSharingManageView.resolvedDisplayTripIDs(status: session.status, shelfCards: staleAllSharedCards).isEmpty,
+            "Unsharing the last chapter in owner mode must NOT fall back to shelf.cards and resurrect chapters"
+        )
+
+        // Invited mode: unshare both chapters including the last one.
+        PhoneSession.configureSharingDemo(mode: "invitedWaiting", session: session, chapterIDs: chapterIDs)
+        for id in Array(chapterIDs.prefix(2)) {
+            session.status.setTrip(id, shared: false)
+        }
+        XCTAssertTrue(session.status.sharedTripIDs.isEmpty)
+        XCTAssertTrue(session.status.hasExplicitSharedTripIDs)
+        XCTAssertTrue(
+            PhoneSharingManageView.resolvedDisplayTripIDs(status: session.status, shelfCards: staleAllSharedCards).isEmpty,
+            "Unsharing the last chapter in invited mode must NOT resurrect chapters from shelf"
+        )
+
+        // Unconfigured legacy demo (no explicit sharedTripIDs set) keeps shelf fallback.
+        let legacyStatus = PhoneStatus(
+            fixed: SyncStatusFacts(account: .signedIn, sharing: .joined, isOnline: true),
+            ownZoneActive: false
+        )
+        XCTAssertFalse(legacyStatus.hasExplicitSharedTripIDs)
+        XCTAssertEqual(
+            PhoneSharingManageView.resolvedDisplayTripIDs(status: legacyStatus, shelfCards: staleAllSharedCards),
+            Set(staleAllSharedCards.map(\.id))
+        )
+    }
+
+    func testLiveOwnerSharedTripIDsUsesOwnerIntentSetAndDropsUnsharedChapterAtOnce() async throws {
+        // Pure phase-resolution rule check.
+        XCTAssertEqual(
+            PhoneStatus.resolvedSharedTripIDs(phase: .shared(isOwner: true), ownerIntentIDs: ["t2"], effectiveIDs: ["t1", "t2"]),
+            ["t2"]
+        )
+        XCTAssertEqual(
+            PhoneStatus.resolvedSharedTripIDs(phase: .invited, ownerIntentIDs: [], effectiveIDs: ["t1"]),
+            []
+        )
+        XCTAssertEqual(
+            PhoneStatus.resolvedSharedTripIDs(phase: .shared(isOwner: false), ownerIntentIDs: [], effectiveIDs: ["t1", "t2"]),
+            ["t1", "t2"]
+        )
+        XCTAssertEqual(
+            PhoneStatus.resolvedSharedTripIDs(phase: .notShared, ownerIntentIDs: ["t1"], effectiveIDs: ["t1"]),
+            []
+        )
+
+        // Real SharingController + PhoneStatus: syncedSharedTripIDs still contains t1 after unshare,
+        // yet PhoneStatus.sharedTripIDs must drop t1 at once and not resurrect when last chapter is unshared.
+        let t0 = Date(timeIntervalSince1970: 1_720_000_000)
+        let ownerAccount = "_synthetic-owner"
+        let partnerAccount = "_synthetic-partner"
+        let ownKey = Data(repeating: 0x2B, count: 32)
+        let sharedZoneID = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: CKCurrentUserDefaultName)
+        let ownZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let ctx = container.mainContext
+        for (id, name) in [("t1", "Trip One"), ("t2", "Trip Two")] {
+            let trip = Trip(id: id, name: name, startDate: t0, endDate: t0, updatedAt: t0, updatedBy: MomentsAccount.localID)
+            let photo = MediaItem(id: "m-\(id)", captureDate: t0, kind: .photo, source: .file, tripID: id, updatedAt: t0, updatedBy: MomentsAccount.localID)
+            photo.ownerAccountID = MomentsAccount.localID
+            photo.trip = trip
+            ctx.insert(trip); ctx.insert(photo)
+        }
+        try ctx.save()
+
+        let settingsStore = try SyncStateStore(folder: makeTempDir("live-settings"))
+        let initialSettings = SyncStateStore.Settings(
+            scope: .selectedTrips(["t1", "t2"]),
+            partnerAccountID: partnerAccount,
+            role: .owner,
+            zoneOwnerName: ownerAccount,
+            sharingSince: t0
+        )
+        try settingsStore.saveSettings(initialSettings)
+
+        let controller = SharingController(phonePushOnly: false)
+        let accounts = SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount)
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: container,
+            scope: .privateDatabase,
+            zones: [
+                .init(space: .shared, zoneID: sharedZoneID, stateFolder: makeTempDir("live-shared")),
+                .init(space: .own, zoneID: ownZoneID, stateFolder: makeTempDir("live-own"), recordNameKey: ownKey),
+            ],
+            accounts: accounts,
+            previews: SharedPreviewFiles(folder: makeTempDir("live-previews"))
+        )
+        await engine.reconcile(sharingScope: .selectedTrips(["t1", "t2"]))
+        _ = await engine.testSendAndConfirmNextBatch(forZoneID: sharedZoneID, now: t0)
+        controller.testConfigureAccountSwitchState(
+            container: container, accountID: ownerAccount, settingsStore: settingsStore,
+            settings: initialSettings, ownZoneKey: ownKey, privateEngine: engine
+        )
+        await controller.testWireConfiguredEngines()
+        for _ in 0..<40 where !controller.syncedSharedTripIDs.isSuperset(of: ["t1", "t2"]) {
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertTrue(controller.syncedSharedTripIDs.isSuperset(of: ["t1", "t2"]), "Test precondition: syncedSharedTripIDs should include t1 and t2")
+
+        let status = PhoneStatus(sharing: controller, network: NetworkWatch())
+        XCTAssertTrue(status.hasExplicitSharedTripIDs)
+        XCTAssertEqual(status.sharedTripIDs, ["t1", "t2"])
+
+        // Unshare t1: controller.syncedSharedTripIDs / effectiveSharedTripIDs still keeps t1 until CloudKit deletes it,
+        // but PhoneStatus.sharedTripIDs must drop t1 immediately.
+        status.setTrip("t1", shared: false)
+        XCTAssertTrue(controller.effectiveSharedTripIDs.contains("t1"), "Test precondition: syncedSharedTripIDs still holds t1 before remote delete")
+        XCTAssertEqual(status.sharedTripIDs, ["t2"], "Owner status.sharedTripIDs must drop t1 immediately without unioning syncedSharedTripIDs")
+
+        // Unshare t2 (the last chapter): status.sharedTripIDs becomes empty and view resolver does NOT fall back to shelf cards.
+        status.setTrip("t2", shared: false)
+        XCTAssertTrue(status.sharedTripIDs.isEmpty)
+        let store = LibraryStore()
+        store.start(context: container.mainContext)
+        let shelf = ChapterShelf(store: store, decisions: LibraryDecisions.shared)
+        let shelfBuilt = await waitForShelf(shelf)
+        XCTAssertTrue(shelfBuilt, "live test shelf did not build")
+        XCTAssertFalse(shelf.cards.isEmpty)
+        XCTAssertTrue(shelf.cards.allSatisfy(\.isShared), "Unconfigured shelf cards default to isShared == true")
+        XCTAssertTrue(
+            PhoneSharingManageView.resolvedDisplayTripIDs(status: status, shelfCards: shelf.cards).isEmpty,
+            "Live owner with 0 shared chapters must not resurrect shelf cards via isEmpty fallback"
+        )
+        await controller.testWaitForPendingSync()
+        await engine.stop()
     }
 }

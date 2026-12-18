@@ -69,6 +69,7 @@ final class PhoneSession {
     /// Something asked again while a question was out, whose answer may
     /// predate it (a sign-in in Settings): ask once more after that answer.
     private var asksOnceMore = false
+    private var isRunningSharingExit = false
 
     #if DEBUG
     private init(
@@ -210,16 +211,31 @@ final class PhoneSession {
         guard let sharing else { return }
         status.onUnsentChanges = { [weak sharing] in await sharing?.unsentChanges() ?? 0 }
         status.onLeave = { [weak self, weak sharing] sendingFirst in
-            await sharing?.leave(sendingFirst: sendingFirst); self?.syncSharedChapterIDs(); await self?.shelf.refresh()
+            guard let self, let sharing, !self.isRunningSharingExit else { return }
+            self.isRunningSharingExit = true
+            defer { self.isRunningSharingExit = false }
+            await sharing.leave(sendingFirst: sendingFirst)
+            self.syncSharedChapterIDs()
+            await self.shelf.refresh()
         }
         status.onStopSharing = { [weak self, weak sharing] in
-            await sharing?.stopSharing(); self?.syncSharedChapterIDs(); await self?.shelf.refresh()
+            guard let self, let sharing, !self.isRunningSharingExit else { return }
+            self.isRunningSharingExit = true
+            defer { self.isRunningSharingExit = false }
+            await sharing.stopSharing()
+            self.syncSharedChapterIDs()
+            await self.shelf.refresh()
         }
         status.onSetTripShared = { [weak self, weak sharing] tripID, shared in
-            sharing?.setTrip(tripID, shared: shared); self?.syncSharedChapterIDs()
+            guard let self, let sharing, !self.isRunningSharingExit else { return }
+            if !shared, !sharing.sharedTripIDs.contains(tripID) { return }
+            sharing.setTrip(tripID, shared: shared)
+            self.syncSharedChapterIDs()
         }
         status.onPrepareShareInvitation = { [weak self, weak sharing] tripIDs in
-            _ = await sharing?.shareForInvitation(tripIDs: tripIDs); self?.syncSharedChapterIDs()
+            guard let self, let sharing, !self.isRunningSharingExit else { return }
+            _ = await sharing.shareForInvitation(tripIDs: tripIDs)
+            self.syncSharedChapterIDs()
         }
     }
 
@@ -677,8 +693,8 @@ final class PhoneSession {
     /// keep the "Shared" glass mark. Demo sessions (`sharing == nil`) keep
     /// `sharedChapterIDs == nil` so every demo chapter shows as shared.
     func syncSharedChapterIDs() {
-        guard let sharing else { return }
-        let sharedIDs = sharing.effectiveSharedTripIDs
+        guard sharing != nil else { return }
+        let sharedIDs = status.sharedTripIDs
         if shelf.sharedChapterIDs != sharedIDs {
             shelf.sharedChapterIDs = sharedIDs
         }

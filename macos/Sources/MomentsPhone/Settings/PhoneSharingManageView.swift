@@ -24,11 +24,17 @@ struct PhoneSharingManageView: View {
     @State private var confirmLeave = false
     @State private var unsentBeforeLeaving = 0
     @State private var countingUnsent = false
+    @State private var isTriggeringExit = false
     @State private var isChapterListExpanded = false
     static let pageAccessibilityIdentifier = "settings.sharing.page"
 
+    private var isExitBusy: Bool { status.isExiting || isTriggeringExit }
+
+    static func resolvedDisplayTripIDs(status: PhoneStatus, shelfCards: [ChapterCard]) -> Set<String> {
+        status.hasExplicitSharedTripIDs ? status.sharedTripIDs : Set(shelfCards.filter(\.isShared).map(\.id))
+    }
     private var effectiveSharedTripIDs: Set<String> {
-        status.sharedTripIDs.isEmpty ? Set(shelf.cards.filter(\.isShared).map(\.id)) : status.sharedTripIDs
+        Self.resolvedDisplayTripIDs(status: status, shelfCards: shelf.cards)
     }
     private var sharedChapters: [ChapterCard] { shelf.cards.filter { effectiveSharedTripIDs.contains($0.id) } }
     private var partnerDisplayName: String {
@@ -40,7 +46,7 @@ struct PhoneSharingManageView: View {
             account: status.facts.account, phase: status.facts.sharing, role: status.sharingRole,
             ownChapterIDs: shelf.cards.map(\.id), sharedTripIDs: effectiveSharedTripIDs,
             unsentCount: status.facts.unsent, isOffline: !status.facts.isOnline,
-            isBusy: status.isExiting || countingUnsent, isChapterListExpanded: isChapterListExpanded
+            isBusy: isExitBusy || countingUnsent, isChapterListExpanded: isChapterListExpanded
         ))
     }
     private var syncPresentation: PhoneSettingsRule.Presentation {
@@ -75,27 +81,35 @@ struct PhoneSharingManageView: View {
             titleVisibility: .visible
         ) {
             Button(String(localized: "Stop sharing this chapter"), role: .destructive) {
-                if let card = chapterToUnshare { status.setTrip(card.id, shared: false) }
+                guard let card = chapterToUnshare, !isExitBusy, !status.isUnsharingTrip(card.id) else { return }
                 chapterToUnshare = nil
+                status.setTrip(card.id, shared: false)
             }
+            .disabled(isExitBusy || (chapterToUnshare.map { status.isUnsharingTrip($0.id) } ?? false))
             Button(String(localized: "Cancel"), role: .cancel) { chapterToUnshare = nil }
         } message: {
             Text("Your partner will no longer see this chapter’s photos and memories. What your partner wrote stays on this iPhone, and nothing of yours is deleted. You can share it again later.", tableName: "Settings")
         }
         .confirmationDialog(String(localized: "Stop sharing with your partner?"), isPresented: $confirmStop, titleVisibility: .visible) {
             Button(state.mode == .invited ? String(localized: "Withdraw invitation") : String(localized: "Stop sharing"), role: .destructive) {
-                Task { await status.stopSharing() }
+                triggerExitAction { await status.stopSharing() }
             }
+            .disabled(isExitBusy)
             Button(String(localized: "Cancel"), role: .cancel) {}
         } message: {
             Text("Your partner is removed and every shared chapter disappears from their devices. What they wrote stays in your library, and your photos and memories are not deleted. To record together again, send a new invitation.")
         }
         .confirmationDialog(leaveTitle, isPresented: $confirmLeave, titleVisibility: .visible) {
             if unsentBeforeLeaving > 0 {
-                Button(String(localized: "Sync first, then leave")) { Task { await status.leave(sendingFirst: true) } }
-                Button(String(localized: "Leave anyway (these \(unsentBeforeLeaving) won't be sent)"), role: .destructive) { Task { await status.leave(sendingFirst: false) } }
+                Button(String(localized: "Sync first, then leave")) { triggerExitAction { await status.leave(sendingFirst: true) } }
+                    .disabled(isExitBusy)
+                Button(String(localized: "Leave anyway (these \(unsentBeforeLeaving) won't be sent)"), role: .destructive) {
+                    triggerExitAction { await status.leave(sendingFirst: false) }
+                }
+                .disabled(isExitBusy)
             } else {
-                Button(String(localized: "Leave"), role: .destructive) { Task { await status.leave(sendingFirst: false) } }
+                Button(String(localized: "Leave"), role: .destructive) { triggerExitAction { await status.leave(sendingFirst: false) } }
+                    .disabled(isExitBusy)
             }
             Button(String(localized: "Cancel"), role: .cancel) {}
         } message: {
@@ -138,7 +152,7 @@ struct PhoneSharingManageView: View {
             row(Button(role: .destructive) { confirmStop = true } label: {
                 Label { Text("Withdraw invitation").font(.body).fixedSize(horizontal: false, vertical: true) } icon: { Image(systemName: "xmark.circle").accessibilityHidden(true) }
                     .foregroundStyle(Paper.accent).frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 2)
-            }.disabled(status.isExiting).accessibilityIdentifier("sharing.withdraw"))
+            }.disabled(isExitBusy).accessibilityIdentifier("sharing.withdraw"))
         } header: { sectionHeader(String(localized: "Recording together with")) }
         chaptersSection(state: state, showsUnshare: true, title: String(localized: "Shared chapters"), emptyText: String(localized: "No chapters shared right now.", table: "Settings"),
                         footer: String(localized: "Before your partner accepts, you can still add or remove chapters without changing the invitation link.", table: "Settings"))
@@ -155,8 +169,10 @@ struct PhoneSharingManageView: View {
                         footer: String(localized: "Photos added to shared chapters sync to your partner automatically. New or unshared chapters stay private to your own devices, and your Mac remembers changes made here.", table: "Settings"))
         Section {
             row(Button(role: .destructive) { confirmStop = true } label: {
-                Text("Stop sharing").font(.body.weight(.medium)).foregroundStyle(Paper.accent).frame(maxWidth: .infinity).padding(.vertical, 2)
-            }.disabled(status.isExiting).accessibilityIdentifier("sharing.stop"))
+                Text("Stop sharing").font(.body.weight(.medium)).foregroundStyle(Paper.accent)
+                    .fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity).padding(.vertical, 2)
+            }.disabled(isExitBusy).accessibilityIdentifier("sharing.stop"))
         } footer: { sectionFooter(String(localized: "Stopping doesn’t delete any photos or memories from this iPhone or your iCloud library.", table: "Settings")) }
     }
 
@@ -176,8 +192,10 @@ struct PhoneSharingManageView: View {
                         footer: String(localized: "The originals stay on your partner’s device; here you see smaller previews.", table: "Settings"))
         Section {
             row(Button(role: .destructive) { askToLeave() } label: {
-                Text("Leave sharing", tableName: "Settings").font(.body.weight(.medium)).foregroundStyle(Paper.accent).frame(maxWidth: .infinity).padding(.vertical, 2)
-            }.disabled(status.isExiting || countingUnsent).accessibilityIdentifier("sharing.leave"))
+                Text("Leave sharing", tableName: "Settings").font(.body.weight(.medium)).foregroundStyle(Paper.accent)
+                    .fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity).padding(.vertical, 2)
+            }.disabled(isExitBusy || countingUnsent).accessibilityIdentifier("sharing.leave"))
         }
     }
 
@@ -265,12 +283,19 @@ struct PhoneSharingManageView: View {
             Text(card.name).font(.body.weight(.medium)).foregroundStyle(Paper.ink).fixedSize(horizontal: false, vertical: true)
             Text(chapterSubtitle(card, isReceived: !showsUnshare)).font(.footnote).foregroundStyle(Paper.muted).monospacedDigit().fixedSize(horizontal: false, vertical: true)
         }
-        let unshare = Button { chapterToUnshare = card } label: {
-            Text("Stop sharing…").font(.subheadline.weight(.medium)).foregroundStyle(Paper.accent).fixedSize(horizontal: false, vertical: true)
-        }.buttonStyle(.borderless).disabled(status.isExiting).accessibilityIdentifier("sharing.chapter.unshare.\(card.id)")
+        let isUnsharing = status.isUnsharingTrip(card.id)
+        let unshare = Button {
+            guard !isExitBusy, !isUnsharing else { return }
+            chapterToUnshare = card
+        } label: {
+            Text("Stop sharing…").font(.subheadline.weight(.medium)).foregroundStyle(Paper.accent)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(minHeight: PhoneMetrics.control, alignment: dynamicTypeSize.isAccessibilitySize ? .leading : .trailing)
+                .contentShape(Rectangle())
+        }.buttonStyle(.borderless).disabled(isExitBusy || isUnsharing).accessibilityIdentifier("sharing.chapter.unshare.\(card.id)")
         return Group {
             if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 6) { HStack(spacing: 10) { thumb; meta }; if showsUnshare { unshare.frame(minHeight: PhoneMetrics.control, alignment: .leading) } }
+                VStack(alignment: .leading, spacing: 6) { HStack(spacing: 10) { thumb; meta }; if showsUnshare { unshare } }
             } else {
                 HStack(spacing: 10) { thumb; meta; Spacer(minLength: 8); if showsUnshare { unshare } }
             }
@@ -284,18 +309,49 @@ struct PhoneSharingManageView: View {
                 .foregroundStyle(model.syncIsProblem ? Paper.accent : Paper.muted).inlineIcon().accessibilityHidden(true)
             Text("Sync").font(.body).foregroundStyle(Paper.ink)
         }
+        let summary = Text(SettingsPage.syncSummaryText(model.syncStatus)).font(.subheadline)
+            .foregroundStyle(model.syncIsProblem ? Paper.accent : Paper.muted).monospacedDigit().fixedSize(horizontal: false, vertical: true)
+        let syncButton = Button { onSyncNow?() } label: {
+            Text("Sync now").font(.subheadline.weight(.medium)).foregroundStyle(Paper.accent)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(minHeight: dynamicTypeSize.isAccessibilitySize ? PhoneMetrics.control : nil, alignment: .leading)
+                .contentShape(Rectangle())
+        }.buttonStyle(.borderless)
+        let showsSyncButton = model.canSyncNow && onSyncNow != nil
         let trailing = HStack(spacing: 8) {
             if model.isSyncingNow { PaperStatus(.waiting, String(localized: "Syncing…")).font(.subheadline) } else {
-                Text(SettingsPage.syncSummaryText(model.syncStatus)).font(.subheadline).foregroundStyle(model.syncIsProblem ? Paper.accent : Paper.muted).monospacedDigit().fixedSize(horizontal: false, vertical: true)
-                if model.canSyncNow, let onSyncNow { Button(String(localized: "Sync now"), action: onSyncNow).font(.subheadline.weight(.medium)).foregroundStyle(Paper.accent).buttonStyle(.borderless) }
+                summary
+                if showsSyncButton { syncButton }
             }
         }
-        return ViewThatFits(in: .horizontal) { HStack(spacing: 8) { label; Spacer(minLength: 8); trailing }; VStack(alignment: .leading, spacing: 4) { label; trailing } }
-            .padding(.vertical, 2).accessibilityIdentifier("sharing.sync")
+        return Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 6) {
+                    label
+                    if model.isSyncingNow { PaperStatus(.waiting, String(localized: "Syncing…")).font(.subheadline) } else {
+                        summary
+                        if showsSyncButton { syncButton }
+                    }
+                }
+            } else {
+                ViewThatFits(in: .horizontal) { HStack(spacing: 8) { label; Spacer(minLength: 8); trailing }; VStack(alignment: .leading, spacing: 4) { label; trailing } }
+            }
+        }.padding(.vertical, 2).accessibilityIdentifier("sharing.sync")
+    }
+
+    private func triggerExitAction(_ action: @escaping @MainActor () async -> Void) {
+        guard !isExitBusy else { return }
+        isTriggeringExit = true
+        confirmStop = false
+        confirmLeave = false
+        Task { @MainActor in
+            defer { isTriggeringExit = false }
+            await action()
+        }
     }
 
     private func askToLeave() {
-        guard !countingUnsent, !status.isExiting else { return }
+        guard !countingUnsent, !isExitBusy else { return }
         countingUnsent = true
         Task { unsentBeforeLeaving = await status.unsentChanges(); countingUnsent = false; confirmLeave = true }
     }
