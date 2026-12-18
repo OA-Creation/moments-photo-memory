@@ -32,6 +32,30 @@ enum VoiceStripTranscriptDisplay: Equatable, Sendable {
     case needsModelDownload(localeIdentifier: String, progress: Double?)
 }
 
+enum VoiceStripLayoutMode: Equatable, Sendable {
+    case inline, wrappedAccessibility
+    static func resolve(for size: DynamicTypeSize) -> VoiceStripLayoutMode { size.isAccessibilitySize ? .wrappedAccessibility : .inline }
+    var wrapsPlaybackMetadata: Bool { self == .wrappedAccessibility }
+    var stacksErrorActionsVertically: Bool { self == .wrappedAccessibility }
+}
+
+enum VoiceTranscriptSaveDecision: Equatable, Sendable { case unchanged, save(String?) }
+
+struct VoiceTranscriptEditSession: Equatable, Sendable {
+    private(set) var lastSavedNormalized: String?
+    init(initialTranscript: String?) { self.lastSavedNormalized = Self.normalize(initialTranscript) }
+    static func normalize(_ text: String?) -> String? {
+        guard let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+        return trimmed
+    }
+    mutating func decideSave(for draft: String) -> VoiceTranscriptSaveDecision {
+        let candidate = Self.normalize(draft)
+        guard candidate != lastSavedNormalized else { return .unchanged }
+        lastSavedNormalized = candidate
+        return .save(candidate)
+    }
+}
+
 struct VoiceStripDisplayModel: Equatable, Sendable {
     let isOwn, isPlaying, isPaused, isPlayDimmed: Bool
     let progress: Double
@@ -46,7 +70,7 @@ struct VoiceStripDisplayModel: Equatable, Sendable {
     }
 
     static func make(
-        item: VoiceStripItem, playbackState: VoicePlaybackState, activePlaybackTime: TimeInterval,
+        item: VoiceStripItem, playbackState: VoicePlaybackState, activePlaybackTime: TimeInterval? = nil,
         audioAvailability: VoiceStripAudioAvailability, modelDownloadLocale: String? = nil,
         modelDownloadProgress: Double? = nil, transcriptionFailed: Bool = false, isOSUnsupported: Bool = false
     ) -> VoiceStripDisplayModel {
@@ -54,9 +78,10 @@ struct VoiceStripDisplayModel: Equatable, Sendable {
         var dur = max(0, item.durationSeconds), rate: VoicePlaybackRate?
         switch playbackState {
         case .playing(let id, let time, let d, let r) where id == item.id:
-            isPlaying = true; dur = max(dur, d); current = min(dur, max(time, activePlaybackTime)); rate = r
+            let resolved = activePlaybackTime ?? time
+            isPlaying = true; dur = max(dur, d); current = min(dur, max(0, resolved.isFinite ? resolved : 0)); rate = r
         case .paused(let id, let time, let d, let r) where id == item.id:
-            isPaused = true; dur = max(dur, d); current = min(dur, max(0, time)); rate = r
+            isPaused = true; dur = max(dur, d); current = min(dur, max(0, time.isFinite ? time : 0)); rate = r
         default: break
         }
         let active = isPlaying || isPaused, total = VoiceMemoryRules.formatDuration(dur)
@@ -85,7 +110,7 @@ struct VoiceStripDisplayModel: Equatable, Sendable {
 struct VoiceMemoryStrip: View {
     let item: VoiceStripItem
     let playbackState: VoicePlaybackState
-    var activePlaybackTime: TimeInterval = 0
+    var activePlaybackTime: TimeInterval? = nil
     var audioAvailability: VoiceStripAudioAvailability = .localReady
     var modelDownloadLocale: String? = nil
     var modelDownloadProgress: Double? = nil
@@ -103,8 +128,10 @@ struct VoiceMemoryStrip: View {
     var onEditingChanged: ((Bool) -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var isEditingTranscript = false
     @State private var draftTranscript = ""
+    @State private var editSession = VoiceTranscriptEditSession(initialTranscript: nil)
     @State private var autosaveTask: Task<Void, Never>?
     @State private var showingDeleteConfirm = false
     @FocusState private var isEditorFocused: Bool
@@ -125,28 +152,30 @@ struct VoiceMemoryStrip: View {
             modelDownloadProgress: modelDownloadProgress, transcriptionFailed: transcriptionFailed,
             isOSUnsupported: isOSUnsupported
         )
+        let layoutMode = VoiceStripLayoutMode.resolve(for: dynamicTypeSize)
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                playButton(model)
-                VoiceWaveformView(
-                    amplitudes: WaveformBins.unitAmplitudes(from: item.waveformBins),
-                    progress: model.progress, tint: tint, barHeight: compact ? 20 : 26,
-                    durationSeconds: item.durationSeconds, onSeek: onSeek
-                ).accessibilityIdentifier("voice.strip.\(item.id).wave")
-                Text(verbatim: model.durationLabel).font(.caption.monospacedDigit()).foregroundStyle(Paper.muted)
-                    .fixedSize().accessibilityIdentifier("voice.strip.\(item.id).time")
-                if let speed = model.speedLabel {
-                    Button(action: onCycleSpeed) {
-                        Text(verbatim: speed).font(.caption.weight(.semibold).monospacedDigit()).foregroundStyle(tint)
-                            .padding(.horizontal, 6).padding(.vertical, 2).background(tint.opacity(0.14), in: Capsule())
+            if layoutMode.wrapsPlaybackMetadata {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) { playButton(model); waveformView(model); if model.showsMoreMenu { moreMenu } }
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            durationLabel(model).fixedSize()
+                            if let speed = model.speedLabel { Spacer(minLength: 4); speedButton(speed).fixedSize() }
+                        }
+                        VStack(alignment: .leading, spacing: 4) {
+                            durationLabel(model).fixedSize(horizontal: false, vertical: true)
+                            if let speed = model.speedLabel { speedButton(speed) }
+                        }
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(String(localized: "Playback speed \(speed)", table: "Voice"))
-                    .accessibilityIdentifier("voice.strip.\(item.id).speed")
                 }
-                if model.showsMoreMenu { moreMenu }
+            } else {
+                HStack(spacing: 8) {
+                    playButton(model); waveformView(model); durationLabel(model).fixedSize()
+                    if let speed = model.speedLabel { speedButton(speed) }
+                    if model.showsMoreMenu { moreMenu }
+                }
             }
-            if !compact { statusAndTranscript(model) }
+            if !compact { statusAndTranscript(model, layoutMode: layoutMode) }
         }
         .padding(10)
         .background(item.isOwn ? Paper.well : Paper.partner.opacity(0.11), in: RoundedRectangle(cornerRadius: PaperRadius.group, style: .continuous))
@@ -164,6 +193,27 @@ struct VoiceMemoryStrip: View {
         .onDisappear { if isEditingTranscript { commitEdit() }; autosaveTask?.cancel() }
     }
 
+    private func waveformView(_ model: VoiceStripDisplayModel) -> some View {
+        VoiceWaveformView(
+            amplitudes: WaveformBins.unitAmplitudes(from: item.waveformBins),
+            progress: model.progress, tint: tint, barHeight: compact ? 20 : 26,
+            durationSeconds: item.durationSeconds, onSeek: onSeek
+        ).accessibilityIdentifier("voice.strip.\(item.id).wave")
+    }
+    private func durationLabel(_ model: VoiceStripDisplayModel) -> some View {
+        Text(verbatim: model.durationLabel).font(.caption.monospacedDigit()).foregroundStyle(Paper.muted)
+            .accessibilityIdentifier("voice.strip.\(item.id).time")
+    }
+    private func speedButton(_ speed: String) -> some View {
+        Button(action: onCycleSpeed) {
+            Text(verbatim: speed).font(.caption.weight(.semibold).monospacedDigit()).foregroundStyle(tint)
+                .padding(.horizontal, 6).padding(.vertical, 2).background(tint.opacity(0.14), in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(String(localized: "Playback speed \(speed)", table: "Voice"))
+        .accessibilityIdentifier("voice.strip.\(item.id).speed")
+    }
+
     private func playButton(_ model: VoiceStripDisplayModel) -> some View {
         let total = VoiceMemoryRules.formatDuration(item.durationSeconds)
         let label = model.isPlaying ? String(localized: "Pause playback", table: "Voice")
@@ -172,6 +222,7 @@ struct VoiceMemoryStrip: View {
         return Button(action: onTogglePlay) {
             Image(systemName: model.isPlaying ? "pause.fill" : "play.fill")
                 .font(.caption.weight(.bold)).foregroundStyle(.white)
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                 .frame(width: playSize, height: playSize).background(tint, in: Circle())
                 .opacity(model.isPlayDimmed ? 0.48 : 1)
                 #if os(iOS)
@@ -193,6 +244,7 @@ struct VoiceMemoryStrip: View {
                 .accessibilityIdentifier("voice.strip.\(item.id).menu.delete")
         } label: {
             Image(systemName: "ellipsis").font(.caption.weight(.semibold)).foregroundStyle(Paper.muted)
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                 .frame(width: 24, height: 24).contentShape(Rectangle())
         }
         #if os(macOS)
@@ -204,7 +256,7 @@ struct VoiceMemoryStrip: View {
     }
 
     @ViewBuilder
-    private func statusAndTranscript(_ model: VoiceStripDisplayModel) -> some View {
+    private func statusAndTranscript(_ model: VoiceStripDisplayModel, layoutMode: VoiceStripLayoutMode) -> some View {
         if audioAvailability == .fetching {
             WaitingLine(text: String(localized: "Loading voice memory…", table: "Voice")).font(.caption)
         } else if audioAvailability == .offlineUnavailable {
@@ -256,9 +308,10 @@ struct VoiceMemoryStrip: View {
             case .failed:
                 VStack(alignment: .leading, spacing: 4) {
                     PaperStatus(.problem, String(localized: "Couldn’t transcribe on this device. Your recording is safe.", table: "Voice")).font(.caption)
-                    HStack(spacing: 10) {
-                        Button(String(localized: "Try again", table: "Voice")) { onRetranscribe?() }.buttonStyle(.plain).font(.caption.weight(.semibold)).foregroundStyle(Paper.accent)
-                        Button(String(localized: "Write manually", table: "Voice")) { beginEdit() }.buttonStyle(.plain).font(.caption.weight(.semibold)).foregroundStyle(Paper.accent)
+                    if layoutMode.stacksErrorActionsVertically {
+                        VStack(alignment: .leading, spacing: 6) { failedActionButtons }
+                    } else {
+                        HStack(spacing: 10) { failedActionButtons }
                     }
                 }
             case .osUnsupported:
@@ -271,8 +324,15 @@ struct VoiceMemoryStrip: View {
         }
     }
 
+    @ViewBuilder
+    private var failedActionButtons: some View {
+        Button(String(localized: "Try again", table: "Voice")) { onRetranscribe?() }.buttonStyle(.plain).font(.caption.weight(.semibold)).foregroundStyle(Paper.accent)
+        Button(String(localized: "Write manually", table: "Voice")) { beginEdit() }.buttonStyle(.plain).font(.caption.weight(.semibold)).foregroundStyle(Paper.accent)
+    }
+
     private func beginEdit() {
         guard item.isOwn else { return }
+        editSession = VoiceTranscriptEditSession(initialTranscript: item.transcript)
         draftTranscript = item.transcript ?? ""; isEditingTranscript = true; isEditorFocused = true; onEditingChanged?(true)
     }
     private func scheduleAutosave(_ text: String) {
@@ -280,12 +340,13 @@ struct VoiceMemoryStrip: View {
         autosaveTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(1500))
             guard !Task.isCancelled, isEditingTranscript else { return }
-            onSaveTranscript?(text)
+            if case .save(let value) = editSession.decideSave(for: text) { onSaveTranscript?(value) }
         }
     }
     private func commitEdit() {
         autosaveTask?.cancel(); autosaveTask = nil
         let finalText = draftTranscript; isEditingTranscript = false; isEditorFocused = false
-        onSaveTranscript?(finalText); onEditingChanged?(false)
+        if case .save(let value) = editSession.decideSave(for: finalText) { onSaveTranscript?(value) }
+        onEditingChanged?(false)
     }
 }
