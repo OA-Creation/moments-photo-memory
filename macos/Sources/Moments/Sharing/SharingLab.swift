@@ -896,21 +896,34 @@ final class SharingLabRemote {
         )
         let now = Date()
         let context = container.mainContext
-        context.insert(VoiceMemory(
-            id: id,
-            mediaID: photoID,
-            authorAccountID: MomentsAccount.localID,
-            durationSeconds: duration,
-            codecRaw: VoiceMemoryRules.defaultCodecRaw,
-            byteCount: stored.byteCount,
-            audioSHA256: stored.sha256,
-            waveformBins: WaveformBins.silent,
-            transcript: transcript,
-            transcriptLocale: transcript == nil ? nil : "en-US",
-            transcriptStatusRaw: transcript == nil ? VoiceTranscriptState.ambient.rawValue : VoiceTranscriptState.ready.rawValue,
-            createdAt: now,
-            updatedAt: now
-        ))
+        let targetID = id
+        if let existing = try context.fetch(FetchDescriptor<VoiceMemory>(predicate: #Predicate { $0.id == targetID })).first {
+            existing.mediaID = photoID
+            existing.durationSeconds = duration
+            existing.codecRaw = VoiceMemoryRules.defaultCodecRaw
+            existing.byteCount = stored.byteCount
+            existing.audioSHA256 = stored.sha256
+            existing.transcript = transcript
+            existing.transcriptLocale = transcript == nil ? nil : "en-US"
+            existing.transcriptStatusRaw = transcript == nil ? VoiceTranscriptState.ambient.rawValue : VoiceTranscriptState.ready.rawValue
+            existing.updatedAt = now
+        } else {
+            context.insert(VoiceMemory(
+                id: id,
+                mediaID: photoID,
+                authorAccountID: MomentsAccount.localID,
+                durationSeconds: duration,
+                codecRaw: VoiceMemoryRules.defaultCodecRaw,
+                byteCount: stored.byteCount,
+                audioSHA256: stored.sha256,
+                waveformBins: WaveformBins.silent,
+                transcript: transcript,
+                transcriptLocale: transcript == nil ? nil : "en-US",
+                transcriptStatusRaw: transcript == nil ? VoiceTranscriptState.ambient.rawValue : VoiceTranscriptState.ready.rawValue,
+                createdAt: now,
+                updatedAt: now
+            ))
+        }
         try context.save()
     }
 

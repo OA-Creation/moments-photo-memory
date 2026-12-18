@@ -3515,7 +3515,10 @@ class VoiceMemoriesScenarioTests(unittest.TestCase):
                 self.trips, self.voices = [], {}
                 return {'phase': self.phase}
             if op == 'seed':
-                self.trips = [{'id': t['id'], 'name': t['name']} for t in json.loads(args['trips'])]
+                self.trips = [
+                    {'id': t['id'], 'name': t['name'], 'photos': [f"{t['id']}-p{i}" for i in range(t['photos'])]}
+                    for t in json.loads(args['trips'])
+                ]
                 return {'trips': self.trips}
             if op == 'invite':
                 self.phase = 'sharedOwner'
@@ -3525,6 +3528,9 @@ class VoiceMemoriesScenarioTests(unittest.TestCase):
                 self.phase = 'sharedPartner'
                 return {'phase': self.phase}
             if op == 'seedVoiceMemory':
+                known_photos = {p for t in self.trips for p in t.get('photos', ())}
+                if args['photo'] not in known_photos:
+                    raise lab.LabError(f"{self.name}: seedVoiceMemory unknown photo {args['photo']}")
                 self.voices[args['id']] = {
                     'id': args['id'], 'mediaID': args['photo'],
                     'transcript': args.get('transcript'), 'hasAudio': True, 'mine': True,

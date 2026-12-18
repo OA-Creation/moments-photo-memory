@@ -3091,13 +3091,13 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 photosSource: photosSource,
                 dailyCirclesEnabled: isDailyCirclesEnabled,
                 coupleRitualsEnabled: isCoupleRitualsEnabled,
-                voiceAudioRoot: voiceAudioRoot,
                 voiceMemoriesEnabled: isVoiceMemoriesEnabled
             )
             guard !forgotten else { return eviction }
             if eviction.evictedAny || context.hasChanges {
                 store.snapshot.invalidate()
                 try saveLibrary()
+                OwnZoneGhostEviction.removeEvictedVoiceAudioFiles(for: eviction, in: voiceAudioRoot)
                 if eviction.modifiedDecisions {
                     Task { @MainActor in
                         LibraryDecisions.shared.reloadFromStore()
@@ -3281,6 +3281,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 }
             }
         }
+        var deletedVoiceIDs: [String] = []
         for deletion in deletions {
             guard let slot = slotsByZoneID[deletion.id.zoneID] else { continue }
             if slot.kind == .partnerShared, Self.isShare(recordType: deletion.type, zoneID: deletion.id.zoneID, of: slot.zoneID) {
@@ -3309,9 +3310,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             store.withApplyCircleID(dailyCircleID(for: slot)) {
                 slot.coordinator.fetchedDeletion(type: type, recordName: deletion.id.recordName)
             }
-            if let deletedVoiceID, let voiceAudioRoot,
+            if let deletedVoiceID,
                store.record(for: SyncRecordKey(.voiceMemory, deletedVoiceID)) == nil {
-                VoiceAudioStore.removeAudioFiles(voiceIDs: [deletedVoiceID], bucket: .cache, in: voiceAudioRoot)
+                deletedVoiceIDs.append(deletedVoiceID)
             }
             if type == .mediaItem || type == .trip {
                 touchedPartnerTrips = true
@@ -3324,6 +3325,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
         fetchedBatches += 1
         let saved = saveLocal()
+        if saved, let voiceAudioRoot, !deletedVoiceIDs.isEmpty {
+            VoiceAudioStore.removeAudioFiles(voiceIDs: deletedVoiceIDs, bucket: nil, in: voiceAudioRoot)
+        }
         if assetWriteFailedInBatch {
             // Keep the engine's change token from advancing past a failed
             // preview disk write (e.g. ENOSPC).
@@ -3381,6 +3385,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 guard isDailyCirclesEnabled, slot.coordinator.hasLocalCircle(id: id) else { return nil }
             } else if entry.arrival.isDaily {
                 guard isDailyCirclesEnabled else { return nil }
+            } else if entry.arrival.kind == .voiceMemory {
+                guard isVoiceMemoriesEnabled else { return nil }
             }
             return entry.arrival
         }

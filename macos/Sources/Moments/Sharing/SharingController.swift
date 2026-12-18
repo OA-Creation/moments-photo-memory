@@ -2491,7 +2491,9 @@ final class SharingController {
             previews?.remove(mediaID: mediaID)
         }
         if let voiceAudioRoot, !removedVoiceIDs.isEmpty {
-            VoiceAudioStore.removeAudioFiles(voiceIDs: removedVoiceIDs, bucket: .cache, in: voiceAudioRoot)
+            // Only deleted rows (partner rows + orphans on removed partner photos) are
+            // in `removedVoiceIDs`; surviving own voice rows and their Own/ files stay intact.
+            VoiceAudioStore.removeAudioFiles(voiceIDs: removedVoiceIDs, bucket: nil, in: voiceAudioRoot)
         }
         if removeThumbnails, !removedMediaIDs.isEmpty {
             ThumbnailCache.shared.removeFiles(for: removedMediaIDs)
