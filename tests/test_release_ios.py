@@ -39,6 +39,7 @@ class ReleaseIOSTests(unittest.TestCase):
         self.assertIn("MOMENTS_PHONE_DISPLAY_NAME=Moments ", plan)
         self.assertIn("MOMENTS_PHONE_APP_GROUP=group.com.momentsphotomemory.Moments", plan)
         self.assertIn("MOMENTS_PHONE_ENTITLEMENTS=Config/MomentsPhone.entitlements", plan)
+        self.assertIn("MOMENTS_SHARE_EXT_ENTITLEMENTS=Config/MomentsShareExtension.entitlements", plan)
         self.assertIn("MOMENTS_PHONE_ICLOUD_CONTAINER=iCloud.com.momentsphotomemory.Moments", plan)
         self.assertIn("MOMENTS_PHONE_ICLOUD_ENVIRONMENT=Production", plan)
         self.assertIn("MOMENTS_APS_ENVIRONMENT=production", plan)
