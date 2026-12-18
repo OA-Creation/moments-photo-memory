@@ -40,15 +40,20 @@ final class PhoneDailyQuickSend {
     @ObservationIgnored private let onMomentsChanged: (@MainActor () -> Void)?; @ObservationIgnored private let sendQueue: DailySendQueue
     @ObservationIgnored private let faceMatcher: OnDemandFaceMatcher; @ObservationIgnored private var activeBannerMeta: (draftID: String, names: [String], initials: [String])?
     @ObservationIgnored private var bannerMirrorTask: Task<Void, Never>?
+    @ObservationIgnored private let shareCardRenderer: @Sendable (Data, DailyShareCardContent, Bool) -> Data?
 
     init(
         container: ModelContainer, sharing: SharingController? = nil, previews: SharedPreviewFiles? = nil,
         dailyCirclesEnabled: @escaping @MainActor () -> Bool = { DailyCirclesFlag.isEnabled },
         sendQueue: DailySendQueue? = nil, faceMatcher: OnDemandFaceMatcher? = nil,
+        shareCardRenderer: @escaping @Sendable (Data, DailyShareCardContent, Bool) -> Data? = { data, content, enabled in
+            DailyShareCardRenderer.render(imageData: data, content: content, dailyCirclesEnabled: enabled)?.jpegData
+        },
         onMomentsChanged: (@MainActor () -> Void)? = nil
     ) {
         self.container = container; self.sharing = sharing; self.previews = previews
         self.dailyCirclesEnabledProvider = dailyCirclesEnabled; self.onMomentsChanged = onMomentsChanged
+        self.shareCardRenderer = shareCardRenderer
         self.sendQueue = sendQueue ?? DailySendQueue(
             dispatcher: Self.makeDispatcher(container: container, sharing: sharing, previews: previews),
             pendingStoreURL: sharing?.dailySendPendingStoreURL,
@@ -160,8 +165,13 @@ final class PhoneDailyQuickSend {
     }
 
     func cancelFaceMatch() { Task { await faceMatcher.cancelCurrent() } }
-    func renderExternalShareCard(imageData: Data, content: DailyShareCardContent) -> Data? {
-        DailyShareCardRenderer.render(imageData: imageData, content: content, dailyCirclesEnabled: isDailyCirclesEnabled)?.jpegData
+    func renderExternalShareCard(imageData: Data, content: DailyShareCardContent) async -> Data? {
+        let enabled = isDailyCirclesEnabled
+        guard enabled else { return nil }
+        let renderer = shareCardRenderer
+        return await Task.detached(priority: .userInitiated) {
+            renderer(imageData, content, enabled)
+        }.value
     }
     func waitForInFlightSends() async { await sendQueue.waitForInFlightCommits() }
 

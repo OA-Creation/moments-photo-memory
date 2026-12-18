@@ -53,7 +53,8 @@ final class PhoneDailyQuickSendTests: XCTestCase {
         } else {
             XCTFail("Expected send refused when flag is off")
         }
-        XCTAssertNil(coordinator.renderExternalShareCard(imageData: jpeg, content: DailyShareCardContent(remarkText: "Hi")))
+        let disabledCard = await coordinator.renderExternalShareCard(imageData: jpeg, content: DailyShareCardContent(remarkText: "Hi"))
+        XCTAssertNil(disabledCard)
     }
 
     func testCreateListAndDissolveCircleAndEnqueueWithUndoRestoresDraft() async throws {
@@ -87,8 +88,8 @@ final class PhoneDailyQuickSendTests: XCTestCase {
         let state = coordinator.makeQuickSendState(hasPartnerShare: true, now: Date().addingTimeInterval(60))
         XCTAssertEqual(state.selectedRecipients, [.circle(id: created.id)])
 
-        // External share card renders scrubbed 0-EXIF JPEG.
-        let cardData = try XCTUnwrap(coordinator.renderExternalShareCard(imageData: jpeg, content: DailyShareCardContent(remarkText: "Latte art!", placeName: "Old Town")))
+        // External share card renders scrubbed 0-EXIF JPEG off the main thread.
+        let cardData = try XCTUnwrap(await coordinator.renderExternalShareCard(imageData: jpeg, content: DailyShareCardContent(remarkText: "Latte art!", placeName: "Old Town")))
         let source = try XCTUnwrap(CGImageSourceCreateWithData(cardData as CFData, nil))
         let props = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
         XCTAssertNil(props[kCGImagePropertyGPSDictionary])
@@ -97,6 +98,31 @@ final class PhoneDailyQuickSendTests: XCTestCase {
         // Dissolve removes circle cleanly.
         try await coordinator.dissolveCircle(id: created.id)
         XCTAssertTrue(coordinator.circles.isEmpty)
+    }
+
+    func testRenderExternalShareCardRunsOffMainThreadAndStripsEXIF() async throws {
+        let container = try makeInMemoryContainer()
+        let jpeg = try makeJPEGData()
+        let lock = NSLock()
+        var ranOnMainThread: Bool?
+        let coordinator = PhoneDailyQuickSend(
+            container: container,
+            dailyCirclesEnabled: { true },
+            shareCardRenderer: { data, content, enabled in
+                lock.lock(); ranOnMainThread = Thread.isMainThread; lock.unlock()
+                return DailyShareCardRenderer.render(imageData: data, content: content, dailyCirclesEnabled: enabled)?.jpegData
+            }
+        )
+        let cardData = try XCTUnwrap(await coordinator.renderExternalShareCard(
+            imageData: jpeg,
+            content: DailyShareCardContent(remarkText: "Coffee walk", placeName: "Old Town")
+        ))
+        lock.lock(); let wasMain = ranOnMainThread; lock.unlock()
+        XCTAssertEqual(wasMain, false, "External share card decode/render must never execute on @MainActor")
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(cardData as CFData, nil))
+        let props = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
+        XCTAssertNil(props[kCGImagePropertyGPSDictionary])
+        XCTAssertNil(props[kCGImagePropertyExifDictionary])
     }
 
     func testRecipientPickerAndCircleManageSheetsHostInLightAndDark() {
