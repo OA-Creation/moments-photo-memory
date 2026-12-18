@@ -53,7 +53,9 @@ Diagnostics/SaveProblems.swift
 
 # Export
 Export/MemoryBookCollector.swift
+Export/MemoryBookExporter.swift
 Export/MemoryBookImageSource.swift
+Export/MemoryBookPDF.swift
 
 # Footprints
 Footprints/FootprintsGeocoding.swift
@@ -189,7 +191,9 @@ Timeline/TripCounts.swift
 Timeline/TripEditTimings.swift
 Timeline/TripEditWorker.swift
 Timeline/TripEdits.swift
+Timeline/TripRouteMap.swift
 Timeline/WorldOutline.swift
+Timeline/YearRecapLoader.swift
 
 # Translation
 Translation/AppleTranslationEngine.swift
@@ -205,9 +209,11 @@ Translation/TranslationSyncBridge.swift
 
 # Voice
 Voice/VoiceAudioStore.swift
+Voice/VoiceMemoryStrip.swift
 Voice/VoicePlayer.swift
 Voice/VoiceRecorder.swift
 Voice/VoiceTranscriber.swift
+Voice/VoiceWaveformView.swift
 
 # Weather
 Weather/WeatherBadge.swift

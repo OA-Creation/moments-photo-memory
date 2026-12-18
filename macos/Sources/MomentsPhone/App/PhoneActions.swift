@@ -212,15 +212,25 @@ final class PhoneActions {
     /// Bumped on local favorite toggles; paired with `store.favoriteRevision`
     /// so views update on synced favorites too.
     private(set) var favoritesRevision = 0
+    /// Combined local + synced favorite revision for views that must refresh on partner favorites.
+    var syncedFavoritesRevision: Int {
+        var h = Hasher(); h.combine(favoritesRevision); h.combine(store.favoriteRevision); return h.finalize()
+    }
     /// Bumped on local comment writes; paired with `store.writtenTextRevision`
     /// so views update on synced comments too.
     private(set) var commentsRevision = 0
+    /// Combined local + synced comment/text revision for views that must refresh on partner replies.
+    var syncedCommentsRevision: Int {
+        var h = Hasher(); h.combine(commentsRevision); h.combine(store.writtenTextRevision); return h.finalize()
+    }
     /// Bumped when AI writes are undone so place descriptions and overrides
     /// re-read immediately.
     private(set) var aiRevision = 0
     /// Bumped when synced `Recent` drafts, day memories, or partner read state
     /// change locally so `RecentPage` refreshes immediately.
     private(set) var recentSyncRevision = 0
+    private(set) var stampsRevision = 0
+    private(set) var pendingSealedPhotoIDs: Set<String> = []
 
     @ObservationIgnored private let store: LibraryStore
     @ObservationIgnored private let context: ModelContext
@@ -272,6 +282,7 @@ final class PhoneActions {
         let recentSyncRevision: Int
         let saveGeneration: Int
     }
+    private struct StampsCacheKey: Equatable { let stampsRevision, writtenTextRevision, saveGeneration: Int }
     private struct WritingSupplementaryCacheKey: Equatable {
         let photoPlaceRevision: Int
         let writtenTextRevision: Int
@@ -294,6 +305,8 @@ final class PhoneActions {
     @ObservationIgnored private var cachedMemoryDates: [String: Date] = [:]
     @ObservationIgnored private var cachedFavoritesKey: FavoritesCacheKey?
     @ObservationIgnored private var cachedFavoritePhotoIDs: Set<String> = []
+    @ObservationIgnored private var cachedPartnerFavoritesKey: FavoritesCacheKey?
+    @ObservationIgnored private var cachedPartnerFavoritePhotoIDs: Set<String> = []
     @ObservationIgnored private var cachedRecentMediaIndexKey: RecentMediaIndexVersion?
     @ObservationIgnored private var cachedRecentMediaIndexValue: PhoneRecentMediaIndex?
     @ObservationIgnored private var cachedRecentDayMemoriesKey: CollectionMemoriesCacheKey?
@@ -302,6 +315,8 @@ final class PhoneActions {
     @ObservationIgnored private var cachedReadActivityIDs: Set<String> = []
     @ObservationIgnored private var cachedRecentDraftsKey: ReadActivityCacheKey?
     @ObservationIgnored private var cachedRecentDraftsByCloudID: [String: String] = [:]
+    @ObservationIgnored private var cachedStampsKey: StampsCacheKey?
+    @ObservationIgnored private var cachedStampsByMemoryID: [String: [MemoryStampEntry]] = [:]
     @ObservationIgnored private var cachedSupplementaryKey: WritingSupplementaryCacheKey?
     @ObservationIgnored private var cachedSupplementaryByPhotoID: [String: CachedWritingSupplementaryEntry] = [:]
 
@@ -336,6 +351,8 @@ final class PhoneActions {
         /// Revision IDs inserted by intermediate autosaves during this sitting,
         /// deleted if the sitting is discarded for a daily-only quick send.
         var intermediateRevisionIDs: [String] = []
+        /// Suppresses intermediate autosaves/background commits while answering a sealed blind box.
+        var deferAutosave = false
         var saveTask: Task<Void, Never>?
     }
 
@@ -359,6 +376,7 @@ final class PhoneActions {
         let targetContainerID = ObjectIdentifier(context.container)
         let targetContextID = ObjectIdentifier(context)
         let mediaEntityName = String(describing: MediaItem.self)
+        let stampEntityName = String(describing: MemoryStamp.self)
         contextSaveObserver = NotificationCenter.default.addObserver(
             forName: ModelContext.didSave,
             object: nil,
@@ -372,6 +390,7 @@ final class PhoneActions {
             let isOwnContext: Bool = savedContext.map { ObjectIdentifier($0) == targetContextID } ?? false
             let changes = LibraryStore.changes(in: notification.userInfo)
             let touchesMedia: Bool = !changes.isKnown || changes.touchedEntities.contains(mediaEntityName)
+            let touchesStamps: Bool = !changes.isKnown || changes.touchedEntities.contains(stampEntityName)
             let hasInsertedOrDeletedMedia: Bool = !changes.isKnown
                 || changes.inserted.contains(where: { $0.entityName == mediaEntityName })
                 || changes.deleted.contains(where: { $0.entityName == mediaEntityName })
@@ -379,6 +398,7 @@ final class PhoneActions {
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     self.contextSaveGeneration &+= 1
+                    if touchesStamps && self.nonMediaLocalSaveDepth == 0 { self.stampsRevision &+= 1 }
                     if self.nonMediaLocalSaveDepth > 0 {
                         if hasInsertedOrDeletedMedia {
                             self.mediaSaveGeneration &+= 1
@@ -394,6 +414,7 @@ final class PhoneActions {
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     self.contextSaveGeneration &+= 1
+                    if touchesStamps { self.stampsRevision &+= 1 }
                     if touchesMedia {
                         self.mediaSaveGeneration &+= 1
                     }
@@ -460,6 +481,32 @@ final class PhoneActions {
     /// True while a writing sitting is open for `photoID`.
     func isWriting(photoID: String) -> Bool {
         writingSessions[photoID] != nil
+    }
+
+    func isNewMemorySitting(for photoID: String) -> Bool {
+        _ = stampsRevision; _ = store.writtenTextRevision
+        if let session = writingSessions[photoID] { return session.initialBaseline == nil }
+        return savedOwnMemoryText(for: photoID) == nil
+    }
+
+    func isOwnMemorySealed(for photoID: String) -> Bool {
+        _ = stampsRevision; _ = store.writtenTextRevision
+        return liveItem(id: photoID)?.ownMemory?.isSealedUntilBothWritten ?? pendingSealedPhotoIDs.contains(photoID)
+    }
+
+    func setOwnMemorySealed(_ sealed: Bool, for photoID: String) {
+        if let own = liveItem(id: photoID)?.ownMemory {
+            let next: Bool? = sealed ? true : nil
+            guard own.sealedUntilBothWritten != next else { pendingSealedPhotoIDs.remove(photoID); return }
+            own.sealedUntilBothWritten = next; own.updatedAt = .now; own.updatedBy = MomentsAccount.localID; own.revision += 1
+            pendingSealedPhotoIDs.remove(photoID)
+            if saveNonMediaLocally() {
+                if let session = writingSessions[photoID], session.baseline == nil || session.baseline?.id == own.id {
+                    writingSessions[photoID]?.baseline = LibraryMemorySnapshot(memory: own)
+                }
+                onLocalSave([SyncRecordKey(.memory, own.id)], []); stampsRevision &+= 1
+            }
+        } else if sealed { pendingSealedPhotoIDs.insert(photoID) } else { pendingSealedPhotoIDs.remove(photoID) }
     }
 
     /// True while a sitting has meaningful text changes not yet committed for `photoID`.
@@ -720,6 +767,7 @@ final class PhoneActions {
     /// chapters"), rolling back any intermediate 1.2 s autosave to the pre-sitting
     /// baseline without bumping `memoryFinishedCount` or invoking AI organizing.
     func discardWritingForDailyQuickSend(for photoID: String) {
+        pendingSealedPhotoIDs.remove(photoID)
         guard let session = writingSessions.removeValue(forKey: photoID) else {
             memoryDrafts.removeValue(forKey: photoID)
             return
@@ -776,17 +824,17 @@ final class PhoneActions {
         writingSessions[photoID]?.wasEdited = true
     }
 
-    /// Updates the in-progress draft for `photoID` and schedules a debounced
-    /// local save after a short pause.
-    func updateDraft(_ text: String, for photoID: String) {
+    /// Updates the in-progress draft and schedules a debounced save unless `deferAutosave` is true.
+    func updateDraft(_ text: String, for photoID: String, deferAutosave: Bool = false) {
         if writingSessions[photoID] == nil {
             beginWriting(for: photoID)
         }
+        writingSessions[photoID]?.deferAutosave = deferAutosave
         let current: String = memoryDrafts[photoID] ?? writingSessions[photoID]?.textAtStart ?? ""
         guard current != text else { return }
         memoryDrafts[photoID] = text
         writingSessions[photoID]?.wasEdited = true
-        scheduleDraftSave(for: photoID)
+        if deferAutosave { writingSessions[photoID]?.saveTask?.cancel(); writingSessions[photoID]?.saveTask = nil } else { scheduleDraftSave(for: photoID) }
     }
 
     /// Flushes the current draft for `photoID` to SwiftData right away
@@ -798,7 +846,7 @@ final class PhoneActions {
     func saveDraft(for photoID: String) -> Bool {
         writingSessions[photoID]?.saveTask?.cancel()
         writingSessions[photoID]?.saveTask = nil
-        guard let session = writingSessions[photoID], session.wasEdited else { return true }
+        guard let session = writingSessions[photoID], session.wasEdited, !session.deferAutosave else { return true }
         let draftText: String = memoryDrafts[photoID] ?? session.textAtStart
         let storedText: String = liveItem(id: photoID)?.ownMemory?.text ?? ""
         guard WritingLeaveOutcome.resolve(from: storedText, to: draftText).shouldSave else {
@@ -833,6 +881,7 @@ final class PhoneActions {
             session.saveTask?.cancel()
             writingSessions.removeValue(forKey: photoID)
             memoryDrafts.removeValue(forKey: photoID)
+            pendingSealedPhotoIDs.remove(photoID)
             return true
         }
         if liveItem(id: photoID) == nil {
@@ -854,6 +903,7 @@ final class PhoneActions {
     /// network call time to finish cleanly.
     @discardableResult
     func commitForBackground(for photoID: String) -> Bool {
+        if writingSessions[photoID]?.deferAutosave == true { return true }
         let saved: Bool = leaveWriting(for: photoID)
         guard isOrganizingMemory(for: photoID) else { return saved }
         var taskID: UIBackgroundTaskIdentifier = .invalid
@@ -890,6 +940,7 @@ final class PhoneActions {
         writingSessions[photoID]?.saveTask?.cancel()
         writingSessions[photoID]?.saveTask = nil
         guard let session = writingSessions[photoID] else {
+            pendingSealedPhotoIDs.remove(photoID)
             return true
         }
         let before: String = session.textAtStart
@@ -909,6 +960,7 @@ final class PhoneActions {
                 memoryDrafts.removeValue(forKey: photoID)
             }
             writingSessions.removeValue(forKey: photoID)
+            pendingSealedPhotoIDs.remove(photoID)
             return true
         case .cleared:
             guard persistDraft(for: photoID, clearDraftOnSuccess: true) != .failed else {
@@ -921,7 +973,7 @@ final class PhoneActions {
             }
             return true
         case .sendToAI(let addedWords):
-            guard persistDraft(for: photoID, clearDraftOnSuccess: true) != .failed else {
+            guard persistDraft(for: photoID, clearDraftOnSuccess: true, ritualsEnabled: ritualsEnabled) != .failed else {
                 return false
             }
             writingSessions.removeValue(forKey: photoID)
@@ -971,7 +1023,7 @@ final class PhoneActions {
     /// `LibraryMemoryPersistence` rules (conflict history, single edit
     /// revision per sitting, delete on empty) and `context.saveOrReport()`.
     @discardableResult
-    private func persistDraft(for photoID: String, clearDraftOnSuccess: Bool) -> DraftPersistResult {
+    private func persistDraft(for photoID: String, clearDraftOnSuccess: Bool, ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled) -> DraftPersistResult {
         guard let item = liveItem(id: photoID), var session = writingSessions[photoID] else {
             return .failed
         }
@@ -1042,18 +1094,21 @@ final class PhoneActions {
                 // Remote sync deleted the baseline memory while the user was
                 // editing: rescue the user's words as a fresh memory so they
                 // persist locally and upload instead of silently evaporating.
+                let pendingSeal: Bool? = ritualsEnabled && pendingSealedPhotoIDs.contains(photoID) ? true : nil
                 let created = Memory(
                     text: newText,
                     author: .me,
                     authorAccountID: MomentsAccount.localID,
                     updatedBy: MomentsAccount.localID,
-                    mediaItem: item
+                    mediaItem: item,
+                    sealedUntilBothWritten: pendingSeal
                 )
                 context.insert(created)
                 savedMemory = created
                 savedKeys.insert(SyncRecordKey(.memory, created.id))
             }
         case .delete:
+            pendingSealedPhotoIDs.remove(photoID)
             guard let memory else {
                 if clearDraftOnSuccess { memoryDrafts.removeValue(forKey: photoID) }
                 return .noChange
@@ -1102,12 +1157,14 @@ final class PhoneActions {
             savedMemory = memory
             savedKeys.insert(SyncRecordKey(.memory, memory.id))
         case .insert:
+            let pendingSeal: Bool? = ritualsEnabled && pendingSealedPhotoIDs.contains(photoID) ? true : nil
             let newMemory = Memory(
                 text: newText,
                 author: .me,
                 authorAccountID: MomentsAccount.localID,
                 updatedBy: MomentsAccount.localID,
-                mediaItem: item
+                mediaItem: item,
+                sealedUntilBothWritten: pendingSeal
             )
             context.insert(newMemory)
             savedMemory = newMemory
@@ -1118,6 +1175,7 @@ final class PhoneActions {
         // on save failure the draft stays in `memoryDrafts` so nothing is lost.
         session.baseline = savedMemory.map(LibraryMemorySnapshot.init(memory:))
         guard saveNonMediaLocally() else { return .failed }
+        if savedMemory != nil { pendingSealedPhotoIDs.remove(photoID) }
         if !savedKeys.isEmpty || !deletedKeys.isEmpty {
             onLocalSave(savedKeys, deletedKeys)
         }
@@ -1390,6 +1448,44 @@ final class PhoneActions {
         return true
     }
 
+    // MARK: Memory Stamps (#20, CoupleRituals)
+
+    func stampsByMemoryID() -> [String: [MemoryStampEntry]] {
+        let key = StampsCacheKey(stampsRevision: stampsRevision, writtenTextRevision: store.writtenTextRevision, saveGeneration: contextSaveGeneration)
+        if cachedStampsKey == key { return cachedStampsByMemoryID }
+        let rows: [MemoryStamp] = (try? context.fetch(FetchDescriptor<MemoryStamp>(sortBy: [SortDescriptor(\MemoryStamp.changedAt)]))) ?? []
+        var grouped: [String: [MemoryStampEntry]] = [:]
+        for row in rows {
+            guard let kind = row.stampKind else { continue }
+            grouped[row.memoryID, default: []].append(MemoryStampEntry(author: AuthorNames.isLocal(row.accountID) ? .me : .partner, kind: kind, stampedAt: row.changedAt))
+        }
+        cachedStampsByMemoryID = grouped.mapValues { MemoryStampRules.normalize($0, policy: .default) }
+        cachedStampsKey = key
+        return cachedStampsByMemoryID
+    }
+
+    func myStamp(for memoryID: String) -> MemoryStampKind? { stampsByMemoryID()[memoryID]?.first(where: { $0.author == .me })?.kind }
+    func partnerStamp(for memoryID: String) -> MemoryStampKind? { stampsByMemoryID()[memoryID]?.first(where: { $0.author == .partner })?.kind }
+
+    @discardableResult
+    func toggleMyStamp(_ kind: MemoryStampKind, on memoryID: String, now: Date = .now) -> MemoryStampKind? {
+        guard !memoryID.isEmpty else { return nil }
+        let nextKind = MemoryStampRules.toggle(kind, by: .me, in: stampsByMemoryID()[memoryID] ?? [], at: now, policy: .default).first(where: { $0.author == .me })?.kind
+        let recordID: String
+        if let existing = try? MemoryStamp.lookup(memoryID: memoryID, accountID: MomentsAccount.localID, in: context) {
+            existing.stampKind = nextKind; existing.changedAt = now; recordID = existing.id
+        } else if let nextKind {
+            let row = MemoryStamp(memoryID: memoryID, accountID: MomentsAccount.localID, stampKindRaw: nextKind.rawValue, changedAt: now)
+            context.insert(row); recordID = row.id
+        } else {
+            return nil
+        }
+        guard saveNonMediaLocally() else { return nil }
+        onLocalSave([SyncRecordKey(.memoryStamp, recordID)], [])
+        stampsRevision &+= 1
+        return nextKind
+    }
+
     // MARK: Favorites
 
     /// Whether this person marked `photoID` as a favorite (O(1) cached lookup).
@@ -1424,6 +1520,29 @@ final class PhoneActions {
         }
         cachedFavoritesKey = key
         cachedFavoritePhotoIDs = ids
+        return ids
+    }
+
+    /// All photo IDs currently marked as favorite by the partner in one
+    /// revision-cached batch fetch (used by Recap's "Both Favorited" collection).
+    func partnerFavoritePhotoIDs(localAccountID: String = MomentsAccount.localID) -> Set<String> {
+        let key = FavoritesCacheKey(
+            favoritesRevision: favoritesRevision,
+            storeFavoriteRevision: store.favoriteRevision,
+            saveGeneration: contextSaveGeneration,
+            accountID: localAccountID
+        )
+        if cachedPartnerFavoritesKey == key {
+            return cachedPartnerFavoritePhotoIDs
+        }
+        let descriptor = FetchDescriptor<Favorite>(predicate: #Predicate<Favorite> { $0.isFavorite })
+        let rows: [Favorite] = (try? context.fetch(descriptor)) ?? []
+        var ids = Set<String>()
+        for row in rows where row.accountID != localAccountID && !(localAccountID == MomentsAccount.localID && AuthorNames.isLocal(row.accountID)) {
+            if let mediaID = row.mediaID ?? row.mediaItem?.id { ids.insert(mediaID) }
+        }
+        cachedPartnerFavoritesKey = key
+        cachedPartnerFavoritePhotoIDs = ids
         return ids
     }
 

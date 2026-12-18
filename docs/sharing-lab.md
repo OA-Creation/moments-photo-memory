@@ -61,6 +61,8 @@ The app's lab commands:
 - `saveLog`: the app's own log of the last minutes, into the mailbox's `logs/app.log`.
 - `setCoupleRituals`: `enabled` `true` or `false` (debug builds only) toggles `CoupleRitualsFlag` override on `SharingController` without touching `UserDefaults`.
 - `seedCoupleRituals`: seeds synthetic `MemoryStamp`, `TimeCapsule` (standalone, shared-photo, and private-photo), `MilestoneDate`, and `WishlistPlace` rows for `--scenario couple-rituals`.
+- `setVoiceMemories`: `enabled` `true` or `false` (debug builds only) toggles `VoiceMemoriesFlag` override on `SharingController` without touching `UserDefaults`.
+- `seedVoiceMemory`, `editVoiceTranscript`, `evictVoiceCache` and `fetchVoiceAudio`: seed synthetic AAC-LC `.m4a` voice memories, edit transcripts, evict `VoiceMemories/Cache/` files, and trigger on-demand `CKFetchRecordsOperation(desiredKeys: ["audio"])` re-fetches for `--scenario voice-memories`.
 - `setDailyCircles`: `enabled` `true` or `false` (debug builds only) toggles `DailyCirclesFlag` override on `SharingController` for the lab's two test accounts without touching `UserDefaults`.
 - `writeComment`: adds a synthetic `Comment` (`memory`, `text`, optional `id`) to an existing `Memory`.
 - `createCircle`, `inviteCircle`, `leaveCircle` and `dissolveCircle`: drive `CircleSharingManager` for a `moments-circle-*` zone behind `DailyCirclesFlag` without touching `moments-shared`.

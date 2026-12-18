@@ -407,50 +407,7 @@ struct YearRecapView: View {
     }
 
     static func summarySentence(_ summary: YearRecapSummary, locale: Locale = .current) -> String {
-        let moments = summary.photoCount + summary.videoCount
-        let memories = summary.memoryCount
-        let cities = summary.cityCount
-
-        if let first = summary.firstHighlightCity, let last = summary.lastHighlightCity, first != last, cities > 0 {
-            if memories > 0 {
-                return String(localized: LocalizedStringResource(
-                    "From \(first) to \(last), \(moments) moments and \(memories) memories across \(cities) cities.",
-                    table: "Review",
-                    locale: locale
-                ))
-            }
-            return String(localized: LocalizedStringResource(
-                "From \(first) to \(last), \(moments) moments across \(cities) cities.",
-                table: "Review",
-                locale: locale
-            ))
-        }
-        if cities > 0 {
-            if memories > 0 {
-                return String(localized: LocalizedStringResource(
-                    "\(moments) moments and \(memories) memories across \(cities) cities this year.",
-                    table: "Review",
-                    locale: locale
-                ))
-            }
-            return String(localized: LocalizedStringResource(
-                "\(moments) moments across \(cities) cities this year.",
-                table: "Review",
-                locale: locale
-            ))
-        }
-        if memories > 0 {
-            return String(localized: LocalizedStringResource(
-                "\(moments) moments and \(memories) memories this year.",
-                table: "Review",
-                locale: locale
-            ))
-        }
-        return String(localized: LocalizedStringResource(
-            "\(moments) moments this year.",
-            table: "Review",
-            locale: locale
-        ))
+        MemoryBookPDF.yearRecapSummarySentence(summary, locale: locale)
     }
 }
 

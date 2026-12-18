@@ -75,6 +75,21 @@ final class ChaptersTourUITests: PhoneTourCase {
             missing("07", "想去的地方半屏清单", "未能打开足迹地图")
             missing("08", "添加一个想去的地方", "未能打开足迹地图")
         }
+        if app.state != .notRunning { app.terminate() }
+        launch(language: language, more: ["-MomentsUITestRecapHintDate", "2000-12-15", "-MomentsPhoneUITestRecapSamples"])
+        if openTab("tab.chapters"), let switcher = find("chapters.modePicker", timeout: 5), switcher.buttons.count >= 2 {
+            switcher.buttons.element(boundBy: 1).tap()
+            shot("09", "篇章 · 年度回顾与三组自动专题", when: "recap.page", else: "切到「回顾」后没有显示年度回顾页")
+            if let bothFav = find("recap.smart.bothFavorited", timeout: 5) {
+                bothFav.tap()
+                shot("10", "自动专题 · 两人都收藏", when: "recap.smart.page", else: "点「两人都收藏」后没有打开专题页")
+            } else {
+                missing("10", "自动专题 · 两人都收藏", "年度回顾页没有「两人都收藏」卡片")
+            }
+        } else {
+            missing("09", "篇章 · 年度回顾与三组自动专题", "「篇章」顶部没有「书架 | 回顾」切换")
+            missing("10", "自动专题 · 两人都收藏", "「篇章」顶部没有「书架 | 回顾」切换")
+        }
         finish()
     }
 }

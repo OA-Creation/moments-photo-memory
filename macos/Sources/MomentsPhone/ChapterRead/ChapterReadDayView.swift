@@ -176,8 +176,9 @@ struct ChapterReadDaySection: View {
 
             if placeName != nil || photo.date != nil || !written.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
-                    if placeName != nil || photo.date != nil {
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    let showsOpened = PhoneCoupleRitualPolicy.showsOpenedTogetherBadge(for: photo, enabled: ritualsEnabled)
+                    if placeName != nil || photo.date != nil || showsOpened {
+                        let metaRow = HStack(alignment: .firstTextBaseline, spacing: 6) {
                             if let placeName, !placeName.isEmpty {
                                 Text(verbatim: placeName)
                                     .font(.footnote.weight(.semibold))
@@ -190,6 +191,9 @@ struct ChapterReadDaySection: View {
                             }
                         }
                         .accessibilityElement(children: .combine)
+                        if showsOpened {
+                            HStack(alignment: .firstTextBaseline, spacing: 6) { metaRow; Spacer(minLength: 4); PhoneOpenedTogetherBadge(itemID: photo.id) }
+                        } else { metaRow }
                     }
 
                     ForEach(written) { (memory: TimelineMemorySnippet) in
@@ -217,32 +221,21 @@ struct ChapterReadDaySection: View {
                         .font(.caption)
                         .foregroundStyle(Paper.muted)
                 }
+                if ritualsEnabled, memory.isOwn, !memory.memoryID.isEmpty {
+                    Spacer(minLength: 4)
+                    PhoneOwnMemoryPartnerStampBadge(memoryID: memory.memoryID, partnerName: AuthorNames.label(isOwn: false, myName: myName, partnerName: partnerName))
+                }
             }
 
             if display.isMasked {
-                HStack(alignment: .top, spacing: 6) {
-                    Image(systemName: "envelope")
-                        .font(.caption)
-                        .foregroundStyle(Paper.partner)
-                        .inlineIcon()
-                        .accessibilityHidden(true)
-                    Text(verbatim: display.text)
-                        .font(.caption)
-                        .foregroundStyle(Paper.muted)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Paper.well, in: RoundedRectangle(cornerRadius: PhoneRadius.field, style: .continuous))
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("chapter.memory.masked")
+                PhoneBlindBoxVeilCard(partnerName: author, placeholderText: display.text, accessibilityID: "chapter.memory.masked")
             } else if memory.isOwn {
                 Text(verbatim: display.text)
                     .font(PaperType.memory)
                     .foregroundStyle(Paper.ink)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("chapter.memory")
+                if PhoneCoupleRitualPolicy.isWaitingForPartner(for: photo, enabled: ritualsEnabled) { PhoneWaitingForPartnerLabel(itemID: photo.id) }
             } else {
                 let memoryItemID: String = memory.memoryID.isEmpty ? memory.id : memory.memoryID
                 ChapterReadTranslatedTextLeaf(
@@ -261,6 +254,7 @@ struct ChapterReadDaySection: View {
                     onOpenAISettings: onOpenAISettings,
                     accessibilityIDPrefix: "chapter.memory"
                 )
+                if ritualsEnabled, !memory.memoryID.isEmpty { PhonePartnerMemoryStampsView(memoryID: memory.memoryID) }
             }
 
             if display.showsComments, !memory.memoryID.isEmpty {

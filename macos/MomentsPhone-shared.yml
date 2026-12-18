@@ -31,7 +31,9 @@ targets:
       - path: Sources/Moments/Diagnostics/MomentsLog.swift
       - path: Sources/Moments/Diagnostics/SaveProblems.swift
       - path: Sources/Moments/Export/MemoryBookCollector.swift
+      - path: Sources/Moments/Export/MemoryBookExporter.swift
       - path: Sources/Moments/Export/MemoryBookImageSource.swift
+      - path: Sources/Moments/Export/MemoryBookPDF.swift
       - path: Sources/Moments/Footprints/FootprintsGeocoding.swift
       - path: Sources/Moments/Footprints/FootprintsModels.swift
       - path: Sources/Moments/Import/FolderImporter.swift
@@ -145,7 +147,9 @@ targets:
       - path: Sources/Moments/Timeline/TripEditTimings.swift
       - path: Sources/Moments/Timeline/TripEditWorker.swift
       - path: Sources/Moments/Timeline/TripEdits.swift
+      - path: Sources/Moments/Timeline/TripRouteMap.swift
       - path: Sources/Moments/Timeline/WorldOutline.swift
+      - path: Sources/Moments/Timeline/YearRecapLoader.swift
       - path: Sources/Moments/Translation/AppleTranslationEngine.swift
       - path: Sources/Moments/Translation/CloudAITranslationEngine.swift
       - path: Sources/Moments/Translation/NaturalLanguageDetector.swift
@@ -157,9 +161,11 @@ targets:
       - path: Sources/Moments/Translation/TranslationSettings.swift
       - path: Sources/Moments/Translation/TranslationSyncBridge.swift
       - path: Sources/Moments/Voice/VoiceAudioStore.swift
+      - path: Sources/Moments/Voice/VoiceMemoryStrip.swift
       - path: Sources/Moments/Voice/VoicePlayer.swift
       - path: Sources/Moments/Voice/VoiceRecorder.swift
       - path: Sources/Moments/Voice/VoiceTranscriber.swift
+      - path: Sources/Moments/Voice/VoiceWaveformView.swift
       - path: Sources/Moments/Weather/WeatherBadge.swift
       - path: Sources/Moments/Weather/WeatherCache.swift
       - path: Sources/Moments/Weather/WeatherKitService.swift

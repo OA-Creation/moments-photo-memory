@@ -137,6 +137,12 @@ final class SharingController {
         get { debugCoupleRitualsOverride.withLock { $0 } }
         set { debugCoupleRitualsOverride.withLock { $0 = newValue } }
     }
+    /// Thread-safe override for ``VoiceMemoriesFlag/isEnabled`` without touching `UserDefaults.standard`.
+    @ObservationIgnored private let debugVoiceMemoriesOverride = OSAllocatedUnfairLock<Bool?>(initialState: nil)
+    var testVoiceMemoriesEnabled: Bool? {
+        get { debugVoiceMemoriesOverride.withLock { $0 } }
+        set { debugVoiceMemoriesOverride.withLock { $0 = newValue } }
+    }
     /// Thread-safe override for ``SyncScaleFlag/isEnabled`` without touching `UserDefaults.standard`.
     @ObservationIgnored private let debugSyncScaleOverride = OSAllocatedUnfairLock<Bool?>(initialState: nil)
     var testSyncScaleEnabled: Bool? {
@@ -255,6 +261,22 @@ final class SharingController {
         return { overrideLock.withLock { $0 } ?? CoupleRitualsFlag.isEnabled }
         #else
         return { CoupleRitualsFlag.isEnabled }
+        #endif
+    }
+
+    private var effectiveVoiceMemoriesEnabled: Bool {
+        #if DEBUG
+        if let override = debugVoiceMemoriesOverride.withLock({ $0 }) { return override }
+        #endif
+        return VoiceMemoriesFlag.isEnabled
+    }
+
+    private func makeVoiceMemoriesEnabledProvider() -> @Sendable () -> Bool {
+        #if DEBUG
+        let overrideLock = debugVoiceMemoriesOverride
+        return { overrideLock.withLock { $0 } ?? VoiceMemoriesFlag.isEnabled }
+        #else
+        return { VoiceMemoriesFlag.isEnabled }
         #endif
     }
 
@@ -1139,6 +1161,7 @@ final class SharingController {
         ownZoneKey = nil
         ownPreviewTransport = nil
         await OnDemandCloudMediaStore.shared.configure()
+        await VoiceAudioStore.shared.configure()
         sharedTripIDs = []
         syncedSharedTripIDs = []
         preselectedTripIDs = []
@@ -1507,6 +1530,7 @@ final class SharingController {
             try? await rebuildEngines(folder: store.folder)
         } else {
             await OnDemandCloudMediaStore.shared.configure()
+            await VoiceAudioStore.shared.configure()
         }
         if let updatedBindings = clearedPartnerBindings {
             let syncKey = SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.personRecipientBindingsRecordID)
@@ -2054,6 +2078,7 @@ final class SharingController {
         let excluded: Set<CKRecordZone.ID> = isSharedDatabase ? [] : [ownPreviewsZoneID]
         let flagProvider = makeDailyCirclesEnabledProvider()
         let ritualsProvider = makeCoupleRitualsEnabledProvider()
+        let voiceProvider = makeVoiceMemoriesEnabledProvider()
         let scaleProvider = makeSyncScaleEnabledProvider()
         let epochProvider = makePartnerTripsEpochProvider()
         let tripsChangedHandler: (@Sendable () -> Void)? = isSharedDatabase ? makePartnerTripsChangedHandler() : nil
@@ -2062,16 +2087,17 @@ final class SharingController {
             engine = try CloudSyncEngine(
                 container: modelContainer, database: isSharedDatabase ? cloud.sharedCloudDatabase : cloud.privateCloudDatabase,
                 scope: scope, zones: [registration], excludedZoneIDs: excluded, accounts: accounts, previews: previews,
+                voiceAudioRoot: VoiceAudioStore.shared.rootFolder,
                 deviceID: deviceID, extraAssetFile: extraAssetFile, storeExtraAsset: storeExtraAsset,
-                dailyCirclesEnabled: flagProvider, coupleRitualsEnabled: ritualsProvider, scaleEnabled: scaleProvider,
+                dailyCirclesEnabled: flagProvider, coupleRitualsEnabled: ritualsProvider, voiceMemoriesEnabled: voiceProvider, scaleEnabled: scaleProvider,
                 partnerTripsEpochProvider: epochProvider, onPartnerTripsChanged: tripsChangedHandler
             )
         } else {
             #if DEBUG
             engine = try CloudSyncEngine.makeForTesting(
                 container: modelContainer, scope: scope, zones: [registration], excludedZoneIDs: excluded,
-                accounts: accounts, previews: previews, deviceID: deviceID, extraAssetFile: extraAssetFile,
-                storeExtraAsset: storeExtraAsset, dailyCirclesEnabled: flagProvider, coupleRitualsEnabled: ritualsProvider, scaleEnabled: scaleProvider,
+                accounts: accounts, previews: previews, voiceAudioRoot: VoiceAudioStore.shared.rootFolder, deviceID: deviceID, extraAssetFile: extraAssetFile,
+                storeExtraAsset: storeExtraAsset, dailyCirclesEnabled: flagProvider, coupleRitualsEnabled: ritualsProvider, voiceMemoriesEnabled: voiceProvider, scaleEnabled: scaleProvider,
                 partnerTripsEpochProvider: epochProvider, onPartnerTripsChanged: tripsChangedHandler
             )
             #else
@@ -2345,6 +2371,7 @@ final class SharingController {
     static func removeReceivedRecords(
         in modelContainer: ModelContainer,
         previews: SharedPreviewFiles? = SharedPreviewFiles.standard,
+        voiceAudioRoot: URL? = VoiceAudioStore.shared.rootFolder,
         removeThumbnails: Bool = true
     ) throws {
         let context = ModelContext(modelContainer)
@@ -2519,6 +2546,17 @@ final class SharingController {
             }
         }
 
+        // V14 voice memories (18th table): remove partner-authored rows and
+        // orphans on removed photos, delete their cached .m4a files, and keep
+        // 100% of this person's own surviving voice rows and Own/ audio files.
+        var removedVoiceIDs: [String] = []
+        for voice in try context.fetch(FetchDescriptor<VoiceMemory>()) {
+            if !AuthorNames.isLocal(voice.authorAccountID) || removedMediaIDs.contains(voice.mediaID) {
+                removedVoiceIDs.append(voice.id)
+                context.delete(voice)
+            }
+        }
+
         if !removedMediaIDs.isEmpty {
             for face in try context.fetch(FetchDescriptor<FaceObservation>())
             where removedMediaIDs.contains(face.mediaID) {
@@ -2547,6 +2585,11 @@ final class SharingController {
 
         for mediaID in removedMediaIDs {
             previews?.remove(mediaID: mediaID)
+        }
+        if let voiceAudioRoot, !removedVoiceIDs.isEmpty {
+            // Only deleted rows (partner rows + orphans on removed partner photos) are
+            // in `removedVoiceIDs`; surviving own voice rows and their Own/ files stay intact.
+            VoiceAudioStore.removeAudioFiles(voiceIDs: removedVoiceIDs, bucket: nil, in: voiceAudioRoot)
         }
         if removeThumbnails, !removedMediaIDs.isEmpty {
             ThumbnailCache.shared.removeFiles(for: removedMediaIDs)
@@ -2785,7 +2828,9 @@ final class SharingController {
 
         let dailyCirclesProvider = makeDailyCirclesEnabledProvider()
         let coupleRitualsProvider = makeCoupleRitualsEnabledProvider()
+        let voiceMemoriesProvider = makeVoiceMemoriesEnabledProvider()
         let scaleProvider = makeSyncScaleEnabledProvider()
+        let voiceAudioRoot = VoiceAudioStore.shared.rootFolder
         let epochProvider = makePartnerTripsEpochProvider()
         let tripsChangedHandler = makePartnerTripsChangedHandler()
         let newPrivate: CloudSyncEngine? = privateZones.isEmpty ? nil : try CloudSyncEngine(
@@ -2797,11 +2842,13 @@ final class SharingController {
             accounts: accounts,
             previews: previews,
             avatars: avatars,
+            voiceAudioRoot: voiceAudioRoot,
             deviceID: deviceID,
             extraAssetFile: ownExtraAssetFile,
             storeExtraAsset: ownStoreExtraAsset,
             dailyCirclesEnabled: dailyCirclesProvider,
             coupleRitualsEnabled: coupleRitualsProvider,
+            voiceMemoriesEnabled: voiceMemoriesProvider,
             scaleEnabled: scaleProvider,
             partnerTripsEpochProvider: epochProvider
         )
@@ -2813,11 +2860,13 @@ final class SharingController {
             excludedZoneIDs: [],
             accounts: accounts,
             previews: previews,
+            voiceAudioRoot: voiceAudioRoot,
             deviceID: deviceID,
             extraAssetFile: extraAssetFile,
             storeExtraAsset: storeExtraAsset,
             dailyCirclesEnabled: dailyCirclesProvider,
             coupleRitualsEnabled: coupleRitualsProvider,
+            voiceMemoriesEnabled: voiceMemoriesProvider,
             scaleEnabled: scaleProvider,
             partnerTripsEpochProvider: epochProvider,
             onPartnerTripsChanged: tripsChangedHandler
@@ -2966,6 +3015,14 @@ final class SharingController {
             ownNameKey: ownZoneKey,
             sharedBackend: sharedDatabase.map { CloudKitOnDemandMediaBackend(database: $0) },
             sharedZoneID: sharedZoneID
+        )
+        await VoiceAudioStore.shared.configure(
+            ownBackend: ownZoneKey != nil ? CloudKitVoiceAudioBackend(database: cloud.privateCloudDatabase) : nil,
+            ownZoneID: ownZoneKey != nil ? ownZoneID : nil,
+            ownNameKey: ownZoneKey,
+            sharedBackend: sharedDatabase.map { CloudKitVoiceAudioBackend(database: $0) },
+            sharedZoneID: sharedZoneID,
+            isEnabled: makeVoiceMemoriesEnabledProvider()
         )
         NotificationCenter.default.post(name: .momentsSharedZoneBackendUpdated, object: nil)
     }
@@ -3290,6 +3347,7 @@ extension CloudSyncEngine {
 /// link, done in code, so a script can run them on two test accounts.
 extension SharingController {
     var labDailyCirclesEnabled: Bool { effectiveDailyCirclesEnabled }
+    var labVoiceMemoriesEnabled: Bool { effectiveVoiceMemoriesEnabled }
 
     /// Adds the partner to the share by the email address or phone number
     /// their Apple Account signs in with, as the sharing panel does, and
@@ -3508,6 +3566,7 @@ extension SharingController {
         ownZoneKey = nil
         ownPreviewTransport = nil
         await OnDemandCloudMediaStore.shared.configure()
+        await VoiceAudioStore.shared.configure()
         sharedTripIDs = []
         syncedSharedTripIDs = []
         preselectedTripIDs = []

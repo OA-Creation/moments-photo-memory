@@ -144,7 +144,10 @@ struct ChapterReadPage: View {
     @State private var isLoadingFilm = false
     @State private var playingFilm: ChapterFilmPlaybackItem?
     @State private var filmLoadFailed = false
+    @State private var slideshowModel: PhoneChapterSlideshowModel?
+    @State private var slideshowSettingsHandoff = PhoneSlideshowSettingsHandoff()
     @State private var isShowingStoryCard = false
+    @State private var isShowingMemoryBook = false
 
     private let scrollSpaceName = "chapter.read.scroll"
 
@@ -260,18 +263,28 @@ struct ChapterReadPage: View {
             return matchingIDs.map { raw.filtering(by: $0) } ?? raw
         }
         let searchMatchTaskKey: String = "\(chapter.id)|\(activeSearchQuery ?? "")|\(shelf.revision)|\(actions.commentsRevision)|\(people?.revision ?? 0)|\(PhoneChapterSearchTranslationCache.shared.revision)"
+        let startSlideshow: (() -> Void)? = chapter.orderedItems.isEmpty ? nil : {
+            slideshowModel = PhoneChapterSlideshowModel.make(
+                chapter: chapter, shelf: shelf, actions: actions, people: people,
+                collectionMemories: resolvedCollectionMemories, isShared: isShared,
+                isPartnerNamedTitle: isPartnerNamedTitle, myName: myName, partnerName: partnerName,
+                calendar: calendar, locale: locale, reduceMotion: reduceMotion
+            )
+        }
         let makeTopBar: (Bool) -> ChapterReadScrollAwareTopBar = { forceCollapsed in
             ChapterReadScrollAwareTopBar(
                 tracker: scrollTracker, forceCollapsed: forceCollapsed, chapterID: chapter.id,
                 title: chapter.name, isPartnerNamedTitle: isPartnerNamedTitle, translationGlossary: translationGlossary,
                 activeFilterCount: filter.activeCount, onBack: { dismiss() }, onFilter: { isShowingFilter = true },
+                onSlideshow: startSlideshow,
                 onRename: { renamingTarget = ChapterRenameTarget(id: chapter.id, currentName: chapter.name) },
                 onWriteTripMemory: {
                     let existing = tripMemories.first(where: \.isOwn)?.text ?? ""
                     editingCollectionMemory = ChapterCollectionMemoryTarget(scope: .trip, scopeKey: chapter.id, title: chapter.name, initialText: existing)
                 },
                 hasManualCover: hasManualCover, onUseAutomaticCover: { shelf.setChapterCover(nil, forChapter: chapter.id) },
-                onMakeStoryCard: { isShowingStoryCard = true }
+                onMakeStoryCard: { isShowingStoryCard = true },
+                onMakeMemoryBook: { isShowingMemoryBook = true }
             )
         }
 
@@ -582,12 +595,32 @@ struct ChapterReadPage: View {
             )
             .presentationDetents([.fraction(0.75), .large])
         }
+        .sheet(isPresented: $isShowingMemoryBook) {
+            PhoneChapterBookSheet(
+                chapter: chapter,
+                coverPhotoID: resolvedCoverID,
+                coverFocus: resolvedCoverFocus
+            )
+            .presentationDetents([.fraction(0.75), .large])
+        }
         .chapterRenameAlert(target: $renamingTarget) { (target: ChapterRenameTarget, updatedName: String) in
             _ = shelf.renameChapter(id: target.id, to: updatedName)
         }
         .fullScreenCover(item: $playingFilm) { (item: ChapterFilmPlaybackItem) in
             ChapterFilmPlayerView(url: item.url)
                 .ignoresSafeArea()
+        }
+        .fullScreenCover(item: $slideshowModel, onDismiss: {
+            slideshowSettingsHandoff.consumeOnDismiss { openAISettings?() }
+        }) { (activeModel: PhoneChapterSlideshowModel) in
+            let slideshowOpenAISettings: (@MainActor () -> Void)? = openAISettings.map { _ in
+                { slideshowSettingsHandoff.requestOpen { slideshowModel = nil } }
+            }
+            PhoneChapterSlideshowView(
+                model: activeModel,
+                onOpenAISettings: slideshowOpenAISettings,
+                onClose: { slideshowModel = nil }
+            )
         }
         .alert("The film could not be loaded.", isPresented: $filmLoadFailed) {
             Button("Retry") {
@@ -791,11 +824,13 @@ private struct ChapterReadScrollAwareTopBar: View {
     let activeFilterCount: Int
     let onBack: () -> Void
     let onFilter: () -> Void
+    var onSlideshow: (() -> Void)? = nil
     var onRename: (() -> Void)? = nil
     var onWriteTripMemory: (() -> Void)? = nil
     var hasManualCover: Bool = false
     var onUseAutomaticCover: (() -> Void)? = nil
     var onMakeStoryCard: (() -> Void)? = nil
+    var onMakeMemoryBook: (() -> Void)? = nil
 
     var body: some View {
         ChapterReadTopBar(
@@ -807,11 +842,13 @@ private struct ChapterReadScrollAwareTopBar: View {
             activeFilterCount: activeFilterCount,
             onBack: onBack,
             onFilter: onFilter,
+            onSlideshow: onSlideshow,
             onRename: onRename,
             onWriteTripMemory: onWriteTripMemory,
             hasManualCover: hasManualCover,
             onUseAutomaticCover: onUseAutomaticCover,
-            onMakeStoryCard: onMakeStoryCard
+            onMakeStoryCard: onMakeStoryCard,
+            onMakeMemoryBook: onMakeMemoryBook
         )
     }
 }

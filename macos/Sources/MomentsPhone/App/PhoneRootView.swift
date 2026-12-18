@@ -89,6 +89,9 @@ private struct PhoneSessionView: View {
     @State private var photoZoomRegistry = PhonePhotoZoomSourceRegistry()
     @State private var routeFreezeToken: TransitionFreezeGate.Token?
     @State private var routeFreezeTask: Task<Void, Never>?
+    #if DEBUG
+    @State private var didOpenLaunchYearRecapPDF = false
+    #endif
 
     var body: some View {
         Group {
@@ -113,6 +116,17 @@ private struct PhoneSessionView: View {
                     session.noteChaptersLoaded()
                     router.retryPending(in: session.shelf, dailyCirclesEnabled: session.daily.isDailyCirclesEnabled)
                     checkForNewPartnerActivity()
+                    #if DEBUG
+                    if !didOpenLaunchYearRecapPDF,
+                       ProcessInfo.processInfo.arguments.contains("-MomentsPhoneYearRecapPDF"),
+                       router.yearRecapPDFRequest == nil,
+                       let latestYear = session.exportService.availableRecapYears().first {
+                        didOpenLaunchYearRecapPDF = true
+                        let years = session.exportService.availableRecapYears()
+                        let covers = Set(session.shelf.cards.compactMap { session.shelf.resolvedCoverPhotoID(for: $0.id) ?? session.shelf.chapter(id: $0.id)?.cover?.id })
+                        router.showYearRecapPDF(initialYear: latestYear, availableYears: years, coverIDs: covers)
+                    }
+                    #endif
                 }
                 .task(id: session.people.buildKey) {
                     session.people.refreshIfNeeded()
@@ -152,6 +166,14 @@ private struct PhoneSessionView: View {
         }
         .sheet(isPresented: rootSettingsSheetBinding) {
             SettingsPage(partnerFace: session.people.partnerAvatarImage())
+        }
+        .sheet(item: $router.yearRecapPDFRequest) { (request: PhoneRouter.YearRecapPDFRequest) in
+            PhoneYearRecapPDFSheet(
+                initialYear: request.initialYear,
+                availableYears: request.availableYears,
+                coverIDs: request.coverIDs
+            )
+            .presentationDetents([.fraction(0.75), .large])
         }
         .onChange(of: storedPartnerName) { (_: String, _: String) in
             session.publishShareInboxContext()

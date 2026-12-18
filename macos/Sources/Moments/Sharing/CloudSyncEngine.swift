@@ -270,6 +270,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             appVersion: String,
             dailyCirclesEnabled: @escaping @Sendable () -> Bool,
             coupleRitualsEnabled: @escaping @Sendable () -> Bool,
+            voiceMemoriesEnabled: @escaping @Sendable () -> Bool,
             scaleEnabled: @escaping @Sendable () -> Bool
         ) throws {
             let state = try SyncStateStore(folder: registration.stateFolder, scaleEnabled: scaleEnabled())
@@ -318,6 +319,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             }
             coordinator.dailyBelongsToZone = resolvedDailyBelongs
             coordinator.coupleRitualsEnabled = coupleRitualsEnabled
+            coordinator.voiceMemoriesEnabled = voiceMemoriesEnabled
             let formats: SyncDeviceRegistry? = deviceID.map { id in
                 SyncDeviceRegistry(file: state.deviceListFile, deviceID: id, appVersion: appVersion)
             }
@@ -332,7 +334,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                         coordinator: coordinator,
                         zone: .shared,
                         sharedDailyBelongs: resolvedDailyBelongs,
-                        coupleRitualsEnabled: coupleRitualsEnabled
+                        coupleRitualsEnabled: coupleRitualsEnabled,
+                        voiceMemoriesEnabled: voiceMemoriesEnabled
                     )
                 case .own:
                     let belongs: (SyncRecord) -> Bool
@@ -343,7 +346,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                             let ownScope = OwnZoneScope(
                                 accounts: accounts,
                                 othersTrips: partnerTripsBox.othersTrips,
-                                coupleRitualsEnabled: coupleRitualsEnabled()
+                                coupleRitualsEnabled: coupleRitualsEnabled(),
+                                voiceMemoriesEnabled: voiceMemoriesEnabled()
                             )
                             return ownScope.verdict(for: record, lookup: { store?.record(for: $0) }) == .belongs
                         }
@@ -351,7 +355,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     phoneWriter = PhoneSyncWriter(
                         coordinator: coordinator,
                         zone: .own(belongs: belongs),
-                        coupleRitualsEnabled: coupleRitualsEnabled
+                        coupleRitualsEnabled: coupleRitualsEnabled,
+                        voiceMemoriesEnabled: voiceMemoriesEnabled
                     )
                 case .ownPreviews:
                     throw CloudSyncEngineError.previewZoneNotAllowedInSyncEngine
@@ -396,6 +401,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private let store: SwiftDataSyncStore
     private let accounts: SyncAccountMap
     private let previews: SharedPreviewFiles
+    private let voiceAudioRoot: URL?
     private let photosSource: (any PhotosAssetSource & Sendable)?
     private let deviceID: String?
     private let appVersion: String
@@ -403,6 +409,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private let storeExtraAsset: (@Sendable (URL, SyncRecordType, String) -> SyncAssetRef?)?
     private let dailyCirclesEnabledProvider: @Sendable () -> Bool
     private let coupleRitualsEnabledProvider: @Sendable () -> Bool
+    private let voiceMemoriesEnabledProvider: @Sendable () -> Bool
     private let scaleEnabledProvider: @Sendable () -> Bool
     private var slots: [ZoneSlot]
     private var slotsByZoneID: [CKRecordZone.ID: ZoneSlot]
@@ -453,6 +460,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private var reconciles = 0
     private var libraryOwesASave = false
     private var assetWriteFailedInBatch = false
+    /// Set by `storeAsset` when an inbound `VoiceMemory` `CKAsset` fails
+    /// SHA-256 / container / immutability verification so `applyFetched` and
+    /// `saveConflicted` reject the entire record (0 row, 0 base, 0 arrival).
+    private var voiceAudioRejectedInRecord = false
     /// Media IDs verified on this engine as not needing preview generation
     /// (partner-sourced items or local items with a valid non-degraded preview
     /// on disk). Evicted incrementally on local MediaItem edits or preview writes.
@@ -513,6 +524,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         accounts: SyncAccountMap,
         previews: SharedPreviewFiles,
         avatars: PersonAvatarFiles? = nil,
+        voiceAudioRoot: URL? = nil,
         photosSource: (any PhotosAssetSource & Sendable)? = PhotoKitAssetSource.shared,
         deviceID: String? = nil,
         appVersion: String = CloudSyncEngine.appVersion,
@@ -520,6 +532,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         storeExtraAsset: (@Sendable (URL, SyncRecordType, String) -> SyncAssetRef?)? = nil,
         dailyCirclesEnabled: (@Sendable () -> Bool)? = nil,
         coupleRitualsEnabled: (@Sendable () -> Bool)? = nil,
+        voiceMemoriesEnabled: (@Sendable () -> Bool)? = nil,
         scaleEnabled: (@Sendable () -> Bool)? = nil,
         partnerTripsEpochProvider: (@Sendable () -> UInt64)? = nil,
         onPartnerTripsChanged: (@Sendable () -> Void)? = nil
@@ -533,6 +546,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             accounts: accounts,
             previews: previews,
             avatars: avatars,
+            voiceAudioRoot: voiceAudioRoot,
             photosSource: photosSource,
             deviceID: deviceID,
             appVersion: appVersion,
@@ -540,6 +554,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             storeExtraAsset: storeExtraAsset,
             dailyCirclesEnabled: dailyCirclesEnabled ?? { DailyCirclesFlag.isEnabled },
             coupleRitualsEnabled: coupleRitualsEnabled ?? { CoupleRitualsFlag.isEnabled },
+            voiceMemoriesEnabled: voiceMemoriesEnabled ?? { VoiceMemoriesFlag.isEnabled },
             scaleEnabled: scaleEnabled ?? { SyncScaleFlag.isEnabled },
             partnerTripsEpochProvider: partnerTripsEpochProvider,
             onPartnerTripsChanged: onPartnerTripsChanged,
@@ -558,12 +573,14 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         accounts: SyncAccountMap,
         previews: SharedPreviewFiles,
         avatars: PersonAvatarFiles? = nil,
+        voiceAudioRoot: URL? = nil,
         photosSource: (any PhotosAssetSource & Sendable)? = nil,
         deviceID: String? = nil,
         extraAssetFile: (@Sendable (SyncRecord, SyncAssetRef) -> URL?)? = nil,
         storeExtraAsset: (@Sendable (URL, SyncRecordType, String) -> SyncAssetRef?)? = nil,
         dailyCirclesEnabled: (@Sendable () -> Bool)? = nil,
         coupleRitualsEnabled: (@Sendable () -> Bool)? = nil,
+        voiceMemoriesEnabled: (@Sendable () -> Bool)? = nil,
         scaleEnabled: (@Sendable () -> Bool)? = nil,
         partnerTripsEpochProvider: (@Sendable () -> UInt64)? = nil,
         onPartnerTripsChanged: (@Sendable () -> Void)? = nil
@@ -577,6 +594,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             accounts: accounts,
             previews: previews,
             avatars: avatars,
+            voiceAudioRoot: voiceAudioRoot,
             photosSource: photosSource,
             deviceID: deviceID,
             appVersion: CloudSyncEngine.appVersion,
@@ -584,6 +602,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             storeExtraAsset: storeExtraAsset,
             dailyCirclesEnabled: dailyCirclesEnabled ?? { DailyCirclesFlag.isEnabled },
             coupleRitualsEnabled: coupleRitualsEnabled ?? { CoupleRitualsFlag.isEnabled },
+            voiceMemoriesEnabled: voiceMemoriesEnabled ?? { VoiceMemoriesFlag.isEnabled },
             scaleEnabled: scaleEnabled ?? { SyncScaleFlag.isEnabled },
             partnerTripsEpochProvider: partnerTripsEpochProvider,
             onPartnerTripsChanged: onPartnerTripsChanged,
@@ -601,6 +620,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         accounts: SyncAccountMap,
         previews: SharedPreviewFiles,
         avatars: PersonAvatarFiles?,
+        voiceAudioRoot: URL?,
         photosSource: (any PhotosAssetSource & Sendable)?,
         deviceID: String?,
         appVersion: String,
@@ -608,6 +628,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         storeExtraAsset: (@Sendable (URL, SyncRecordType, String) -> SyncAssetRef?)?,
         dailyCirclesEnabled: @escaping @Sendable () -> Bool,
         coupleRitualsEnabled: @escaping @Sendable () -> Bool,
+        voiceMemoriesEnabled: @escaping @Sendable () -> Bool,
         scaleEnabled: @escaping @Sendable () -> Bool,
         partnerTripsEpochProvider: (@Sendable () -> UInt64)?,
         onPartnerTripsChanged: (@Sendable () -> Void)?,
@@ -663,6 +684,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 appVersion: appVersion,
                 dailyCirclesEnabled: dailyCirclesEnabled,
                 coupleRitualsEnabled: coupleRitualsEnabled,
+                voiceMemoriesEnabled: voiceMemoriesEnabled,
                 scaleEnabled: scaleEnabled
             )
             if slot.kind == .own {
@@ -694,6 +716,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         self.store = store
         self.accounts = accounts
         self.previews = previews
+        self.voiceAudioRoot = voiceAudioRoot
         self.photosSource = photosSource
         self.deviceID = deviceID
         self.appVersion = appVersion
@@ -701,6 +724,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         self.storeExtraAsset = resolvedStoreExtraAsset
         self.dailyCirclesEnabledProvider = dailyCirclesEnabled
         self.coupleRitualsEnabledProvider = coupleRitualsEnabled
+        self.voiceMemoriesEnabledProvider = voiceMemoriesEnabled
         self.scaleEnabledProvider = scaleEnabled
         self.partnerTripsEpochProvider = partnerTripsEpochProvider
         self.onPartnerTripsChanged = onPartnerTripsChanged
@@ -790,6 +814,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
     private var isCoupleRitualsEnabled: Bool {
         coupleRitualsEnabledProvider()
+    }
+
+    private var isVoiceMemoriesEnabled: Bool {
+        voiceMemoriesEnabledProvider()
     }
 
     private var isScaleEnabled: Bool {
@@ -885,6 +913,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             accounts: accounts, store: store, deviceID: deviceID, appVersion: appVersion,
             dailyCirclesEnabled: dailyCirclesEnabledProvider,
             coupleRitualsEnabled: coupleRitualsEnabledProvider,
+            voiceMemoriesEnabled: voiceMemoriesEnabledProvider,
             scaleEnabled: scaleEnabledProvider
         )
         slots.append(slot)
@@ -1509,7 +1538,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     let ownScope = OwnZoneScope(
                         accounts: accounts,
                         othersTrips: effectiveOthersTrips,
-                        coupleRitualsEnabled: isCoupleRitualsEnabled
+                        coupleRitualsEnabled: isCoupleRitualsEnabled,
+                        voiceMemoriesEnabled: isVoiceMemoriesEnabled
                     )
                     var ownKeys = ownScope.includedKeys(records: records)
                     if ownSlot.state.isCatchingUpAfterRestore {
@@ -1795,6 +1825,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 return false
             }
         }
+        if !isVoiceMemoriesEnabled && record.type.isVoiceMemoryType { return false }
         if slot.kind == .own,
            !isDailyCirclesEnabled,
            record.type == .peopleGroup,
@@ -1892,12 +1923,14 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private func sharedKeys(for slot: ZoneSlot, sharingScope: SharingScope?, records: [SyncRecord]) throws -> Set<SyncRecordKey> {
         let coupleDailyIDs = try sharedDailyMomentIDs()
         let coupleRituals = isCoupleRitualsEnabled
+        let voiceMemories = isVoiceMemoriesEnabled
         if let sharingScope {
             return SharingScopeResolver.includedKeys(
                 scope: sharingScope,
                 records: records,
                 sharedDailyMomentIDs: coupleDailyIDs,
-                coupleRitualsEnabled: coupleRituals
+                coupleRitualsEnabled: coupleRituals,
+                voiceMemoriesEnabled: voiceMemories
             )
         }
         let trips = Set(records.filter { $0.type == .trip && slot.coordinator.isInZone($0.key) }.map(\.id))
@@ -1905,7 +1938,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             scope: .selectedTrips(trips),
             records: records,
             sharedDailyMomentIDs: coupleDailyIDs,
-            coupleRitualsEnabled: coupleRituals
+            coupleRitualsEnabled: coupleRituals,
+            voiceMemoriesEnabled: voiceMemories
         )
     }
 
@@ -2650,30 +2684,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     if let serverRecord = failure.error.serverRecord, !isReadable(serverRecord, in: slot) {
                         continue
                     }
-                    if let serverRecord = failure.error.serverRecord,
-                       let record = CloudKitRecordCoding.syncRecord(
-                        from: serverRecord,
-                        expectedSpace: slot.space,
-                        storeAssetByField: { url, type, recordID, fieldName in
-                            self.storeAsset(at: url, type: type, recordID: recordID, fieldName: fieldName, of: serverRecord, kind: slot.kind)
-                        }
-                       ) {
-                        guard inboundRecordMatchesSlot(record, slot: slot) else {
-                            slot.coordinator.sendRefused(change)
-                            continue
-                        }
-                        store.withApplyCircleID(dailyCircleID(for: slot)) {
-                            slot.coordinator.saveConflicted(
-                                change,
-                                serverRecord: record,
-                                recordName: name,
-                                systemFields: CloudKitRecordCoding.encodeSystemFields(serverRecord),
-                                recordChangeTag: isScaleEnabled ? serverRecord.recordChangeTag : nil
-                            )
-                        }
-                        if isScaleEnabled, record.type == .mediaItem || record.type == .trip {
-                            owesPartnerTripsInvalidation = true
-                        }
+                    if let serverRecord = failure.error.serverRecord {
+                        reconcileServerRecordConflict(serverRecord: serverRecord, change: change, recordName: name, in: slot)
                     } else {
                         slot.coordinator.sendRefused(change)
                     }
@@ -2865,80 +2877,109 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
     }
 
+    private static let maxRefusedDrainPasses = 16
+
     private func buildBatch(
         for slot: ZoneSlot,
         now: Date,
         syncEngine: CKSyncEngine,
         deletesOnly: Bool = false
     ) -> CKSyncEngine.RecordZoneChangeBatch? {
+        let built = encodeNextBatch(for: slot, now: now, syncEngine: syncEngine, deletesOnly: deletesOnly)
+        if built.toSave.isEmpty, built.toDelete.isEmpty { return nil }
+        return CKSyncEngine.RecordZoneChangeBatch(recordsToSave: built.toSave, recordIDsToDelete: built.toDelete, atomicByZone: false)
+    }
+
+    private func encodeNextBatch(
+        for slot: ZoneSlot,
+        now: Date,
+        syncEngine: CKSyncEngine?,
+        deletesOnly: Bool = false
+    ) -> (toSave: [CKRecord], toDelete: [CKRecord.ID], refusedPending: [CKSyncEngine.PendingRecordZoneChange]) {
         var toSave: [CKRecord] = []
         var toDelete: [CKRecord.ID] = []
-        if !deletesOnly, let registration = registrationToSend(for: slot, now: now, engine: syncEngine) {
+        var refusedPending: [CKSyncEngine.PendingRecordZoneChange] = []
+        if !deletesOnly, let syncEngine, let registration = registrationToSend(for: slot, now: now, engine: syncEngine) {
             toSave.append(registration)
         }
-        let outgoing = drainOutgoingBatch(
-            for: slot,
-            now: now,
-            deletesOnly: deletesOnly,
-            syncEngine: syncEngine,
-            hasRegistration: !toSave.isEmpty
-        )
-        guard !outgoing.isEmpty || !toSave.isEmpty else { return nil }
+        let registrationCount = toSave.count
         #if DEBUG
         var labRefused: [(pending: CKSyncEngine.PendingRecordZoneChange, change: SyncPendingChange, error: CKError)] = []
         #endif
-        for item in outgoing {
-            switch item {
-            case .save(let record, let name, let systemFields, let change):
-                #if DEBUG
-                if slot.kind == .partnerShared && (labStorageFull || labBusy) {
-                    let refusal = CKError(labStorageFull ? .quotaExceeded : .serviceUnavailable)
-                    labRefused.append((pending: .saveRecord(CKRecord.ID(recordName: name, zoneID: slot.zoneID)), change: change, error: refusal))
-                    continue
-                }
-                #endif
-                guard let ckRecord = CloudKitRecordCoding.ckRecord(
-                    from: record,
-                    space: slot.space,
-                    recordName: name,
-                    zoneID: slot.zoneID,
-                    systemFields: systemFields,
-                    assetFileByField: { fieldName, asset in
-                        self.resolveAssetFileURL(for: record, fieldName: fieldName, asset: asset)
+        var passes = 0
+        while toSave.count == registrationCount && toDelete.isEmpty && passes < Self.maxRefusedDrainPasses {
+            passes += 1
+            let pendingBefore = slot.coordinator.pending.count
+            let outgoing = drainOutgoingBatch(
+                for: slot,
+                now: now,
+                deletesOnly: deletesOnly,
+                syncEngine: syncEngine,
+                hasRegistration: registrationCount > 0
+            )
+            if outgoing.isEmpty { break }
+            var refusedInPass = 0
+            for item in outgoing {
+                switch item {
+                case .save(let record, let name, let systemFields, let change):
+                    #if DEBUG
+                    if slot.kind == .partnerShared && (labStorageFull || labBusy) {
+                        let refusal = CKError(labStorageFull ? .quotaExceeded : .serviceUnavailable)
+                        labRefused.append((pending: .saveRecord(CKRecord.ID(recordName: name, zoneID: slot.zoneID)), change: change, error: refusal))
+                        continue
                     }
-                ) else {
-                    slot.coordinator.sendRefused(change)
-                    continue
+                    #endif
+                    guard let ckRecord = CloudKitRecordCoding.ckRecord(
+                        from: record,
+                        space: slot.space,
+                        recordName: name,
+                        zoneID: slot.zoneID,
+                        systemFields: systemFields,
+                        currentAccountID: accounts.currentAccountID,
+                        assetFileByField: { fieldName, asset in
+                            self.resolveAssetFileURL(for: record, fieldName: fieldName, asset: asset)
+                        }
+                    ) else {
+                        slot.coordinator.sendRefused(change)
+                        refusedPending.append(.saveRecord(CKRecord.ID(recordName: name, zoneID: slot.zoneID)))
+                        refusedInPass += 1
+                        continue
+                    }
+                    // Key `inFlight` by the actual CKRecord recordName so saves
+                    // built from archived `systemFields` always match in
+                    // `.sentRecordZoneChanges` even if record-name keys changed.
+                    slot.inFlight[ckRecord.recordID.recordName] = change
+                    toSave.append(ckRecord)
+                case .delete(_, let name, let change):
+                    #if DEBUG
+                    if slot.kind == .partnerShared && labBusy {
+                        labRefused.append((pending: .deleteRecord(CKRecord.ID(recordName: name, zoneID: slot.zoneID)), change: change, error: CKError(.serviceUnavailable)))
+                        continue
+                    }
+                    #endif
+                    slot.inFlight[name] = change
+                    toDelete.append(CKRecord.ID(recordName: name, zoneID: slot.zoneID))
                 }
-                // Key `inFlight` by the actual CKRecord recordName so saves
-                // built from archived `systemFields` always match in
-                // `.sentRecordZoneChanges` even if record-name keys changed.
-                slot.inFlight[ckRecord.recordID.recordName] = change
-                toSave.append(ckRecord)
-            case .delete(_, let name, let change):
-                #if DEBUG
-                if slot.kind == .partnerShared && labBusy {
-                    labRefused.append((pending: .deleteRecord(CKRecord.ID(recordName: name, zoneID: slot.zoneID)), change: change, error: CKError(.serviceUnavailable)))
-                    continue
-                }
-                #endif
-                slot.inFlight[name] = change
-                toDelete.append(CKRecord.ID(recordName: name, zoneID: slot.zoneID))
             }
+            if refusedInPass == 0 || slot.coordinator.pending.count >= pendingBefore { break }
+        }
+        if !refusedPending.isEmpty {
+            syncEngine?.state.remove(pendingRecordZoneChanges: refusedPending)
+            try? slot.coordinator.flush()
+            publish(slot: slot)
         }
         #if DEBUG
         if !labRefused.isEmpty {
             MomentsLog.notice(.sharing, labStorageFull ? "lab-pretends-storage-full" : "lab-pretends-busy", count: labRefused.count)
             let forgotten = labRefused.map(\.pending)
-            syncEngine.state.remove(pendingRecordZoneChanges: forgotten)
+            syncEngine?.state.remove(pendingRecordZoneChanges: forgotten)
             var labHalvedZones = Set<CKRecordZone.ID>()
             for refused in labRefused {
                 handleFailure(refused.error, change: refused.change, in: slot, halvedZones: &labHalvedZones)
             }
         }
         #endif
-        if toSave.isEmpty, toDelete.isEmpty { return nil }
-        return CKSyncEngine.RecordZoneChangeBatch(recordsToSave: toSave, recordIDsToDelete: toDelete, atomicByZone: false)
+        return (toSave, toDelete, refusedPending)
     }
 
     /// Drains discarded stale/missing/`pushOnly`-disallowed pending entries in
@@ -3075,12 +3116,14 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 avatars: store.avatars,
                 photosSource: photosSource,
                 dailyCirclesEnabled: isDailyCirclesEnabled,
-                coupleRitualsEnabled: isCoupleRitualsEnabled
+                coupleRitualsEnabled: isCoupleRitualsEnabled,
+                voiceMemoriesEnabled: isVoiceMemoriesEnabled
             )
             guard !forgotten else { return eviction }
             if eviction.evictedAny || context.hasChanges {
                 store.snapshot.invalidate()
                 try saveLibrary()
+                OwnZoneGhostEviction.removeEvictedVoiceAudioFiles(for: eviction, in: voiceAudioRoot)
                 if eviction.modifiedDecisions {
                     Task { @MainActor in
                         LibraryDecisions.shared.reloadFromStore()
@@ -3131,7 +3174,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         let ownScope = OwnZoneScope(
             accounts: accounts,
             othersTrips: othersTrips,
-            coupleRitualsEnabled: isCoupleRitualsEnabled
+            coupleRitualsEnabled: isCoupleRitualsEnabled,
+            voiceMemoriesEnabled: isVoiceMemoriesEnabled
         )
         return !ownScope.includedKeys(records: records).isEmpty
     }
@@ -3204,13 +3248,19 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     || (slot.kind == .own && wireType == .peopleGroup && ckRecord.recordID.recordName == slot.capsuleOpenedIDsRecordName) {
                     continue
                 }
+                if !isVoiceMemoriesEnabled,
+                   let wireType = SyncWireNames.decode(recordTypeName: ckRecord.recordType, in: slot.space),
+                   wireType.isVoiceMemoryType {
+                    continue
+                }
+                voiceAudioRejectedInRecord = false
                 guard let record = CloudKitRecordCoding.syncRecord(
                     from: ckRecord,
                     expectedSpace: slot.space,
                     storeAssetByField: { url, type, recordID, fieldName in
                         self.storeAsset(at: url, type: type, recordID: recordID, fieldName: fieldName, of: ckRecord, kind: slot.kind)
                     }
-                ) else { continue }
+                ), !voiceAudioRejectedInRecord else { continue }
                 guard inboundRecordMatchesSlot(record, slot: slot) else { continue }
                 if slot.announcesArrivals, !slot.arrivalsSuppressed {
                     let isDailyRecord = record.type == .dailyMoment || record.type == .dailyReply
@@ -3223,7 +3273,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                         circleStillExists = slot.coordinator.hasLocalCircle(id: id)
                         circleName = circleStillExists ? slot.coordinator.localCircleName(id: id) : nil
                     }
-                    let canAnnounce = (slot.kind == .partnerShared && (!isDailyRecord || allowsDaily))
+                    let canAnnounce = (slot.kind == .partnerShared && (!isDailyRecord || allowsDaily) && (!record.type.isVoiceMemoryType || isVoiceMemoriesEnabled))
                         || (allowsDaily && isDailyRecord && slot.space == .circle && circleStillExists)
                     if canAnnounce, let arrival = slot.coordinator.arrival(of: record, circleID: circleID, circleName: circleName) {
                         arrivals.append((zoneID: slot.zoneID, arrival: arrival))
@@ -3262,6 +3312,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 }
             }
         }
+        var deletedVoiceIDs: [String] = []
         for deletion in deletions {
             guard let slot = slotsByZoneID[deletion.id.zoneID] else { continue }
             if slot.kind == .partnerShared, Self.isShare(recordType: deletion.type, zoneID: deletion.id.zoneID, of: slot.zoneID) {
@@ -3277,6 +3328,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     continue
                 }
             }
+            if !isVoiceMemoriesEnabled && type.isVoiceMemoryType { continue }
+            let deletedVoiceID: String? = (type == .voiceMemory)
+                ? slot.coordinator.localKey(type: type, recordName: deletion.id.recordName)?.id
+                : nil
             if slot.kind == .own,
                !isDailyCirclesEnabled,
                type == .peopleGroup,
@@ -3285,6 +3340,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             }
             store.withApplyCircleID(dailyCircleID(for: slot)) {
                 slot.coordinator.fetchedDeletion(type: type, recordName: deletion.id.recordName)
+            }
+            if let deletedVoiceID,
+               store.record(for: SyncRecordKey(.voiceMemory, deletedVoiceID)) == nil {
+                deletedVoiceIDs.append(deletedVoiceID)
             }
             if type == .circleMeta {
                 touchedCircleMeta = true
@@ -3301,6 +3360,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
         fetchedBatches += 1
         let saved = saveLocal()
+        if saved, let voiceAudioRoot, !deletedVoiceIDs.isEmpty {
+            VoiceAudioStore.removeAudioFiles(voiceIDs: deletedVoiceIDs, bucket: nil, in: voiceAudioRoot)
+        }
         if assetWriteFailedInBatch {
             // Keep the engine's change token from advancing past a failed
             // preview disk write (e.g. ENOSPC).
@@ -3367,6 +3429,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 guard isDailyCirclesEnabled, slot.coordinator.hasLocalCircle(id: id) else { return nil }
             } else if entry.arrival.isDaily {
                 guard isDailyCirclesEnabled else { return nil }
+            } else if entry.arrival.kind == .voiceMemory {
+                guard isVoiceMemoriesEnabled else { return nil }
             }
             return entry.arrival
         }
@@ -4077,6 +4141,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         let keys = slot.state.allBaseKeys()
         for key in keys {
             if !isCoupleRitualsEnabled && SyncCoordinator.isCoupleRitualKey(key) { continue }
+            if !isVoiceMemoriesEnabled && key.type.isVoiceMemoryType { continue }
             guard let entry = slot.state.baseEntry(for: key), !present.contains(entry.recordName),
                   let wireType = SyncWireNames.recordTypeName(key.type, in: slot.space) else { continue }
             let deletion = (id: CKRecord.ID(recordName: entry.recordName, zoneID: slot.zoneID), type: wireType)
@@ -4111,6 +4176,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 return true
             }
         }
+        if !isVoiceMemoriesEnabled && type.isVoiceMemoryType { return true }
         guard let key = slot.coordinator.localKey(type: type, recordName: record.recordID.recordName) else { return false }
         if !isCoupleRitualsEnabled && slot.kind == .own && SyncCoordinator.isCoupleRitualKey(key) { return true }
         if isScaleEnabled {
@@ -4158,7 +4224,12 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             return nil
         }
         slot.registrationInFlight = due.entry
-        return CloudKitRecordCoding.ckRecord(device: due.entry, zoneID: slot.zoneID, systemFields: due.systemFields)
+        return CloudKitRecordCoding.ckRecord(
+            device: due.entry,
+            zoneID: slot.zoneID,
+            systemFields: due.systemFields,
+            currentAccountID: accounts.currentAccountID
+        )
     }
 
     private func registrationSaved(_ ckRecord: CKRecord, in slot: ZoneSlot) {
@@ -4419,6 +4490,29 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         return testBuildOutgoingRecords(for: slot, now: now)
     }
 
+    /// Test-only helper: runs the production `encodeNextBatch` refused-slice drain
+    /// loop with an optional `batchLimit` override so tests can verify that a
+    /// fully-refused slice drains into subsequent valid records and returns the
+    /// refused `PendingRecordZoneChange` entries to clear from `CKSyncEngine.state`.
+    func testEncodeNextBatch(
+        for space: SyncSpace,
+        batchLimit: Int? = nil,
+        now: Date = .now
+    ) -> (saves: [CKRecord], deletes: [CKRecord.ID], refusedRecordNames: [String]) {
+        guard let slot = slot(space: space) else { return ([], [], []) }
+        let savedLimit = slot.sendBatchLimit
+        if let batchLimit { slot.sendBatchLimit = batchLimit }
+        defer { slot.sendBatchLimit = savedLimit }
+        let built = encodeNextBatch(for: slot, now: now, syncEngine: nil)
+        let refusedNames = built.refusedPending.compactMap { change -> String? in
+            switch change {
+            case .saveRecord(let id), .deleteRecord(let id): return id.recordName
+            @unknown default: return nil
+            }
+        }
+        return (built.toSave, built.toDelete, refusedNames)
+    }
+
     /// Test-only helper: encodes the next outgoing batch for `space` into
     /// `CKRecord`s without needing a live `CKSyncEngine`.
     func testBuildOutgoingRecords(for space: SyncSpace, now: Date = .now) -> (saves: [CKRecord], deletes: [CKRecord.ID]) {
@@ -4439,6 +4533,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     recordName: name,
                     zoneID: slot.zoneID,
                     systemFields: systemFields,
+                    currentAccountID: accounts.currentAccountID,
                     assetFileByField: { fieldName, asset in
                         self.resolveAssetFileURL(for: record, fieldName: fieldName, asset: asset)
                     }
@@ -4560,6 +4655,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                    recordName: name,
                    zoneID: slot.zoneID,
                    systemFields: systemFields,
+                   currentAccountID: accounts.currentAccountID,
                    assetFileByField: { fieldName, asset in
                        self.resolveAssetFileURL(for: record, fieldName: fieldName, asset: asset)
                    }
@@ -4573,11 +4669,18 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         for ckRecord in built {
             let name = ckRecord.recordID.recordName
             guard let change = slot.inFlight.removeValue(forKey: name),
-                  let record = CloudKitRecordCoding.syncRecord(
+                  var record = CloudKitRecordCoding.syncRecord(
                       from: ckRecord,
                       expectedSpace: slot.space,
                       storeAsset: { _, _, _ in nil }
                   ) else { continue }
+            if let local = store.record(for: change.key) {
+                for field in record.type.spec.fields where field.kind == .asset {
+                    if let localAsset = local.fields[field.name] {
+                        record.fields[field.name] = localAsset
+                    }
+                }
+            }
             slot.coordinator.didSave(
                 change,
                 serverRecord: record,
@@ -4589,6 +4692,23 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         saveLocal()
         publish(slot: slot)
         return registeredNames
+    }
+
+    /// Test-only helper: exercises the production `.serverRecordChanged` conflict
+    /// handler against the next pending save in `space` and returns its merge result
+    /// plus whether `base["audio"]` was preserved.
+    func testSimulateServerRecordConflict(
+        serverRecord: CKRecord,
+        for space: SyncSpace,
+        now: Date = .now
+    ) -> (needsUpload: Bool, baseHasAudio: Bool)? {
+        guard let slot = slot(space: space) else { return nil }
+        let outgoing = slot.coordinator.outgoingBatch(limit: 1, now: now)
+        guard case .save(_, let name, _, let change)? = outgoing.first else { return nil }
+        let merged = reconcileServerRecordConflict(serverRecord: serverRecord, change: change, recordName: name, in: slot)
+        saveLocal()
+        let baseHasAudio = slot.state.base(for: change.key)?["audio"] != nil
+        return merged.map { ($0.needsUpload, baseHasAudio) }
     }
 
     /// Test-only helper: routes a simulated `CKError` through `handleFailure`
@@ -4914,6 +5034,57 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
     }
 
+    @discardableResult
+    private func reconcileServerRecordConflict(
+        serverRecord: CKRecord,
+        change: SyncPendingChange,
+        recordName: String,
+        in slot: ZoneSlot
+    ) -> SyncMergeResult? {
+        voiceAudioRejectedInRecord = false
+        guard var record = CloudKitRecordCoding.syncRecord(
+            from: serverRecord,
+            expectedSpace: slot.space,
+            storeAssetByField: { url, type, recordID, fieldName in
+                self.storeAsset(at: url, type: type, recordID: recordID, fieldName: fieldName, of: serverRecord, kind: slot.kind)
+            }
+        ), !voiceAudioRejectedInRecord else {
+            slot.coordinator.sendRefused(change)
+            return nil
+        }
+        guard inboundRecordMatchesSlot(record, slot: slot) else {
+            slot.coordinator.sendRefused(change)
+            return nil
+        }
+        // `CKError.serverRecordChanged` often returns `serverRecord` without a
+        // downloaded `CKAsset.fileURL`; preserve the immutable `audio` descriptor
+        // from base/local when `audioSHA256` and `byteCount` match so conflict
+        // merges do not clear `base["audio"]` or trigger spurious re-uploads.
+        if record.type == .voiceMemory, record.fields[VoiceAudioStore.audioAssetFieldKey] == nil {
+            let existingAsset = slot.state.base(for: change.key)?[VoiceAudioStore.audioAssetFieldKey]
+                ?? store.record(for: change.key)?[VoiceAudioStore.audioAssetFieldKey]
+            if case .asset(let ref)? = existingAsset,
+               record.string("audioSHA256")?.lowercased() == ref.sha256.lowercased(),
+               record.int("byteCount") == ref.byteCount {
+                record.fields[VoiceAudioStore.audioAssetFieldKey] = .asset(ref)
+            }
+        }
+        var mergeResult: SyncMergeResult?
+        store.withApplyCircleID(dailyCircleID(for: slot)) {
+            mergeResult = slot.coordinator.saveConflicted(
+                change,
+                serverRecord: record,
+                recordName: recordName,
+                systemFields: CloudKitRecordCoding.encodeSystemFields(serverRecord),
+                recordChangeTag: isScaleEnabled ? serverRecord.recordChangeTag : nil
+            )
+        }
+        if isScaleEnabled, record.type == .mediaItem || record.type == .trip {
+            owesPartnerTripsInvalidation = true
+        }
+        return mergeResult
+    }
+
     private func resolveAssetFileURL(for record: SyncRecord, fieldName: String, asset: SyncAssetRef) -> URL? {
         if record.type == .previewAsset {
             let mediaID = record.fields["mediaID"]?.stringValue ?? ""
@@ -4924,6 +5095,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             guard fieldName == "preview" else { return nil }
             let url = previews.url(mediaID: SharedPreview.dailyMomentPreviewKey(momentID: record.id))
             return FileManager.default.fileExists(atPath: url.path) ? url : nil
+        }
+        if record.type == .voiceMemory {
+            guard isVoiceMemoriesEnabled, fieldName == VoiceAudioStore.audioAssetFieldKey, let voiceAudioRoot else { return nil }
+            let localID = accounts.localID(record.id, type: .voiceMemory)
+            return VoiceAudioStore.existingAudioFileURL(for: localID, in: voiceAudioRoot)?.url
         }
         return extraAssetFile?(record, asset)
     }
@@ -4981,6 +5157,53 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 return nil
             }
             return SyncAssetRef(sha256: SharedPreview.sha256(data), byteCount: data.count, pixelWidth: 0, pixelHeight: 0)
+        }
+        if type == .voiceMemory {
+            guard isVoiceMemoriesEnabled, fieldName == VoiceAudioStore.audioAssetFieldKey, let voiceAudioRoot else { return nil }
+            let localID = accounts.localID(recordID, type: .voiceMemory)
+            guard let expectedSHA = CloudKitRecordCoding.stringField("audioSHA256", in: record, type: .voiceMemory, space: kind.space)
+                    .map({ $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }),
+                  VoiceMemoryRules.isValidSHA256Hex(expectedSHA) else {
+                voiceAudioRejectedInRecord = true
+                MomentsLog.error(.sharing, "voice-audio-inbound-missing-sha256")
+                return nil
+            }
+            if let existing = try? SyncModelCoding.find(VoiceMemory.self, #Predicate { $0.id == localID }, in: context) {
+                let existingSHA = existing.audioSHA256.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                guard existingSHA == expectedSHA else {
+                    voiceAudioRejectedInRecord = true
+                    MomentsLog.error(.sharing, "voice-audio-inbound-sha-conflict")
+                    return nil
+                }
+                if let localFile = VoiceAudioStore.existingAudioFileURL(for: localID, in: voiceAudioRoot),
+                   let data = try? Data(contentsOf: localFile.url, options: [.mappedIfSafe]),
+                   VoiceMemoryRules.isValidByteCount(data.count),
+                   VoiceAudioStore.isValidM4AContainer(data),
+                   VoiceMemoryRules.sha256Hex(of: data) == existingSHA {
+                    return SyncAssetRef(sha256: existingSHA, byteCount: data.count, pixelWidth: 0, pixelHeight: 0)
+                }
+            }
+            let authorID = CloudKitRecordCoding.stringField("authorAccountID", in: record, type: .voiceMemory, space: kind.space)
+            let isOwnAuthor = accounts.role(of: authorID) == .me
+            let bucket: VoiceCachePolicy.StorageBucket = (isOwnAuthor && VoiceAudioStore.currentPlatform == .macOS) ? .own : .cache
+            do {
+                let stored = try VoiceAudioStore.storeSyncedAudio(
+                    from: url,
+                    voiceID: localID,
+                    bucket: bucket,
+                    expectedSHA256: expectedSHA,
+                    in: voiceAudioRoot
+                )
+                return SyncAssetRef(sha256: stored.sha256, byteCount: stored.byteCount, pixelWidth: 0, pixelHeight: 0)
+            } catch let error as VoiceAudioStoreError {
+                voiceAudioRejectedInRecord = true
+                MomentsLog.error(.sharing, "voice-audio-inbound-rejected", error: error)
+                return nil
+            } catch {
+                assetWriteFailedInBatch = true
+                noteLocalFailure(error, applying: true)
+                return nil
+            }
         }
         return storeExtraAsset?(url, type, recordID)
     }
