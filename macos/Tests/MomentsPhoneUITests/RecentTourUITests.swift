@@ -4,7 +4,7 @@ import XCTest
 /// (mock-ups A2, N1) and stage 2 (mock-ups A1, B4, C4, C5).
 final class RecentTourUITests: PhoneTourCase {
     func test02Recent() {
-        begin("02", "最近")
+        begin("02", "最近", more: ["-MomentsDailyCircles", "NO", "-MomentsCoupleRituals", "NO"])
         if openTab("tab.recent") {
             shot("01", "最近（三个篇章）", when: "recent.whatsNew.card", else: "「最近」里没有出「新动态」卡片")
         } else {
@@ -99,6 +99,60 @@ final class RecentTourUITests: PhoneTourCase {
             }
         } else {
             missing("10", "最近（长按人物绑定菜单）", "「最近」顶部缺少人物头像条")
+        }
+
+        // Couple rituals: days-together capsule, Important Days, Time Capsule open & seal (CA2).
+        relaunchWithArgs(
+            scenario: "threeChapters",
+            more: ["-MomentsCoupleRituals", "YES", "-MomentsUITestCoupleRitualsSeed"]
+        )
+        if openTab("tab.recent") {
+            shot("11", "最近（天数一行与到期胶囊）", when: "recent.daysTogether", else: "「最近」大标题下缺少在一起天数一行胶囊")
+            if let daysCapsule = find("recent.daysTogether", timeout: 4) {
+                daysCapsule.tap()
+                shot("12", "最近（重要日子）", when: "milestones.sheet", else: "点天数胶囊没打开重要日子面板")
+                if let done = find("milestones.done", timeout: 3) {
+                    done.tap()
+                }
+            } else {
+                missing("12", "最近（重要日子）", "缺少在一起天数胶囊入口")
+            }
+            if let openDue = find("recent.todayCapsule.open", timeout: 4) {
+                openDue.tap()
+                shot("13", "最近（拆封时光胶囊）", when: "capsule.read.sheet", else: "点到期时光胶囊没打开暖纸读信页")
+                if let done = find("capsule.read.done", timeout: 3) {
+                    done.tap()
+                }
+            } else {
+                missing("13", "最近（拆封时光胶囊）", "「最近」今天卡缺少到期时光胶囊「拆封」按钮")
+            }
+            for _ in 0..<5 {
+                if let retract = find("recent.capsule.retract.seed-sealed", timeout: 1), retract.isHittable {
+                    retract.tap()
+                    break
+                }
+                app.swipeUp()
+            }
+            shot("14", "最近（封进时光胶囊）", when: "capsule.seal.sheet", else: "点 24 小时撤回修改没打开时光胶囊封存面板")
+            if let close = find("capsule.seal.close", timeout: 3) {
+                close.tap()
+            }
+        } else {
+            missing("11", "最近（天数一行与到期胶囊）", "底栏没有「最近」")
+            missing("12", "最近（重要日子）", "底栏没有「最近」")
+            missing("13", "最近（拆封时光胶囊）", "底栏没有「最近」")
+            missing("14", "最近（封进时光胶囊）", "底栏没有「最近」")
+        }
+
+        // V14-7b: Recent partner voice memory row with waveform chip + duration + transcript preview.
+        relaunchWithArgs(
+            scenario: "threeChapters",
+            more: ["-MomentsVoiceMemories", "YES", "-MomentsUITestVoiceSeed"]
+        )
+        if openTab("tab.recent") {
+            shot("15", "最近（对方语音动态行）", when: "recent.update.voiceChip", else: "「最近」新动态卡没看到对方语音波形徽标")
+        } else {
+            missing("15", "最近（对方语音动态行）", "底栏没有「最近」")
         }
         finish()
     }

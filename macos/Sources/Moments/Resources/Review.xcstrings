@@ -987,6 +987,28 @@
         }
       }
     },
+    "All" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alle"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "All"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全部"
+          }
+        }
+      }
+    },
     "All (%lld)" : {
       "localizations" : {
         "de" : {
@@ -1797,6 +1819,28 @@
         }
       }
     },
+    "Hide controls" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Steuerung ausblenden"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hide controls"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "隐藏控制栏"
+          }
+        }
+      }
+    },
     "Hide for this year" : {
       "localizations" : {
         "de" : {
@@ -1837,6 +1881,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "附精选回忆"
+          }
+        }
+      }
+    },
+    "Highlights" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Highlights"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Highlights"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "精选"
           }
         }
       }
@@ -1977,6 +2043,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "附年度足迹统计页"
+          }
+        }
+      }
+    },
+    "iPhone PDFs include up to %lld photos (%lld more kept in your library). Export on Mac for the full book." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iPhone-PDFs enthalten bis zu %1$lld Fotos (%2$lld weitere bleiben in deiner Mediathek). Exportiere das ganze Buch auf dem Mac."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iPhone PDFs include up to %lld photos (%lld more kept in your library). Export on Mac for the full book."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iPhone 版 PDF 最多收录 %1$lld 张照片（其余 %2$lld 张仍保留在资料库中），如需完整版可在 Mac 上导出。"
           }
         }
       }
@@ -3177,6 +3265,28 @@
         }
       }
     },
+    "Show controls" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Steuerung einblenden"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show controls"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示控制栏"
+          }
+        }
+      }
+    },
     "STAMP" : {
       "localizations" : {
         "de" : {
@@ -3419,6 +3529,28 @@
         }
       }
     },
+    "Slideshow" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diashow"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Slideshow"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "放映"
+          }
+        }
+      }
+    },
     "Slideshow selection" : {
       "localizations" : {
         "de" : {
@@ -3547,6 +3679,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "在暖纸浅色与关灯暗背景之间切换"
+          }
+        }
+      }
+    },
+    "Tap the screen for pause, mute, and AirPlay" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tippe für Pause, Stumm und AirPlay"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tap the screen for pause, mute, and AirPlay"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "轻点屏幕呼出暂停、静音与 AirPlay 投屏"
           }
         }
       }

@@ -2603,6 +2603,39 @@ class HelperScriptTests(unittest.TestCase):
         self.assertEqual((self.shared / 'owner/logs/crash-Moments-2026-12-05-020553.ips').read_text(),
                          '{"bug_type":"309"}')
 
+    def test_serve_launches_phone_mode_preserves_on_reopen_and_switches_profiles(self):
+        self.mark.parent.mkdir(parents=True)
+        self.mark.write_text('owner\n')
+        self.serve()
+        self.beat()
+        self.assertTrue(self.ask('launch', 'bogus').startswith('error: unknown launch mode'))
+        self.assertTrue(self.ask('switch', 'bogus').startswith('error: unknown profile'))
+        self.assertEqual(self.ask('launch', 'phone'), 'ok')
+        open_calls = [c for c in (self.stub / 'calls').read_text().splitlines() if c.startswith('open ')]
+        self.assertIn('-MomentsPhonePushOnly', open_calls[-1])
+
+        library = self.home / 'Library/Application Support/Moments'
+        library.mkdir(parents=True)
+        (library / 'Moments.store').write_text('phone-store')
+        self.assertEqual(self.ask('reopen'), 'ok')
+        open_calls = [c for c in (self.stub / 'calls').read_text().splitlines() if c.startswith('open ')]
+        self.assertIn('-MomentsPhonePushOnly', open_calls[-1])
+        self.assertEqual((library / 'Moments.store').read_text(), 'phone-store')
+
+        self.assertEqual(self.ask('switch', 'mac'), 'ok')
+        open_calls = [c for c in (self.stub / 'calls').read_text().splitlines() if c.startswith('open ')]
+        self.assertNotIn('-MomentsPhonePushOnly', open_calls[-1])
+        self.assertFalse(library.exists())
+        self.assertEqual((self.mark.parent / 'profiles/phone/Moments.store').read_text(), 'phone-store')
+
+        library.mkdir(parents=True)
+        (library / 'Moments.store').write_text('mac-store')
+        self.assertEqual(self.ask('switch', 'phone'), 'ok')
+        open_calls = [c for c in (self.stub / 'calls').read_text().splitlines() if c.startswith('open ')]
+        self.assertIn('-MomentsPhonePushOnly', open_calls[-1])
+        self.assertEqual((library / 'Moments.store').read_text(), 'phone-store')
+        self.assertEqual((self.mark.parent / 'profiles/mac/Moments.store').read_text(), 'mac-store')
+
     def test_serve_touches_nothing_in_a_user_not_set_aside(self):
         library = self.home / 'Library/Application Support/Moments'
         library.mkdir(parents=True)
@@ -3488,6 +3521,526 @@ class DailyCircleScenarioTests(unittest.TestCase):
             rc = lab.main(['scenario', '--scenario', 'daily-circle'])
         self.assertEqual(rc, 0)
         self.assertEqual(run_mock.call_args.args[1].scenario, 'daily-circle')
+
+
+class VoiceMemoriesScenarioTests(unittest.TestCase):
+    """Fake-device coverage for VoiceMemoriesScenario (`--scenario voice-memories`)."""
+
+    class _FakePeer:
+        def __init__(self, name, cloud, *, faults=()):
+            self.name = name
+            self.cloud = cloud
+            self.faults = set(faults)
+            self.enabled = False
+            self.phase = 'notShared'
+            self.trips = []
+            self.voices = {}
+
+        def send(self, op, **args):
+            if op == 'ping':
+                return {'environment': 'development', 'phase': self.phase}
+            if op == 'setVoiceMemories':
+                self.enabled = (args['enabled'] == 'true')
+                return {'voiceMemoriesEnabled': self.enabled}
+            if op == 'wipeCloud':
+                self.cloud.clear()
+                self.phase = 'notShared'
+                self.trips, self.voices = [], {}
+                return {'phase': self.phase}
+            if op == 'seed':
+                self.trips = [
+                    {'id': t['id'], 'name': t['name'], 'photos': [f"{t['id']}-p{i}" for i in range(t['photos'])]}
+                    for t in json.loads(args['trips'])
+                ]
+                return {'trips': self.trips}
+            if op == 'invite':
+                self.phase = 'sharedOwner'
+                self.cloud['shared_trips'] = [t for t in self.trips if t['id'] in args['trips'].split(',')]
+                return {'url': 'https://example.invalid/share/v14', 'phase': self.phase}
+            if op == 'accept':
+                self.phase = 'sharedPartner'
+                return {'phase': self.phase}
+            if op == 'seedVoiceMemory':
+                known_photos = {p for t in self.trips for p in t.get('photos', ())}
+                if args['photo'] not in known_photos:
+                    raise lab.LabError(f"{self.name}: seedVoiceMemory unknown photo {args['photo']}")
+                self.voices[args['id']] = {
+                    'id': args['id'], 'mediaID': args['photo'],
+                    'transcript': args.get('transcript'), 'hasAudio': True, 'mine': True,
+                }
+                return self.send('snapshot')
+            if op == 'editVoiceTranscript':
+                self.voices[args['id']]['transcript'] = args['transcript']
+                return self.send('snapshot')
+            if op == 'evictVoiceCache':
+                if args['id'] in self.voices:
+                    self.voices[args['id']]['hasAudio'] = False
+                return self.send('snapshot')
+            if op == 'fetchVoiceAudio':
+                if 'refetch-fails' in self.faults:
+                    return {**self.send('snapshot'), 'fetched': False}
+                if args['id'] in self.voices and args['id'] in self.cloud.get('voices', {}):
+                    self.voices[args['id']]['hasAudio'] = True
+                    return {**self.send('snapshot'), 'fetched': True}
+                return {**self.send('snapshot'), 'fetched': False}
+            if op == 'sync':
+                if self.name == 'owner':
+                    if self.enabled or 'leak-when-off' in self.faults:
+                        shared = {}
+                        for vid, row in self.voices.items():
+                            if row['mediaID'] != 'lab-private-p1' or 'leak-private' in self.faults:
+                                shared[vid] = {**row, 'mine': False}
+                        self.cloud['voices'] = shared
+                elif self.phase == 'sharedPartner':
+                    for t in self.cloud.get('shared_trips', []):
+                        if not any(x['id'] == t['id'] for x in self.trips):
+                            self.trips.append(t)
+                    if self.enabled or 'leak-when-off' in self.faults:
+                        for vid, row in self.cloud.get('voices', {}).items():
+                            existing = self.voices.get(vid)
+                            if existing is None:
+                                self.voices[vid] = dict(row)
+                            else:
+                                existing['transcript'] = row['transcript']
+                return {'phase': self.phase}
+            if op == 'leave':
+                self.phase = 'notShared'
+                if 'leave-keeps-partner' not in self.faults:
+                    self.voices = {vid: r for vid, r in self.voices.items() if r['mine']}
+                return {'phase': self.phase}
+            if op == 'snapshot':
+                return {'phase': self.phase, 'trips': self.trips, 'voiceMemories': list(self.voices.values())}
+            raise AssertionError(f'unexpected op {op}')
+
+    def test_voice_memories_scenario_passes_and_catches_faults(self):
+        cloud = {}
+        report = lab.VoiceMemoriesScenario(
+            self._FakePeer('owner', cloud), self._FakePeer('partner', cloud),
+            'partner@example.invalid', wait_timeout=2, poll=0.0, sleep=lambda _: None
+        ).run()
+        self.assertTrue(report.passed, [(s.name, s.status, s.detail) for s in report.steps])
+
+        for faults, step_name, expected in (
+            (('leak-when-off',), 'flag_off_gate', 'VoiceMemoriesFlag was OFF'),
+            (('leak-private',), 'flag_on_sync', 'privacy leak'),
+            (('refetch-fails',), 'transcript_and_refetch', 'fetchVoiceAudio failed'),
+            (('leave-keeps-partner',), 'leave_cleanup', 'still holds received VoiceMemory'),
+        ):
+            with self.subTest(faults=faults):
+                c = {}
+                r = lab.VoiceMemoriesScenario(
+                    self._FakePeer('owner', c, faults=faults),
+                    self._FakePeer('partner', c, faults=faults),
+                    'partner@example.invalid', wait_timeout=2, poll=0.0, sleep=lambda _: None
+                ).run()
+                step = next(s for s in r.steps if s.name == step_name)
+                self.assertEqual(step.status, 'failed')
+                self.assertIn(expected, step.detail)
+
+    def test_cli_dispatches_voice_memories_scenario(self):
+        with unittest.mock.patch.object(lab, 'run_scenario', return_value=0) as run_mock, \
+             unittest.mock.patch.object(lab.Lab, 'load', return_value=SimpleNamespace()), \
+             unittest.mock.patch.object(lab, 'stay_awake'):
+            rc = lab.main(['scenario', '--scenario', 'voice-memories'])
+        self.assertEqual(rc, 0)
+        self.assertEqual(run_mock.call_args.args[1].scenario, 'voice-memories')
+
+
+class PhoneShareScenarioTests(unittest.TestCase):
+    """Pure-Python fake-device coverage for PhoneShareScenario (`--scenario phone-share`)."""
+
+    class _FakePeer:
+        def __init__(self, name, cloud, *, phone_push_only=True, faults=()):
+            self.name = name
+            self.cloud = cloud
+            self.phone_push_only = phone_push_only
+            self.faults = set(faults)
+            self.phase = 'notShared'
+            self.offline = False
+            self.shared_trips = set()
+            self.trips = {}
+            self.memories = []
+            self.previews_cached = set()
+            self.pending_memories = []
+            self.mac_syncs = 0
+            self.checking_pings_left = 0
+            self.stop_sharing_offline_left = 0
+            self.stop_sharing_calls = 0
+
+        def send(self, op, **args):
+            if op == 'ping':
+                ppo = self.phone_push_only
+                if 'wrong-phone-mode' in self.faults:
+                    ppo = not ppo
+                if self.checking_pings_left > 0:
+                    self.checking_pings_left -= 1
+                    return {'environment': 'development', 'phase': 'checking',
+                            'ownZoneActive': False, 'phonePushOnly': ppo}
+                own_active = 'own-zone-never-active' not in self.faults
+                return {'environment': 'development', 'phase': self.phase,
+                        'ownZoneActive': own_active, 'phonePushOnly': ppo}
+            if op == 'wipeCloud':
+                self.cloud.clear()
+                self.phase = 'notShared'
+                self.offline = False
+                self.shared_trips.clear(); self.trips.clear(); self.memories.clear()
+                self.previews_cached.clear(); self.pending_memories.clear()
+                return {'phase': self.phase}
+            if op == 'phoneCreatePrivateChapter':
+                tid = args['trip']
+                photos = [f"{tid}-p{i}" for i in range(int(args.get('photos', '2')))]
+                self.trips[tid] = {'id': tid, 'name': args['name'], 'photos': list(photos),
+                                   'fromPartner': 0, 'partnerPreviews': 0, 'shared': False}
+                self.previews_cached.update(photos)
+                if args.get('memory'):
+                    self.memories.append({'id': f"mem-{photos[0]}", 'photo': photos[0], 'text': args['memory'], 'mine': True})
+                return self.send('snapshot')
+            if op == 'phoneAddMediaToTrip':
+                tid, pid = args['trip'], args['photo']
+                self.trips[tid]['photos'].append(pid)
+                self.previews_cached.add(pid)
+                return self.send('snapshot')
+            if op == 'phoneRenameTrip':
+                tid, new_name = args['trip'], args['name']
+                if self.phase == 'sharedPartner' and tid in self.trips and self.trips[tid].get('fromPartner', 0) > 0:
+                    if 'allow-partner-rename' in self.faults:
+                        self.trips[tid]['name'] = new_name
+                        return self.send('snapshot')
+                    if 'mutate-partner-title-on-refuse' in self.faults:
+                        self.trips[tid]['name'] = new_name
+                    raise lab.LabError(f'{self.name} phoneRenameTrip: partner cannot rename shared trip {tid}')
+                self.trips[tid]['name'] = new_name
+                return self.send('snapshot')
+            if op == 'phoneLocalDeleteMedia':
+                pid = args['photo']
+                for t in self.trips.values():
+                    if pid in t['photos']:
+                        t['photos'].remove(pid)
+                self.previews_cached.discard(pid)
+                if 'phone-delete-propagates-to-mac' in self.faults:
+                    for t in self.cloud.get('own_trips', {}).values():
+                        if pid in t['photos']:
+                            t['photos'].remove(pid)
+                return self.send('snapshot')
+            if op == 'invite':
+                self.phase = 'invited'
+                tids = set(args['trips'].split(','))
+                self.shared_trips.update(tids)
+                for tid in tids:
+                    if tid in self.trips:
+                        self.trips[tid]['shared'] = True
+                self.cloud['share_active'] = True
+                self.cloud['partner_accepted'] = False
+                self.cloud['owner_scope'] = set(self.shared_trips)
+                return {'url': 'https://example.invalid/share/phone', 'phase': self.phase, 'sharedTrips': sorted(self.shared_trips)}
+            if op == 'accept':
+                self.phase = 'sharedPartner'
+                self.cloud['partner_accepted'] = True
+                return {'phase': self.phase}
+            if op == 'shareTrip':
+                if self.checking_pings_left > 0:
+                    raise lab.LabError(f'{self.name} shareTrip: changed nothing (phase checking)')
+                tid = args['trip']
+                self.shared_trips.add(tid)
+                if tid in self.trips:
+                    self.trips[tid]['shared'] = True
+                self.cloud['owner_scope'] = set(self.shared_trips)
+                return {'phase': self.phase, 'sharedTrips': sorted(self.shared_trips)}
+            if op == 'unshareTrip':
+                if self.checking_pings_left > 0:
+                    raise lab.LabError(f'{self.name} unshareTrip: changed nothing (phase checking)')
+                tid = args['trip']
+                self.shared_trips.discard(tid)
+                if tid in self.trips:
+                    self.trips[tid]['shared'] = False
+                    if 'unshare-deletes-owner-local' in self.faults:
+                        self.trips.pop(tid, None)
+                self.cloud['owner_scope'] = set(self.shared_trips)
+                self.cloud.get('shared_trips', {}).pop(tid, None)
+                return {'phase': self.phase, 'sharedTrips': sorted(self.shared_trips)}
+            if op == 'fetchOwnPreview':
+                pid = args['photo']
+                if 'own-preview-fetch-fails' in self.faults or pid not in self.cloud.get('own_previews', set()):
+                    return {**self.send('snapshot'), 'fetched': False, 'photo': pid}
+                self.previews_cached.add(pid)
+                return {**self.send('snapshot'), 'fetched': True, 'photo': pid}
+            if op == 'pretendOffline':
+                self.offline = (args['offline'] == 'true')
+                return {'offline': self.offline, 'phase': self.phase}
+            if op == 'writeMemory':
+                row = {'id': f"mem-{args['photo']}-{len(self.memories)}", 'photo': args['photo'], 'text': args['text'], 'mine': True}
+                self.memories.append(row)
+                if self.offline:
+                    self.pending_memories.append(row)
+                else:
+                    self.cloud.setdefault('shared_memories', []).append({**row, 'mine': False, 'author': self.name})
+                return self.send('snapshot')
+            if op == 'leavePrompt':
+                unsent = 0 if 'offline-unsent-zero' in self.faults else len(self.pending_memories)
+                return {'unsent': unsent, 'phase': self.phase}
+            if op == 'leave':
+                if self.offline and 'offline-leave-succeeds' not in self.faults:
+                    return {'phase': self.phase, 'exitProblem': 'offline'}
+                if args.get('sendFirst') == 'true':
+                    for row in self.pending_memories:
+                        self.cloud.setdefault('shared_memories', []).append({**row, 'mine': False, 'author': self.name})
+                self.pending_memories.clear()
+                self.phase = 'notShared'
+                self.cloud['partner_accepted'] = False
+                self.trips = {tid: t for tid, t in self.trips.items() if t.get('fromPartner', 0) == 0}
+                return {'phase': self.phase, 'exitProblem': None}
+            if op == 'stopSharing':
+                self.stop_sharing_calls += 1
+                if self.stop_sharing_offline_left > 0:
+                    self.stop_sharing_offline_left -= 1
+                    return {'phase': self.phase, 'exitProblem': 'offline'}
+                self.phase = 'notShared'
+                self.shared_trips.clear()
+                for t in self.trips.values():
+                    t['shared'] = False
+                if 'stop-sharing-clears-owner-local' in self.faults:
+                    self.trips.clear()
+                self.cloud['share_active'] = False
+                self.cloud['partner_accepted'] = False
+                self.cloud['owner_scope'] = set()
+                self.cloud['shared_trips'] = {}
+                return {'phase': self.phase, 'exitProblem': None}
+            if op == 'sync':
+                if self.offline:
+                    return {'phase': self.phase}
+                if self.name.startswith('owner'):
+                    if not self.cloud.get('share_active', False):
+                        self.phase = 'notShared'
+                        self.shared_trips.clear()
+                    else:
+                        self.phase = 'sharedOwner' if self.cloud.get('partner_accepted') else 'invited'
+                    if self.phone_push_only:
+                        own_trips = self.cloud.setdefault('own_trips', {})
+                        for tid, t in self.trips.items():
+                            # Phone never deletes existing photos from moments-own on sync.
+                            prev_photos = list(own_trips.get(tid, {}).get('photos', []))
+                            merged_photos = list(dict.fromkeys(list(t['photos']) + prev_photos))
+                            own_trips[tid] = {**t, 'photos': merged_photos, 'shared': False}
+                        self.cloud.setdefault('own_previews', set()).update(self.previews_cached)
+                        shared = {}
+                        for tid in self.shared_trips:
+                            if tid in self.trips:
+                                shared[tid] = {**self.trips[tid], 'photos': list(self.trips[tid]['photos']), 'shared': True}
+                        if 'leak-private-to-partner' in self.faults and 'lab-phone-private' in self.trips:
+                            shared['lab-phone-private'] = {**self.trips['lab-phone-private'], 'photos': list(self.trips['lab-phone-private']['photos']), 'shared': True}
+                        self.cloud['shared_trips'] = shared
+                        for m in self.memories:
+                            if m['mine'] and not any(x['id'] == m['id'] for x in self.cloud.get('shared_memories', [])):
+                                self.cloud.setdefault('shared_memories', []).append({**m, 'mine': False, 'author': 'owner'})
+                        for m in self.cloud.get('shared_memories', []):
+                            if m['author'] != 'owner' and not any(x['id'] == m['id'] for x in self.memories):
+                                self.memories.append({k: v for k, v in m.items() if k != 'author'})
+                    else:
+                        # Owner-Mac: pull moments-own + adopt owner_scope, then reconcile.
+                        self.mac_syncs += 1
+                        for tid, t in self.cloud.get('own_trips', {}).items():
+                            self.trips[tid] = {**t, 'photos': list(t['photos']), 'shared': tid in self.cloud.get('owner_scope', set())}
+                        if 'mac-reconcile-drops-scope' in self.faults and self.mac_syncs >= 2:
+                            self.shared_trips = set()
+                            self.cloud['shared_trips'] = {}
+                        elif 'mac-reconcile-deletes-shared' in self.faults and self.mac_syncs >= 2:
+                            self.shared_trips = set(self.cloud.get('owner_scope', set()))
+                            self.cloud['shared_trips'] = {}
+                        elif 'mac-reconcile-repushes-unshared' in self.faults and not self.cloud.get('owner_scope'):
+                            self.shared_trips = set()
+                            if 'lab-phone-shared' in self.trips:
+                                self.cloud['shared_trips'] = {'lab-phone-shared': {**self.trips['lab-phone-shared'], 'photos': list(self.trips['lab-phone-shared']['photos']), 'shared': True}}
+                        else:
+                            self.shared_trips = set(self.cloud.get('owner_scope', set()))
+                            for tid, t in self.trips.items():
+                                t['shared'] = tid in self.shared_trips
+                        if 'phone-delete-propagates-to-mac' in self.faults:
+                            for tid, t in self.cloud.get('own_trips', {}).items():
+                                self.trips[tid]['photos'] = list(t['photos'])
+                else:
+                    if not self.cloud.get('share_active', False):
+                        self.phase = 'notShared'
+                        if 'stop-sharing-leaves-partner-data' not in self.faults:
+                            self.trips = {tid: t for tid, t in self.trips.items() if t.get('fromPartner', 0) == 0}
+                    elif self.phase == 'sharedPartner':
+                        shared = self.cloud.get('shared_trips', {})
+                        for tid in list(self.trips.keys()):
+                            if self.trips[tid].get('fromPartner', 0) > 0 and tid not in shared:
+                                del self.trips[tid]
+                        for tid, t in shared.items():
+                            n = len(t['photos'])
+                            prev_count = 0 if 'missing-partner-preview' in self.faults else n
+                            self.trips[tid] = {**t, 'photos': list(t['photos']), 'fromPartner': n, 'partnerPreviews': prev_count, 'shared': True}
+                        for m in self.cloud.get('shared_memories', []):
+                            if m['author'] == 'owner' and not any(x['id'] == m['id'] for x in self.memories):
+                                self.memories.append({k: v for k, v in m.items() if k != 'author'})
+                return {'phase': self.phase}
+            if op == 'snapshot':
+                return {
+                    'phase': self.phase, 'phonePushOnly': self.phone_push_only, 'ownZoneActive': True,
+                    'sharedTrips': sorted(self.shared_trips), 'trips': list(self.trips.values()),
+                    'memories': list(self.memories), 'ownPreviewsCached': sorted(self.previews_cached),
+                }
+            raise AssertionError(f'unexpected op {op}')
+
+    def _run(self, owner_phone_faults=(), owner_mac_faults=(), partner_faults=(), *, sleep=None):
+        cloud = {}
+        op = self._FakePeer('owner-phone', cloud, phone_push_only=True, faults=owner_phone_faults)
+        om = self._FakePeer('owner-mac', cloud, phone_push_only=False, faults=owner_mac_faults)
+        pp = self._FakePeer('partner-phone', cloud, phone_push_only=True, faults=partner_faults)
+        report = lab.PhoneShareScenario(
+            op, pp, 'partner@example.invalid', owner_mac=om,
+            run_id='test-phone-share', wait_timeout=2, poll=0.0,
+            direct_read_gap=16.0 if sleep is not None else 0.0,
+            sleep=sleep or (lambda _: None),
+        ).run()
+        return report, op, om, pp
+
+    def test_phone_share_full_flow_passes_with_three_devices(self):
+        report, _, _, _ = self._run()
+        self.assertTrue(report.passed, [(s.name, s.status, s.detail) for s in report.steps])
+        self.assertEqual(
+            [s.name for s in report.steps],
+            ['ready', 'clean', 'phone_create_and_share', 'partner_receive',
+             'owner_edit_and_q3_guard', 'owner_mac_reconcile', 'phone_unshare_mac_keeps',
+             'phone_delete_guard', 'reshare_offline_leave', 'rejoin_and_stop', 'cleanup'],
+        )
+
+    def test_phone_share_profile_switch_mode_passes_and_toggles_owner(self):
+        cloud = {}
+        profiles = {
+            'phone': self._FakePeer('owner', cloud, phone_push_only=True),
+            'mac': self._FakePeer('owner', cloud, phone_push_only=False),
+        }
+        switches = []
+
+        def switch_owner(profile):
+            switches.append(profile)
+            return profiles[profile]
+
+        partner = self._FakePeer('partner', cloud, phone_push_only=True)
+        report = lab.PhoneShareScenario(
+            profiles['phone'], partner, 'partner@example.invalid',
+            switch_owner=switch_owner, run_id='test-switch', wait_timeout=2, poll=0.0,
+            direct_read_gap=0.0, sleep=lambda _: None,
+        ).run()
+        self.assertTrue(report.passed, [(s.name, s.status, s.detail) for s in report.steps])
+        self.assertEqual(switches, ['mac', 'phone', 'mac', 'phone', 'mac', 'phone', 'mac'])
+
+    def test_phone_share_waits_for_checking_and_own_zone_after_profile_switch(self):
+        """Regression for real lab run 20261218-111758: after switch_app boots a
+        fresh profile, the first ping(s) report phase=checking and ownZoneActive=false
+        until checkAccount + discoverRole + OwnZoneKeychain finish. Waiting in
+        _wait_ready lets both Owner-Mac and Owner-iPhone activate before acting."""
+        cloud = {}
+        profiles = {
+            'phone': self._FakePeer('owner', cloud, phone_push_only=True),
+            'mac': self._FakePeer('owner', cloud, phone_push_only=False),
+        }
+        profiles['phone'].checking_pings_left = 2
+
+        def switch_owner(profile):
+            dev = profiles[profile]
+            dev.checking_pings_left = 2
+            return dev
+
+        partner = self._FakePeer('partner', cloud, phone_push_only=True)
+        partner.checking_pings_left = 1
+        report = lab.PhoneShareScenario(
+            profiles['phone'], partner, 'partner@example.invalid',
+            switch_owner=switch_owner, run_id='test-delayed-ready', wait_timeout=2, poll=0.0,
+            direct_read_gap=0.0, sleep=lambda _: None,
+        ).run()
+        self.assertTrue(report.passed, [(s.name, s.status, s.detail) for s in report.steps])
+        self.assertEqual(profiles['mac'].checking_pings_left, 0)
+        self.assertEqual(profiles['phone'].checking_pings_left, 0)
+
+    def test_phone_share_retries_transient_stop_sharing_offline_and_fails_persistent(self):
+        """Regression for real lab run 20261218-153435: CloudKit dropped the TCP
+        connection (NSURLErrorDomain:-1005 -> exitProblem=offline) mid-stopSharing.
+        Transient offline/refused exits must retry, while persistent offline still fails."""
+        cloud = {}
+        op = self._FakePeer('owner-phone', cloud, phone_push_only=True)
+        op.stop_sharing_offline_left = 2
+        om = self._FakePeer('owner-mac', cloud, phone_push_only=False)
+        pp = self._FakePeer('partner-phone', cloud, phone_push_only=True)
+        report = lab.PhoneShareScenario(
+            op, pp, 'partner@example.invalid', owner_mac=om, run_id='test-stop-retry',
+            wait_timeout=2, poll=0.0, direct_read_gap=0.0, sleep=lambda _: None,
+        ).run()
+        self.assertTrue(report.passed, [(s.name, s.status, s.detail) for s in report.steps])
+        self.assertEqual(op.stop_sharing_calls, 3)
+
+        cloud2 = {}
+        op2 = self._FakePeer('owner-phone', cloud2, phone_push_only=True)
+        op2.stop_sharing_offline_left = 10
+        om2 = self._FakePeer('owner-mac', cloud2, phone_push_only=False)
+        pp2 = self._FakePeer('partner-phone', cloud2, phone_push_only=True)
+        report2 = lab.PhoneShareScenario(
+            op2, pp2, 'partner@example.invalid', owner_mac=om2, run_id='test-stop-fail',
+            wait_timeout=2, poll=0.0, direct_read_gap=0.0, sleep=lambda _: None,
+        ).run()
+        step = next(s for s in report2.steps if s.name == 'rejoin_and_stop')
+        self.assertEqual(step.status, 'failed')
+        self.assertIn('exitProblem=offline', step.detail)
+        self.assertEqual(op2.stop_sharing_calls, 4)
+
+    def test_phone_share_waits_past_direct_read_gate_before_negative_checks(self):
+        sleeps = []
+        report, _, _, _ = self._run(sleep=sleeps.append)
+        self.assertTrue(report.passed, [(s.name, s.status, s.detail) for s in report.steps])
+        self.assertGreaterEqual(len([s for s in sleeps if s >= 15.0]), 3, sleeps)
+
+    def test_phone_share_fault_injection_catches_every_invariant(self):
+        cases = [
+            ({'wrong-phone-mode'}, set(), set(), 'ready', 'phonePushOnly=true'),
+            (set(), set(), {'wrong-phone-mode'}, 'ready', 'phonePushOnly=true'),
+            ({'leak-private-to-partner'}, set(), set(), 'partner_receive', 'privacy leak'),
+            (set(), set(), {'missing-partner-preview'}, 'partner_receive', 'timed out'),
+            (set(), set(), {'allow-partner-rename'}, 'owner_edit_and_q3_guard', 'Q3 violation'),
+            (set(), set(), {'mutate-partner-title-on-refuse'}, 'owner_edit_and_q3_guard', 'Q3 violation'),
+            (set(), {'wrong-phone-mode'}, set(), 'owner_mac_reconcile', 'phonePushOnly=false'),
+            (set(), {'own-zone-never-active'}, set(), 'owner_mac_reconcile', 'ownZoneActive is false'),
+            (set(), {'own-preview-fetch-fails'}, set(), 'owner_mac_reconcile', 'failed to fetch phone-uploaded own preview'),
+            (set(), {'mac-reconcile-drops-scope'}, set(), 'owner_mac_reconcile', 'reconcile dropped lab-phone-shared'),
+            (set(), {'mac-reconcile-deletes-shared'}, set(), 'owner_mac_reconcile', 'reconcile deleted lab-phone-shared'),
+            ({'unshare-deletes-owner-local'}, set(), set(), 'phone_unshare_mac_keeps', 'unshare deleted local chapter data'),
+            (set(), {'mac-reconcile-repushes-unshared'}, set(), 'phone_unshare_mac_keeps', 're-pushed unshared lab-phone-shared'),
+            ({'phone-delete-propagates-to-mac'}, {'phone-delete-propagates-to-mac'}, set(), 'phone_delete_guard', 'delete guard broken'),
+            (set(), set(), {'offline-unsent-zero'}, 'reshare_offline_leave', 'unsentChanges >= 1'),
+            (set(), set(), {'offline-leave-succeeds'}, 'reshare_offline_leave', 'offline leave'),
+            ({'stop-sharing-clears-owner-local'}, set(), set(), 'rejoin_and_stop', 'disturbed local chapters'),
+            (set(), set(), {'stop-sharing-leaves-partner-data'}, 'rejoin_and_stop', 'timed out'),
+        ]
+        for op_f, om_f, pp_f, step_name, expected in cases:
+            with self.subTest(step=step_name, expected=expected):
+                report, _, _, _ = self._run(owner_phone_faults=op_f, owner_mac_faults=om_f, partner_faults=pp_f)
+                step = next(s for s in report.steps if s.name == step_name)
+                self.assertEqual(step.status, 'failed')
+                self.assertIn(expected, step.detail)
+
+    def test_cli_dispatches_phone_share_scenario_and_prepare_passes_phone_mode(self):
+        with unittest.mock.patch.object(lab, 'run_scenario', return_value=0) as run_mock, \
+             unittest.mock.patch.object(lab.Lab, 'load', return_value=SimpleNamespace()), \
+             unittest.mock.patch.object(lab, 'stay_awake'):
+            rc = lab.main(['scenario', '--scenario', 'phone-share', '--owner-mac-mailbox', '/tmp/mac-mb'])
+        self.assertEqual(rc, 0)
+        self.assertEqual(run_mock.call_args.args[1].scenario, 'phone-share')
+        self.assertEqual(run_mock.call_args.args[1].owner_mac_mailbox, '/tmp/mac-mb')
+
+        launched = []
+        fake_lab = SimpleNamespace(
+            setup_shared=lambda: None, check_helper=lambda role, wait=0: {}, deploy=lambda: None,
+            launch=lambda role, phone_push_only=False: launched.append((role, phone_push_only)),
+            sleep=lambda _: None,
+        )
+        fake_devices = {
+            role: SimpleNamespace(reset=lambda: None, wait_hello=lambda timeout=0: {'phase': 'notShared', 'phonePushOnly': True})
+            for role in lab.ROLES
+        }
+        detail = lab.prepare(fake_lab, fake_devices, launch=True, phone_push_only=True)
+        self.assertEqual(launched, [('owner', True), ('partner', True)])
+        self.assertIn('owner notShared', detail)
 
 
 if __name__ == '__main__':

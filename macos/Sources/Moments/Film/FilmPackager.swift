@@ -61,7 +61,8 @@ enum FilmPackager {
                         ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled) throws -> Prepared {
         let book = try MemoryBookCollector.book(
             trip, title: title, startDate: nil, endDate: nil,
-            container: container, ritualsEnabled: ritualsEnabled
+            container: container, ritualsEnabled: ritualsEnabled,
+            voiceMemoriesEnabled: false
         )
         let context = ModelContext(container)
         let ids = book.document.days.flatMap { $0.photos.map(\.id) }

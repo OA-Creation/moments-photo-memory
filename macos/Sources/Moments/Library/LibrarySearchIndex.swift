@@ -92,8 +92,12 @@ enum LibrarySearchIndex {
                 if let sceneWords = state.sceneTerms[id] {
                     extras += sceneWords
                 }
+                let voiceTexts = state.voiceMemoriesEnabled
+                    ? state.memoryTracker.unmaskedVoiceTranscripts(for: id, voiceMemoriesEnabled: true)
+                    : []
+                if !voiceTexts.isEmpty { extras += voiceTexts }
                 if !state.translatedTermsBySourceHash.isEmpty {
-                    var unreadTexts = item.searchableMemories.map(\.text)
+                    var unreadTexts = item.searchableMemories.map(\.text) + voiceTexts
                     if let tripName = item.trip?.effectiveName, !tripName.isEmpty {
                         unreadTexts.append(tripName)
                     }
@@ -249,11 +253,18 @@ enum LibrarySearchIndex {
         var recordKey: String { "PhotoNote/\(id)" }
     }
 
+    private struct VoiceMemoryBlindBoxEntry: Sendable, Equatable {
+        let id: String, mediaID: String, text: String, isOwn: Bool
+        var recordKey: String { "VoiceMemory/\(id)" }
+    }
+
     private struct MemoryBlindBoxTracker: Sendable {
         private var entriesByRow: [PersistentIdentifier: MemoryBlindBoxEntry] = [:]
         private var rowsByMediaID: [String: Set<PersistentIdentifier>] = [:]
         private var photoNotesByRow: [PersistentIdentifier: PhotoNoteBlindBoxEntry] = [:]
         private var photoNoteRowsByMediaID: [String: Set<PersistentIdentifier>] = [:]
+        private var voiceMemoriesByRow: [PersistentIdentifier: VoiceMemoryBlindBoxEntry] = [:]
+        private var voiceMemoryRowsByMediaID: [String: Set<PersistentIdentifier>] = [:]
 
         mutating func set(
             row: PersistentIdentifier,
@@ -305,10 +316,50 @@ enum LibrarySearchIndex {
             }
         }
 
+        mutating func setVoiceMemory(
+            row: PersistentIdentifier,
+            entry newEntry: VoiceMemoryBlindBoxEntry?,
+            dirtyMediaIDs: inout Set<String>,
+            into changes: inout [String: WrittenTextIndex.Book.Record?]
+        ) {
+            if let old = voiceMemoriesByRow[row] {
+                voiceMemoryRowsByMediaID[old.mediaID]?.remove(row)
+                if voiceMemoryRowsByMediaID[old.mediaID]?.isEmpty == true { voiceMemoryRowsByMediaID[old.mediaID] = nil }
+                dirtyMediaIDs.insert(old.mediaID)
+                if newEntry == nil || newEntry?.id != old.id { changes[old.recordKey] = .some(nil) }
+            }
+            if let newEntry {
+                voiceMemoriesByRow[row] = newEntry
+                voiceMemoryRowsByMediaID[newEntry.mediaID, default: []].insert(row)
+                dirtyMediaIDs.insert(newEntry.mediaID)
+            } else {
+                voiceMemoriesByRow[row] = nil
+            }
+        }
+
+        func unmaskedVoiceTranscripts(
+            for mediaID: String,
+            ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled,
+            voiceMemoriesEnabled: Bool = VoiceMemoriesFlag.isEnabled
+        ) -> [String] {
+            guard voiceMemoriesEnabled, let voiceRows = voiceMemoryRowsByMediaID[mediaID], !voiceRows.isEmpty else { return [] }
+            let entries = (rowsByMediaID[mediaID] ?? []).compactMap { entriesByRow[$0] }
+            let ownText = entries.first { $0.isOwn && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }?.text
+            let maskPartner = entries.contains { entry in
+                guard !entry.isOwn else { return false }
+                let sealed = entry.isSealed && ownText == nil
+                return sealed || BlindBoxVisibility.shouldMaskPartner(partnerText: entry.text, partnerSealed: entry.isSealed, ownText: ownText, surface: .detail, enabled: ritualsEnabled)
+            }
+            return voiceRows.compactMap { voiceMemoriesByRow[$0] }.compactMap { voice in
+                (!voice.isOwn && maskPartner) ? nil : voice.text
+            }
+        }
+
         func flush(
             dirtyMediaIDs: Set<String>,
             into changes: inout [String: WrittenTextIndex.Book.Record?],
-            ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled
+            ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled,
+            voiceMemoriesEnabled: Bool = VoiceMemoriesFlag.isEnabled
         ) {
             for mediaID in dirtyMediaIDs {
                 let rows = rowsByMediaID[mediaID] ?? []
@@ -318,8 +369,10 @@ enum LibrarySearchIndex {
                 }?.text
                 let hasOwnWritten = ownText != nil
                 var hasMaskedPartnerMemory = false
+                var hasSealedPartnerMemory = false
                 for entry in entries {
                     let isMasked = !entry.isOwn && entry.isSealed && !hasOwnWritten
+                    if isMasked { hasSealedPartnerMemory = true }
                     changes[entry.recordKey] = isMasked
                         ? .some(nil)
                         : .photo(id: entry.id, mediaID: entry.mediaID, text: entry.text)
@@ -341,6 +394,14 @@ enum LibrarySearchIndex {
                         ? .some(nil)
                         : .photo(id: nil, mediaID: note.mediaID, text: note.text)
                 }
+                let voiceRows = voiceMemoryRowsByMediaID[mediaID] ?? []
+                for voiceRow in voiceRows {
+                    guard let voice = voiceMemoriesByRow[voiceRow] else { continue }
+                    let isVoiceMasked = !voiceMemoriesEnabled || (!voice.isOwn && (hasMaskedPartnerMemory || hasSealedPartnerMemory))
+                    changes[voice.recordKey] = isVoiceMasked
+                        ? .some(nil)
+                        : .photo(id: nil, mediaID: voice.mediaID, text: voice.text)
+                }
             }
         }
     }
@@ -359,6 +420,7 @@ enum LibrarySearchIndex {
         let placeAncestorsByID: [String: [String]]
         let pending: [String]
         let pendingSet: Set<String>
+        let voiceMemoriesEnabled: Bool
     }
 
     private static func prepareInitialOffMainThread(
@@ -392,6 +454,7 @@ enum LibrarySearchIndex {
         let wordsByPerson: [String: [String]] = PeopleRelationStore.searchWords(people: people, relations: relations)
         let exactWordsByPerson: [String: [String]] = PeopleRelationStore.exactSearchWords(people: people, relations: relations)
         let personIndex: [String: Set<String>] = store.personIDsByPhoto()
+        let voiceEnabled: Bool = VoiceMemoriesFlag.isEnabled
 
         #if DEBUG
         let offMainStarted: CFTimeInterval = CACurrentMediaTime()
@@ -409,6 +472,7 @@ enum LibrarySearchIndex {
             var dirtyBlindBoxMediaIDs = Set<String>()
             var rowsRead = 0
             for entity in writtenEntities {
+                if entity == voiceMemoryEntity && !voiceEnabled { continue }
                 let models: [any PersistentModel] = fetchAllWritten(entity, context: bgContext)
                 for model in models {
                     let row: PersistentIdentifier = model.persistentModelID
@@ -436,6 +500,12 @@ enum LibrarySearchIndex {
                         rowsByEntity[row.entityName, default: []].insert(row)
                         continue
                     }
+                    if let voice = model as? VoiceMemory {
+                        rowsRead += 1
+                        memoryTracker.setVoiceMemory(row: row, entry: Self.voiceMemoryBlindBoxEntry(of: voice), dirtyMediaIDs: &dirtyBlindBoxMediaIDs, into: &records)
+                        rowIDs[row] = voice.id; rowsByEntity[row.entityName, default: []].insert(row)
+                        continue
+                    }
                     guard let read = Self.records(of: model) else { continue }
                     rowsRead += 1
                     let keys: [String] = read.records.map(\.0)
@@ -445,7 +515,7 @@ enum LibrarySearchIndex {
                     rowsByEntity[row.entityName, default: []].insert(row)
                 }
             }
-            memoryTracker.flush(dirtyMediaIDs: dirtyBlindBoxMediaIDs, into: &records)
+            memoryTracker.flush(dirtyMediaIDs: dirtyBlindBoxMediaIDs, into: &records, voiceMemoriesEnabled: voiceEnabled)
             var book = WrittenTextIndex.Book()
             _ = book.set(records)
 
@@ -480,7 +550,8 @@ enum LibrarySearchIndex {
                 exactNames: exactNames,
                 placeAncestorsByID: placeAncestorsByID,
                 pending: pending,
-                pendingSet: pendingSet
+                pendingSet: pendingSet,
+                voiceMemoriesEnabled: voiceEnabled
             )
         }
 
@@ -522,6 +593,7 @@ enum LibrarySearchIndex {
         state.translatedTermsBySourceHash = TranslationSearchFeeder.shared.termsBySourceHash
         state.pending = prepared.pending
         state.pendingSet = prepared.pendingSet
+        state.voiceMemoriesEnabled = prepared.voiceMemoriesEnabled
         state.photoRevision = photoRevision
         state.placeKey = placeKey
         state.replicaGeneration = replicaGen
@@ -731,9 +803,11 @@ enum LibrarySearchIndex {
         var sourceHashes: Set<String>
     }
 
+    private static let voiceMemoryEntity: String = String(describing: VoiceMemory.self)
     private static let writtenEntities: [String] = [
         String(describing: Memory.self),
         String(describing: PhotoNote.self),
+        voiceMemoryEntity,
         String(describing: CollectionMemory.self),
         String(describing: PlaceNote.self),
         String(describing: Comment.self),
@@ -765,6 +839,7 @@ enum LibrarySearchIndex {
         /// row gave, so a save reads again only the rows it changed.
         var book = WrittenTextIndex.Book()
         var memoryTracker = MemoryBlindBoxTracker()
+        var voiceMemoriesEnabled: Bool = VoiceMemoriesFlag.isEnabled
         var recordKeysByRow: [PersistentIdentifier: [String]] = [:]
         var rowIDs: [PersistentIdentifier: String] = [:]
         var rowsByEntity: [String: Set<PersistentIdentifier>] = [:]
@@ -1743,7 +1818,27 @@ enum LibrarySearchIndex {
         // say which; otherwise every row of the kinds that changed. During
         // background warmUp (`!exact`) with bulk or full-table reads, run the
         // SwiftData fetch off the main thread so `after import` never stalls.
+        let voiceEnabled = VoiceMemoriesFlag.isEnabled
         let mark: LibraryStore.SearchSourceMark = store.searchSourceMark
+        if state.voiceMemoriesEnabled != voiceEnabled {
+            state.voiceMemoriesEnabled = voiceEnabled
+            state.cancelWrittenRead()
+            if voiceEnabled && state.writtenMark != mark {
+                state.writtenMark = nil
+                state.sourceRevisions[voiceMemoryEntity] = nil
+            } else {
+                var voiceRecords: [String: WrittenTextIndex.Book.Record?] = [:], dirtyVoiceMedia = Set<String>()
+                if voiceEnabled {
+                    state.sourceRevisions[voiceMemoryEntity] = store.searchSourceRevision(of: voiceMemoryEntity)
+                    readAll(voiceMemoryEntity, state: state, context: context, dirtyBlindBoxMediaIDs: &dirtyVoiceMedia, into: &voiceRecords)
+                } else {
+                    for row in state.rowsByEntity[voiceMemoryEntity] ?? [] { forget(row, in: state, dirtyBlindBoxMediaIDs: &dirtyVoiceMedia, into: &voiceRecords) }
+                }
+                state.memoryTracker.flush(dirtyMediaIDs: dirtyVoiceMedia, into: &voiceRecords, voiceMemoriesEnabled: voiceEnabled)
+                let voiceChanges = state.book.set(voiceRecords)
+                if !voiceChanges.isEmpty { touched.formUnion(state.photos(reachedBy: voiceChanges)) }
+            }
+        }
         if state.writtenMark != mark {
             let incremental = state.writtenMark.flatMap { store.searchSourceChanges(of: writtenEntitySet, since: $0) }
             let smallIncremental: Bool = incremental.map { $0.saved.count + $0.deleted.count <= 32 } ?? false
@@ -1794,6 +1889,7 @@ enum LibrarySearchIndex {
             var savedByEntity: [String: [PersistentIdentifier]] = [:]
             for row in rows.saved { savedByEntity[row.entityName, default: []].append(row) }
             for (entity, rows) in savedByEntity {
+                if entity == voiceMemoryEntity && !state.voiceMemoriesEnabled { continue }
                 readRows(entity, rows, state: state, context: context, dirtyBlindBoxMediaIDs: &dirtyBlindBoxMediaIDs, into: &records)
             }
             for entity in writtenEntities { state.sourceRevisions[entity] = store.searchSourceRevision(of: entity) }
@@ -1802,10 +1898,11 @@ enum LibrarySearchIndex {
                 let key: Int = store.searchSourceRevision(of: entity)
                 guard state.sourceRevisions[entity] != key else { continue }
                 state.sourceRevisions[entity] = key
+                if entity == voiceMemoryEntity && !state.voiceMemoriesEnabled { continue }
                 readAll(entity, state: state, context: context, dirtyBlindBoxMediaIDs: &dirtyBlindBoxMediaIDs, into: &records)
             }
         }
-        state.memoryTracker.flush(dirtyMediaIDs: dirtyBlindBoxMediaIDs, into: &records)
+        state.memoryTracker.flush(dirtyMediaIDs: dirtyBlindBoxMediaIDs, into: &records, voiceMemoriesEnabled: state.voiceMemoriesEnabled)
         state.writtenMark = mark
         let changes: WrittenTextIndex.Lookup.Changes = state.book.set(records)
         return changes.isEmpty ? [] : state.photos(reachedBy: changes)
@@ -1819,6 +1916,8 @@ enum LibrarySearchIndex {
         let memoryEntry: MemoryBlindBoxEntry?
         var isPhotoNoteRow: Bool = false
         var photoNoteEntry: PhotoNoteBlindBoxEntry? = nil
+        var isVoiceMemoryRow: Bool = false
+        var voiceMemoryEntry: VoiceMemoryBlindBoxEntry? = nil
     }
 
     private struct OffMainWrittenResult: Sendable {
@@ -1847,6 +1946,7 @@ enum LibrarySearchIndex {
                 var targetRevisions: [String: Int] = [:]
                 for entity in writtenEntities { targetRevisions[entity] = store.searchSourceRevision(of: entity) }
 
+                let voiceEnabled = state.voiceMemoriesEnabled
                 let fullEntities: [String]
                 let savedByEntity: [String: [PersistentIdentifier]]
                 let deletedRows: [PersistentIdentifier]
@@ -1856,6 +1956,7 @@ enum LibrarySearchIndex {
                     deletedRows = Array(rows.deleted)
                     var grouped: [String: [PersistentIdentifier]] = [:]
                     for row in rows.saved {
+                        if row.entityName == voiceMemoryEntity && !voiceEnabled { continue }
                         grouped[row.entityName, default: []].append(row)
                         if let id = state.rowIDs[row] { knownRowIDs[row] = id }
                     }
@@ -1864,7 +1965,7 @@ enum LibrarySearchIndex {
                     deletedRows = []
                     savedByEntity = [:]
                     fullEntities = writtenEntities.filter { (entity: String) -> Bool in
-                        state.sourceRevisions[entity] != targetRevisions[entity]
+                        (entity != voiceMemoryEntity || voiceEnabled) && state.sourceRevisions[entity] != targetRevisions[entity]
                     }
                 }
 
@@ -1896,6 +1997,8 @@ enum LibrarySearchIndex {
                                     isPhotoNoteRow: true,
                                     photoNoteEntry: Self.photoNoteBlindBoxEntry(of: note)
                                 ))
+                            } else if let voice = model as? VoiceMemory {
+                                rows.append(OffMainWrittenRow(row: model.persistentModelID, id: voice.id, records: [], isMemoryRow: false, memoryEntry: nil, isVoiceMemoryRow: true, voiceMemoryEntry: Self.voiceMemoryBlindBoxEntry(of: voice)))
                             } else if let parsed = Self.records(of: model) {
                                 rows.append(OffMainWrittenRow(
                                     row: model.persistentModelID,
@@ -1929,6 +2032,7 @@ enum LibrarySearchIndex {
                             switch entity {
                             case String(describing: Memory.self): models = (try? bgContext.fetch(FetchDescriptor<Memory>(predicate: #Predicate { chunk.contains($0.id) }))) ?? []
                             case String(describing: PhotoNote.self): models = (try? bgContext.fetch(FetchDescriptor<PhotoNote>(predicate: #Predicate { chunk.contains($0.id) }))) ?? []
+                            case voiceMemoryEntity: models = (try? bgContext.fetch(FetchDescriptor<VoiceMemory>(predicate: #Predicate { chunk.contains($0.id) }))) ?? []
                             case String(describing: CollectionMemory.self): models = (try? bgContext.fetch(FetchDescriptor<CollectionMemory>(predicate: #Predicate { chunk.contains($0.id) }))) ?? []
                             case String(describing: PlaceNote.self): models = (try? bgContext.fetch(FetchDescriptor<PlaceNote>(predicate: #Predicate { chunk.contains($0.id) }))) ?? []
                             case String(describing: Comment.self): models = (try? bgContext.fetch(FetchDescriptor<Comment>(predicate: #Predicate { chunk.contains($0.id) }))) ?? []
@@ -1959,6 +2063,8 @@ enum LibrarySearchIndex {
                                         isPhotoNoteRow: true,
                                         photoNoteEntry: Self.photoNoteBlindBoxEntry(of: note)
                                     ))
+                                } else if let voice = model as? VoiceMemory {
+                                    incFound.append(OffMainWrittenRow(row: row, id: voice.id, records: [], isMemoryRow: false, memoryEntry: nil, isVoiceMemoryRow: true, voiceMemoryEntry: Self.voiceMemoryBlindBoxEntry(of: voice)))
                                 } else if let parsed = Self.records(of: model) {
                                     incFound.append(OffMainWrittenRow(
                                         row: row,
@@ -2016,6 +2122,11 @@ enum LibrarySearchIndex {
                         state.rowsByEntity[item.row.entityName, default: []].insert(item.row)
                         return
                     }
+                    if item.isVoiceMemoryRow {
+                        state.memoryTracker.setVoiceMemory(row: item.row, entry: item.voiceMemoryEntry, dirtyMediaIDs: &dirtyBlindBoxMediaIDs, into: &records)
+                        state.rowIDs[item.row] = item.id; state.rowsByEntity[item.row.entityName, default: []].insert(item.row)
+                        return
+                    }
                     let newKeys: [String] = item.records.map(\.0)
                     for key in state.recordKeysByRow[item.row] ?? [] where !newKeys.contains(key) {
                         records[key] = .some(nil)
@@ -2037,7 +2148,7 @@ enum LibrarySearchIndex {
                 for row in read.incrementalMissing { forget(row, in: state, dirtyBlindBoxMediaIDs: &dirtyBlindBoxMediaIDs, into: &records) }
                 for item in read.incrementalFound { applyRow(item) }
 
-                state.memoryTracker.flush(dirtyMediaIDs: dirtyBlindBoxMediaIDs, into: &records)
+                state.memoryTracker.flush(dirtyMediaIDs: dirtyBlindBoxMediaIDs, into: &records, voiceMemoriesEnabled: state.voiceMemoriesEnabled)
                 for (entity, rev) in targetRevisions { state.sourceRevisions[entity] = rev }
                 state.writtenMark = targetMark
                 let changes: WrittenTextIndex.Lookup.Changes = state.book.set(records)
@@ -2382,6 +2493,11 @@ enum LibrarySearchIndex {
         )
     }
 
+    nonisolated private static func voiceMemoryBlindBoxEntry(of voice: VoiceMemory) -> VoiceMemoryBlindBoxEntry? {
+        guard let raw = voice.transcript, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return VoiceMemoryBlindBoxEntry(id: voice.id, mediaID: voice.mediaID, text: raw, isOwn: AuthorNames.isLocal(voice.authorAccountID))
+    }
+
     /// The records one non-`Memory`/`PhotoNote` row gives, by key: a day or trip
     /// memory, comment or trip name gives one; a place note two when its
     /// stored key no longer matches its name. `Memory` and `PhotoNote` rows are
@@ -2447,6 +2563,12 @@ enum LibrarySearchIndex {
             state.rowsByEntity[row.entityName, default: []].insert(row)
             return
         }
+        if let voice = model as? VoiceMemory {
+            state.rowsRead += 1
+            state.memoryTracker.setVoiceMemory(row: row, entry: Self.voiceMemoryBlindBoxEntry(of: voice), dirtyMediaIDs: &dirtyBlindBoxMediaIDs, into: &changes)
+            state.rowIDs[row] = voice.id; state.rowsByEntity[row.entityName, default: []].insert(row)
+            return
+        }
         guard let read = records(of: model) else { return }
         state.rowsRead += 1
         let newKeys: [String] = read.records.map(\.0)
@@ -2466,6 +2588,7 @@ enum LibrarySearchIndex {
     ) {
         state.memoryTracker.set(row: row, entry: nil, dirtyMediaIDs: &dirtyBlindBoxMediaIDs, into: &changes)
         state.memoryTracker.setPhotoNote(row: row, entry: nil, dirtyMediaIDs: &dirtyBlindBoxMediaIDs, into: &changes)
+        state.memoryTracker.setVoiceMemory(row: row, entry: nil, dirtyMediaIDs: &dirtyBlindBoxMediaIDs, into: &changes)
         for key in state.recordKeysByRow.removeValue(forKey: row) ?? [] { changes[key] = .some(nil) }
         state.rowIDs[row] = nil
         state.rowsByEntity[row.entityName]?.remove(row)
@@ -2476,6 +2599,7 @@ enum LibrarySearchIndex {
         switch entity {
         case String(describing: Memory.self): return (try? context.fetch(FetchDescriptor<Memory>())) ?? []
         case String(describing: PhotoNote.self): return (try? context.fetch(FetchDescriptor<PhotoNote>())) ?? []
+        case voiceMemoryEntity: return (try? context.fetch(FetchDescriptor<VoiceMemory>())) ?? []
         case String(describing: CollectionMemory.self): return (try? context.fetch(FetchDescriptor<CollectionMemory>())) ?? []
         case String(describing: PlaceNote.self): return (try? context.fetch(FetchDescriptor<PlaceNote>())) ?? []
         case String(describing: Comment.self): return (try? context.fetch(FetchDescriptor<Comment>())) ?? []
@@ -2531,6 +2655,7 @@ enum LibrarySearchIndex {
             switch entity {
             case String(describing: Memory.self): models = (try? context.fetch(FetchDescriptor<Memory>(predicate: #Predicate { chunk.contains($0.id) }))) ?? []
             case String(describing: PhotoNote.self): models = (try? context.fetch(FetchDescriptor<PhotoNote>(predicate: #Predicate { chunk.contains($0.id) }))) ?? []
+            case voiceMemoryEntity: models = (try? context.fetch(FetchDescriptor<VoiceMemory>(predicate: #Predicate { chunk.contains($0.id) }))) ?? []
             case String(describing: CollectionMemory.self): models = (try? context.fetch(FetchDescriptor<CollectionMemory>(predicate: #Predicate { chunk.contains($0.id) }))) ?? []
             case String(describing: PlaceNote.self): models = (try? context.fetch(FetchDescriptor<PlaceNote>(predicate: #Predicate { chunk.contains($0.id) }))) ?? []
             case String(describing: Comment.self): models = (try? context.fetch(FetchDescriptor<Comment>(predicate: #Predicate { chunk.contains($0.id) }))) ?? []

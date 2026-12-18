@@ -549,4 +549,80 @@ final class PhoneOwnZoneTests: XCTestCase {
         await fulfillment(of: [changed], timeout: 2)
         XCTAssertNotNil(session.shelf.chapter(id: "later-trip"))
     }
+
+    // MARK: 6. PS-2 Stage-3 phone own-zone library push-back (while delete guard stays intact)
+
+    func testPhoneOwnZoneStage3PushesNewPhoneTripAndMediaBackToMacAndStillBlocksLocalDeletes() async throws {
+        let t0 = Date(timeIntervalSince1970: 1_714_560_000)
+        let key = Data(repeating: 0x51, count: 32)
+        let ownZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+        let accounts = SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: "_synthetic-partner")
+
+        let phoneContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        let macContainer = try MomentsPersistence.makeContainer(inMemory: true)
+
+        let phoneCtx = phoneContainer.mainContext
+        let phoneTrip = Trip(id: "t-phone-new", name: "Phone Trip", startDate: t0, endDate: t0, updatedAt: t0, updatedBy: MomentsAccount.localID)
+        let phonePhoto = MediaItem(id: "m-phone-new", captureDate: t0, kind: .photo, source: .file, tripID: "t-phone-new", updatedAt: t0, updatedBy: MomentsAccount.localID, localDayKey: "2024-05-01")
+        phonePhoto.sourceRaw = SyncModelCoding.sharedSourceRaw
+        phonePhoto.ownerAccountID = MomentsAccount.localID
+        phonePhoto.trip = phoneTrip
+        phoneCtx.insert(phoneTrip)
+        phoneCtx.insert(phonePhoto)
+        try phoneCtx.save()
+
+        let phoneEngine = try CloudSyncEngine.makeForTesting(
+            container: phoneContainer,
+            scope: .privateDatabase,
+            zones: [
+                CloudSyncEngine.ZoneRegistration(
+                    space: .own,
+                    zoneID: ownZoneID,
+                    stateFolder: temporaryFolder("ps2-phone-own"),
+                    phonePushOnly: true,
+                    isOwner: true,
+                    recordNameKey: key
+                ),
+            ],
+            accounts: accounts,
+            previews: SharedPreviewFiles(folder: temporaryFolder("ps2-phone-previews"))
+        )
+        let macEngine = try CloudSyncEngine.makeForTesting(
+            container: macContainer,
+            scope: .privateDatabase,
+            zones: [
+                CloudSyncEngine.ZoneRegistration(
+                    space: .own,
+                    zoneID: ownZoneID,
+                    stateFolder: temporaryFolder("ps2-mac-own"),
+                    recordNameKey: key
+                ),
+            ],
+            accounts: accounts,
+            previews: SharedPreviewFiles(folder: temporaryFolder("ps2-mac-previews"))
+        )
+
+        await phoneEngine.phoneSyncPrepare(
+            saved: [SyncRecordKey(.trip, "t-phone-new"), SyncRecordKey(.mediaItem, "m-phone-new")],
+            deleted: []
+        )
+        let phoneOut = await phoneEngine.testBuildOutgoingRecords(for: .own, now: t0)
+        XCTAssertTrue(phoneOut.saves.contains { $0.recordType == "OwnTrip" })
+        XCTAssertTrue(phoneOut.saves.contains { $0.recordType == "OwnMediaItem" })
+        XCTAssertTrue(phoneOut.saves.allSatisfy { OwnZoneRecordName.isKeyed($0.recordID.recordName) })
+
+        await macEngine.testApplyFetched(modifications: phoneOut.saves)
+        let macCtx = macContainer.mainContext
+        XCTAssertEqual(try macCtx.fetch(FetchDescriptor<Trip>()).map(\.id), ["t-phone-new"])
+        XCTAssertEqual(try macCtx.fetch(FetchDescriptor<MediaItem>()).map(\.id), ["m-phone-new"])
+
+        // Confirm saves into phone's base, then verify local deletion of phone's own trip/media STILL emits 0 deletes.
+        await phoneEngine.testApplyFetched(modifications: phoneOut.saves)
+        await phoneEngine.phoneSyncPrepare(
+            saved: [],
+            deleted: [SyncRecordKey(.trip, "t-phone-new"), SyncRecordKey(.mediaItem, "m-phone-new")]
+        )
+        let deleteBatch = await phoneEngine.testBuildOutgoingRecords(for: .own, now: t0.addingTimeInterval(30))
+        XCTAssertTrue(deleteBatch.deletes.isEmpty, "Stage-3 phone own-zone must never propagate local trip/media deletes")
+    }
 }

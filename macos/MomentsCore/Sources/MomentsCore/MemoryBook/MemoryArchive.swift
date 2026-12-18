@@ -178,7 +178,8 @@ public enum MemoryArchive {
                 photos: .withMemories,
                 includesChapterAndDayMemories: options.includesChapterAndDayMemories,
                 includesPlaceNotes: options.includesPlaceNotes,
-                includesComments: options.includesComments
+                includesComments: options.includesComments,
+                includesPartnerWriting: options.includesPartnerWriting
             )).days
             // The archive names days by their date, not by number.
             for index in prepared.indices { prepared[index].number = nil }
@@ -191,7 +192,7 @@ public enum MemoryArchive {
             for chapter in chapters {
                 var chapter = chapter
                 if !options.includesChapterAndDayMemories { chapter.memories = [] }
-                chapter.memories = chapter.memories.filter { !$0.text.isBlank }
+                chapter.memories = chapter.memories.filter { !$0.text.isBlank && (options.includesPartnerWriting || $0.isOwn) }
                 let chapterDays = cleaned(days(for: chapter.id, opening: nil))
                 if chapterDays.isEmpty, chapter.memories.isEmpty { continue }
                 sections.append(Section(chapter: chapter, days: chapterDays))
@@ -249,7 +250,7 @@ public enum MemoryArchive {
             }
         }
         let placeNotes = options.includesPlaceNotes
-            ? input.placeNotes.filter { !$0.text.isBlank }.sorted { $0.placeName.localizedStandardCompare($1.placeName) == .orderedAscending }
+            ? input.placeNotes.filter { !$0.text.isBlank && (options.includesPartnerWriting || $0.isOwn) }.sorted { $0.placeName.localizedStandardCompare($1.placeName) == .orderedAscending }
             : []
         if !placeNotes.isEmpty {
             lines.append("")

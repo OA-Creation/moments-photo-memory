@@ -89,6 +89,9 @@ private struct PhoneSessionView: View {
     @State private var photoZoomRegistry = PhonePhotoZoomSourceRegistry()
     @State private var routeFreezeToken: TransitionFreezeGate.Token?
     @State private var routeFreezeTask: Task<Void, Never>?
+    #if DEBUG
+    @State private var didOpenLaunchYearRecapPDF = false
+    #endif
 
     var body: some View {
         Group {
@@ -113,6 +116,17 @@ private struct PhoneSessionView: View {
                     session.noteChaptersLoaded()
                     router.retryPending(in: session.shelf, dailyCirclesEnabled: session.daily.isDailyCirclesEnabled)
                     checkForNewPartnerActivity()
+                    #if DEBUG
+                    if !didOpenLaunchYearRecapPDF,
+                       ProcessInfo.processInfo.arguments.contains("-MomentsPhoneYearRecapPDF"),
+                       router.yearRecapPDFRequest == nil,
+                       let latestYear = session.exportService.availableRecapYears().first {
+                        didOpenLaunchYearRecapPDF = true
+                        let years = session.exportService.availableRecapYears()
+                        let covers = Set(session.shelf.cards.compactMap { session.shelf.resolvedCoverPhotoID(for: $0.id) ?? session.shelf.chapter(id: $0.id)?.cover?.id })
+                        router.showYearRecapPDF(initialYear: latestYear, availableYears: years, coverIDs: covers)
+                    }
+                    #endif
                 }
                 .task(id: session.people.buildKey) {
                     session.people.refreshIfNeeded()
@@ -120,11 +134,16 @@ private struct PhoneSessionView: View {
                 .onChange(of: session.actions.commentsRevision) { (_: Int, _: Int) in
                     checkForNewPartnerActivity()
                 }
+                .onChange(of: session.actions.voiceRevision) { (_: Int, _: Int) in
+                    if session.actions.isVoiceMemoriesEnabled {
+                        checkForNewPartnerActivity()
+                    }
+                }
                 .onChange(of: session.shelf.revision) { (_: Int, _: Int) in
                     checkForNewPartnerActivity()
                     session.daily.refresh()
                 }
-                .onChange(of: session.sharing?.effectiveSharedTripIDs) { (_: Set<String>?, _: Set<String>?) in
+                .onChange(of: session.status.sharedTripIDs) { (_: Set<String>, _: Set<String>) in
                     session.syncSharedChapterIDs()
                 }
                 .onChange(of: session.sharing?.isOwnZoneActive) { (_: Bool?, active: Bool?) in
@@ -152,6 +171,14 @@ private struct PhoneSessionView: View {
         }
         .sheet(isPresented: rootSettingsSheetBinding) {
             SettingsPage(partnerFace: session.people.partnerAvatarImage())
+        }
+        .sheet(item: $router.yearRecapPDFRequest) { (request: PhoneRouter.YearRecapPDFRequest) in
+            PhoneYearRecapPDFSheet(
+                initialYear: request.initialYear,
+                availableYears: request.availableYears,
+                coverIDs: request.coverIDs
+            )
+            .presentationDetents([.fraction(0.75), .large])
         }
         .onChange(of: storedPartnerName) { (_: String, _: String) in
             session.publishShareInboxContext()
@@ -762,6 +789,8 @@ enum PhonePartnerActivityTracker {
         var activities: [RecentActivityInput] = []
         let memoryDates: [String: Date] = actions.memoryUpdatedDates()
         let commentsByMemory: [String: [PhoneComment]] = actions.commentsByMemoryID()
+        let voicesByPhoto = actions.voiceRecordsByPhotoID()
+        let voiceEnabled = actions.isVoiceMemoriesEnabled
 
         for card in shelf.cards {
             guard let chapter = shelf.chapter(id: card.id) else { continue }
@@ -773,7 +802,9 @@ enum PhonePartnerActivityTracker {
                     chapterStartDate: chapter.startDate,
                     memoryDates: memoryDates,
                     commentsByMemory: commentsByMemory,
-                    ritualsEnabled: ritualsEnabled
+                    voicesByPhotoID: voicesByPhoto,
+                    ritualsEnabled: ritualsEnabled,
+                    voiceMemoriesEnabled: voiceEnabled
                 ))
             }
         }
@@ -783,7 +814,7 @@ enum PhonePartnerActivityTracker {
     static func partnerActivityIDs(in activities: [RecentActivityInput]) -> Set<String> {
         var ids: Set<String> = []
         for item in activities where !item.isOwn {
-            if !RecentFeed.previewLine(item.text).isEmpty {
+            if item.kind == .voiceMemory || !RecentFeed.previewLine(item.text).isEmpty {
                 ids.insert(item.id)
             }
         }
@@ -801,7 +832,7 @@ enum PhonePartnerActivityTracker {
         let fresh: [RecentActivityInput] = activities.filter { (item: RecentActivityInput) -> Bool in
             guard !item.isOwn,
                   !previousIDs.contains(item.id),
-                  !RecentFeed.previewLine(item.text).isEmpty else {
+                  (item.kind == .voiceMemory || !RecentFeed.previewLine(item.text).isEmpty) else {
                 return false
             }
             return seen.insert(item.id).inserted

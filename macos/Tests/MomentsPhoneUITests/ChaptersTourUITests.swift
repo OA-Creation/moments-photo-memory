@@ -5,7 +5,7 @@ import XCTest
 /// empty state.
 final class ChaptersTourUITests: PhoneTourCase {
     func test03Chapters() {
-        begin("03", "篇章")
+        begin("03", "篇章", more: ["-MomentsCoupleRituals", "NO"])
         if openTab("tab.chapters") {
             shot("01", "篇章（三个篇章）", when: "chapters.card", else: "「篇章」里没有篇章卡")
             if let footprintsBar = find("chapters.footprints.bar", timeout: 5) {
@@ -74,6 +74,21 @@ final class ChaptersTourUITests: PhoneTourCase {
         } else {
             missing("07", "想去的地方半屏清单", "未能打开足迹地图")
             missing("08", "添加一个想去的地方", "未能打开足迹地图")
+        }
+        if app.state != .notRunning { app.terminate() }
+        launch(language: language, more: ["-MomentsCoupleRituals", "NO", "-MomentsUITestRecapHintDate", "2000-12-15", "-MomentsPhoneUITestRecapSamples"])
+        if openTab("tab.chapters"), let switcher = find("chapters.modePicker", timeout: 5), switcher.buttons.count >= 2 {
+            switcher.buttons.element(boundBy: 1).tap()
+            shot("09", "篇章 · 年度回顾与三组自动专题", when: "recap.page", else: "切到「回顾」后没有显示年度回顾页")
+            if let bothFav = find("recap.smart.bothFavorited", timeout: 5) {
+                bothFav.tap()
+                shot("10", "自动专题 · 两人都收藏", when: "recap.smart.page", else: "点「两人都收藏」后没有打开专题页")
+            } else {
+                missing("10", "自动专题 · 两人都收藏", "年度回顾页没有「两人都收藏」卡片")
+            }
+        } else {
+            missing("09", "篇章 · 年度回顾与三组自动专题", "「篇章」顶部没有「书架 | 回顾」切换")
+            missing("10", "自动专题 · 两人都收藏", "「篇章」顶部没有「书架 | 回顾」切换")
         }
         finish()
     }

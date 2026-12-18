@@ -91,6 +91,7 @@ enum PhoneSettingsCachePolicy {
 /// presentation rules live in `PhoneSettingsRule`.
 struct SettingsPage: View {
     private enum Subpage: Hashable {
+        case sharingManage
         case aiModel
         case personBindings
         case diagnostics(ShownDiagnosticsReport)
@@ -301,6 +302,16 @@ struct SettingsPage: View {
             .accessibilityIdentifier("settings")
         } destination: { (subpage: Subpage) in
             switch subpage {
+            case .sharingManage:
+                PhoneSharingManageView(
+                    partnerFace: effectivePartnerFace,
+                    lastSync: effectiveLastSync,
+                    storageFull: effectiveStorageFull,
+                    syncError: effectiveSyncError,
+                    isSyncing: effectiveIsSyncing,
+                    onSyncNow: { triggerSyncNow() },
+                    onOpenDiagnostics: { openDiagnostics() }
+                )
             case .aiModel:
                 PhoneAIModelSheet(isPushed: true, onCommit: {
                     translationSettings.reload()
@@ -381,9 +392,21 @@ struct SettingsPage: View {
 
     private func sharingSection(_ model: PhoneSettingsRule.Presentation) -> some View {
         Section {
-            partnerRow(model)
+            if status.facts.account == .signedIn {
+                NavigationLink(value: Subpage.sharingManage) {
+                    partnerRow(model)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("settings.partner")
                 .listRowBackground(Paper.well)
                 .listRowSeparatorTint(Paper.line)
+            } else {
+                partnerRow(model)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("settings.partner")
+                    .listRowBackground(Paper.well)
+                    .listRowSeparatorTint(Paper.line)
+            }
             if model.showsSyncRow {
                 syncRow(model)
                     .listRowBackground(Paper.well)
@@ -397,7 +420,7 @@ struct SettingsPage: View {
         } footer: {
             VStack(alignment: .leading, spacing: 6) {
                 Text(
-                    "Sharing sends clear previews and manages cache automatically so it stays light on storage. Turn on auto-save to keep your partner’s shared photos in Apple Photos too. Invite your partner and choose chapters to share on your Mac.",
+                    "Sharing sends clear previews and manages cache automatically so it stays light on storage. Turn on auto-save to keep your partner’s shared photos in Apple Photos too. You can invite your partner and manage shared chapters on either Mac or iPhone.",
                     tableName: "Settings"
                 )
                 .font(.footnote)
@@ -495,8 +518,6 @@ struct SettingsPage: View {
             }
         }
         .padding(.vertical, 2)
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("settings.partner")
     }
 
     private func partnerIdentityText(_ model: PhoneSettingsRule.Presentation) -> some View {
@@ -598,7 +619,7 @@ struct SettingsPage: View {
     }
 
     private func syncInlineRow(_ model: PhoneSettingsRule.Presentation, showsSyncAction: Bool) -> some View {
-        let statusText: String = syncSummaryText(model.syncStatus)
+        let statusText: String = Self.syncSummaryText(model.syncStatus)
         let statusColor: Color = model.syncIsProblem ? Paper.accent : Paper.muted
 
         return ViewThatFits(in: .horizontal) {
@@ -1378,7 +1399,7 @@ struct SettingsPage: View {
         }
     }
 
-    private func syncSummaryText(_ status: PhoneSettingsRule.SyncStatus) -> String {
+    static func syncSummaryText(_ status: PhoneSettingsRule.SyncStatus) -> String {
         switch status {
         case .storageFull:
             return String(localized: "iCloud storage is full. Changes are kept on this iPhone and upload by themselves once there is space.")

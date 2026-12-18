@@ -161,7 +161,8 @@ struct ChapterReadDaySection: View {
 
     private func featuredPhotoBlock(_ photo: TimelineItemSnapshot) -> some View {
         let written: [TimelineMemorySnippet] = writtenMemories(of: photo)
-        let writers: PhoneWriters? = phoneWriters(of: written)
+        let visibleVoices: [VoiceStripItem] = visibleVoiceMemories(for: photo)
+        let writers: PhoneWriters? = phoneWriters(of: written, voices: visibleVoices)
         let placeName: String? = placeNameByPhotoID[photo.id] ?? photo.placeHint
         let aspect: CGFloat = singleTileAspectRatio(for: photo.id, defaultRatio: 4.0 / 3.0)
 
@@ -174,10 +175,11 @@ struct ChapterReadDaySection: View {
                 placeName: placeName
             )
 
-            if placeName != nil || photo.date != nil || !written.isEmpty {
+            if placeName != nil || photo.date != nil || !written.isEmpty || !visibleVoices.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
-                    if placeName != nil || photo.date != nil {
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    let showsOpened = PhoneCoupleRitualPolicy.showsOpenedTogetherBadge(for: photo, enabled: ritualsEnabled)
+                    if placeName != nil || photo.date != nil || showsOpened {
+                        let metaRow = HStack(alignment: .firstTextBaseline, spacing: 6) {
                             if let placeName, !placeName.isEmpty {
                                 Text(verbatim: placeName)
                                     .font(.footnote.weight(.semibold))
@@ -190,15 +192,44 @@ struct ChapterReadDaySection: View {
                             }
                         }
                         .accessibilityElement(children: .combine)
+                        if showsOpened {
+                            HStack(alignment: .firstTextBaseline, spacing: 6) { metaRow; Spacer(minLength: 4); PhoneOpenedTogetherBadge(itemID: photo.id) }
+                        } else { metaRow }
                     }
 
                     ForEach(written) { (memory: TimelineMemorySnippet) in
                         memoryEntry(memory, on: photo)
                     }
+
+                    if !visibleVoices.isEmpty {
+                        PhoneVoiceStripsList(items: visibleVoices, compact: true, glossary: translationGlossary)
+                            .accessibilityIdentifier("chapter.voice.list.\(photo.id)")
+                    }
                 }
                 .padding(.horizontal, PhoneMetrics.textInset - PhoneMetrics.screenInset)
             }
         }
+    }
+
+    private func visibleVoiceMemories(for photo: TimelineItemSnapshot) -> [VoiceStripItem] {
+        guard actions.isVoiceMemoriesEnabled else { return [] }
+        let masksPartner = PhoneCoupleRitualPolicy.isAnsweringBlindBox(
+            for: photo, savedOwnMemoryText: actions.savedOwnMemoryText(for: photo.id), enabled: ritualsEnabled
+        )
+        let split = PhoneVoiceGestureRule.visibleVoices(
+            actions.voiceMemories(for: photo.id, myName: myName, partnerName: partnerName),
+            masksPartner: masksPartner
+        )
+        return split.own + split.partner
+    }
+
+    private func phoneWriters(of memories: [TimelineMemorySnippet], voices: [VoiceStripItem]) -> PhoneWriters? {
+        guard !voices.isEmpty else { return phoneWriters(of: memories) }
+        let hasOwn = memories.contains(where: \.isOwn) || voices.contains(where: \.isOwn)
+        let hasPartner = memories.contains { !$0.isOwn } || voices.contains { !$0.isOwn }
+        if hasOwn && hasPartner { return .both }
+        if hasOwn { return .me }
+        return hasPartner ? .partner : nil
     }
 
     private func memoryEntry(_ memory: TimelineMemorySnippet, on photo: TimelineItemSnapshot) -> some View {
@@ -217,32 +248,21 @@ struct ChapterReadDaySection: View {
                         .font(.caption)
                         .foregroundStyle(Paper.muted)
                 }
+                if ritualsEnabled, memory.isOwn, !memory.memoryID.isEmpty {
+                    Spacer(minLength: 4)
+                    PhoneOwnMemoryPartnerStampBadge(memoryID: memory.memoryID, partnerName: AuthorNames.label(isOwn: false, myName: myName, partnerName: partnerName))
+                }
             }
 
             if display.isMasked {
-                HStack(alignment: .top, spacing: 6) {
-                    Image(systemName: "envelope")
-                        .font(.caption)
-                        .foregroundStyle(Paper.partner)
-                        .inlineIcon()
-                        .accessibilityHidden(true)
-                    Text(verbatim: display.text)
-                        .font(.caption)
-                        .foregroundStyle(Paper.muted)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Paper.well, in: RoundedRectangle(cornerRadius: PhoneRadius.field, style: .continuous))
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("chapter.memory.masked")
+                PhoneBlindBoxVeilCard(partnerName: author, placeholderText: display.text, accessibilityID: "chapter.memory.masked")
             } else if memory.isOwn {
                 Text(verbatim: display.text)
                     .font(PaperType.memory)
                     .foregroundStyle(Paper.ink)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("chapter.memory")
+                if PhoneCoupleRitualPolicy.isWaitingForPartner(for: photo, enabled: ritualsEnabled) { PhoneWaitingForPartnerLabel(itemID: photo.id) }
             } else {
                 let memoryItemID: String = memory.memoryID.isEmpty ? memory.id : memory.memoryID
                 ChapterReadTranslatedTextLeaf(
@@ -261,6 +281,7 @@ struct ChapterReadDaySection: View {
                     onOpenAISettings: onOpenAISettings,
                     accessibilityIDPrefix: "chapter.memory"
                 )
+                if ritualsEnabled, !memory.memoryID.isEmpty { PhonePartnerMemoryStampsView(memoryID: memory.memoryID) }
             }
 
             if display.showsComments, !memory.memoryID.isEmpty {

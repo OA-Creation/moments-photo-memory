@@ -1,5 +1,6 @@
 // high-risk: sharing: the sharing lab's hooks, which drive the whole sharing flow in a debug build
 #if DEBUG
+import AVFoundation
 import CloudKit
 import CoreGraphics
 import Foundation
@@ -20,11 +21,10 @@ import UniformTypeIdentifiers
 /// lets it touch iCloud.
 enum SharingLab {
     static let argument = "-MomentsSharingLab"
+    static let phonePushOnlyArgument = "-MomentsPhonePushOnly"
 
     /// The mailbox folder from the launch arguments, if this is a lab run.
-    static var folder: URL? {
-        folder(arguments: ProcessInfo.processInfo.arguments)
-    }
+    static var folder: URL? { folder(arguments: ProcessInfo.processInfo.arguments) }
 
     static func folder(arguments: [String]) -> URL? {
         guard let index = arguments.firstIndex(of: argument), index + 1 < arguments.count else { return nil }
@@ -34,6 +34,11 @@ enum SharingLab {
     }
 
     static var isEnabled: Bool { folder != nil }
+    /// Debug lab iPhone push-only sync mode; honored only alongside `-MomentsSharingLab`.
+    static var isPhonePushOnly: Bool { isPhonePushOnly(arguments: ProcessInfo.processInfo.arguments) }
+    static func isPhonePushOnly(arguments: [String]) -> Bool {
+        folder(arguments: arguments) != nil && arguments.contains(phonePushOnlyArgument)
+    }
 
     /// Which CloudKit environment this build's signature points at:
     /// "development", "production", or "none" for an unsigned build.
@@ -129,6 +134,8 @@ final class SharingLabRemote {
     private let previews: SharedPreviewFiles?
     /// Where own-zone person avatars live; a temporary folder in tests.
     private let avatars: PersonAvatarFiles?
+    /// Where voice memory audio files (`Own/` and `Cache/`) live.
+    private let voiceAudioRoot: URL
     /// The CloudKit environment of this build; tests set it.
     private let environment: () -> String
     /// The library the `backup` and `restoreBackup` steps work on: the
@@ -164,6 +171,7 @@ final class SharingLabRemote {
         let remote = SharingLabRemote(
             mailbox: mailbox, sharing: sharing, container: container, originals: originals,
             previews: SharedPreviewFiles.standard, avatars: PersonAvatarFiles.standard,
+            voiceAudioRoot: VoiceAudioStore.shared.rootFolder,
             environment: { SharingLab.cloudEnvironment },
             library: try? LibraryLocation.live()
         )
@@ -178,6 +186,7 @@ final class SharingLabRemote {
         originals: URL,
         previews: SharedPreviewFiles?,
         avatars: PersonAvatarFiles? = nil,
+        voiceAudioRoot: URL? = nil,
         environment: @escaping () -> String,
         library: LibraryLocation? = nil
     ) {
@@ -187,6 +196,7 @@ final class SharingLabRemote {
         self.originals = originals
         self.previews = previews
         self.avatars = avatars
+        self.voiceAudioRoot = voiceAudioRoot ?? VoiceAudioStore.shared.rootFolder
         self.environment = environment
         self.library = library
     }
@@ -234,6 +244,10 @@ final class SharingLabRemote {
         case "deletePhoto":
             try deletePhoto(photoID: command.argument("photo"))
             return snapshot()
+        case "phoneCreatePrivateChapter": try requirePhonePushOnly(); return try phoneCreatePrivateChapter(command)
+        case "phoneAddMediaToTrip": try requirePhonePushOnly(); return try phoneAddMediaToTrip(command)
+        case "phoneRenameTrip": try requirePhonePushOnly(); return try phoneRenameTrip(command)
+        case "phoneLocalDeleteMedia": try requirePhonePushOnly(); return try phoneLocalDeleteMedia(command)
         case "fetchOwnPreview":
             try requireDevelopment()
             let photoID = try command.argument("photo")
@@ -417,6 +431,20 @@ final class SharingLabRemote {
             let enabled = try Self.parseBool(command.argument("enabled"), name: "enabled")
             sharing.testDailyCirclesEnabled = enabled
             var result = status(); result["dailyCirclesEnabled"] = .bool(enabled); return result
+        case "setVoiceMemories":
+            let enabled = try Self.parseBool(command.argument("enabled"), name: "enabled")
+            sharing.testVoiceMemoriesEnabled = enabled
+            var result = status(); result["voiceMemoriesEnabled"] = .bool(enabled); return result
+        case "seedVoiceMemory":
+            try seedVoiceMemory(command); return snapshot()
+        case "editVoiceTranscript":
+            try editVoiceTranscript(command); return snapshot()
+        case "evictVoiceCache":
+            VoiceAudioStore.removeAudioFiles(voiceIDs: [try command.argument("id")], bucket: .cache, in: voiceAudioRoot)
+            return snapshot()
+        case "fetchVoiceAudio":
+            try requireDevelopment()
+            return try await fetchVoiceAudio(command)
         case "writeComment":
             try writeComment(memoryID: command.argument("memory"), text: command.argument("text"), id: command.args["id"])
             return snapshot()
@@ -515,6 +543,12 @@ final class SharingLabRemote {
         }
     }
 
+    private func requirePhonePushOnly() throws {
+        guard sharing.phonePushOnly else {
+            throw SharingLabError.refused("phone lab command requires \(SharingLab.phonePushOnlyArgument)")
+        }
+    }
+
     static let defaultUnknownField = "labUnknownField"
 
     /// Ensures a lab unknown-field name is a valid CloudKit field identifier
@@ -545,7 +579,9 @@ final class SharingLabRemote {
             "version": .optional(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String),
             "sharedTrips": .array(sharing.sharedTripIDs.sorted().map { .string($0) }),
             "ownZoneActive": .bool(sharing.isOwnZoneActive),
+            "phonePushOnly": .bool(sharing.phonePushOnly),
             "dailyCirclesEnabled": .bool(sharing.labDailyCirclesEnabled),
+            "voiceMemoriesEnabled": .bool(sharing.labVoiceMemoriesEnabled),
             "joining": .optional(sharing.joining.map { (joining: SharingController.Joining) -> String in Self.joiningName(joining) }),
             "lastError": .optional(sharing.lastError),
             // The script reads this Mac's own lines from the system log by
@@ -744,6 +780,23 @@ final class SharingLabRemote {
             let targetLabel: String = { switch b.target { case .partner: return "partner"; case .circle(let id): return "circle:\(id)" } }()
             return .object(["personID": .string(b.personID), "target": .string(targetLabel), "autoSend": .bool(b.autoSend)])
         }
+        let voiceRoot = self.voiceAudioRoot
+        let voiceValues: [SharingLabValue] = ((try? context.fetch(FetchDescriptor<VoiceMemory>())) ?? [])
+            .sorted { $0.id < $1.id }
+            .map { v in
+                let found = VoiceAudioStore.existingAudioFileURL(for: v.id, in: voiceRoot)
+                return .object([
+                    "id": .string(v.id),
+                    "mediaID": .string(v.mediaID),
+                    "durationSeconds": .number(v.durationSeconds),
+                    "byteCount": .int(v.byteCount),
+                    "audioSHA256": .string(v.audioSHA256),
+                    "transcript": .optional(v.transcript),
+                    "hasAudio": .bool(found != nil),
+                    "hasCachedAudio": .bool(found?.bucket == .cache),
+                    "mine": .bool(AuthorNames.isLocal(v.authorAccountID)),
+                ])
+            }
         var result = status()
         result["trips"] = .array(tripValues)
         result["memories"] = .array(memoryValues)
@@ -764,6 +817,7 @@ final class SharingLabRemote {
         result["dailyReplies"] = .array(dailyReplyValues)
         result["dailyReactions"] = .array(dailyReactionValues)
         result["personBindings"] = .array(bindingValues)
+        result["voiceMemories"] = .array(voiceValues)
         return result
     }
 
@@ -841,6 +895,103 @@ final class SharingLabRemote {
             updatedBy: MomentsAccount.localID
         ))
         try context.save()
+    }
+
+    private func seedVoiceMemory(_ command: SharingLabCommand) throws {
+        let id = try command.argument("id")
+        let photoID = try command.argument("photo")
+        let transcript = command.args["transcript"].flatMap { $0.isEmpty ? nil : $0 }
+        let duration = command.args["duration"].flatMap(Double.init) ?? 1.2
+        try FileManager.default.createDirectory(at: originals, withIntermediateDirectories: true)
+        let tempM4A = originals.appending(path: "voice-\(id).m4a")
+        try Self.writeSyntheticM4A(to: tempM4A, durationSeconds: duration)
+        defer { try? FileManager.default.removeItem(at: tempM4A) }
+        let stored = try VoiceAudioStore.storeSyncedAudio(
+            from: tempM4A, voiceID: id, bucket: .own, in: voiceAudioRoot
+        )
+        let now = Date()
+        let context = container.mainContext
+        let targetID = id
+        if let existing = try context.fetch(FetchDescriptor<VoiceMemory>(predicate: #Predicate { $0.id == targetID })).first {
+            existing.mediaID = photoID
+            existing.durationSeconds = duration
+            existing.codecRaw = VoiceMemoryRules.defaultCodecRaw
+            existing.byteCount = stored.byteCount
+            existing.audioSHA256 = stored.sha256
+            existing.transcript = transcript
+            existing.transcriptLocale = transcript == nil ? nil : "en-US"
+            existing.transcriptStatusRaw = transcript == nil ? VoiceTranscriptState.ambient.rawValue : VoiceTranscriptState.ready.rawValue
+            existing.updatedAt = now
+        } else {
+            context.insert(VoiceMemory(
+                id: id,
+                mediaID: photoID,
+                authorAccountID: MomentsAccount.localID,
+                durationSeconds: duration,
+                codecRaw: VoiceMemoryRules.defaultCodecRaw,
+                byteCount: stored.byteCount,
+                audioSHA256: stored.sha256,
+                waveformBins: WaveformBins.silent,
+                transcript: transcript,
+                transcriptLocale: transcript == nil ? nil : "en-US",
+                transcriptStatusRaw: transcript == nil ? VoiceTranscriptState.ambient.rawValue : VoiceTranscriptState.ready.rawValue,
+                createdAt: now,
+                updatedAt: now
+            ))
+        }
+        try context.save()
+    }
+
+    private func editVoiceTranscript(_ command: SharingLabCommand) throws {
+        let id = try command.argument("id")
+        let transcript = try command.argument("transcript")
+        let context = container.mainContext
+        guard let voice = try context.fetch(FetchDescriptor<VoiceMemory>(predicate: #Predicate { $0.id == id })).first else {
+            throw SharingLabError.notFound("voice memory \(id)")
+        }
+        voice.transcript = transcript
+        voice.transcriptStatus = .edited
+        voice.updatedAt = Date()
+        try context.save()
+    }
+
+    private func fetchVoiceAudio(_ command: SharingLabCommand) async throws -> [String: SharingLabValue] {
+        let id = try command.argument("id")
+        let context = ModelContext(container)
+        guard let voice = try context.fetch(FetchDescriptor<VoiceMemory>(predicate: #Predicate { $0.id == id })).first else {
+            throw SharingLabError.notFound("voice memory \(id)")
+        }
+        let fetched = await VoiceAudioStore.shared.fetchAudioOnDemand(
+            voiceID: voice.id,
+            expectedSHA256: voice.audioSHA256,
+            isOwn: AuthorNames.isLocal(voice.authorAccountID)
+        )
+        var result = snapshot()
+        result["fetched"] = .bool(fetched != nil)
+        return result
+    }
+
+    private static func writeSyntheticM4A(to url: URL, durationSeconds: Double) throws {
+        let sampleRate = VoiceMemoryRules.sampleRateHz
+        let frames = AVAudioFrameCount(max(1, Int((sampleRate * max(0.5, durationSeconds)).rounded())))
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1),
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames) else {
+            throw SharingLabError.refused("could not allocate synthetic audio buffer")
+        }
+        buffer.frameLength = frames
+        if let channel = buffer.floatChannelData?[0] {
+            let omega = 2.0 * Double.pi * 440.0 / sampleRate
+            for idx in 0..<Int(frames) { channel[idx] = Float(sin(omega * Double(idx)) * 0.25) }
+        }
+        if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+        let settings: [String: Any] = [
+            AVFormatIDKey: Int(kAudioFormatMPEG4AAC),
+            AVSampleRateKey: sampleRate,
+            AVNumberOfChannelsKey: 1,
+            AVEncoderBitRateKey: VoiceMemoryRules.targetBitRateBps,
+        ]
+        let file = try AVAudioFile(forWriting: url, settings: settings, commonFormat: .pcmFormatFloat32, interleaved: false)
+        try file.write(from: buffer)
     }
 
     private func writeComment(memoryID: String, text: String, id: String?) throws {
@@ -1075,10 +1226,13 @@ final class SharingLabRemote {
         guard let item = try context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.id == id })).first else {
             throw SharingLabError.notFound("photo \(photoID)")
         }
-        guard NoteApplier.writeOwnWords(text, on: item, context: context) != nil else {
+        guard let memoryID = NoteApplier.writeOwnWords(text, on: item, context: context) else {
             throw SharingLabError.refused("empty memory")
         }
         try context.save()
+        if sharing.phonePushOnly {
+            sharing.notePhoneSave(saved: [SyncRecordKey(.memory, memoryID)], deleted: [])
+        }
     }
 
     private func renameTrip(_ tripID: String, to name: String) throws {
@@ -1111,6 +1265,122 @@ final class SharingLabRemote {
         }
         context.delete(item)
         try context.save()
+    }
+
+    private func isPartnerSharedTrip(_ trip: Trip) -> Bool {
+        sharing.phase == .shared(isOwner: false)
+            && (sharing.syncedSharedTripIDs.contains(trip.id) || trip.items.contains { !SyncModelCoding.isOwnPhoto($0) })
+    }
+
+    private func writePhonePhoto(
+        id: String, trip: Trip, date: Date, hue: Double, lat: Double, lon: Double, title: String, in context: ModelContext
+    ) throws -> (item: MediaItem, keys: Set<SyncRecordKey>) {
+        let zone = TimeZone(identifier: "UTC") ?? .gmt
+        try FileManager.default.createDirectory(at: originals, withIntermediateDirectories: true)
+        let file = originals.appending(path: "\(id).jpg")
+        try Self.writeImage(to: file, hue: hue)
+        let raw = try Data(contentsOf: file)
+        _ = try previews?.write(SharedPreview.render(imageData: raw)?.data ?? raw, mediaID: id)
+        let item = MediaItem(
+            id: id, captureDate: date, latitude: lat, longitude: lon, kind: .photo,
+            width: 1_200, height: 800, source: .file, title: title, tripID: trip.id,
+            updatedBy: MomentsAccount.localID,
+            originalBookmarkData: Data((OriginalMediaBookmark.pathFallbackPrefix + file.path).utf8),
+            originalFileName: file.lastPathComponent,
+            localDayKey: ImportOrganizer.localDayKey(for: date, in: zone),
+            importedAt: .now, timeZoneIdentifier: zone.identifier
+        )
+        item.ownerAccountID = MomentsAccount.localID
+        context.insert(item)
+        trip.items.append(item)
+        return (item, [SyncRecordKey(.mediaItem, item.id), SyncRecordKey(.previewAsset, SharedPreview.recordID(mediaID: item.id))])
+    }
+
+    private func phoneCreatePrivateChapter(_ command: SharingLabCommand) throws -> [String: SharingLabValue] {
+        let tripID = try command.argument("trip"), name = try command.argument("name")
+        let photosRaw = command.args["photos"] ?? "2"
+        guard let photoCount = Int(photosRaw), (1...10).contains(photoCount) else {
+            throw SharingLabError.refused("photos must be 1...10, not \(photosRaw)")
+        }
+        let tripIndex = Int(command.args["index"] ?? "0") ?? 0, context = container.mainContext
+        guard try context.fetch(FetchDescriptor<Trip>(predicate: #Predicate { $0.id == tripID })).isEmpty else {
+            throw SharingLabError.refused("trip \(tripID) already exists")
+        }
+        let start = Date(timeIntervalSince1970: 1_714_550_400).addingTimeInterval(Double(tripIndex) * 7 * 86_400)
+        let trip = Trip(id: tripID, name: name, startDate: start, endDate: start.addingTimeInterval(Double(photoCount) * 3_600),
+                        updatedBy: MomentsAccount.localID, overrideName: name, confirmedAt: .now)
+        context.insert(trip)
+        var savedKeys: Set<SyncRecordKey> = [SyncRecordKey(.trip, trip.id)]
+        var firstItem: MediaItem?
+        for idx in 0..<photoCount {
+            let built = try writePhonePhoto(
+                id: "\(tripID)-p\(idx)", trip: trip, date: start.addingTimeInterval(Double(idx) * 3_600),
+                hue: Double((tripIndex * 5 + idx) % 12) / 12,
+                lat: 0.01 * Double(tripIndex + 1), lon: 0.001 * Double(idx + 1),
+                title: "Phone lab photo \(idx + 1)", in: context
+            )
+            firstItem = firstItem ?? built.item
+            savedKeys.formUnion(built.keys)
+        }
+        if let text = command.args["memory"]?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty,
+           let firstItem, let memoryID = NoteApplier.writeOwnWords(text, on: firstItem, context: context) {
+            savedKeys.insert(SyncRecordKey(.memory, memoryID))
+        }
+        try context.save()
+        sharing.notePhoneSave(saved: savedKeys, deleted: [])
+        return snapshot()
+    }
+
+    private func phoneAddMediaToTrip(_ command: SharingLabCommand) throws -> [String: SharingLabValue] {
+        let tripID = try command.argument("trip"), photoID = try command.argument("photo")
+        let hue = command.args["hue"].flatMap(Double.init) ?? 0.65, context = container.mainContext
+        guard let trip = try context.fetch(FetchDescriptor<Trip>(predicate: #Predicate { $0.id == tripID })).first else {
+            throw SharingLabError.notFound("trip \(tripID)")
+        }
+        guard try context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.id == photoID })).isEmpty else {
+            throw SharingLabError.refused("photo \(photoID) already exists")
+        }
+        let date = (trip.endDate ?? .now).addingTimeInterval(3_600)
+        let built = try writePhonePhoto(id: photoID, trip: trip, date: date, hue: hue, lat: 0.015, lon: 0.009, title: "Phone lab added photo", in: context)
+        var savedKeys = built.keys
+        if !isPartnerSharedTrip(trip) {
+            trip.endDate = date; trip.updatedAt = .now; trip.updatedBy = MomentsAccount.localID
+            savedKeys.insert(SyncRecordKey(.trip, trip.id))
+        }
+        if let text = command.args["memory"]?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty,
+           let memoryID = NoteApplier.writeOwnWords(text, on: built.item, context: context) {
+            savedKeys.insert(SyncRecordKey(.memory, memoryID))
+        }
+        try context.save()
+        sharing.notePhoneSave(saved: savedKeys, deleted: [])
+        return snapshot()
+    }
+
+    private func phoneRenameTrip(_ command: SharingLabCommand) throws -> [String: SharingLabValue] {
+        let tripID = try command.argument("trip"), name = try command.argument("name"), context = container.mainContext
+        guard let trip = try context.fetch(FetchDescriptor<Trip>(predicate: #Predicate { $0.id == tripID })).first else {
+            throw SharingLabError.notFound("trip \(tripID)")
+        }
+        // Q3 (12-18): owner alone renames a shared chapter's real title; partner is refused.
+        if isPartnerSharedTrip(trip) { throw SharingLabError.refused("partner cannot rename shared trip \(tripID)") }
+        trip.overrideName = name; trip.updatedAt = .now; trip.updatedBy = MomentsAccount.localID
+        try context.save()
+        sharing.notePhoneSave(saved: [SyncRecordKey(.trip, trip.id)], deleted: [])
+        return snapshot()
+    }
+
+    private func phoneLocalDeleteMedia(_ command: SharingLabCommand) throws -> [String: SharingLabValue] {
+        let photoID = try command.argument("photo"), context = container.mainContext
+        guard let item = try context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.id == photoID })).first else {
+            throw SharingLabError.notFound("photo \(photoID)")
+        }
+        context.delete(item)
+        previews?.remove(mediaID: photoID)
+        try context.save()
+        sharing.notePhoneSave(saved: [], deleted: [
+            SyncRecordKey(.mediaItem, photoID), SyncRecordKey(.previewAsset, SharedPreview.recordID(mediaID: photoID)),
+        ])
+        return snapshot()
     }
 
     /// Seeds synthetic own-zone-only records (a person with a synthetic face

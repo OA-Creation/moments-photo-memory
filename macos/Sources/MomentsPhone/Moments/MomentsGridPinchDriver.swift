@@ -39,14 +39,23 @@ final class MomentsGridPinchRecognizer: UIPinchGestureRecognizer {
     /// Two-finger midpoint in `viewportView` (canvas) coordinates when the
     /// second finger landed while the gesture was still `.possible`.
     private(set) var initialTwoFingerViewportPoint: CGPoint?
+    /// Euclidean distance (in window points) between the two fingers when the
+    /// second finger landed while the gesture was still `.possible`.
+    private(set) var initialTwoFingerSpan: CGFloat?
+    /// Most recent Euclidean distance (in window points) between the two live
+    /// fingers, frozen once either finger begins lifting.
+    private(set) var latestTwoFingerSpan: CGFloat?
     private var lastSpan: CGFloat?
     private var lastSpanChangeTimestamp: TimeInterval?
+    /// Last touch-timestamp logarithmic span velocity `d(ln span)/dt` (1/s),
+    /// immune to wall-clock coalescing spikes and `scale` magnification.
+    private(set) var lastSpanLogVelocity: Double?
     private var liftTimestamp: TimeInterval?
 
     /// How long the two-finger span stayed still before a finger lifted
-    /// (in touch-event time), so a held pause never inherits stale pre-pause
-    /// velocity from `UIPinchGestureRecognizer.velocity`.
-    static let flickReleaseWindow: TimeInterval = 0.08
+    /// (in touch-event time, ~3 frames at 60 Hz), so a held pause never
+    /// inherits stale pre-pause velocity from `UIPinchGestureRecognizer.velocity`.
+    static let flickReleaseWindow: TimeInterval = 0.045
 
     var stillBeforeLift: TimeInterval? {
         guard let liftTimestamp, let lastSpanChangeTimestamp else { return nil }
@@ -58,6 +67,64 @@ final class MomentsGridPinchRecognizer: UIPinchGestureRecognizer {
             return 0
         }
         return read
+    }
+
+    /// Converts UIKit's `UIPinchGestureRecognizer.velocity` (`d(scale)/dt`) into
+    /// the release velocity expected by `MomentsGridPinch.settledTier(velocity:)`:
+    /// divides spreading velocity (`scale > 1`) by `scale` to remove `d(scale)/dt`
+    /// magnification without amplifying closing velocity (`scale < 1`), drops
+    /// stale velocity after a held pause, and bounds wall-clock coalescing spikes
+    /// by the real touch-timestamp span rate when available.
+    static func effectiveReleaseVelocity(
+        read: Double,
+        scale: Double,
+        stillBeforeLift: TimeInterval?,
+        spanLogVelocity: Double?
+    ) -> Double {
+        let released: Double = releaseVelocity(read: read, stillBeforeLift: stillBeforeLift)
+        guard released.isFinite, released != 0 else { return 0 }
+        let safeScale: Double = scale.isFinite && scale > 1 ? scale : 1
+        let normalized: Double = released / safeScale
+        if let spanLogVelocity, spanLogVelocity.isFinite, spanLogVelocity * normalized > 0 {
+            return abs(normalized) <= abs(spanLogVelocity) ? normalized : spanLogVelocity
+        }
+        return normalized
+    }
+
+    /// Minimum starting two-finger distance (points) required before computing
+    /// scale directly from the touchdown-to-live span ratio rather than UIKit's
+    /// post-hysteresis `UIPinchGestureRecognizer.scale`.
+    static let minimumSpanForRatio: CGFloat = 16
+
+    /// Scale relative to the two-finger span when the second finger landed,
+    /// preserving finger travel lost to UIKit's pinch recognition deadzone or
+    /// coalesced `.began` delivery (especially when spreading closely spaced
+    /// fingers on a 5-column photo).
+    static func effectiveScale(
+        recognizerScale: Double,
+        initialSpan: CGFloat?,
+        currentSpan: CGFloat?
+    ) -> Double {
+        if let initialSpan,
+           let currentSpan,
+           initialSpan.isFinite,
+           currentSpan.isFinite,
+           initialSpan >= minimumSpanForRatio,
+           currentSpan > 0 {
+            let ratio = Double(currentSpan / initialSpan)
+            if ratio.isFinite, ratio > 0 {
+                return ratio
+            }
+        }
+        return recognizerScale.isFinite && recognizerScale > 0 ? recognizerScale : 1
+    }
+
+    var currentScale: Double {
+        Self.effectiveScale(
+            recognizerScale: Double(scale),
+            initialSpan: initialTwoFingerSpan,
+            currentSpan: latestTwoFingerSpan
+        )
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
@@ -85,8 +152,11 @@ final class MomentsGridPinchRecognizer: UIPinchGestureRecognizer {
         if state == .possible, activeTouches.count < 2 {
             initialTwoFingerContentPoint = nil
             initialTwoFingerViewportPoint = nil
+            initialTwoFingerSpan = nil
+            latestTwoFingerSpan = nil
             lastSpan = nil
             lastSpanChangeTimestamp = nil
+            lastSpanLogVelocity = nil
             liftTimestamp = nil
         }
         if activeTouches.isEmpty {
@@ -102,8 +172,11 @@ final class MomentsGridPinchRecognizer: UIPinchGestureRecognizer {
         if state == .possible, activeTouches.count < 2 {
             initialTwoFingerContentPoint = nil
             initialTwoFingerViewportPoint = nil
+            initialTwoFingerSpan = nil
+            latestTwoFingerSpan = nil
             lastSpan = nil
             lastSpanChangeTimestamp = nil
+            lastSpanLogVelocity = nil
             liftTimestamp = nil
         }
         if activeTouches.isEmpty {
@@ -117,8 +190,11 @@ final class MomentsGridPinchRecognizer: UIPinchGestureRecognizer {
         activeTouches.removeAll()
         initialTwoFingerContentPoint = nil
         initialTwoFingerViewportPoint = nil
+        initialTwoFingerSpan = nil
+        latestTwoFingerSpan = nil
         lastSpan = nil
         lastSpanChangeTimestamp = nil
+        lastSpanLogVelocity = nil
         liftTimestamp = nil
     }
 
@@ -140,9 +216,24 @@ final class MomentsGridPinchRecognizer: UIPinchGestureRecognizer {
             if let lastSpan, abs(span - lastSpan) < 0.5 {
                 continue
             }
+            if let prevSpan = lastSpan,
+               let prevTimestamp = lastSpanChangeTimestamp,
+               prevSpan >= Self.minimumSpanForRatio,
+               span > 0 {
+                let dt: TimeInterval = timestamp - prevTimestamp
+                if dt >= 0.004 {
+                    let rate: Double = log(Double(span / prevSpan)) / dt
+                    if rate.isFinite {
+                        lastSpanLogVelocity = rate
+                    }
+                }
+            }
             lastSpan = span
             lastSpanChangeTimestamp = timestamp
         }
+        let current1: CGPoint = first.location(in: nil)
+        let current2: CGPoint = second.location(in: nil)
+        latestTwoFingerSpan = hypot(current1.x - current2.x, current1.y - current2.y)
     }
 
     /// Current midpoint of the two live touches in `viewportView` (canvas)
@@ -174,6 +265,11 @@ final class MomentsGridPinchRecognizer: UIPinchGestureRecognizer {
             let v2: CGPoint = second.location(in: viewport)
             initialTwoFingerViewportPoint = CGPoint(x: (v1.x + v2.x) / 2, y: (v1.y + v2.y) / 2)
         }
+        let w1: CGPoint = first.location(in: nil)
+        let w2: CGPoint = second.location(in: nil)
+        let span: CGFloat = hypot(w1.x - w2.x, w1.y - w2.y)
+        initialTwoFingerSpan = span
+        latestTwoFingerSpan = span
     }
 }
 
@@ -317,7 +413,7 @@ final class MomentsGridPinchDriver: NSObject, UIGestureRecognizerDelegate {
                 ?? recognizer.initialTwoFingerContentPoint
                 ?? recognizer.location(in: collectionView)
             let fingers: CGPoint = recognizer.twoFingerViewportMidpoint ?? landedViewport
-            pinchBegan(at: contentPoint, fingers: fingers, initialScale: Double(recognizer.scale))
+            pinchBegan(at: contentPoint, fingers: fingers, initialScale: recognizer.currentScale)
         case .changed:
             // When either finger starts lifting (`twoFingerViewportMidpoint == nil`),
             // keep `session.fingers` frozen at the last two-finger midpoint so the
@@ -327,11 +423,13 @@ final class MomentsGridPinchDriver: NSObject, UIGestureRecognizerDelegate {
                 ?? session?.fingers
                 ?? recognizer.initialTwoFingerViewportPoint
                 ?? recognizer.location(in: canvas)
-            pinchChanged(scale: Double(recognizer.scale), fingers: fingers)
+            pinchChanged(scale: recognizer.currentScale, fingers: fingers)
         case .ended:
-            let velocity: Double = MomentsGridPinchRecognizer.releaseVelocity(
+            let velocity: Double = MomentsGridPinchRecognizer.effectiveReleaseVelocity(
                 read: Double(recognizer.velocity),
-                stillBeforeLift: recognizer.stillBeforeLift
+                scale: max(Double(recognizer.scale), recognizer.currentScale),
+                stillBeforeLift: recognizer.stillBeforeLift,
+                spanLogVelocity: recognizer.lastSpanLogVelocity
             )
             pinchEnded(velocity: velocity)
         case .cancelled, .failed:

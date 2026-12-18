@@ -78,6 +78,10 @@ enum PartnerNotifier {
             case .reply:
                 title = String(localized: "\(partner) replied to you")
                 memoryID = arrival.memoryID; dailyMomentID = nil; emptyFallbackBody = ""
+            case .voiceMemory:
+                title = String(localized: "\(partner) left a voice memory", table: "Recent")
+                memoryID = arrival.memoryID; dailyMomentID = nil
+                emptyFallbackBody = String(localized: "Open Moments to see it.", table: "Recent")
             case .dailyMoment:
                 let circle = arrival.circleName.flatMap { $0.isEmpty ? nil : $0 }
                 if arrival.isCircle {

@@ -8,7 +8,7 @@ import XCTest
 ///   the `.limited` / `.denied` Photos permission states.
 final class RecentUITests: PhoneUITestCase {
     func testRecentShowsWhatsNewAndUnwrittenAndOpensPhoto() {
-        launch()
+        launch(more: ["-MomentsDailyCircles", "NO"])
         expectRootTitle(for: "tab.recent", "the Recent heading did not appear")
         _ = expect(
             "recent.daily.card",
@@ -756,6 +756,117 @@ final class RecentUITests: PhoneUITestCase {
         )
         _ = expect("daily.feed.list", "daily deep link did not open DailyFeedPage")
         _ = expect("daily.card.demo-daily-partner-1", "target daily card missing after deep link launch")
+    }
+
+    /// Verifies CA2 couple rituals stay completely hidden when `CoupleRitualsFlag` is off.
+    func testCoupleRitualsHiddenWhenFlagOff() {
+        launch(scenario: "threeChapters", language: "zh-Hans", more: ["-MomentsCoupleRituals", "NO"])
+        _ = expectRootTitle(for: "tab.recent", "the Recent heading did not appear")
+        XCTAssertFalse(
+            app.descendants(matching: .any).matching(identifier: "recent.daysTogether").firstMatch.exists,
+            "Days-together capsule must stay hidden when CoupleRitualsFlag is off"
+        )
+        XCTAssertFalse(
+            app.descendants(matching: .any).matching(identifier: "recent.todayCapsule").firstMatch.exists,
+            "Due time capsule Today card must stay hidden when CoupleRitualsFlag is off"
+        )
+        XCTAssertFalse(
+            app.descendants(matching: .any).matching(identifier: "recent.capsules").firstMatch.exists,
+            "Time Capsules section must stay hidden when CoupleRitualsFlag is off"
+        )
+    }
+
+    /// Verifies CA2 end-to-end on iPhone Recent in light `zh-Hans`:
+    /// - Days-together one-line capsule directly below the Recent large title
+    /// - Single-slot due Time Capsule Today card + warm-paper open/read letter + per-person opened state
+    /// - Important Days sheet (reminder switch OFF by default) + add new milestone
+    /// - Sealed Time Capsule body stays hidden + 24-hour author retract & re-seal sheet
+    func testCoupleRitualsDaysCapsuleImportantDatesAndTimeCapsuleFlows() {
+        launch(
+            scenario: "threeChapters",
+            language: "zh-Hans",
+            more: ["-MomentsCoupleRituals", "YES", "-MomentsUITestCoupleRitualsSeed"]
+        )
+        let title = expectRootTitle(for: "tab.recent", "the Recent heading did not appear")
+        let daysCapsule = expect("recent.daysTogether", "days-together capsule missing under Recent title")
+        XCTAssertGreaterThan(
+            daysCapsule.frame.minY,
+            title.frame.minY,
+            "days-together capsule must sit directly beneath the Recent large title"
+        )
+        let todayCapsule = expect("recent.todayCapsule", "seeded due time capsule Today card missing")
+        XCTAssertFalse(
+            app.staticTexts["到期前不准偷看的秘密正文。"].exists,
+            "sealed time capsule body must never leak on Recent"
+        )
+        settle(0.4)
+        attachShot("ca2-recent-zh.png")
+
+        // 1. Open Important Days sheet, verify reminder switch defaults OFF, and add a new date.
+        daysCapsule.tap()
+        _ = expect("milestones.sheet", "Important Days sheet did not open")
+        _ = expect("milestones.hero", "Important Days hero card missing")
+        let reminderToggle = expect("milestones.reminder.toggle", "Quiet reminder switch missing")
+        XCTAssertEqual(reminderToggle.value as? String ?? "0", "0", "Milestone reminders must default OFF")
+
+        expect("milestones.add.toggle", "Add Day button missing").tap()
+        let titleField = expect("milestones.add.title", "Day title field missing")
+        titleField.tap()
+        titleField.typeText("第一次看雪")
+        expect("milestones.add.save", "Add save button missing").tap()
+        XCTAssertTrue(
+            app.staticTexts["第一次看雪"].waitForExistence(timeout: timeout),
+            "newly added milestone did not appear in Days we remember"
+        )
+        settle(0.4)
+        attachShot("ca2-important-days-zh.png")
+
+        expect("milestones.done", "Important Days close button missing").tap()
+        XCTAssertTrue(
+            app.descendants(matching: .any).matching(identifier: "milestones.sheet").firstMatch
+                .waitForNonExistence(timeout: timeout),
+            "Important Days sheet did not dismiss"
+        )
+
+        // 2. Open due Time Capsule, read warm-paper letter, confirm it leaves the Today slot.
+        expect("recent.todayCapsule.open", "Open button missing on due capsule Today card").tap()
+        _ = expect("capsule.read.sheet", "Time Capsule read sheet did not open")
+        _ = expect("capsule.read.body", "Time Capsule letter body missing")
+        settle(0.4)
+        attachShot("ca2-capsule-read-zh.png")
+
+        expect("capsule.read.done", "Time Capsule read close button missing").tap()
+        XCTAssertTrue(
+            todayCapsule.waitForNonExistence(timeout: timeout),
+            "opened capsule must leave the due Today slot"
+        )
+
+        // 3. Scroll to Time Capsules section, verify sealed body hidden, and retract & edit within 24 h.
+        scrollToElement("recent.capsule.retract.seed-sealed")
+        let retractButton = expect("recent.capsule.retract.seed-sealed", "24h Retract & edit button missing for author's sealed capsule")
+        XCTAssertFalse(
+            app.staticTexts["到期前不准偷看的秘密正文。"].exists,
+            "sealed time capsule body must stay hidden in Time Capsules list"
+        )
+        retractButton.tap()
+        _ = expect("capsule.seal.sheet", "Time Capsule seal/retract sheet did not open")
+        _ = expect("capsule.seal.delete", "Delete button missing when retracting a sealed capsule")
+        settle(0.4)
+        attachShot("ca2-capsule-seal-zh.png")
+
+        expect("capsule.seal.confirm", "Seal Again button missing").tap()
+        XCTAssertTrue(
+            app.descendants(matching: .any).matching(identifier: "capsule.seal.sheet").firstMatch
+                .waitForNonExistence(timeout: timeout),
+            "Time Capsule seal/retract sheet did not dismiss after Seal Again"
+        )
+    }
+
+    private func attachShot(_ name: String) {
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 
     private func scrollToElement(_ identifier: String, maxSwipes: Int = 6) {

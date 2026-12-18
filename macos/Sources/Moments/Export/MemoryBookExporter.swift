@@ -1,4 +1,4 @@
-import AppKit
+import CoreGraphics
 import Foundation
 import MomentsCore
 
@@ -102,6 +102,7 @@ enum MemoryBookExporter {
         coverFocus: CoverFocus? = nil,
         photoTimeZoneOffsets: [String: Int] = [:],
         routeStops: [TripRouteStop] = [],
+        imageLoader: (@Sendable (String) async -> (image: CGImage?, quality: MemoryBookImages.Quality))? = nil,
         progress: @escaping @Sendable (MemoryBookProgress) -> Void
     ) async throws -> Result {
         let fileManager = FileManager.default
@@ -121,10 +122,16 @@ enum MemoryBookExporter {
         }
         progress(MemoryBookProgress(done: 0, total: total, dayLabel: book.days.first.map(strings.heading(for:)) ?? ""))
 
+        let loadImage: @Sendable (String) async -> (image: CGImage?, quality: MemoryBookImages.Quality) = { id in
+            if let imageLoader { return await imageLoader(id) }
+            guard let source = sources[id] else { return (nil, .missing) }
+            return await MemoryBookImages.load(source)
+        }
+
         switch format {
         case .pdf:
             let coverID: String? = {
-                if let preferred = coverPhotoID, sources[preferred] != nil {
+                if let preferred = coverPhotoID, sources[preferred] != nil || imageLoader != nil {
                     return preferred
                 }
                 return book.photos.first?.id
@@ -154,8 +161,8 @@ enum MemoryBookExporter {
             )
             let pages = MemoryBookLayout.pages(input, metrics: MemoryBookPDF.metrics, measure: MemoryBookPDF.measure)
             var resolvedCoverFocus = coverFocus
-            if resolvedCoverFocus == nil, let coverID, let source = sources[coverID] {
-                let loaded = await MemoryBookImages.load(source)
+            if resolvedCoverFocus == nil, let coverID {
+                let loaded = await loadImage(coverID)
                 if let coverImage = loaded.image {
                     resolvedCoverFocus = await VisionLane.run { ChapterCoverLooks.focus(of: coverImage) }
                 }
@@ -168,8 +175,7 @@ enum MemoryBookExporter {
                 coverFocus: resolvedCoverFocus,
                 routeStops: includesRouteMap ? routeStops : [],
                 image: { id, frame, fills in
-                guard let source = sources[id] else { return nil }
-                let loaded = await MemoryBookImages.load(source)
+                let loaded = await loadImage(id)
                 if counted.insert(id).inserted {
                     if loaded.quality == .thumbnail || loaded.quality == .missing { thumbnails += 1 }
                     report(id)
