@@ -63,6 +63,18 @@ final class ChapterReadTourUITests: PhoneTourCase {
         _ = scrollToHittable("memory.blindbox.opened.D0029", in: app.scrollViews.firstMatch)
         shot("07", "篇章阅读心意小印与已一起拆开", when: "memory.blindbox.opened.D0029", else: "篇章阅读页没看到已一起拆开与心意小印")
 
+        // V14-7b: compact voice memory playback strips inside Chapter Read.
+        relaunch(open: "chapter/journeyC", more: ["-MomentsVoiceMemories", "YES", "-MomentsUITestVoiceSeed"])
+        let voiceScroll: XCUIElement = app.scrollViews.firstMatch
+        if voiceScroll.waitForExistence(timeout: 5) {
+            for _ in 0..<6 {
+                if let strip = find("voice.strip.demo-voice-D0029-me.play", timeout: 0.8), strip.isHittable { break }
+                voiceScroll.swipeUp()
+                settle(0.3)
+            }
+        }
+        shot("08", "篇章阅读紧凑语音波形条", when: "voice.strip.demo-voice-D0029-me.play", else: "篇章阅读页没看到紧凑语音波形条")
+
         finish()
     }
 

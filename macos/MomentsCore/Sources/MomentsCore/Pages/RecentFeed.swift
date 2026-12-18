@@ -8,6 +8,8 @@ public enum RecentActivityKind: String, Equatable, Hashable, Sendable {
     case comment
     /// The other person replied to this person's comment.
     case reply
+    /// The other person left a voice memory on a photo (V14-7).
+    case voiceMemory
 }
 
 /// One piece of writing on a photo inside a shared chapter, passed as plain
@@ -36,6 +38,8 @@ public struct RecentActivityInput: Equatable, Hashable, Sendable {
     /// True when this entry represents a sealed partner blind-box memory whose
     /// preview holds the spoiler-free placeholder and must never be translated.
     public let isMasked: Bool
+    /// Recorded duration in seconds for `.voiceMemory` entries (`nil` when masked or text).
+    public let voiceDurationSeconds: Double?
 
     public init(
         id: String,
@@ -48,7 +52,8 @@ public struct RecentActivityInput: Equatable, Hashable, Sendable {
         text: String,
         writtenAt: Date? = nil,
         sortDate: Date? = nil,
-        isMasked: Bool = false
+        isMasked: Bool = false,
+        voiceDurationSeconds: Double? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -61,6 +66,7 @@ public struct RecentActivityInput: Equatable, Hashable, Sendable {
         self.writtenAt = writtenAt
         self.sortDate = sortDate
         self.isMasked = isMasked
+        self.voiceDurationSeconds = voiceDurationSeconds
     }
 
     var effectiveOrderDate: Date {
@@ -112,6 +118,8 @@ public enum RecentUpdateRow: Identifiable, Equatable, Hashable, Sendable {
         /// True when `preview` is the sealed blind-box placeholder and must
         /// stay untranslated across read/unread state updates.
         public let isMasked: Bool
+        /// Recorded duration in seconds for `.voiceMemory` entries (`nil` when masked or text).
+        public let voiceDurationSeconds: Double?
 
         public init(
             id: String,
@@ -123,7 +131,8 @@ public enum RecentUpdateRow: Identifiable, Equatable, Hashable, Sendable {
             preview: String,
             date: Date?,
             isUnread: Bool,
-            isMasked: Bool = false
+            isMasked: Bool = false,
+            voiceDurationSeconds: Double? = nil
         ) {
             self.id = id
             self.kind = kind
@@ -135,6 +144,7 @@ public enum RecentUpdateRow: Identifiable, Equatable, Hashable, Sendable {
             self.date = date
             self.isUnread = isUnread
             self.isMasked = isMasked
+            self.voiceDurationSeconds = voiceDurationSeconds
         }
     }
 
@@ -526,7 +536,7 @@ public struct RecentFeed: Equatable, Sendable {
     ) -> RecentUnreadSummary {
         var seen: Set<String> = []
         let partnerItems: [RecentActivityInput] = activities.filter { (item: RecentActivityInput) -> Bool in
-            guard !item.isOwn, !previewLine(item.text).isEmpty else { return false }
+            guard !item.isOwn, (item.kind == .voiceMemory || !previewLine(item.text).isEmpty) else { return false }
             return seen.insert("\(item.kind.rawValue)|\(item.id)").inserted
         }
         let ordered: [RecentActivityInput] = sortNewestFirst(partnerItems)
@@ -553,7 +563,9 @@ public struct RecentFeed: Equatable, Sendable {
                 memoryID: item.memoryID,
                 preview: previewLine(item.text),
                 date: item.writtenAt,
-                isUnread: true
+                isUnread: true,
+                isMasked: item.isMasked,
+                voiceDurationSeconds: item.voiceDurationSeconds
             ))
         }
         return RecentUnreadSummary(
@@ -742,7 +754,7 @@ public struct RecentFeed: Equatable, Sendable {
         guard maxRows > 0 else { return [] }
         var seen: Set<String> = []
         let partnerItems: [RecentActivityInput] = activities.filter { (item: RecentActivityInput) -> Bool in
-            guard !item.isOwn, !previewLine(item.text).isEmpty else { return false }
+            guard !item.isOwn, (item.kind == .voiceMemory || !previewLine(item.text).isEmpty) else { return false }
             return seen.insert("\(item.kind.rawValue)|\(item.id)").inserted
         }
         guard !partnerItems.isEmpty else { return [] }
@@ -767,7 +779,8 @@ public struct RecentFeed: Equatable, Sendable {
                 preview: previewLine(item.text),
                 date: item.writtenAt,
                 isUnread: isUnread(item),
-                isMasked: item.isMasked
+                isMasked: item.isMasked,
+                voiceDurationSeconds: item.voiceDurationSeconds
             ))
         }
 
