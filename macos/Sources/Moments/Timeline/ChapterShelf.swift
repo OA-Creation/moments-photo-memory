@@ -28,9 +28,9 @@ struct ChapterCard: Identifiable, Equatable, Sendable {
     /// Shown with the "Shared" mark.
     let isShared: Bool
 
-    init(chapter: TimelineTrip, isShared: Bool, coverPhotoIDsOverride: [String]? = nil) {
+    init(chapter: TimelineTrip, isShared: Bool, coverPhotoIDsOverride: [String]? = nil, displayNameOverride: String? = nil) {
         id = chapter.id
-        name = chapter.name
+        name = displayNameOverride ?? chapter.name
         startDate = chapter.startDate
         endDate = chapter.endDate
         dayCount = chapter.chapterDays()?.count ?? 0
@@ -583,6 +583,7 @@ final class ChapterShelf {
                     || key == TripCoverChoice.defaultsKey
                     || key == TripCoverFocusChoice.defaultsKey
                     || key == ChapterCoverStore.key
+                    || key == CrossDeviceSyncKeys.privateChapterNamesKey
                     || (key?.hasPrefix("moments.film.available.") == true) {
                     self.reloadDecisionViews()
                 }
@@ -819,6 +820,14 @@ final class ChapterShelf {
         var descriptor = FetchDescriptor<Trip>(predicate: #Predicate<Trip> { $0.id == targetID })
         descriptor.fetchLimit = 1
         guard let trip = try? context.fetch(descriptor).first else { return false }
+        if let sharing = SharingController.current, sharing.canSetPrivateChapterName(for: chapterID) {
+            let changed = sharing.setPrivateChapterName(newName, for: chapterID, realName: trip.effectiveName, now: now)
+            if changed { reloadDecisionViews() }
+            return changed
+        }
+        if TripRegrouping.isPartnerReceivedChapter(trip, sharing: SharingController.current, context: context) {
+            return false
+        }
         let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         let nextOverride: String? = (trimmed.isEmpty || trimmed == trip.name) ? nil : trimmed
         if trip.overrideName == nextOverride {
@@ -965,6 +974,21 @@ final class ChapterShelf {
         return try await filmCache.fetch(chapterID: chapterID, availability: availability, transport: transport)
     }
 
+    /// Resolves a chapter's displayed name using PS-6a's private-alias ledger
+    /// for partner-received shared chapters, never for the owner.
+    private func displayName(for chapter: TimelineTrip) -> String {
+        if let sharing = SharingController.current, sharing.canSetPrivateChapterName(for: chapter.id) {
+            return ChapterDisplayTitleResolver.displayTitle(
+                for: ChapterTitleTarget(tripID: chapter.id, realTitle: chapter.name),
+                viewer: .partner(sharing.privateChapterNameLedger())
+            )
+        }
+        return ChapterDisplayTitleResolver.displayTitle(
+            for: ChapterTitleTarget(tripID: chapter.id, realTitle: chapter.name),
+            viewer: .owner
+        )
+    }
+
     /// Re-applies cover choices and framing decisions to already-built cards.
     func reloadDecisionViews() {
         let chosen = decodedManualCovers()
@@ -972,7 +996,12 @@ final class ChapterShelf {
         cards = cards.map { card in
             guard let chapter = chapters[card.id] else { return card }
             let covers = Self.resolvedCoverPhotoIDs(for: chapter, chosen: chosen, book: book, resolution: duplicateResolution)
-            return ChapterCard(chapter: chapter, isShared: card.isShared, coverPhotoIDsOverride: covers)
+            return ChapterCard(
+                chapter: chapter,
+                isShared: card.isShared,
+                coverPhotoIDsOverride: covers,
+                displayNameOverride: displayName(for: chapter)
+            )
         }
         decisionRevision &+= 1
     }
@@ -1113,7 +1142,8 @@ final class ChapterShelf {
             return ChapterCard(
                 chapter: chapter,
                 isShared: sharedChapterIDs?.contains(chapter.id) ?? true,
-                coverPhotoIDsOverride: coverIDs
+                coverPhotoIDsOverride: coverIDs,
+                displayNameOverride: displayName(for: chapter)
             )
         }
         isBuilt = true

@@ -408,6 +408,9 @@ struct ChapterInlineCommentRow: View {
 struct TranslatedChapterCover<DateLine: View>: View {
     @Environment(\.translationCoordinator) private var translationCoordinator
     let trip: TimelineTrip
+    var displayTitle: String? = nil
+    var ownerGreyLine: String? = nil
+    var onRenameForMe: (() -> Void)? = nil
     let isPartnerNamedTitle: Bool
     let summary: String?
     let glossary: TranslationGlossary
@@ -428,16 +431,21 @@ struct TranslatedChapterCover<DateLine: View>: View {
     @ViewBuilder let dateLine: () -> DateLine
 
     var body: some View {
-        let coverTitle = ChapterTranslationSupport.coverTitle(
-            trip: trip,
-            isReceived: isPartnerNamedTitle,
-            glossary: glossary,
-            coordinator: translationCoordinator
-        )
+        let hasPrivateAlias = ownerGreyLine != nil
+        let coverTitle: (name: String, originalPrefix: String?) = hasPrivateAlias
+            ? (name: displayTitle ?? TripText.name(trip), originalPrefix: nil)
+            : ChapterTranslationSupport.coverTitle(
+                trip: trip,
+                isReceived: isPartnerNamedTitle,
+                glossary: glossary,
+                coordinator: translationCoordinator
+            )
         ChapterCover(
             tripID: trip.id,
             item: item,
             name: coverTitle.name,
+            ownerGreyLine: ownerGreyLine,
+            onRenameForMe: onRenameForMe,
             detail: ChapterTranslationSupport.coverDetail(
                 originalPrefix: coverTitle.originalPrefix,
                 summary: summary

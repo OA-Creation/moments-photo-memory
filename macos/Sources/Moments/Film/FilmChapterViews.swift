@@ -354,10 +354,8 @@ struct FilmProgressBanner: View {
                 }
             }
             if let characterAsk = director.asks[FilmDirector.charactersID] {
-                let askTitle: String = String(
-                    format: String(localized: "%1$@ wants to make “%2$@” into a film"),
-                    FilmDirector.partnerName,
-                    characterAsk.title ?? title
+                let askTitle: String = FilmDirector.partnerAskNotificationTitle(
+                    chapterTitle: FilmDirector.nonEmptyTitle(characterAsk.title, fallback: title)
                 )
                 let askDetail: String = String(localized: "Draw the Characters")
                 banner(symbol: "person.2", title: askTitle, detail: askDetail, step: nil) {
