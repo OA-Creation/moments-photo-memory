@@ -25,7 +25,8 @@ final class WritingUITests: PhoneUITestCase {
             app.descendants(matching: .any).matching(identifier: "writing.done").firstMatch.exists,
             "typing mode must not show a Done button"
         )
-        _ = expect("writing.favorite", "top-right should keep the Favorite button in typing mode")
+        _ = expect("writing.recipient.pill", "top-right should show the quick-send recipient pill in typing mode when DailyCirclesFlag defaults on")
+        _ = expect("writing.recipient.send", "top-right should show the quick-send button in typing mode when DailyCirclesFlag defaults on")
 
         editor.tap()
         editor.typeText("Synthetic evening walk.")
@@ -1182,7 +1183,7 @@ final class WritingUITests: PhoneUITestCase {
             app.keyboards.firstMatch.waitForExistence(timeout: 5),
             "explicit write entry from Not written yet card must raise keyboard immediately"
         )
-        _ = expect("writing.favorite", "top-right should still show Favorite")
+        _ = expect("writing.recipient.pill", "top-right should show the quick-send recipient pill in typing mode when DailyCirclesFlag defaults on")
 
         // Review #3 regression: dismissing keyboard, paging to a neighbor photo, and paging back
         // to the initially opened photo must stay in clean browse mode and NEVER pop the keyboard again.

@@ -3145,7 +3145,7 @@ class DailyCircleScenarioTests(unittest.TestCase):
             self.name = name
             self.cloud = cloud
             self.faults = set(faults)
-            self.enabled = 'flag-on-by-default' in self.faults
+            self.enabled = 'flag-off-by-default' not in self.faults
             self.phase = 'notShared'
             self.shared_trips = set()
             self.trips = {}
@@ -3472,7 +3472,7 @@ class DailyCircleScenarioTests(unittest.TestCase):
             ({'binding-non-keyed'}, set(), 'person_binding_own_zone', 'non-HMAC record name'),
             ({'binding-in-shared'}, set(), 'person_binding_own_zone', 'moments-shared or moments-circle'),
             (set(), {'binding-leaks-to-partner'}, 'person_binding_own_zone', 'partner received personBindings'),
-            ({'flag-on-by-default'}, set(), 'ready', 'DailyCirclesFlag must be off by default'),
+            ({'flag-off-by-default'}, set(), 'ready', 'DailyCirclesFlag must be on by default'),
         ]
         for owner_faults, partner_faults, step_name, expected in cases:
             with self.subTest(step=step_name, expected=expected):

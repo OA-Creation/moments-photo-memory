@@ -157,7 +157,7 @@ final class SettingsUITests: PhoneUITestCase {
     }
 
     func testSettingsPersonBindingsHiddenWhenDailyCirclesFlagIsOff() {
-        launch(more: ["-MomentsPhoneUITestPersonBindings"])
+        launch(more: ["-MomentsDailyCircles", "NO", "-MomentsPhoneUITestPersonBindings"])
         expect("settings.open", "the settings button is missing").tap()
         _ = expect("settings", "settings did not open")
 
@@ -177,7 +177,7 @@ final class SettingsUITests: PhoneUITestCase {
     }
 
     func testSettingsPersonBindingsGroupsAutoSendAddAndSwipeUnbind() {
-        launch(more: ["-MomentsDailyCircles", "YES", "-MomentsPhoneUITestPersonBindings"])
+        launch(more: ["-MomentsPhoneUITestPersonBindings"])
         expect("settings.open", "the settings button is missing").tap()
         _ = expect("settings", "settings did not open")
 

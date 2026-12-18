@@ -10,9 +10,9 @@ final class RecentUITests: PhoneUITestCase {
     func testRecentShowsWhatsNewAndUnwrittenAndOpensPhoto() {
         launch()
         expectRootTitle(for: "tab.recent", "the Recent heading did not appear")
-        XCTAssertFalse(
-            app.descendants(matching: .any).matching(identifier: "recent.daily.card").firstMatch.exists,
-            "Recent daily preview card must stay hidden when DailyCirclesFlag is off"
+        _ = expect(
+            "recent.daily.card",
+            "Recent daily preview card should appear by default when DailyCirclesFlag is on"
         )
         expect("recent.whatsNew.card", "the What's new card did not appear")
         expect("recent.unwritten.heading", "the Not written yet heading did not appear")
@@ -579,8 +579,12 @@ final class RecentUITests: PhoneUITestCase {
     }
 
     func testRecentPeopleAvatarHidesBindMenuWhenDailyCirclesFlagIsOff() {
-        launch(scenario: "threeChapters", more: ["-MomentsPhoneUITestPersonBindings"])
+        launch(scenario: "threeChapters", more: ["-MomentsDailyCircles", "NO", "-MomentsPhoneUITestPersonBindings"])
         _ = expectRootTitle(for: "tab.recent", "the Recent heading did not appear")
+        XCTAssertFalse(
+            app.descendants(matching: .any).matching(identifier: "recent.daily.card").firstMatch.exists,
+            "Recent daily preview card must stay hidden when DailyCirclesFlag is off"
+        )
         _ = expect("recent.people.strip", "people strip did not appear")
 
         // Robin is a real seeded bindable Person (`relation: .mother`) in `PhonePeople.people`,

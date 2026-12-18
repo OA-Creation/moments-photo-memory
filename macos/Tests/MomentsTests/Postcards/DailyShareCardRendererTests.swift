@@ -11,7 +11,7 @@ import XCTest
 ///   GPS, capture timestamps, device Make/Model/Software, XMP, IPTC, MakerApple, COM, and
 ///   trailing bytes after EOI are all strictly 0.
 /// - Warm-paper visual rendering (canvas `#FBF1EA` + print-paper `#FEFEFD`), monolingual &
-///   bilingual layout sizing, and `DailyCirclesFlag` default-off gate.
+///   bilingual layout sizing, and `DailyCirclesFlag` gate.
 final class DailyShareCardRendererTests: XCTestCase {
     // MARK: - Helpers
 
@@ -275,7 +275,7 @@ final class DailyShareCardRendererTests: XCTestCase {
         try assertZeroMetadataViaImageIOAndRawSegments(bilingual.jpegData)
     }
 
-    // MARK: - 2. DailyCirclesFlag Default-Off Gate & Palette Verification
+    // MARK: - 2. DailyCirclesFlag Gate & Palette Verification
 
     func testFlagOffRefusesRenderAndWarmPaperPaletteIsApplied() throws {
         let image = try makeSyntheticCoffeeImage()
@@ -288,7 +288,7 @@ final class DailyShareCardRendererTests: XCTestCase {
             authorName: "小雨"
         )
 
-        XCTAssertFalse(DailyCirclesFlag.isEnabled)
+        XCTAssertTrue(DailyCirclesFlag.isEnabled)
         XCTAssertNil(DailyShareCardRenderer.render(image: image, content: content, dailyCirclesEnabled: false))
 
         let rendered = try XCTUnwrap(DailyShareCardRenderer.render(image: image, content: content, dailyCirclesEnabled: true))
