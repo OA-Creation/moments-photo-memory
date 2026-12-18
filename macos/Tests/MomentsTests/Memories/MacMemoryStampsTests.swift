@@ -11,22 +11,27 @@ final class MacMemoryStampsTests: XCTestCase {
         return (container, container.mainContext)
     }
 
-    func testCoupleRitualsFlagDefaultsOffAndHonorsOverrides() {
+    func testCoupleRitualsFlagDefaultsOnAndHonorsOverrides() {
         let suiteName = "org.example.MomentsTests.CoupleRitualsFlag.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
-        XCTAssertFalse(CoupleRitualsFlag.defaultEnabled)
-        XCTAssertFalse(CoupleRitualsFlag.isEnabled(in: defaults))
-
-        CoupleRitualsFlag.setEnabled(true, in: defaults)
+        XCTAssertTrue(CoupleRitualsFlag.defaultEnabled)
         XCTAssertTrue(CoupleRitualsFlag.isEnabled(in: defaults))
 
         CoupleRitualsFlag.setEnabled(false, in: defaults)
         XCTAssertFalse(CoupleRitualsFlag.isEnabled(in: defaults))
 
-        CoupleRitualsFlag.setEnabled(nil, in: defaults)
+        CoupleRitualsFlag.setEnabled(true, in: defaults)
+        XCTAssertTrue(CoupleRitualsFlag.isEnabled(in: defaults))
+
+        defaults.set("NO", forKey: CoupleRitualsFlag.defaultsKey)
         XCTAssertFalse(CoupleRitualsFlag.isEnabled(in: defaults))
+        defaults.set("YES", forKey: CoupleRitualsFlag.defaultsKey)
+        XCTAssertTrue(CoupleRitualsFlag.isEnabled(in: defaults))
+
+        CoupleRitualsFlag.setEnabled(nil, in: defaults)
+        XCTAssertTrue(CoupleRitualsFlag.isEnabled(in: defaults))
     }
 
     func testMemoryStampStoreToggleAddSwitchSoftClearAndPreservesPartnerStamp() throws {
