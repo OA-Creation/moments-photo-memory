@@ -48,10 +48,12 @@ struct MomentsPage: View {
     @State private var shareTask: Task<Void, Never>?
     @State private var activeShareToken: UUID?
     @State private var activeShareTempDir: URL?
+    @State private var browseMode: PhoneMomentsBrowseMode
 
     init() {
         let initialTier: MomentsGridZoomTier = MomentsGridZoomPersistence.loadInitialTier()
         _zoomTier = State(initialValue: initialTier)
+        _browseMode = State(initialValue: PhoneMomentsBrowseModePersistence.loadInitialMode())
     }
 
     private var effectiveReduceMotion: Bool {
@@ -153,7 +155,7 @@ struct MomentsPage: View {
         )
         let hasActiveQuery: Bool = filter.isActive || hasSearch || !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let hasPeople: Bool = !(people?.people.isEmpty ?? true)
-        let canSelect: Bool = shelfState != .noSharedChapters && displayedCount > 0
+        let canSelect: Bool = shelfState != .noSharedChapters && displayedCount > 0 && browseMode == .grid
 
         Group {
             if shelfState == .noSharedChapters {
@@ -193,7 +195,7 @@ struct MomentsPage: View {
         .tint(Paper.accent)
         .sensoryFeedback(.impact(weight: .light), trigger: zoomHapticTrigger)
         .navigationTitle(String(localized: "page.moments", defaultValue: "Moments"))
-        .navigationBarTitleDisplayMode(isSelecting ? .inline : .large)
+        .navigationBarTitleDisplayMode(isSelecting || browseMode == .calendar ? .inline : .large)
         .toolbar(isTabBarHidden ? .hidden : .visible, for: .tabBar)
         .overlay(alignment: .bottom) {
             if isSelectionBarVisible {
@@ -364,6 +366,15 @@ struct MomentsPage: View {
                 exitSelectionMode()
             }
         }
+        .onChange(of: browseMode) { (_: PhoneMomentsBrowseMode, updated: PhoneMomentsBrowseMode) in
+            PhoneMomentsBrowseModePersistence.save(updated)
+            if updated == .calendar && isSelecting {
+                exitSelectionMode()
+            }
+            if updated == .grid {
+                MomentsGridProjection.recordDisplayedPhotoIDs(allVisibleIDs, shelfRevision: shelf.revision)
+            }
+        }
         .onChange(of: projection.sectionsVersion) { (_: Int, _: Int) in
             guard isSelecting else { return }
             if !canSelect {
@@ -446,7 +457,14 @@ struct MomentsPage: View {
         allVisibleIDSet: Set<String>
     ) -> some View {
         if totalLibraryPhotos > 0 && !sections.isEmpty {
-            MomentsGridView(
+            if browseMode == .calendar && !isSelecting {
+                MomentsCalendarView(
+                    sections: sections,
+                    sectionsVersion: sectionsVersion,
+                    browseMode: $browseMode
+                )
+            } else {
+                MomentsGridView(
                 sections: sections,
                 sectionsVersion: sectionsVersion,
                 tier: zoomTier,
@@ -490,15 +508,19 @@ struct MomentsPage: View {
                     }
                     MomentsGridZoomPersistence.save(next)
                 }
-            )
-            .ignoresSafeArea()
-            .phoneSyncLargeTitleScrollView()
-            .background(Paper.canvas.ignoresSafeArea())
+                )
+                .ignoresSafeArea()
+                .phoneSyncLargeTitleScrollView()
+                .background(Paper.canvas.ignoresSafeArea())
+            }
         } else {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     if state == .joining {
                         JoiningBanner()
+                    }
+                    if totalLibraryPhotos > 0 && !isSelecting {
+                        MomentsBrowseModeRow(selection: $browseMode)
                     }
 
                     if (!shelf.isBuilt || !projection.hasBuiltOnce) && totalLibraryPhotos == 0 {
@@ -535,13 +557,20 @@ struct MomentsPage: View {
     /// `NavigationStack` large title bar).
     @ViewBuilder
     private func gridHeader(state: ChaptersShelfState) -> some View {
-        if state == .joining {
-            JoiningBanner()
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .foregroundStyle(Paper.ink)
-                .tint(Paper.accent)
-                .environment(\.locale, locale)
-                .environment(\.calendar, calendar)
+        if state == .joining || !isSelecting {
+            VStack(alignment: .leading, spacing: 10) {
+                if state == .joining {
+                    JoiningBanner()
+                }
+                if !isSelecting {
+                    MomentsBrowseModeRow(selection: $browseMode)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .foregroundStyle(Paper.ink)
+            .tint(Paper.accent)
+            .environment(\.locale, locale)
+            .environment(\.calendar, calendar)
         } else {
             EmptyView()
         }
@@ -550,6 +579,8 @@ struct MomentsPage: View {
     private func gridHeaderKey(state: ChaptersShelfState) -> Int {
         var hasher = Hasher()
         hasher.combine(state == .joining)
+        hasher.combine(isSelecting)
+        hasher.combine(browseMode)
         hasher.combine(locale.identifier)
         return hasher.finalize()
     }

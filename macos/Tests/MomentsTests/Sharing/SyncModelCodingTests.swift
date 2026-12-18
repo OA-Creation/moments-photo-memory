@@ -152,6 +152,25 @@ final class SyncModelCodingTests: XCTestCase {
             isLiked: true,
             changedAt: t0
         )
+        let memoryStamp = MemoryStamp(
+            memoryID: "mem1",
+            accountID: SyncAccountMap.localAlias,
+            stampKindRaw: MemoryStampKind.love.rawValue,
+            changedAt: t0
+        )
+        let timeCapsule = TimeCapsule(
+            id: "cap-1",
+            groupID: "cap-group-1",
+            mediaID: "m1",
+            tripID: "t1",
+            authorAccountID: SyncAccountMap.localAlias,
+            title: "For next year",
+            text: "Synthetic sealed capsule words",
+            unlockDayKey: "2027-11-14",
+            sealedAt: t0,
+            createdAt: t0,
+            updatedAt: t0
+        )
         context.insert(city)
         context.insert(spot)
         context.insert(trip)
@@ -180,6 +199,8 @@ final class SyncModelCodingTests: XCTestCase {
         context.insert(dailyMoment)
         context.insert(dailyReply)
         context.insert(dailyReaction)
+        context.insert(memoryStamp)
+        context.insert(timeCapsule)
         try context.save()
     }
 
@@ -626,5 +647,529 @@ final class SyncModelCodingTests: XCTestCase {
         XCTAssertTrue(try context.fetch(FetchDescriptor<DailyMoment>()).isEmpty)
         XCTAssertTrue(try context.fetch(FetchDescriptor<DailyReply>()).isEmpty)
         XCTAssertTrue(try context.fetch(FetchDescriptor<DailyReaction>()).isEmpty)
+    }
+
+    func testDefaultMediaAndMemoryOmitV13OptionalFieldsOnWire() throws {
+        let context = try makeContext()
+        try seedLibrary(context)
+        let records = try store(context, account: ownerAccount, partner: partnerAccount).allRecords()
+
+        let media = try XCTUnwrap(records.first { $0.key == SyncRecordKey(.mediaItem, "m1") })
+        XCTAssertNil(media.fields["dailySourceJSON"], "ordinary MediaItem must omit dailySourceJSON to stay byte-identical to format1")
+
+        let memory = try XCTUnwrap(records.first { $0.key == SyncRecordKey(.memory, "mem1") })
+        XCTAssertNil(memory.fields["sealedUntilBothWritten"], "ordinary Memory must omit sealedUntilBothWritten to stay byte-identical to format1")
+
+        let explicitlyFalse = Memory(
+            id: "mem-unsealed-false",
+            text: "Plain words",
+            authorAccountID: SyncAccountMap.localAlias,
+            createdAt: t0,
+            updatedAt: t0,
+            sealedUntilBothWritten: false
+        )
+        XCTAssertNil(SyncModelCoding.record(explicitlyFalse).fields["sealedUntilBothWritten"])
+    }
+
+    func testV13ExtendedFieldsRoundTripAndUnsealThroughStoreAndCloudKit() throws {
+        let source = try makeContext()
+        let promotedSource = PromotedDailySource(
+            authorDisplayName: "A-Jie",
+            circleName: "Coffee Friends",
+            circleKindRaw: "group",
+            publishedAtMs: PromotedDailySource.timestampMs(t0),
+            remarkText: "Morning espresso",
+            friendReplies: [
+                PromotedDailyReplySnapshot(id: "r1", authorDisplayName: "Lin", text: "Looks great", createdAtMs: PromotedDailySource.timestampMs(t0) + 1_000)
+            ],
+            sourceDailyMomentID: "dm-origin"
+        )
+        let expectedJSON = try XCTUnwrap(promotedSource.encodedJSON())
+
+        let item = MediaItem(
+            id: "m-promoted",
+            captureDate: t0,
+            width: 800,
+            height: 600,
+            updatedAt: t0,
+            dailySourceJSON: expectedJSON
+        )
+        let sealed = Memory(
+            id: "mem-sealed",
+            text: "Blind box words",
+            authorAccountID: SyncAccountMap.localAlias,
+            createdAt: t0,
+            updatedAt: t0,
+            mediaItem: item,
+            sealedUntilBothWritten: true
+        )
+        source.insert(item)
+        source.insert(sealed)
+        try source.save()
+
+        let sender = store(source, account: ownerAccount, partner: partnerAccount)
+        let mediaRecord = try XCTUnwrap(sender.record(for: SyncRecordKey(.mediaItem, "m-promoted")))
+        let memoryRecord = try XCTUnwrap(sender.record(for: SyncRecordKey(.memory, "mem-sealed")))
+        XCTAssertEqual(mediaRecord.string("dailySourceJSON"), expectedJSON)
+        XCTAssertEqual(memoryRecord.bool("sealedUntilBothWritten"), true)
+        XCTAssertEqual(SyncSchema.unknownFields(in: mediaRecord), [])
+        XCTAssertEqual(SyncSchema.unknownFields(in: memoryRecord), [])
+
+        // Verify CloudKit coding in both `.shared` (plaintext) and `.own` (encrypted).
+        let sharedZone = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: CKCurrentUserDefaultName)
+        let ownZone = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+        for (space, zoneID) in [(SyncSpace.shared, sharedZone), (SyncSpace.own, ownZone)] {
+            let ckMedia = try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+                from: mediaRecord, space: space, recordName: "m-promoted", zoneID: zoneID, systemFields: nil, assetFile: { _ in nil }
+            ))
+            let decodedMedia = try XCTUnwrap(CloudKitRecordCoding.syncRecord(from: ckMedia, expectedSpace: space, storeAsset: { _, _, _ in nil }))
+            XCTAssertEqual(decodedMedia.string("dailySourceJSON"), expectedJSON)
+
+            let ckMemory = try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+                from: memoryRecord, space: space, recordName: "mem-sealed", zoneID: zoneID, systemFields: nil, assetFile: { _ in nil }
+            ))
+            let decodedMemory = try XCTUnwrap(CloudKitRecordCoding.syncRecord(from: ckMemory, expectedSpace: space, storeAsset: { _, _, _ in nil }))
+            XCTAssertEqual(decodedMemory.bool("sealedUntilBothWritten"), true)
+        }
+
+        // Apply onto receiver store and verify round-trip + unseal.
+        let target = try makeContext()
+        let receiver = store(target, account: partnerAccount, partner: ownerAccount)
+        receiver.apply(mediaRecord)
+        receiver.apply(memoryRecord)
+        try receiver.save()
+
+        let receivedItem = try XCTUnwrap(try target.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.id == "m-promoted" })).first)
+        XCTAssertEqual(receivedItem.dailySourceJSON, expectedJSON)
+        let receivedMemory = try XCTUnwrap(try target.fetch(FetchDescriptor<Memory>(predicate: #Predicate { $0.id == "mem-sealed" })).first)
+        XCTAssertEqual(receivedMemory.sealedUntilBothWritten, true)
+        XCTAssertTrue(receivedMemory.isSealedUntilBothWritten)
+
+        // Unsealing clears `sealedUntilBothWritten` back to nil on receiver.
+        sealed.sealedUntilBothWritten = false
+        sealed.updatedAt = t0.addingTimeInterval(60)
+        try source.save()
+        let unsealedRecord = try XCTUnwrap(sender.record(for: SyncRecordKey(.memory, "mem-sealed")))
+        XCTAssertNil(unsealedRecord.fields["sealedUntilBothWritten"])
+        receiver.apply(unsealedRecord)
+        try receiver.save()
+        let updatedMemory = try XCTUnwrap(try target.fetch(FetchDescriptor<Memory>(predicate: #Predicate { $0.id == "mem-sealed" })).first)
+        XCTAssertNil(updatedMemory.sealedUntilBothWritten)
+        XCTAssertFalse(updatedMemory.isSealedUntilBothWritten)
+    }
+
+    func testCapsuleOpenedIDsDecisionSyncsInOwnPeopleGroupWithMonotonicUnionAndFlagGate() throws {
+        let source = try makeContext()
+        let encodedA = try XCTUnwrap(CrossDeviceSyncKeys.encodeStringSet(["cap-a"]))
+        source.insert(LocalDecision(
+            key: CrossDeviceSyncKeys.capsuleOpenedIDsKey,
+            value: try XCTUnwrap(LibraryDecisions.encode(encodedA)),
+            updatedAt: t0
+        ))
+        // Unrelated decision must coexist without interference.
+        source.insert(LocalDecision(
+            key: CrossDeviceSyncKeys.recentReadActivityIDs,
+            value: try XCTUnwrap(LibraryDecisions.encode(try XCTUnwrap(CrossDeviceSyncKeys.encodeStringSet(["act-1"])))),
+            updatedAt: t0
+        ))
+        try source.save()
+
+        // Flag OFF: zero openedIDs record emitted; unrelated decision still emitted.
+        let storeOff = SwiftDataSyncStore(
+            context: source,
+            accounts: SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount),
+            orphans: SyncOrphanLinks(file: nil),
+            coupleRitualsEnabled: { false }
+        )
+        XCTAssertNil(storeOff.record(for: SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.capsuleOpenedIDsRecordID)))
+        XCTAssertNotNil(storeOff.record(for: SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.syncedDecisionRecordID(forKey: CrossDeviceSyncKeys.recentReadActivityIDs))))
+
+        // Flag ON: encoded as encrypted OwnPeopleGroup decision envelope.
+        let storeOn = SwiftDataSyncStore(
+            context: source,
+            accounts: SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount),
+            orphans: SyncOrphanLinks(file: nil),
+            coupleRitualsEnabled: { true }
+        )
+        let openedRecord = try XCTUnwrap(storeOn.record(for: SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.capsuleOpenedIDsRecordID)))
+        XCTAssertEqual(openedRecord.string("memberPersonIDs"), #"["cap-a"]"#)
+
+        // Target device already opened `cap-b`.
+        let target = try makeContext()
+        let encodedB = try XCTUnwrap(CrossDeviceSyncKeys.encodeStringSet(["cap-b"]))
+        target.insert(LocalDecision(
+            key: CrossDeviceSyncKeys.capsuleOpenedIDsKey,
+            value: try XCTUnwrap(LibraryDecisions.encode(encodedB)),
+            updatedAt: t0
+        ))
+        try target.save()
+
+        // Flag OFF receiver ignores incoming openedIDs envelope and deletions.
+        let receiverOff = SwiftDataSyncStore(
+            context: target,
+            accounts: SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount),
+            orphans: SyncOrphanLinks(file: nil),
+            coupleRitualsEnabled: { false }
+        )
+        receiverOff.apply(openedRecord)
+        try receiverOff.save()
+        let decisionKey = CrossDeviceSyncKeys.capsuleOpenedIDsKey
+        let rowWhileOff = try XCTUnwrap(try target.fetch(FetchDescriptor<LocalDecision>(predicate: #Predicate { $0.key == decisionKey })).first)
+        XCTAssertEqual(CrossDeviceSyncKeys.decodeStringSet(LibraryDecisions.decode(rowWhileOff.value)), ["cap-b"])
+        XCTAssertTrue(receiverOff.applyDeletion(SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.capsuleOpenedIDsRecordID)).isEmpty)
+
+        // Flag ON receiver monotonically unions `cap-a` + `cap-b` -> `["cap-a", "cap-b"]`.
+        let receiverOn = SwiftDataSyncStore(
+            context: target,
+            accounts: SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount),
+            orphans: SyncOrphanLinks(file: nil),
+            coupleRitualsEnabled: { true }
+        )
+        receiverOn.apply(openedRecord)
+        try receiverOn.save()
+        let rowWhileOn = try XCTUnwrap(try target.fetch(FetchDescriptor<LocalDecision>(predicate: #Predicate { $0.key == decisionKey })).first)
+        XCTAssertEqual(CrossDeviceSyncKeys.decodeStringSet(LibraryDecisions.decode(rowWhileOn.value)), ["cap-a", "cap-b"])
+
+        // MemoryStamp & TimeCapsule incremental SyncLibrarySnapshot reread + deletion work cleanly.
+        let stamp = MemoryStamp(memoryID: "mem1", accountID: SyncAccountMap.localAlias, stampKindRaw: MemoryStampKind.hug.rawValue, changedAt: t0)
+        let capsule = TimeCapsule(id: "cap-snap", text: "Later", unlockDayKey: "2027-05-01", sealedAt: t0, createdAt: t0, updatedAt: t0)
+        target.insert(stamp)
+        target.insert(capsule)
+        try target.save()
+        let allAfter = try receiverOn.allRecords()
+        XCTAssertTrue(allAfter.contains { $0.key == SyncRecordKey(.memoryStamp, stamp.id) })
+        XCTAssertTrue(allAfter.contains { $0.key == SyncRecordKey(.timeCapsule, capsule.id) })
+        XCTAssertEqual(receiverOn.applyDeletion(SyncRecordKey(.memoryStamp, stamp.id)), [SyncRecordKey(.memoryStamp, stamp.id)])
+        XCTAssertEqual(receiverOn.applyDeletion(SyncRecordKey(.timeCapsule, capsule.id)), [SyncRecordKey(.timeCapsule, capsule.id)])
+        try receiverOn.save()
+        XCTAssertTrue(try target.fetch(FetchDescriptor<MemoryStamp>()).isEmpty)
+        XCTAssertTrue(try target.fetch(FetchDescriptor<TimeCapsule>()).isEmpty)
+    }
+
+    func testApplyTimeCapsuleRejectsMalformedUnlockDayKeyAndPreservesImmutableFields() throws {
+        for scale in [false, true] {
+            let context = try makeContext()
+            let receiver = SwiftDataSyncStore(
+                context: context,
+                accounts: SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount),
+                orphans: SyncOrphanLinks(file: nil),
+                coupleRitualsEnabled: { true },
+                scaleEnabled: { scale }
+            )
+
+            // 1) Missing, empty, whitespace, and malformed unlockDayKey must all be rejected on insert.
+            let invalidUnlockKeys: [String?] = [nil, "", "   ", "not-a-date", "2027-13-40", "2027-1-1"]
+            for (index, badKey) in invalidUnlockKeys.enumerated() {
+                var fields: [String: SyncValue] = [
+                    "authorAccountID": .string(partnerAccount),
+                    "text": .string("Should never insert"),
+                    "sealedAt": .date(t0),
+                    "createdAt": .date(t0),
+                    "updatedAt": .date(t0),
+                ]
+                if let badKey { fields["unlockDayKey"] = .string(badKey) }
+                let badRecord = SyncRecord(type: .timeCapsule, id: "cap-bad-\(index)", fields: fields)
+                XCTAssertFalse(receiver.applyCheckingPresence(badRecord), "scale=\(scale) badKey=\(String(describing: badKey))")
+            }
+            try receiver.save()
+            XCTAssertTrue(try context.fetch(FetchDescriptor<TimeCapsule>()).isEmpty)
+
+            // 2) Valid insert populates immutable fields and stays sealed.
+            let validInsert = SyncRecord(type: .timeCapsule, id: "cap-valid", fields: [
+                "groupID": .string("grp-original"),
+                "mediaID": .reference("m-private"),
+                "tripID": .reference("t1"),
+                "authorAccountID": .string(partnerAccount),
+                "title": .string("Original Title"),
+                "text": .string("Sealed letter"),
+                "unlockDayKey": .string("2027-11-14"),
+                "sealedAt": .date(t0),
+                "createdAt": .date(t0),
+                "updatedAt": .date(t0),
+            ])
+            XCTAssertTrue(receiver.applyCheckingPresence(validInsert))
+            try receiver.save()
+
+            // 3) Malformed/empty unlockDayKey update must NOT unseal, and omitted/mutated immutable fields must be preserved.
+            let t1 = t0.addingTimeInterval(300)
+            let hostileUpdate = SyncRecord(type: .timeCapsule, id: "cap-valid", fields: [
+                "tripID": .reference("t2"),
+                "authorAccountID": .string(ownerAccount),
+                "title": .string("Updated Title"),
+                "text": .string("Updated sealed letter"),
+                "unlockDayKey": .string(""),
+                "sealedAt": .date(t1),
+                "createdAt": .date(t1),
+                "updatedAt": .date(t1),
+            ])
+            XCTAssertTrue(receiver.applyCheckingPresence(hostileUpdate))
+            try receiver.save()
+
+            let saved = try XCTUnwrap(try context.fetch(FetchDescriptor<TimeCapsule>()).first)
+            XCTAssertEqual(saved.unlockDayKey, "2027-11-14", "empty unlockDayKey update must not unseal capsule")
+            XCTAssertEqual(saved.mediaID, "m-private", "omitted mediaID on update must not turn private capsule standalone")
+            XCTAssertEqual(saved.groupID, "grp-original", "immutable groupID must be preserved on update")
+            XCTAssertEqual(saved.authorAccountID, partnerAccount, "immutable authorAccountID must be preserved on update")
+            XCTAssertEqual(saved.createdAt, t0, "immutable createdAt must be preserved on update")
+            XCTAssertEqual(saved.title, "Updated Title")
+            XCTAssertEqual(saved.text, "Updated sealed letter")
+            XCTAssertEqual(saved.tripID, "t2")
+            XCTAssertEqual(saved.sealedAt, t1)
+
+            var utc = Calendar(identifier: .gregorian)
+            utc.timeZone = TimeZone(secondsFromGMT: 0)!
+            let sealedState = TimeCapsuleRules.evaluate(
+                unlockDay: CalendarDay(isoString: saved.unlockDayKey),
+                sealedAt: saved.sealedAt,
+                isOpened: false,
+                author: .partner,
+                viewer: .me,
+                now: t1,
+                calendar: utc
+            )
+            XCTAssertFalse(sealedState.isBodyVisible, "capsule must remain sealed after malformed update")
+        }
+    }
+
+    func testUnsealingMemoryClearsCloudKitChangedKeysInSharedAndOwnAndConcurrentMerge() throws {
+        let source = try makeContext()
+        let item = MediaItem(id: "m-unseal", captureDate: t0, width: 640, height: 480, updatedAt: t0)
+        let sealed = Memory(
+            id: "mem-unseal-ck",
+            text: "Surprise letter",
+            authorAccountID: SyncAccountMap.localAlias,
+            createdAt: t0,
+            updatedAt: t0,
+            mediaItem: item,
+            sealedUntilBothWritten: true
+        )
+        source.insert(item)
+        source.insert(sealed)
+        try source.save()
+
+        let sender = store(source, account: ownerAccount, partner: partnerAccount)
+        let sealedRecord = try XCTUnwrap(sender.record(for: SyncRecordKey(.memory, "mem-unseal-ck")))
+        XCTAssertEqual(sealedRecord.bool("sealedUntilBothWritten"), true)
+
+        sealed.sealedUntilBothWritten = false
+        sealed.updatedAt = t0.addingTimeInterval(60)
+        try source.save()
+        let unsealedRecord = try XCTUnwrap(sender.record(for: SyncRecordKey(.memory, "mem-unseal-ck")))
+        XCTAssertNil(unsealedRecord.fields["sealedUntilBothWritten"])
+
+        let sharedZone = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: CKCurrentUserDefaultName)
+        let ownZone = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+
+        // 1. `.shared` zone: rehydrating from sealed systemFields marks `sealedUntilBothWritten` in changedKeys with nil value.
+        let ckSealedShared = try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+            from: sealedRecord, space: .shared, recordName: "mem-unseal-ck", zoneID: sharedZone, systemFields: nil, assetFile: { _ in nil }
+        ))
+        let sharedSystemFields = CloudKitRecordCoding.encodeSystemFields(ckSealedShared)
+        let ckUnsealedShared = try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+            from: unsealedRecord, space: .shared, recordName: "mem-unseal-ck", zoneID: sharedZone, systemFields: sharedSystemFields, assetFile: { _ in nil }
+        ))
+        XCTAssertTrue(ckUnsealedShared.changedKeys().contains("sealedUntilBothWritten"))
+        XCTAssertNil(ckUnsealedShared["sealedUntilBothWritten"])
+        let decodedShared = try XCTUnwrap(CloudKitRecordCoding.syncRecord(
+            from: ckUnsealedShared, expectedSpace: .shared, storeAsset: { _, _, _ in nil }
+        ))
+        XCTAssertNil(decodedShared.fields["sealedUntilBothWritten"])
+
+        // 2. `.own` zone: rehydrating from sealed systemFields marks `sealedUntilBothWritten` in encryptedValues.changedKeys with nil value.
+        let ckSealedOwn = try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+            from: sealedRecord, space: .own, recordName: "mem-unseal-ck", zoneID: ownZone, systemFields: nil, assetFile: { _ in nil }
+        ))
+        let ownSystemFields = CloudKitRecordCoding.encodeSystemFields(ckSealedOwn)
+        let ckUnsealedOwn = try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+            from: unsealedRecord, space: .own, recordName: "mem-unseal-ck", zoneID: ownZone, systemFields: ownSystemFields, assetFile: { _ in nil }
+        ))
+        XCTAssertTrue(ckUnsealedOwn.encryptedValues.changedKeys().contains("sealedUntilBothWritten"))
+        XCTAssertNil(ckUnsealedOwn.encryptedValues["sealedUntilBothWritten"])
+        let decodedOwn = try XCTUnwrap(CloudKitRecordCoding.syncRecord(
+            from: ckUnsealedOwn, expectedSpace: .own, storeAsset: { _, _, _ in nil }
+        ))
+        XCTAssertNil(decodedOwn.fields["sealedUntilBothWritten"])
+
+        // 3. Concurrent three-way merge clears `sealedUntilBothWritten` and marks needsUpload = true.
+        let merged = SyncMerger.merge(base: sealedRecord, local: unsealedRecord, server: sealedRecord)
+        XCTAssertNil(merged.merged.fields["sealedUntilBothWritten"])
+        XCTAssertTrue(merged.needsUpload)
+    }
+
+    func testPartnerCannotOverwriteOrInjectDailySourceJSONOnOwnersMediaItems() throws {
+        let originalJSON = try XCTUnwrap(PromotedDailySource(
+            authorDisplayName: "A-Jie",
+            circleName: "Coffee Friends",
+            circleKindRaw: "group",
+            publishedAtMs: PromotedDailySource.timestampMs(t0),
+            remarkText: "Original provenance",
+            sourceDailyMomentID: "dm-orig"
+        ).encodedJSON())
+        let forgedJSON = try XCTUnwrap(PromotedDailySource(
+            authorDisplayName: "Forged",
+            circleName: "Fake Circle",
+            circleKindRaw: "group",
+            publishedAtMs: PromotedDailySource.timestampMs(t0),
+            remarkText: "Forged provenance",
+            sourceDailyMomentID: "dm-forged"
+        ).encodedJSON())
+
+        // Seed owner's Mac store with:
+        // (1) an own promoted copy (`sourceRaw == "shared"`, `dailySourceJSON == originalJSON`),
+        // (2) an own ordinary local-original photo (`sourceRaw == "file"`, `dailySourceJSON == nil`),
+        // (3) an own synced zone copy awaiting 1.0.2 -> 1.1.0 backfill (`sourceRaw == "shared"`, `dailySourceJSON == nil`).
+        let ownerContext = try makeContext()
+        let trip = Trip(id: "t-guard", name: "Shared Trip", startDate: t0, endDate: t0, updatedAt: t0)
+        let promotedItem = MediaItem(
+            id: "m-owner-promoted",
+            captureDate: t0,
+            width: 800,
+            height: 600,
+            source: .file,
+            trip: trip,
+            updatedAt: t0,
+            updatedBy: MomentsAccount.localID,
+            dailySourceJSON: originalJSON
+        )
+        promotedItem.sourceRaw = SyncModelCoding.sharedSourceRaw
+        promotedItem.ownerAccountID = MomentsAccount.localID
+
+        let ordinaryItem = MediaItem(
+            id: "m-owner-ordinary",
+            captureDate: t0,
+            width: 800,
+            height: 600,
+            source: .file,
+            trip: trip,
+            updatedAt: t0,
+            updatedBy: MomentsAccount.localID,
+            dailySourceJSON: nil
+        )
+        ordinaryItem.ownerAccountID = MomentsAccount.localID
+
+        let backfillItem = MediaItem(
+            id: "m-owner-backfill",
+            captureDate: t0,
+            width: 800,
+            height: 600,
+            source: .file,
+            trip: trip,
+            updatedAt: t0,
+            updatedBy: MomentsAccount.localID,
+            dailySourceJSON: nil
+        )
+        backfillItem.sourceRaw = SyncModelCoding.sharedSourceRaw
+        backfillItem.ownerAccountID = MomentsAccount.localID
+
+        ownerContext.insert(trip)
+        ownerContext.insert(promotedItem)
+        ownerContext.insert(ordinaryItem)
+        ownerContext.insert(backfillItem)
+        try ownerContext.save()
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("SyncModelCodingTests-dailySource-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let ownerAccounts = SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount)
+        let ownerStore = store(ownerContext, account: ownerAccount, partner: partnerAccount)
+        let ownerState = try SyncStateStore(folder: tempDir.appendingPathComponent("owner-state"))
+        let ownerCoordinator = SyncCoordinator(
+            accounts: ownerAccounts,
+            state: ownerState,
+            database: .privateDatabase,
+            space: .shared,
+            local: ownerStore
+        )
+
+        // (a) Partner sends forged update for owner's promoted copy -> original dailySourceJSON must survive.
+        var forgedPromoted = try XCTUnwrap(ownerStore.record(for: SyncRecordKey(.mediaItem, "m-owner-promoted")))
+        forgedPromoted["dailySourceJSON"] = .string(forgedJSON)
+        forgedPromoted["updatedAt"] = .date(t0.addingTimeInterval(60))
+        forgedPromoted["updatedBy"] = .string(partnerAccount)
+        let wirePromoted = ownerAccounts.toWire(forgedPromoted)
+        _ = ownerCoordinator.fetched(wirePromoted, recordName: "m-owner-promoted", systemFields: nil, recordChangeTag: "tag-1")
+        try ownerStore.save()
+        XCTAssertEqual(promotedItem.dailySourceJSON, originalJSON, "Partner must not overwrite owner's promoted dailySourceJSON")
+
+        // (b) Partner sends forged injection onto owner's local-original ordinary photo -> must stay nil.
+        var forgedOrdinary = try XCTUnwrap(ownerStore.record(for: SyncRecordKey(.mediaItem, "m-owner-ordinary")))
+        forgedOrdinary["dailySourceJSON"] = .string(forgedJSON)
+        forgedOrdinary["updatedAt"] = .date(t0.addingTimeInterval(60))
+        forgedOrdinary["updatedBy"] = .string(partnerAccount)
+        let wireOrdinary = ownerAccounts.toWire(forgedOrdinary)
+        _ = ownerCoordinator.fetched(wireOrdinary, recordName: "m-owner-ordinary", systemFields: nil, recordChangeTag: "tag-2")
+        try ownerStore.save()
+        XCTAssertNil(ordinaryItem.dailySourceJSON, "Partner must not inject dailySourceJSON onto owner's ordinary local-original photo")
+
+        // (c) Malformed JSON is rejected on backfill, valid backfill with raw account ID is scrubbed and accepted once, then immutable.
+        var badBackfill = try XCTUnwrap(ownerStore.record(for: SyncRecordKey(.mediaItem, "m-owner-backfill")))
+        badBackfill["dailySourceJSON"] = .string("{not-valid-json")
+        badBackfill["updatedAt"] = .date(t0.addingTimeInterval(60))
+        ownerStore.apply(badBackfill)
+        try ownerStore.save()
+        XCTAssertNil(backfillItem.dailySourceJSON, "Malformed dailySourceJSON must never be persisted")
+
+        let dirtyBackfillRaw = """
+        {"authorDisplayName":"_0123456789abcdef0123","circleKindRaw":"group","circleName":"__defaultOwner__","friendReplies":[],"publishedAtMs":1765800000000,"remarkText":"Backfilled","schemaVersion":1,"sourceDailyMomentID":"dm-backfill"}
+        """
+        var dirtyBackfill = try XCTUnwrap(ownerStore.record(for: SyncRecordKey(.mediaItem, "m-owner-backfill")))
+        dirtyBackfill["dailySourceJSON"] = .string(dirtyBackfillRaw)
+        dirtyBackfill["updatedAt"] = .date(t0.addingTimeInterval(70))
+        ownerStore.apply(dirtyBackfill)
+        try ownerStore.save()
+        let storedBackfill = try XCTUnwrap(backfillItem.dailySourceJSON)
+        XCTAssertFalse(storedBackfill.contains("_0123456789abcdef0123"))
+        XCTAssertFalse(storedBackfill.contains("__defaultOwner__"))
+        XCTAssertEqual(PromotedDailySource.decode(from: storedBackfill)?.remarkText, "Backfilled")
+
+        // Once backfilled, a subsequent overwrite attempt is rejected (write-once immutable).
+        var secondBackfill = try XCTUnwrap(ownerStore.record(for: SyncRecordKey(.mediaItem, "m-owner-backfill")))
+        secondBackfill["dailySourceJSON"] = .string(forgedJSON)
+        secondBackfill["updatedAt"] = .date(t0.addingTimeInterval(80))
+        ownerStore.apply(secondBackfill)
+        try ownerStore.save()
+        XCTAssertEqual(backfillItem.dailySourceJSON, storedBackfill)
+
+        // (d) On the partner's (non-owner) SwiftData store + SyncCoordinator, local tampering of dailySourceJSON
+        // on owner's promoted or ordinary photo is reverted back to base and never queued for upload.
+        let partnerContext = try makeContext()
+        let partnerAccounts = SyncAccountMap(currentAccountID: partnerAccount, partnerAccountID: ownerAccount)
+        let partnerStore = store(partnerContext, account: partnerAccount, partner: ownerAccount)
+        let partnerState = try SyncStateStore(folder: tempDir.appendingPathComponent("partner-state"))
+        let partnerCoordinator = SyncCoordinator(
+            accounts: partnerAccounts,
+            state: partnerState,
+            database: .sharedDatabase,
+            space: .shared,
+            local: partnerStore
+        )
+        let ownerPromotedWire = ownerAccounts.toWire(try XCTUnwrap(ownerStore.record(for: SyncRecordKey(.mediaItem, "m-owner-promoted"))))
+        let ownerOrdinaryWire = ownerAccounts.toWire(try XCTUnwrap(ownerStore.record(for: SyncRecordKey(.mediaItem, "m-owner-ordinary"))))
+        let ownerTripWire = ownerAccounts.toWire(try XCTUnwrap(ownerStore.record(for: SyncRecordKey(.trip, "t-guard"))))
+        _ = partnerCoordinator.fetched(ownerTripWire, recordName: "t-guard", systemFields: nil, recordChangeTag: "t1")
+        _ = partnerCoordinator.fetched(ownerPromotedWire, recordName: "m-owner-promoted", systemFields: nil, recordChangeTag: "p1")
+        _ = partnerCoordinator.fetched(ownerOrdinaryWire, recordName: "m-owner-ordinary", systemFields: nil, recordChangeTag: "o1")
+        try partnerStore.save()
+
+        let partnerCopyPromoted = try XCTUnwrap(try partnerContext.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.id == "m-owner-promoted" })).first)
+        let partnerCopyOrdinary = try XCTUnwrap(try partnerContext.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.id == "m-owner-ordinary" })).first)
+        XCTAssertEqual(partnerCopyPromoted.dailySourceJSON, originalJSON)
+        XCTAssertNil(partnerCopyOrdinary.dailySourceJSON)
+
+        partnerCopyPromoted.dailySourceJSON = forgedJSON
+        partnerCopyPromoted.updatedAt = t0.addingTimeInterval(120)
+        partnerCopyOrdinary.dailySourceJSON = forgedJSON
+        partnerCopyOrdinary.updatedAt = t0.addingTimeInterval(120)
+        try partnerContext.save()
+
+        partnerCoordinator.localRecordChanged(SyncRecordKey(.mediaItem, "m-owner-promoted"))
+        partnerCoordinator.localRecordChanged(SyncRecordKey(.mediaItem, "m-owner-ordinary"))
+        try partnerStore.save()
+
+        XCTAssertEqual(partnerCopyPromoted.dailySourceJSON, originalJSON, "Non-owner SyncCoordinator must revert tampered dailySourceJSON")
+        XCTAssertNil(partnerCopyOrdinary.dailySourceJSON, "Non-owner SyncCoordinator must revert injected dailySourceJSON back to nil")
+        XCTAssertTrue(partnerCoordinator.pendingRecordNames().isEmpty, "Tampered owner-only dailySourceJSON must never be queued for upload")
     }
 }

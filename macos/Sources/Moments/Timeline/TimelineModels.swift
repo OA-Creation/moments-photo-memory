@@ -67,7 +67,15 @@ struct TimelineItemSnapshot: Identifiable, Equatable, Sendable {
     /// model gives it (the tests hold the two equal).
     init(record: PhotoRecord, memories: [MemoryRecord]) {
         let lines: [MemoryLine] = memories.map { (memory: MemoryRecord) -> MemoryLine in
-            MemoryLine(id: memory.id, createdAt: memory.createdAt, updatedAt: memory.updatedAt, text: memory.text, authorRaw: memory.authorRaw, isOwn: memory.isOwn)
+            MemoryLine(
+                id: memory.id,
+                createdAt: memory.createdAt,
+                updatedAt: memory.updatedAt,
+                text: memory.text,
+                authorRaw: memory.authorRaw,
+                isOwn: memory.isOwn,
+                isSealedUntilBothWritten: memory.isSealedUntilBothWritten
+            )
         }
         self.init(
             id: record.id,
@@ -91,13 +99,22 @@ struct TimelineItemSnapshot: Identifiable, Equatable, Sendable {
         let text: String
         let authorRaw: String
         let isOwn: Bool
+        let isSealedUntilBothWritten: Bool
     }
 
     /// The memory lines under one photo, oldest first, as they have always
     /// been built. Their ids carry the photo's id and their place in the list.
     private static func snippets(for itemID: String, memories: [Memory]) -> [TimelineMemorySnippet] {
         let lines: [MemoryLine] = memories.map { (memory: Memory) -> MemoryLine in
-            MemoryLine(id: memory.id, createdAt: memory.createdAt, updatedAt: memory.updatedAt, text: memory.text, authorRaw: memory.authorRaw, isOwn: memory.isOwn)
+            MemoryLine(
+                id: memory.id,
+                createdAt: memory.createdAt,
+                updatedAt: memory.updatedAt,
+                text: memory.text,
+                authorRaw: memory.authorRaw,
+                isOwn: memory.isOwn,
+                isSealedUntilBothWritten: memory.isSealedUntilBothWritten
+            )
         }
         return snippets(for: itemID, lines: lines)
     }
@@ -118,7 +135,8 @@ struct TimelineItemSnapshot: Identifiable, Equatable, Sendable {
                 text: line.text,
                 authorRaw: line.authorRaw,
                 isOwn: line.isOwn,
-                memoryID: line.id
+                memoryID: line.id,
+                isSealedUntilBothWritten: line.isSealedUntilBothWritten
             )
         }
     }
@@ -150,6 +168,18 @@ struct TimelineItemSnapshot: Identifiable, Equatable, Sendable {
         guard let date else { return nil }
         return PhotoStop(id: id, date: date, coordinate: coordinate)
     }
+
+    /// Written memories whose text may be searched without spoiling a partner's
+    /// sealed blind-box memory before this person saves an own memory.
+    var searchableMemories: [TimelineMemorySnippet] {
+        let written: [TimelineMemorySnippet] = memories.filter { (memory: TimelineMemorySnippet) -> Bool in
+            !memory.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        let hasOwn: Bool = written.contains(where: \.isOwn)
+        return written.filter { (memory: TimelineMemorySnippet) -> Bool in
+            memory.isOwn || !memory.isSealedUntilBothWritten || hasOwn
+        }
+    }
 }
 
 struct TimelineMemorySnippet: Identifiable, Equatable, Sendable {
@@ -161,6 +191,8 @@ struct TimelineMemorySnippet: Identifiable, Equatable, Sendable {
     var isOwn = true
     /// The memory's own id, for marks and links that name one memory.
     var memoryID = ""
+    /// Blind-box flag: partner memory stays masked until this person also writes.
+    var isSealedUntilBothWritten = false
 }
 
 struct TimelineSourceTrip: Identifiable, Equatable, Sendable {
