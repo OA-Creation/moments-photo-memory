@@ -258,6 +258,25 @@ final class CoupleRitualSyncSlice2Tests: XCTestCase {
         XCTAssertEqual(ownLocal.record(for: convergedOlder.key)?.string("dayKey"), "2022-06-14")
         XCTAssertTrue(ownCoord.pending.isEmpty)
 
+        // 3b) Even if `.own` somehow holds a partner-owned MilestoneDate or WishlistPlace,
+        // `maySend` and `deletionsToSend` refuse it (while own-owned deletions still pass).
+        _ = ownCoord.fetched(
+            ownerAccounts.toWire(partnerMilestone),
+            recordName: SyncRecordName.make(type: .milestoneDate, id: partnerMilestone.id),
+            systemFields: nil
+        )
+        _ = ownCoord.fetched(
+            ownerAccounts.toWire(partnerWish),
+            recordName: SyncRecordName.make(type: .wishlistPlace, id: partnerWish.id),
+            systemFields: nil
+        )
+        XCTAssertNotNil(ownCoord.zoneRecord(for: partnerMilestone.key))
+        XCTAssertNotNil(ownCoord.zoneRecord(for: partnerWish.key))
+        XCTAssertFalse(writerOn.rule.maySend(partnerMilestone, in: ownCoord))
+        XCTAssertFalse(writerOn.rule.maySend(partnerWish, in: ownCoord))
+        XCTAssertEqual(writerOn.rule.deletionsToSend([partnerMilestone.key, partnerWish.key], in: ownCoord), [])
+        XCTAssertEqual(writerOn.rule.deletionsToSend([ownWish.key], in: ownCoord), [ownWish.key])
+
         // 4) Deleting an in-flight save for a new WishlistPlace in `.own` leaves a delete tombstone.
         let inFlightWish = wishlist(id: "wp-inflight", proposedBy: SyncAccountMap.localAlias, at: 60)
         ownLocal.write(inFlightWish)
