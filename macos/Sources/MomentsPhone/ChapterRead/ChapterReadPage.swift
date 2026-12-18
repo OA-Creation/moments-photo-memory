@@ -279,7 +279,6 @@ struct ChapterReadPage: View {
                     makeTopBar(true)
                     Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .background(ChapterReadSearchNavBarHider())
             } else if let searchMatchResult {
                 VStack(spacing: 0) {
                     makeTopBar(true)
@@ -300,7 +299,6 @@ struct ChapterReadPage: View {
                     }
                     .scrollDismissesKeyboard(.interactively)
                 }
-                .background(ChapterReadSearchNavBarHider())
             } else {
             ZStack(alignment: .top) {
             ScrollView {
@@ -495,6 +493,11 @@ struct ChapterReadPage: View {
             }
         }
         .background(Paper.canvas.ignoresSafeArea())
+        .background {
+            if initialSearchQuery != nil {
+                ChapterReadSearchNavBarHider()
+            }
+        }
         .task(id: searchMatchTaskKey) {
             guard let query = activeSearchQuery else {
                 rawSearchMatch = nil

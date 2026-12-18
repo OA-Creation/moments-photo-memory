@@ -175,11 +175,35 @@ final class ChaptersUITests: PhoneUITestCase {
         firstCard.tap()
 
         let locateBar: XCUIElement = expect("chapter.search.locateBar", "Opening a chapter from search did not show the keyword locate bar")
+        let backButton: XCUIElement = expect("chapter.back", "Collapsed chapter back button is missing in search locate mode")
+        let filterButton: XCUIElement = expect("chapter.filter", "Collapsed chapter filter button is missing in search locate mode")
         let barTitle: XCUIElement = expect("chapter.bar.title", "Collapsed chapter top bar title is missing in search locate mode")
+        XCTAssertGreaterThan(locateBar.frame.height, 30, "Locate bar must have a real non-zero frame: \(locateBar.frame)")
+        XCTAssertGreaterThanOrEqual(backButton.frame.height, 40, "Back button must have a real top-bar frame: \(backButton.frame)")
+        XCTAssertGreaterThanOrEqual(filterButton.frame.height, 40, "Filter button must have a real top-bar frame: \(filterButton.frame)")
         XCTAssertGreaterThanOrEqual(
-            locateBar.frame.minY, barTitle.frame.maxY - 1,
+            locateBar.frame.minY, backButton.frame.maxY,
+            "Locate bar (\(locateBar.frame)) must sit cleanly below the 44pt back button (\(backButton.frame))"
+        )
+        XCTAssertGreaterThanOrEqual(
+            locateBar.frame.minY, filterButton.frame.maxY,
+            "Locate bar (\(locateBar.frame)) must sit cleanly below the 44pt filter button (\(filterButton.frame))"
+        )
+        XCTAssertGreaterThanOrEqual(
+            locateBar.frame.minY, barTitle.frame.maxY,
             "Locate bar (\(locateBar.frame)) must sit cleanly below top bar title (\(barTitle.frame))"
         )
+        let navBar = app.navigationBars.firstMatch
+        if navBar.exists && navBar.frame.height > 1 {
+            XCTAssertFalse(
+                navBar.frame.intersects(backButton.frame),
+                "System navigation bar (\(navBar.frame)) must not overlap chapter.back (\(backButton.frame))"
+            )
+            XCTAssertFalse(
+                navBar.frame.intersects(locateBar.frame),
+                "System navigation bar (\(navBar.frame)) must not overlap locateBar (\(locateBar.frame))"
+            )
+        }
         let locateTitle: XCUIElement = expect("chapter.search.locateBar.title", "Keyword locate bar title is missing")
         if shouldCapture {
             XCTAssertTrue(locateTitle.label.contains("Synthetic"), "Locate bar should echo the query: \(locateTitle.label)")
@@ -211,6 +235,13 @@ final class ChaptersUITests: PhoneUITestCase {
         expect("chapter.cover", "Tapping Show all did not restore the full chapter cover")
         expect("chapter.photo", "Tapping Show all did not restore chapter photos")
         attachShot("it3-all-\(suffix)")
+
+        expect("chapter.back", "Back button missing after Show all").tap()
+        expect("chapters.card", "Returning from ChapterReadPage did not restore Chapters list")
+        XCTAssertTrue(
+            app.searchFields.firstMatch.waitForExistence(timeout: timeout),
+            "Returning from ChapterReadPage lost the Chapters search field"
+        )
     }
 
     /// A long press on a chapter card lifts the chapter above its menu

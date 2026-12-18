@@ -372,15 +372,39 @@ private struct ChapterSearchHitRow: View {
 }
 
 /// Ensures UIKit hides the system navigation bar when `ChapterReadPage` is
-/// pushed directly from an active `.searchable` session on iOS 26.
+/// pushed directly from an active `.searchable` session on iOS 26 (including
+/// title-only matches), without fighting interactive pop transitions.
 struct ChapterReadSearchNavBarHider: UIViewControllerRepresentable {
+    static func shouldHideNavigationBar(
+        viewControllerCount: Int,
+        isNavigationBarHidden: Bool,
+        isTransitioning: Bool
+    ) -> Bool {
+        viewControllerCount > 1 && !isNavigationBarHidden && !isTransitioning
+    }
+
     func makeUIViewController(context: Context) -> Controller { Controller() }
     func updateUIViewController(_ uiViewController: Controller, context: Context) { uiViewController.hideIfPushed() }
+
     final class Controller: UIViewController {
+        override func loadView() {
+            let container = UIView(frame: .zero)
+            container.isUserInteractionEnabled = false
+            container.isHidden = true
+            view = container
+        }
+
+        override func didMove(toParent parent: UIViewController?) { super.didMove(toParent: parent); hideIfPushed() }
         override func viewWillAppear(_ animated: Bool) { super.viewWillAppear(animated); hideIfPushed() }
         override func viewDidAppear(_ animated: Bool) { super.viewDidAppear(animated); hideIfPushed() }
+
         func hideIfPushed() {
-            guard let nav = navigationController, nav.viewControllers.count > 1, !nav.isNavigationBarHidden else { return }
+            guard let nav = navigationController,
+                  ChapterReadSearchNavBarHider.shouldHideNavigationBar(
+                      viewControllerCount: nav.viewControllers.count,
+                      isNavigationBarHidden: nav.isNavigationBarHidden,
+                      isTransitioning: nav.transitionCoordinator != nil
+                  ) else { return }
             nav.setNavigationBarHidden(true, animated: false)
         }
     }

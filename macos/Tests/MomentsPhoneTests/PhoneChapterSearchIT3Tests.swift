@@ -343,4 +343,19 @@ final class PhoneChapterSearchIT3Tests: XCTestCase {
         XCTAssertEqual(unlockedTranslatedHits.hits.map(\.photoID), ["P-SEALED-1"])
         XCTAssertEqual(unlockedTranslatedHits.hits.first?.snippet?.isTranslated, true)
     }
+
+    func testNavBarHiderPolicyGuardsTransitionAndRootStack() {
+        XCTAssertTrue(ChapterReadSearchNavBarHider.shouldHideNavigationBar(
+            viewControllerCount: 2, isNavigationBarHidden: false, isTransitioning: false
+        ))
+        XCTAssertFalse(ChapterReadSearchNavBarHider.shouldHideNavigationBar(
+            viewControllerCount: 1, isNavigationBarHidden: false, isTransitioning: false
+        ), "Root view controller must never hide the navigation bar")
+        XCTAssertFalse(ChapterReadSearchNavBarHider.shouldHideNavigationBar(
+            viewControllerCount: 2, isNavigationBarHidden: false, isTransitioning: true
+        ), "Must not fight UIKit mid-transition (e.g. interactive back-swipe)")
+        XCTAssertFalse(ChapterReadSearchNavBarHider.shouldHideNavigationBar(
+            viewControllerCount: 2, isNavigationBarHidden: true, isTransitioning: false
+        ), "Already-hidden navigation bar needs no redundant toggle")
+    }
 }
