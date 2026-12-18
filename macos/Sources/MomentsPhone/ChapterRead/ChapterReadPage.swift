@@ -303,6 +303,7 @@ struct ChapterReadPage: View {
                 }
             } else {
             ZStack(alignment: .top) {
+            ScrollViewReader { scrollProxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     ChapterReadCover(
@@ -357,6 +358,22 @@ struct ChapterReadPage: View {
                                             chapterPartnerItems: chapterPartnerItems,
                                             onOpenAISettings: openAISettings
                                         )
+                                    }
+                                }
+                            }
+                        }
+
+                        if !visibleDays.isEmpty {
+                            PhoneChapterRouteSection(chapter: chapter, visibleDays: visibleDays, shelfRevision: shelf.revision, calendar: calendar) { (dayID: String) in
+                                let anchorID = PhoneChapterRoutePolicy.dayAnchorID(dayID)
+                                let jumpAnchor = PhoneChapterRoutePolicy.dayJumpAnchor(safeTop: safeTop, containerHeight: containerHeight)
+                                if scrollTracker.dayPositions[dayID] != nil {
+                                    withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) { scrollProxy.scrollTo(anchorID, anchor: jumpAnchor) }
+                                } else {
+                                    scrollProxy.scrollTo(dayID, anchor: .center)
+                                    Task { @MainActor in
+                                        try? await Task.sleep(for: .milliseconds(50))
+                                        withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) { scrollProxy.scrollTo(anchorID, anchor: jumpAnchor) }
                                     }
                                 }
                             }
@@ -447,6 +464,8 @@ struct ChapterReadPage: View {
                                     ) { (minY: Double) in
                                         scrollTracker.updateDayPosition(dayID: day.id, minY: minY)
                                     }
+                                    .id(day.id)
+                                    .phoneChapterRouteDayAnchor(dayID: day.id)
                                 }
                             }
                         }
@@ -488,6 +507,7 @@ struct ChapterReadPage: View {
                         }
                     }
                 )
+            }
             }
 
             makeTopBar(false)

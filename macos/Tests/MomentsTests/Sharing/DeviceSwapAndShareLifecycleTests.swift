@@ -441,6 +441,99 @@ final class DeviceSwapAndShareLifecycleTests: XCTestCase {
         XCTAssertEqual(remaining.map(\.id), ["my-own-photo"], "stale partner records must be cleared while own synced photos survive")
     }
 
+    func testForgetSyncingAndResetStaleParticipantStateClearPartnerBindingsAndQueuePhoneSync() async throws {
+        let bindingKey = SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.personRecipientBindingsRecordID)
+
+        // 1. phonePushOnly participant forgetSyncing (partial delete: circle binding survives -> saved key).
+        let container1 = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(container1)
+        let ctx1 = ModelContext(container1)
+        var initial1 = try PersonRecipientBindings().setting(.partner, autoSend: true, for: "p-partner", relation: .kind(.partner), updatedAt: t0)
+        initial1 = try initial1.setting(.circle("c-friends"), autoSend: false, for: "p-friend", relation: .kind(.friend), updatedAt: t0)
+        PersonBindingStore.write(initial1, in: ctx1, now: t0)
+        try ctx1.save()
+
+        let store1 = try SyncStateStore(folder: folder.appending(path: "acct-phone-partial", directoryHint: .isDirectory))
+        let participantSettings = SyncStateStore.Settings(
+            partnerAccountID: "owner-1", role: .participant, zoneOwnerName: "owner-1", sharingSince: t0
+        )
+        try store1.saveSettings(participantSettings)
+
+        let controller1 = SharingController(phonePushOnly: true)
+        controller1.testConfigureLifecycleState(
+            container: container1, settingsStore: store1, settings: participantSettings, phase: .shared(isOwner: false)
+        )
+        await controller1.testForgetSyncing(removingReceived: true)
+
+        let after1 = PersonBindingStore.bindings(in: ModelContext(container1))
+        XCTAssertNil(after1.binding(for: "p-partner"))
+        XCTAssertEqual(after1.binding(for: "p-friend")?.target, .circle("c-friends"))
+        XCTAssertEqual(controller1.testPendingPhoneSavedKeys, [bindingKey], "partial binding cleanup on phonePushOnly must queue saved key")
+        XCTAssertTrue(controller1.testPendingPhoneDeletedKeys.isEmpty)
+
+        // 2. phonePushOnly owner forgetSyncing(removingReceived: false) removing last binding -> deleted key.
+        let container2 = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(container2)
+        let ctx2 = ModelContext(container2)
+        let onlyPartner = try PersonRecipientBindings().setting(.partner, autoSend: true, for: "p-partner", relation: .kind(.partner), updatedAt: t0)
+        PersonBindingStore.write(onlyPartner, in: ctx2, now: t0)
+        try ctx2.save()
+
+        let store2 = try SyncStateStore(folder: folder.appending(path: "acct-phone-owner-last", directoryHint: .isDirectory))
+        let ownerSettings = SyncStateStore.Settings(partnerAccountID: "partner-1", role: .owner, sharingSince: t0)
+        try store2.saveSettings(ownerSettings)
+
+        let controller2 = SharingController(phonePushOnly: true)
+        controller2.testConfigureLifecycleState(
+            container: container2, settingsStore: store2, settings: ownerSettings, phase: .shared(isOwner: true)
+        )
+        await controller2.testForgetSyncing(removingReceived: false)
+
+        XCTAssertTrue(PersonBindingStore.bindings(in: ModelContext(container2)).isEmpty)
+        XCTAssertTrue(controller2.testPendingPhoneSavedKeys.isEmpty)
+        XCTAssertEqual(controller2.testPendingPhoneDeletedKeys, [bindingKey], "last-binding cleanup on phonePushOnly must queue deleted key")
+
+        // 3. Storage error in removeReceivedRecords falls back to clearPartnerBindings and still queues deleted key.
+        let container3 = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(container3)
+        let ctx3 = ModelContext(container3)
+        PersonBindingStore.write(onlyPartner, in: ctx3, now: t0)
+        try ctx3.save()
+
+        let store3 = try SyncStateStore(folder: folder.appending(path: "acct-phone-err-fallback", directoryHint: .isDirectory))
+        try store3.saveSettings(participantSettings)
+        let controller3 = SharingController(phonePushOnly: true)
+        controller3.testConfigureLifecycleState(
+            container: container3, settingsStore: store3, settings: participantSettings, phase: .shared(isOwner: false)
+        )
+        controller3.testRemoveReceivedOverride = { throw NSError(domain: NSPOSIXErrorDomain, code: Int(ENOSPC)) }
+        await controller3.testForgetSyncing(removingReceived: true)
+
+        XCTAssertTrue(PersonBindingStore.bindings(in: ModelContext(container3)).isEmpty, "storage-error fallback must still clear partner bindings")
+        XCTAssertEqual(controller3.testPendingPhoneDeletedKeys, [bindingKey])
+
+        // 4. phonePushOnly resetStaleParticipantStateIfNeeded on replacement share clears partner bindings & queues deleted key.
+        let container4 = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(container4)
+        let ctx4 = ModelContext(container4)
+        PersonBindingStore.write(onlyPartner, in: ctx4, now: t0)
+        try ctx4.save()
+
+        let store4 = try SyncStateStore(folder: folder.appending(path: "acct-phone-reinvite", directoryHint: .isDirectory))
+        try store4.saveSettings(participantSettings)
+        let controller4 = SharingController(phonePushOnly: true)
+        controller4.testConfigureLifecycleState(
+            container: container4, settingsStore: store4, settings: participantSettings, phase: .shared(isOwner: false)
+        )
+        await controller4.resetStaleParticipantStateIfNeeded(
+            store: store4,
+            newZoneOwnerName: "owner-2",
+            newSharingSince: t0.addingTimeInterval(3600)
+        )
+        XCTAssertTrue(PersonBindingStore.bindings(in: ModelContext(container4)).isEmpty)
+        XCTAssertEqual(controller4.testPendingPhoneDeletedKeys, [bindingKey], "re-invite stale reset on phonePushOnly must queue deleted key so old partner autoSend cannot sync back")
+    }
+
     // MARK: - Helpers
 
     private static func makeSyntheticGradientImage(seed: UInt8) -> CGImage? {

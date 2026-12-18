@@ -28,6 +28,21 @@ final class SettingsTourUITests: PhoneTourCase {
             missing("02", "发送诊断", "工具栏没有设置按钮")
             missing("03", "AI 模型", "工具栏没有设置按钮")
         }
+
+        // S6-iOS: People auto-send bindings table (partner/other groups + local-only note).
+        if app.state != .notRunning { app.terminate() }
+        launch(scenario: nil, open: nil, language: language, more: ["-MomentsDailyCircles", "YES", "-MomentsPhoneUITestPersonBindings"])
+        if let button = find("settings.open") {
+            button.tap()
+            if let bindings = scrollToFind("settings.personBindings", swipeUp: true) {
+                bindings.tap()
+                shot("04", "人物自动发给谁", when: "settings.personBindings.page", else: "点人物自动发给谁没打开绑定设置页")
+            } else {
+                missing("04", "人物自动发给谁", "设置里没有人物自动发给谁入口")
+            }
+        } else {
+            missing("04", "人物自动发给谁", "工具栏没有设置按钮")
+        }
         finish()
     }
 

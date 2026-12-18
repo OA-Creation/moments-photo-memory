@@ -178,7 +178,9 @@ struct SyncModelApplier {
         case .faceObservation: return try deleteModel(FaceObservation.self, #Predicate { $0.id == id }, key)
         case .circleMeta:
             if let expected = defaultDailyCircleID, id != expected { return [] }
-            return try deleteModel(DailyCircle.self, #Predicate { $0.id == id }, key)
+            let deleted = try deleteModel(DailyCircle.self, #Predicate { $0.id == id }, key)
+            _ = PersonBindingStore.removeCircleBindings(circleID: id, in: context)
+            return deleted
         case .dailyMoment:
             guard let moment = try find(DailyMoment.self, #Predicate { $0.id == id }) else { return [] }
             if let expected = defaultDailyCircleID, !moment.circleID.isEmpty, moment.circleID != expected {

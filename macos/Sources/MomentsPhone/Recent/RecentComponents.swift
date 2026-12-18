@@ -675,6 +675,19 @@ struct RecentPhotoTileView: View {
     }
 }
 
+/// Actions and state backing the long-press bind menu on Recent people avatars (S6-iOS).
+struct RecentPersonBindingMenuState {
+    let targets: [PersonBindingTargetOption]
+    let currentBinding: (String) -> PersonRecipientBinding?
+    let canBind: (String) -> Bool
+    let canToggleAutoSend: (String) -> Bool
+    let targetDisplayName: (PersonRecipientTarget) -> String
+    let onBind: (String, PersonRecipientTarget) -> Void
+    let onToggleAutoSend: (String, Bool) -> Void
+    let onUnbind: (String) -> Void
+    let onManageBindings: () -> Void
+}
+
 /// Horizontal row of person avatars directly under the "Recent" heading
 /// (mock-up A1), ending with the "N people / All" circle. Hidden completely
 /// when there are no people.
@@ -682,6 +695,7 @@ struct RecentPeopleStripView: View {
     let model: RecentPeopleStripModel
     let selectedPersonID: String?
     let photosController: RecentPhotosController
+    var bindingMenu: RecentPersonBindingMenuState? = nil
     let onSelectPerson: (RecentPersonItem) -> Void
     let onShowAll: () -> Void
 
@@ -695,7 +709,8 @@ struct RecentPeopleStripView: View {
                         RecentPersonAvatarButton(
                             person: person,
                             isSelected: selectedPersonID == person.id,
-                            photosController: photosController
+                            photosController: photosController,
+                            bindingMenu: bindingMenu
                         ) {
                             onSelectPerson(person)
                         }
@@ -753,12 +768,23 @@ private struct RecentPersonAvatarButton: View {
     let person: RecentPersonItem
     let isSelected: Bool
     let photosController: RecentPhotosController
+    let bindingMenu: RecentPersonBindingMenuState?
     let action: () -> Void
 
     @Environment(PhoneThumbnails.self) private var thumbnails
     @Environment(\.displayScale) private var displayScale
     @ScaledMetric(relativeTo: .caption) private var avatarColumnWidth: CGFloat = 64
     @State private var loadedFace: Image?
+
+    private var boundAccessibilityValue: String {
+        guard let bindingMenu,
+              bindingMenu.canBind(person.id),
+              let binding = bindingMenu.currentBinding(person.id) else {
+            return ""
+        }
+        let targetName = bindingMenu.targetDisplayName(binding.target)
+        return String(localized: "Bound to \(targetName)", table: "Recent")
+    }
 
     var body: some View {
         Button(action: action) {
@@ -775,7 +801,9 @@ private struct RecentPersonAvatarButton: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .modifier(RecentPersonBindContextMenuModifier(personID: person.id, state: bindingMenu))
         .accessibilityLabel(person.name)
+        .accessibilityValue(boundAccessibilityValue)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityIdentifier("recent.people.avatar.\(person.id)")
         .task(id: "\(person.id)|\(person.avatarFileURL?.path ?? "")|\(person.avatarPhotoID ?? "")|\(person.avatarLocalAssetID ?? "")") {
@@ -799,6 +827,57 @@ private struct RecentPersonAvatarButton: View {
                let uiImage = await photosController.thumbnail(forLocalIdentifier: assetID, size: size, scale: displayScale) {
                 loadedFace = Image(uiImage: uiImage)
             }
+        }
+    }
+}
+
+private struct RecentPersonBindContextMenuModifier: ViewModifier {
+    let personID: String
+    let state: RecentPersonBindingMenuState?
+
+    func body(content: Content) -> some View {
+        if let state, state.canBind(personID), !state.targets.isEmpty {
+            content.contextMenu {
+                let current = state.currentBinding(personID)
+                Section {
+                    ForEach(state.targets) { option in
+                        Button { state.onBind(personID, option.target) } label: {
+                            if current?.target == option.target {
+                                Label(state.targetDisplayName(option.target), systemImage: "checkmark")
+                            } else {
+                                Text(verbatim: state.targetDisplayName(option.target))
+                            }
+                        }
+                        .accessibilityIdentifier("recent.people.bind.\(option.id)")
+                    }
+                } header: { Text("Bind to send to", tableName: "Recent") }
+
+                if let current {
+                    if state.canToggleAutoSend(personID) {
+                        Button { state.onToggleAutoSend(personID, !current.autoSend) } label: {
+                            Label(
+                                current.autoSend
+                                    ? String(localized: "Turn off auto-send", table: "Recent")
+                                    : String(localized: "Turn on auto-send", table: "Recent"),
+                                systemImage: current.autoSend ? "paperplane" : "paperplane.fill"
+                            )
+                        }
+                        .accessibilityIdentifier("recent.people.bind.autoSend")
+                    }
+                    Button(role: .destructive) { state.onUnbind(personID) } label: {
+                        Label(String(localized: "Unbind", table: "Recent"), systemImage: "person.badge.minus")
+                    }
+                    .accessibilityIdentifier("recent.people.bind.unbind")
+                }
+
+                Divider()
+                Button { state.onManageBindings() } label: {
+                    Label(String(localized: "Manage people bindings…", table: "Recent"), systemImage: "slider.horizontal.3")
+                }
+                .accessibilityIdentifier("recent.people.bind.manage")
+            }
+        } else {
+            content
         }
     }
 }

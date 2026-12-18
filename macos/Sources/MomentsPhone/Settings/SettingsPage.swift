@@ -92,6 +92,7 @@ enum PhoneSettingsCachePolicy {
 struct SettingsPage: View {
     private enum Subpage: Hashable {
         case aiModel
+        case personBindings
         case diagnostics(ShownDiagnosticsReport)
     }
 
@@ -102,6 +103,8 @@ struct SettingsPage: View {
     @Environment(ChapterShelf.self) private var shelf
     @Environment(PhoneActions.self) private var actions: PhoneActions?
     @Environment(PhonePeople.self) private var people: PhonePeople?
+    @Environment(PhoneDailyStore.self) private var daily: PhoneDailyStore?
+    @Environment(PhoneRouter.self) private var router: PhoneRouter?
     @AppStorage(AISettings.enabledKey, store: AISettings.store) private var aiEnabled = true
     @AppStorage(AISettings.engineKey, store: AISettings.store) private var aiEngineRaw = AISettings.defaultEngine.rawValue
     @AppStorage(AuthorNames.myNameKey) private var myName = ""
@@ -202,6 +205,7 @@ struct SettingsPage: View {
     static let iCloudBackupNoteAccessibilityIdentifier = "settings.icloud-backup-note"
     static let weatherEnabledAccessibilityIdentifier = "settings.weather.enabled"
     static let weatherNoteAccessibilityIdentifier = "settings.weather.note"
+    static let personBindingsAccessibilityIdentifier = "settings.personBindings"
     static let widgetLockScreenHideAccessibilityIdentifier = "settings.widgets.alwaysHideLockScreen"
     static let widgetLockScreenNoteAccessibilityIdentifier = "settings.widgets.lockScreenNote"
     static let partnerAutoSaveAccessibilityIdentifier = PartnerPhotosAutoSaveController.toggleAccessibilityIdentifier
@@ -273,6 +277,9 @@ struct SettingsPage: View {
                 sharingSection(model)
                 backupSection
                 aiSection
+                if daily?.isBindingsAvailable == true {
+                    memoriesAndDailySection
+                }
                 languageSection
                 weatherSection
                 widgetsSection
@@ -298,6 +305,10 @@ struct SettingsPage: View {
                 PhoneAIModelSheet(isPushed: true, onCommit: {
                     translationSettings.reload()
                 })
+            case .personBindings:
+                if daily?.isBindingsAvailable == true {
+                    PersonBindingSettingsView()
+                }
             case .diagnostics(let shown):
                 PhoneSendDiagnosticsSheet(report: shown.report, isPushed: true)
             }
@@ -311,8 +322,16 @@ struct SettingsPage: View {
             }
             partnerAutoSave.refreshFromStore()
             translationSettings.reload()
+            if daily?.isBindingsAvailable == true {
+                daily?.reloadPersonBindings()
+            }
             weatherEnabled = WeatherSettings.isEnabled(in: weatherDefaults, arguments: weatherArguments)
             alwaysHideWidgetLockScreenText = widgetWriter.alwaysHideTextOnLockScreen
+            if router?.consumePendingSettingsSubpageRequest() == .personBindings,
+               daily?.isBindingsAvailable == true,
+               path.last != .personBindings {
+                path.append(.personBindings)
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .weatherSettingsDidChange)) { (_: Notification) in
             let current = WeatherSettings.isEnabled(in: weatherDefaults, arguments: weatherArguments)
@@ -323,6 +342,11 @@ struct SettingsPage: View {
         .onChange(of: path) { (oldPath: [Subpage], newPath: [Subpage]) in
             if oldPath.contains(.aiModel), !newPath.contains(.aiModel) {
                 translationSettings.reload()
+            }
+        }
+        .onChange(of: daily?.isBindingsAvailable ?? false) { (_: Bool, available: Bool) in
+            if !available {
+                path.removeAll { $0 == .personBindings }
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .aiKeySaved)) { (_: Notification) in
@@ -839,6 +863,44 @@ struct SettingsPage: View {
             return String(localized: "On-device model")
         case .cloud:
             return String(localized: "Custom")
+        }
+    }
+
+    private var personBindingSummary: String {
+        _ = daily?.bindingsRevision
+        let summaries = (people?.people ?? []).map {
+            PersonBindingPersonSummary(id: $0.id, name: $0.name, relation: $0.relation, photoCount: $0.photoCount)
+        }
+        let count = PersonBindingListModel.build(
+            people: summaries, circles: daily?.bindingCircles ?? [], bindings: daily?.personBindings ?? PersonRecipientBindings()
+        ).boundCount
+        return count > 0 ? String(localized: "\(count) people") : String(localized: "Not set", table: "Settings")
+    }
+
+    private var memoriesAndDailySection: some View {
+        Section {
+            NavigationLink(value: Subpage.personBindings) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        Text("Who photos auto-send to", tableName: "Settings").font(.body).foregroundStyle(Paper.ink)
+                        Spacer(minLength: 8)
+                        Text(verbatim: personBindingSummary).font(.subheadline).foregroundStyle(Paper.muted).monospacedDigit().lineLimit(1)
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Who photos auto-send to", tableName: "Settings").font(.body).foregroundStyle(Paper.ink).fixedSize(horizontal: false, vertical: true)
+                        Text(verbatim: personBindingSummary).font(.subheadline).foregroundStyle(Paper.muted).monospacedDigit().fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+            .accessibilityIdentifier(Self.personBindingsAccessibilityIdentifier)
+            .listRowBackground(Paper.well).listRowSeparatorTint(Paper.line)
+        } header: {
+            Text("Memories & Daily", tableName: "Settings")
+                .font(.footnote.weight(.medium)).foregroundStyle(Paper.muted).textCase(nil).accessibilityAddTraits(.isHeader)
+        } footer: {
+            Text("Choose who gets a photo when you write a memory about someone.", tableName: "Settings")
+                .font(.footnote).foregroundStyle(Paper.muted).fixedSize(horizontal: false, vertical: true).textCase(nil)
         }
     }
 
