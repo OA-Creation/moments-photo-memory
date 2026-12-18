@@ -725,8 +725,8 @@ final class PrivateChapterNameSyncTests: XCTestCase {
         let doc = TimelineBuilder(calendar: .current).build(items: [snapshot], trips: [source])
         let chapter = try XCTUnwrap(doc.trips.first { $0.id == "t1" })
 
-        // 1) realTitleForSharing fails closed for missing Trip (and still resolves Characters reference).
-        XCTAssertEqual(FilmPackager.realTitleForSharing(chapterID: "t1", container: container), "")
+        // 1) realTitleForSharing fails closed (`nil`) for missing Trip (and still resolves Characters reference).
+        XCTAssertNil(FilmPackager.realTitleForSharing(chapterID: "t1", container: container))
         XCTAssertEqual(FilmPackager.realTitleForSharing(chapterID: FilmPackager.charactersReferenceID, container: container), String(localized: "Characters"))
 
         // 2) FilmPackager.prepare never echoes caller-supplied alias when Trip is missing.
@@ -737,8 +737,8 @@ final class PrivateChapterNameSyncTests: XCTestCase {
         XCTAssertEqual(prepared.input.title, "")
         XCTAssertFalse(prepared.input.title.contains(secretAlias))
 
-        // 3) FilmDirector.start, FilmDirector.sample, and FilmDirector.drawCharacters never store raw alias
-        // in FilmChapterRecord.title or leak it to the Film Relay or owner asks/notifications.
+        // 3) FilmDirector.start & sample fail closed when Trip is missing: no empty FilmChapterRecord,
+        // no relay job, no clobbering of an existing record, and drawCharacters uses non-empty "Characters".
         let relay = FilmRelayStandIn()
         let ownerStudio = FilmStudio(store: FilmStandInStore(relay: relay))
         try await ownerStudio.join(relay.invite(owner: true))
@@ -749,20 +749,123 @@ final class PrivateChapterNameSyncTests: XCTestCase {
         let partnerDirector = FilmDirector(studio: partnerStudio, folder: FilmFolder(root: tempDir("probeB-partner-film")), pollInterval: .seconds(30))
 
         await partnerDirector.start(chapter, title: secretAlias, style: FilmStyle.defaultID, note: nil, container: container)
-        XCTAssertFalse((partnerDirector.records["t1"]?.title ?? "").contains(secretAlias), "FilmChapterRecord.title must never store partner alias")
-        XCTAssertFalse((partnerDirector.jobs["t1"]?.title ?? "").contains(secretAlias), "Relay job title must never leak partner alias when Trip is missing")
+        XCTAssertNil(partnerDirector.records["t1"], "Missing Trip must not create an empty or aliased FilmChapterRecord")
+        XCTAssertNil(partnerDirector.jobs["t1"], "Missing Trip must not send a relay job")
+
+        // Pre-existing record with a valid title must never be overwritten to "" on a missing Trip.
+        let existingFolder = FilmFolder(root: tempDir("probeB-existing-film"))
+        try existingFolder.save(FilmChapterRecord(chapterID: "t1", title: "Kyoto Autumn", style: FilmStyle.defaultID))
+        let existingDirector = FilmDirector(studio: partnerStudio, folder: existingFolder, pollInterval: .seconds(30))
+        await existingDirector.start(chapter, title: secretAlias, style: FilmStyle.defaultID, note: nil, container: container)
+        XCTAssertEqual(existingDirector.records["t1"]?.title, "Kyoto Autumn", "Missing Trip must not overwrite existing FilmChapterRecord.title to empty")
+        XCTAssertNil(existingDirector.jobs["t1"])
 
         await partnerDirector.drawCharacters(from: chapter, title: secretAlias, note: nil, container: container)
-        XCTAssertFalse((partnerDirector.characterJob?.title ?? "").contains(secretAlias), "Character job title must never leak partner alias when Trip is missing")
+        let charactersTitle = String(localized: "Characters")
+        XCTAssertEqual(partnerDirector.characterJob?.title, charactersTitle, "Character job on missing Trip must use non-empty Characters title")
+        XCTAssertFalse((partnerDirector.characterJob?.title ?? "").contains(secretAlias))
 
         await ownerDirector.lookForPartnersFilms()
-        XCTAssertFalse((ownerDirector.asks["t1"]?.title ?? "").contains(secretAlias), "Owner chapter ask must never leak partner alias")
-        XCTAssertFalse((ownerDirector.asks[FilmDirector.charactersID]?.title ?? "").contains(secretAlias), "Owner character ask must never leak partner alias")
+        XCTAssertNil(ownerDirector.asks["t1"], "Missing Trip must not create an owner ask")
+        XCTAssertEqual(ownerDirector.asks[FilmDirector.charactersID]?.title, charactersTitle, "Owner character ask must be non-empty Characters, never empty quotes or alias")
 
-        // Also verify FilmDirector.sample never stores the raw alias in FilmChapterRecord.title.
+        // sample() also fails closed on missing Trip without creating an empty record or relay job.
         let sampleDirector = FilmDirector(studio: partnerStudio, folder: FilmFolder(root: tempDir("probeB-sample-film")), pollInterval: .seconds(30))
         await sampleDirector.sample(chapter, title: secretAlias, words: "warm watercolor", note: nil, container: container)
-        XCTAssertFalse((sampleDirector.records["t1"]?.title ?? "").contains(secretAlias), "sample() must never store partner alias in FilmChapterRecord.title")
-        XCTAssertFalse((sampleDirector.jobs["t1"]?.title ?? "").contains(secretAlias), "sample() relay job must never leak partner alias")
+        XCTAssertNil(sampleDirector.records["t1"], "sample() on missing Trip must not create an empty or aliased FilmChapterRecord")
+        XCTAssertNil(sampleDirector.jobs["t1"], "sample() on missing Trip must not send a relay job")
+
+        // 4) An untitled real Trip with a partner alias uses non-empty fallback "Chapter", never "" or alias.
+        let blankTrip = Trip(id: "t-blank", name: "   ", startDate: t0, endDate: t0, updatedAt: t0, updatedBy: ownerAccount)
+        let blankItem = MediaItem(id: "m-blank-1", captureDate: t0, width: 480, height: 270, originalBookmarkData: bookmark, localDayKey: "2024-07-03")
+        blankItem.tripID = "t-blank"; blankItem.trip = blankTrip; blankItem.updatedAt = t0
+        ctx.insert(blankTrip); ctx.insert(blankItem)
+        XCTAssertNotNil(try CrossDeviceSyncKeys.setPrivateChapterName(secretAlias, for: "t-blank", viewerIsOwner: false, in: ctx, updatedAt: t0.addingTimeInterval(15)))
+        try ctx.save()
+        let blankDoc = TimelineBuilder(calendar: .current).build(items: [TimelineItemSnapshot(item: blankItem)], trips: [TimelineSourceTrip(id: "t-blank", name: secretAlias, itemIDs: [blankItem.id])])
+        let blankChapter = try XCTUnwrap(blankDoc.trips.first { $0.id == "t-blank" })
+        await partnerDirector.start(blankChapter, title: secretAlias, style: FilmStyle.defaultID, note: nil, container: container)
+        let chapterFallback = String(localized: "Chapter")
+        XCTAssertEqual(partnerDirector.records["t-blank"]?.title, chapterFallback, "Untitled Trip must store non-empty fallback title")
+        XCTAssertEqual(partnerDirector.jobs["t-blank"]?.title, chapterFallback, "Untitled Trip must send non-empty fallback title")
+        XCTAssertFalse((partnerDirector.jobs["t-blank"]?.title ?? "").contains(secretAlias))
+    }
+
+    // MARK: - R3-MF-1 (Probes C & D): UserGroup .chapter resolution & non-empty film notification/banner strings
+
+    func testUserGroupChapterResolvesByChapterPrefixAndNotificationsNeverContainEmptyQuotes() async throws {
+        let container = try makeContainer()
+        let ctx = container.mainContext
+        let photoDir = tempDir("probeC-photo")
+        try FileManager.default.createDirectory(at: photoDir, withIntermediateDirectories: true)
+        let photoURL = photoDir.appending(path: "frame.jpg")
+        try FilmStandInSamples.poster().write(to: photoURL)
+        let bookmark = try photoURL.bookmarkData()
+
+        let chapterGroup = UserGroup(id: "g-chapter-1", name: "Summer Wedding", kind: .chapter)
+        let manualGroup = UserGroup(id: "g-manual-1", name: "Private Manual Album", kind: .manual)
+        let smartGroup = UserGroup(id: "g-smart-1", name: "Smart Group", kind: .smart)
+        let stackGroup = UserGroup(id: "g-stack-1", name: "Burst Stack", kind: .stack)
+        let item = MediaItem(id: "m-group-1", captureDate: t0, width: 480, height: 270, originalBookmarkData: bookmark, localDayKey: "2024-07-03")
+        item.updatedAt = t0
+        ctx.insert(chapterGroup); ctx.insert(manualGroup); ctx.insert(smartGroup); ctx.insert(stackGroup); ctx.insert(item)
+        try ctx.save()
+
+        // Probe C: chapter.<id> resolves .chapter UserGroup to its real name; raw ID and non-chapter kinds return nil.
+        XCTAssertEqual(chapterGroup.chapterPageID, "chapter.g-chapter-1")
+        XCTAssertEqual(FilmPackager.realTitleForSharing(chapterID: chapterGroup.chapterPageID, container: container), "Summer Wedding")
+        XCTAssertNil(FilmPackager.realTitleForSharing(chapterID: chapterGroup.id, container: container), "Raw group ID without chapter. prefix must not match")
+        XCTAssertNil(FilmPackager.realTitleForSharing(chapterID: manualGroup.id, container: container), "Non-chapter .manual group must never match")
+        XCTAssertNil(FilmPackager.realTitleForSharing(chapterID: "chapter.\(manualGroup.id)", container: container), "chapter.<manual-id> must never match")
+        XCTAssertNil(FilmPackager.realTitleForSharing(chapterID: "chapter.\(smartGroup.id)", container: container), "chapter.<smart-id> must never match")
+        XCTAssertNil(FilmPackager.realTitleForSharing(chapterID: "chapter.\(stackGroup.id)", container: container), "chapter.<stack-id> must never match")
+
+        // End-to-end FilmPackager + FilmDirector run on a real UserGroup .chapter uses its real name even if caller passes an alias.
+        let secretAlias = "Partner Secret Alias"
+        let doc = TimelineBuilder(calendar: .current).build(
+            items: [TimelineItemSnapshot(item: item)],
+            trips: [TimelineSourceTrip(id: chapterGroup.chapterPageID, name: secretAlias, itemIDs: [item.id])]
+        )
+        let chapter = try XCTUnwrap(doc.trips.first { $0.id == chapterGroup.chapterPageID })
+        let prepared = try FilmPackager.prepare(
+            chapter, title: secretAlias, kind: "script", isRelayOwner: false, character: nil,
+            container: container, relations: PersonRelations(), knownPlaces: KnownPlaceBook()
+        )
+        XCTAssertEqual(prepared.input.title, "Summer Wedding")
+
+        let relay = FilmRelayStandIn()
+        let ownerStudio = FilmStudio(store: FilmStandInStore(relay: relay))
+        try await ownerStudio.join(relay.invite(owner: true))
+        let ownerDirector = FilmDirector(studio: ownerStudio, folder: FilmFolder(root: tempDir("probeC-owner-film")), pollInterval: .seconds(30))
+        let partnerStudio = FilmStudio(store: FilmStandInStore(relay: relay))
+        try await partnerStudio.join(relay.invite(owner: false))
+        let partnerDirector = FilmDirector(studio: partnerStudio, folder: FilmFolder(root: tempDir("probeC-partner-film")), pollInterval: .seconds(30))
+
+        await partnerDirector.start(chapter, title: secretAlias, style: FilmStyle.defaultID, note: nil, container: container)
+        XCTAssertEqual(partnerDirector.records[chapterGroup.chapterPageID]?.title, "Summer Wedding")
+        XCTAssertEqual(partnerDirector.jobs[chapterGroup.chapterPageID]?.title, "Summer Wedding")
+        await ownerDirector.lookForPartnersFilms()
+        XCTAssertEqual(ownerDirector.asks[chapterGroup.chapterPageID]?.title, "Summer Wedding")
+
+        // Probe D: all 5 film notification strings and banner fallback must never contain empty quotes “”.
+        for emptyInput: String? in [nil, "", "   \n"] {
+            let titles = [
+                FilmDirector.sampleReadyNotificationTitle(for: emptyInput),
+                FilmDirector.scriptReadyNotificationTitle(for: emptyInput),
+                FilmDirector.filmReadyNotificationTitle(for: emptyInput),
+                FilmDirector.partnerStartedNotificationTitle(partnerName: "Partner", chapterTitle: emptyInput),
+                FilmDirector.partnerAskNotificationTitle(partnerName: "Partner", chapterTitle: emptyInput),
+            ]
+            for rendered in titles {
+                XCTAssertFalse(rendered.contains("“”"), "Notification must never render empty quotes: \(rendered)")
+                XCTAssertTrue(rendered.contains(String(localized: "Chapter")), "Empty chapter title should fall back cleanly: \(rendered)")
+            }
+        }
+        let bannerTitle = FilmDirector.partnerAskNotificationTitle(
+            partnerName: "Partner",
+            chapterTitle: FilmDirector.nonEmptyTitle("", fallback: "Summer Wedding")
+        )
+        XCTAssertFalse(bannerTitle.contains("“”"))
+        XCTAssertTrue(bannerTitle.contains("Summer Wedding"))
     }
 }
