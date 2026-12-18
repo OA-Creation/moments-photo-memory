@@ -61,6 +61,16 @@ final class PhoneDailyStore {
     @ObservationIgnored var reactionLookup: (String, String, ModelContext) throws -> DailyReaction? = { momentID, accountID, context in
         try DailyReaction.lookup(dailyMomentID: momentID, accountID: accountID, in: context)
     }
+    @ObservationIgnored private let previewCache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 80
+        cache.totalCostLimit = 48 * 1024 * 1024
+        return cache
+    }()
+    @ObservationIgnored private var cachedPreviewSizes: [String: Set<Int>] = [:]
+    @ObservationIgnored var previewDecoder: @Sendable (URL, Int) -> CGImage? = { url, maxPixelSize in
+        ImageDecoding.thumbnail(at: url, maxPixelSize: maxPixelSize)
+    }
 
     init(
         container: ModelContainer,
@@ -105,6 +115,8 @@ final class PhoneDailyStore {
 
     func refresh() {
         guard isDailyCirclesEnabled else {
+            previewCache.removeAllObjects()
+            cachedPreviewSizes.removeAll()
             if !moments.isEmpty || !circles.isEmpty { moments = []; circles = []; revision &+= 1 }
             quickSend?.refreshCircles()
             return
@@ -258,11 +270,39 @@ final class PhoneDailyStore {
         return SharedPreviewFiles.isNonEmptyFile(at: url) ? url : nil
     }
 
+    func cachedPreviewImage(for momentID: String, maxPixelSize: Int) -> UIImage? {
+        guard isDailyCirclesEnabled else { return nil }
+        return previewCache.object(forKey: Self.previewCacheKey(momentID: momentID, maxPixelSize: maxPixelSize))
+    }
+
+    func bestCachedPreviewImage(for momentID: String) -> UIImage? {
+        guard isDailyCirclesEnabled, let sizes = cachedPreviewSizes[momentID] else { return nil }
+        for size in sizes.sorted(by: >) {
+            if let image = previewCache.object(forKey: Self.previewCacheKey(momentID: momentID, maxPixelSize: size)) {
+                return image
+            }
+        }
+        return nil
+    }
+
     func loadPreviewImage(for momentID: String, maxPixelSize: Int = 900) async -> UIImage? {
+        guard isDailyCirclesEnabled else { return nil }
+        let key = Self.previewCacheKey(momentID: momentID, maxPixelSize: maxPixelSize)
+        if let cached = previewCache.object(forKey: key) { return cached }
         guard let url = previewFileURL(for: momentID) else { return nil }
-        return await Task.detached(priority: .userInitiated) {
-            ImageDecoding.thumbnail(at: url, maxPixelSize: maxPixelSize).map(UIImage.init(cgImage:))
+        let decoder = previewDecoder
+        let cgImage = await Task.detached(priority: .userInitiated) {
+            decoder(url, maxPixelSize)
         }.value
+        guard isDailyCirclesEnabled, let cgImage else { return nil }
+        let image = UIImage(cgImage: cgImage)
+        previewCache.setObject(image, forKey: key, cost: cgImage.width * cgImage.height * 4)
+        cachedPreviewSizes[momentID, default: []].insert(maxPixelSize)
+        return image
+    }
+
+    private static func previewCacheKey(momentID: String, maxPixelSize: Int) -> NSString {
+        "\(momentID)|\(maxPixelSize)" as NSString
     }
 
     @discardableResult

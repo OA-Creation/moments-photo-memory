@@ -29,6 +29,9 @@ EXACT={'.gitignore','.agents/rules/coordinator.md','README.md','AGENTS.md','.git
        'macos/Config/MomentsPhone.xcconfig','macos/Config/MomentsPhone-Info.plist',
        'macos/Config/MomentsPhone.entitlements','macos/Config/MomentsPhoneDev.entitlements',
        'macos/Sources/MomentsPhone/App/PrivacyInfo.xcprivacy',
+       'macos/Config/MomentsShareExtension.entitlements',
+       'macos/Config/MomentsShareExtension-Info.plist',
+       'macos/Sources/MomentsShareExtension/PrivacyInfo.xcprivacy',
        # Widget extensions: entitlements, Info.plists and privacy manifest (1C8F.1).
        'macos/Config/MomentsMacWidgets.entitlements','macos/Config/MomentsMacWidgets-Info.plist',
        'macos/Config/MomentsPhoneWidgets.entitlements','macos/Config/MomentsPhoneWidgets-Info.plist',
