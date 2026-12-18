@@ -135,6 +135,7 @@ public actor WidgetRefreshDebouncer {
     private let sleep: @Sendable (TimeInterval) async throws -> Void
     private let action: @Sendable () async -> Void
     private var lastRunAt: Date?; private var hasPending = false, isCancelled = false
+    private var activeToken: UInt64 = 0, pendingToken: UInt64 = 0
     private var activeTask: Task<Void, Never>?, pendingTask: Task<Void, Never>?
 
     public init(
@@ -150,15 +151,17 @@ public actor WidgetRefreshDebouncer {
         guard !isCancelled else { return }
         if activeTask != nil { hasPending = true; return }
         let current = now()
-        if let lastRunAt, current.timeIntervalSince(lastRunAt) < minimumInterval {
-            hasPending = true; schedulePending(after: minimumInterval - current.timeIntervalSince(lastRunAt)); return
+        let remaining = remainingInterval(at: current)
+        if remaining > 0 {
+            hasPending = true; schedulePending(after: remaining); return
         }
-        pendingTask?.cancel(); pendingTask = nil; hasPending = false; startRun(at: current)
+        cancelPending(); hasPending = false; startRun(at: current)
     }
 
     public func cancel() {
         isCancelled = true; hasPending = false
-        pendingTask?.cancel(); pendingTask = nil; activeTask?.cancel(); activeTask = nil
+        cancelPending()
+        activeToken &+= 1; activeTask?.cancel(); activeTask = nil
     }
 
     public func waitUntilIdle() async {
@@ -169,30 +172,44 @@ public actor WidgetRefreshDebouncer {
         }
     }
 
-    private func startRun(at timestamp: Date) {
-        lastRunAt = timestamp; let work = action
-        activeTask = Task { [weak self] in await work(); await self?.finishRun() }
+    private func remainingInterval(at current: Date) -> TimeInterval {
+        guard let lastRunAt else { return 0 }
+        let elapsed = current.timeIntervalSince(lastRunAt)
+        guard elapsed >= 0 else { return 0 }
+        return max(0, minimumInterval - elapsed)
     }
 
-    private func finishRun() {
+    private func startRun(at timestamp: Date) {
+        lastRunAt = timestamp; activeToken &+= 1; let token = activeToken; let work = action
+        activeTask = Task { [weak self] in await work(); await self?.finishRun(token: token) }
+    }
+
+    private func finishRun(token: UInt64) {
+        guard token == activeToken else { return }
         activeTask = nil
         guard !isCancelled, hasPending else { return }
-        let delay = max(0, minimumInterval - (lastRunAt.map { now().timeIntervalSince($0) } ?? minimumInterval))
-        if delay <= 0 { hasPending = false; startRun(at: now()) } else { schedulePending(after: delay) }
+        let current = now()
+        let delay = remainingInterval(at: current)
+        if delay <= 0 { hasPending = false; startRun(at: current) } else { schedulePending(after: delay) }
+    }
+
+    private func cancelPending() {
+        pendingToken &+= 1; pendingTask?.cancel(); pendingTask = nil
     }
 
     private func schedulePending(after delay: TimeInterval) {
         guard pendingTask == nil, !isCancelled else { return }
-        let sleeper = sleep
+        pendingToken &+= 1; let token = pendingToken; let sleeper = sleep
         pendingTask = Task { [weak self] in
-            guard (try? await sleeper(delay)) != nil else { return }
-            await self?.firePending()
+            let completed = (try? await sleeper(delay)) != nil
+            await self?.firePending(token: token, completed: completed)
         }
     }
 
-    private func firePending() {
+    private func firePending(token: UInt64, completed: Bool) {
+        guard token == pendingToken else { return }
         pendingTask = nil
-        guard !isCancelled, hasPending, activeTask == nil else { return }
+        guard completed, !isCancelled, hasPending, activeTask == nil else { return }
         hasPending = false; startRun(at: now())
     }
 }
