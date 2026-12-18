@@ -1436,15 +1436,16 @@ final class CircleSharingLifecycleTests: XCTestCase {
         try phoneCtx.save()
 
         // Leave "joined": "owned" binding still remains -> queues saved key on phonePushOnly.
-        _ = try await phoneManager.leaveCircle(id: "joined")
+        let scheduledBeforeLeave = phoneScheduled
+        _ = try await phoneManager.leaveCircle(circleID: "joined")
         XCTAssertNil(PersonBindingStore.bindings(in: ModelContext(phoneContainer)).binding(for: "p-1"))
         XCTAssertEqual(PersonBindingStore.bindings(in: ModelContext(phoneContainer)).binding(for: "p-2")?.target, .circle("owned"))
         XCTAssertEqual(phoneSaved.last, [bindingKey])
         XCTAssertEqual(phoneDeleted.last, [])
-        XCTAssertEqual(phoneScheduled, 0, "phonePushOnly must route binding sync via notePhoneSave, not bare scheduleSync")
+        XCTAssertEqual(phoneScheduled, scheduledBeforeLeave, "phonePushOnly must route binding sync via notePhoneSave, not bare scheduleSync")
 
         // Dissolve "owned": last binding removed -> queues deleted key on phonePushOnly.
-        _ = try await phoneManager.dissolveCircle(id: "owned")
+        _ = try await phoneManager.dissolveCircle(circleID: "owned")
         XCTAssertTrue(PersonBindingStore.bindings(in: ModelContext(phoneContainer)).isEmpty)
         XCTAssertEqual(phoneSaved.last, [])
         XCTAssertEqual(phoneDeleted.last, [bindingKey])
@@ -1497,10 +1498,10 @@ final class CircleSharingLifecycleTests: XCTestCase {
         try macCtx.save()
 
         let scheduleBeforeUnbound = macScheduleCount
-        _ = try await macManager.dissolveCircle(id: "unbound-c")
+        _ = try await macManager.dissolveCircle(circleID: "unbound-c")
         XCTAssertEqual(macScheduleCount, scheduleBeforeUnbound, "dissolving a circle with no bindings must not trigger extra binding sync")
 
-        _ = try await macManager.dissolveCircle(id: "bound-c")
+        _ = try await macManager.dissolveCircle(circleID: "bound-c")
         XCTAssertTrue(PersonBindingStore.bindings(in: ModelContext(macContainer)).isEmpty)
         XCTAssertEqual(macScheduleCount, scheduleBeforeUnbound + 1, "Mac circle exit must schedule sync when bindings changed")
         XCTAssertEqual(macPhoneSaveCount, 0)

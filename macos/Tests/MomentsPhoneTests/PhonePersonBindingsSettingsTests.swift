@@ -378,10 +378,12 @@ final class PhonePersonBindingsSettingsTests: XCTestCase {
         try session.daily.setPersonBinding(for: "p-friend", target: .circle("c-remote"), autoSend: false, relation: .kind(.friend))
 
         let applyContext = ModelContext(session.container)
-        let applier = SyncModelApplying(
+        let applier = SyncModelApplier(
             context: applyContext,
             accounts: SyncAccountMap(currentAccountID: "_me", partnerAccountID: "_partner"),
-            defaultDailyCircleID: "c-remote"
+            orphans: SyncOrphanLinks(file: nil),
+            defaultDailyCircleID: "c-remote",
+            dailyCirclesEnabled: true
         )
         let deletedKeys = try applier.delete(SyncRecordKey(.circleMeta, "c-remote"))
         try applyContext.save()
