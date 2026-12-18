@@ -766,7 +766,7 @@ enum PhonePartnerActivityTracker {
             return currentID == photoID
         case .recentLocalPhoto(let localID):
             return localID == photoID || router.recentLocalDeck?.photo(for: localID)?.libraryPhotoID == photoID
-        case .chapter, nil:
+        case .chapter, .dailyFeed, nil:
             return false
         }
     }
