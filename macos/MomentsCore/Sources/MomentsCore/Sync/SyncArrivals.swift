@@ -17,6 +17,8 @@ public struct SyncArrival: Equatable, Hashable, Sendable {
         case dailyMoment
         /// Someone replied on a daily photo.
         case dailyReply
+        /// The other person left a new voice memory on a shared photo.
+        case voiceMemory
     }
 
     public let kind: Kind
@@ -114,8 +116,17 @@ public enum SyncArrivalNotices {
         accounts: SyncAccountMap,
         author: (SyncRecordKey) -> String??
     ) -> SyncArrival? {
-        guard !known, record.type == .memory || record.type == .comment else { return nil }
+        guard !known, record.type == .memory || record.type == .comment || record.type == .voiceMemory else { return nil }
         guard accounts.role(of: record.fields["authorAccountID"]?.stringValue) == .partner else { return nil }
+        if record.type == .voiceMemory {
+            let transcript = (record.fields["transcript"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return SyncArrival(
+                kind: .voiceMemory,
+                recordID: record.id,
+                memoryID: nil,
+                text: transcript
+            )
+        }
         let text = (record.fields["text"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
         if record.type == .memory {

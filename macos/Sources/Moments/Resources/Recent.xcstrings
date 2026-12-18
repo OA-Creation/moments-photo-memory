@@ -45,6 +45,28 @@
         }
       }
     },
+    "%@ left a voice memory" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ hat eine Spracherinnerung hinterlassen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ left a voice memory"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@留了一段语音回忆"
+          }
+        }
+      }
+    },
     "%@ replied in Daily" : {
       "localizations" : {
         "de" : {
