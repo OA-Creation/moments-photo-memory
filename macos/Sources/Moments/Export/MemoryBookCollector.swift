@@ -16,6 +16,9 @@ enum MemoryBookCollector {
         /// Distinct geographical stops visited in this chapter, for a PDF
         /// vector route-map frontispiece.
         var routeStops: [TripRouteStop] = []
+        /// Photos that currently carry a sealed partner blind-box memory excluded
+        /// from export (used by `FilmPackager` to also withhold partner notes).
+        var maskedPartnerPhotoIDs: Set<String> = []
     }
 
     /// True when `stops` contains at least two coordinates separated by more
@@ -120,12 +123,18 @@ enum MemoryBookCollector {
         visits: [ChapterDays] = [],
         container: ModelContainer,
         collapseBursts: Bool = true,
-        stackAnalysis: [String: PhotoStackAnalysis] = [:]
+        stackAnalysis: [String: PhotoStackAnalysis] = [:],
+        ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled
     ) throws -> Book {
         let context = ModelContext(container)
         let ids = trip.orderedItems.map(\.id)
         let items = try mediaItems(ids, context: context)
-        let memories = items.values.flatMap(\.writtenMemories)
+        let memories = items.values.flatMap {
+            BlindBoxVisibility.unmaskedWrittenMemories(of: $0, surface: .detail, enabled: ritualsEnabled)
+        }
+        let maskedPartnerPhotoIDs: Set<String> = Set(items.values.compactMap { item in
+            BlindBoxVisibility.hasMaskedPartnerMemory(on: item, surface: .detail, enabled: ritualsEnabled) ? item.id : nil
+        })
         let comments = try commentsByMemory(Set(memories.map(\.id)), context: context)
         let collection = try context.fetch(FetchDescriptor<CollectionMemory>())
             .filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -155,7 +164,7 @@ enum MemoryBookCollector {
             stackIndex = .empty
         }
         let preservedIDs: Set<String> = Set(items.values.compactMap { item in
-            let hasMemory = !item.writtenMemories.isEmpty
+            let hasMemory = !BlindBoxVisibility.unmaskedWrittenMemories(of: item, surface: .detail, enabled: ritualsEnabled).isEmpty
             let isFavorited = item.favorites.contains { $0.isFavorite }
             return (hasMemory || isFavorited) ? item.id : nil
         })
@@ -196,7 +205,9 @@ enum MemoryBookCollector {
                 }
                 for snapshot in place.items {
                     guard keptIDs.contains(snapshot.id), let item = items[snapshot.id] else { continue }
-                    let photoMemories = item.writtenMemories.map { memory in
+                    let photoMemories = BlindBoxVisibility.unmaskedWrittenMemories(
+                        of: item, surface: .detail, enabled: ritualsEnabled
+                    ).map { memory in
                         MemoryBookMemory(text: memory.text, isOwn: memory.isOwn, comments: comments[memory.id] ?? [])
                     }
                     bookDay.photos.append(MemoryBookPhoto(id: item.id, date: snapshot.date, placeName: place.name, memories: photoMemories))
@@ -217,12 +228,21 @@ enum MemoryBookCollector {
             days: days,
             visits: visits
         )
-        return Book(document: document, sources: sources, previewOnlyIDs: previewOnly, routeStops: trip.routeStops)
+        return Book(
+            document: document,
+            sources: sources,
+            previewOnlyIDs: previewOnly,
+            routeStops: trip.routeStops,
+            maskedPartnerPhotoIDs: maskedPartnerPhotoIDs
+        )
     }
 
     /// Everything both people wrote, for "Save Memories as Text". Each photo
     /// goes with its trip, else the earliest chapter it was added to.
-    static func archive(container: ModelContainer) throws -> MemoryArchive.Input {
+    static func archive(
+        container: ModelContainer,
+        ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled
+    ) throws -> MemoryArchive.Input {
         let context = ModelContext(container)
         let memories = try context.fetch(FetchDescriptor<Memory>())
             .filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -257,6 +277,12 @@ enum MemoryBookCollector {
         var photos: [String: MemoryArchive.Photo] = [:]
         for memory in memories {
             guard let item = memory.mediaItem, item.deletedAt == nil else { continue }
+            guard !BlindBoxVisibility.shouldMask(
+                memory,
+                among: item.memories,
+                surface: .detail,
+                enabled: ritualsEnabled
+            ) else { continue }
             let entry = MemoryBookMemory(text: memory.text, isOwn: memory.isOwn, comments: comments[memory.id] ?? [])
             if photos[item.id] != nil {
                 photos[item.id]?.photo.memories.append(entry)
@@ -282,6 +308,9 @@ enum MemoryBookCollector {
                 guard let item = noteItems[note.mediaID], item.deletedAt == nil else { continue }
                 let trimmed = note.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 let isOwn = AuthorNames.isLocal(note.authorAccountID)
+                if !isOwn, BlindBoxVisibility.hasMaskedPartnerMemory(on: item, surface: .detail, enabled: ritualsEnabled) {
+                    continue
+                }
                 if let existing = photos[item.id] {
                     let alreadyPresent = existing.photo.memories.contains { memory in
                         memory.isOwn == isOwn
@@ -417,6 +446,7 @@ enum MemoryBookCollector {
         year: Int, container: ModelContainer, couple: RecapCouplePeople = RecapCouplePeople(),
         myPhotoIDs: Set<String> = [], partnerPhotoIDs: Set<String> = [], coverIDs: Set<String> = [],
         myName: String = "", partnerName: String = "", calendar: Calendar = .autoupdatingCurrent,
+        ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled,
         snapshot preloaded: YearRecapLibrarySnapshot? = nil
     ) async -> YearRecapPDFData? {
         let snapshot: YearRecapLibrarySnapshot
@@ -425,7 +455,8 @@ enum MemoryBookCollector {
         } else {
             snapshot = await YearRecapLoader.loadFromContainer(
                 container: container, couple: couple, myPhotoIDs: myPhotoIDs,
-                partnerPhotoIDs: partnerPhotoIDs, coverIDs: coverIDs, calendar: calendar
+                partnerPhotoIDs: partnerPhotoIDs, coverIDs: coverIDs, calendar: calendar,
+                ritualsEnabled: ritualsEnabled
             )
         }
         let resolvedCouple = preloaded?.couple ?? couple
@@ -443,11 +474,14 @@ enum MemoryBookCollector {
                     itemsByID[item.id] = item
                 }
             }
-            let commentsByMemory = (try? commentsByMemory(Set(itemsByID.values.flatMap(\.writtenMemories).map(\.id)), context: context)) ?? [:]
+            let memoryIDs = Set(itemsByID.values.flatMap { BlindBoxVisibility.unmaskedWrittenMemories(of: $0, surface: .detail, enabled: ritualsEnabled) }.map(\.id))
+            let commentsByMemory = (try? commentsByMemory(memoryIDs, context: context)) ?? [:]
             var photosByID: [String: MemoryBookPhoto] = [:], sources: [String: MemoryBookImages.Source] = [:], tzOffsets: [String: Int] = [:]
             var rawStops: [(Date, String, Double, Double)] = []
             for item in itemsByID.values {
-                let memories = item.writtenMemories.map { MemoryBookMemory(text: $0.text, isOwn: $0.isOwn, comments: commentsByMemory[$0.id] ?? []) }
+                let memories = BlindBoxVisibility.unmaskedWrittenMemories(of: item, surface: .detail, enabled: ritualsEnabled).map {
+                    MemoryBookMemory(text: $0.text, isOwn: $0.isOwn, comments: commentsByMemory[$0.id] ?? [])
+                }
                 let placeName = item.place.flatMap(PlaceDisplayName.preferredCityName(of:)) ?? item.namedPlace
                 photosByID[item.id] = MemoryBookPhoto(id: item.id, date: item.effectiveCaptureDate, placeName: placeName, memories: memories)
                 sources[item.id] = source(for: item)

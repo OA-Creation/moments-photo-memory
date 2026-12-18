@@ -173,12 +173,13 @@ final class YearRecapPDFModel {
     nonisolated static func collectYearData(
         year: Int, container: ModelContainer, couple: RecapCouplePeople = RecapCouplePeople(),
         myPhotoIDs: Set<String> = [], partnerPhotoIDs: Set<String> = [], coverIDs: Set<String> = [],
-        myName: String = "", partnerName: String = "", calendar: Calendar = .autoupdatingCurrent
+        myName: String = "", partnerName: String = "", calendar: Calendar = .autoupdatingCurrent,
+        ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled
     ) async -> YearRecapPDFData? {
         await MemoryBookCollector.collectYearRecapData(
             year: year, container: container, couple: couple, myPhotoIDs: myPhotoIDs,
             partnerPhotoIDs: partnerPhotoIDs, coverIDs: coverIDs, myName: myName,
-            partnerName: partnerName, calendar: calendar
+            partnerName: partnerName, calendar: calendar, ritualsEnabled: ritualsEnabled
         )
     }
 }

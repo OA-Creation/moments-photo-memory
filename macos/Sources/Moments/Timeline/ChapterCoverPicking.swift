@@ -573,12 +573,18 @@ final class ChapterCoverRunner {
         return photos
     }
 
-    /// The words written on a chapter: on its photos (both people's), its
-    /// days and the chapter itself.
-    static func words(on trip: TimelineTrip, memories: [CollectionMemory]) -> [(text: String, photoID: String?)] {
+    /// The words written on a chapter: on its photos (both people's, excluding
+    /// sealed blind-box partner memories), its days and the chapter itself.
+    static func words(
+        on trip: TimelineTrip,
+        memories: [CollectionMemory],
+        ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled
+    ) -> [(text: String, photoID: String?)] {
         var words: [(text: String, photoID: String?)] = []
         for snapshot in trip.orderedItems {
-            for memory in snapshot.memories { words.append((memory.text, snapshot.id)) }
+            for memory in snapshot.unmaskedMemories(surface: .chapterRead, enabled: ritualsEnabled) {
+                words.append((memory.text, snapshot.id))
+            }
         }
         let days: Set<String> = Set(trip.days.compactMap(\.memoryKey))
         for memory in memories {

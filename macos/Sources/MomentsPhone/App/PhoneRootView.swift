@@ -497,14 +497,14 @@ private struct PhoneSessionView: View {
     private func destination(_ route: PhoneRoute, in tab: PhoneTab) -> some View {
         Group {
             switch route {
-            case .chapter(let chapterID):
+            case .chapter(let chapterID, let searchQuery):
                 if tab == .chapters {
-                    ChapterReadPage(chapterID: chapterID)
+                    ChapterReadPage(chapterID: chapterID, initialSearchQuery: searchQuery)
                         .navigationTransition(.zoom(sourceID: chapterID, in: chapterZoomNamespace))
                         .phoneInteractivePopEnabled()
                         .phoneSidewaysSwipeGuard()
                 } else {
-                    ChapterReadPage(chapterID: chapterID)
+                    ChapterReadPage(chapterID: chapterID, initialSearchQuery: searchQuery)
                         .phoneInteractivePopEnabled()
                         .phoneSidewaysSwipeGuard()
                 }
