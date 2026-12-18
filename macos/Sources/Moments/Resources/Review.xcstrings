@@ -987,6 +987,28 @@
         }
       }
     },
+    "All" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alle"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "All"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全部"
+          }
+        }
+      }
+    },
     "All (%lld)" : {
       "localizations" : {
         "de" : {
@@ -1797,6 +1819,28 @@
         }
       }
     },
+    "Hide controls" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Steuerung ausblenden"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hide controls"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "隐藏控制栏"
+          }
+        }
+      }
+    },
     "Hide for this year" : {
       "localizations" : {
         "de" : {
@@ -1837,6 +1881,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "附精选回忆"
+          }
+        }
+      }
+    },
+    "Highlights" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Highlights"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Highlights"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "精选"
           }
         }
       }
@@ -3199,6 +3265,28 @@
         }
       }
     },
+    "Show controls" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Steuerung einblenden"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show controls"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示控制栏"
+          }
+        }
+      }
+    },
     "STAMP" : {
       "localizations" : {
         "de" : {
@@ -3441,6 +3529,28 @@
         }
       }
     },
+    "Slideshow" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diashow"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Slideshow"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "放映"
+          }
+        }
+      }
+    },
     "Slideshow selection" : {
       "localizations" : {
         "de" : {
@@ -3569,6 +3679,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "在暖纸浅色与关灯暗背景之间切换"
+          }
+        }
+      }
+    },
+    "Tap the screen for pause, mute, and AirPlay" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tippe für Pause, Stumm und AirPlay"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tap the screen for pause, mute, and AirPlay"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "轻点屏幕呼出暂停、静音与 AirPlay 投屏"
           }
         }
       }

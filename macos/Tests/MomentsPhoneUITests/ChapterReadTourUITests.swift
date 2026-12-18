@@ -49,6 +49,16 @@ final class ChapterReadTourUITests: PhoneTourCase {
             missing("04", "长按照片", "篇章里没有照片")
         }
 
+        if let slideshowButton = find("chapter.slideshow", timeout: 5) {
+            slideshowButton.tap()
+            shot("06", "篇章回忆放映", when: "slideshow.root", else: "点放映后没有打开篇章放映")
+            if let closeButton = find("slideshow.close", timeout: 5) {
+                closeButton.tap()
+            }
+        } else {
+            missing("06", "篇章回忆放映", "篇章封面右上没有放映按钮")
+        }
+
         finish()
     }
 }
