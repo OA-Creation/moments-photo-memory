@@ -430,6 +430,34 @@ enum SyncModelCoding {
         return record
     }
 
+    /// Local-only `transcriptStatusRaw` never leaves the device; `audio` carries
+    /// the immutable asset checksum and byte count so local cache eviction does
+    /// not fabricate a sync diff on reconcile.
+    static func record(_ voice: VoiceMemory) -> SyncRecord {
+        var record = SyncRecord(type: .voiceMemory, id: voice.id)
+        record.setReference("mediaID", voice.mediaID)
+        record.set("authorAccountID", voice.authorAccountID)
+        record.set("durationSeconds", voice.durationSeconds)
+        record.set("codecRaw", voice.codecRaw)
+        record.set("byteCount", voice.byteCount)
+        record.set("audioSHA256", voice.audioSHA256)
+        record.set("waveformBins", WaveformBins.normalizedData(voice.waveformBins))
+        if VoiceMemoryRules.isValidByteCount(voice.byteCount),
+           VoiceMemoryRules.isValidSHA256Hex(voice.audioSHA256) {
+            record["audio"] = .asset(SyncAssetRef(
+                sha256: voice.audioSHA256,
+                byteCount: voice.byteCount,
+                pixelWidth: 0,
+                pixelHeight: 0
+            ))
+        }
+        record.set("transcript", voice.transcript)
+        record.set("transcriptLocale", voice.transcriptLocale)
+        record.set("createdAt", voice.createdAt)
+        record.set("updatedAt", voice.updatedAt)
+        return record
+    }
+
     // MARK: LocalDecision helpers (own-zone private people & known places)
 
     /// Per-group sync metadata (`groupID -> [sortOrder, updatedAtMs]`, plus
@@ -782,6 +810,7 @@ enum SyncModelCoding {
         records += try context.fetch(FetchDescriptor<TimeCapsule>()).map { record($0) }
         records += try context.fetch(FetchDescriptor<MilestoneDate>()).map { record($0) }
         records += try context.fetch(FetchDescriptor<WishlistPlace>()).map { record($0) }
+        records += try context.fetch(FetchDescriptor<VoiceMemory>()).map { record($0) }
         return records
     }
 
@@ -837,6 +866,8 @@ enum SyncModelCoding {
             return try find(MilestoneDate.self, #Predicate { $0.id == id }, in: context).map { record($0) }
         case .wishlistPlace:
             return try find(WishlistPlace.self, #Predicate { $0.id == id }, in: context).map { record($0) }
+        case .voiceMemory:
+            return try find(VoiceMemory.self, #Predicate { $0.id == id }, in: context).map { record($0) }
         case .previewAsset:
             return nil
         }

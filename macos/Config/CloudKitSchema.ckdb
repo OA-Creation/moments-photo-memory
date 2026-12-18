@@ -531,6 +531,32 @@ RECORD TYPE WishlistPlace (
     GRANT READ TO "_world"
 );
 
+RECORD TYPE VoiceMemory (
+    "___createTime" TIMESTAMP,
+    "___createdBy" REFERENCE,
+    "___etag" STRING,
+    "___modTime" TIMESTAMP,
+    "___modifiedBy" REFERENCE,
+    "___recordID" REFERENCE QUERYABLE,
+    "mediaID" STRING,
+    "authorAccountID" STRING,
+    "durationSeconds" DOUBLE,
+    "codecRaw" STRING,
+    "byteCount" INT64,
+    "audioSHA256" STRING,
+    "waveformBins" BYTES,
+    "audio" ASSET,
+    "transcript" STRING,
+    "transcriptLocale" STRING,
+    "createdAt" TIMESTAMP,
+    "updatedAt" TIMESTAMP,
+    "mid" STRING,
+    "fmt" INT64,
+    GRANT WRITE TO "_creator",
+    GRANT CREATE TO "_icloud",
+    GRANT READ TO "_world"
+);
+
 RECORD TYPE SyncDevice (
     "___createTime" TIMESTAMP,
     "___createdBy" REFERENCE,
@@ -1058,6 +1084,32 @@ RECORD TYPE OwnWishlistPlace (
     "createdAt" ENCRYPTED TIMESTAMP,
     "updatedAt" ENCRYPTED TIMESTAMP,
     "updatedBy" ENCRYPTED STRING,
+    "mid" ENCRYPTED STRING,
+    "fmt" ENCRYPTED INT64,
+    GRANT WRITE TO "_creator",
+    GRANT CREATE TO "_icloud",
+    GRANT READ TO "_world"
+);
+
+RECORD TYPE OwnVoiceMemory (
+    "___createTime" TIMESTAMP,
+    "___createdBy" REFERENCE,
+    "___etag" STRING,
+    "___modTime" TIMESTAMP,
+    "___modifiedBy" REFERENCE,
+    "___recordID" REFERENCE QUERYABLE,
+    "mediaID" ENCRYPTED STRING,
+    "authorAccountID" ENCRYPTED STRING,
+    "durationSeconds" ENCRYPTED DOUBLE,
+    "codecRaw" ENCRYPTED STRING,
+    "byteCount" ENCRYPTED INT64,
+    "audioSHA256" ENCRYPTED STRING,
+    "waveformBins" ENCRYPTED BYTES,
+    "audio" ASSET,
+    "transcript" ENCRYPTED STRING,
+    "transcriptLocale" ENCRYPTED STRING,
+    "createdAt" ENCRYPTED TIMESTAMP,
+    "updatedAt" ENCRYPTED TIMESTAMP,
     "mid" ENCRYPTED STRING,
     "fmt" ENCRYPTED INT64,
     GRANT WRITE TO "_creator",

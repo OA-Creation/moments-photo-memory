@@ -58,6 +58,7 @@ final class SyncFormatSampleTests: XCTestCase {
         let baseSample: SyncFormatSample = try SyncFormatSample.decode(SyncFormatSamples.format1)
         let dailySample: SyncFormatSample = try SyncFormatSample.decode(SyncFormatSamples.dailyCircleFormat1)
         let coupleRitualsSample: SyncFormatSample = try SyncFormatSample.decode(SyncFormatSamples.coupleRitualsFormat1)
+        let voiceMemorySample: SyncFormatSample = try SyncFormatSample.decode(SyncFormatSamples.voiceMemoryFormat1)
         let baseline16: Set<String> = [
             "Place", "Tag", "Trip", "MediaItem", "PreviewAsset",
             "Memory", "MemoryRevision", "MediaTag", "Favorite", "PlaceOverride",
@@ -73,7 +74,86 @@ final class SyncFormatSampleTests: XCTestCase {
         let combined = Set(baseSample.records.map(\.type))
             .union(dailySample.records.map(\.type))
             .union(coupleRitualsSample.records.map(\.type))
-        XCTAssertEqual(combined, sharedAndCircleTypes, "format1 + dailyCircleFormat1 + coupleRitualsFormat1 cover every .shared and .circle type")
+            .union(voiceMemorySample.records.map(\.type))
+        XCTAssertEqual(combined, sharedAndCircleTypes, "format1 + dailyCircleFormat1 + coupleRitualsFormat1 + voiceMemoryFormat1 cover every .shared and .circle type")
+    }
+
+    func testVoiceMemorySampleRoundTripsOnlyInSharedAndOwn() throws {
+        let sample: SyncFormatSample = try SyncFormatSample.decode(SyncFormatSamples.voiceMemoryFormat1)
+        let voiceTypes: Set<String> = Set(SyncRecordType.allCases.filter(\.isVoiceMemoryType).map(\.rawValue))
+        XCTAssertEqual(Set(sample.records.map(\.type)), voiceTypes)
+        XCTAssertEqual(Set(sample.fields.keys), voiceTypes)
+        for (typeName, fields) in sample.fields {
+            let type: SyncRecordType = try XCTUnwrap(SyncRecordType(rawValue: typeName), typeName)
+            XCTAssertEqual(type.spaces, [.shared, .own], "\(typeName) must stay strictly in [.shared, .own]")
+            XCTAssertEqual(
+                Dictionary(uniqueKeysWithValues: type.spec.fields.map { ($0.name, $0.kind.rawValue) }),
+                fields,
+                typeName
+            )
+        }
+
+        let sharedFolder = SyncFixtures.temporaryFolder()
+        let ownFolder = SyncFixtures.temporaryFolder()
+        let circleFolder = SyncFixtures.temporaryFolder()
+        defer {
+            try? FileManager.default.removeItem(at: sharedFolder)
+            try? FileManager.default.removeItem(at: ownFolder)
+            try? FileManager.default.removeItem(at: circleFolder)
+        }
+        let sharedLocal = InMemorySyncLocalStore()
+        let sharedCoordinator = SyncCoordinator(
+            accounts: sample.ownerAccounts,
+            state: try SyncStateStore(folder: sharedFolder),
+            database: .privateDatabase,
+            space: .shared,
+            local: sharedLocal
+        )
+        let ownLocal = InMemorySyncLocalStore()
+        let ownCoordinator = SyncCoordinator(
+            accounts: sample.ownerAccounts,
+            state: try SyncStateStore(folder: ownFolder),
+            database: .privateDatabase,
+            space: .own,
+            local: ownLocal
+        )
+        let circleLocal = InMemorySyncLocalStore()
+        let circleCoordinator = SyncCoordinator(
+            accounts: sample.ownerAccounts,
+            state: try SyncStateStore(folder: circleFolder),
+            database: .privateDatabase,
+            space: .circle,
+            local: circleLocal
+        )
+        sharedCoordinator.voiceMemoriesEnabled = { true }
+        ownCoordinator.voiceMemoriesEnabled = { true }
+        circleCoordinator.voiceMemoriesEnabled = { true }
+
+        for entry in sample.records {
+            let wire = try entry.wireRecord()
+            let ownerExpected = try entry.ownerRecord()
+            let partnerExpected = try entry.partnerRecord()
+
+            _ = sharedCoordinator.fetched(wire, recordName: entry.recordName, systemFields: nil)
+            XCTAssertTrue(sharedCoordinator.isInZone(ownerExpected.key), entry.recordName)
+            XCTAssertEqual(sharedLocal.record(for: ownerExpected.key), ownerExpected, entry.recordName)
+
+            _ = ownCoordinator.fetched(wire, recordName: entry.recordName, systemFields: nil)
+            XCTAssertTrue(ownCoordinator.isInZone(ownerExpected.key), entry.recordName)
+            XCTAssertEqual(ownLocal.record(for: ownerExpected.key), ownerExpected, entry.recordName)
+
+            XCTAssertNil(circleCoordinator.fetched(wire, recordName: entry.recordName, systemFields: nil), entry.recordName)
+            XCTAssertFalse(circleCoordinator.isInZone(ownerExpected.key), entry.recordName)
+            XCTAssertNil(circleLocal.record(for: ownerExpected.key), entry.recordName)
+
+            var ownerWritten = sample.ownerAccounts.toWire(ownerExpected)
+            ownerWritten.fields[SyncSchema.idField] = .string(ownerWritten.id)
+            XCTAssertEqual(sample.knownFields(of: ownerWritten).fields, sample.knownFields(of: wire).fields, entry.recordName)
+
+            var partnerWritten = sample.partnerAccounts.toWire(partnerExpected)
+            partnerWritten.fields[SyncSchema.idField] = .string(partnerWritten.id)
+            XCTAssertEqual(sample.knownFields(of: partnerWritten).fields, sample.knownFields(of: wire).fields, entry.recordName)
+        }
     }
 
     func testEveryCoupleRitualRecordTypeIsInTheCoupleRitualsSampleAndRoundTripsOnlyInSharedAndOwn() throws {

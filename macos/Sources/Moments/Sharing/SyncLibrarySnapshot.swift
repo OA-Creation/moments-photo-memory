@@ -42,7 +42,7 @@ final class SyncLibrarySnapshot {
         .mediaTag, .favorite, .placeOverride, .userGroupItem, .photoNote, .placeNote, .collectionMemory,
         .person, .peopleGroup, .knownPlaceBook, .faceObservation,
         .circleMeta, .dailyMoment, .dailyReply, .dailyReaction,
-        .memoryStamp, .timeCapsule, .milestoneDate, .wishlistPlace
+        .memoryStamp, .timeCapsule, .milestoneDate, .wishlistPlace, .voiceMemory
     ]
 
     /// Deleting one of these can change rows a save does not name (a photo's
@@ -224,6 +224,7 @@ final class SyncLibrarySnapshot {
         add(.timeCapsule, try context.fetch(FetchDescriptor<TimeCapsule>())) { SyncModelCoding.record($0) }
         add(.milestoneDate, try context.fetch(FetchDescriptor<MilestoneDate>())) { SyncModelCoding.record($0) }
         add(.wishlistPlace, try context.fetch(FetchDescriptor<WishlistPlace>())) { SyncModelCoding.record($0) }
+        add(.voiceMemory, try context.fetch(FetchDescriptor<VoiceMemory>())) { SyncModelCoding.record($0) }
         var freshDecisions: [SyncRecordType: [String: SyncRecord]] = [:]
         if !decisions.peopleGroups.isEmpty {
             freshDecisions[.peopleGroup] = Dictionary(uniqueKeysWithValues: decisions.peopleGroups.map { ($0.id, $0) })
@@ -363,6 +364,7 @@ final class SyncLibrarySnapshot {
             case String(describing: TimeCapsule.self): found = try reread(TimeCapsule.self, .timeCapsule, ids, in: context, touched: &touched) { SyncModelCoding.record($0) }
             case String(describing: MilestoneDate.self): found = try reread(MilestoneDate.self, .milestoneDate, ids, in: context, touched: &touched) { SyncModelCoding.record($0) }
             case String(describing: WishlistPlace.self): found = try reread(WishlistPlace.self, .wishlistPlace, ids, in: context, touched: &touched) { SyncModelCoding.record($0) }
+            case String(describing: VoiceMemory.self): found = try reread(VoiceMemory.self, .voiceMemory, ids, in: context, touched: &touched) { SyncModelCoding.record($0) }
             case String(describing: LocalDecision.self): found = true
             default: found = true
             }
@@ -591,6 +593,7 @@ final class SyncLibrarySnapshot {
                 case String(describing: TimeCapsule.self): fetched = try fetchRows(TimeCapsule.self, ids, in: context) { SyncModelCoding.record($0) }
                 case String(describing: MilestoneDate.self): fetched = try fetchRows(MilestoneDate.self, ids, in: context) { SyncModelCoding.record($0) }
                 case String(describing: WishlistPlace.self): fetched = try fetchRows(WishlistPlace.self, ids, in: context) { SyncModelCoding.record($0) }
+                case String(describing: VoiceMemory.self): fetched = try fetchRows(VoiceMemory.self, ids, in: context) { SyncModelCoding.record($0) }
                 case String(describing: LocalDecision.self): fetched = []
                 default: fetched = []
                 }

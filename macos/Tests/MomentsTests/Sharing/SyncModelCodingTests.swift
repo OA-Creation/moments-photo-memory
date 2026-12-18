@@ -199,6 +199,21 @@ final class SyncModelCodingTests: XCTestCase {
             updatedAt: t0,
             updatedBy: SyncAccountMap.localAlias
         )
+        let voiceMemory = VoiceMemory(
+            id: "voice-1",
+            mediaID: "m1",
+            authorAccountID: SyncAccountMap.localAlias,
+            durationSeconds: 12.5,
+            codecRaw: VoiceMemoryRules.defaultCodecRaw,
+            byteCount: 48_000,
+            audioSHA256: String(repeating: "a", count: 64),
+            waveformBins: WaveformBins.normalize(samples: [0.2, 0.8, 0.5]),
+            transcript: "Synthetic voice memory words",
+            transcriptLocale: "en-US",
+            transcriptStatusRaw: VoiceTranscriptState.edited.rawValue,
+            createdAt: t0,
+            updatedAt: t0
+        )
         context.insert(city)
         context.insert(spot)
         context.insert(trip)
@@ -231,6 +246,7 @@ final class SyncModelCodingTests: XCTestCase {
         context.insert(timeCapsule)
         context.insert(milestone)
         context.insert(wishlistPlace)
+        context.insert(voiceMemory)
         try context.save()
     }
 

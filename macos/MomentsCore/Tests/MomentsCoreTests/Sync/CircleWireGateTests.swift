@@ -22,7 +22,7 @@ final class CircleWireGateTests: XCTestCase {
 
     func testIsPermittedBlocksEveryNonDailyTypeInCircleAndAllowsDailyFour() {
         let nonDaily = SyncRecordType.allCases.filter { !Self.expectedCircleAllowed.contains($0) }
-        XCTAssertEqual(nonDaily.count, 24)
+        XCTAssertEqual(nonDaily.count, 25)
 
         for type in nonDaily {
             XCTAssertFalse(SyncWireNames.isPermitted(type, in: .circle), "\(type.rawValue) must not be permitted in .circle")
