@@ -272,18 +272,28 @@ struct ChapterReadPage: View {
                 calendar: calendar, locale: locale, reduceMotion: reduceMotion
             )
         }
+        let menuPolicy = PhoneChapterMenuPolicy.availability(canSetPrivateAlias: shelf.canSetPrivateChapterName(for: chapter.id))
         let makeTopBar: (Bool) -> ChapterReadScrollAwareTopBar = { forceCollapsed in
             ChapterReadScrollAwareTopBar(
                 tracker: scrollTracker, forceCollapsed: forceCollapsed, chapterID: chapter.id,
                 title: chapter.name, isPartnerNamedTitle: isPartnerNamedTitle, translationGlossary: translationGlossary,
                 activeFilterCount: filter.activeCount, onBack: { dismiss() }, onFilter: { isShowingFilter = true },
                 onSlideshow: startSlideshow,
-                onRename: { renamingTarget = ChapterRenameTarget(id: chapter.id, currentName: chapter.name) },
+                onRename: menuPolicy.showsRename ? { renamingTarget = ChapterRenameTarget(id: chapter.id, currentName: chapter.name) } : nil,
+                onRenameForMe: menuPolicy.showsRenameForMe ? {
+                    aliasTarget = PhoneChapterAliasTarget(
+                        id: chapter.id,
+                        currentDisplayName: chapter.name,
+                        realName: card?.realName ?? shelf.realChapterName(for: chapter.id) ?? chapter.name,
+                        hasAlias: card?.isAliased ?? false
+                    )
+                } : nil,
                 onWriteTripMemory: {
                     let existing = tripMemories.first(where: \.isOwn)?.text ?? ""
                     editingCollectionMemory = ChapterCollectionMemoryTarget(scope: .trip, scopeKey: chapter.id, title: chapter.name, initialText: existing)
                 },
-                hasManualCover: hasManualCover, onUseAutomaticCover: { shelf.setChapterCover(nil, forChapter: chapter.id) },
+                hasManualCover: menuPolicy.showsCoverControls && hasManualCover,
+                onUseAutomaticCover: menuPolicy.showsCoverControls ? { shelf.setChapterCover(nil, forChapter: chapter.id) } : nil,
                 onMakeStoryCard: { isShowingStoryCard = true },
                 onMakeMemoryBook: { isShowingMemoryBook = true }
             )
@@ -449,7 +459,7 @@ struct ChapterReadPage: View {
                                         slotsByPhotoID: slotsByPhotoID,
                                         collapseStackIDByLeaderPhotoID: collapseLeaders,
                                         currentCoverPhotoID: resolvedCoverID,
-                                        hasManualCover: hasManualCover,
+                                        hasManualCover: menuPolicy.showsCoverControls && hasManualCover,
                                         translationGlossary: translationGlossary,
                                         chapterPlaceName: chapterPlaceName,
                                         chapterPartnerItems: chapterPartnerItems,
@@ -469,12 +479,12 @@ struct ChapterReadPage: View {
                                                 initialText: memory.text
                                             )
                                         },
-                                        onSetAsCover: { (photoID: String) in
+                                        onSetAsCover: menuPolicy.showsCoverControls ? { (photoID: String) in
                                             shelf.setChapterCover(photoID, forChapter: chapter.id)
-                                        },
-                                        onUseAutomaticCover: {
+                                        } : nil,
+                                        onUseAutomaticCover: menuPolicy.showsCoverControls ? {
                                             shelf.setChapterCover(nil, forChapter: chapter.id)
-                                        }
+                                        } : nil
                                     ) { (minY: Double) in
                                         scrollTracker.updateDayPosition(dayID: day.id, minY: minY)
                                     }
@@ -835,6 +845,7 @@ private struct ChapterReadScrollAwareTopBar: View {
     let onFilter: () -> Void
     var onSlideshow: (() -> Void)? = nil
     var onRename: (() -> Void)? = nil
+    var onRenameForMe: (() -> Void)? = nil
     var onWriteTripMemory: (() -> Void)? = nil
     var hasManualCover: Bool = false
     var onUseAutomaticCover: (() -> Void)? = nil
@@ -853,6 +864,7 @@ private struct ChapterReadScrollAwareTopBar: View {
             onFilter: onFilter,
             onSlideshow: onSlideshow,
             onRename: onRename,
+            onRenameForMe: onRenameForMe,
             onWriteTripMemory: onWriteTripMemory,
             hasManualCover: hasManualCover,
             onUseAutomaticCover: onUseAutomaticCover,

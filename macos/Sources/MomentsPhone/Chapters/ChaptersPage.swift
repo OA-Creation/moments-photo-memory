@@ -262,12 +262,25 @@ struct ChaptersPage: View {
                                 }
                                 .buttonStyle(ChapterCardButtonStyle())
                                 .chapterCardContextMenu(card: card) {
-                                    Button {
-                                        renamingTarget = ChapterRenameTarget(id: card.id, currentName: card.name)
-                                    } label: {
-                                        Label("Rename", systemImage: "pencil")
+                                    let menuPolicy = PhoneChapterMenuPolicy.availability(canSetPrivateAlias: shelf.canSetPrivateChapterName(for: card.id))
+                                    if menuPolicy.showsRenameForMe {
+                                        Button {
+                                            aliasTarget = PhoneChapterAliasTarget(
+                                                id: card.id, currentDisplayName: card.name, realName: card.realName, hasAlias: card.isAliased
+                                            )
+                                        } label: {
+                                            Label { Text("Rename for me…", tableName: "MainWindow") } icon: { Image(systemName: "pencil") }
+                                        }
+                                        .accessibilityIdentifier("chapters.card.menu.renameForMe")
                                     }
-                                    if shelf.hasManualCover(for: card.id) {
+                                    if menuPolicy.showsRename {
+                                        Button {
+                                            renamingTarget = ChapterRenameTarget(id: card.id, currentName: card.name)
+                                        } label: {
+                                            Label("Rename", systemImage: "pencil")
+                                        }
+                                    }
+                                    if menuPolicy.showsCoverControls && shelf.hasManualCover(for: card.id) {
                                         Button {
                                             shelf.setChapterCover(nil, forChapter: card.id)
                                         } label: {
