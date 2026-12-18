@@ -90,14 +90,15 @@ public enum VoiceMemoryRules {
     }
 
     public static func formatDuration(_ seconds: Double) -> String {
-        let total = Int((seconds.isFinite ? max(0.0, seconds) : 0.0).rounded())
+        let clamped = seconds.isFinite ? min(Double(Int32.max), max(0.0, seconds)) : 0.0
+        let total = Int(clamped.rounded())
         let minutes = total / 60
         let remainder = total % 60
         return "\(minutes):\(remainder < 10 ? "0" : "")\(remainder)"
     }
 
     public static func sha256Hex(of data: Data) -> String {
-        hexString(OwnZoneRecordName.sha256(data))
+        hexString(FilmHash.sha256(data))
     }
 
     public static func isValidSHA256Hex(_ value: String) -> Bool {
