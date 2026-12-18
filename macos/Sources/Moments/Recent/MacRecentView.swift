@@ -59,10 +59,11 @@ enum MacRecentPolicy {
         hasLoaded: Bool,
         isInitialLoadInProgress: Bool,
         showsToday: Bool,
+        showsDailyFeed: Bool = false,
         showsPartnerFeed: Bool,
         showsUnwritten: Bool
     ) -> Bool {
-        hasLoaded && !isInitialLoadInProgress && !showsToday && !showsPartnerFeed && !showsUnwritten
+        hasLoaded && !isInitialLoadInProgress && !showsToday && !showsDailyFeed && !showsPartnerFeed && !showsUnwritten
     }
 }
 
@@ -175,6 +176,38 @@ enum MacRecentSectionBuilder {
         return Output(onThisDayEntries: onThisDayEntries, unwrittenChapters: unwritten)
     }
 
+    static func onThisDayMemorySummary(
+        from memories: [MemoryRecord],
+        ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled
+    ) -> MemorySummary? {
+        let written = memories.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        guard !written.isEmpty else { return nil }
+        if !ritualsEnabled {
+            let first = written[0]
+            return MemorySummary(text: first.text.trimmingCharacters(in: .whitespacesAndNewlines), isOwn: first.isOwn)
+        }
+        if let unmasked = written.first(where: { !BlindBoxVisibility.shouldMask($0, among: written, surface: .recentFeed, enabled: true) }) {
+            return MemorySummary(text: unmasked.text.trimmingCharacters(in: .whitespacesAndNewlines), isOwn: unmasked.isOwn)
+        }
+        return MemorySummary(text: BlindBoxVisibility.sealedPartnerPlaceholder, isOwn: false)
+    }
+
+    static func onThisDayMemorySummary(
+        from memories: [Memory],
+        ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled
+    ) -> MemorySummary? {
+        let written = memories.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        guard !written.isEmpty else { return nil }
+        if !ritualsEnabled {
+            let first = written[0]
+            return MemorySummary(text: first.text.trimmingCharacters(in: .whitespacesAndNewlines), isOwn: first.isOwn)
+        }
+        if let unmasked = written.first(where: { !BlindBoxVisibility.shouldMask($0, among: written, surface: .recentFeed, enabled: true) }) {
+            return MemorySummary(text: unmasked.text.trimmingCharacters(in: .whitespacesAndNewlines), isOwn: unmasked.isOwn)
+        }
+        return MemorySummary(text: BlindBoxVisibility.sealedPartnerPlaceholder, isOwn: false)
+    }
+
     static func buildFromReplica(
         regularIDs: [String],
         tables: ReplicaTables,
@@ -186,7 +219,8 @@ enum MacRecentSectionBuilder {
         day: Int,
         onThisDayDismissed: Bool,
         fallbackChapterName: String,
-        maxUnwrittenChapters: Int = Self.maxUnwrittenChapters
+        maxUnwrittenChapters: Int = Self.maxUnwrittenChapters,
+        ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled
     ) -> Output {
         var mergedTripNames = tripNames
         for (tripID, record) in tables.tripByID where tripID != TimelineBuilder.unassignedTripID && mergedTripNames[tripID] == nil {
@@ -210,11 +244,11 @@ enum MacRecentSectionBuilder {
                 isOnThisDayMatch = false
             }
             if isOnThisDayMatch {
-                if let memory = tables.memories(ofPhoto: id).first(where: { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
-                    onThisDayMemoryByPhotoID[id] = MemorySummary(
-                        text: memory.text.trimmingCharacters(in: .whitespacesAndNewlines),
-                        isOwn: memory.isOwn
-                    )
+                if let summary = Self.onThisDayMemorySummary(
+                    from: tables.memories(ofPhoto: id),
+                    ritualsEnabled: ritualsEnabled
+                ) {
+                    onThisDayMemoryByPhotoID[id] = summary
                 }
             }
             let needsPlaceName = isOnThisDayMatch
@@ -387,8 +421,14 @@ private struct MacRecentContentView: View {
     @Environment(SelectionModel.self) private var selection
     @Environment(SharingController.self) private var sharing: SharingController?
     @Environment(\.locale) private var locale
+    @AppStorage(AuthorNames.myNameKey) private var myName = ""
+    @AppStorage(AuthorNames.partnerNameKey) private var partnerName = ""
     @Query private var trips: [Trip]
     @Query(sort: \CollectionMemory.createdAt) private var collectionMemories: [CollectionMemory]
+    @Query(filter: #Predicate<DailyMoment> { $0.deletedAt == nil }) private var dailyMoments: [DailyMoment]
+    @Query private var dailyCircles: [DailyCircle]
+    @Query private var dailyReplies: [DailyReply]
+    @Query private var dailyReactions: [DailyReaction]
 
     @State private var onThisDayEntries: [OnThisDayEngine.Entry] = []
     @State private var onThisDayDismissed = OnThisDayEngine.isDismissedToday()
@@ -404,6 +444,31 @@ private struct MacRecentContentView: View {
         MacRecentPolicy.showsPartnerFeedSection(
             isSharingActive: isSharingActive,
             hasPartnerActivity: !partnerActivity.items.isEmpty
+        )
+    }
+
+    private var showsDailyFeed: Bool {
+        MacDailyFeedPolicy.showsDailyFeedSection(
+            isDailyCirclesEnabled: DailyCirclesFlag.isEnabled,
+            hasMoments: !dailyMoments.isEmpty,
+            hasCircles: !dailyCircles.isEmpty,
+            isSharingActive: isSharingActive
+        )
+    }
+
+    private var dailyFeedSnapshot: MacDailyFeedSnapshot {
+        var namesByID: [String: String] = [:]
+        for trip in trips where trip.id != TimelineBuilder.unassignedTripID {
+            namesByID[trip.id] = trip.effectiveName
+        }
+        return MacDailyFeedSnapshot.build(
+            moments: dailyMoments,
+            circles: dailyCircles,
+            replies: dailyReplies,
+            reactions: dailyReactions,
+            tripNamesByID: namesByID,
+            myName: myName,
+            partnerName: partnerName
         )
     }
 
@@ -440,6 +505,7 @@ private struct MacRecentContentView: View {
         let showsToday = (todayCard == .dueCapsule && ritualOverlay?.dueCapsule != nil)
             || (todayCard == .anniversaryToday && ritualOverlay?.anniversaryToday != nil)
             || (todayCard == .onThisDay && !onThisDayEntries.isEmpty)
+        let showsDaily = showsDailyFeed
         let showsCapsules = !(ritualOverlay?.timeCapsules.isEmpty ?? true)
         let showsUnwritten = !unwrittenChapters.isEmpty
         let isLoading = store.isInitialLoadInProgress || !hasLoaded
@@ -447,6 +513,7 @@ private struct MacRecentContentView: View {
             hasLoaded: hasLoaded,
             isInitialLoadInProgress: store.isInitialLoadInProgress,
             showsToday: showsToday || showsCapsules,
+            showsDailyFeed: showsDaily,
             showsPartnerFeed: showsPartnerFeed,
             showsUnwritten: showsUnwritten
         )
@@ -455,7 +522,7 @@ private struct MacRecentContentView: View {
             VStack(alignment: .leading, spacing: 24) {
                 header
 
-                if isLoading && !showsToday && !showsPartnerFeed && !showsUnwritten && !showsCapsules {
+                if isLoading && !showsToday && !showsDaily && !showsPartnerFeed && !showsUnwritten && !showsCapsules {
                     ZStack {
                         Color.clear
                         WaitingIndicator()
@@ -486,6 +553,14 @@ private struct MacRecentContentView: View {
                                 onThisDayEntries = []
                             },
                             accessibilityPrefix: "recent.onThisDay"
+                        )
+                    }
+
+                    if showsDaily {
+                        MacDailyFeedView(
+                            snapshot: dailyFeedSnapshot,
+                            sharingScope: .selectedTrips(sharing?.effectiveSharedTripIDs ?? []),
+                            onOpenChapter: onOpenChapter
                         )
                     }
 
@@ -782,6 +857,7 @@ private struct MacRecentContentView: View {
                 let snapshotTripNames = tripNames
                 let snapshotDayMemories = dayMemoriesByKey
                 let snapshotTripMemories = tripMemoriesByID
+                let ritualsEnabled = ritualOverlay != nil
                 return await Task.detached(priority: .userInitiated) {
                     guard let snapshot = handOff.take() else { return nil }
                     return MacRecentSectionBuilder.buildFromReplica(
@@ -794,7 +870,8 @@ private struct MacRecentContentView: View {
                         month: month,
                         day: day,
                         onThisDayDismissed: dismissed || currentYear == 0,
-                        fallbackChapterName: fallbackChapterName
+                        fallbackChapterName: fallbackChapterName,
+                        ritualsEnabled: ritualsEnabled
                     )
                 }.value
             }
@@ -812,7 +889,8 @@ private struct MacRecentContentView: View {
             month: month,
             day: day,
             onThisDayDismissed: dismissed || currentYear == 0,
-            fallbackChapterName: fallbackChapterName
+            fallbackChapterName: fallbackChapterName,
+            ritualsEnabled: ritualOverlay != nil
         )
     }
 
@@ -824,7 +902,8 @@ private struct MacRecentContentView: View {
         month: Int,
         day: Int,
         onThisDayDismissed: Bool,
-        fallbackChapterName: String
+        fallbackChapterName: String,
+        ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled
     ) -> MacRecentSectionBuilder.Output {
         let suffix = String(format: "-%02d-%02d", month, day)
 
@@ -835,9 +914,12 @@ private struct MacRecentContentView: View {
             for item in store.regularItems {
                 guard let key = item.localDayKey, key.hasSuffix(suffix), key.count >= 4,
                       let year = Int(key.prefix(4)), year < currentYear else { continue }
-                let photoMemory = item.memories.first { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+                let photoMemory = MacRecentSectionBuilder.onThisDayMemorySummary(
+                    from: item.memories,
+                    ritualsEnabled: ritualsEnabled
+                )
                 let fallback = dayMemoriesByKey[key] ?? item.tripID.flatMap { tripMemoriesByID[$0] }
-                let memoryText = photoMemory?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? fallback?.text
+                let memoryText = photoMemory?.text ?? fallback?.text
                 let isOwnMemory = photoMemory?.isOwn ?? fallback?.isOwn ?? true
                 guard (memoryText != nil && !(memoryText?.isEmpty ?? true)) || item.isFavorite else { continue }
                 let title = item.tripID.flatMap { tripNames[$0] } ?? item.namedPlace ?? ""

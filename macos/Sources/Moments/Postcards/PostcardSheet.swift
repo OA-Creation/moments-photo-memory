@@ -305,13 +305,24 @@ struct PostcardSheet: View {
 
     // MARK: Loading and export
 
+    static func defaultMessage(
+        for item: MediaItem,
+        ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled
+    ) -> String {
+        PostcardText.defaultMessage(
+            from: BlindBoxVisibility.unmaskedWrittenMemories(
+                of: item,
+                surface: .detail,
+                enabled: ritualsEnabled
+            ).map { PostcardText.Memory(text: $0.text, createdAt: $0.createdAt) }
+        )
+    }
+
     private func loadPhoto() async {
         guard !didLoad else { return }
         didLoad = true
         content.stampLabel = String(localized: "Stamp")
-        content.message = PostcardText.defaultMessage(from: item.memories.map {
-            PostcardText.Memory(text: $0.text, createdAt: $0.createdAt)
-        })
+        content.message = Self.defaultMessage(for: item)
         applyCaptions()
         // The photo as the viewer shows it; the thumbnail when that cannot be
         // read (the sheet then says the photo is small).
