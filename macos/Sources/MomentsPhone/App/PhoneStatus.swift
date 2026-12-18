@@ -108,10 +108,102 @@ final class PhoneStatus {
         sharing?.syncNow()
     }
 
-    /// True when this account is the owner side of an active share.
-    var isShareOwner: Bool {
-        if case .shared(let isOwner) = sharing?.phase { return isOwner }
-        return false
+    /// Sharing role on this phone (`PhoneSharingManageModel`).
+    var sharingRole: PhoneSharingManageModel.Role {
+        if let fixed {
+            if fixed.sharing == .none { return .none }
+            if let demoSharingRole { return demoSharingRole }
+            switch fixed.sharing {
+            case .none: return .none
+            case .invited: return .owner
+            case .joining, .joined: return .partner
+            }
+        }
+        switch sharing?.phase {
+        case .invited, .shared(isOwner: true): return .owner
+        case .shared(isOwner: false): return .partner
+        default: return .none
+        }
+    }
+
+    var isShareOwner: Bool { sharingRole == .owner }
+    var partnerJoinedAt: Date? { fixed != nil ? demoPartnerJoinedAt : sharing?.partnerJoinedAt }
+    var hasExplicitSharedTripIDs: Bool { fixed == nil || demoSharedTripIDs != nil }
+    var sharedTripIDs: Set<String> {
+        if fixed != nil { return demoSharedTripIDs ?? [] }
+        guard let sharing else { return [] }
+        return Self.resolvedSharedTripIDs(
+            phase: sharing.phase,
+            ownerIntentIDs: sharing.sharedTripIDs,
+            effectiveIDs: sharing.effectiveSharedTripIDs
+        )
+    }
+    var isExiting: Bool { isRunningExitAction || (fixed != nil ? demoIsExiting : (sharing?.isExiting ?? false)) }
+    var exitProblem: ShareExit.Reason? { fixed != nil ? demoExitProblem : sharing?.exitProblem }
+    var lastSharingError: String? { fixed != nil ? demoLastSharingError : sharing?.lastError }
+    var canOfferSharing: Bool { facts.account == .signedIn && sharingRole != .partner }
+    func isUnsharingTrip(_ tripID: String) -> Bool { unsharingTripIDs.contains(tripID) }
+
+    /// Owner/invited uses the owner intent set (`sharedTripIDs`, not unioned with
+    /// still-deleting `syncedSharedTripIDs`) so unshare drops chapters immediately;
+    /// partner reads `effectiveSharedTripIDs`.
+    static func resolvedSharedTripIDs(
+        phase: SharingController.Phase,
+        ownerIntentIDs: Set<String>,
+        effectiveIDs: Set<String>
+    ) -> Set<String> {
+        switch phase {
+        case .invited, .shared(isOwner: true): return ownerIntentIDs
+        case .shared(isOwner: false): return effectiveIDs
+        case .unavailable, .checking, .signedOut, .notShared: return []
+        }
+    }
+
+    func unsentChanges() async -> Int {
+        if let onUnsentChanges { return await onUnsentChanges() }
+        return await sharing?.unsentChanges() ?? facts.unsent
+    }
+    func leave(sendingFirst: Bool = false) async {
+        guard !isExiting else { return }
+        isRunningExitAction = true
+        defer { isRunningExitAction = false }
+        if let onLeave { await onLeave(sendingFirst) } else { await sharing?.leave(sendingFirst: sendingFirst) }
+    }
+    func stopSharing() async {
+        guard !isExiting else { return }
+        isRunningExitAction = true
+        defer { isRunningExitAction = false }
+        if let onStopSharing { await onStopSharing() } else { await sharing?.stopSharing() }
+    }
+    func setTrip(_ tripID: String, shared: Bool) {
+        guard !isExiting else { return }
+        if shared {
+            unsharingTripIDs.remove(tripID)
+            if let onSetTripShared { onSetTripShared(tripID, true) } else { sharing?.setTrip(tripID, shared: true) }
+            return
+        }
+        guard !unsharingTripIDs.contains(tripID) else { return }
+        if hasExplicitSharedTripIDs, !sharedTripIDs.contains(tripID) { return }
+        unsharingTripIDs.insert(tripID)
+        if let onSetTripShared { onSetTripShared(tripID, false) } else { sharing?.setTrip(tripID, shared: false) }
+        if hasExplicitSharedTripIDs, !sharedTripIDs.contains(tripID) {
+            unsharingTripIDs.remove(tripID)
+        }
+    }
+    func prepareShareInvitation(tripIDs: Set<String>) async {
+        guard !isExiting else { return }
+        unsharingTripIDs.subtract(tripIDs)
+        if let onPrepareShareInvitation { await onPrepareShareInvitation(tripIDs) } else { _ = await sharing?.shareForInvitation(tripIDs: tripIDs) }
+    }
+    func updateFixedSharing(
+        facts: SyncStatusFacts? = nil, role: PhoneSharingManageModel.Role? = nil, partnerJoinedAt: Date?? = nil,
+        sharedTripIDs: Set<String>? = nil, isExiting: Bool? = nil, exitProblem: ShareExit.Reason?? = nil, lastSharingError: String?? = nil
+    ) {
+        if let facts { fixed = facts }; if let role { demoSharingRole = role }
+        if let partnerJoinedAt { self.demoPartnerJoinedAt = partnerJoinedAt }
+        if let sharedTripIDs { demoSharedTripIDs = sharedTripIDs; unsharingTripIDs.removeAll() }
+        if let isExiting { demoIsExiting = isExiting }; if let exitProblem { demoExitProblem = exitProblem }
+        if let lastSharingError { demoLastSharingError = lastSharingError }
     }
 
     /// Picks the more severe `SyncTrouble` across shared and own zones so a
@@ -194,7 +286,15 @@ final class PhoneStatus {
         )
     }
 
-    @ObservationIgnored private let fixed: SyncStatusFacts?
+    private var fixed: SyncStatusFacts?
+    private var demoSharingRole: PhoneSharingManageModel.Role?
+    private var demoPartnerJoinedAt: Date?
+    private var demoSharedTripIDs: Set<String>?
+    private var demoIsExiting = false
+    private var isRunningExitAction = false
+    private(set) var unsharingTripIDs: Set<String> = []
+    private var demoExitProblem: ShareExit.Reason?
+    private var demoLastSharingError: String?
     @ObservationIgnored private let fixedUnsentMemoryIDs: Set<String>
     @ObservationIgnored private let fixedOwnZoneActive: Bool
     @ObservationIgnored private let fixedInitialSyncInProgress: Bool?
@@ -202,6 +302,12 @@ final class PhoneStatus {
     @ObservationIgnored private let network: NetworkWatch?
     /// Retries the last failed share invitation via `PhoneSession.retryJoining()`.
     @ObservationIgnored var onRetryJoining: (@MainActor () async -> Void)?
+    /// Optional sharing action overrides for `PhoneSession` wiring, demo states, and unit tests.
+    @ObservationIgnored var onUnsentChanges: (@MainActor () async -> Int)?
+    @ObservationIgnored var onLeave: (@MainActor (_ sendingFirst: Bool) async -> Void)?
+    @ObservationIgnored var onStopSharing: (@MainActor () async -> Void)?
+    @ObservationIgnored var onSetTripShared: (@MainActor (_ tripID: String, _ shared: Bool) -> Void)?
+    @ObservationIgnored var onPrepareShareInvitation: (@MainActor (_ tripIDs: Set<String>) async -> Void)?
     /// True while a user-initiated join retry is in flight.
     private(set) var isRetryingJoin = false
 

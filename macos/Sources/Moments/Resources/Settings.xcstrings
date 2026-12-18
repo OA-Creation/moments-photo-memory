@@ -133,6 +133,28 @@
         }
       }
     },
+    "Before your partner accepts, you can still add or remove chapters without changing the invitation link." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bevor dein Partner annimmt, kannst du jederzeit Kapitel hinzufügen oder entfernen, ohne dass sich der Einladungslink ändert."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Before your partner accepts, you can still add or remove chapters without changing the invitation link."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "对方接受邀请前，你仍可以随时增减要共享的篇章，也不会重置已发出的链接。"
+          }
+        }
+      }
+    },
     "By default, Lock Screen widgets hide private text while locked and reveal it after unlocking. Turn this on to keep memory text hidden on the Lock Screen even after unlocking." : {
       "localizations" : {
         "de" : {
@@ -419,6 +441,50 @@
         }
       }
     },
+    "Joined %@" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Beigetreten %@"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Joined %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@加入"
+          }
+        }
+      }
+    },
+    "Leave sharing" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Teilen verlassen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Leave sharing"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "退出共享"
+          }
+        }
+      }
+    },
     "Let AI organize chapters" : {
       "localizations" : {
         "de" : {
@@ -547,6 +613,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "先在 Mac 上给人物起名，他们就会出现在这里。"
+          }
+        }
+      }
+    },
+    "No chapters shared right now." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Derzeit werden keine Kapitel geteilt."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No chapters shared right now."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前还没有结伴的篇章。"
           }
         }
       }
@@ -767,6 +855,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "人物"
+          }
+        }
+      }
+    },
+    "Photos added to shared chapters sync to your partner automatically. New or unshared chapters stay private to your own devices, and your Mac remembers changes made here." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fotos in gemeinsamen Kapiteln werden automatisch mit deinem Partner synchronisiert. Neue oder nicht geteilte Kapitel bleiben privat auf deinen eigenen Geräten, und dein Mac übernimmt Änderungen von hier."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Photos added to shared chapters sync to your partner automatically. New or unshared chapters stay private to your own devices, and your Mac remembers changes made here."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "加到已共享篇章的照片会自动同步给对方；新建或未共享的篇章默认仅自己可见。你的 Mac 也会同步记住这里的增减。"
           }
         }
       }
@@ -1013,6 +1123,102 @@
         }
       }
     },
+    "Sharing sends clear previews and manages cache automatically so it stays light on storage. Turn on auto-save to keep your partner’s shared photos in Apple Photos too. You can invite your partner and manage shared chapters on either Mac or iPhone." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Beim Teilen werden klare Vorschauen gesendet und der Zwischenspeicher automatisch verwaltet, damit wenig Speicher belegt wird. Mit automatischem Sichern landen geteilte Fotos deines Partners auch in Apple Fotos. Du kannst deinen Partner auf Mac oder iPhone einladen und gemeinsame Kapitel verwalten."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sharing sends clear previews and manages cache automatically so it stays light on storage. Turn on auto-save to keep your partner’s shared photos in Apple Photos too. You can invite your partner and manage shared chapters on either Mac or iPhone."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "共享只传清晰预览图，缓存自动管理，不占大空间。开启自动保存后，对方共享的照片也会自动存进你的「照片」App。在 Mac 或 iPhone 上都可以邀请对方、增减结伴的篇章。"
+          }
+        }
+      }
+    },
+    "Show all %lld chapters" : {
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Alle %lld Kapitel anzeigen"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Alle %lld Kapitel anzeigen"
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Show all %lld chapter"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Show all %lld chapters"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "展开全部 %lld 个篇章"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Show fewer" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Weniger anzeigen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show fewer"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "收起部分篇章"
+          }
+        }
+      }
+    },
     "Show weather for the day" : {
       "localizations" : {
         "de" : {
@@ -1101,6 +1307,28 @@
         }
       }
     },
+    "Stopping doesn’t delete any photos or memories from this iPhone or your iCloud library." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Durch das Beenden werden keine Fotos oder Erinnerungen auf diesem iPhone oder in deiner iCloud-Mediathek gelöscht."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stopping doesn’t delete any photos or memories from this iPhone or your iCloud library."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "停止共享不会删除你本机与 iCloud 资料库里的任何照片和回忆。"
+          }
+        }
+      }
+    },
     "Sweetheart (can auto-send)" : {
       "localizations" : {
         "de" : {
@@ -1141,6 +1369,50 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在同步你的回忆…"
+          }
+        }
+      }
+    },
+    "The originals stay on your partner’s device; here you see smaller previews." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Originale bleiben auf dem Gerät deines Partners; hier siehst du kleinere Vorschauen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The originals stay on your partner’s device; here you see smaller previews."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "原图在对方的设备上，这里看到的是缩小的预览。"
+          }
+        }
+      }
+    },
+    "The shared chapters disappear from this iPhone. What you wrote has already been synced and stays with your partner. To join again, ask for a new invitation." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die gemeinsamen Kapitel verschwinden von diesem iPhone. Was du geschrieben hast, wurde bereits synchronisiert und bleibt bei deinem Partner. Um wieder beizutreten, bitte um eine neue Einladung."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The shared chapters disappear from this iPhone. What you wrote has already been synced and stays with your partner. To join again, ask for a new invitation."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "结伴的篇章会从这台 iPhone 上消失。你写的回忆已经同步给对方，对方那边会保留。要再加入，需要对方重新邀请。"
           }
         }
       }
@@ -1343,6 +1615,28 @@
         }
       }
     },
+    "You can look at the photos, write your own memories, keep favorites, rename places, add your own photos to shared chapters, and give a chapter a name only you see. Your partner’s memories are read-only, and your partner manages the real chapter title and cover." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Du kannst Fotos ansehen, eigene Erinnerungen schreiben, Favoriten merken, Orte umbenennen, eigene Fotos zu gemeinsamen Kapiteln hinzufügen und einem Kapitel einen Namen geben, den nur du siehst. Erinnerungen deines Partners sind schreibgeschützt, und der echte Kapitelname sowie das Titelbild bleiben bei ihm."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You can look at the photos, write your own memories, keep favorites, rename places, add your own photos to shared chapters, and give a chapter a name only you see. Your partner’s memories are read-only, and your partner manages the real chapter title and cover."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你可以看照片、写自己的回忆、收藏、改地名、在结伴的篇章里添入自己的照片，也可以给篇章起一个只有自己看得到的名字。对方写的回忆只能看，篇章原名与封面由对方整理。"
+          }
+        }
+      }
+    },
     "Your memories are saved automatically in your iCloud. If you get a new iPhone or reinstall Moments, they come back on their own." : {
       "localizations" : {
         "de" : {
@@ -1405,6 +1699,102 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "iCloud 同步缓存：%@ · 自动管理，高清原图保留在「照片」App 中。"
+          }
+        }
+      }
+    },
+    "Your partner will no longer see this chapter’s photos and memories. What your partner wrote stays on this iPhone, and nothing of yours is deleted. You can share it again later." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dein Partner sieht die Fotos und Erinnerungen dieses Kapitels nicht mehr. Was dein Partner geschrieben hat, bleibt auf diesem iPhone, und von dir wird nichts gelöscht. Du kannst es später wieder teilen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your partner will no longer see this chapter’s photos and memories. What your partner wrote stays on this iPhone, and nothing of yours is deleted. You can share it again later."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "对方那边会看不到这个篇章的照片和回忆。对方写在这里的回忆会留在这台 iPhone 上，你的东西都不会被删。以后可以再共享。"
+          }
+        }
+      }
+    },
+    "You’re offline, so iCloud can’t be notified yet. Try again once you’re online." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Du bist offline, daher kann iCloud noch nicht benachrichtigt werden. Versuche es erneut, sobald du online bist."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You’re offline, so iCloud can’t be notified yet. Try again once you’re online."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "现在没有联网，还不能通知 iCloud 解除结伴。连上网络后再试就行。"
+          }
+        }
+      }
+    },
+    "You’re offline, so iCloud can’t be notified yet. Your %lld unsent changes stay safely on this iPhone—try again once you’re online." : {
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Du bist offline, daher kann iCloud noch nicht benachrichtigt werden. Deine %lld ungesendete Änderung bleibt sicher auf diesem iPhone – versuche es erneut, sobald du online bist."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Du bist offline, daher kann iCloud noch nicht benachrichtigt werden. Deine %lld ungesendeten Änderungen bleiben sicher auf diesem iPhone – versuche es erneut, sobald du online bist."
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "You’re offline, so iCloud can’t be notified yet. Your %lld unsent change stays safely on this iPhone—try again once you’re online."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "You’re offline, so iCloud can’t be notified yet. Your %lld unsent changes stay safely on this iPhone—try again once you’re online."
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "现在没有联网，还不能通知 iCloud 解除结伴。你还没发出去的 %lld 条改动都安全留在这台 iPhone 上，连上网络后再试就行。"
+                }
+              }
+            }
           }
         }
       }

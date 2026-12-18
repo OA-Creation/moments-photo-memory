@@ -69,6 +69,7 @@ final class PhoneSession {
     /// Something asked again while a question was out, whose answer may
     /// predate it (a sign-in in Settings): ask once more after that answer.
     private var asksOnceMore = false
+    private var isRunningSharingExit = false
 
     #if DEBUG
     private init(
@@ -136,9 +137,7 @@ final class PhoneSession {
             onLocalSave: reportSave
         )
         exportService = PhoneExportService(container: container, store: store, shelf: shelf, thumbnails: thumbnails)
-        status.onRetryJoining = { [weak self] in
-            await self?.retryJoining()
-        }
+        wireSharingStatus()
     }
     #else
     private init(
@@ -203,11 +202,42 @@ final class PhoneSession {
             onLocalSave: reportSave
         )
         exportService = PhoneExportService(container: container, store: store, shelf: shelf, thumbnails: thumbnails)
-        status.onRetryJoining = { [weak self] in
-            await self?.retryJoining()
-        }
+        wireSharingStatus()
     }
     #endif
+
+    private func wireSharingStatus() {
+        status.onRetryJoining = { [weak self] in await self?.retryJoining() }
+        guard let sharing else { return }
+        status.onUnsentChanges = { [weak sharing] in await sharing?.unsentChanges() ?? 0 }
+        status.onLeave = { [weak self, weak sharing] sendingFirst in
+            guard let self, let sharing, !self.isRunningSharingExit else { return }
+            self.isRunningSharingExit = true
+            defer { self.isRunningSharingExit = false }
+            await sharing.leave(sendingFirst: sendingFirst)
+            self.syncSharedChapterIDs()
+            await self.shelf.refresh()
+        }
+        status.onStopSharing = { [weak self, weak sharing] in
+            guard let self, let sharing, !self.isRunningSharingExit else { return }
+            self.isRunningSharingExit = true
+            defer { self.isRunningSharingExit = false }
+            await sharing.stopSharing()
+            self.syncSharedChapterIDs()
+            await self.shelf.refresh()
+        }
+        status.onSetTripShared = { [weak self, weak sharing] tripID, shared in
+            guard let self, let sharing, !self.isRunningSharingExit else { return }
+            if !shared, !sharing.sharedTripIDs.contains(tripID) { return }
+            sharing.setTrip(tripID, shared: shared)
+            self.syncSharedChapterIDs()
+        }
+        status.onPrepareShareInvitation = { [weak self, weak sharing] tripIDs in
+            guard let self, let sharing, !self.isRunningSharingExit else { return }
+            _ = await sharing.shareForInvitation(tripIDs: tripIDs)
+            self.syncSharedChapterIDs()
+        }
+    }
 
     private static func makeDailyStore(
         container: ModelContainer, shelf: ChapterShelf, status: PhoneStatus, sharing: SharingController?,
@@ -663,8 +693,8 @@ final class PhoneSession {
     /// keep the "Shared" glass mark. Demo sessions (`sharing == nil`) keep
     /// `sharedChapterIDs == nil` so every demo chapter shows as shared.
     func syncSharedChapterIDs() {
-        guard let sharing else { return }
-        let sharedIDs = sharing.effectiveSharedTripIDs
+        guard sharing != nil else { return }
+        let sharedIDs = status.sharedTripIDs
         if shelf.sharedChapterIDs != sharedIDs {
             shelf.sharedChapterIDs = sharedIDs
         }
@@ -999,10 +1029,12 @@ final class PhoneSession {
         let store = LibraryStore()
         if startsStore { store.start(context: container.mainContext) }
         let facts: SyncStatusFacts = scenario?.facts ?? SyncStatusFacts(account: .unavailableInThisBuild)
-        let initialSync: Bool? = ProcessInfo.processInfo.arguments.contains("-MomentsPhoneDebugInitialSync") ? true : nil
+        let sharingDemoMode: String? = Self.requestedSharingDemoMode(in: arguments)
+        let initialSync: Bool? = arguments.contains("-MomentsPhoneDebugInitialSync") ? true : nil
         let status = PhoneStatus(
             fixed: facts,
             unsentMemoryIDs: Set(demo?.unsentMemoryIDs ?? []),
+            ownZoneActive: sharingDemoMode == "ownerSharing" || sharingDemoMode == "invitedWaiting",
             initialSyncInProgress: initialSync
         )
         let cache = ThumbnailCache(directory: nil, photos: nil)
@@ -1059,6 +1091,9 @@ final class PhoneSession {
             translationCoordinator: translationCoordinator,
             demo: demo
         )
+        if let sharingDemoMode {
+            Self.configureSharingDemo(mode: sharingDemoMode, session: session, chapterIDs: demo?.chapterIDs ?? [])
+        }
         if startsStore {
             if arguments.contains("-MomentsPhoneUITestPersonBindings") {
                 session.people.refresh()
@@ -1066,6 +1101,54 @@ final class PhoneSession {
             session.daily.refresh()
         }
         return session
+    }
+
+    static let sharingDemoLaunchArgument = "-MomentsPhoneSharingDemo"
+
+    static func requestedSharingDemoMode(in arguments: [String]) -> String? {
+        guard let i = arguments.firstIndex(of: sharingDemoLaunchArgument), i + 1 < arguments.count else { return nil }
+        return arguments[i + 1]
+    }
+
+    static func configureSharingDemo(mode: String, session: PhoneSession, chapterIDs: [String]) {
+        let status = session.status
+        let allIDs = Set(chapterIDs)
+        let config: (SyncStatusFacts, PhoneSharingManageModel.Role, Date?, Set<String>)? = switch mode {
+        case "ownerSharing": (SyncStatusFacts(account: .signedIn, sharing: .joined, isOnline: true), .owner, Date(timeIntervalSince1970: 1_778_000_000), allIDs)
+        case "invitedWaiting": (SyncStatusFacts(account: .signedIn, sharing: .invited, isOnline: true), .owner, nil, Set(chapterIDs.prefix(2)))
+        case "partnerOfflineUnsent": (SyncStatusFacts(account: .signedIn, sharing: .joined, isOnline: false, unsent: 3), .partner, nil, allIDs)
+        case "partnerUnsent": (SyncStatusFacts(account: .signedIn, sharing: .joined, isOnline: true, unsent: 3), .partner, nil, allIDs)
+        case "partnerClean": (SyncStatusFacts(account: .signedIn, sharing: .joined, isOnline: true, unsent: 0), .partner, nil, allIDs)
+        default: nil
+        }
+        guard let (facts, role, joinedAt, ids) = config else { return }
+        status.updateFixedSharing(facts: facts, role: role, partnerJoinedAt: .some(joinedAt), sharedTripIDs: ids)
+        session.shelf.sharedChapterIDs = ids
+        status.onUnsentChanges = { [weak status] in status?.facts.unsent ?? 0 }
+        status.onSetTripShared = { [weak session, weak status] tripID, shared in
+            guard let session, let status else { return }
+            var updated = status.sharedTripIDs
+            if shared { updated.insert(tripID) } else { updated.remove(tripID) }
+            status.updateFixedSharing(sharedTripIDs: updated)
+            session.shelf.sharedChapterIDs = updated
+            Task { @MainActor in await session.shelf.refresh() }
+        }
+        let exitHandler: @MainActor (String) async -> Void = { [weak session, weak status] offlineMessage in
+            guard let session, let status else { return }
+            guard status.facts.isOnline else {
+                status.updateFixedSharing(exitProblem: .some(.offline), lastSharingError: .some(offlineMessage))
+                return
+            }
+            status.updateFixedSharing(
+                facts: SyncStatusFacts(account: .signedIn, sharing: .none, isOnline: true),
+                role: PhoneSharingManageModel.Role.none, partnerJoinedAt: .some(nil), sharedTripIDs: [],
+                exitProblem: .some(nil), lastSharingError: .some(nil)
+            )
+            session.shelf.sharedChapterIDs = []
+            await session.shelf.refresh()
+        }
+        status.onStopSharing = { await exitHandler(String(localized: "You need to be online to stop sharing")) }
+        status.onLeave = { _ in await exitHandler(String(localized: "You need to be online to leave the share")) }
     }
 
     private static func seedPersonBindingSamples(context: ModelContext, includeDailyBindings: Bool) throws {
