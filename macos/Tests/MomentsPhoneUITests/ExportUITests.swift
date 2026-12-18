@@ -1,13 +1,17 @@
 import XCTest
 
-/// End-to-end iPhone UI tests covering P-iOS-Export (#23) PR A entries:
+/// End-to-end iPhone UI tests covering all four P-iOS-Export (#23) entries:
 /// 1. Full-screen photo `⋯` → Postcard sheet
 /// 2. Chapter read `⋯` → Story card sheet
+/// 3. Chapter read `⋯` → Chapter Memory Book PDF sheet
+/// 4. Chapters › Recap year public entry (`-MomentsPhoneYearRecapPDF`) → Year Recap PDF sheet
 final class ExportUITests: PhoneUITestCase {
     func testPostcardEntryFromFullScreenPhotoOpensSheetAndTogglesOptions() {
         launch(open: "photo/D0003")
-        expect("writing.more", "Full-screen photo top bar should show More menu").tap()
-        expect("writing.more.postcard", "More menu should include Make Postcard").tap()
+        let more = expect("writing.more", "Full-screen photo top bar should show More menu")
+        more.tap()
+        let postcardItem = expect("writing.more.postcard", "More menu should include Make Postcard")
+        postcardItem.tap()
 
         _ = expect("phone.postcard.sheet", "Postcard sheet should appear")
         _ = expect("phone.postcard.preview", "Postcard preview should render")
@@ -27,9 +31,77 @@ final class ExportUITests: PhoneUITestCase {
 
         _ = expect("phone.storyCard.sheet", "Story card sheet should appear")
         _ = expect("phone.storyCard.preview", "Story card preview should render")
-        expect("phone.storyCard.partner", "Partner writing switch should exist").tap()
+        let partnerSwitch = expect("phone.storyCard.partner", "Partner writing switch should exist")
+        partnerSwitch.tap()
         _ = expect("phone.storyCard.share", "Story card share button should be visible")
 
         expect("phone.storyCard.close", "Story card close button should exist").tap()
+    }
+
+    func testChapterMemoryBookPDFEntryOpensSheetAndShowsPreview() {
+        launch(open: "chapter/journeyB")
+        expect("chapter.more", "Chapter read top bar should show More menu").tap()
+        expect("chapter.more.memoryBook", "Chapter More menu should include Make Memory Book PDF").tap()
+
+        _ = expect("phone.chapterBook.sheet", "Chapter Memory Book PDF sheet should appear")
+        _ = expect("phone.chapterBook.preview", "Chapter Memory Book spread preview should render")
+        let partnerSwitch = expect("phone.chapterBook.partner", "Chapter book partner switch should exist")
+        partnerSwitch.tap()
+        _ = expect("phone.chapterBook.share", "Chapter book share button should be visible")
+
+        expect("phone.chapterBook.close", "Chapter book close button should exist").tap()
+    }
+
+    func testYearRecapPDFEntryOpensSheetAndUpdatesPlan() {
+        launch(more: ["-MomentsPhoneYearRecapPDF"])
+        _ = expect("phone.yearPDF.sheet", "Year recap PDF sheet should appear via public entry")
+        _ = expect("phone.yearPDF.preview", "Year recap spread preview should render")
+        let partnerSwitch = expect("phone.yearPDF.partner", "Year recap partner switch should exist")
+        partnerSwitch.tap()
+        _ = expect("phone.yearPDF.share", "Year recap share button should be visible")
+
+        expect("phone.yearPDF.close", "Year recap close button should exist").tap()
+    }
+
+    /// Captures light + dark zh-Hans screenshots of all four sheets when `P23_CAPTURE_DIR` is passed in the environment.
+    func testCaptureExportSheetsZhHansWhenRequested() throws {
+        guard let dir = ProcessInfo.processInfo.environment["P23_CAPTURE_DIR"], !dir.isEmpty else {
+            return
+        }
+        let base = URL(fileURLWithPath: dir, isDirectory: true)
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+
+        for (appearance, suffix) in [(XCUIDevice.Appearance.light, "light"), (XCUIDevice.Appearance.dark, "dark")] {
+            XCUIDevice.shared.appearance = appearance
+            func snap(_ name: String) throws {
+                Thread.sleep(forTimeInterval: 0.7)
+                try XCUIScreen.main.screenshot().pngRepresentation.write(to: base.appending(path: "\(name)-\(suffix).png"))
+            }
+
+            launch(open: "photo/D0003", language: "zh-Hans")
+            expect("writing.more", "More button").tap()
+            expect("writing.more.postcard", "Make Postcard").tap()
+            _ = expect("phone.postcard.preview", "Postcard preview")
+            try snap("01-postcard")
+            expect("phone.postcard.close", "Close").tap()
+
+            launch(open: "chapter/journeyB", language: "zh-Hans")
+            expect("chapter.more", "More button").tap()
+            expect("chapter.more.storyCard", "Make Story Card").tap()
+            _ = expect("phone.storyCard.preview", "Story card preview")
+            try snap("02-story-card")
+            expect("phone.storyCard.close", "Close").tap()
+
+            expect("chapter.more", "More button").tap()
+            expect("chapter.more.memoryBook", "Make Memory Book PDF").tap()
+            _ = expect("phone.chapterBook.preview", "Chapter book preview")
+            try snap("03-chapter-book-pdf")
+            expect("phone.chapterBook.close", "Close").tap()
+
+            launch(language: "zh-Hans", more: ["-MomentsPhoneYearRecapPDF"])
+            _ = expect("phone.yearPDF.preview", "Year recap preview")
+            try snap("04-year-recap-pdf")
+        }
+        XCUIDevice.shared.appearance = .light
     }
 }

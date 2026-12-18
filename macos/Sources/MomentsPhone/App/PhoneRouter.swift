@@ -45,7 +45,17 @@ final class PhoneRouter {
     }
     var chaptersPath: [PhoneRoute] = []
     var momentsPath: [PhoneRoute] = []
+    /// Public request payload to present the Year Recap PDF sheet from any iPhone page
+    /// (such as `PhoneYearRecapView`) without coupling to `ChaptersPage.swift`.
+    struct YearRecapPDFRequest: Identifiable, Equatable, Sendable {
+        let initialYear: Int
+        let availableYears: [Int]
+        let coverIDs: Set<String>
+        var id: Int { initialYear }
+    }
+
     var isShowingSettings = false
+    var yearRecapPDFRequest: YearRecapPDFRequest?
     /// True while the Moments tab is in multi-selection mode so root chrome
     /// hides Settings and disables horizontal tab switching.
     var isSelectingMoments = false
@@ -124,6 +134,11 @@ final class PhoneRouter {
             return
         }
         open(pending, in: shelf, now: now)
+    }
+
+    func showYearRecapPDF(initialYear: Int, availableYears: [Int], coverIDs: Set<String> = []) {
+        let years = availableYears.contains(initialYear) ? availableYears : [initialYear] + availableYears
+        yearRecapPDFRequest = YearRecapPDFRequest(initialYear: initialYear, availableYears: years, coverIDs: coverIDs)
     }
 
     func showSettings() {

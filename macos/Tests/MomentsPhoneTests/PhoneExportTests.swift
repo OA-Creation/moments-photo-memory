@@ -17,7 +17,7 @@ struct PhoneExportTests {
         return ctx.makeImage()!
     }
 
-    @Test func postcardRendererGeneratesTwoPagePDFAndPreviewOnIOS() throws {
+    @Test func postcardRendererGeneratesTwoPagePDFAndPreviewOnIOS() {
         let image = Self.makeSyntheticImage()
         var content = PostcardContent()
         content.template = .border
@@ -26,19 +26,18 @@ struct PhoneExportTests {
         content.message = "Evening tram up the steep lane."
         content.stampLabel = "STAMP"
 
-        #expect(PostcardRenderer.previewImage(.front, content, image: image, pixelWidth: 400) != nil)
-        #expect(PostcardRenderer.previewImage(.back, content, image: image, pixelWidth: 400) != nil)
+        let front = PostcardRenderer.previewImage(.front, content, image: image, pixelWidth: 400)
+        let back = PostcardRenderer.previewImage(.back, content, image: image, pixelWidth: 400)
+        #expect(front != nil)
+        #expect(back != nil)
 
-        let pdfData = try #require(PostcardRenderer.pdfData(content, image: image))
-        let provider = try #require(CGDataProvider(data: pdfData as CFData))
-        let doc = try #require(CGPDFDocument(provider))
-        #expect(doc.numberOfPages == 2)
-
-        let tempURL = try PhoneExportService.writeTemporaryFile(pdfData, fileName: "Postcard", ext: "pdf")
-        #expect(tempURL.path.hasPrefix(FileManager.default.temporaryDirectory.path))
-        #expect(FileManager.default.fileExists(atPath: tempURL.path))
-        PhoneExportService.cleanupTemporaryFile(tempURL)
-        #expect(!FileManager.default.fileExists(atPath: tempURL.path))
+        let pdfData = PostcardRenderer.pdfData(content, image: image)
+        #expect(pdfData != nil)
+        if let pdfData, let provider = CGDataProvider(data: pdfData as CFData), let doc = CGPDFDocument(provider) {
+            #expect(doc.numberOfPages == 2)
+        } else {
+            Issue.record("Expected valid 2-page PDF from PostcardRenderer.pdfData")
+        }
     }
 
     @Test func storyCardRendererProducesExpectedDimensionsAndStripsEXIFAndGPS() {
@@ -66,5 +65,61 @@ struct PhoneExportTests {
                 Issue.record("Expected decodable metadata-free JPEG for \(aspect)")
             }
         }
+    }
+
+    @Test func yearRecapPDFPlanAndExportWorkOnIOSAndCleanUpTempFiles() async throws {
+        let cal = Calendar(identifier: .gregorian)
+        let date = cal.date(from: DateComponents(year: 2026, month: 5, day: 14, hour: 18))!
+        let moments = [
+            RecapMomentInput(
+                id: "p1", captureDate: date, localDayKey: "2026-05-14",
+                isOwnFavorite: true, hasOwnMemory: true, hasPartnerMemory: true,
+                countryKey: "PT", cityName: "Lisbon"
+            ),
+        ]
+        let recap = try #require(YearRecapBuilder.build(year: 2026, from: moments, couple: RecapCouplePeople(), calendar: cal))
+        let photo = MemoryBookPhoto(
+            id: "p1", date: date, placeName: "Lisbon",
+            memories: [
+                MemoryBookMemory(text: "My sunny memory", isOwn: true),
+                MemoryBookMemory(text: "Partner note", isOwn: false),
+            ]
+        )
+        let data = YearRecapPDFData(
+            year: 2026, recap: recap, moments: moments, collections: [],
+            photosByID: ["p1": photo], sources: [:], photoTimeZoneOffsets: [:],
+            routeStops: [], myName: "Alex", partnerName: "Sam"
+        )
+
+        let withPartner = MemoryBookPDF.yearRecapPlan(data: data, options: YearRecapPDFOptions(includesPartnerWriting: true), locale: Locale(identifier: "en_US"), calendar: cal)
+        let ownOnly = MemoryBookPDF.yearRecapPlan(data: data, options: YearRecapPDFOptions(includesPartnerWriting: false), locale: Locale(identifier: "en_US"), calendar: cal)
+        #expect(withPartner.pageCount >= 2)
+        #expect(withPartner.previewLines.count == 2)
+        #expect(ownOnly.previewLines.count == 1)
+        #expect(ownOnly.previewLines.first?.isOwn == true)
+
+        let tempURL = try PhoneExportService.makeTemporaryExportURL(fileName: "Our 2026", ext: "pdf")
+        #expect(tempURL.path.hasPrefix(FileManager.default.temporaryDirectory.path))
+        let synthetic = Self.makeSyntheticImage()
+        let result = try await MemoryBookPDF.exportYearRecap(
+            withPartner, sources: [:], to: tempURL,
+            imageLoader: { _ in (synthetic, .sharedPreview) },
+            progress: { _ in }
+        )
+        #expect(FileManager.default.fileExists(atPath: result.url.path))
+        let pdfData = try Data(contentsOf: result.url)
+        #expect(pdfData.count > 1_000)
+
+        PhoneExportService.cleanupTemporaryFile(result.url)
+        #expect(!FileManager.default.fileExists(atPath: result.url.path))
+    }
+
+    @MainActor
+    @Test func routerYearRecapPDFEntryPointDeduplicatesAndOrdersYears() {
+        let router = PhoneRouter()
+        router.showYearRecapPDF(initialYear: 2026, availableYears: [2026, 2025], coverIDs: ["c1"])
+        #expect(router.yearRecapPDFRequest?.initialYear == 2026)
+        #expect(router.yearRecapPDFRequest?.availableYears == [2026, 2025])
+        #expect(router.yearRecapPDFRequest?.coverIDs == ["c1"])
     }
 }

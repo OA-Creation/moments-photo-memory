@@ -126,6 +126,7 @@ struct ChapterReadPage: View {
     @State private var playingFilm: ChapterFilmPlaybackItem?
     @State private var filmLoadFailed = false
     @State private var isShowingStoryCard = false
+    @State private var isShowingMemoryBook = false
 
     private let scrollSpaceName = "chapter.read.scroll"
 
@@ -449,7 +450,8 @@ struct ChapterReadPage: View {
                 onUseAutomaticCover: {
                     shelf.setChapterCover(nil, forChapter: chapter.id)
                 },
-                onMakeStoryCard: { isShowingStoryCard = true }
+                onMakeStoryCard: { isShowingStoryCard = true },
+                onMakeMemoryBook: { isShowingMemoryBook = true }
             )
         }
         .background(Paper.canvas.ignoresSafeArea())
@@ -489,6 +491,14 @@ struct ChapterReadPage: View {
                 coverPhotoID: resolvedCoverID,
                 coverFocus: resolvedCoverFocus,
                 input: makeStoryCardInput(for: chapter, tripMemories: tripMemories, placeName: chapterPlaceName)
+            )
+            .presentationDetents([.fraction(0.75), .large])
+        }
+        .sheet(isPresented: $isShowingMemoryBook) {
+            PhoneChapterBookSheet(
+                chapter: chapter,
+                coverPhotoID: resolvedCoverID,
+                coverFocus: resolvedCoverFocus
             )
             .presentationDetents([.fraction(0.75), .large])
         }
@@ -694,6 +704,7 @@ private struct ChapterReadScrollAwareTopBar: View {
     var hasManualCover: Bool = false
     var onUseAutomaticCover: (() -> Void)? = nil
     var onMakeStoryCard: (() -> Void)? = nil
+    var onMakeMemoryBook: (() -> Void)? = nil
 
     var body: some View {
         ChapterReadTopBar(
@@ -709,7 +720,8 @@ private struct ChapterReadScrollAwareTopBar: View {
             onWriteTripMemory: onWriteTripMemory,
             hasManualCover: hasManualCover,
             onUseAutomaticCover: onUseAutomaticCover,
-            onMakeStoryCard: onMakeStoryCard
+            onMakeStoryCard: onMakeStoryCard,
+            onMakeMemoryBook: onMakeMemoryBook
         )
     }
 }

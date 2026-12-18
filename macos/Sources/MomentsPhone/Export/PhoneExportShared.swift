@@ -99,3 +99,73 @@ struct PhoneExportFooter: View {
         .background(Paper.raised.opacity(0.94))
     }
 }
+
+/// Compact warm-paper 2-page print spread preview shared by Chapter PDF and Year Recap PDF sheets.
+struct PhoneSpreadPreview: View {
+    let kicker, coverTitle, coverMeta, sampleHeading, pageBadge, summaryLine: String
+    let coverPhotoID, sampleCaption, samplePhotoID: String?
+    let sampleLines: [YearRecapPDFPreviewLine]
+    let aspectRatio: CGFloat
+    @Environment(PhoneThumbnails.self) private var thumbnails
+
+    var body: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 10) {
+                miniPage {
+                    VStack(spacing: 4) {
+                        Text(verbatim: kicker).font(.caption2.monospacedDigit()).foregroundStyle(Paper.muted).lineLimit(1)
+                        thumb(id: coverPhotoID)
+                        Spacer(minLength: 2)
+                        Text(coverTitle).font(PaperType.heading).foregroundStyle(Paper.ink).lineLimit(1)
+                        if !coverMeta.isEmpty { Text(coverMeta).font(.caption2).foregroundStyle(Paper.muted).lineLimit(1) }
+                        Spacer(minLength: 0)
+                    }
+                }
+                miniPage {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(sampleHeading).font(.caption.weight(.semibold)).foregroundStyle(Paper.ink).lineLimit(1)
+                        if let sampleCaption, !sampleCaption.isEmpty { Text(sampleCaption).font(.caption2).foregroundStyle(Paper.muted).lineLimit(1) }
+                        thumb(id: samplePhotoID)
+                        ForEach(Array(sampleLines.prefix(2).enumerated()), id: \.offset) { _, line in
+                            let sep = line.author.unicodeScalars.contains { (0x3040...0x9FFF).contains($0.value) } ? "：" : ": "
+                            (Text(line.author + sep).foregroundStyle(line.isOwn ? Paper.accent : Paper.partner) + Text(line.text).foregroundStyle(Paper.ink))
+                                .font(.caption2).lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                        Text(verbatim: pageBadge).font(.caption2.monospacedDigit()).foregroundStyle(Paper.muted).frame(maxWidth: .infinity, alignment: .trailing)
+                    }
+                }
+            }
+            if !summaryLine.isEmpty { Text(summaryLine).font(.caption.monospacedDigit()).foregroundStyle(Paper.muted).lineLimit(1) }
+        }
+        .padding(10).frame(maxWidth: .infinity)
+        .background(Paper.well, in: RoundedRectangle(cornerRadius: PhoneRadius.field, style: .continuous))
+    }
+
+    private func miniPage<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        content().padding(8).frame(maxWidth: .infinity).aspectRatio(aspectRatio, contentMode: .fit)
+            .background(Paper.printPaper, in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous))
+            .shadow(color: Paper.shadow.opacity(0.08), radius: 5, y: 2)
+            .environment(\.colorScheme, .light)
+    }
+
+    private func thumb(id: String?) -> some View {
+        Color.clear.aspectRatio(4 / 3, contentMode: .fit)
+            .overlay { if let id { PhoneSpreadThumb(photoID: id, thumbnails: thumbnails) } else { Rectangle().fill(Paper.well) } }
+            .clipped().clipShape(RoundedRectangle(cornerRadius: PaperRadius.mark, style: .continuous))
+    }
+}
+
+private struct PhoneSpreadThumb: View {
+    let photoID: String
+    let thumbnails: PhoneThumbnails
+    @State private var image: ThumbnailImage?
+
+    var body: some View {
+        Group {
+            if let image = image ?? thumbnails.bestCachedImage(for: photoID) { Image(uiImage: image).resizable().scaledToFill() }
+            else { Rectangle().fill(Paper.well) }
+        }
+        .task(id: photoID) { image = await thumbnails.image(for: photoID, longEdgePixels: 320) }
+    }
+}
