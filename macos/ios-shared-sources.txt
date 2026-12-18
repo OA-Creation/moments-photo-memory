@@ -137,6 +137,8 @@ Places/PlacesViewModel.swift
 
 # Postcards
 Postcards/DailyShareCardRenderer.swift
+Postcards/PostcardRenderer.swift
+Postcards/StoryCardRenderer.swift
 
 # Sharing
 Sharing/CircleSharingManager.swift
