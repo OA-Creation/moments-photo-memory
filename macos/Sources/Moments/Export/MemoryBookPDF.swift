@@ -125,20 +125,23 @@ enum MemoryBookPDF {
         var closed = false
         defer { if !closed { context.closePDF() } }
         for (index, content) in pages.enumerated() {
+            try Task.checkCancellation()
             var images: [Int: CGImage] = [:]
             for (position, piece) in content.pieces.enumerated() {
                 if case let .photo(id, fills) = piece.content {
                     images[position] = await image(id, piece.frame, fills)
                 }
             }
-            context.beginPDFPage(nil)
-            context.saveGState()
-            // Top-left origin, as the layout measures.
-            context.translateBy(x: 0, y: mediaBox.height)
-            context.scaleBy(x: 1, y: -1)
-            draw(content, images: images, metrics: metrics, coverFocus: coverFocus, routeStops: routeStops, in: context)
-            context.restoreGState()
-            context.endPDFPage()
+            autoreleasepool {
+                context.beginPDFPage(nil)
+                context.saveGState()
+                // Top-left origin, as the layout measures.
+                context.translateBy(x: 0, y: mediaBox.height)
+                context.scaleBy(x: 1, y: -1)
+                draw(content, images: images, metrics: metrics, coverFocus: coverFocus, routeStops: routeStops, in: context)
+                context.restoreGState()
+                context.endPDFPage()
+            }
             try await page(index)
         }
         context.closePDF()
@@ -451,12 +454,14 @@ extension MemoryBookImages {
     /// re-encoded as JPEG so the PDF stays small and carries no metadata.
     /// `fills`: the photo is cropped to fill the frame (the cover).
     static func forPDF(_ image: CGImage, frame: MemoryBookRect, fills: Bool = false) -> CGImage? {
-        guard image.width > 0, image.height > 0 else { return nil }
-        let width = Double(image.width), height = Double(image.height)
-        let fit = fills ? max(frame.width / width, frame.height / height) : min(frame.width / width, frame.height / height)
-        let pixels = Int((max(width, height) * fit / 72 * 300).rounded(.up))
-        guard let data = jpeg(image, maxPixelSize: max(64, pixels)) else { return nil }
-        return ImageDecoding.image(from: data, decodeImmediately: false)
+        autoreleasepool {
+            guard image.width > 0, image.height > 0 else { return nil }
+            let width = Double(image.width), height = Double(image.height)
+            let fit = fills ? max(frame.width / width, frame.height / height) : min(frame.width / width, frame.height / height)
+            let pixels = Int((max(width, height) * fit / 72 * 300).rounded(.up))
+            guard let data = jpeg(image, maxPixelSize: max(64, pixels)) else { return nil }
+            return ImageDecoding.image(from: data, decodeImmediately: false)
+        }
     }
 
     /// The Markdown folder's pictures: 1,600 pixels on the long side.
@@ -572,10 +577,12 @@ extension MemoryBookPDF {
         var gregorian = Calendar(identifier: .gregorian)
         gregorian.timeZone = calendar.timeZone; gregorian.locale = locale
 
-        let byMonth = Dictionary(grouping: data.moments.filter(\.isEligible)) { monthNumber(of: $0, calendar: gregorian) ?? 0 }
+        let eligibleMoments = data.moments.filter(\.isEligible)
+        let momentByID = Dictionary(uniqueKeysWithValues: eligibleMoments.map { ($0.id, $0) })
+        let byMonth = Dictionary(grouping: eligibleMoments) { resolvedYearMonth(of: $0, calendar: gregorian)?.month ?? 0 }
         var sectionTitles: [Int: String] = [:]
         var days: [MemoryBookDay] = []
-        var usedInMonths: Set<String> = []
+        var usedPhotoIDs: Set<String> = []
 
         func addSection(id: String, heading: String, date: Date?, photoIDs: [String]) {
             let photos = photoIDs.compactMap { data.photosByID[$0].map { filteredPhoto($0, includePartner: options.includesPartnerWriting) } }
@@ -596,22 +603,37 @@ extension MemoryBookPDF {
                 ? monthMoments.compactMap { m in data.photosByID[m.id].flatMap { filteredPhoto($0, includePartner: options.includesPartnerWriting).hasMemory ? m.id : nil } }
                 : pickMonthHighlights(representativeID: card.representativePhotoID, moments: monthMoments, limit: policy.maxPhotosPerMonth)
             guard !pickedIDs.isEmpty else { continue }
-            usedInMonths.formUnion(pickedIDs)
+            usedPhotoIDs.formUnion(pickedIDs)
             addSection(id: "month-\(year)-\(card.month)", heading: monthHeading(card),
                        date: gregorian.date(from: DateComponents(year: year, month: card.month, day: 1, hour: 12)), photoIDs: pickedIDs)
         }
         if days.isEmpty {
             for card in data.recap.months {
+                usedPhotoIDs.insert(card.representativePhotoID)
                 addSection(id: "month-\(year)-\(card.month)", heading: monthHeading(card),
                            date: gregorian.date(from: DateComponents(year: year, month: card.month, day: 1, hour: 12)), photoIDs: [card.representativePhotoID])
             }
         }
         if options.scope == .monthlyAndCollections {
             for collection in data.collections where !collection.photoIDs.isEmpty {
-                let fresh = collection.photoIDs.filter { !usedInMonths.contains($0) && data.photosByID[$0] != nil }
-                let pool = fresh.isEmpty ? collection.photoIDs.filter { data.photosByID[$0] != nil } : fresh
+                let pool = collection.photoIDs.filter { id in
+                    guard !usedPhotoIDs.contains(id), let photo = data.photosByID[id] else { return false }
+                    if collection.kind == .fullOfStories, !options.includesPartnerWriting {
+                        return filteredPhoto(photo, includePartner: false).hasMemory
+                    }
+                    return true
+                }
+                var picked = Array(pool.prefix(policy.maxPhotosPerCollection))
+                picked.sort { lhs, rhs in
+                    switch (momentByID[lhs], momentByID[rhs]) {
+                    case let (lm?, rm?): return chronological(lm, rm)
+                    default: return lhs < rhs
+                    }
+                }
+                guard !picked.isEmpty else { continue }
+                usedPhotoIDs.formUnion(picked)
                 addSection(id: "collection-\(collection.kind.rawValue)", heading: localizedReview(collection.copy.titleKey, locale: locale),
-                           date: nil, photoIDs: Array(pool.prefix(policy.maxPhotosPerCollection)))
+                           date: nil, photoIDs: picked)
             }
         }
 
@@ -728,6 +750,7 @@ extension MemoryBookPDF {
         if focus == nil, let coverID = plan.pages.first?.photoIDs.first, let src = sources[coverID],
            let img = await MemoryBookImages.load(src).image {
             focus = await VisionLane.run { ChapterCoverLooks.focus(of: img) }
+            try Task.checkCancellation()
         }
         var counted: Set<String> = []
         var thumbnails = 0
@@ -755,7 +778,20 @@ extension MemoryBookPDF {
         copy.memories = photo.memories.compactMap { memory in
             guard !memory.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, includePartner || memory.isOwn else { return nil }
             var kept = memory
-            kept.comments = memory.comments.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (includePartner || $0.isOwn) }
+            var filteredComments: [MemoryBookComment] = []
+            var parentKept = false
+            for c in memory.comments where !c.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let keep = includePartner || c.isOwn
+                if c.depth == 0 {
+                    parentKept = keep
+                    if keep { filteredComments.append(c) }
+                } else if keep {
+                    var reply = c
+                    if !parentKept { reply.depth = 0 }
+                    filteredComments.append(reply)
+                }
+            }
+            kept.comments = filteredComments
             return kept
         }
         return copy
@@ -785,19 +821,31 @@ extension MemoryBookPDF {
     }
 
     static func resolvedYear(of m: RecapMomentInput, calendar: Calendar) -> Int? {
-        if let raw = m.localDayKey {
-            let p = raw.split(separator: "-")
-            if p.count == 3, let y = Int(p[0]), y >= 1 { return y }
-        }
-        return m.captureDate.flatMap { calendar.dateComponents([.year], from: $0).year }
+        resolvedYearMonth(of: m, calendar: calendar)?.year
     }
 
-    private static func monthNumber(of m: RecapMomentInput, calendar: Calendar) -> Int? {
-        if let raw = m.localDayKey {
-            let p = raw.split(separator: "-")
-            if p.count == 3, let mo = Int(p[1]), (1...12).contains(mo) { return mo }
+    static func resolvedYearMonth(of m: RecapMomentInput, calendar: Calendar) -> (year: Int, month: Int)? {
+        if let raw = m.localDayKey, let parsed = parseGregorianDayKey(raw) {
+            return (parsed.year, parsed.month)
         }
-        return m.captureDate.flatMap { calendar.dateComponents([.month], from: $0).month }
+        guard let date = m.captureDate else { return nil }
+        var gregorian = Calendar(identifier: .gregorian)
+        gregorian.timeZone = calendar.timeZone
+        let parts = gregorian.dateComponents([.year, .month], from: date)
+        guard let y = parts.year, let mo = parts.month else { return nil }
+        return (y, mo)
+    }
+
+    private static func parseGregorianDayKey(_ raw: String) -> (year: Int, month: Int, day: Int)? {
+        let p = raw.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "-", omittingEmptySubsequences: false)
+        guard p.count == 3, p[0].count == 4, p[1].count == 2, p[2].count == 2,
+              p.allSatisfy({ $0.allSatisfy { $0.isASCII && $0.isNumber } }),
+              let y = Int(p[0]), let mo = Int(p[1]), let d = Int(p[2]), y >= 1 else { return nil }
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
+        guard let date = utc.date(from: DateComponents(year: y, month: mo, day: d)) else { return nil }
+        let check = utc.dateComponents([.year, .month, .day], from: date)
+        return (check.year == y && check.month == mo && check.day == d) ? (y, mo, d) : nil
     }
 
     /// Formats a year-book photo caption with month, day, time (in capture zone), and place in `locale`.

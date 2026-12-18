@@ -196,24 +196,14 @@ final class YearRecapPDFModel {
                 }
             }
             let memoryIDs = Set(itemsByID.values.flatMap(\.writtenMemories).map(\.id))
-            let commentsByMemory = Dictionary(
-                grouping: ((try? context.fetch(FetchDescriptor<Comment>())) ?? []).filter {
-                    memoryIDs.contains($0.memoryID) && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                },
-                by: \.memoryID
-            )
+            let commentsByMemory = (try? MemoryBookCollector.commentsByMemory(memoryIDs, context: context)) ?? [:]
             var photosByID: [String: MemoryBookPhoto] = [:]
             var sources: [String: MemoryBookImages.Source] = [:]
             var tzOffsets: [String: Int] = [:]
             var rawStops: [(Date, String, Double, Double)] = []
             for item in itemsByID.values {
                 let memories: [MemoryBookMemory] = item.writtenMemories.map { mem in
-                    let raw = (commentsByMemory[mem.id] ?? []).sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
-                    let rawIDs = Set(raw.map(\.id))
-                    let comments = raw.map {
-                        MemoryBookComment(text: $0.text, isOwn: AuthorNames.isLocal($0.authorAccountID), depth: $0.parentCommentID.map(rawIDs.contains) == true ? 1 : 0)
-                    }
-                    return MemoryBookMemory(text: mem.text, isOwn: mem.isOwn, comments: comments)
+                    MemoryBookMemory(text: mem.text, isOwn: mem.isOwn, comments: commentsByMemory[mem.id] ?? [])
                 }
                 let placeName = item.place.flatMap(PlaceDisplayName.preferredCityName(of:)) ?? item.namedPlace
                 photosByID[item.id] = MemoryBookPhoto(id: item.id, date: item.effectiveCaptureDate, placeName: placeName, memories: memories)
@@ -404,8 +394,15 @@ struct YearRecapPDFSheet: View {
 
     private var rowDivider: some View { Paper.line.frame(height: 0.5).padding(.horizontal, 14) }
 
-    @ViewBuilder
     private var footer: some View {
+        HStack(spacing: 10) {
+            footerContent
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    @ViewBuilder
+    private var footerContent: some View {
         switch model.phase {
         case let .exporting(progress):
             ProgressView(value: Double(progress.done), total: Double(max(progress.total, 1))).frame(width: 120).accessibilityIdentifier("recapPDF.progressBar")

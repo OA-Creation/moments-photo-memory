@@ -179,20 +179,42 @@ final class YearRecapPDFTests: XCTestCase {
         let oct = fixedDate(2026, 10, 12)
         let paragraph = String(repeating: "Wir gingen langsam am Fluss entlang und sprachen über unsere nächsten Reisen durch die Alpen. ", count: 14)
         let longMemory = [paragraph, paragraph, paragraph].joined(separator: "\n\n")
-        let m = RecapMomentInput(
+        let mLong = RecapMomentInput(
             id: "de-long", captureDate: oct, localDayKey: "2026-10-12",
             isOwnFavorite: true, isPartnerFavorite: true,
             hasOwnMemory: true, hasPartnerMemory: true, ownReplyCount: 1,
             featuredMemoryText: paragraph, countryKey: "DE", cityName: "Garmisch-Partenkirchen",
             personIDs: ["me", "partner"]
         )
-        let photo = MemoryBookPhoto(id: "de-long", date: oct, placeName: "Garmisch-Partenkirchen", memories: [
-            MemoryBookMemory(text: longMemory, isOwn: true, comments: [
-                MemoryBookComment(text: "Ein unvergesslicher Herbsttag in den Bergen.", isOwn: false)
-            ]),
-            MemoryBookMemory(text: paragraph, isOwn: false),
-        ])
-        let data = try makeData(moments: [m], photosByID: ["de-long": photo], sources: ["de-long": syntheticSource(id: "de-long", ratio: 0.72)])
+        var moments: [RecapMomentInput] = [mLong]
+        var photos: [String: MemoryBookPhoto] = [
+            "de-long": MemoryBookPhoto(id: "de-long", date: oct, placeName: "Garmisch-Partenkirchen", memories: [
+                MemoryBookMemory(text: longMemory, isOwn: true, comments: [
+                    MemoryBookComment(text: "Ein unvergesslicher Herbsttag in den Bergen.", isOwn: false)
+                ]),
+                MemoryBookMemory(text: paragraph, isOwn: false),
+            ])
+        ]
+        var sources: [String: MemoryBookImages.Source] = ["de-long": syntheticSource(id: "de-long", ratio: 0.72)]
+        // Add 4 extra October photos (3 high-priority month highlights + 1 couple photo overflowing into "Wir zwei").
+        for dayOffset in 1...4 {
+            let id = "de-extra-\(dayOffset)"
+            let d = fixedDate(2026, 10, 12 + dayOffset)
+            let isMonthHighlight = dayOffset <= 3
+            moments.append(RecapMomentInput(
+                id: id, captureDate: d, localDayKey: String(format: "2026-10-%02d", 12 + dayOffset),
+                isOwnFavorite: isMonthHighlight, hasOwnMemory: isMonthHighlight,
+                featuredMemoryText: isMonthHighlight ? "Kurze Erinnerung Tag \(dayOffset)." : nil,
+                countryKey: "DE", cityName: "Garmisch-Partenkirchen",
+                personIDs: dayOffset == 4 ? ["me", "partner"] : ["me"]
+            ))
+            photos[id] = MemoryBookPhoto(
+                id: id, date: d, placeName: "Garmisch-Partenkirchen",
+                memories: isMonthHighlight ? [MemoryBookMemory(text: "Kurze Erinnerung Tag \(dayOffset).", isOwn: true)] : []
+            )
+            sources[id] = syntheticSource(id: id, ratio: 4.0 / 3.0)
+        }
+        let data = try makeData(moments: moments, photosByID: photos, sources: sources)
 
         let dePlan = MemoryBookPDF.yearRecapPlan(data: data, options: YearRecapPDFOptions(), locale: Locale(identifier: "de_DE"), calendar: utcCalendar)
         XCTAssertEqual(dePlan.title, "Unser 2026")
@@ -201,6 +223,8 @@ final class YearRecapPDFTests: XCTestCase {
         XCTAssertTrue(text.contains("Oktober · Garmisch-Partenkirchen"), "Expected German month + city heading")
         XCTAssertTrue(text.contains("Wir zwei"), "Expected German smart collection heading")
         XCTAssertTrue(text.contains("Ein unvergesslicher Herbsttag in den Bergen."))
+        let allSectionPhotoIDs = dePlan.document.days.flatMap { $0.photos.map(\.id) }
+        XCTAssertEqual(allSectionPhotoIDs.count, Set(allSectionPhotoIDs).count, "No photo may duplicate across month and collection sections")
         XCTAssertGreaterThanOrEqual(dePlan.pageCount, 4, "Long multi-paragraph German memories should paginate cleanly across multiple A5 pages")
         assertPagesWithinBounds(dePlan.pages, metrics: dePlan.metrics)
     }
@@ -438,6 +462,207 @@ final class YearRecapPDFTests: XCTestCase {
         let footprintsPageOff = try XCTUnwrap(withoutPartner.pages.first { $0.text.contains("Year Footprints") })
         XCTAssertFalse(footprintsPageOff.text.contains(" — Robin"), "Year Footprints must never print a spurious author byline")
         XCTAssertTrue(footprintsPageOff.text.contains("Memories: 1 · Replies: 1"), "With partner OFF, stats must count own memories and replies only: \(footprintsPageOff.text)")
+    }
+
+    func testSmartCollectionsAreChronologicalDeduplicatedAndRespectPartnerFilter() throws {
+        var moments: [RecapMomentInput] = []
+        var photos: [String: MemoryBookPhoto] = [:]
+        var sources: [String: MemoryBookImages.Source] = [:]
+
+        // Put 4 high-ranked non-couple highlights in March (to fill March's 4-photo cap)
+        // plus 2 couple photos (one in March, one in November) that overflow into "The Two of Us"
+        // and ALSO match "Both Favorited" so we verify no cross-collection duplication,
+        // plus 1 partner-only story photo overflowing into "Full of Stories".
+        for idx in 1...4 {
+            let id = "mar-top-\(idx)"
+            let d = fixedDate(2026, 3, idx)
+            moments.append(RecapMomentInput(
+                id: id, captureDate: d, localDayKey: String(format: "2026-03-%02d", idx),
+                isOwnFavorite: true, isPartnerFavorite: true, hasOwnMemory: true, hasPartnerMemory: true,
+                ownReplyCount: 3, featuredMemoryText: "Top highlight \(idx).", cityName: "Tokyo", isChapterCover: true
+            ))
+            photos[id] = MemoryBookPhoto(id: id, date: d, placeName: "Tokyo", memories: [MemoryBookMemory(text: "Top highlight \(idx).", isOwn: true)])
+            sources[id] = syntheticSource(id: id)
+        }
+        // Fill November's 4-photo cap as well so our November couple photo overflows into collections.
+        for idx in 1...4 {
+            let id = "nov-top-\(idx)"
+            let d = fixedDate(2026, 11, idx)
+            moments.append(RecapMomentInput(
+                id: id, captureDate: d, localDayKey: String(format: "2026-11-%02d", idx),
+                isOwnFavorite: true, isPartnerFavorite: true, hasOwnMemory: true, hasPartnerMemory: true,
+                ownReplyCount: 3, featuredMemoryText: "Nov highlight \(idx).", cityName: "Kyoto", isChapterCover: true
+            ))
+            photos[id] = MemoryBookPhoto(id: id, date: d, placeName: "Kyoto", memories: [MemoryBookMemory(text: "Nov highlight \(idx).", isOwn: true)])
+            sources[id] = syntheticSource(id: id)
+        }
+        // Overflow couple photos (March earlier, November later) that match BOTH bothOfUsInFrame and bothFavorited.
+        let coupleMar = RecapMomentInput(
+            id: "couple-mar", captureDate: fixedDate(2026, 3, 20), localDayKey: "2026-03-20",
+            isOwnFavorite: true, isPartnerFavorite: true, cityName: "Tokyo", personIDs: ["me", "partner"]
+        )
+        let coupleNov = RecapMomentInput(
+            id: "couple-nov", captureDate: fixedDate(2026, 11, 20), localDayKey: "2026-11-20",
+            isOwnFavorite: true, isPartnerFavorite: true, cityName: "Kyoto", personIDs: ["me", "partner"]
+        )
+        // Partner-only story photo (partner memory + own reply -> qualifies for fullOfStories, but has ZERO own memory).
+        let partnerStory = RecapMomentInput(
+            id: "story-partner-only", captureDate: fixedDate(2026, 3, 25), localDayKey: "2026-03-25",
+            hasPartnerMemory: true, ownReplyCount: 1, featuredMemoryText: "Only partner wrote.", cityName: "Tokyo"
+        )
+        for m in [coupleMar, coupleNov, partnerStory] {
+            moments.append(m)
+            sources[m.id] = syntheticSource(id: m.id)
+        }
+        photos["couple-mar"] = MemoryBookPhoto(id: "couple-mar", date: coupleMar.captureDate, placeName: "Tokyo")
+        photos["couple-nov"] = MemoryBookPhoto(id: "couple-nov", date: coupleNov.captureDate, placeName: "Kyoto")
+        photos["story-partner-only"] = MemoryBookPhoto(id: "story-partner-only", date: partnerStory.captureDate, placeName: "Tokyo", memories: [
+            MemoryBookMemory(text: "Only partner wrote.", isOwn: false, comments: [MemoryBookComment(text: "My reply.", isOwn: true)])
+        ])
+
+        let data = try makeData(moments: moments, photosByID: photos, sources: sources)
+        let planOn = MemoryBookPDF.yearRecapPlan(data: data, options: YearRecapPDFOptions(), locale: Locale(identifier: "en_US"), calendar: utcCalendar)
+
+        // 1. Chronological order inside "The Two of Us" (March BEFORE November, not reversed).
+        let twoOfUs = try XCTUnwrap(planOn.document.days.first { $0.id == "collection-bothOfUsInFrame" })
+        XCTAssertEqual(twoOfUs.photos.map(\.id), ["couple-mar", "couple-nov"], "Collection photos must be sorted chronologically (oldest -> newest)")
+
+        // 2. Zero cross-section duplicates (Both Favorited must not re-print couple-mar / couple-nov).
+        let allIDs = planOn.document.days.flatMap { $0.photos.map(\.id) }
+        XCTAssertEqual(allIDs.count, Set(allIDs).count, "No photo may appear in multiple sections")
+        XCTAssertNil(planOn.document.days.first { $0.id == "collection-bothFavorited" }, "Collection with no unprinted photos should be omitted instead of duplicating")
+        XCTAssertNotNil(planOn.document.days.first { $0.id == "collection-fullOfStories" })
+
+        // 3. With includesPartnerWriting == false, fullOfStories drops partner-only story photo and omits empty section.
+        var partnerOff = YearRecapPDFOptions()
+        partnerOff.includesPartnerWriting = false
+        let planOff = MemoryBookPDF.yearRecapPlan(data: data, options: partnerOff, locale: Locale(identifier: "en_US"), calendar: utcCalendar)
+        XCTAssertNil(planOff.document.days.first { $0.id == "collection-fullOfStories" }, "fullOfStories must omit partner-only stories when partner writing is OFF")
+    }
+
+    @MainActor
+    func testCollectYearDataPreservesThreadedCommentOrderAndNormalizesOrphanReplyDepth() async throws {
+        let container = try ModelContainer(
+            for: MediaItem.self, Memory.self, Comment.self, Favorite.self, Place.self, Trip.self, Person.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true)
+        )
+        let context = container.mainContext
+        let day = fixedDate(2026, 7, 4, hour: 10)
+        let item = MediaItem(id: "thread-photo", captureDate: day, width: 1200, height: 900, localDayKey: "2026-07-04")
+        let mem = Memory(id: "thread-mem", text: "Fireworks over the bay.", author: .me, createdAt: day, mediaItem: item)
+        // Comment A (partner, t+1), Comment B (own, t+2), Reply-to-A (own, t+3).
+        let commentA = Comment(id: "cA", memoryID: mem.id, parentCommentID: nil, text: "First comment A", authorAccountID: "partner-1", createdAt: day.addingTimeInterval(60))
+        let commentB = Comment(id: "cB", memoryID: mem.id, parentCommentID: nil, text: "Second comment B", authorAccountID: MomentsAccount.localID, createdAt: day.addingTimeInterval(120))
+        let replyToA = Comment(id: "cA1", memoryID: mem.id, parentCommentID: "cA", text: "Reply directly under A", authorAccountID: MomentsAccount.localID, createdAt: day.addingTimeInterval(180))
+        context.insert(item); context.insert(mem); context.insert(commentA); context.insert(commentB); context.insert(replyToA)
+        try context.save()
+
+        let collected = await YearRecapPDFModel.collectYearData(year: 2026, container: container, myName: "Robin", partnerName: "Kai", calendar: utcCalendar)
+        let data = try XCTUnwrap(collected)
+        let collectedComments = try XCTUnwrap(data.photosByID["thread-photo"]?.memories.first?.comments)
+        XCTAssertEqual(collectedComments.map(\.text), ["First comment A", "Reply directly under A", "Second comment B"],
+                       "Threaded reply to A must immediately follow A, before B")
+        XCTAssertEqual(collectedComments.map(\.depth), [0, 1, 0])
+
+        // When partner writing is OFF, partner parent Comment A is stripped and surviving own Reply-to-A normalizes to depth 0.
+        var partnerOff = YearRecapPDFOptions()
+        partnerOff.includesPartnerWriting = false
+        let planOff = MemoryBookPDF.yearRecapPlan(data: data, options: partnerOff, locale: Locale(identifier: "en_US"), calendar: utcCalendar)
+        let keptComments = try XCTUnwrap(planOff.document.photos.first?.memories.first?.comments)
+        XCTAssertEqual(keptComments.map(\.text), ["Reply directly under A", "Second comment B"])
+        XCTAssertEqual(keptComments.map(\.depth), [0, 0], "Orphaned reply whose parent was stripped must normalize to depth 0")
+    }
+
+    func testNonGregorianCalendarResolvesGregorianYearAndMonth() {
+        var buddhist = Calendar(identifier: .buddhist)
+        buddhist.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
+        let date2026 = fixedDate(2026, 8, 19, hour: 12)
+        // Buddhist year for 2026 is 2569, so non-Gregorian Calendar.dateComponents would return 2569 without Gregorian conversion.
+        XCTAssertEqual(buddhist.component(.year, from: date2026), 2569)
+
+        let noDayKey = RecapMomentInput(id: "b1", captureDate: date2026, localDayKey: nil)
+        XCTAssertEqual(MemoryBookPDF.resolvedYear(of: noDayKey, calendar: buddhist), 2026)
+        let ym = MemoryBookPDF.resolvedYearMonth(of: noDayKey, calendar: buddhist)
+        XCTAssertEqual(ym?.year, 2026)
+        XCTAssertEqual(ym?.month, 8)
+
+        // Malformed dayKey falls back cleanly to Gregorian captureDate instead of accepting invalid dates.
+        let badDayKey = RecapMomentInput(id: "b2", captureDate: date2026, localDayKey: "2026-02-30")
+        XCTAssertEqual(MemoryBookPDF.resolvedYearMonth(of: badDayKey, calendar: buddhist)?.month, 8)
+    }
+
+    func testLetterPageSizeLayoutAndExportedMediaBox() async throws {
+        let pURL = try writeSyntheticPhoto(named: "letter-photo.jpg", width: 1600, height: 1200)
+        let d = fixedDate(2026, 5, 22, hour: 15)
+        let m = RecapMomentInput(id: "let-1", captureDate: d, localDayKey: "2026-05-22", hasOwnMemory: true, featuredMemoryText: "Letter test.", cityName: "Boston")
+        let photo = MemoryBookPhoto(id: "let-1", date: d, placeName: "Boston", memories: [MemoryBookMemory(text: "Letter test.", isOwn: true)])
+        let sources = ["let-1": syntheticSource(id: "let-1", url: pURL)]
+        let data = try makeData(moments: [m], photosByID: ["let-1": photo], sources: sources)
+
+        var letterOpts = YearRecapPDFOptions()
+        letterOpts.pageSize = .letter
+        let plan = MemoryBookPDF.yearRecapPlan(data: data, options: letterOpts, locale: Locale(identifier: "en_US"), calendar: utcCalendar)
+        assertPagesWithinBounds(plan.pages, metrics: plan.metrics)
+
+        let outURL = folder.appending(path: "Our 2026 Letter.pdf")
+        _ = try await MemoryBookPDF.exportYearRecap(plan, sources: sources, to: outURL, coverFocus: CoverFocus(x: 0.5, y: 0.5)) { _ in }
+        let pdf = try XCTUnwrap(PDFDocument(url: outURL))
+        XCTAssertEqual(pdf.pageCount, plan.pageCount)
+        let box = try XCTUnwrap(pdf.page(at: 0)).bounds(for: .mediaBox)
+        XCTAssertEqual(box.width, 612.0, accuracy: 0.5)
+        XCTAssertEqual(box.height, 792.0, accuracy: 0.5)
+    }
+
+    func testMidExportCancellationPreservesExistingDestinationFile() async throws {
+        let p1URL = try writeSyntheticPhoto(named: "mid-1.jpg", width: 1200, height: 900)
+        let p2URL = try writeSyntheticPhoto(named: "mid-2.jpg", width: 1200, height: 900)
+        let p3URL = try writeSyntheticPhoto(named: "mid-3.jpg", width: 1200, height: 900)
+        let moments = [
+            RecapMomentInput(id: "m1", captureDate: fixedDate(2026, 1, 5), localDayKey: "2026-01-05", hasOwnMemory: true, cityName: "CityA"),
+            RecapMomentInput(id: "m2", captureDate: fixedDate(2026, 6, 5), localDayKey: "2026-06-05", hasOwnMemory: true, cityName: "CityB"),
+            RecapMomentInput(id: "m3", captureDate: fixedDate(2026, 11, 5), localDayKey: "2026-11-05", hasOwnMemory: true, cityName: "CityC"),
+        ]
+        let photos: [String: MemoryBookPhoto] = [
+            "m1": MemoryBookPhoto(id: "m1", date: moments[0].captureDate, placeName: "CityA", memories: [MemoryBookMemory(text: String(repeating: "Long winter memory. ", count: 10), isOwn: true)]),
+            "m2": MemoryBookPhoto(id: "m2", date: moments[1].captureDate, placeName: "CityB", memories: [MemoryBookMemory(text: String(repeating: "Long summer memory. ", count: 10), isOwn: true)]),
+            "m3": MemoryBookPhoto(id: "m3", date: moments[2].captureDate, placeName: "CityC", memories: [MemoryBookMemory(text: String(repeating: "Long autumn memory. ", count: 10), isOwn: true)]),
+        ]
+        let sources = [
+            "m1": syntheticSource(id: "m1", url: p1URL),
+            "m2": syntheticSource(id: "m2", url: p2URL),
+            "m3": syntheticSource(id: "m3", url: p3URL),
+        ]
+        let data = try makeData(moments: moments, photosByID: photos, sources: sources)
+        let plan = MemoryBookPDF.yearRecapPlan(data: data, options: YearRecapPDFOptions(), locale: Locale(identifier: "en_US"), calendar: utcCalendar)
+        XCTAssertGreaterThanOrEqual(plan.pageCount, 4)
+
+        // Write an existing sentinel file at destination before starting export.
+        let dest = folder.appending(path: "Existing.pdf")
+        let sentinel = Data("EXISTING-GOOD-PDF-SENTINEL".utf8)
+        try sentinel.write(to: dest)
+
+        let lock = NSLock()
+        var taskRef: Task<MemoryBookExporter.Result, Error>?
+        var maxDoneSeen = 0
+        let exportTask = Task<MemoryBookExporter.Result, Error> {
+            try await MemoryBookPDF.exportYearRecap(plan, sources: sources, to: dest, coverFocus: CoverFocus(x: 0.5, y: 0.5)) { p in
+                lock.withLock {
+                    maxDoneSeen = max(maxDoneSeen, p.done)
+                    if p.done >= 1 { taskRef?.cancel() }
+                }
+            }
+        }
+        lock.withLock { taskRef = exportTask }
+
+        do {
+            _ = try await exportTask.value
+            XCTFail("Expected mid-export cancellation")
+        } catch {
+            XCTAssertTrue(error is CancellationError, "Expected CancellationError, got \(error)")
+        }
+        XCTAssertGreaterThanOrEqual(maxDoneSeen, 1, "Cancellation should happen mid-export after page 1 is drawn")
+        XCTAssertLessThan(maxDoneSeen, plan.pageCount, "Export should stop before finishing all pages")
+        XCTAssertEqual(try Data(contentsOf: dest), sentinel, "Pre-existing destination file must remain completely untouched on cancellation")
     }
 
     // MARK: Helpers
