@@ -378,6 +378,43 @@ final class PhoneDailyQuickSendTests: XCTestCase {
         XCTAssertFalse(state.isDegradedGroupPhoto)
         XCTAssertFalse(state.applyAutomaticMatch(resolution: group, matchedNames: ["Lina", "Jie"]))
     }
+
+    func testQuickSendSheetCTAsAndMissingQuickSendDoNotForceUnwrap() async throws {
+        // 1. Missing daily.quickSend must throw CircleSharingError.notReady instead of force-unwrapping.
+        do {
+            _ = try await WritingQuickSendActions.createCircle(
+                name: "Weekend Coffee",
+                ownerDisplayName: "Maple",
+                quickSend: nil
+            )
+            XCTFail("Expected CircleSharingError.notReady when quickSend is nil")
+        } catch let error as CircleSharingError {
+            XCTAssertEqual(error, .notReady)
+        }
+
+        // 2. RecipientPickerSheet primary CTA ("Send to …" and "Save for Only Me") triggers send for both shared recipients and Only Me, never for empty.
+        let couple = DailyRecipientOption(recipient: .couple, name: "Us", kind: .couple, memberCount: 2, avatarInitials: ["M", "S"])
+        let friends = DailyRecipientOption(recipient: .circle(id: "c1"), name: "Coffee", kind: .group, memberCount: 3, avatarInitials: ["C"])
+        let coupleState = DailyQuickSendState(hasPartnerShare: true, circles: [friends], coupleOption: couple)
+        XCTAssertTrue(WritingQuickSendActions.shouldSendOnPickerConfirm(state: coupleState), "Send to Us CTA must send immediately")
+
+        var circleOnlyState = coupleState
+        circleOnlyState.setManualRecipients([.circle(id: "c1")])
+        XCTAssertTrue(WritingQuickSendActions.shouldSendOnPickerConfirm(state: circleOnlyState), "Send to circle CTA must send immediately")
+
+        var onlyMeState = coupleState
+        onlyMeState.selectOnlyMe()
+        XCTAssertTrue(WritingQuickSendActions.shouldSendOnPickerConfirm(state: onlyMeState), "Save for Only Me CTA must save immediately")
+
+        let emptyState = DailyQuickSendState(hasPartnerShare: false, circles: [], coupleOption: couple)
+        XCTAssertFalse(WritingQuickSendActions.shouldSendOnPickerConfirm(state: emptyState), "Empty selection must not send")
+
+        // 3. CircleManageSheet "Create Circle and Send" sends only when creation succeeds in sendAfterCreating mode.
+        XCTAssertTrue(WritingQuickSendActions.shouldSendAfterCircleCreate(mode: .create(sendAfterCreating: true), didCreate: true))
+        XCTAssertFalse(WritingQuickSendActions.shouldSendAfterCircleCreate(mode: .create(sendAfterCreating: true), didCreate: false))
+        XCTAssertFalse(WritingQuickSendActions.shouldSendAfterCircleCreate(mode: .create(sendAfterCreating: false), didCreate: true))
+        XCTAssertFalse(WritingQuickSendActions.shouldSendAfterCircleCreate(mode: .manage, didCreate: true))
+    }
 }
 
 private struct FailingOrRecordingDispatcher: DailySendDispatcher {

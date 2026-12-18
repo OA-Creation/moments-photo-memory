@@ -44,10 +44,8 @@ final class DailySendUITests: PhoneUITestCase {
         let confirm = expect("recipient.picker.confirm", "Confirm button did not appear")
         confirm.tap()
 
-        let sendButton = expect("writing.recipient.send", "Send button did not appear after selecting Us")
-        sendButton.tap()
-
-        let undoBanner = expect("daily.undo.banner", "5-second UndoSendBanner did not appear after sending")
+        // Tapping "Send to Us" directly sends and shows the 5-second UndoSendBanner.
+        let undoBanner = expect("daily.undo.banner", "5-second UndoSendBanner did not appear after tapping Send to Us")
         XCTAssertTrue(undoBanner.exists)
         let undoButton = expect("daily.undo.button", "Undo Send button missing on banner")
         undoButton.tap()
@@ -80,12 +78,17 @@ final class DailySendUITests: PhoneUITestCase {
         XCTAssertTrue(submit.isEnabled, "Submit should enable once circle name is entered")
         submit.tap()
 
-        // After creating, reopen picker and confirm the new circle appears and supports multi-select with Us.
-        let pillAfter = expect("writing.recipient.pill", "Recipient pill did not stay visible after circle creation")
+        // "Create Circle and Send" immediately sends to the new circle and shows the 5-second UndoSendBanner.
+        _ = expect("daily.undo.banner", "Create Circle and Send did not trigger 5-second UndoSendBanner")
+        expect("daily.undo.button", "Undo Send button missing after Create Circle and Send").tap()
+
+        // After undoing back to typing mode, reopen picker and confirm the new circle appears and supports multi-select with Us.
+        let pillAfter = expect("writing.recipient.pill", "Recipient pill did not reappear after undoing Create Circle and Send")
         pillAfter.tap()
         _ = expect("recipient.picker.sheet", "RecipientPickerSheet did not reopen")
-        let coupleOption = expect("recipient.picker.option.couple", "Us option missing")
-        coupleOption.tap()
+        let newCircleOption = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Weekend Coffee")).firstMatch
+        XCTAssertTrue(newCircleOption.waitForExistence(timeout: 5), "Created circle Weekend Coffee missing from picker")
+        newCircleOption.tap()
         _ = expect("recipient.picker.count", "Multi-select count badge did not appear")
         expect("recipient.picker.close", "Close button missing").tap()
     }

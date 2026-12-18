@@ -288,6 +288,7 @@ struct WritingPage: View {
     @State private var quickSendState: DailyQuickSendState?
     @State private var isShowingRecipientPicker = false
     @State private var circleSheet: WritingCircleSheetPresentation?
+    @State private var pendingSendAfterCircleCreate = false
     @State private var externalShareItems: [Any]?
     @State private var quickSendManualFlag = QuickSendManualFlag()
 
@@ -773,6 +774,7 @@ struct WritingPage: View {
         .phoneFeedback(.closeThreshold, crossed: crossedCloseThreshold)
         .onAppear {
             isDismissing = false
+            pendingSendAfterCircleCreate = false
             refreshWindowMetrics()
             if lockedPagingScope == nil {
                 lockedPagingScope = WritingPagingScope.resolve(tab: router.tab, path: router.rootPath)
@@ -894,6 +896,7 @@ struct WritingPage: View {
                 avatarsByRecipient: quickSendAvatars,
                 onCreateCircle: {
                     isShowingRecipientPicker = false
+                    pendingSendAfterCircleCreate = false
                     circleSheet = WritingCircleSheetPresentation(mode: .create(sendAfterCreating: true))
                 },
                 onShareExternalCard: {
@@ -901,8 +904,14 @@ struct WritingPage: View {
                     presentExternalShareCard()
                 },
                 onConfirm: {
+                    let shouldSend = WritingQuickSendActions.shouldSendOnPickerConfirm(state: resolvedQuickSendState)
                     isShowingRecipientPicker = false
-                    if resolvedQuickSendState.showsCheckmark { triggerQuickSend() }
+                    if shouldSend {
+                        Task { @MainActor in
+                            await Task.yield()
+                            triggerQuickSend()
+                        }
+                    }
                 },
                 onClose: { isShowingRecipientPicker = false }
             )
@@ -913,8 +922,16 @@ struct WritingPage: View {
                 mode: presentation.mode,
                 circles: daily?.quickSend?.circles ?? [],
                 onCreate: { name in
-                    let created = try await daily!.quickSend!.createCircle(name: name, ownerDisplayName: myName)
+                    let created = try await WritingQuickSendActions.createCircle(
+                        name: name,
+                        ownerDisplayName: myName,
+                        quickSend: daily?.quickSend
+                    )
                     syncQuickSendOptions(selecting: .circle(id: created.id))
+                    pendingSendAfterCircleCreate = WritingQuickSendActions.shouldSendAfterCircleCreate(
+                        mode: presentation.mode,
+                        didCreate: true
+                    )
                     return created
                 },
                 onInvite: { circleID in
@@ -926,7 +943,17 @@ struct WritingPage: View {
                 onRemoveMember: { accountID, circleID in try await daily?.quickSend?.removeMember(accountID: accountID, fromCircleID: circleID) },
                 onLeave: { circleID in try await daily?.quickSend?.leaveCircle(id: circleID); syncQuickSendOptions() },
                 onDissolve: { circleID in try await daily?.quickSend?.dissolveCircle(id: circleID); syncQuickSendOptions() },
-                onClose: { circleSheet = nil }
+                onClose: {
+                    let shouldSend = pendingSendAfterCircleCreate
+                    pendingSendAfterCircleCreate = false
+                    circleSheet = nil
+                    if shouldSend {
+                        Task { @MainActor in
+                            await Task.yield()
+                            triggerQuickSend()
+                        }
+                    }
+                }
             )
             .presentationDetents([.medium, .large])
         }

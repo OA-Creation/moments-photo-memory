@@ -90,3 +90,29 @@ struct WritingCircleSheetPresentation: Identifiable, Equatable {
     let id = UUID()
     let mode: CircleManageSheet.Mode
 }
+
+/// Pure, unit-testable decision & safety helpers for `WritingPage` quick-send sheet CTAs.
+enum WritingQuickSendActions {
+    /// Safely creates a circle through `quickSend`, throwing `CircleSharingError.notReady`
+    /// instead of force-unwrapping when `daily?.quickSend` is unavailable.
+    @MainActor
+    static func createCircle(
+        name: String,
+        ownerDisplayName: String,
+        quickSend: PhoneDailyQuickSend?
+    ) async throws -> PhoneDailyCircleInfo {
+        guard let quickSend else { throw CircleSharingError.notReady }
+        return try await quickSend.createCircle(name: name, ownerDisplayName: ownerDisplayName)
+    }
+
+    /// True when tapping `RecipientPickerSheet`'s primary CTA (`"Send to “…”"` or
+    /// `"Save for Only Me"`) should immediately trigger quick-send / local save.
+    static func shouldSendOnPickerConfirm(state: DailyQuickSendState) -> Bool {
+        state.showsCheckmark || !state.selectedSharedOptions.isEmpty
+    }
+
+    /// True when closing `CircleManageSheet` should immediately send to the newly created circle.
+    static func shouldSendAfterCircleCreate(mode: CircleManageSheet.Mode, didCreate: Bool) -> Bool {
+        didCreate && mode == .create(sendAfterCreating: true)
+    }
+}
