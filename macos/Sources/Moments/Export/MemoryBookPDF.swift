@@ -40,19 +40,21 @@ enum MemoryBookPDF {
         case .caption: return .monospacedDigitSystemFont(ofSize: 8, weight: .regular)
         case .comment: return serif(9.5)
         case .footer: return .monospacedDigitSystemFont(ofSize: 7.5, weight: .regular)
+        case .voiceQuote: return italicFont(serif(10))
         }
     }
 
     private static func color(_ style: MemoryBookTextStyle) -> CGColor {
         switch style {
         case .coverDetail, .sectionLabel, .caption, .footer: return muted
+        case .voiceQuote: return Paper.cgColor(Paper.ink, opacity: 0.84)
         default: return ink
         }
     }
 
     private static func lineSpacing(_ style: MemoryBookTextStyle) -> CGFloat {
         switch style {
-        case .body, .comment: return 3
+        case .body, .comment, .voiceQuote: return 3
         case .coverDetail, .coverNames: return 2
         default: return 0
         }
@@ -76,6 +78,17 @@ enum MemoryBookPDF {
         return NSFontManager.shared.convert(base, toHaveTrait: .boldFontMask)
         #else
         if let descriptor = base.fontDescriptor.withSymbolicTraits(base.fontDescriptor.symbolicTraits.union(.traitBold)) {
+            return UIFont(descriptor: descriptor, size: base.pointSize)
+        }
+        return base
+        #endif
+    }
+
+    private static func italicFont(_ base: PlatformFont) -> PlatformFont {
+        #if os(macOS)
+        return NSFontManager.shared.convert(base, toHaveTrait: .italicFontMask)
+        #else
+        if let descriptor = base.fontDescriptor.withSymbolicTraits(base.fontDescriptor.symbolicTraits.union(.traitItalic)) {
             return UIFont(descriptor: descriptor, size: base.pointSize)
         }
         return base
@@ -183,7 +196,11 @@ enum MemoryBookPDF {
         for (position, piece) in content.pieces.enumerated() {
             switch piece.content {
             case let .text(text):
-                drawText(text, in: cgRect(piece.frame), context: context)
+                let rect = cgRect(piece.frame)
+                if text.style == .voiceQuote {
+                    drawVoiceQuoteRule(beside: rect, contentX: CGFloat(content.contentX), context: context)
+                }
+                drawText(text, in: rect, context: context)
             case let .photo(_, fills):
                 let frame = cgRect(piece.frame)
                 if let image = images[position] {
@@ -211,6 +228,16 @@ enum MemoryBookPDF {
         let box = CGRect(x: left, y: y + 5, width: width, height: 14)
         drawText(MemoryBookText([.plain(content.footer.left)], style: .footer), in: box, alignment: .left, context: context)
         drawText(MemoryBookText([.plain(content.footer.right)], style: .footer), in: box, alignment: .right, context: context)
+    }
+
+    private static func drawVoiceQuoteRule(beside rect: CGRect, contentX: CGFloat, context: CGContext) {
+        guard rect.minX >= contentX + 2, rect.height > 4 else { return }
+        context.saveGState()
+        context.setStrokeColor(Paper.cgColor(Paper.muted, opacity: 0.40)); context.setLineWidth(1.5); context.setLineCap(.round)
+        context.move(to: CGPoint(x: rect.minX - 5, y: rect.minY + 1.5))
+        context.addLine(to: CGPoint(x: rect.minX - 5, y: rect.maxY - 1.5))
+        context.strokePath()
+        context.restoreGState()
     }
 
     private static func drawDivider(in rect: CGRect, context: CGContext) {

@@ -5,7 +5,7 @@ import XCTest
 /// sheet, and the long-press menu on a photo.
 final class ChapterReadTourUITests: PhoneTourCase {
     func test04ChapterRead() {
-        begin("04", "读篇章", open: "chapter/journeyB")
+        begin("04", "读篇章", open: "chapter/journeyB", more: ["-MomentsCoupleRituals", "NO", "-MomentsDailyCircles", "NO"])
         shot("01", "打开一个篇章", when: "chapter.cover", else: "打开篇章后没有封面")
 
         if let expandRoute = find("chapter.route.expand", timeout: 5) {
@@ -20,15 +20,7 @@ final class ChapterReadTourUITests: PhoneTourCase {
         }
 
         let scrollView: XCUIElement = app.scrollViews.firstMatch
-        if scrollView.waitForExistence(timeout: 5) {
-            for _ in 0..<4 {
-                scrollView.swipeUp()
-                settle(0.3)
-                if find("chapter.comment", timeout: 1) != nil && find("chapter.bar.title", timeout: 1) != nil {
-                    break
-                }
-            }
-        }
+        _ = scrollToHittable("chapter.comment", in: scrollView, requiring: "chapter.bar.title")
         shot("02", "往下读篇章", when: "chapter.bar.title", else: "往下滑后顶栏没有收起篇章标题")
 
         if let filterButton = find("chapter.filter", timeout: 5) {
@@ -41,14 +33,86 @@ final class ChapterReadTourUITests: PhoneTourCase {
             missing("03", "篇章筛选", "篇章页顶栏没有筛选按钮")
         }
 
-        if let photo = find("chapter.photo", timeout: 5) {
+        if let photo = scrollToHittable("chapter.photo", in: scrollView) {
             photo.press(forDuration: 1.2)
             shot("04", "长按照片", when: "chapter.photo.favorite", else: "长按照片后没有浮起预览和菜单")
-            app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.06)).tap()
+            let favoriteMenuItem = app.descendants(matching: .any).matching(identifier: "chapter.photo.favorite").firstMatch
+            if favoriteMenuItem.exists {
+                app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.16)).tap()
+                if !favoriteMenuItem.waitForNonExistence(timeout: 3) {
+                    app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.92)).tap()
+                    _ = favoriteMenuItem.waitForNonExistence(timeout: 3)
+                }
+            }
         } else {
             missing("04", "长按照片", "篇章里没有照片")
         }
 
+        if let slideshowButton = find("chapter.slideshow", timeout: 5) {
+            slideshowButton.tap()
+            shot("06", "篇章回忆放映", when: "slideshow.root", else: "点放映后没有打开篇章放映")
+            if let closeButton = find("slideshow.close", timeout: 5) {
+                closeButton.tap()
+            }
+        } else {
+            missing("06", "篇章回忆放映", "篇章封面右上没有放映按钮")
+        }
+
+        // Batch 5 CA3: five memory stamps, partner stamp badge, and blind-box veil in Chapter Read.
+        relaunch(open: "chapter/journeyC", more: ["-MomentsCoupleRituals", "YES", "-MomentsUITestBlindBoxSeed", "-MomentsUITestCoupleStamps"])
+        _ = scrollToHittable("memory.blindbox.opened.D0029", in: app.scrollViews.firstMatch)
+        shot("07", "篇章阅读心意小印与已一起拆开", when: "memory.blindbox.opened.D0029", else: "篇章阅读页没看到已一起拆开与心意小印")
+
         finish()
+    }
+
+    /// Scrolls `scrollView` until an element with `identifier` exists, is hittable,
+    /// and its center is clear of the floating top and bottom bars.
+    private func scrollToHittable(
+        _ identifier: String,
+        in scrollView: XCUIElement,
+        maxSwipes: Int = 8,
+        requiring requiredIdentifier: String? = nil
+    ) -> XCUIElement? {
+        func readyMatch() -> XCUIElement? {
+            if let requiredIdentifier, find(requiredIdentifier, timeout: 0.5) == nil {
+                return nil
+            }
+            let windowFrame: CGRect = app.windows.firstMatch.frame
+            let safeBounds: CGRect = windowFrame.insetBy(dx: 0, dy: 120)
+            let matches: [XCUIElement] = app.descendants(matching: .any)
+                .matching(identifier: identifier)
+                .allElementsBoundByIndex
+            let hittable: [XCUIElement] = matches.filter { element in
+                guard element.exists, element.isHittable else { return false }
+                let center = CGPoint(x: element.frame.midX, y: element.frame.midY)
+                return safeBounds.contains(center)
+            }
+            return hittable.min { lhs, rhs in
+                abs(lhs.frame.midY - windowFrame.midY) < abs(rhs.frame.midY - windowFrame.midY)
+            }
+        }
+
+        if let ready = readyMatch() {
+            return ready
+        }
+        guard scrollView.waitForExistence(timeout: 5) else {
+            return find(identifier, timeout: 5)
+        }
+        for _ in 0..<maxSwipes {
+            scrollView.swipeUp()
+            settle(0.3)
+            if let ready = readyMatch() {
+                return ready
+            }
+        }
+        for _ in 0..<maxSwipes {
+            scrollView.swipeDown()
+            settle(0.3)
+            if let ready = readyMatch() {
+                return ready
+            }
+        }
+        return nil
     }
 }

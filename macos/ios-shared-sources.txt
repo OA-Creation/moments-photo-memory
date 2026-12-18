@@ -209,9 +209,11 @@ Translation/TranslationSyncBridge.swift
 
 # Voice
 Voice/VoiceAudioStore.swift
+Voice/VoiceMemoryStrip.swift
 Voice/VoicePlayer.swift
 Voice/VoiceRecorder.swift
 Voice/VoiceTranscriber.swift
+Voice/VoiceWaveformView.swift
 
 # Weather
 Weather/WeatherBadge.swift
